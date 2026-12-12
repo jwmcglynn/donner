@@ -1,16 +1,4 @@
-"""Donner Editor: in-tree migration of the external `donner-editor` prototype.
-
-This package is the destination for the editor migration described in
-`docs/design_docs/0020-editor.md`. Milestone 1 landed the package skeleton,
-build-system foundation, and dependency wiring;
-subsequent milestones add
-the actual editor source.
-
-The editor builds as part of default `bazel test //...` on supported hosts —
-there is no `--config=editor` feature flag. Heavy dependencies (imgui, glfw,
-tracy, emsdk, pixelmatch-cpp17) are kept out of BCR consumer dependency
-graphs via `dev_dependency = True` in `MODULE.bazel`.
-"""
+"""Bazel targets for the editor and its runtime components."""
 
 load("@rules_cc//cc:defs.bzl", "cc_library")
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
@@ -23,11 +11,8 @@ load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 load(":editor_product_config.bzl", "EDITOR_RENDERER_BACKEND", "EDITOR_TEXT", "EDITOR_TEXT_FULL", "editor_full_text_compatible_with", "editor_full_text_guard")
 
-#Editor libraries are public so the  // examples:svg_viewer target (in the
-#separate examples Bazel module) can depend on `: text_editor`.BCR
-#consumers cannot transitively use the editor libraries because
-#imgui / glfw / tracy are `dev_dependency = True` in MODULE.bazel and won't
-#resolve outside dev builds.
+# INVARIANT: The separate examples Bazel module needs public access to :text_editor.
+# Keep ImGui and GLFW scoped as development dependencies for BCR consumers.
 package(default_visibility = ["//visibility:public"])
 
 editor_full_text_guard(
@@ -64,12 +49,8 @@ exports_files(
     visibility = ["//donner/editor/wasm:__pkg__"],
 )
 
-# Header-free carrier for the the single-canvas architecture whole-app-in-worker define.
-# `defines` propagate to every dependent, so wiring this into the two roots of
-# the editor dependency graph that own browser seams (the window and the
-# document presenter) reaches the shell, the input bridge, and `main.cc`
-# without repeating the select. Resolves to an empty list off wasm+Geode, so
-# desktop compile commands are unchanged.
+# INVARIANT: Propagate worker mode from the browser seam owners so their dependents
+# agree on the same routing. Desktop builds must not compile with this define.
 cc_library(
     name = "whole_app_worker_config",
     defines = select({
@@ -78,8 +59,6 @@ cc_library(
     }),
 )
 
-# Main-thread bridges for the whole-app-in-worker build. Compiles to nothing
-# unless `whole_app_worker_config` turns the define on.
 donner_cc_library(
     name = "whole_app_worker_bridge",
     srcs = ["WholeAppWorkerBridge.cc"],
@@ -104,9 +83,7 @@ donner_cc_library(
     }),
 )
 
-# Single source of truth for the editor render pane's screen↔document
-# coordinate mapping, including zoom, pan, DPR, and the focal-point-preserving
-# zoom math.
+# INVARIANT: Pan, zoom, and hit testing must share the same screen/document mapping.
 donner_cc_library(
     name = "viewport_state",
     srcs = ["ViewportState.cc"],
@@ -128,9 +105,6 @@ donner_cc_library(
     ],
 )
 
-# Geometry for the render pane's emulated canvas scrollbars: rails/thumbs
-# representing the document extent relative to the viewport. Pure math over
-# ViewportState — unit-testable headlessly.
 donner_cc_library(
     name = "canvas_scrollbars",
     srcs = ["CanvasScrollbars.cc"],
@@ -171,9 +145,6 @@ donner_cc_library(
     ],
 )
 
-# Viewport SVG export. Content-only: copies source SVG children into a clipped
-# group cropped to the viewport, with an optional overlay group for the
-# serialized selection chrome.
 donner_cc_library(
     name = "viewport_svg_export",
     srcs = ["ViewportSvgExport.cc"],
@@ -219,8 +190,8 @@ donner_cc_library(
     ],
 )
 
-# Identity of every custom editor cursor. Dependency-free, so tools and the tool table can name a
-# cursor without linking the cursor rasterizer.
+# INVARIANT: Keep cursor identity linkable without the rasterizer so tools can name
+# cursors before a rendering backend is selected.
 donner_cc_library(
     name = "editor_cursor",
     hdrs = ["EditorCursor.h"],
@@ -244,8 +215,8 @@ donner_cc_library(
     deps = [],
 )
 
-# Non-ASCII glyphs the editor chrome draws, shared by the drawing code, the
-# font-atlas ranges, and the embedded-font coverage test.
+# INVARIANT: Share the glyph set with atlas construction and font coverage tests so
+# chrome cannot reference a glyph missing from the atlas.
 donner_cc_library(
     name = "editor_symbol_glyphs",
     hdrs = ["EditorSymbolGlyphs.h"],
@@ -615,11 +586,8 @@ donner_cc_library(
     ],
 )
 
-# Convert Text to Outlines. Pure
-# geometry->SVG conversion: resolves placed glyph outlines via the
-# renderer-facing text geometry (`SVGTextElement::convertToPath`) and splices a
-# replacement outline `<g>` into the document source. Editor-command-agnostic so
-# it can be unit-tested headlessly.
+# INVARIANT: Prepare detached outlines without mutating the authored tree. Apply them
+# through the structural command path so the editor owns source reflection and undo.
 donner_cc_library(
     name = "text_to_outlines",
     srcs = ["TextToOutlines.cc"],
@@ -825,8 +793,6 @@ donner_cc_library(
     ],
 )
 
-# Donner editor design language (design doc 0054): the single source of truth
-# for the editor chrome palette, spacing grid, rounding, and control metrics.
 donner_cc_library(
     name = "editor_theme",
     srcs = ["EditorTheme.cc"],
@@ -946,7 +912,6 @@ donner_cc_library(
     ],
 )
 
-# The editor's renderers, which prepare serially until the editor starts a task scheduler.
 donner_cc_library(
     name = "serial_renderer",
     srcs = ["SerialRenderer.cc"],
@@ -969,8 +934,6 @@ donner_cc_library(
     ],
 )
 
-# Editor-authored SVG icon assets (Donner-rendered through EmbeddedSvgIcon).
-# Keep editor-authored icons in the shared family rather than reusing the third-party set.
 packaged_resources(
     name = "editor_icons",
     header_output = "embed_resources/EditorIcons.h",
@@ -988,9 +951,6 @@ packaged_resources(
     visibility = ["//donner:__subpackages__"],
 )
 
-# Shared tree-disclosure chevron rendered from the editor_icons chevron asset,
-# used by both the inspector tree (SidebarPresenter) and the LayersPanel so the
-# two trees share one disclosure style.
 donner_cc_library(
     name = "disclosure_chevron",
     srcs = ["DisclosureChevron.cc"],
@@ -1005,8 +965,7 @@ donner_cc_library(
     ],
 )
 
-# Identity of every toolbar tool icon. Dependency-free, so the tool table can name an icon without
-# linking the icon rasterizer.
+# INVARIANT: The tool table must name icons without linking icon rasterization.
 donner_cc_library(
     name = "toolbar_icon",
     hdrs = ["ToolbarIcon.h"],
@@ -1088,8 +1047,7 @@ donner_cc_library(
     ],
 )
 
-# Headless state and actions of the fill and stroke paint popup, shared by the shell and the
-# editor-control server.
+# INVARIANT: The editor-control server must be able to edit paint without an ImGui context.
 donner_cc_library(
     name = "paint_popup_controller",
     srcs = ["PaintPopupController.cc"],
@@ -1232,10 +1190,8 @@ donner_cc_library(
     ],
 )
 
-# Per-frame decision of where document pixels land: the window framebuffer
-# underlay, or a worker-owned surface outside it. Both concrete presenters reach
-# the outside world through injected sinks, so the placement math and the
-# frame-token gating stay unit-testable headlessly on any build.
+# INVARIANT: Keep placement and frame-token checks independent of the concrete window
+# and worker destinations so headless tests exercise the same presentation decisions.
 donner_cc_library(
     name = "document_presenter",
     srcs = ["DocumentPresenter.cc"],
@@ -1402,6 +1358,14 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "editor_frame_scheduling",
+    srcs = ["EditorFrameScheduling.cc"],
+    hdrs = ["EditorFrameScheduling.h"],
+    variant_neutral = True,
+    visibility = ["//donner/editor/tests:__pkg__"],
+)
+
+donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
@@ -1441,6 +1405,7 @@ donner_cc_library(
         ":drag_coalesce",
         ":editor_app",
         ":editor_dock_layout",
+        ":editor_frame_scheduling",
         ":editor_input_bridge",
         ":editor_parse_options",
         ":editor_sample_catalog",
@@ -1706,19 +1671,12 @@ donner_cc_library(
     ],
 )
 
-#Extracts the notice_editor.txt file from the license aggregation
-#rule so it can be embedded into the editor binary.The rule produces
-#both `.txt` and `.json`; we only want the text for the About dialog.
 filegroup(
     name = "notice_editor_txt",
     srcs = ["//third_party/licenses:notice_editor"],
     output_group = "notice",
 )
 
-#Embed the NOTICE text into the editor binary. `  //donner/editor:notice`
-#exposes `donner::embedded::kEditorNoticeText` as a
-# `std::span<const unsigned char>`.The editor's Help → About dialog
-#displays this.
 packaged_resources(
     name = "pan_closed_cursor_svg",
     header_output = "donner/editor/PanClosedCursorSvg.h",
@@ -1796,6 +1754,7 @@ packaged_resources(
     },
 )
 
+# INVARIANT: Embed the text license output so the About panel can show notices offline.
 embed_resources(
     name = "notice",
     header_output = "donner/editor/Notice.h",
@@ -1804,8 +1763,8 @@ embed_resources(
     },
 )
 
-# Explicit release identity participates in the action key; ordinary builds use local Git. CI
-# test lanes pass a fixed placeholder commit (`ci-test-lane` in .bazelrc) to keep it cached.
+# INVARIANT: Release identity participates in the action key. Use the stable
+# ci-test-lane identity for test builds to keep this action cacheable across commits.
 donner_editor_build_info(
     name = "editor_build_info_txt",
     out = "editor_build_info.txt",
@@ -1893,9 +1852,6 @@ donner_cc_library(
     ],
 )
 
-#The full Donner editor implementation.The public `: editor` target below
-#applies the Geode transition so `bazel run  // donner/editor` uses the same
-#backend that editor performance work targets without requiring `--config = geode`.
 donner_cc_binary(
     name = "editor_impl",
     srcs = ["main.cc"],
@@ -1925,12 +1881,6 @@ donner_cc_binary(
     ],
 )
 
-#The full Donner editor binary.Wires EditorApp + SelectTool +
-#OverlayRenderer + TextEditor into an ImGui shell with a live source
-#pane and a click - and-drag render pane.The minimal viewer demo lives
-#at `  //examples:svg_viewer`.
-#
-#bazel run  // donner/editor -- donner_splash.svg
 donner_multi_transitioned_binary(
     name = "editor_binary",
     dep = ":editor_impl",
@@ -1953,7 +1903,8 @@ no_rust_dependency_audit_test(
         "//donner/svg/renderer:renderer_tiny_skia",
     ],
     forbidden_packages = [
-        # The svg_video example's decoder never reaches the editor.
+        # INVARIANT: Only the video example needs this decoder. Keep its package out of the
+        # editor binary dependency graph.
         "@dav1d//",
         "@tiny-skia-cpp//src",
     ],
@@ -2004,8 +1955,7 @@ donner_cc_library(
     ],
 )
 
-# Abstract clipboard interface + header-only InMemoryClipboard. No ImGui
-# dependency — safe to link from headless unit tests.
+# INVARIANT: The clipboard interface must stay usable by headless tests without ImGui.
 donner_cc_library(
     name = "clipboard_interface",
     hdrs = [
@@ -2015,9 +1965,6 @@ donner_cc_library(
     deps = [],
 )
 
-#Production ClipboardInterface implementation backed by
-#ImGui::GetClipboardText / SetClipboardText.This is the only
-#editor target that touches ImGui clipboard APIs.
 donner_cc_library(
     name = "imgui_clipboard",
     srcs = ["ImGuiClipboard.cc"],
@@ -2029,9 +1976,8 @@ donner_cc_library(
     ],
 )
 
-# The tool table: tool identity, display name, shortcut, icon, default cursor, palette slot and
-# replay name, read by the toolbar, tooltips, shortcut handler, tool switching, replays and the
-# editor-control MCP surface. Pure header, no ImGui; unit-testable headlessly.
+# INVARIANT: Preserve replay tool names because recorded sessions depend on them.
+# Keep the table usable without linking ImGui so input and replay consumers share it.
 donner_cc_library(
     name = "tool_descriptor",
     hdrs = ["ToolDescriptor.h"],
@@ -2043,10 +1989,7 @@ donner_cc_library(
     ],
 )
 
-# Conditional Tracy profiling macros. When `ENABLE_TRACY` is defined, the
-# library pulls in the real Tracy client; otherwise the macros are no-ops.
-# Native editor builds enable Tracy by default and may disable it with
-# `--//build_defs:enable_tracy=false`; WASM and RE builds use the no-op wrapper.
+# INVARIANT: Builds without ENABLE_TRACY must not link the Tracy client.
 donner_cc_library(
     name = "tracy_wrapper",
     hdrs = ["TracyWrapper.h"],
@@ -2167,8 +2110,8 @@ donner_cc_library(
     ],
 )
 
-# Sources whose calls from the canvas-owning pthread to the browser main thread
-# //donner/editor/wasm/tests:main_thread_proxy_tests audits.
+# INVARIANT: Audit main-thread calls in both declarations and implementations; a new
+# bridge must not bypass main_thread_proxy_tests by moving into a different source file.
 filegroup(
     name = "main_thread_call_sources",
     srcs = glob([

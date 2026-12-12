@@ -47,6 +47,7 @@
 #include "donner/editor/DocumentSave.h"
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
+#include "donner/editor/EditorFrameScheduling.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -288,9 +289,9 @@ void PublishEyedropperTestState(std::string_view activeFill, std::string_view ac
                                 std::size_t sourceSelectionByteLength,
                                 std::size_t sourceDiagnosticCount, bool textSyncWakePending,
                                 double documentGeneration, std::string_view selectedId) {
-  // Published every frame, so the post must not wait for the main thread: the main thread may
-  // itself be waiting on this canvas-owning pthread (a canvas snapshot). The strings are
-  // malloc-allocated copies that the main thread frees after reading.
+  // INVARIANT: A synchronous publish can deadlock against a canvas readback waiting on this thread.
+  // The async callback owns and frees the bounded copies because the source strings may expire
+  // first.
   const auto copy = [](std::string_view value) {
     return value.empty()
                ? strdup("")
@@ -341,7 +342,7 @@ void PublishEyedropperShortcutProbe(bool wantTextInput, bool popupOpen, bool sou
                                     bool iDown, bool iPressed, bool escapeDown, bool escapePressed,
                                     bool canArm, bool appFocusLost, bool mouseLeftClicked,
                                     bool mouseLeftDown) {
-  // Fire-and-forget like PublishEyedropperTestState: published every frame by the canvas owner.
+  // INVARIANT: A synchronous publish can deadlock against a canvas readback waiting on this thread.
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
@@ -382,9 +383,8 @@ void PublishEyedropperShortcutProbe(bool wantTextInput, bool popupOpen, bool sou
   // clang-format on
 }
 
-// The app runs on a pthread in the browser build, where `window` and
-// `document` do not exist; every publish below proxies to the browser main
-// thread. Fire-and-forget: none of these are read back by the app.
+// INVARIANT: Page DOM access belongs to the browser main thread. The canvas-owning pthread
+// publishes asynchronously so a simultaneous canvas readback cannot deadlock it.
 void PublishActiveSampleId(const char* sampleId) {
   // clang-format off: EM_JS and EM_ASM bodies are JavaScript, which clang-format rewrites
   // as C++ - it has already split a `===` into `== =` elsewhere in the editor, a SyntaxError
@@ -460,12 +460,8 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
                              int dragHasVisualChange, double pointerX, double pointerY,
                              int eyedropperArmed, int eyedropperReady, int eyedropperUnavailable,
                              bool renderRequestPending, bool viewportSettlePending) {
-  // `pointerX`/`pointerY` is the pointer position this frame's input processing
-  // actually used, in page CSS pixels. A DOM mouse move reaches the app thread
-  // through the proxying queue, so under load a press can be dispatched before
-  // its aiming move has been applied and is then hit-tested at the previous
-  // pointer position. Publishing the applied position lets a browser probe
-  // hold its press until the editor has the pointer where the press will land.
+  // INVARIANT: Publish the applied pointer in CSS pixels. A probe that observes only the DOM
+  // move may click before its queued coordinates reach the app thread and hit an old position.
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
@@ -489,21 +485,6 @@ void PublishInteractionStats(int selectedCount, int pendingClick, int workerBusy
   // clang-format on
 }
 
-/**
- * Publish the render pane's screen geometry and the presented document's place
- * inside it.
- *
- * The browser suites need this because the single-canvas presenter left them
- * with no DOM handle on either one: the canvas is the whole window, so its box
- * describes the editor, not the pane and not the document. Without this a
- * pixel probe cannot tell the document's pixels from the surrounding editor
- * chrome, and a suite that samples the whole canvas measures the chrome - which
- * is exactly how a pinch-parity check came to compare two carousel layouts.
- *
- * Both rectangles are in the same CSS-pixel screen space the page's own pointer
- * coordinates use, so a test can map a document coordinate onto the viewport
- * with `documentX + documentWidth * (x / viewBoxWidth)`.
- */
 /// Publish bounded provenance for the immutable frame selected by the UI.
 void PublishOverlayStats(int compositorTileOverlay, int geometryDebugOverlay,
                          int selectionChromeSnapshotPresent, double currentDocVersion,
@@ -556,6 +537,8 @@ void PublishFrameOverlayStats(int tileOverlay, int debugOverlay, int chromePrese
       raster.topLeft.y, raster.size().x, raster.size().y, size.x, size.y);
 }
 
+/// Publish pane and presented-document rectangles in page CSS pixels. Browser probes
+/// need both rectangles because the canvas element also covers editor chrome.
 void PublishViewportStats(double paneX, double paneY, double paneWidth, double paneHeight,
                           double documentX, double documentY, double documentWidth,
                           double documentHeight, double zoom, double documentCanvasCommits,
@@ -631,10 +614,8 @@ void PublishLayerThumbnailStats(double rowCount, double renderedCount, double re
   // clang-format on
 }
 
-// Accumulate this frame's UI-phase costs into the main-loop probe published by `main.cc`. The
-// perf lane divides each total by `renderedFrames` to attribute the per-frame UI cost to the
-// stage that owns it, which is how the immediate-mode submission cost of the sidebars and the
-// render pane is separated from the non-UI phases of `runFrame`.
+// INVARIANT: Attribute work to the UI stage that performs it. The performance probe divides
+// these cumulative costs by its rendered-frame count.
 void AccumulateFrameLoopPhaseCost(double layoutMs, double menusDialogsMs, double sourcePaneMs,
                                   double renderPaneMs, double sidebarsMs, double splittersMs,
                                   double nonUiMs, double imguiRenderMs, double imguiDrawMs) {
@@ -729,18 +710,12 @@ constexpr float kMaxRightPaneWidth = 900.0f;
 constexpr std::string_view kNewDocumentSvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"/>)";
 #ifdef __EMSCRIPTEN__
-// emscripten-glfw normalizes every DOM_DELTA_PIXEL wheel at 100 px per scroll
-// unit, where desktop GLFW scales precise trackpad deltas at 10 px per unit.
-// This keeps pan 1:1 with finger travel on both; it also moves macOS mouse
-// wheel pan from 4 px to 40 px per notch, which matches native browser scroll.
+// INVARIANT: Match the GLFW port's 100 CSS px per wheel unit so pixel-mode browser panning
+// tracks the pointer deltas. The native 10:1 scale uses desktop trackpad units.
 constexpr double kTrackpadPanPixelsPerScrollUnit = 100.0;
 #else
 constexpr double kTrackpadPanPixelsPerScrollUnit = 10.0;
 #endif
-// `kWheelZoomStep` intentionally has no definition here: it is shared policy
-// owned by `donner/editor/PinchZoomPolicy.h` (enclosing `donner::editor`
-// namespace) so the desktop pinch monitor, the browser pinch bridge, and this
-// shell can never drift apart. Unqualified uses below resolve to it.
 constexpr char kXrayPopup[] = "Objects under pointer##xray";
 constexpr double kXrayHoldSeconds = 0.35;
 constexpr ImU32 kXrayGreen = IM_COL32(83, 249, 147, 255);
@@ -782,9 +757,8 @@ constexpr double kCanvasFitToolPaletteGapPx = 16.0;
 constexpr const char* kCanvasZoomMenuId = "##canvas_zoom_menu";
 constexpr std::string_view kRenderPaneContextMenuName = "Render Context Menu";
 
-// Non-ASCII chrome glyphs, from `kEditorSymbolCodepoints` so the atlas can
-// never drift from what the chrome draws. ImGui wants ascending ranges
-// terminated by a zero.
+// INVARIANT: Use the same codepoints as chrome drawing so its glyphs exist in the atlas.
+// ImGui requires sorted ranges with a zero terminator.
 constexpr ImWchar kEditorSymbolGlyphRanges[] = {
     static_cast<ImWchar>(kEditorSymbolCodepoints[0]),
     static_cast<ImWchar>(kEditorSymbolCodepoints[0]),
@@ -799,7 +773,7 @@ static_assert(kEditorSymbolCodepoints[0] < kEditorSymbolCodepoints[1],
 
 constexpr ImWchar kEditorGlyphRanges[] = {
     0x0020,
-    0x00ff,  // Basic Latin + Latin Supplement.
+    0x00ff,
     kEditorSymbolGlyphRanges[0],
     kEditorSymbolGlyphRanges[1],
     kEditorSymbolGlyphRanges[2],
@@ -1046,39 +1020,6 @@ bool PendingDocumentReplacementCanProcess(bool hasPendingRequest, bool documentW
   return hasPendingRequest && documentWriteAvailable && !hasPendingMutations;
 }
 
-bool ShouldRefreshSidebarSnapshots(bool rendererBusy, bool interactionActive,
-                                   bool previewsPaused) noexcept {
-  return !rendererBusy && !interactionActive && !previewsPaused;
-}
-
-bool SidebarSnapshotRefreshPendingAfterPass(std::size_t deferredThumbnailCount) noexcept {
-  return deferredThumbnailCount > 0u;
-}
-
-bool SamplePickerActionsNeedFollowupFrame(bool dismiss, bool openFile, bool newDocument) noexcept {
-  return dismiss || openFile || newDocument;
-}
-
-bool ShouldAdvanceSampleThumbnails(bool showSamplePicker, bool samplePresentationPending) noexcept {
-  return showSamplePicker && !samplePresentationPending;
-}
-
-DeferredRenderAction DeferredRenderActionForState(bool hasDocument, bool penDragFlushed,
-                                                  bool rendererBusy) noexcept {
-  if (!hasDocument) {
-    return DeferredRenderAction::ClearRequest;
-  }
-  if (penDragFlushed) {
-    return DeferredRenderAction::WakeForPenDrag;
-  }
-  if (!rendererBusy) {
-    return DeferredRenderAction::SubmitRender;
-  }
-  return DeferredRenderAction::WaitForRendererCompletion;
-}
-
-// Build the "<name> (<key>)" tooltip string for a tool button from the tool table, so the
-// tooltip and the keyboard shortcut handler can never disagree about which key activates the tool.
 std::string ToolTooltipText(ToolId tool) {
   const ToolDescriptor& descriptor = DescriptorForTool(tool);
   return std::string(descriptor.displayName) + " (" + descriptor.shortcut + ")";
@@ -1444,17 +1385,9 @@ Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
   if (viewBox.has_value()) {
     return *viewBox;
   }
-  // No viewBox attribute: per SVG semantics the implied document coordinate
-  // system is `0 0 width height` from the root's intrinsic size attributes.
-  // This must NOT read `document.canvasSize()` first: the editor commits
-  // zoom/DPR-scaled raster canvas sizes into the document
-  // (RenderCoordinator's setCanvasSize), and reading the committed canvas
-  // back as the viewBox inflates it by the device pixel ratio on every
-  // commit until it hits the max-canvas clamp. That runaway viewBox forces
-  // viewport-bounded rasters at 100%, keeps the canvas commit oscillating,
-  // and pins the presented raster at a stale zoom (the zoom/scroll
-  // "popiness" and wrong-scale rendering on viewBox-less documents such as
-  // z0rly_test6.svg).
+  // SPEC: SVG 2 sections 8.4 and 8.12 establish user units at the viewport origin and derive
+  // intrinsic dimensions from absolute root sizes. When available, use those sizes: feeding the
+  // committed raster size back as document geometry multiplies it by zoom and DPR on each commit.
   if (rootWidth.has_value() && rootHeight.has_value() && rootWidth->isAbsoluteSize() &&
       rootHeight->isAbsoluteSize()) {
     const Box2d zeroViewBox(Vector2d::Zero(), Vector2d::Zero());
@@ -1464,9 +1397,7 @@ Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
       return Box2d::FromXYWH(0.0, 0.0, width, height);
     }
   }
-  // Last resort (no viewBox, no usable absolute width/height): the canvas
-  // size. This can reflect a previously committed raster canvas, but there is
-  // no better intrinsic geometry left to derive.
+  // INVARIANT: Fall back to the raster canvas only when authored geometry cannot supply a size.
   const Vector2i intrinsic = document.canvasSize();
   if (intrinsic.x > 0 && intrinsic.y > 0) {
     return Box2d::FromXYWH(0.0, 0.0, static_cast<double>(intrinsic.x),
@@ -1482,9 +1413,8 @@ Box2d ResolveDocumentViewBox(svg::SVGDocument& document) {
 
 std::optional<Box2d> ResolveDocumentViewBoxForFrame(svg::SVGDocument& document, bool rendererBusy) {
   if (rendererBusy) {
-    // The viewport already owns the last complete document epoch. Returning nullopt tells
-    // updatePaneLayout to preserve it instead of blocking the UI thread on the worker's write
-    // guard. The next idle frame refreshes it from the live document.
+    // INVARIANT: Keep the last viewport geometry while the worker owns the document. Acquiring
+    // read access here could block the UI while the worker needs it for GPU progress.
     return std::nullopt;
   }
   return ResolveDocumentViewBox(document);
@@ -1534,14 +1464,8 @@ void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
 #endif
 }
 
-/// Rasterize every embedded UI icon in one batched pass before the first frame.
-///
-/// Each icon used to be rasterized lazily at its first draw, and each
-/// rasterization ends in a GPU-to-CPU readback. In a browser that readback is an
-/// asynchronous buffer mapping resolved from the frame loop, so the first frame
-/// paid several of them back to back and stalled for hundreds of milliseconds.
-/// Batching them collapses the set into a single readback taken before the UI
-/// starts drawing; the per-icon calls then hit the prewarmed cache.
+/// Warm the icon cache before the first UI frame. Batched capture requires one GPU readback;
+/// per-icon captures stall the browser frame on repeated asynchronous buffer mappings.
 void PrewarmEditorIcons() {
   std::vector<EmbeddedSvgIconRequest> requests;
   for (const auto& group : {ToolbarIconPrewarmRequests(), DisclosureChevronPrewarmRequests(),
@@ -1580,10 +1504,8 @@ void EditorShell::initializePresentationRenderers() {
       std::make_unique<FramebufferCheckerboardRenderer>(framebufferDevice);
   directDocumentRenderer_ = std::make_unique<svg::RendererGeode>(framebufferDevice);
   directOverlayRenderer_ = std::make_unique<svg::RendererGeode>(framebufferDevice);
-  // Embedded UI icons are rasterized on the UI thread. Borrow this existing
-  // UI-only renderer so icon startup creates neither another renderer nor a
-  // headless WebGPU device. The matching destructor reset runs before the
-  // unique_ptr is released.
+  // INVARIANT: Reuse the UI-owned renderer so prewarming does not open a headless device.
+  // The destructor clears the borrowed renderer before its owner releases it.
   ConfigureEmbeddedSvgIconRenderer(*directOverlayRenderer_);
 #else
   documentPresentationCompositor_ = std::make_unique<DocumentPresentationCompositor>();
@@ -1665,11 +1587,8 @@ void EditorShell::configureEditorFonts() {
   ImGuiIO& io = ImGui::GetIO();
   const gui::EditorWindowFonts& existingFonts = window_.editorFonts();
   if (existingFonts.complete()) {
-    // A window outlives its shells and can host one after another, in tests and
-    // document-replacement workflows. Re-adding fonts after the WGPU backend
-    // has uploaded the atlas clears its texture id, leaving the next draw with
-    // a null texture view. Reuse the window-owned context-local pointers
-    // without changing the fonts' ImGui debug names.
+    // INVARIANT: Reuse window-owned fonts across shells. Rebuilding an uploaded ImGui font atlas
+    // can leave the next WGPU draw with a null texture view.
     uiFontBold_ = existingFonts.uiBold;
     codeFont_ = existingFonts.code;
   } else {
@@ -1731,8 +1650,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       taskScheduler_(wasm::EditorWasmTaskSchedulerOptions()),
 #endif
 #if defined(DONNER_EDITOR_WHOLE_APP_WORKER) && defined(__EMSCRIPTEN__)
-      // C++ renderer state stays on its worker; browser GPU primitives dispatch to the app owner.
-      // Retained tiles remain GPU resident and share resource identities through that owner.
+      // INVARIANT: Dispatch browser GPU resource operations to the canvas owner. Retained tiles
+      // stay resident on its device while renderer state stays on the worker.
       renderCoordinator_(nullptr, &taskScheduler_),
 #elif defined(DONNER_EDITOR_WHOLE_APP_WORKER)
       renderCoordinator_(nullptr),
@@ -1760,7 +1679,6 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   configureClipboardCapability();
   layersPanel_.setToolSessionHooks({.isLive = [this] { return toolSessionOwnsKeyboard(); },
                                     .end = [this] { endLiveToolSession(); }});
-  // One presenter owns where document pixels land for the whole session.
   documentPresenter_ =
       std::make_unique<DocumentPresenter>([this](std::shared_ptr<const FramePresentation> frame) {
         installFramePresentation(std::move(frame));
@@ -1770,9 +1688,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   gBrowserOverlayStateRequest.store(0, std::memory_order_release);
   gBrowserOverlayControlEnabled.store(BrowserOverlayControlEnabledForTesting(),
                                       std::memory_order_release);
-  // The eyedropper switch is read every frame and caches its first answer. Take that answer here,
-  // before the first frame: the query waits for the main thread, and a frame-time wait can
-  // deadlock against a canvas snapshot that waits for this thread.
+  // INVARIANT: Cache the eyedropper switch before the first frame. Its synchronous page query
+  // can deadlock against a canvas snapshot waiting on the owner thread.
   (void)BrowserEyedropperControlEnabledForTesting();
   renderCoordinator_.renderWorker().setSampleThumbnailRendererCreationPlanForTesting(
       SampleThumbnailRendererCreationRequestForTesting(),
@@ -1796,13 +1713,12 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   configureSourceAutocomplete();
   configureEditorFonts();
   if (!app_.loadFromString(*initialSource)) {
-    // Keep the shell alive so the user can still edit/fix the file from the source pane.
+    // INVARIANT: Keep the shell available after a load failure so the source pane can repair the
+    // file.
   }
   assignInitialFilePathIfAllowed();
-  // Route the clean baseline through `textEditor_.getText()` so it matches
-  // what `syncDirtyFromSource` will later compare against. `TextBuffer`
-  // canonicalizes line endings (e.g. drops a trailing `\n`), so comparing
-  // against the raw file bytes would leave the dirty flag latched on.
+  // INVARIANT: Compare the canonicalized TextBuffer contents. Raw file line endings otherwise
+  // make a newly opened file appear edited.
   app_.setCleanSourceText(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
@@ -1813,16 +1729,13 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textures_.initialize();
   initializePresentationRenderers();
   PrewarmEditorIcons();
-  // Cursors are rasterized here, on the UI thread, so they use the UI thread's framebuffer device
-  // like the embedded icons above. The primary device belongs to the render worker.
+  // INVARIANT: Rasterize UI cursors on the framebuffer device. The worker owns the primary device.
   if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
     std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
   }
 
-  // On-demand render loop: the main thread sleeps in `window.waitEvents()` between user inputs, so
-  // the worker nudges it when a result finishes. Capture the constructor's externally-owned window
-  // directly, not `this`: EditorWindow is required to outlive EditorShell, and shutdown detaches
-  // then joins this callback before shell member teardown begins.
+  // INVARIANT: The sleeping host relies on a worker-result wake. The externally owned window
+  // outlives this shell and its callback is detached and joined before shell members tear down.
   gui::EditorWindow* const wakeWindow = &window_;
   renderCoordinator_.renderWorker().setWakeCallback([wakeWindow]() {
     wakeWindow->wakeEventLoop();
@@ -1855,8 +1768,8 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
     nativeMenu_.reset();
   }
 #endif
-  // UI GPU setup may suspend this owner in browser calls. Admit the raster thread only after
-  // that setup and its wake callback are ready, so the worker's device requests can progress.
+  // INVARIANT: Finish browser owner setup before starting the worker, whose device requests
+  // require that owner to make progress.
 #ifdef __EMSCRIPTEN__
   const bool workerStartedBeforeExplicitStart =
       renderCoordinator_.renderWorker().workerStartedForTesting();
@@ -1889,7 +1802,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
      nonNegativeBytes(heapAtStartup.arena) + nonNegativeBytes(heapAtStartup.hblkhd));
   // clang-format on
 #endif
-  // Background work runs one family at a time only when the foreground renderer is idle.
+  // INVARIANT: Foreground renders take priority and background jobs share one worker lane.
   queueBackgroundFontPreviews();
 }
 
@@ -1969,16 +1882,14 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     result = result.has_value() ? std::min(*result, clampedWakeSeconds) : clampedWakeSeconds;
   };
 
-  // Sample-picker thumbnails refused by an initializing worker runtime: poll
-  // back soon enough that the carousel fills in without a visible gap, slowly
-  // enough that a still-initializing runtime is not spun on.
+  // INVARIANT: Limit retries for a refused thumbnail so an initializing renderer cannot spin
+  // the event loop while visible carousel work still receives another attempt.
   if (sampleThumbnailRetryPending_) {
     constexpr float kSampleThumbnailRetryWakeSeconds = 0.05f;
     includeWake(kSampleThumbnailRetryWakeSeconds);
   }
   if (pendingNativeSavePath_.has_value()) {
-    // Worker/font completion posts its own wake; this bounded poll catches a missed wake
-    // without running the entire editor frame ten times a second while a save is waiting.
+    // INVARIANT: Bound missed-wake recovery without polling full frames while a save waits.
     includeWake(0.25f);
   }
   if (hasPendingMutationIdleWake()) {
@@ -1997,9 +1908,8 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   if (sourcePaneRevealProgress_ != (sourcePaneTargetVisible ? 1.0f : 0.0f)) {
     includeWake(1.0f / 60.0f);
   }
-  // Caret blink: wake at the next visibility flip while a text session is
-  // editing. The flip only re-pushes the caret chrome and recaptures the
-  // overlay snapshot; it never schedules a content render.
+  // INVARIANT: Blink wakes update local chrome only. A content render would put typing and
+  // selection behind unnecessary worker activity.
   if (activeTool_ == ToolId::Text) {
     includeWake(textTool_.nextCaretBlinkWakeSeconds());
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
@@ -2036,11 +1946,8 @@ EditorShell::~EditorShell() {
     ResetEmbeddedSvgIconRenderer(*directOverlayRenderer_);
   }
 #endif
-  // The worker borrows both the window wake target and FontCatalog. Detach/cancel/join it while
-  // those dependencies are still alive, before clearing the process-wide provider or allowing
-  // reverse-order member destruction to begin.
+  // INVARIANT: Join the worker while its borrowed window and FontCatalog are still alive.
   renderCoordinator_.renderWorker().shutdown();
-  // Detach our font catalog from the global default before it is destroyed.
   if (svg::FontManager::DefaultFontProvider() == &fontCatalog_) {
     svg::FontManager::SetDefaultFontProvider(nullptr);
   }
@@ -2240,9 +2147,8 @@ LayerInspectorStatusReadback EditorShell::layerInspectorStatusForReadback() cons
         readback.selectedPathDataAttribute = std::string(std::string_view(*pathData));
       }
       if (selected->type() == svg::ElementType::Text) {
-        // Concatenate direct text plus per-line <tspan> children so multi-line
-        // sessions read back as one string. Already inside withReadAccess, so
-        // read the children directly.
+        // INVARIANT: Read the direct text and per-line tspans together under the same document
+        // guard.
         std::string textContent(selected->cast<svg::SVGTextElement>().textContent());
         for (std::optional<svg::SVGElement> child = selected->firstChild(); child.has_value();
              child = child->nextSibling()) {
@@ -2368,8 +2274,8 @@ void EditorShell::moveReplayTextPointer(const EditorShellDocumentReplayInput& in
   if (rotatingFrame) {
     refreshAfterToolDrivenFlush();
   } else if (!selectingText) {
-    // Box creation and frame resize are local previews. The frame is pushed
-    // into overlay chrome later this frame; no DOM flush or rewrap is needed.
+    // INVARIANT: Keep the box gesture in local preview until release so its frames need no DOM
+    // access.
     window_.wakeEventLoop();
   }
 }
@@ -2413,18 +2319,14 @@ void EditorShell::releaseReplaySelectionPointer(const EditorShellDocumentReplayI
   if (!renderCoordinator_.renderWorker().isBusy()) {
     app_.flushFrame();
   } else if (previewBeforeRelease.has_value() && previewHadVisualChange) {
-    // Same wake obligation as the live-pointer release: a busy renderer defers
-    // the flush to the idle-frame mutation sweep, which only runs if the loop
-    // keeps ticking.
+    // INVARIANT: The idle-frame mutation sweep needs a wake when a busy worker defers release.
     window_.wakeEventLoop();
   }
   refreshSelectionAfterPointerInput();
 }
 
 void EditorShell::updateReplayToolPreview(const EditorShellDocumentReplayInput& input) {
-  // Tool hover preview for document-space input (replay and thin-client paths;
-  // the live editor computes the same thing from the ImGui pointer in
-  // renderRenderPane, which this later-queued input overrides).
+  // INVARIANT: Replay input arrives after live-pointer hover processing and must override it.
   const Tool* tool = toolObject(activeTool_);
   if (tool == nullptr || input.leftMouseDown) {
     return;
@@ -2438,8 +2340,6 @@ void EditorShell::updateReplayTextChrome() {
   if (textChromeMeasurementBlockedForReplay_) {
     return;
   }
-  // Text-editing chrome for document-space input, mirroring the live-pointer
-  // update in renderRenderPane.
   if (activeTool_ == ToolId::Text && textTool_.isDraggingBox()) {
     renderCoordinator_.setTextEditingChrome(std::nullopt);
     renderCoordinator_.setTextBoxDragPreview(
@@ -2623,8 +2523,8 @@ void EditorShell::requestNewDocument() {
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
   pendingSampleLoadId_.clear();
-  // The blank document supersedes the current document frame. Start cancellation in the click
-  // frame so the next UI frame can claim the DOM as soon as SVG traversal reaches a safe point.
+  // INVARIANT: Cancel obsolete work on the click frame so the next UI frame can acquire the DOM
+  // at the worker's next traversal cancellation point.
   cancelSampleThumbnailGeneration();
   renderCoordinator_.renderWorker().cancelInFlight();
   window_.wakeEventLoop();
@@ -2636,8 +2536,8 @@ void EditorShell::queuePendingSampleLoad(std::string sampleId) {
   pendingNewDocument_ = false;
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
-  // The selected sample supersedes the current document frame. Start cancellation in the click
-  // frame so the next UI frame can claim the DOM as soon as SVG traversal reaches a safe point.
+  // INVARIANT: Cancel obsolete work on the click frame so the selected sample can acquire the DOM
+  // at the worker's next traversal cancellation point.
   cancelSampleThumbnailGeneration();
   renderCoordinator_.renderWorker().cancelInFlight();
 }
@@ -2684,13 +2584,11 @@ void EditorShell::createPendingNewDocument() {
   pendingSampleLoadNeedsConfirmation_ = false;
   pendingSampleLoadDiscardConfirmed_ = false;
 #ifdef DONNER_EDITOR_WGPU
-  // The previous frame's direct callback has run, but remains installed until the next
-  // render-pane submission. Detach it before releasing presentation resources for the old
-  // document.
+  // INVARIANT: Detach the installed draw callback before releasing its old presentation resources.
   window_.setWgpuDirectRenderCallback({});
 #endif
-  // If the previous render is packaging a result after releasing the DOM, ensure that result is
-  // dropped instead of landing over the replacement document.
+  // INVARIANT: A previous render can still publish after releasing the DOM. Drop its result
+  // so it cannot cover the replacement.
   renderCoordinator_.renderWorker().cancelInFlight();
   std::string error;
   if (tryLoadSource(kNewDocumentSvg, std::nullopt, &error)) {
@@ -2717,27 +2615,26 @@ void EditorShell::applyPendingSampleDocument() {
   }
 
 #ifdef DONNER_EDITOR_WGPU
-  // The previous frame's direct callback has run, but remains installed until the next render-pane
-  // submission. Detach it before releasing presentation resources for the old document.
+  // INVARIANT: Detach the installed draw callback before releasing its old presentation resources.
   window_.setWgpuDirectRenderCallback({});
 #endif
-  // If the previous render is packaging a result after releasing the DOM, ensure that result is
-  // dropped instead of landing over the replacement document.
+  // INVARIANT: A previous render can still publish after releasing the DOM. Drop its result
+  // so it cannot cover the replacement.
   renderCoordinator_.renderWorker().cancelInFlight();
   std::string error;
   const auto sampleSource = sample->source.lease();
   if (tryLoadSource(sampleSource.text(), std::nullopt, &error)) {
     activeSampleId_ = sampleId;
-    // Test-only: a completion barrier a test requested holds only this sample's renders. The
-    // previous document's render was cancelled above, so it cannot be the one held.
+    // INVARIANT: Arm the test barrier after cancellation so it can hold only the new sample's
+    // result.
     RenderWorker::armRequestedCompletionBarrierForTesting();
 #ifdef __EMSCRIPTEN__
     PublishActiveSampleId(activeSampleId_.c_str());
 #endif
     samplePresentationPending_ = true;
     showSamplePicker_ = true;
-    // The picker click runs after the render pane has already laid out this frame. Defer the first
-    // sample request until the next frame has fitted the new intrinsic viewBox.
+    // INVARIANT: The sample click follows layout. Its first raster must wait for the next layout
+    // to fit the new viewBox.
     requestRenderAtEndOfFrame_ = false;
   } else {
     showSamplePicker_ = true;
@@ -2909,8 +2806,8 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   }
 
   app_.setCurrentFilePath(std::string(path));
-  // The document now has a real backing path; drop any sample identity so the
-  // picker highlight and published active-sample id do not go stale.
+  // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
+  // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
   app_.setCleanSourceText(textEditor_.getText());
   documentSyncController_.resetForLoadedDocument(textEditor_.getText());
@@ -2936,8 +2833,6 @@ void EditorShell::requestExportViewportSvg(bool includeOverlay, std::string erro
   }
   pendingNativeSavePath_.reset();
   saveTarget_ = includeOverlay ? SaveTarget::ViewportWithOverlay : SaveTarget::Viewport;
-  // Default export filename: "<stem>_viewport.svg" beside the source document,
-  // or "untitled_viewport.svg" for documents with no path.
   std::string defaultPath;
   if (app_.currentFilePath().has_value()) {
     const std::filesystem::path sourcePath(*app_.currentFilePath());
@@ -2974,8 +2869,6 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
   }
 
   const ViewportState& viewport = interactionController_.viewport();
-  // The render pane content rect in screen (CSS) pixels, derived from the
-  // viewport's pane origin/size. ViewportState is the sole crop/scale source.
   const Vector2d paneOrigin = viewport.paneOrigin;
   const Vector2d paneSize = viewport.paneSize;
   const Recti renderPaneRect(Vector2i(static_cast<int>(std::lround(paneOrigin.x)),
@@ -2987,10 +2880,8 @@ std::optional<std::string> EditorShell::prepareViewportExportSource(std::string*
   options.transparentBackground = true;
   options.includeSelectionOverlay = saveTarget_ == SaveTarget::ViewportWithOverlay;
 
-  // Capture the overlay snapshot at export time so the serialized chrome samples
-  // the same selection state the editor currently displays - it cannot be a
-  // frame behind. Mirrors how `OverlayRenderer::drawChrome(renderer, editor)`
-  // derives the transform + selection for the live chrome.
+  // INVARIANT: Snapshot selection chrome at export so the exported viewport reflects the current
+  // selection instead of the previous frame's overlay.
   std::optional<SelectionChromeSnapshot> overlaySnapshot;
   if (saveTarget_ == SaveTarget::ViewportWithOverlay) {
     const Transform2d canvasFromDocument = app_.document().document().canvasFromDocumentTransform();
@@ -3848,7 +3739,8 @@ void EditorShell::serviceNativeDialogs() {
     return;
   }
   if (!nativeDialogs_.available()) {
-    return;  // Remaining platforms use the in-editor open/save modal.
+    // INVARIANT: Leave the request queued for the in-editor fallback modal.
+    return;
   }
 
   if (dialogPresenter_.openFileModalRequested()) {
@@ -3866,8 +3758,6 @@ void EditorShell::serviceNativeDialogs() {
     if (chosen.has_value()) {
       std::string error;
       if (!tryOpenPath(*chosen, &error)) {
-        // Surface the failure through the in-editor modal, pre-filled so the
-        // user can retry or correct the path.
         dialogPresenter_.requestOpenFile(std::make_optional(*chosen));
         dialogPresenter_.setOpenFileError(std::move(error));
       }
@@ -3917,8 +3807,8 @@ void EditorShell::updateWindowTitle() {
                                       .documentName = std::move(documentName),
                                       .edited = app_.isDirty()};
 
-  // On platforms with native title-bar chrome (macOS) the edited "dot" and
-  // proxy icon are shown by the OS, so keep them out of the title text.
+  // INVARIANT: Native title bars own the dirty marker and proxy icon. Duplicating them in the
+  // title string misrepresents the platform's document state.
   const bool nativeChrome = NativeWindowChromeAvailable();
   std::string title = ComposeWindowTitle(chromeState, /*showEditedDotInText=*/!nativeChrome);
   if (sessionRecordingStart_) {
@@ -4070,16 +3960,12 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
     textEditor_.selectAll();
   }
   if (menuActions.selectAllCanvas) {
-    // Same canonical canvas Select-All path as the Cmd+A shortcut.
     selectAllCanvasElements();
   }
   if (menuActions.deselectAll) {
-    // Source/XML pane focused: collapse the text selection to the caret, mirroring the
-    // focus-aware Cmd+Shift+A shortcut.
     textEditor_.clearSelection();
   }
   if (menuActions.deselectAllCanvas) {
-    // Same canonical clear path as the Cmd+Shift+A shortcut and Escape.
     app_.clearSelection();
   }
   applyZoomActions(menuActions);
@@ -4093,20 +3979,14 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
                              &geometryDebugOverlay_, &compositorTileOverlay_,
                              &compositedRenderingMode_);
   if (compositedRenderingMode_ != compositedRenderingModeBeforeMenu) {
-    // Push the new mode to the worker and post a render; the worker tears
-    // down or reconstructs the compositor at the start of that iteration.
     renderCoordinator_.renderWorker().setCompositedRenderingMode(compositedRenderingMode_);
-    // Reconstruction restarts compositor tile generations, so a refreshed
-    // tile can arrive carrying an id+generation the texture cache has already
-    // seen with different pixels. Drop uploaded textures the same way a
-    // document load does.
+    // INVARIANT: Reconstruction can reuse a tile id and generation with different pixels. Drop
+    // the previous uploads so the texture cache cannot present the stale tile.
     textures_.resetComposited();
     renderCoordinator_.requestPresentationRefresh();
     requestRenderAtEndOfFrame_ = true;
   }
   applyOverlayStateChanges(compositorTileOverlayBeforeMenu, geometryDebugOverlayBeforeMenu);
-  // DockSpace layout controls: toggle the lock or request a rebuild of the
-  // default layout. renderDockSpaceHost consumes the reset request next frame.
   if (menuActions.toggleLayoutLock) {
     dockLayoutLocked_ = !dockLayoutLocked_;
     window_.wakeEventLoop();
@@ -4132,24 +4012,16 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
 void EditorShell::applyOverlayStateChanges(bool compositorTileOverlayBefore,
                                            bool geometryDebugOverlayBefore) {
   if (geometryDebugOverlay_ != geometryDebugOverlayBefore) {
-    // Push the new overlay state to the worker and post a render. Geometry
-    // debug uses a flat full-document pass while enabled; disabling it resets
-    // that state and restores normal retained selection promotion.
     renderCoordinator_.renderWorker().setGeometryDebugOverlayEnabled(geometryDebugOverlay_);
-    // A composited tile's uploaded texture is keyed on the document frame version, on the
-    // assumption that identical version plus identical dimensions means identical pixels. This
-    // toggle breaks that assumption: it repaints the same document version with a renderer-side
-    // wireframe pass, so the refreshed full-canvas tile arrives with an identity the cache has
-    // already seen and the stale pre-toggle texture keeps being presented. Drop the uploaded
-    // textures the same way a document load does, so the next render's pixels are the ones that
-    // reach the canvas.
+    // INVARIANT: Geometry debug repaints the same document version. The refreshed full-canvas tile
+    // can reuse its cache key, so old uploads would hide the change.
     textures_.resetComposited();
     renderCoordinator_.requestPresentationRefresh();
     requestRenderAtEndOfFrame_ = true;
   }
   if (compositorTileOverlay_ && compositorTileOverlay_ != compositorTileOverlayBefore) {
-    // The first direct-surface frame can land before deferred compositor cache warmup. Request one
-    // metadata-publishing frame so the UI-side overlay has tile geometry to draw.
+    // INVARIANT: The first direct frame can precede deferred tile metadata. Request another frame
+    // so the compositor overlay can draw once that metadata exists.
     renderCoordinator_.requestPresentationRefresh();
     requestRenderAtEndOfFrame_ = true;
   }
@@ -4227,8 +4099,8 @@ void EditorShell::applyZoomActions(const MenuBarActions& actions) {
     }
   }
   if (actions.zoomToFit) {
-    // Fitting needs the render pane's content region, which is only known once the pane lays out;
-    // the geometry seeded before shortcuts run still includes the pane's window padding.
+    // INVARIANT: Fit after the render pane lays out. The geometry available to the shortcut still
+    // includes window padding.
     zoomToFitPending_ = true;
     requestRenderAtEndOfFrame_ = true;
     window_.wakeEventLoop();
@@ -4266,11 +4138,8 @@ void EditorShell::handleGlobalShortcuts() {
   publishEyedropperShortcutProbeIfEnabled(anyPopupOpen, sourcePaneFocused);
 #endif
 
-  // An in-canvas text editing session captures the keyboard: typing, caret
-  // movement, style toggles, and Escape all act on the session, and no
-  // global shortcut may fire underneath it (Backspace would otherwise
-  // delete the text element being edited). An active ImGui text widget
-  // (e.g. the inspector's font fields) keeps its own keyboard focus.
+  // INVARIANT: In-canvas text editing consumes global editing shortcuts; otherwise Backspace
+  // can delete the element being edited. An active ImGui text field retains its own focus.
   if (activeTool_ == ToolId::Text && textTool_.isEditing() && !anyPopupOpen && !sourcePaneFocused &&
       !ImGui::GetIO().WantTextInput) {
     handleTextEditingKeyboard();
@@ -4279,7 +4148,6 @@ void EditorShell::handleGlobalShortcuts() {
 
   handleFileShortcuts(anyPopupOpen, cmd, shift);
 
-  // Active inspector fields own editing shortcuts, including select-all, clipboard, and undo.
   if (ImGui::GetIO().WantTextInput && !sourcePaneFocused) {
     return;
   }
@@ -4296,8 +4164,6 @@ void EditorShell::handleGlobalShortcuts() {
                           ImGui::IsKeyPressed(ImGuiKey_KeypadAdd, /*repeat=*/false);
     const bool decrease = ImGui::IsKeyPressed(ImGuiKey_Minus, /*repeat=*/false) ||
                           ImGui::IsKeyPressed(ImGuiKey_KeypadSubtract, /*repeat=*/false);
-    // Cmd+0 fits and Cmd+1 shows actual size, as in Illustrator. In the source pane Cmd+0 resets
-    // the font size instead.
     const bool pressedZero = ImGui::IsKeyPressed(ImGuiKey_0, /*repeat=*/false);
     const bool pressedOne = ImGui::IsKeyPressed(ImGuiKey_1, /*repeat=*/false);
     if (sourcePaneFocused) {
@@ -4313,10 +4179,6 @@ void EditorShell::handleGlobalShortcuts() {
     applyZoomActions(zoomActions);
   }
 
-  // Paint-order (z-order) shortcuts on the selected element: Cmd+] forward,
-  // Cmd+[ backward, Cmd+Shift+] to front, Cmd+Shift+[ to back. The reorder is a
-  // DOM move; the structured-editing reflection rewrites the source, and the
-  // main-loop flush records the undo entry.
   if (!sourcePaneFocused && !anyPopupOpen && cmd) {
     if (ImGui::IsKeyPressed(ImGuiKey_RightBracket, /*repeat=*/false)) {
       std::ignore = app_.reorderSelectedElement(shift ? EditorApp::ZOrder::BringToFront
@@ -4351,8 +4213,6 @@ void EditorShell::handleGlobalShortcuts() {
 
   if (!anyPopupOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false) &&
       activeTool_ == ToolId::Text) {
-    // Escape commits the in-canvas text session (an empty session deletes the
-    // element) and returns to Select.
     if (textTool_.commit(app_)) {
       refreshAfterToolDrivenFlush();
     }
@@ -4368,11 +4228,6 @@ void EditorShell::handleGlobalShortcuts() {
     }
   }
 
-  // Cmd+A ("Select All") is focus-aware. When the source pane owns keyboard focus it selects all
-  // text in the XML editor; otherwise it selects every selectable canvas element via the same
-  // setSelection() path normal canvas selection uses (so the canvas highlight, source-pane sync,
-  // and overlay all update together). The absence of Shift keeps both branches distinct from the
-  // Cmd+Shift+A "Deselect All" chord below.
   const bool pressedA = ImGui::IsKeyPressed(ImGuiKey_A, /*repeat=*/false);
   if (CanSelectAllFromSourcePaneShortcut(pressedA, cmd, shift, anyPopupOpen, sourcePaneFocused)) {
     textEditor_.selectAll();
@@ -4382,11 +4237,6 @@ void EditorShell::handleGlobalShortcuts() {
     selectAllCanvasElements();
   }
 
-  // Cmd+Shift+A ("Deselect All") is focus-aware too. When the source pane owns keyboard focus it
-  // collapses the text selection to the caret; otherwise it clears the canvas selection through the
-  // same canonical clear path Escape uses (clearSelection() == setSelection(nullopt)) so the canvas
-  // highlight, source-pane sync, and overlay all update together. The Shift requirement keeps both
-  // branches distinct from a plain Cmd+A.
   if (CanDeselectAllFromSourcePaneShortcut(pressedA, cmd, shift, anyPopupOpen, sourcePaneFocused)) {
     textEditor_.clearSelection();
   } else if (CanDeselectAllFromCanvasShortcut(pressedA, cmd, shift, app_.hasSelection(),
@@ -4394,9 +4244,8 @@ void EditorShell::handleGlobalShortcuts() {
     app_.clearSelection();
   }
 
-  // Shape clipboard shortcuts route through the canvas selection only when the
-  // source pane is not focused - the text editor owns Cmd+X/C/V while it has
-  // keyboard focus. Cmd+F is Paste in Front (exact-position duplication).
+  // INVARIANT: The source editor owns clipboard shortcuts while it has focus; routing them to
+  // canvas selection could mutate artwork instead of source text.
   if (!sourcePaneFocused && !anyPopupOpen && cmd && !shift) {
     if (ImGui::IsKeyPressed(ImGuiKey_X, /*repeat=*/false)) {
       cutSelectedShapesToClipboard();
@@ -4469,9 +4318,6 @@ void EditorShell::selectAllCanvasElements() {
   if (!app_.hasDocument()) {
     return;
   }
-  // Route through the same setSelection() path normal selection uses so the canvas highlight,
-  // source-pane sync, and overlay all update together. The selectable set is the canonical
-  // marquee/Select-All set (every selectable geometry element in the document).
   selectTool_.setDirectSelection(activeTool_ == ToolId::DirectSelect);
   std::vector<svg::SVGElement> targets;
   for (const auto& element : app_.selectableElements()) {
@@ -4499,17 +4345,13 @@ void EditorShell::cutSelectedShapesToClipboard() {
   if (!app_.hasDocument() || !app_.hasSelection() || shapeClipboard_ == nullptr) {
     return;
   }
-  // Copy first; only delete if the copy captured something serializable so a
-  // failed copy never silently destroys the selection.
+  // INVARIANT: Delete only after serialization succeeds. A failed Cut must preserve the artwork.
   std::optional<ShapeClipboardPayload> payload =
       copySelectionToPayload(app_.document().document(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
   shapeClipboard_->setText(payload->toClipboardText());
-  // `deleteSelectionWithUndo` records its own single source-level undo entry and
-  // clears the selection, which is exactly the Cut contract (Copy + Delete as
-  // one undoable step from the user's perspective).
   std::ignore = app_.deleteSelectionWithUndo();
 }
 
@@ -4528,7 +4370,6 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     return;
   }
 
-  // A single selected group/svg is the preferred default-paste parent.
   std::optional<svg::SVGElement> selectedGroup;
   if (!inFront && app_.selectedElements().size() == 1u) {
     const svg::SVGElement& only = app_.selectedElements().front();
@@ -4563,10 +4404,8 @@ bool EditorShell::formatBarShouldShow() const {
     const bool snapshotShowsBar =
         formatBarSnapshotSelection_ == selection.front() && formatBarSelectionSnapshot_.visible;
     if (auto access = app_.document().document().tryReadAccess(); access.has_value()) {
-      // Match refreshFormatBarSnapshot: the bar shows once the text has a
-      // computed style, and keeps showing its snapshot while an edit has
-      // dropped that style until the next render, so the region the bar
-      // reserves for input is always the region it draws.
+      // INVARIANT: While style is invalidated, use the same toolbar snapshot for input as for
+      // drawing. Otherwise a second click can fall through the visible bar.
       hasSingleTextSelection =
           selection.front().type() == svg::ElementType::Text &&
           (selection.front().computedStyleIfPresent() != nullptr || snapshotShowsBar);
@@ -4583,9 +4422,8 @@ void EditorShell::refreshFormatBarSnapshot(const std::optional<svg::SVGElement>&
     formatBarSnapshotSelection_ = singleSelection;
     formatBarSelectionSnapshot_ = {};
   } else if (auto access = app_.document().document().tryReadAccess(); access.has_value()) {
-    // Read the style the renderer already computed: computing it here would
-    // need write access, which this read scope cannot provide. Until a
-    // just-selected text has a computed style, keep the previous snapshot.
+    // INVARIANT: A read guard cannot recompute styles. Keep the prior toolbar snapshot until the
+    // renderer supplies the missing style.
     const bool isText = singleSelection->type() == svg::ElementType::Text;
     const svg::PropertyRegistry* style =
         isText ? singleSelection->computedStyleIfPresent() : nullptr;
@@ -4621,8 +4459,8 @@ FormatBarState EditorShell::computeFormatBarState() {
     state.underline = activeStyle.underline;
   }
 
-  // Preview bitmaps are generated by the low-priority render worker and kept
-  // outside ImGui's atlas so the atlas stays unchanged after backend upload.
+  // INVARIANT: Keep previews outside the font atlas; modifying it after upload invalidates its
+  // texture.
   state.boldToggleFont = uiFontBold_;
   state.families = BuildFormatBarFamilies(
       fontCatalog().families(),
@@ -4668,10 +4506,6 @@ void EditorShell::applyFormatBarActions(const FormatBarState& state,
   }
   const bool editing = activeTool_ == ToolId::Text && textTool_.isEditing();
 
-  // Bold/Italic/Underline during an active editing session route to the
-  // TextTool style toggles (they add/remove the attribute and flush). Family
-  // and size, plus the selection-only B/I/U path, route to the attribute-write
-  // seam shared with the Text inspector.
   bool changed = editing && applyTextEditingFormatToggles(actions);
 
   std::optional<std::string> sourceBeforeSelectionEdit;
@@ -4748,7 +4582,7 @@ void EditorShell::convertSelectedTextToOutlines() {
     return;
   }
 
-  // Build every conversion before applying authored-tree mutations.
+  // INVARIANT: Finish all conversions before editing the authored tree to avoid partial conversion.
   struct PlannedConversion {
     svg::SVGElement text;
     svg::SVGElement parent;
@@ -4772,11 +4606,8 @@ void EditorShell::convertSelectedTextToOutlines() {
     });
   }
 
-  // Build each replacement subtree while it is detached. The queued replace
-  // inserts the entire group under one structural budget check and deletes
-  // the source <text> only after that insertion succeeds. Successful edits
-  // emit source deltas and preserve unrelated entity identity; an exceptional
-  // failed rollback may reparse the original source as a fail-safe.
+  // INVARIANT: Insert a detached replacement under one structural budget check before removing
+  // its source text. A failed insertion must leave the source element intact.
   std::vector<EditorCommand::ElementReplacement> commandReplacements;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> selectionReplacements;
   commandReplacements.reserve(planned.size());
@@ -4791,16 +4622,14 @@ void EditorShell::convertSelectedTextToOutlines() {
   }
   app_.applyMutation(EditorCommand::ReplaceElementsCommand(std::move(commandReplacements)));
 
-  // Record one undo entry spanning the whole conversion once the queued edits
-  // flush, mirroring the deferred source-edit undo used by the pen and text
-  // authoring sessions.
   app_.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
                                            sourceBefore);
   app_.selectReplacementsAfterNextFlush(std::move(selectionReplacements));
 }
 
 void EditorShell::requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync) {
-  // Incremental source edits update the DOM directly, bypassing the queued flush render request.
+  // INVARIANT: Direct source edits bypass the queued mutation flush and need their own render
+  // request.
   if (app_.document().currentFrameVersion() != documentVersionBeforeTextSync &&
       !app_.document().lastParseError().has_value()) {
     requestRenderAtEndOfFrame_ |= !showSamplePicker_ || samplePresentationPending_;
@@ -4926,8 +4755,8 @@ void EditorShell::renderSourcePane(float paneOriginX, float paneOriginY, float p
   ImGui::SetNextWindowPos(ImVec2(paneOriginX, paneOriginY), ImGuiCond_Always);
   ImGui::SetNextWindowSize(ImVec2(paneWidth, paneHeight), ImGuiCond_Always);
   ImGui::Begin("Source", nullptr, kPaneFlags);
-  // TextEditor owns the canonical, edit-remapped diagnostic ranges used for both inline
-  // highlighting and panel activation. The controller snapshot remains parse-revision evidence.
+  // INVARIANT: Use edit-remapped diagnostic ranges for clicks and highlights. The controller's
+  // ranges belong to the old parse revision after a source edit.
   const auto& diagnostics = textEditor_.sourceDiagnostics();
   const float availableHeight = ImGui::GetContentRegionAvail().y;
   const float diagnosticsHeight = diagnostics.empty()
@@ -5006,11 +4835,9 @@ Box2d EditorShell::canvasFitScreenRect() const {
   const Box2d palette = toolPaletteScreenRect(
       ImVec2(static_cast<float>(viewport.paneOrigin.x), static_cast<float>(viewport.paneOrigin.y)),
       ImVec2(static_cast<float>(viewport.paneSize.x), static_cast<float>(viewport.paneSize.y)));
-  // Keep the fitted artboard clear of the palette floating over the top of the canvas.
   const double top = std::max(pane.topLeft.y + kCanvasFitMarginPx,
                               palette.bottomRight.y + kCanvasFitToolPaletteGapPx);
   Vector2d bottomRight = pane.bottomRight - Vector2d(kCanvasFitMarginPx, kCanvasFitMarginPx);
-  // The compact touch layout's floating panel covers the right or bottom edge of the canvas.
   if (const std::optional<Box2d> panel = compactPanelScreenRect()) {
     if (adaptiveUiLayout_.panelPlacement == CompactPanelPlacement::Right) {
       bottomRight.x = std::min(bottomRight.x, panel->topLeft.x - kCanvasFitMarginPx);
@@ -5046,9 +4873,8 @@ std::optional<Entity> EditorShell::toolbarPaintSelectionIdentity(
   }
 
   if (rendererBusy) {
-    // The render worker may be traversing or rebuilding the shared registry. Reuse the stable
-    // identity captured before handoff instead of resolving an ElementAnchor against that registry
-    // from the UI thread.
+    // INVARIANT: Reuse the captured element identity while the worker can rebuild the registry.
+    // Resolving its anchor would read registry state concurrently.
     return toolbarPaintSnapshotDocument_ == currentPaintDocument ? toolbarPaintSnapshotSelection_
                                                                  : std::nullopt;
   }
@@ -5181,13 +5007,11 @@ void EditorShell::cancelToolGestures() {
 }
 
 void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen, bool commandDown) {
-  // Single-key tool shortcuts fire only without Option or Command held.
   if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
     return;
   }
   handlePaintShortcuts();
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
-    // Shortcuts are letters A to Z (enforced at compile time in ToolDescriptor.h).
     if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + (descriptor.shortcut - 'A')),
                             /*repeat=*/false)) {
       activateTool(descriptor.id);
@@ -5471,7 +5295,7 @@ ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool
       sourceForRanges = std::string_view(editorSource);
     }
   }
-  // Keep paint snapshots stable throughout gestures and Preview, without reading worker-owned DOM.
+  // INVARIANT: Reuse paint snapshots during gestures and Preview to avoid worker-owned DOM reads.
   if (interactionState.refreshPaintSnapshot) {
     ToolbarPaintState paintState = ToolbarPaintStateForApp(app_, sourceForRanges);
     toolbarPaintSnapshot_ = std::make_unique<ToolbarPaintState>(paintState);
@@ -5535,7 +5359,7 @@ void EditorShell::setActivePaintNone() {
 bool EditorShell::clearSelectionPaint(bool fill) {
   std::string label = fill ? "Set fill to none" : "Set stroke to none";
   if (app_.document().hasPendingMutations()) {
-    // Queued edits are not applied yet, so the paint cannot be classified; set the style directly.
+    // INVARIANT: Queued edits make the current paint classification stale.
     std::string sourceBefore(app_.document().document().source());
     if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
       app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
@@ -5545,7 +5369,7 @@ bool EditorShell::clearSelectionPaint(bool fill) {
     }
     return true;
   }
-  // Through the paint editing module, so a gradient that loses its last user is removed.
+  // INVARIANT: The paint editor checks for pins and remaining users before deleting a gradient.
   app_.beginUndoGesture(std::move(label));
   const PaintEditResult result =
       SetPaintType(app_, fill ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
@@ -5669,7 +5493,7 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   const ImVec2 mouse = ImGui::GetMousePos();
   const FillStrokeWidgetLayout layout = ComputeFillStrokeWidgetLayout(min, max);
   const bool fillIsActive = activePaintTarget_ == PaintTarget::Fill;
-  // Worker availability gates mutation, not the brightness of persistent toolbar chrome.
+  // INVARIANT: Worker busy state gates mutation, so it must not flicker persistent toolbar chrome.
   DrawFillStrokeWidget(ImGui::GetWindowDrawList(), layout, paintState, fillIsActive,
                        canSelectPaint);
 
@@ -5689,12 +5513,12 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   const bool fillPopupOpen = renderToolbarPaintPopup(PaintTarget::Fill, paintState.fill);
   const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
   if (!fillPopupOpen && !strokePopupOpen) {
-    // A popup closed mid-gesture, for example by Escape, still records its single undo entry.
+    // INVARIANT: Closing mid-gesture must finish the open undo gesture.
     if (paintPopup_.continuousEditOpen() || paintPopup_.continuousEditDropped() ||
         paintPopup_.draggingStop()) {
       endPaintPopupGestures();
     }
-    // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.
+    // INVARIANT: Deferred edits belong to this popup and must not replay when it reopens.
     deferredPaintPopupEdits_.clear();
     paintPopupNotice_.clear();
     paintPopupReadKey_.reset();
@@ -5766,8 +5590,7 @@ bool EditorShell::renderToolButton(ToolId tool, const ToolbarSlotDescriptor& slo
   const ToolDescriptor& descriptor = DescriptorForTool(tool);
   const bool selected = activeTool_ == tool;
   if (selected) {
-    // Selected tool reads as accent-at-22%-fill (not a solid accent fill) so
-    // the tool-icon mask stays legible; an accent stroke is added below.
+    // INVARIANT: Preserve contrast with the tool glyph by using a translucent selection fill.
     ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
     fill.w = theme.selectionFillAlpha;
     ImVec4 fillActive = fill;
@@ -5779,8 +5602,6 @@ bool EditorShell::renderToolButton(ToolId tool, const ToolbarSlotDescriptor& slo
   const bool pressed =
       ImGui::Button(std::string(slot.buttonId).c_str(),
                     ImVec2(adaptiveUiLayout_.toolButtonSize, adaptiveUiLayout_.toolButtonSize));
-  // The icon preserves its authored black core and white halo. The selected
-  // tool gets an accent stroke on top, routed through the theme.
   DrawToolbarIcon(descriptor.icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
                   theme.textPrimary, icons);
   if (selected) {
@@ -5812,9 +5633,7 @@ void EditorShell::renderToolbarSlot(const ToolbarSlotDescriptor& slot,
 }
 
 ToolbarIconTextureProvider EditorShell::toolbarIconTextureProvider() {
-  // Toolbar icons are Donner-rendered two-tone SVGs (art/*_icon.svg), uploaded once to a
-  // persistent texture cache. Their black core and white halo match the OS cursors and stay
-  // legible on every button state.
+  // INVARIANT: Preserve both SVG icon tones for contrast on every button background.
   return [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
     const GlTextureCache::ThumbnailTextureView uploaded =
         toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
@@ -5937,10 +5756,6 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
 
   SelectionTransformHandleIntent hoverTransformIntent;
   if (penToolActive && !rotateCursorLocked && toolEligible) {
-    // Contextual pen cursor: whatever the click under the pointer would
-    // actually do. Grabbing an existing anchor or control point is a different
-    // gesture from placing a new point, so it gets the anchor-point cursor
-    // rather than a nib.
     MouseModifiers hoverModifiers;
     hoverModifiers.shift = ImGui::GetIO().KeyShift;
     hoverModifiers.option = ImGui::GetIO().KeyAlt;
@@ -5969,9 +5784,6 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
                                                          /*includeRotate=*/!ImGui::GetIO().KeyShift,
                                                          pointerHitTestPixelsPerDocUnit);
     if (hoverTransformIntent.kind != SelectionTransformHandleKind::None) {
-      // Custom cursors over the selection handles: rotate glyph on a rotate
-      // handle, scale glyph on a resize handle; fall back to ImGui's built-in
-      // cursor only if the custom one can't be applied.
       const bool appliedCustomHandleCursor =
           hoverTransformIntent.kind == SelectionTransformHandleKind::Rotate
               ? rotateCursorSet_.setRotateCursor(hoverTransformIntent.corner)
@@ -5987,16 +5799,12 @@ SelectionTransformHandleIntent EditorShell::updateRenderPaneToolCursor(
       }
     } else if (rotateCursorSet_.setCursor(
                    DescriptorForTool(activeTool_).defaultCursor.value_or(EditorCursor::Select))) {
-      // Custom arrow (no tail) over empty canvas in the select tool.
       SetImGuiOsCursorManagementEnabled(false);
     } else {
       rotateCursorSet_.clearIfActive();
       SetImGuiOsCursorManagementEnabled(true);
     }
   } else if (textToolActive && !rotateCursorLocked && toolEligible) {
-    // Text-tool cursor feedback: resize/rotate cursors over the session
-    // frame's handles (held through an active frame gesture), and the
-    // I-beam everywhere else on the canvas.
     SelectionTransformHandleIntent textFrameIntent;
     if (textTool_.isAdjustingFrame()) {
       textFrameIntent.kind = textTool_.isRotatingFrame() ? SelectionTransformHandleKind::Rotate
@@ -6082,8 +5890,8 @@ bool EditorShell::tryBufferedSelectionRedrag(const BufferedClickIntent& intent,
                                            redragBoundsDoc, redragOccludingBoundsDoc);
   if (!tookFastRedrag && intent.selectDragIntent && documentWriteAvailable &&
       intent.redragEligible) {
-    // Once the held pointer actually moves, give the current selection priority over broad
-    // later-painted AABBs. A click without movement reaches idle hit-testing below instead.
+    // INVARIANT: A held drag of selected artwork keeps priority over broader later-painted bounds.
+    // An un-moved click still reaches normal hit testing.
     tookFastRedrag = selectTool_.tryStartRedragOnSelected(app_, pendingClick.documentPoint,
                                                           pendingClick.modifiers, redragBoundsDoc,
                                                           std::span<const Box2d>());
@@ -6128,10 +5936,8 @@ void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolA
   } else if (textToolActive) {
     textTool_.onMouseDown(app_, pendingClick.documentPoint, pendingClick.modifiers);
     if (!leftMouseDown) {
-      // Click already released: finish the gesture (double-click opens
-      // a point-text session; a plain click on empty canvas is a
-      // no-op). The tool flushes internally, so refresh the
-      // presentation directly instead of through the queued-flush helper.
+      // INVARIANT: The text tool has already flushed this released gesture, so its presentation
+      // needs a direct refresh instead of waiting for queued mutations.
       textTool_.onMouseUp(app_, pendingClick.documentPoint);
       refreshAfterToolDrivenFlush();
     }
@@ -6169,9 +5975,7 @@ void EditorShell::dispatchIdleBufferedClick(bool selectToolActive, bool penToolA
       break;
 
     case PendingClickIdleAction::WaitForMarqueeIntent:
-      // Keep the click buffered until mouse-up selects, pointer movement starts marquee, or
-      // the hold delay above starts marquee. This prevents full-canvas/background elements
-      // from being selected just because the user is preparing a marquee drag.
+      // INVARIANT: Early hit testing can select a background element before a marquee starts.
       break;
 
     case PendingClickIdleAction::DispatchSlowPath: {
@@ -6249,9 +6053,8 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
   if (selectTool_.isDragging() || selectTool_.isMarqueeing()) {
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !spaceHeld) {
       const ImVec2 currentScreen = ImGui::GetMousePos();
-      // Local drag state is UI-thread owned and feeds composited presentation directly, so keep it
-      // moving while the render worker is busy. DOM writes are queued and coalesced until the
-      // worker releases the document.
+      // INVARIANT: Update composited drag feedback on the UI thread and queue DOM edits while the
+      // render worker owns the document. Waiting for the worker would stall the pointer feedback.
       if (ShouldPostDragMove<ImVec2>(currentScreen, lastPostedScreenPoint_,
                                      /*pendingFrameInFlight=*/false)) {
         selectTool_.onMouseMove(app_, screenToDocument(currentScreen), /*buttonHeld=*/true,
@@ -6261,7 +6064,8 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
       }
     }
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-      // Commit the release coordinates before freezing the settling pose and undo snapshot.
+      // INVARIANT: The release coordinate can be newer than the last drag frame. Record it before
+      // freezing the settling pose and undo snapshot.
       selectTool_.onMouseMove(app_, screenToDocument(ImGui::GetMousePos()), !spaceHeld, modifiers);
       const auto previewBeforeRelease = selectTool_.activeDragPreview();
       const bool previewHadVisualChange = selectTool_.dragHasVisualChange();
@@ -6281,11 +6085,8 @@ void EditorShell::updateRenderPaneSelectionDrag(bool spaceHeld,
           renderCoordinator_.refreshSelectionBoundsCache(app_);
           renderCoordinator_.requestSelectionGeometryRefresh();
         } else if (previewHadVisualChange) {
-          // The release's flush could not run this frame because the renderer was
-          // mid-render. Keep requesting frames so the idle-frame mutation sweep
-          // picks the release up when the worker completes; without the wake the
-          // demand-driven loop parks with the release un-rendered until the next
-          // input arrives.
+          // INVARIANT: If a busy renderer defers a release flush, keep a wake pending so an idle
+          // frame can present the released geometry without further input.
           window_.wakeEventLoop();
         }
       } else if (!renderCoordinator_.renderWorker().isBusy()) {
@@ -6301,10 +6102,6 @@ void EditorShell::updateRenderPaneTextPointer(bool spaceHeld) {
     return interactionController_.viewport().screenToDocument(
         Vector2d(screenPoint.x, screenPoint.y));
   };
-  // Text-tool live pointer path: the pending-click buffer delivers the
-  // mousedown (starting the box drag or a frame handle gesture), but the
-  // drag extension and the release come from the live ImGui pointer, exactly
-  // like the pen tool's anchor drag below.
   if (activeTool_ == ToolId::Text &&
       (textTool_.isDraggingBox() || textTool_.isAdjustingFrame() || textTool_.isSelectingText())) {
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left) && !spaceHeld) {
@@ -6345,8 +6142,6 @@ void EditorShell::releasePenPointer(const Vector2d& documentPoint) {
 }
 
 void EditorShell::updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit) {
-  // Hover preview of the active tool while the button is up, for example the pen's rubber-band
-  // segment and close-path target.
   std::optional<ToolPreview> preview;
   const Tool* tool = toolObject(activeTool_);
   if (tool != nullptr && !spaceHeld && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
@@ -6408,16 +6203,14 @@ void EditorShell::measureRenderPaneTextChrome(bool textToolActive) {
     textTool_.notifyPointerMoved(screenToDocument(ImGui::GetMousePos()));
   }
 
-  // Text-editing chrome: caret + box frame while a session is active, or the
-  // live rectangle while a text box is being dragged out.
   if (textToolActive && textTool_.isDraggingBox()) {
     renderCoordinator_.setTextEditingChrome(std::nullopt);
     renderCoordinator_.setTextBoxDragPreview(
         TextBoxDragPreviewFromTool(textTool_.dragPreviewChrome()));
   } else if (textToolActive && textTool_.isEditing()) {
     if (const auto textChrome = textTool_.editingChrome(app_); textChrome.has_value()) {
-      // Caret blink and point-frame fade redraw through timed overlay wakes;
-      // neither animation schedules a content render.
+      // INVARIANT: Caret blink and point-frame fade use timed overlay wakes without a content
+      // render.
       renderCoordinator_.setTextEditingChrome(CapturedPresentation::TextEditing{
           .identity = textChrome->sourceIdentity,
           .canvasSize = textChrome->canvasSize,
@@ -6457,10 +6250,8 @@ void EditorShell::applyInitialAndPendingViewport(bool renderPaneSizeStable) {
 }
 
 void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
-  // The render pane is docked into the DockSpace central node (see
-  // renderDockSpaceHost); the DockSpace owns its position and size, so we no
-  // longer place it manually. The window's content region below still drives the
-  // authoritative viewport pane layout.
+  // INVARIANT: Use the docked window's content region for viewport geometry. The outer
+  // DockSpace rectangle includes chrome and padding.
   ImGui::Begin(kRenderPaneWindowName, nullptr, paneFlags);
 
   renderPaneScrollYForDiagnostics_ = ImGui::GetScrollY();
@@ -6487,14 +6278,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   }
 #endif
 
-  // The canvas is docked into the DockSpace central node, so ImGui owns the pane rectangle and
-  // reports transient values while a layout change propagates. Fit-to-actual-size must not latch
-  // on a transient rectangle: it would fit the document to the wrong pane, render against that
-  // fit, and present the result before the pane settles.
-  //
-  // `RenderPaneViewportLatchReady` holds the policy (and its argument for why it is timing-robust)
-  // as pure layout code. Everything it needs beyond ImGui's own report is geometry the shell
-  // computed for itself in `renderDockSpaceHost` earlier this frame.
+  // INVARIANT: Latch fit only once the DockSpace geometry settles. Fitting against ImGui's
+  // transient rectangle presents a frame at the wrong scale.
   const ImVec2 paneWindowOrigin = ImGui::GetWindowPos();
   const ImVec2 paneWindowSize = ImGui::GetWindowSize();
   const bool renderPaneSizeStable = RenderPaneViewportLatchReady(RenderPaneLatchInput{
@@ -6546,19 +6331,15 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
                          ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
   const bool popupCapturingInput = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
   const ImVec2 mousePosition = ImGui::GetMousePos();
-  // The sample picker is a full-pane ImGui window. On the first event-driven frame after it closes,
-  // ImGui's hovered-window cache still names that previous-frame window even though the matching
-  // document surface is already visible. Use the authoritative pane geometry for canvas input and
-  // explicitly exclude every real overlap instead of dropping that first click.
+  // INVARIANT: Hit-test the current pane and overlays. The previous frame's hovered window
+  // can still be the dismissed picker, which would swallow the first canvas click.
   const bool paneHovered = paneRect.contains(Vector2d(mousePosition.x, mousePosition.y));
   const bool canvasHovered =
       paneHovered && !canvasChromeHovered && !showSamplePicker_ && !popupCapturingInput;
 
   const bool spaceHeld = ImGui::IsKeyDown(ImGuiKey_Space);
   const bool middleDown = ImGui::IsMouseDown(ImGuiMouseButton_Middle);
-  // Hold the matching custom cursor for the whole rotate/scale drag, not just
-  // while hovering the handle, so it doesn't flicker back to the arrow as the
-  // pointer leaves the handle mid-gesture.
+  // INVARIANT: Keep the gesture cursor after the pointer leaves the handle to prevent flicker.
   const auto activeGesturePreviewBeforeInput = selectTool_.activeGesturePreview();
   const bool rotateCursorLocked = setActiveGestureCursor(activeGesturePreviewBeforeInput);
   const bool panMoved = interactionController_.updatePanState(
@@ -6579,19 +6360,15 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
   }
 
   const bool modalCapturingInput = showSamplePicker_ || canvasChromeHovered || popupCapturingInput;
-  // Publish the canvas scroll-capture rect for the raw GLFW scroll callback:
-  // wheel events inside the render pane are consumed by the canvas (pan/zoom)
-  // and must not also reach ImGui window scrolling, or scrolling the canvas
-  // drags the surrounding UI along. Popups/modals re-enable UI scrolling.
+  // INVARIANT: The canvas consumes wheel input inside its scroll rect. Forwarding it to ImGui
+  // also scrolls editor chrome unless a popup or modal owns the input.
   inputBridge_.setCanvasScrollCaptureRect(modalCapturingInput ? std::nullopt
                                                               : std::make_optional(paneRect));
   const ScrollConsumptionResult scrollResult = interactionController_.consumeScrollEvents(
       inputBridge_.events(), paneRect, modalCapturingInput, kWheelZoomStep,
       kTrackpadPanPixelsPerScrollUnit);
-  // Any viewport change needs a fresh worker epoch, not just zoom: on the
-  // browser the presented document only moves when an epoch lands, so a pan
-  // that never requests one is invisible forever (the canvas scrollbar pan
-  // paths below already follow this contract).
+  // INVARIANT: Request a worker epoch for both pans and zooms. A browser pan without one
+  // never moves the presented pixels.
   if (scrollResult.zoomChanged || scrollResult.viewportChanged || panMoved) {
     requestRenderAtEndOfFrame_ = true;
   }
@@ -6600,9 +6377,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
     return interactionController_.viewport().screenToDocument(
         Vector2d(screenPoint.x, screenPoint.y));
   };
-  // Keep handles visually crisp while making their invisible hit regions more
-  // forgiving under touch. The tools express hit sizes in screen pixels by
-  // dividing by this scale, so halving it doubles only interaction tolerance.
+  // INVARIANT: Increase only the touch hit region. Changing the visual scale would enlarge
+  // the same handles on touch displays.
   const double pointerHitTestPixelsPerDocUnit =
       interactionController_.viewport().pixelsPerDocUnit() /
       (adaptiveUiLayout_.compactTouch() ? 2.0 : 1.0);
@@ -6629,9 +6405,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
       updateRenderPaneToolCursor(rotateCursorLocked, toolEligible, showPanCursor, selectToolActive,
                                  penToolActive, textToolActive, pointerHitTestPixelsPerDocUnit);
   setEyedropperCursorIfEligible(toolEligible);
-  // Double-click while drafting commits the in-progress open path (no trailing
-  // Z) as one undoable command, matching Enter. Checked before the click is
-  // buffered so the double-click doesn't also place a stray anchor.
+  // INVARIANT: Consume the double-click before buffering it so committing an open path cannot
+  // also place a stray anchor.
   const bool canvasPress = ordinaryCanvasPress(toolEligible, selectToolActive);
   if (eyedropperToolActive) {
     handleEyedropperCanvasClick(toolEligible, spaceHeld, overCanvasScrollbar);
@@ -6653,11 +6428,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
 
   handleCanvasPick(toolEligible, screenToDocument(hoverMousePos), pointerHitTestPixelsPerDocUnit);
 
-  // After-idle follow-up for the fast-path click. This reads the
-  // live registry, so it must wait for the worker to land. Keep the
-  // follow-up to cache refresh only: posting a render here would run
-  // before this same frame's drag move is applied, leaving the overlay
-  // one interaction step behind the composited pixels during re-drag.
+  // INVARIANT: Refresh this cache after the worker releases the DOM. Requesting a raster here
+  // would capture drag geometry before this frame's movement and put the overlay one step behind.
   if (pendingClickFollowupAfterIdle_ && !renderCoordinator_.renderWorker().isBusy()) {
     renderCoordinator_.refreshSelectionBoundsCache(app_);
     pendingClickFollowupAfterIdle_ = false;
@@ -6737,12 +6509,9 @@ void EditorShell::keepOwedSidebarRefreshScheduled(bool rendererBusy, bool intera
       auxiliaryPreviewWorkPaused()) {
     return;
   }
-  // INVARIANT: Active drag/edit gestures defer sidebar refreshes until release, so waking here
-  // would spin idle redraws; pointer release wakes on its own input frame before renderSidebars().
-  // Preserve the refresh obligation across a renderer-busy frame or a trickled mouse transition.
-  // This is bounded: the flag is cleared by the first idle refresh. A busy renderer wakes the loop
-  // when its gate opens; requesting a frame instead would redraw every frame of the render and, in
-  // the browser, hold the GPU owner thread that the render is waiting on.
+  // INVARIANT: Retain the refresh obligation while interaction or rendering is active. Release
+  // and worker completion already wake the loop; waking here spins and can starve the browser GPU
+  // owner.
   const bool rendererWakeArmed =
       rendererBusy && renderCoordinator_.renderWorker().isBusyWithIdleWake();
   noteSidebarPreviewDemand(foregroundPresentationAcknowledged(), compactSheet,
@@ -6927,11 +6696,8 @@ void EditorShell::publishSampleThumbnailStats() const {
 #endif
 }
 
-// The picker has nothing left to ask the worker for: every sample it shows has a finished
-// thumbnail attempt, and no attempt is queued, running, or waiting to be polled. The counters
-// alone cannot say this. Between two attempts the lane reads idle for part of a frame (the result
-// is polled before the same frame requests the next sample), and a thumbnail set aside for a font
-// load is idle until its retry. A newly visible sample or a later font identity change reopens it.
+// INVARIANT: A transient idle worker does not prove the carousel is done. Font retries and
+// newly visible cards can still create work even between completed attempts.
 bool EditorShell::sampleThumbnailLaneDrained(const SampleThumbnailRenderStats& stats) const {
   if (!showSamplePicker_ || visibleSamplePreviewIndices_.empty() || sampleThumbnailInFlightIndex_ ||
       stats.pending || stats.active || stats.resultReady) {
@@ -7082,7 +6848,8 @@ void EditorShell::drainOutputFontDemand() {
     return;
   }
   const auto& document = app_.document();
-  // Resource adoption increments both counters; an authored mutation changes their difference.
+  // INVARIANT: Compare the difference between counters to distinguish authored edits from
+  // resource adoption, which increments both.
   if (outputFontDocumentGeneration_ != document.documentGeneration() ||
       outputFontSourceVersion_ != document.document().sourceVersion() ||
       outputFontAuthoredFrameVersion_ !=
@@ -7112,7 +6879,8 @@ void EditorShell::adoptCatalogFontResources() {
     return;
   }
   store->adoptReadyAssets();
-  // DOM changes may free a consumer's retained-font budget without a transport wake.
+  // INVARIANT: Retest the retained-font budget after DOM edits because they can free capacity
+  // without any resource transport wake.
   if (app_.hasDocument() && app_.document().refreshFontResources()) {
     requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
     window_.wakeEventLoop();
@@ -7332,7 +7100,6 @@ void EditorShell::updateVisiblePreviewTasks() {
     gradientRampInFlight_.reset();
     sampleThumbnailInFlightIndex_.reset();
     sampleThumbnailRetryPending_ = false;
-    // The stable waiting tasks have no worker result outstanding and remain current.
     for (auto& [family, task] : waitingFontPreviews_) {
       task.taskGeneration = previewTaskGeneration_;
     }
@@ -7688,15 +7455,14 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   }
   if (internal::SamplePickerActionsNeedFollowupFrame(actions.dismiss, actions.openFile,
                                                      actions.newDocument)) {
-    // These actions mutate state after the picker has already drawn this frame.
-    // Explicitly present the replacement document/modal even if no further DOM
-    // input arrives to wake the event-driven browser loop.
+    // INVARIANT: The picker already drew this frame. Without a wake, the event-driven host can
+    // leave a dismissed picker visible or delay the open-file modal or replacement document.
     window_.wakeEventLoop();
   }
   (void)samplePickerController_.applyExternalActions(actions);
   if (actions.loadSample) {
     queuePendingSampleLoad(actions.sampleId);
-    // Start a clean, idle replacement after this frame's document UI work has already finished.
+    // INVARIANT: Start a replacement only after this frame's other document UI has finished.
     processPendingSampleLoad();
     window_.wakeEventLoop();
   }
@@ -7834,7 +7600,7 @@ void DrawFocusScrim(ImDrawList& draw, const Box2d& artboard, std::vector<Box2d> 
   std::sort(edges.begin(), edges.end());
   edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
   std::ranges::sort(holes, {}, [](const Box2d& box) { return box.topLeft.x; });
-  // Each strip fills the complement of the union, so overlapping instances stay bright.
+  // INVARIANT: Fill the complement of the union so overlap does not dim highlighted instances.
   for (std::size_t i = 1; i < edges.size(); ++i) {
     DrawFocusScrimRow(draw, artboard, holes, edges[i - 1], edges[i], color);
   }
@@ -7971,7 +7737,8 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
     return false;
   }
   if (!xray_.point) {
-    return true;  // The worker will wake the UI when document access becomes available.
+    // INVARIANT: Keep the press buffered. Worker completion wakes document access.
+    return true;
   }
   if (xray_.candidates.empty()) {
     return false;
@@ -8090,8 +7857,8 @@ std::optional<Box2d> EditorShell::projectFocusedGroupBounds(const FramePresentat
       !FrameHasCurrentChipSelection(frame, app_) || frame.selectionBounds().empty()) {
     return std::nullopt;
   }
-  // Project the already captured stationary geometry with the selection of this presented frame.
-  // Reading live group geometry here would both contend with the renderer and mix frame versions.
+  // INVARIANT: Combine selection with stationary geometry from the same presented frame.
+  // Reading live group geometry can race the renderer and mix frame versions.
   Box2d bounds = CombinedSelectionBounds(frame.selectionBounds());
   if (focusChromeStationaryBounds_) {
     bounds.addBox(*focusChromeStationaryBounds_);
@@ -8336,7 +8103,6 @@ void EditorShell::renderEditingScopeBreadcrumb() {
 }
 
 bool EditorShell::renderCanvasZoomMenu(const Box2d& controlRect) {
-  // Open upward from the control, which sits in the canvas's bottom-left corner.
   ImGui::SetNextWindowPos(ImVec2(static_cast<float>(controlRect.topLeft.x),
                                  static_cast<float>(controlRect.topLeft.y) - 4.0f),
                           ImGuiCond_Always, ImVec2(0.0f, 1.0f));
@@ -8352,7 +8118,7 @@ bool EditorShell::renderCanvasZoomMenu(const Box2d& controlRect) {
   ImGui::EndPopup();
   if (actions.zoomIn || actions.zoomOut || actions.zoomToFit || actions.actualSize) {
     applyZoomActions(actions);
-    // The chosen item closes the menu on the next frame; an idle event-driven loop must run it.
+    // INVARIANT: Schedule the menu's closing frame even when no further input wakes the host.
     window_.wakeEventLoop();
   }
   return true;
@@ -8465,7 +8231,6 @@ void EditorShell::renderDocumentLoadFailureNoticeContents(
     const internal::DocumentLoadFailureNotice& notice) {
   const EditorTheme& theme = EditorTheme::Active();
   ImGui::PushTextWrapPos(0.0f);
-  // An amber rule marks the notice as a warning without an icon font dependency.
   const ImVec2 ruleStart = ImGui::GetCursorScreenPos();
   ImGui::GetWindowDrawList()->AddRectFilled(
       ruleStart, ImVec2(ruleStart.x + 32.0f, ruleStart.y + 3.0f), theme.warning, 1.5f);
@@ -8483,7 +8248,6 @@ void EditorShell::renderDocumentLoadFailureNoticeContents(
   ImGui::TextUnformatted(notice.detail.c_str());
   ImGui::PopStyleColor();
   ImGui::PopTextWrapPos();
-  // The compact touch layout has no source pane to show.
   if (adaptiveUiLayout_.compactTouch()) {
     return;
   }
@@ -8525,7 +8289,6 @@ void EditorShell::renderTextToolHint() {
     return;
   }
 
-  // Bottom-center of the render pane, above the canvas scrollbar rail.
   const ViewportState& viewport = interactionController_.viewport();
   const ImVec2 textSize = ImGui::GetFont()->CalcTextSizeA(
       ImGui::GetFontSize(), FLT_MAX, 0.0f, label.data(), label.data() + label.size());
@@ -8538,7 +8301,7 @@ void EditorShell::renderTextToolHint() {
       (adaptiveUiLayout_.showCanvasScrollbars ? static_cast<float>(kCanvasScrollbarRailPx) : 0.0f) -
       10.0f;
   if (width > static_cast<float>(viewport.paneSize.x) || y < viewport.paneOrigin.y) {
-    return;  // Pane too small for the hint.
+    return;
   }
 
   ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -8563,9 +8326,6 @@ void EditorShell::renderCanvasScrollbars() {
 
   const float kRailThickness = static_cast<float>(kCanvasScrollbarRailPx);
   constexpr float kThumbPadding = 2.0f;
-  // Canvas scrollbars are custom ImDrawList chrome (not ImGui scrollbars), so
-  // they read the theme's surface ramp directly, keeping the prior translucency
-  // so canvas content shows faintly through the rail.
   const EditorTheme& theme = EditorTheme::Active();
   const float kThumbRounding = theme.radiusControl;
   const ImU32 kRailColor = WithAlpha(theme.surfaceSunken, 150);
@@ -8575,9 +8335,7 @@ void EditorShell::renderCanvasScrollbars() {
   const Vector2d paneOrigin = viewport.paneOrigin;
   const Vector2d paneSize = viewport.paneSize;
 
-  // Scrollbars represent the DOCUMENT extent relative to the viewport and
-  // pan the canvas when dragged - they never window-scroll the pane (which
-  // would move the overlay chrome instead of the document).
+  // INVARIANT: Scroll the document extent. Window scrolling would move the chrome instead.
   if (bars.horizontal.visible) {
     const float railTop = static_cast<float>(paneOrigin.y + paneSize.y) - kRailThickness;
     ImGui::SetCursorScreenPos(ImVec2(static_cast<float>(bars.horizontal.thumbStart), railTop));
@@ -8678,7 +8436,7 @@ bool FramePacedPreviewClockRequested() {
 }  // namespace
 
 void EditorShell::rebasePreviewClock(double nowSeconds, double seconds) {
-  // Half a tick of margin keeps the wall clock on `seconds` once frame pacing ends.
+  // INVARIANT: Keep the wall-clock start inside the current sample when releasing frame pacing.
   animationPreviewStartSeconds_ = nowSeconds - seconds - 0.5 / 60.0;
 }
 
@@ -8893,7 +8651,7 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
   if (!access) {
     return;
   }
-  // Retain interaction state and queued edges until the dispatch clock is admitted.
+  // INVARIANT: Retain queued input and interaction state when the dispatch clock cannot advance.
   auto previousState = std::make_tuple(previewHoveredElement_, previewHoveredPath_,
                                        previewHoveredInstancePath_, previewPressedElement_,
                                        previewPressedInstancePath_, previewPreviousPointerPosition_,
@@ -8909,7 +8667,8 @@ void EditorShell::applyPreviewPointerInput(double nowSeconds) {
     return;
   }
   previewPointerEdges_.clear();
-  // Targets came from the displayed frame. Updating time must not re-hit-test their positions.
+  // INVARIANT: Use targets captured from the presented frame. Re-hit-testing after sampling can
+  // deliver the same click to a different element.
   for (const auto& event : *events) {
     dispatchPreviewMouseEvent(event);
   }
@@ -9089,7 +8848,7 @@ float ContinuousAnimationWakeSeconds(double previewStartSeconds, double currentT
 #ifdef __EMSCRIPTEN__
   (void)previewStartSeconds;
   (void)currentTime;
-  // Browser scheduled callbacks already follow rAF; a second deadline can discard ready ticks.
+  // INVARIANT: Browser callbacks are already paced by rAF; a second deadline drops ready ticks.
   return 0.0f;
 #else
   const double elapsed = std::max(0.0, AnimationPreviewClockSeconds() - previewStartSeconds);
@@ -9172,7 +8931,6 @@ std::optional<float> EditorShell::nextPlayingWakeSeconds() {
   }
   if (*schedule.nextFrameTime > schedule.currentTime) {
     auto wake = discreteAnimationWakeSeconds(*schedule.nextFrameTime);
-    // Update the transport clock during a held frame without sampling or repainting the SVG.
     if (wake && previewRange_ && previewRange_->duration > 0 &&
         AnimationPreviewClockSeconds() >= animationPreviewStartSeconds_) {
       return std::min(*wake, 0.1f);
@@ -9681,11 +9439,6 @@ bool PreviewPresentationCurrent(bool documentVersionCurrent, bool foregroundAckn
 }  // namespace
 
 void EditorShell::renderSidebars() {
-  // The right-column panels are dockable windows owned by the DockSpace (see
-  // renderDockSpaceHost); their position, size, and tab bars are managed by
-  // docking, so we no longer place them with SetNextWindowPos/Size. NoCollapse
-  // keeps the docked tab from adding a collapse arrow; scrollbars stay enabled
-  // so long panel content scrolls within its own node.
   const bool compactSheet = adaptiveUiLayout_.compactTouch() && compactPanelVisible_;
   if (adaptiveUiLayout_.compactTouch() && !compactSheet) {
     layersPanelHoverElement_.reset();
@@ -9708,11 +9461,8 @@ void EditorShell::renderSidebars() {
   }
   treeSelectionOriginatedInTree_ = false;
 
-  // Refresh the sidebar snapshot only when the render worker is idle -
-  // during render the worker thread may be mutating registry state the
-  // snapshot walk would read. The snapshot persists across the busy window
-  // so the panes keep showing their last-known content instead of flashing
-  // to "(rendering...)" placeholders.
+  // INVARIANT: Reuse the last sidebar snapshot while rendering. Walking the live document
+  // could race registry updates on the render worker.
   const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
   const bool interactionActive = selectTool_.isDragging() || penTool_.isDraggingAnchor() ||
                                  textTool_.isDraggingBox() || textTool_.isAdjustingFrame() ||
@@ -9720,9 +9470,8 @@ void EditorShell::renderSidebars() {
   if (!showSamplePicker_ && ShouldRefreshSidebarSnapshots(rendererBusy, interactionActive,
                                                           auxiliaryPreviewWorkPaused())) {
     sidebarPresenter_.refreshSnapshot(app_);
-    // Compact sheets use deterministic fill swatches. Avoiding per-row raster
-    // rendering and texture uploads keeps the touch panel responsive and also
-    // avoids backend-specific thumbnail presentation differences in Wasm.
+    // INVARIANT: Use swatches in compact sheets to keep per-row rasterization and texture uploads
+    // off the touch panel's interaction path.
     const bool foregroundAcknowledged = foregroundPresentationAcknowledged();
     const bool presentationCurrent = PreviewPresentationCurrent(
         !app_.hasDocument() || renderCoordinator_.displayedDocVersionForDiagnostics() ==
@@ -9737,10 +9486,8 @@ void EditorShell::renderSidebars() {
                                      ? nullptr
                                      : &layerThumbnailRenderer_,
                                  thumbnailMode, presentationCurrent);
-    // A transient SwatchesOnly pass means the canvas presentation is catching
-    // up; it is not evidence that the incremental thumbnail queue completed.
-    // Preserve the existing obligation so Firefox timing cannot render the
-    // first row, clear the queue signal, and leave every later row black.
+    // INVARIANT: SwatchesOnly leaves the thumbnail queue pending. Clearing its refresh request
+    // can leave subsequent rows without thumbnails while presentation catches up.
     sidebarSnapshotRefreshPending_ =
         thumbnailMode == LayersPanel::ThumbnailRefreshMode::SwatchesOnly
             ? thumbnailRefreshWasPending
@@ -9754,10 +9501,6 @@ void EditorShell::renderSidebars() {
   }
   EditorApp* liveAppForClicks = rendererBusy ? nullptr : &app_;
 
-  // The user-facing Layers panel replaces the old XML tree view in this
-  // sidebar window. `SidebarPresenter` is still the
-  // Inspector backend below (`renderInspector`), and its `renderTreeView` /
-  // tests remain; it is simply no longer the user-facing outline.
   const char* firstPanelWindowName = compactSheet ? "##compact_panel_sheet" : kLayersWindowName;
   const ImGuiWindowFlags firstPanelFlags =
       compactSheet ? kDockedPaneFlags | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove |
@@ -9793,9 +9536,8 @@ void EditorShell::renderSidebars() {
   }
   std::vector<std::uint64_t> liveThumbnailKeys;
   liveThumbnailKeys.reserve(layersPanel_.rows().size() + 4u);
-  // Donner renders each row's preview to a bitmap during refreshSnapshot; here
-  // we only upload that bitmap to a GL/WGPU texture and hand the handle back so
-  // ImGui can blit it via ImGui::Image. ImGui never draws the vector artwork.
+  // INVARIANT: Upload the already-rasterized preview here. Drawing the SVG again in the UI
+  // would duplicate raster work during the panel frame.
   const LayersPanel::ThumbnailTextureProvider thumbnailTextureProvider =
       [this](std::uint64_t stableId,
              const svg::RendererBitmap& bitmap) -> LayersPanel::ThumbnailTexture {
@@ -9840,11 +9582,6 @@ void EditorShell::renderSidebars() {
         .uvBottomRight = uploaded.uvBottomRight,
     };
   };
-  // Feed the current locked-rejection flash into the Layers panel so the rejected
-  // (locked) element's row flashes red in sync with the canvas outline flash. The
-  // flash was already ticked earlier this frame (see runFrame's
-  // tickLockedRejectionFlash), and the shell keeps the event loop awake while it
-  // fades, so the row fade animates for free. `std::nullopt` clears it.
   if (const std::optional<SelectTool::LockedRejectionFlash> flash =
           selectTool_.lockedRejectionFlash();
       flash.has_value()) {
@@ -9880,31 +9617,18 @@ void EditorShell::renderSidebars() {
       layerIconTextureProvider, compactSheet ? 44.0f : 0.0f,
       compactSheet ? LayersPanel::ThumbnailTextureSnapshotProvider{}
                    : thumbnailTextureSnapshotProvider);
-  // A footer or menu Delete during a live text edit or pen draft ends the session here, after the
-  // panel's rows are drawn, and then deletes.
   std::ignore = layersPanel_.finishDeferredDelete(app_);
-  // Feed the Layers-panel hover into the shared source-hover preview so the
-  // canvas (and source pane) highlight the hovered element, the same way
-  // hovering a source-pane token does.
   layersPanelHoverElement_ = layersPanel_.hoveredElement();
   updateSourceHoverPreview();
-  // A Layers edit refused because of a lock flashes the element the same way a locked canvas click
-  // does; the flash feeds back into the panel row next frame.
   layersPanel_.forwardLockedRejectionRequest(
       [this](const svg::SVGElement& element) { selectTool_.requestLockedRejectionFlash(element); });
   if (layersPanel_.consumeSelectionChanged()) {
-    // Reuse the existing tree-origin selection-sync plumbing so a Layers-row
-    // selection change is reflected in the canvas and source panes the same way
-    // the old tree view's selection was.
     preserveSourceEditFocusCursor_ = false;
     treeSelectionOriginatedInTree_ = true;
     treeviewPendingScroll_ = false;
   }
-  // A Layers-panel show/hide, lock, rename, reorder, or z-order click queues a
-  // DOM mutation. Flush it and refresh the overlay the same way the Inspector
-  // panels do (above) - otherwise the queued mutation never reaches the worker
-  // and the canvas keeps presenting the pre-mutation frame (the hidden-layer
-  // "ghost").
+  // INVARIANT: A Layers action must flush and refresh presentation, or the canvas keeps its
+  // pre-edit pixels even after the panel reflects the change.
   if (layersPanel_.consumeQueuedMutation()) {
     flushQueuedMutationAndRefreshOverlay();
   }
@@ -9919,25 +9643,19 @@ void EditorShell::renderSidebars() {
   ImGui::Begin(kInspectorWindowName, nullptr, kDockedPaneFlags);
   const bool inspectorQueuedMutation = sidebarPresenter_.renderInspector(
       liveAppForClicks, interactionController_.viewport(), sidebarIconTextureProvider);
-  // Text-property inspector: shown only when the selection is exactly one
-  // `<text>` element. Content/style edits route through the mutation seam.
   const bool textInspectorQueuedMutation =
       textInspectorPanel_.render(liveAppForClicks, ImGui::GetTime(), &fontCatalog_);
   ImGui::End();
   if (inspectorQueuedMutation || textInspectorQueuedMutation) {
     flushQueuedMutationAndRefreshOverlay();
   }
-  // Release Layers/Inspector preview textures whose rows/icons are no longer
-  // visible so the GPU texture set does not grow across refreshes.
+  // INVARIANT: Retire hidden preview uploads so repeated panel refreshes do not retain their
+  // textures.
   for (const LayerTreeRow& row : layersPanel_.rows()) {
     liveThumbnailKeys.push_back(row.stableId);
   }
   thumbnailTextures_.retainThumbnailsOnly(liveThumbnailKeys);
 
-  // The Compositor Debug Info panel is a developer diagnostics view, hidden
-  // unless toggled on from the View menu. It is docked in the inspector area
-  // (the bottom of the right column) by default; the dock splitters stay
-  // resizable so the pane can be made taller and the right column wider.
   if (!showCompositorDebugPanel_) {
     return;
   }
@@ -9953,13 +9671,8 @@ void EditorShell::renderLayerPanelContents() {
   const auto workerCompositorEntity = renderCoordinator_.renderWorker().workerCompositorEntity();
   const auto& viewport = interactionController_.viewport();
   const Vector2i viewportDesiredCanvas = viewport.desiredCanvasSize();
-  // `SVGDocument::canvasSize()` walks the registry (ComputedAbsoluteTransform /
-  // SizedElement / ViewBox) - racy against the worker's
-  // `prepareDocumentForRendering` which rebuilds those components in place.
-  // When the worker is busy we have to read the cached value the worker
-  // stamped at the end of its last completed render; reading live trips a
-  // SIGSEGV inside `LayoutSystem::calculateCanvasScaledDocumentSize` when
-  // the entt sparse-set page is mid-rebuild.
+  // INVARIANT: Use the last presented canvas size while the worker may rebuild layout components.
+  // Reading canvasSize() during that rebuild can crash in the registry's sparse set.
   const bool workerBusy = renderCoordinator_.renderWorker().isBusy();
   const Vector2i documentCanvas = (!workerBusy && app_.hasDocument())
                                       ? app_.document().document().canvasSize()
@@ -10068,9 +9781,7 @@ void EditorShell::renderDockSpaceHost(float hostX, float hostY, float hostWidth,
   ImGui::SetNextWindowSize(ImVec2(hostWidth, hostHeight), ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
   ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-  // The host is a fixed, chromeless container that only carries the DockSpace.
-  // NoBringToFrontOnFocus keeps it behind any floating (torn-off) panel; its own
-  // NoDocking stops it being dragged into the DockSpace.
+  // INVARIANT: Keep the DockSpace host behind floating windows and outside its own docking tree.
   constexpr ImGuiWindowFlags kHostFlags =
       ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus |
@@ -10079,10 +9790,8 @@ void EditorShell::renderDockSpaceHost(float hostX, float hostY, float hostWidth,
   ImGui::Begin("##editor_dock_host", nullptr, kHostFlags);
   ImGui::PopStyleVar(2);
 
-  // Decide whether to (re)build the default layout. On the first frame a valid
-  // node loaded from the persisted .ini is adopted as-is (persistence); a
-  // missing/corrupt ini leaves no node, so we fall back to the default layout.
-  // A reset request or a change to the docked-panel set always rebuilds.
+  // INVARIANT: Preserve a valid saved docking tree unless a reset or panel-set change requires
+  // a rebuild. Rebuilding at startup would discard the user's layout.
   const bool hasNode = ImGui::DockBuilderGetNode(dockspaceId) != nullptr;
   const bool compositorSetChanged =
       sidebarsIncluded && dockCompositorIncludedInLayout_ != showCompositorDebugPanel_;
@@ -10110,8 +9819,8 @@ void EditorShell::renderDockSpaceHost(float hostX, float hostY, float hostWidth,
     } else {
       compactDockLayoutBuilt_ = true;
       if (dockLayoutResetRequested_) {
-        // Consume the request now, but force the preserved desktop tree to be
-        // rebuilt when desktop mode is next active.
+        // INVARIANT: A reset requested in compact mode must also rebuild desktop layout when it
+        // returns.
         dockLayoutBuilt_ = false;
         dockLayoutResetRequested_ = false;
       }
@@ -10119,9 +9828,8 @@ void EditorShell::renderDockSpaceHost(float hostX, float hostY, float hostWidth,
   }
 
   if (sidebarSetChanged && !needBuild) {
-    // Compact mode temporarily docks Render into its canvas-only root. On the
-    // way back, restore it to the still-intact desktop central node without
-    // rebuilding or otherwise disturbing customized desktop panel nodes.
+    // INVARIANT: Reattach Render to the existing desktop tree after compact mode to preserve
+    // custom panel positions.
     if (const ImGuiDockNode* centralNode = ImGui::DockBuilderGetCentralNode(dockspaceId)) {
       ImGui::DockBuilderDockWindow(kRenderPaneWindowName, centralNode->ID);
     }
@@ -10130,9 +9838,8 @@ void EditorShell::renderDockSpaceHost(float hostX, float hostY, float hostWidth,
   EnsureAnimationModeDock(dockspaceId, 40.0f);
 
   ImGui::DockSpace(dockspaceId, ImVec2(0.0f, 0.0f), EditorDockSpaceFlags(dockLayoutLocked_));
-  // Record the central node's rect alongside the host rect the shell just laid out. Comparing the
-  // two is how `RenderPaneViewportLatchReady` tells a settled render pane from a rectangle ImGui
-  // is still propagating, without waiting to see the same value twice.
+  // INVARIANT: Compare the current host and central node to reject transient ImGui geometry
+  // without requiring two identical frames.
   if (const ImGuiDockNode* centralNode = ImGui::DockBuilderGetCentralNode(dockspaceId)) {
     dockCentralNodeSize_ = Vector2d(centralNode->Size.x, centralNode->Size.y);
     dockCentralNodeOrigin_ = Vector2d(centralNode->Pos.x, centralNode->Pos.y);
@@ -10222,8 +9929,8 @@ bool EditorShell::refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCur
     return false;
   }
 
-  // Follow the selection to its new lines when the edit moved it. Typing inside the focus range, or
-  // an edit that leaves the selection in place, keeps the user's caret and scroll position.
+  // INVARIANT: Move focus only when the selected range changes, keeping the caret and scroll
+  // stable for ordinary typing within it.
   const bool selectionMoved = selectedElementSourceLine() != sourceFocusSelectionLine_;
   updateSourceFocusView(/*scrollToSelection=*/selectionMoved && !preserveSourceEditCursor);
   return true;
@@ -10494,8 +10201,7 @@ void EditorShell::updateSourceStructuralDrag() {
   }
 
   if (const std::optional<Coordinates> dropTarget = textEditor_.takeSourceGutterDropTarget()) {
-    // Re-evaluate from the release coordinate: the pointer can move and release between drag
-    // frames.
+    // INVARIANT: Sample the release coordinate because move and release can arrive between frames.
     evaluateXmlSourceStructuralDragTarget(source, *dropTarget);
     if (sourceStructuralMovePlan_.has_value() &&
         CommitSourceStructuralMove(app_, *sourceStructuralMovePlan_, source) ==
@@ -10540,9 +10246,8 @@ void EditorShell::refreshReferenceHighlightSummaryIfNeeded() {
     return;
   }
 
-  // The renderer wakes the loop when its gate opens. Requesting a frame here instead would redraw
-  // every frame of a press-started render and, in the browser, hold the GPU owner thread the render
-  // needs.
+  // INVARIANT: Worker completion owns the wake. Waking every frame can starve the browser GPU
+  // owner the render needs.
   if (renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
     return;
   }
@@ -10750,7 +10455,6 @@ void EditorShell::renderReferenceHighlightChip() {
 
 SelectionChromeDetail EditorShell::selectionChromeDetailForActiveTool() const {
   if (activeTool_ == ToolId::Text && textTool_.isEditing()) {
-    // The caret, range highlights, and oriented session frame are attached separately.
     return SelectionChromeDetail::EditingChromeOnly;
   }
   if (app_.focusedUse()) {
@@ -10792,10 +10496,8 @@ void EditorShell::updatePenLivePreviewTarget() {
                    std::optional<svg::SVGElement>(selected) &&
                app_.document().currentFrameVersion() >
                    renderCoordinator_.displayedDocVersionForDiagnostics()) {
-      // The pen session just ended (close-path, commit, or point-edit
-      // release). Keep the live preview + tile suppression until the async
-      // raster of the final geometry lands, so the committed path never snaps
-      // back to its pre-commit pixels for a frame.
+      // INVARIANT: Keep live preview and tile suppression until the final pen raster arrives.
+      // Ending them earlier exposes pre-commit pixels for a frame.
       target = selected;
     }
   }
@@ -10830,7 +10532,6 @@ void EditorShell::handleTextEditingKeyboard() {
       textTool_.toggleUnderline(app_);
       edited = true;
     }
-    // Other Cmd shortcuts are swallowed while editing.
     if (edited) {
       refreshAfterToolDrivenFlush();
     }
@@ -10887,10 +10588,8 @@ void EditorShell::handleTextEditingKeyboard() {
 }
 
 void EditorShell::refreshAfterTextTypingFlush() {
-  // The text mutation is already flushed by TextTool. Keep this input frame
-  // focused on presentation: source deltas and selection bounds are consumed
-  // at the start of the next frame, while the caret/session frame comes from
-  // TextTool's local editing state immediately.
+  // INVARIANT: TextTool has already flushed the mutation. Local editing state supplies immediate
+  // chrome while the next frame consumes its source deltas and new selection bounds.
   renderCoordinator_.invalidatePresentationAfterDocumentFlush(app_,
                                                               app_.document().lastFlushResult());
   updatePenLivePreviewTarget();
@@ -10900,9 +10599,8 @@ void EditorShell::refreshAfterTextTypingFlush() {
 }
 
 void EditorShell::refreshAfterToolDrivenFlush() {
-  // TextTool flushes internally (its wrap measurement needs the flushed DOM),
-  // so the usual flush helper's early-return would skip presentation
-  // invalidation. Re-run the post-flush refresh unconditionally.
+  // INVARIANT: TextTool flushes internally to measure wrapping. The queued-flush helper would
+  // skip invalidation when no mutations remain, so refresh presentation separately.
   app_.flushFrame();
   renderCoordinator_.invalidatePresentationAfterDocumentFlush(app_,
                                                               app_.document().lastFlushResult());
@@ -10930,11 +10628,8 @@ bool EditorShell::flushQueuedMutationAndRefreshOverlay() {
   documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   updatePenLivePreviewTarget();
-  // Any pen-tool flush is live geometry the chrome must track immediately -
-  // not just active anchor drags. Close-path clicks and deferred clicks
-  // processed after mouse-release flush without isDraggingAnchor(), and gating
-  // them on the displayed doc version left the overlay one gesture behind
-  // until the async render landed.
+  // INVARIANT: Post-flush pen chrome must follow the live geometry even after close-path or
+  // release. Gating it on display version leaves it a gesture behind.
   const bool allowLivePenOverlay = activeTool_ == ToolId::Pen;
   if (allowLivePenOverlay || app_.document().currentFrameVersion() <=
                                  renderCoordinator_.displayedDocVersionForDiagnostics()) {
@@ -10947,9 +10642,8 @@ bool EditorShell::flushQueuedMutationAndRefreshOverlay() {
 
 void EditorShell::applyPendingWritebacksWhenRendererIdle(bool rendererBusy) {
   if (rendererBusy) {
-    // The writebacks remain queued in the app/tool/controller until this helper reaches an idle
-    // frame. RenderWorker's completion callback wakes the event loop for that transition; waking
-    // here would recursively schedule every busy frame and defeat the completion-driven wait.
+    // INVARIANT: Leave writebacks queued while busy. The completion wake allows the idle pass;
+    // requesting another frame here would spin at display rate.
     return;
   }
 
@@ -10962,7 +10656,7 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
     return false;
   }
 
-  // A queued render already owns this DOM version, even before it acquires the document lock.
+  // INVARIANT: A queued render owns this version even before it acquires the document lock.
   if (renderCoordinator_.renderWorker().isBusy()) {
     window_.wakeEventLoop();
     return false;
@@ -10980,13 +10674,12 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   }
   documentAccess.reset();
 
-  // Transform-only drag flushes remain represented by the promoted tile/direct-surface request.
-  // Preserve the cached presentation just as the start-of-frame drag flush path does.
+  // INVARIANT: Preserve the promoted presentation during transform-only flushes so no stale
+  // cached raster replaces the live drag.
   renderCoordinator_.invalidatePresentationAfterDocumentFlush(app_,
                                                               app_.document().lastFlushResult());
-  // A direct worker surface and the ImGui chrome are separate browser layers.
-  // Let the normal presentation pass bind chrome to the last completed worker
-  // epoch instead of capturing live resize geometry ahead of its pixels here.
+  // INVARIANT: Let the presentation pass bind browser chrome and pixels to a completed worker
+  // epoch. Capturing live resize geometry now would put chrome ahead of the raster.
   renderCoordinator_.requestSelectionGeometryRefresh();
   const bool posted = renderCoordinator_.maybeRequestRender(
       app_, selectTool_, interactionController_.viewport(), &textures_,
@@ -11076,10 +10769,6 @@ void EditorShell::renderRenderPaneContextMenu() {
     selectionChanged = tryApplyGroupOperation(/*ungroup=*/true);
   }
 
-  // Arrange (paint/z-order). Acts on the right-clicked element, or on the single
-  // selection when the menu was opened over empty canvas. Reuses the shared
-  // DOM-level reorderSelectedElement engine - the same path as the Cmd+[ / Cmd+]
-  // shortcuts - so the move is undoable and reflected back into the source.
   std::optional<svg::SVGElement> arrangeTarget;
   if (renderContextMenuHitElement_.has_value()) {
     arrangeTarget = *renderContextMenuHitElement_;
@@ -11117,9 +10806,6 @@ void EditorShell::renderRenderPaneContextMenu() {
     selectionChanged = app_.unbundleCompoundPath(unbundleTarget);
   }
 
-  // Convert Text to Outlines: acts on the right-clicked <text>, or on the
-  // current all-text selection when the menu opened over empty canvas.
-  // Reuses the same DOM-level conversion as the menu-bar action.
   std::optional<svg::SVGElement> convertTextTarget;
   if (renderContextMenuHitElement_.has_value()) {
     const svg::SVGElement hitElement = *renderContextMenuHitElement_;
@@ -11266,9 +10952,8 @@ void EditorShell::updateSourceFocusView(bool scrollToSelection) {
   }
 
   if (sourcePaneAwaitsDocumentEdits()) {
-    // Enabled focus keeps the partition, which tracks the pane's own text, while an insertion
-    // or edit awaits source writeback in an idle frame. Wait until the pane catches
-    // up; highlightSelectionSourceIfNeeded() then computes focus against matching lines.
+    // INVARIANT: Keep the focus partition aligned with the pane's current text until pending
+    // writeback reaches it. Recomputing focus now can fold the wrong source lines.
     if (DeferSourceFocusWhileAwaitingEdits(textEditor_, sourceFocusMode_)) {
       deferredSourceFocusScroll_ = scrollToSelection;
     }
@@ -11368,8 +11053,8 @@ void EditorShell::updateSourceStyleDecorations() {
     return;
   }
 
-  // Never leave ranges and clickable chips from an older source revision in
-  // the editor while its replacement annotations are being computed.
+  // INVARIANT: Clear old revision ranges and chips until their replacement is ready. Clicks must
+  // not use offsets from a prior source version.
   clearSourceStyleDecorations(true);
 
   if (!ensureStyleSourceAnnotationsReady(documentSource, documentGeneration, sourceVersion)) {
@@ -11379,7 +11064,8 @@ void EditorShell::updateSourceStyleDecorations() {
 }
 
 void EditorShell::adoptReadySourceStyleAnnotations() {
-  // The browser GPU owner must not wait for a renderer holding document write access.
+  // INVARIANT: The browser GPU owner cannot wait on the render worker under document access.
+  // The worker can need the owner for GPU progress.
   const auto documentAccess = app_.document().document().tryReadAccess();
   if (!documentAccess.has_value()) {
     if (!renderCoordinator_.renderWorker().isBusyWithIdleWake()) {
@@ -11528,18 +11214,8 @@ void EditorShell::snapshotReproFrame() {
     return;
   }
 
-  // Snapshot before any widget consumes input events. ImGui's IO
-  // state for the frame has been populated by
-  // `ImGui_ImplGlfw_NewFrame` (called in `window_.beginFrame()`
-  // upstream of `runFrame`); nothing below has touched it yet.
-  //
-  // The viewport snapshot is the OUTCOME of any previous frame's
-  // viewport mutation (pinch-zoom, keyboard zoom, pan). Capturing
-  // it every frame is what lets `RnrReplayTest`'s
-  // `ApplyRecordedViewport` reconstruct zoom changes during
-  // playback, even for gestures (macOS trackpad pinch via
-  // `PinchEventMonitor`) that bypass ImGui's input boundary and
-  // therefore aren't visible to the recorder as discrete events.
+  // INVARIANT: Capture before widgets consume input. Record the resolved viewport each frame
+  // so replay reproduces gestures such as native pinch that bypass ImGui's input events.
   const ViewportState& vp = interactionController_.viewport();
   repro::FrameContext frameContext;
   frameContext.viewport = repro::ReproViewport{
@@ -11661,7 +11337,6 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
   }
   applyMenuActions(menuActions);
 
-  // Desktop and browser native pickers consume their requests before the fallback modal.
   serviceNativeDialogs();
   dialogPresenter_.render(
       [this](std::string_view path, std::string* error) { return tryOpenPath(path, error); },
@@ -11740,9 +11415,8 @@ void EditorShell::applyDeferredRenderRequest() {
 
   if (renderCoordinator_.presentationRefreshPending() &&
       renderCoordinator_.renderWorker().isBusy()) {
-    // A renderer-setting flip makes speculative warmup and any in-flight frame stale. Cancel it
-    // so its completion wake can submit the forced refresh without blocking the UI on the live
-    // document guard.
+    // INVARIANT: A renderer-setting change makes an outstanding result stale. Cancel it so
+    // completion can wake the forced refresh without blocking the UI on the document guard.
     renderCoordinator_.renderWorker().cancelInFlight();
   }
   switch (internal::DeferredRenderActionForState(
@@ -11750,13 +11424,9 @@ void EditorShell::applyDeferredRenderRequest() {
       renderCoordinator_.renderWorker().isBusyOrHasUnpolledResultWithIdleWake())) {
     case internal::DeferredRenderAction::ClearRequest: requestRenderAtEndOfFrame_ = false; break;
     case internal::DeferredRenderAction::WakeForPenDrag:
-      // An actively-moving pen drag flushed new path geometry this frame. The
-      // live preview already presents that geometry, so skip the async render
-      // request: keeping the worker idle guarantees the next drag frame's
-      // flush is never blocked behind a busy render (the source of pen-drag
-      // frame stutter). The request flag stays set and fires on the first
-      // frame the pointer pauses; wake the loop so that frame happens even
-      // without further input.
+      // INVARIANT: Submitting after a pen drag flush can block the next drag update on the
+      // render worker. Keep the request pending and wake the host so rendering resumes on
+      // the first frame without a flush, even when the pointer stops sending input.
       window_.wakeEventLoop();
       break;
     case internal::DeferredRenderAction::SubmitRender: {
@@ -11771,9 +11441,8 @@ void EditorShell::applyDeferredRenderRequest() {
       break;
     }
     case internal::DeferredRenderAction::WaitForRendererCompletion:
-      // RenderWorker's completion callback wakes the host. Posting another
-      // wake here would spin the Wasm main thread at requestAnimationFrame
-      // cadence for the entire worker render.
+      // INVARIANT: The worker completion callback owns the wake. Waking here would spin
+      // the Wasm app thread at requestAnimationFrame cadence throughout rendering.
       break;
   }
 }
@@ -11807,10 +11476,8 @@ void EditorShell::recordFrameTelemetry(
   const PresentationResourceStats presentationResources = textures_.presentationResourceStats();
   interactionController_.frameHistory().setLatestMemorySample(
       MemorySampleFromPresentationResources(presentationResources));
-  // Feed the app thread's half of the byte attribution (see
-  // `donner/base/MemoryAttribution.h`); the render thread publishes the
-  // compositor's half from `RenderWorker::workerLoop`. The frame publisher
-  // reads both and is the only writer of the page-visible stats object.
+  // INVARIANT: The app thread alone publishes page-visible stats, combining its memory
+  // attribution with counters from the render thread.
   SetRetainedBytes(
       MemoryCategory::PresentationTiles,
       presentationResources.activeTileBytes + presentationResources.documentCompositeBytes);
@@ -11838,8 +11505,7 @@ void EditorShell::recordFrameTelemetry(
     if (thumbnail == nullptr) {
       continue;
     }
-    // Only CPU-resident rows are measured in bytes; asking a GPU-resident row for its pixels
-    // would read the texture back just to weigh it.
+    // INVARIANT: Measure CPU bitmap bytes without reading back GPU textures for telemetry.
     if (thumbnail->textureSnapshot() != nullptr) {
       ++layerThumbnailTextureSnapshotCount;
     } else {
@@ -11962,9 +11628,8 @@ void EditorShell::adoptPresentedSample() {
     samplePresentationPending_ = false;
     showSamplePicker_ = false;
     sidebarSnapshotRefreshPending_ = true;
-    // Accepting the worker surface can happen on a frame where the renderer still appears busy or
-    // ImGui is still trickling the picker click. Keep requesting frames until renderSidebars()
-    // consumes the explicit refresh obligation on an idle frame.
+    // INVARIANT: Surface adoption may precede the idle frame that refreshes sidebars. Keep the
+    // obligation after adoption so those panes cannot remain on the old sample.
     window_.wakeEventLoop();
   }
 }
@@ -11980,11 +11645,8 @@ void EditorShell::flushIdleDocumentMutations() {
       if (!selectTool_.isDragging()) {
         renderCoordinator_.refreshSelectionBoundsCache(app_);
       }
-      // UI mutations can be queued while the render worker is busy. When they flush here, the
-      // DOM/source panes already reflect the edit, so request a matching document render instead of
-      // continuing to present stale composited textures. The welcome document is only a source/UI
-      // placeholder, though: rendering it races the selected sample's first correctly fitted
-      // surface and can expose the placeholder viewport between the picker and the sample.
+      // INVARIANT: Request matching pixels when queued UI edits flush. Exclude the welcome
+      // placeholder, whose render can race the selected sample and expose the wrong viewport.
       requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
     }
   }
@@ -12075,16 +11737,10 @@ void EditorShell::layoutDockViewport(const FramePaneLayout& layout, const Vector
   const float dockHostX = mainPaneLayout.renderPaneX;
   const float dockHostWidth = std::max(0.0f, static_cast<float>(windowSize.x) - dockHostX);
 
-  // Submit the DockSpace host that owns the canvas (central node) and the
-  // right-column dockable panels, (re)building and locking the layout as needed.
-  // This replaces the former manual pixel splitters and the homegrown Compositor
-  // Debug float.
   renderDockSpaceHost(dockHostX, paneOriginY, dockHostWidth, paneHeight);
 
-  // Pre-seed the viewport pane layout from the canvas central node so global
-  // shortcuts (zoom-to-cursor, etc.) see the right geometry this frame;
-  // renderRenderPane re-runs updatePaneLayout authoritatively from the docked
-  // window's content region below.
+  // INVARIANT: Prime viewport geometry before global shortcuts that use pointer coordinates.
+  // The render pane replaces this estimate with its actual content bounds later in the frame.
   Vector2d renderPaneOrigin(dockHostX, paneOriginY);
   Vector2d renderPaneSize(dockHostWidth, paneHeight);
   const ImGuiID activeDockspaceId = compactUi ? EditorCompactDockSpaceId() : EditorDockSpaceId();
@@ -12151,7 +11807,7 @@ void EditorShell::runFrame() {
   const float frameDeltaMs = window_.lastWallClockDeltaSeconds() * 1000.0f;
   interactionController_.noteFrameDelta(frameDeltaMs);
 
-  // Fading chrome is frame intent; it does not need another DOM geometry capture.
+  // INVARIANT: Chrome fades do not need a new DOM geometry capture.
   selectTool_.tickLockedRejectionFlash(ImGui::GetIO().DeltaTime);
   const std::optional<SelectTool::LockedRejectionFlash> lockedRejectionFlash =
       selectTool_.lockedRejectionFlash();
@@ -12226,10 +11882,8 @@ void EditorShell::runFrame() {
     ImGui::EndDisabled();
   }
   markPhase(mainFrameCost.sourcePaneMs);
-  // The canvas pane must never window-scroll: an ImGui scrollbar here would
-  // scroll the in-pane overlay chrome (toolbar, perf HUD) away from the
-  // canvas. Canvas scrolling is the emulated document-extent scrollbars +
-  // wheel panning instead.
+  // INVARIANT: Disable ImGui window scrolling so in-pane chrome stays fixed. Document zoom
+  // and pan are driven by the canvas controls.
   renderRenderPane(ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBackground |
                    ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
   markPhase(mainFrameCost.renderPaneMs);
@@ -12241,9 +11895,6 @@ void EditorShell::runFrame() {
     window_.wakeEventLoop();
   }
   markPhase(mainFrameCost.sidebarsMs);
-  // The left source/render splitter stays manual (its collapse/reveal behavior is
-  // out of scope for docking); the right-column splitters and the Compositor
-  // Debug float are now owned by the DockSpace submitted above.
   if (!compactUi) {
     renderSourcePaneSplitter(static_cast<float>(windowSize.x), paneOriginY, paneHeight,
                              mainPaneLayout.renderPaneX);
@@ -12295,7 +11946,8 @@ std::string WithThousandsSeparators(std::size_t value) {
 DocumentLoadFailureNotice DocumentLoadFailureNoticeFor(std::string_view reason,
                                                        std::optional<std::size_t> line) {
   if (reason == "Maximum element count exceeded") {
-    // The limit counts elements, non-whitespace text runs, and comments.
+    // INVARIANT: The notice must describe the parser's node limit, which also counts comments
+    // and non-whitespace text runs.
     std::string detail = "The editor loads up to " +
                          WithThousandsSeparators(EditorParseOptions().maximumTreeNodes) +
                          " elements, text runs and comments";
@@ -12320,34 +11972,6 @@ std::string_view TextToolHintLabel(bool isEditing, bool isDraggingBox, bool touc
   }
   return touchPreferred ? "Double-tap to place text. Drag to draw a text box."
                         : "Double-click to place text. Drag to draw a text box.";
-}
-
-PendingClickBusyAction PendingClickBusyActionForState(bool tookFastRedrag,
-                                                      bool documentWriteUnavailable) {
-  if (tookFastRedrag) {
-    return PendingClickBusyAction::CompleteFastRedrag;
-  }
-
-  if (documentWriteUnavailable) {
-    return PendingClickBusyAction::CancelBusyRender;
-  }
-
-  return PendingClickBusyAction::RunIdleClickPath;
-}
-
-PendingClickIdleAction PendingClickIdleActionForState(bool leftMouseDown,
-                                                      bool pendingClickCanStartMarquee,
-                                                      bool selectHoldElapsed,
-                                                      bool selectDragIntent) {
-  if (!pendingClickCanStartMarquee || !leftMouseDown) {
-    return PendingClickIdleAction::DispatchSlowPath;
-  }
-
-  if (selectHoldElapsed || selectDragIntent) {
-    return PendingClickIdleAction::BeginMarquee;
-  }
-
-  return PendingClickIdleAction::WaitForMarqueeIntent;
 }
 
 bool XrayPointerMoved(const Vector2d& start, const Vector2d& current, double pixelsPerDocUnit) {

@@ -9,6 +9,7 @@ load(
     "donner_cc_library",
     "donner_multi_transitioned_test",
     "libc_compat_deps",
+    core_cc_test = "donner_cc_test",
 )
 load(
     "//donner/editor:editor_product_config.bzl",
@@ -63,8 +64,8 @@ donner_cc_library(
         "BitmapGoldenCompare.h",
         "ExpectedBitmap.h",
     ],
-    # //donner/gpu: the Metal and Vulkan backend tests use the one blessed
-    # pixelmatch comparator for their golden and same-process comparisons.
+    # INVARIANT: Backend golden and same-process comparisons share pixelmatch so both
+    # compare against the same pixel contract.
     visibility = [
         "//donner/gpu:__subpackages__",
         "//donner/svg/compositor:__pkg__",
@@ -96,9 +97,8 @@ donner_cc_test(
     ],
 )
 
-# Invoked by the browser Playwright lanes to compare captured PNGs with committed goldens, and the
-# standalone Geode canvas readback with the renderer output it presents. Reuses the one pixelmatch
-# helper and its inspectable actual/expected/diff artifacts.
+# INVARIANT: Browser screenshot tests use the same pixelmatch comparator as native
+# tests and retain actual, expected, and diff artifacts on failure.
 cc_binary(
     name = "standalone_geode_browser_png_compare",
     testonly = True,
@@ -237,21 +237,26 @@ objc_library(
     ],
 )
 
+core_cc_test(
+    name = "editor_frame_scheduling_tests",
+    srcs = ["EditorFrameScheduling_tests.cc"],
+    deps = [
+        "//donner/editor:editor_frame_scheduling",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "editor_shell_tests",
-    visibility = ["//donner/editor/wasm/tests:__pkg__"],
-    # The suite renders at 2x content scale. Under AddressSanitizer its heaviest held-drag cases
-    # take tens of seconds to minutes each, so a shard exceeds the 60 s the implicit "small"
-    # allows while every render is still making progress. Each wait pumps until its condition
-    # holds under the shared hang guard in AsyncTestPolling.h, so this ceiling only has to catch
-    # a hung process.
+    # INVARIANT: Held-drag rendering at 2x content scale can exceed the small-test timeout
+    # under AddressSanitizer while still making progress. AsyncTestPolling.h guards each wait.
     size = "medium",
     srcs = ["EditorShell_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
-    # GPU-backed framebuffer cases need short shards; opens_gpu_device keeps local device use
-    # isolated.
+    # INVARIANT: GPU framebuffer cases need short shards to stay within the test timeout.
     shard_count = 8,
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":async_test_polling",
         ":bitmap_golden_compare",
@@ -380,7 +385,7 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
-    # Keep the software-GPU editor cases below the per-target timeout.
+    # INVARIANT: Shard software-GPU cases so a single process stays within the target timeout.
     shard_count = 4,
     variants = ["geode"],
     deps = [
@@ -419,8 +424,8 @@ donner_cc_test(
     }),
 )
 
-# The test starts an X server and presents through that host's lavapipe ICD. It takes the local
-# GPU resource. Its externally supplied display tools require a fresh local test result.
+# INVARIANT: The host supplies Xvfb and the lavapipe ICD. Execute locally with a fresh
+# result and reserve the GPU resource for the active display test.
 sh_test(
     name = "editor_window_vulkan_surface_tests",
     srcs = ["RunEditorWindowVulkanSurfaceTests.sh"],
@@ -437,8 +442,8 @@ sh_test(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-# The platform-default flip must also open a real displayed Vulkan window without an override.
-# The runner checks both an absent and an empty request, and refuses skipped gtest cases.
+# INVARIANT: Prove platform-default Vulkan startup without a request. Cover absent
+# and empty requests, and reject skipped cases so the display path runs.
 sh_test(
     name = "editor_window_vulkan_default_tests",
     srcs = ["RunEditorWindowVulkanSurfaceTests.sh"],
@@ -458,12 +463,8 @@ sh_test(
     target_compatible_with = ["@platforms//os:linux"],
 )
 
-# The surface-less arm of the editor's WebGPU frame path. Split out of
-# `editor_window_tests` so it can carry a `geode` variant: that is what makes
-# `bazel test //...` run it on both the macOS and Linux lanes, which is the only
-# way this arm gets executed anywhere. macOS always builds a real window
-# surface, and the default tiny_skia backend compiles the WebGPU path out
-# entirely, so headless Linux replay was previously its sole coverage.
+# INVARIANT: Select Geode to exercise surface-less WebGPU presentation. TinySkia
+# compiles out that path, and the native macOS window path always has a surface.
 donner_cc_test(
     name = "editor_window_offscreen_target_tests",
     srcs = ["EditorWindowOffscreenTarget_tests.cc"],
@@ -488,9 +489,8 @@ donner_cc_test(
 donner_cc_test(
     name = "document_save_tests",
     srcs = ["DocumentSave_tests.cc"],
-    # Bazel scrubs the test environment, so the automated-lane markers have to be named here or
-    # the symlink-destination fail-closed rule can never see one and the case keeps skipping into
-    # a green report.
+    # INVARIANT: Pass automated-lane markers into the Bazel test environment so the
+    # symlink-destination regression cannot silently skip on CI.
     env_inherit = [
         "DONNER_AUTOMATED_LANE",
         "GITHUB_ACTIONS",
@@ -575,10 +575,8 @@ donner_cc_test(
 donner_cc_test(
     name = "focus_view_tests",
     srcs = ["FocusView_tests.cc"],
-    # Two traversal-budget cases take about 19 s and 15 s under ASan on the hosted nightly runner,
-    # and the unsharded target reached 48 s of its 60 s `size = "small"` limit. Sharding currently
-    # places them in different shards; gtest assigns shards by registration order, so new cases can
-    # change that.
+    # INVARIANT: Separate the long ASan traversal-budget cases to stay under the small
+    # timeout. GTest shards by registration order, so case additions can move them.
     shard_count = 4,
     deps = [
         "//donner/editor:document_sync_controller",
@@ -848,15 +846,15 @@ donner_cc_test(
         "//:geode_splash.svg",
     ],
     opens_gpu_device = True,
-    # 75 independent gtest cases (wall-clock-sensitive cases live in the
-    # separate render_worker_wallclock_tests target); shard for parallelism.
+    # INVARIANT: Keep wall-clock-sensitive cases in the separate wall-clock target so
+    # they do not compete with sibling shards.
     shard_count = 4,
     variants = ["geode"],
     deps = _RENDER_WORKER_TEST_DEPS,
 )
 
-# Browser GPU owner round trips per held masked-child drag frame, counted over fake browser bridges
-# so the count is deterministic and needs neither a browser nor a GPU.
+# INVARIANT: Count GPU owner round trips with the fake bridge so browser scheduling
+# and device load cannot change the measured count.
 donner_cc_test(
     name = "browser_owner_round_trip_tests",
     srcs = ["BrowserOwnerRoundTrip_tests.cc"],
@@ -940,10 +938,8 @@ donner_cc_test(
     }),
 )
 
-# The shared runtime bitmap uploader, exercised directly because it has no surface of its own:
-# each upload owns its allocation, and the storage and extent contracts an upload is refused on
-# before anything is allocated. The uploader only exists on the runtime backend, so this target
-# pins that backend rather than emitting an empty binary on the software-rasterizer lane.
+# INVARIANT: Select Geode because the runtime uploader does not exist in software
+# builds. Exercise allocation rejection without opening a window surface.
 donner_cc_test(
     name = "runtime_bitmap_upload_tests",
     srcs = ["RuntimeBitmapUpload_tests.cc"],
@@ -1035,13 +1031,8 @@ donner_cc_fuzzer(
     ],
 )
 
-# Round-trips untrusted SVG through the viewport export/serialization path
-# (parse -> ExportViewportAsSvg -> re-parse). ExportViewportAsSvg derives
-# bounds from the parsed XML tree but still emits wrapper markup as strings
-# (attribute carry-over, injected <defs><clipPath>, wrapping <g>), so this is
-# the editor's highest-value serializer-escaping target: a crash or a re-parse
-# failure indicates the exporter emitted invalid XML from untrusted
-# attribute/text content.
+# INVARIANT: Successful viewport export of untrusted SVG must reparse; this guards
+# XML escaping when building the crop, wrapper, and clip definitions.
 donner_cc_fuzzer(
     name = "viewport_svg_export_roundtrip_fuzzer",
     srcs = ["ViewportSvgExportRoundTrip_fuzzer.cc"],
@@ -1054,11 +1045,8 @@ donner_cc_fuzzer(
     ],
 )
 
-# Deserializes untrusted clipboard text (ShapeClipboardPayload::parse) and runs
-# the string-spliced paste merge (preparePaste), which hand-builds a merged
-# full-document SVG from the untrusted fragment. Asserts the payload
-# serialization is idempotent and that any successful paste re-parses cleanly -
-# a re-parse failure would flag an injection/escaping bug in the paste splice.
+# INVARIANT: The untrusted clipboard payload must round-trip. Successful paste
+# output must reparse so malformed escaping cannot silently enter the document.
 donner_cc_fuzzer(
     name = "shape_clipboard_paste_fuzzer",
     srcs = ["ShapeClipboardPaste_fuzzer.cc"],
@@ -1200,10 +1188,8 @@ donner_cc_test(
 donner_cc_test(
     name = "editor_sync_tests",
     srcs = ["EditorSync_tests.cc"],
-    # Two bounded-work cases take about 26 s and 21 s under ASan on the hosted nightly runner, and
-    # the unsharded target reached 48 s of its 60 s `size = "small"` limit. Sharding currently
-    # places them in different shards; gtest assigns shards by registration order, so new cases can
-    # change that. The 26 s case alone bounds the slowest shard.
+    # INVARIANT: Separate the long ASan bounded-work cases to stay under the small
+    # timeout. GTest shards by registration order, so case additions can move them.
     shard_count = 4,
     deps = [
         ":bitmap_golden_compare",
@@ -1285,10 +1271,8 @@ donner_cc_test(
 donner_cc_test(
     name = "overlay_renderer_tests",
     srcs = ["OverlayRenderer_tests.cc"],
-    # Two clip-guide cases take about 24 s and 12 s under ASan on the hosted nightly runner, and the
-    # unsharded target reached 42 s of its 60 s `size = "small"` limit. Sharding currently places
-    # them in different shards; gtest assigns shards by registration order, so new cases can change
-    # that.
+    # INVARIANT: Separate the long ASan clip-guide cases to stay under the small timeout.
+    # GTest shards by registration order, so case additions can move them.
     shard_count = 3,
     data = ["//:geode_splash.svg"],
     deps = [
@@ -1473,25 +1457,13 @@ donner_cc_binary(
 donner_cc_test(
     name = "gl_rnr_replay_tests",
     size = "large",
-    # The GL replay suite runs several software-rendered replay scenarios on
-    # GPU-less Linux CI. Keep a 900 s Bazel backstop for legitimate slow runs,
-    # but use gtest_timeout_main below so an individual hung replay still fails
-    # with the offending test-case name instead of a silent target timeout.
+    # INVARIANT: Allow slow software replays to finish under the target backstop. The
+    # per-case timeout names a hung replay before Bazel kills the whole test process.
     timeout = "long",
     srcs = ["GlRnrReplay_tests.cc"],
-    # The zoom/drag replays drive worker/presentation races with deterministic
-    # worker scheduling (HoldFramesBehind / DrainEachFrame) instead of a
-    # wall-clock render delay. A fixed frame-count lag (or per-frame drain)
-    # decouples them from real frame pacing and host load, so they run reliably
-    # on shared/loaded executors without a forced-local execution strategy.
-    # Only the recordings this suite actually opens. `drag_start_hang_repro.rnr`
-    # (695 frames), `pen-fill.rnr` (254) and `:zoom_out_drag_jump_rnr` (253)
-    # were listed here but referenced by no test in GlRnrReplay_tests.cc, so
-    # each of the six shards staged ~328 KB of runfiles it never read - and on a
-    # remote executor that is input-tree work repeated per shard, per run.
-    # `:zoom_out_drag_jump_rnr` is still consumed by
-    # //tools/mcp-servers/editor-control, which declares it itself, and the
-    # `editor_rnr_gl_replay` developer binary above still stages all of them.
+    # INVARIANT: Use fixed frame-count worker scheduling for race replays so host load
+    # cannot change input/render ordering. Include only the opened recordings: unused
+    # runfiles add input work to every shard.
     data = [
         "filter_post_drag_jump.rnr",
         "geode_drag_zoom_o_pop.rnr",
@@ -1508,9 +1480,8 @@ donner_cc_test(
     }),
     env = {"DONNER_TEST_TIMEOUT_SECONDS": "180"},
     opens_gpu_device = True,
-    # Six shards produced the shortest measured target critical path on the
-    # software-Vulkan CI lane. Reducing this to two doubled target wall time;
-    # per-case latency is controlled by compact deterministic fixtures.
+    # INVARIANT: Retain parallelism for the software Vulkan lane. Reducing six shards
+    # to two doubled the observed target wall time.
     shard_count = 6,
     target_compatible_with = select({
         "@platforms//os:macos": [],
@@ -1534,8 +1505,8 @@ donner_cc_test(
 filegroup(
     name = "rnr_replay_testdata",
     srcs = [
-        # The coordinate-only recording uses the original splash, whose layer hierarchy and
-        # artwork match the captured frame and its pixel reference.
+        # INVARIANT: Coordinate-only replay needs the original splash hierarchy and artwork
+        # so the recorded points and expected pixels still identify the same content.
         "filter_drag_repro.svg",
         "filter_elm_disappear-2.rnr",
         "filter_elm_disappear-3.rnr",
@@ -1562,7 +1533,7 @@ donner_cc_test(
     ],
     opens_gpu_device = True,
     remote_parallel_ci = True,
-    # One shard per scenario caps the target at its slowest single replay.
+    # INVARIANT: Isolate scenarios so one replay does not add its latency to another's shard.
     shard_count = 5,
     variants = ["geode"],
     deps = [
@@ -1594,8 +1565,7 @@ donner_cc_test(
     ],
 )
 
-# The tool table: every tool has a descriptor, pinned names and shortcuts, slot and flyout
-# membership, and the replay tool names saved sessions depend on.
+# INVARIANT: Pin replay names because changing them breaks recorded sessions.
 donner_cc_test(
     name = "tool_descriptor_tests",
     srcs = ["ToolDescriptor_tests.cc"],
@@ -1605,8 +1575,7 @@ donner_cc_test(
     ],
 )
 
-# Compositor Debug panel layout: every composite-tile row has to stay
-# reachable by the panel's own scrollbar, at any panel size.
+# INVARIANT: Keep every composite-tile row reachable by the panel scrollbar at any size.
 donner_cc_test(
     name = "compositor_debug_panel_tests",
     srcs = ["CompositorDebugPanel_tests.cc"],
@@ -1619,8 +1588,8 @@ donner_cc_test(
     ],
 )
 
-# One definition of the panel's test-only accessor, shared by every binary that reaches into its
-# private preview bookkeeping.
+# INVARIANT: Share one test accessor definition across binaries that inspect private
+# preview state.
 donner_cc_library(
     name = "compositor_debug_panel_test_access",
     testonly = 1,
@@ -1634,8 +1603,8 @@ donner_cc_library(
     name = "ui_draw_scene",
     testonly = 1,
     hdrs = ["UiDrawScene.h"],
-    # //donner/gpu: the Metal and Vulkan execution tests render this same scene through their
-    # own backend and compare it with the one blessed pixelmatch comparator.
+    # INVARIANT: Metal and Vulkan execution tests share the scene and comparator so
+    # backend results use identical input and pixel criteria.
     visibility = [
         "//donner/gpu:__subpackages__",
     ],
@@ -1651,9 +1620,6 @@ donner_cc_library(
     ],
 )
 
-# UI draw recording: the indexed range each draw list is reached through, the device-pixel
-# scissor a logical clip rectangle becomes, per-command alpha selection, the bounded growth and
-# refusal of the frame's geometry, and what a renderer-state reset rebinds.
 donner_cc_test(
     name = "imgui_runtime_renderer_tests",
     srcs = ["ImGuiRuntimeRenderer_tests.cc"],
@@ -1663,12 +1629,11 @@ donner_cc_test(
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu:recording_device",
         "@com_google_gtest//:gtest_main",
-    ] + wgsl_alternate_projections_for_tests(),  # The recording device consumes WGSL.
+    ] + wgsl_alternate_projections_for_tests(),  # INVARIANT: The recording device consumes WGSL.
 )
 
-# UI texture registrations: the opaque identifier UI draw data carries, the
-# device/extent/alpha contract it resolves to, and the deferred frame lifetime
-# a retired registration keeps before its producer may release the backing.
+# INVARIANT: Retired UI textures retain their backing until the last consuming frame
+# can no longer draw them.
 donner_cc_test(
     name = "ui_texture_registry_tests",
     srcs = ["UiTextureRegistry_tests.cc"],
@@ -1728,9 +1693,8 @@ donner_cc_test(
     ],
 )
 
-# Embedded-SVG icon rasterizer: alpha-mask output plus (geode builds) the
-# shared-renderer guarantee — a fresh renderer per icon would create a full
-# WebGPU instance/adapter/device per icon.
+# INVARIANT: Share one Geode renderer across icon rasterizations. A new renderer per
+# icon creates another WebGPU instance, adapter, and device.
 donner_cc_test(
     name = "embedded_svg_icon_tests",
     srcs = ["EmbeddedSvgIcon_tests.cc"],
@@ -1755,12 +1719,8 @@ donner_cc_test(
     }),
 )
 
-# Showcase generator fixture for the v0.8 release. Generates the showcase in
-# memory from the canonical splash, then verifies that it parses, contains
-# outlined <path> geometry and the converted-from-text marker, has no live
-# <text>, and carries the exported donner-editor-overlay chrome group. A flat
-# deterministic input isolates the reviewed TinySkia badge-and-overlay golden
-# from cross-toolchain rounding along the splash's curved antialiased edges.
+# INVARIANT: Use deterministic flat input for the badge-and-overlay golden to avoid
+# cross-toolchain rounding on the splash's antialiased curves.
 donner_cc_test(
     name = "showcase_asset_tests",
     srcs = ["ShowcaseAssetFixture_tests.cc"],
@@ -1779,7 +1739,6 @@ donner_cc_test(
     ],
 )
 
-# Viewport SVG export.
 donner_cc_test(
     name = "session_svg_recording_tests",
     srcs = ["SessionSvgRecording_tests.cc"],
@@ -1823,8 +1782,6 @@ donner_cc_test(
     ],
 )
 
-# Shape clipboard. Exercises the pure Copy/Paste/Paste-in-Front helpers and
-# the headered clipboard payload round-trip.
 donner_cc_test(
     name = "shape_clipboard_tests",
     srcs = ["ShapeClipboard_tests.cc"],
@@ -1909,9 +1866,8 @@ donner_cc_test(
         "//conditions:default": [],
     }),
     opens_gpu_device = True,
-    # 103 independent panel/golden cases. The geode variant runs them through
-    # software Vulkan on GPU-less CI (~23 s single-shard); shard so the render
-    # work runs as parallel RE actions.
+    # INVARIANT: Shard software Vulkan panel renders so the remote lane can run them in
+    # parallel without relying on a physical GPU.
     shard_count = 4,
     variants = ["geode"],
     deps = [
@@ -1933,14 +1889,8 @@ donner_cc_test(
     ],
 )
 
-# Convert Text to Outlines. Covers
-# the pure conversion helper, the structural-replace apply path through
-# AsyncSVGDocument, undo restoration, the empty-outline failure path, a
-# before/after pixel-compare, the paint-retention matrix, and the three-glyph
-# performance budget. `editor_cc_test` pins every editor test to the full text
-# tier (FreeType + HarfBuzz + WOFF2), so no text `--config=` flag applies; the
-# embedded fallback font keeps the fixtures hermetic with no checked-in font.
-# The geode variant covers the backend the editor itself renders with.
+# INVARIANT: Use the embedded font so outline fixtures do not depend on host font
+# installation.
 donner_cc_test(
     name = "text_outline_tests",
     srcs = ["TextToOutlines_tests.cc"],
@@ -1965,9 +1915,8 @@ donner_cc_test(
     ],
 )
 
-# Preview-vs-source save/reload coherence: after each committed editor op, the
-# live preview (rendering `AsyncSVGDocument::document()`) must be pixel-identical
-# to a save->reload (reparse `document().source()`) of the current source.
+# INVARIANT: Reparsed authored source must produce the same pixels as the live
+# document after a committed editor operation.
 donner_cc_test(
     name = "preview_source_coherence_tests",
     srcs = ["PreviewSourceCoherence_tests.cc"],
@@ -1987,17 +1936,8 @@ donner_cc_test(
 
 donner_cc_test(
     name = "editor_widget_unit_tests",
-    # Consolidated pure-logic editor unit tests (waves 1+2 of the CI
-    # test-binary consolidation). Each merged source was previously its own
-    # cc_test binary paying a full CppLink + test action per CI run; merged
-    # they cost 1 link + 1 test action total. Inclusion criteria: the test
-    # exercises exactly one small editor library (plus at most ubiquitous
-    # utility deps: base, imgui headers, svg/parser, renderer_interface), has
-    # no data/args/defines/size/timeout/env/target_compatible_with attributes,
-    # and is not referenced by name in any design doc, so doc-to-test
-    # traceability is preserved by leaving cited targets standalone. No
-    # coverage change: every source file and its TEST cases still compile and
-    # run.
+    # INVARIANT: Share link and test actions for small editor units. Keep cases needing
+    # per-target runfiles, configuration, or an independently consumed label standalone.
     srcs = [
         "CanvasScrollbars_tests.cc",
         "DialogPresenter_tests.cc",
