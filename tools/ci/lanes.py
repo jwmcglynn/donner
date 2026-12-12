@@ -250,8 +250,8 @@ def _metal(target, before=(), after=(), wrapped=True):
 
 
 MACOS_LANES = {
-    # Both gating test phases pass the hosted-macos-quarantine config (.bazelrc); only Test adds
-    # the config that gives the Metal device tests API validation only. Each phase changes a build
+    # Only Test adds the config that gives the Metal device tests API validation only (.bazelrc).
+    # Each phase changes a build
     # option from the one before it, so each discards Bazel's analysis cache and re-analyzes,
     # about 15 to 35 s per phase on this image. Every macOS lane excludes the `fuzz_soak` mutation
     # targets, which run nightly or on demand in fuzz.yml under sanitizers; deterministic corpus
@@ -276,7 +276,7 @@ MACOS_LANES = {
                   tags("-manual", "-perf", "-requires_metal_toolchain",
                        "-requires_shader_validation", "-ci-remote-gpu", "-launches-browser",
                        "-fuzz_soak"),
-                  "--config=hosted-macos-quarantine", "--config=hosted-macos-unvalidated",
+                  "--config=hosted-macos-unvalidated",
                   *_macos("macos"), *BROWSER_STALL, "--nobuild_tests_only", SELECTED,
                   wrappers=TEST_WRAPPER),
         )),
@@ -290,7 +290,7 @@ MACOS_LANES = {
                   bep("browser_test"),
                   tags("launches-browser", "-manual", "-perf", "-requires_metal_toolchain",
                        "-ci-remote-gpu", "-editor-wasm-browser", "-fuzz_soak"),
-                  "--config=hosted-macos-quarantine", *_macos("macos"), *BROWSER_STALL,
+                  *_macos("macos"), *BROWSER_STALL,
                   SELECTED, wrappers=TEST_WRAPPER),
         )),
         "geode_test": Phase("Test (Geode editor lane)", (

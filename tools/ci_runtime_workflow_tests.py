@@ -691,57 +691,6 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         for rule_file in ("build_defs/rules.bzl", "build_defs/ci_darwin.bzl"):
             self.assertNotIn("DONNER_BROWSER_STALL_DIAGNOSTICS", _repository_text(rule_file))
 
-    def test_hosted_macos_quarantine_is_set_only_for_the_hosted_test_environment(self):
-        # Main's hosted macOS job skips browser cases quarantined for that runner alone (#1691,
-        # #1702). The switch is one .bazelrc config, passed only by the gating test steps of the
-        # jobs that reproduce that job's test environment, so they skip exactly the same cases.
-        # Every other lane and local runs must keep running them.
-        readers = {
-            "macos": ("Build and test", "Test (browser targets)"),
-        }
-        for job_name, steps in readers.items():
-            job = self._job_body(job_name)
-            for step in steps:
-                self.assertIn("--config=hosted-macos-quarantine", self._step_body(job, step),
-                              (job_name, step))
-        self.assertEqual(self.main.count("--config=hosted-macos-quarantine"),
-                         sum(len(steps) for steps in readers.values()))
-        # No pull request job reproduces that environment, so no other job passes it.
-        self.assertNotIn("DONNER_HOSTED_MACOS_QUARANTINE", self.main)
-        hosted = self._job_body("macos")
-        for step in ("Build and test", "Test (browser targets)"):
-            self.assertIn(lanes.BROWSER_STALL[0], self._step_body(hosted, step), step)
-        # The advisory comparisons never set the job's outcome and exist to diagnose exactly
-        # these failures, so they keep running the quarantined cases.
-        for mode in ("serial", "parallel"):
-            step = "Compare browser GPU tests (%s)" % mode
-            body = self._step_body(hosted, step)
-            self.assertIn("continue-on-error: true", body, step)
-            for name in ("hosted-macos-quarantine", "DONNER_HOSTED_MACOS_QUARANTINE"):
-                self.assertNotIn(name, body, step)
-        for job in ("linux", "linux-self-hosted"):
-            for name in ("hosted-macos-quarantine", "DONNER_HOSTED_MACOS_QUARANTINE"):
-                self.assertNotIn(name, self._job_body(job), job)
-        resolver = runfiles.Create()
-        workflows = Path(resolver.Rlocation("donner/.github/workflows/main.yml")).parent
-        others = [path for path in sorted(workflows.glob("*.y*ml")) if path.name != "main.yml"]
-        self.assertGreater(len(others), 5)
-        actions = sorted((workflows.parent / "actions").glob("*/action.y*ml"))
-        self.assertGreater(len(actions), 3)
-        for path in others + actions:
-            text = path.read_text(encoding="utf-8")
-            self.assertNotIn("HOSTED_MACOS_QUARANTINE", text, path.name)
-            self.assertNotIn("hosted-macos-quarantine", text, path.name)
-        # The lane table passes the config in those two phases alone.
-        self.assertEqual(self._phases_with("--config=hosted-macos-quarantine"),
-                         {("macos", "test"), ("macos", "browser_test")})
-        # In the repository bazelrc it is one named config, which no other config or default
-        # names.
-        self.assertEqual(
-            [line for line in self.bazelrc.splitlines() if "HOSTED_MACOS_QUARANTINE" in line
-             or "hosted-macos-quarantine" in line],
-            ["test:hosted-macos-quarantine --test_env=DONNER_HOSTED_MACOS_QUARANTINE=1"])
-
     def test_quarantine_report_lane_is_enabled_only_by_the_scheduled_editor_wasm_run(self):
         # The report-only lane lifts the Firefox quarantine of #1634 and never fails its job.
         # Only the nightly Editor WASM run may enable it: pull request and push runs keep the
