@@ -343,7 +343,9 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   pen session through its normal finish), so it acts on the finished element and the draft never
   writes into a restored document; when that finish only discards the draft (a one-anchor pen
   path), the discard is the whole undo. Redo does nothing while a draft is live, since finishing it
-  would record an undo step and clear the redo history. Cut also finishes drafts first.
+  would record an undo step and clear the redo history. Cut also finishes drafts first. An open
+  undo gesture, such as a held paint popup slider, is recorded before the draft is finished, as a
+  plain undo records it, so the draft's step stays separate from the gesture's.
   A press of a drawing tool first applies source-pane text that the typing throttle still holds
   back, so the drawing's undo step starts after the text edit and the edit's reparse does not end
   the drawing.
