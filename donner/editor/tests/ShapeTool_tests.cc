@@ -24,8 +24,8 @@ namespace {
 using ::testing::ElementsAre;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
-using ::testing::Not;
 using ::testing::Optional;
+using ::testing::StartsWith;
 
 constexpr std::string_view kEmptySvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"></svg>)";
@@ -70,6 +70,53 @@ protected:
     return labels;
   }
 
+  /// One "tag name=value ..." line for each rect, circle, ellipse and line in document order, with
+  /// the geometry attributes in a fixed order.
+  std::vector<std::string> shapes() {
+    std::vector<std::string> out;
+    AppendShapes(app.document().document().svgElement(), out);
+    return out;
+  }
+
+  static void AppendShapes(const svg::SVGElement& parent, std::vector<std::string>& out) {
+    for (std::optional<svg::SVGElement> child = parent.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      const std::vector<std::string_view> names = GeometryAttributeNames(child->type());
+      if (!names.empty()) {
+        std::string line(child->tagName().name.str());
+        for (const std::string_view name : names) {
+          line += " " + std::string(name) + "=" + AttributeText(*child, name);
+        }
+        out.push_back(std::move(line));
+      }
+      AppendShapes(*child, out);
+    }
+  }
+
+  static std::string AttributeText(const svg::SVGElement& element, std::string_view name) {
+    const std::optional<RcString> value = element.getAttribute(name);
+    return value.has_value() ? std::string(value->str()) : std::string();
+  }
+
+  static std::vector<std::string_view> GeometryAttributeNames(svg::ElementType type) {
+    switch (type) {
+      case svg::ElementType::Rect: return {"x", "y", "width", "height"};
+      case svg::ElementType::Circle: return {"cx", "cy", "r"};
+      case svg::ElementType::Ellipse: return {"cx", "cy", "rx", "ry"};
+      case svg::ElementType::Line: return {"x1", "y1", "x2", "y2"};
+      default: return {};
+    }
+  }
+
+  /// The style attribute of the only selected element.
+  std::string selectedStyle() {
+    if (app.selectedElements().size() != 1u) {
+      ADD_FAILURE() << "expected one selected element";
+      return "";
+    }
+    return AttributeText(app.selectedElements().front(), "style");
+  }
+
   svg::SVGElement byId(std::string_view id) {
     std::optional<svg::SVGElement> element =
         app.document().document().querySelector("#" + std::string(id));
@@ -88,8 +135,8 @@ TEST_F(ShapeToolTest, RectangleDragsCornerToCornerAsOneUndoStep) {
 
   Drag(rectangle, Vector2d(40, 60), Vector2d(10, 20));
 
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="20" width="30" height="40" )"
-                                  R"(style="fill: white; stroke: black; stroke-width: 1")"));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=20 width=30 height=40"));
+  EXPECT_EQ(selectedStyle(), "fill: white; stroke: black; stroke-width: 1");
   ASSERT_EQ(app.selectedElements().size(), 1u);
   EXPECT_EQ(app.selectedElements().front().tryType(), svg::ElementType::Rect);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -100,26 +147,25 @@ TEST_F(ShapeToolTest, RectangleDragsCornerToCornerAsOneUndoStep) {
   EXPECT_EQ(source(), before);
   app.redo();
   app.flushFrame();
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="20" width="30" height="40")"));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=20 width=30 height=40"));
 }
 
 TEST_F(ShapeToolTest, ShiftMakesASquareAndOptionDrawsFromTheCenter) {
   Drag(rectangle, Vector2d(10, 10), Vector2d(40, 30), Modifiers(/*shift=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="10" width="30" height="30")"));
-
   Drag(rectangle, Vector2d(100, 100), Vector2d(110, 120), Modifiers(false, /*option=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="90" y="80" width="20" height="40")"));
-
   Drag(rectangle, Vector2d(150, 150), Vector2d(140, 160), Modifiers(true, true));
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="140" y="140" width="20" height="20")"));
+
+  EXPECT_THAT(shapes(),
+              ElementsAre("rect x=10 y=10 width=30 height=30", "rect x=90 y=80 width=20 height=40",
+                          "rect x=140 y=140 width=20 height=20"));
 }
 
 TEST_F(ShapeToolTest, EllipseWritesACircleOnlyWhenTheRadiiAreEqual) {
   Drag(ellipse, Vector2d(10, 10), Vector2d(40, 30));
-  EXPECT_THAT(source(), HasSubstr(R"(<ellipse cx="25" cy="20" rx="15" ry="10")"));
-
   Drag(ellipse, Vector2d(100, 100), Vector2d(130, 120), Modifiers(/*shift=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<circle cx="115" cy="115" r="15")"));
+
+  EXPECT_THAT(shapes(),
+              ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10", "circle cx=115 cy=115 r=15"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
 }
 
@@ -136,13 +182,13 @@ TEST_F(ShapeToolTest, EllipseSwapsElementsInPlaceWhenShiftChangesMidDrag) {
   ellipse.onMouseDown(app, Vector2d(10, 10), Modifiers());
   ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers(/*shift=*/true));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(source(), HasSubstr("<circle"));
+  EXPECT_THAT(shapes(), ElementsAre("circle cx=25 cy=25 r=15"));
   ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers());
   ASSERT_TRUE(app.flushFrame());
   ellipse.onMouseUp(app, Vector2d(40, 30));
   app.flushFrame();
 
-  EXPECT_THAT(source(), Not(HasSubstr("<circle")));
+  EXPECT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10"));
   EXPECT_THAT(ChildLabels(app.document().document().svgElement()),
               ElementsAre("below", "<ellipse>", "above"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
@@ -153,18 +199,15 @@ TEST_F(ShapeToolTest, EllipseSwapsElementsInPlaceWhenShiftChangesMidDrag) {
 
 TEST_F(ShapeToolTest, LineHasNoFillAndShiftConstrainsTo45DegreeSteps) {
   Drag(line, Vector2d(10, 10), Vector2d(40, 30));
-  EXPECT_THAT(source(), HasSubstr(R"(<line x1="10" y1="10" x2="40" y2="30" )"
-                                  R"(style="stroke: black; stroke-width: 1")"));
-
+  EXPECT_EQ(selectedStyle(), "stroke: black; stroke-width: 1");
   Drag(line, Vector2d(10, 50), Vector2d(40, 52), Modifiers(/*shift=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<line x1="10" y1="50" x2="40" y2="50")"));
-
+  // A near-diagonal snaps to the diagonal with the mean extent.
   Drag(line, Vector2d(10, 100), Vector2d(40, 128), Modifiers(/*shift=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<line x1="10" y1="100" x2="39" y2="129")"))
-      << "a near-diagonal snaps to the diagonal with the mean extent";
-
   Drag(line, Vector2d(100, 100), Vector2d(98, 60), Modifiers(/*shift=*/true));
-  EXPECT_THAT(source(), HasSubstr(R"(<line x1="100" y1="100" x2="100" y2="60")"));
+
+  EXPECT_THAT(shapes(),
+              ElementsAre("line x1=10 y1=10 x2=40 y2=30", "line x1=10 y1=50 x2=40 y2=50",
+                          "line x1=10 y1=100 x2=39 y2=129", "line x1=100 y1=100 x2=100 y2=60"));
 }
 
 TEST_F(ShapeToolTest, SpaceMovesTheShapeInsteadOfResizingIt) {
@@ -172,12 +215,12 @@ TEST_F(ShapeToolTest, SpaceMovesTheShapeInsteadOfResizingIt) {
   rectangle.onMouseDrag(app, Vector2d(30, 30), Modifiers());
   rectangle.onMouseDrag(app, Vector2d(40, 35), Modifiers(false, false, /*space=*/true));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="20" y="15" width="20" height="20")"));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=20 y=15 width=20 height=20"));
 
   rectangle.onMouseDrag(app, Vector2d(50, 50), Modifiers());
   rectangle.onMouseUp(app, Vector2d(50, 50));
   ASSERT_TRUE(app.flushFrame());
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="20" y="15" width="30" height="35")"));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=20 y=15 width=30 height=35"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 }
 
@@ -186,7 +229,7 @@ TEST_F(ShapeToolTest, EscapeRemovesTheShapeWithNoDocumentChangeOrUndoEntry) {
   rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
   rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
   ASSERT_TRUE(app.flushFrame());
-  ASSERT_THAT(source(), HasSubstr("<rect"));
+  ASSERT_THAT(shapes(), ElementsAre(StartsWith("rect ")));
   EXPECT_TRUE(rectangle.ownsKeyboard());
 
   EXPECT_EQ(rectangle.onKeyDown(app, ToolKey::Escape), ToolKeyResult::HandledWithMutation);
@@ -213,7 +256,7 @@ TEST_F(ShapeToolTest, DragUnderThreeScreenPixelsCreatesNothing) {
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
 
   Drag(rectangle, Vector2d(10, 10), Vector2d(11, 10), Modifiers(false, false, false, 4.0));
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="10" width="1" height="0")"))
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=1 height=0"))
       << "one document unit is four screen pixels at 4x zoom";
 }
 
@@ -293,7 +336,7 @@ TEST_F(ShapeToolTest, FinishDraftCommitsAShapeMidDrag) {
   EXPECT_TRUE(rectangle.finishDraft(app));
   app.flushFrame();
 
-  EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="10" width="20" height="30")"));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=20 height=30"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_FALSE(rectangle.hasActiveDrag());
 }

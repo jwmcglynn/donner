@@ -459,25 +459,28 @@ std::string SessionSource(EditorControlSession& session) {
   return source.body.value("text", "");
 }
 
-/// One shape tool drag through `pointer_gesture`, and the element it must leave in the source.
+/// One shape tool drag through `pointer_gesture`, and the element and attributes it must leave in
+/// the source.
 struct ShapeGestureCase {
   std::string_view tool;
   bool shift = false;
-  std::string_view expectedElement;
+  std::vector<std::string> expectedSource;
 };
 
 // The shape tools are selectable by their replay names and draw through `pointer_gesture`, one
 // undo step per shape.
 TEST(EditorControlSessionTest, PointerGestureDrawsShapesWithTheShapeTools) {
-  for (const ShapeGestureCase& testCase :
-       {ShapeGestureCase{.tool = "rectangle",
-                         .expectedElement = R"(<rect x="10" y="10" width="30" height="20")"},
-        ShapeGestureCase{.tool = "ellipse",
-                         .shift = true,
-                         .expectedElement = R"(<circle cx="25" cy="25" r="15")"},
-        ShapeGestureCase{.tool = "line",
-                         .shift = true,
-                         .expectedElement = R"(<line x1="10" y1="10" x2="35" y2="35")"}}) {
+  const std::vector<ShapeGestureCase> cases = {
+      {.tool = "rectangle",
+       .expectedSource = {"<rect ", R"( x="10")", R"( y="10")", R"( width="30")",
+                          R"( height="20")"}},
+      {.tool = "ellipse",
+       .shift = true,
+       .expectedSource = {"<circle ", R"( cx="25")", R"( cy="25")", R"( r="15")"}},
+      {.tool = "line",
+       .shift = true,
+       .expectedSource = {"<line ", R"( x1="10")", R"( y1="10")", R"( x2="35")", R"( y2="35")"}}};
+  for (const ShapeGestureCase& testCase : cases) {
     SCOPED_TRACE(testCase.tool);
     EditorControlSession session;
     const ToolCallResult load = session.handleToolCall(
@@ -501,7 +504,10 @@ TEST(EditorControlSessionTest, PointerGestureDrawsShapesWithTheShapeTools) {
                                                        {"shift", testCase.shift}});
     ASSERT_TRUE(drag.body.value("ok", false)) << drag.body.dump(2);
     EXPECT_EQ(drag.body.value("active_tool", ""), testCase.tool);
-    EXPECT_THAT(SessionSource(session), testing::HasSubstr(testCase.expectedElement));
+    const std::string drawn = SessionSource(session);
+    for (const std::string& expected : testCase.expectedSource) {
+      EXPECT_THAT(drawn, testing::HasSubstr(expected));
+    }
 
     ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
     ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);

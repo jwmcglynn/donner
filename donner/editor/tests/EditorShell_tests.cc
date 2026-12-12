@@ -2544,8 +2544,8 @@ void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const
 
 /// Screen center of \p slot's button in the tool palette laid out for \p paneOrigin and
 /// \p contentRegion.
-ImVec2 ToolbarSlotCenter(const EditorShell& shell, const ImVec2& paneOrigin,
-                         const ImVec2& contentRegion, ToolbarSlot slot) {
+ImVec2 ToolbarSlotCenter(EditorShell& shell, const ImVec2& paneOrigin, const ImVec2& contentRegion,
+                         ToolbarSlot slot) {
   const Box2d palette =
       EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
   const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
@@ -12340,7 +12340,10 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
 
   const std::string drawn(app.document().document().source());
-  EXPECT_THAT(drawn, testing::HasSubstr(R"(<rect x="60" y="20" width="40" height="30")"));
+  EXPECT_THAT(
+      drawn,
+      testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
+                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
   ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
 
