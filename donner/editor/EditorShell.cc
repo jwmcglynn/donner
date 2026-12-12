@@ -2350,11 +2350,13 @@ void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& 
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
     lastToolDragInput_.reset();
+    applyHeldBackSourceTextBeforeDrawing();
     tool->onMouseDown(app_, input.documentPoint, input.modifiers);
     toolDragReplayDriven_ = tool->hasActiveDrag();
     flashRefusedInsertion(tool->hasActiveDrag());
     flushQueuedMutationAndRefreshOverlay();
   } else if (activeTool_ == ToolId::Pen) {
+    applyHeldBackSourceTextBeforeDrawing();
     penTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
     flashRefusedPenInsertion(input.modifiers);
     flushQueuedMutationAndRefreshOverlay();
@@ -6150,6 +6152,7 @@ void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolA
       }
     }
   } else if (penToolActive) {
+    applyHeldBackSourceTextBeforeDrawing();
     penTool_.onMouseDown(app_, pendingClick.documentPoint, pendingClick.modifiers);
     flashRefusedPenInsertion(pendingClick.modifiers);
     if (!leftMouseDown && penTool_.isDraggingAnchor()) {
@@ -6448,6 +6451,7 @@ void EditorShell::dispatchGenericToolPress(Tool& tool, const PendingClick& click
                                            bool leftMouseDown) {
   lastToolDragInput_.reset();
   toolDragReplayDriven_ = false;
+  applyHeldBackSourceTextBeforeDrawing();
   tool.onMouseDown(app_, click.documentPoint, click.modifiers);
   flashRefusedInsertion(tool.hasActiveDrag());
   if (!leftMouseDown && tool.hasActiveDrag()) {
@@ -6463,6 +6467,21 @@ void EditorShell::flashRefusedInsertion(bool toolStarted) {
   }
   selectTool_.requestLockedRejectionFlash(app_.insertionContainer());
   window_.wakeEventLoop();
+}
+
+void EditorShell::applyHeldBackSourceTextBeforeDrawing() {
+  if (!textEditor_.isTextChanged() && !documentSyncController_.hasPendingSourceTextSync()) {
+    return;
+  }
+  // Dispatch the text now, as a save does, and apply it before the drawing tool captures the
+  // document: otherwise its undo step would start from the source before the text edit, and the
+  // edit's reparse would end the drawing at its first write.
+  documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
+  if (!flushQueuedMutationAndRefreshOverlay() && app_.document().hasPendingMutations()) {
+    // The renderer holds the document; wait for it, as finishing a draft does.
+    (void)app_.flushFrame();
+    documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
+  }
 }
 
 void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {

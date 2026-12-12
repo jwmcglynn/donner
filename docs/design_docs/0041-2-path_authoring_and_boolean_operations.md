@@ -344,6 +344,9 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   writes into a restored document; when that finish only discards the draft (a one-anchor pen
   path), the discard is the whole undo. Redo does nothing while a draft is live, since finishing it
   would record an undo step and clear the redo history. Cut also finishes drafts first.
+  A press of a drawing tool first applies source-pane text that the typing throttle still holds
+  back, so the drawing's undo step starts after the text edit and the edit's reparse does not end
+  the drawing.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.

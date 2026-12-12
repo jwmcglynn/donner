@@ -692,6 +692,9 @@ private:
   /// When a press of a drawing tool (the pen or a shape tool) started nothing because no
   /// container accepts new artwork, flash that container as other refused edits do.
   void flashRefusedInsertion(bool toolStarted);
+  /// Apply source-pane text that the typing throttle still holds back, before a drawing tool's
+  /// press captures the document.
+  void applyHeldBackSourceTextBeforeDrawing();
   /// \ref flashRefusedInsertion for a pen press made with \p modifiers.
   void flashRefusedPenInsertion(const MouseModifiers& modifiers);
   /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool

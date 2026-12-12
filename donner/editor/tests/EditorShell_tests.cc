@@ -1155,6 +1155,10 @@ public:
   }
 
   static TextEditor& Source(EditorShell& shell) { return shell.textEditor_; }
+  static bool SourceTextSyncPending(const EditorShell& shell) {
+    return shell.textEditor_.isTextChanged() ||
+           shell.documentSyncController_.hasPendingSourceTextSync();
+  }
   static const TextEditor& Source(const EditorShell& shell) { return shell.textEditor_; }
 
   static ImFont* UiBoldFont(const EditorShell& shell) { return shell.uiFontBold_; }
@@ -12574,6 +12578,124 @@ TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
   // Removing the path leaves the blank line its insertion indented, as every element delete does.
   EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
   EXPECT_FALSE(app.canRedo());
+}
+
+// A shape drag in a document with CRLF line endings and tabs, with the source pane open and clean,
+// runs through full frames to the last pointer position: the source sync of its own edits never
+// replaces the document, which would end the drag.
+TEST(EditorShellTest, ShapeDragInACrlfTabbedDocumentFollowsThePointerToTheEnd) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\" "
+                        "viewBox=\"0 0 120 80\">\r\n\t<rect id=\"target\" x=\"10\" y=\"12\" "
+                        "width=\"40\" height=\"24\" fill=\"#3366cc\"/>\r\n</svg>\r\n"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 3);
+  ASSERT_FALSE(EditorShellTestAccess::SourceTextSyncPending(shell)) << "the pane starts clean";
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  const std::size_t history = app.undoTimeline().entryCount();
+  const std::uint64_t generation = app.document().documentGeneration();
+  const auto frame = [&](const Vector2d& documentPoint, bool down) {
+    const Vector2d screen = shell.viewportForReadback().documentToScreen(documentPoint);
+    RunFrameWithMouse(window, shell,
+                      ImVec2(static_cast<float>(screen.x), static_cast<float>(screen.y)), down);
+  };
+
+  frame(Vector2d(60, 20), false);
+  frame(Vector2d(60, 20), true);
+  for (const Vector2d& point :
+       {Vector2d(70, 25), Vector2d(80, 35), Vector2d(90, 45), Vector2d(100, 50)}) {
+    frame(point, true);
+    ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell)) << "the drag ended early";
+  }
+  frame(Vector2d(100, 50), false);
+  RunIdleFramesToQuiescence(window, shell, 3);
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.document().documentGeneration(), generation) << "no reparse during the drag";
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(
+      source,
+      testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
+                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), history + 1);
+}
+
+/// Load a source with the pane open, apply one source-pane edit, then type a second edit that the
+/// typing throttle still holds back (no frame has run since).
+void TypeHeldBackSourceEdit(gui::EditorWindow& window, EditorShell& shell) {
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  std::string text = source.getText();
+  const std::size_t fill = text.find("#3366cc");
+  ASSERT_NE(fill, std::string::npos);
+  text.replace(fill, 7, "#00aa00");
+  source.setText(text);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  text.replace(fill, 7, "#aa0000");
+  source.setText(text);
+  ASSERT_TRUE(EditorShellTestAccess::SourceTextSyncPending(shell));
+}
+
+// Text typed in the source pane but held back by the typing throttle is applied before a shape
+// drag starts, so undoing the shape keeps the text edit.
+TEST(EditorShellTest, ShapeDragAppliesHeldBackSourceTextFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(TypeHeldBackSourceEdit(window, shell));
+
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr(R"( height="30")")));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
+  EXPECT_THAT(source, testing::Not(testing::HasSubstr(R"( height="30")")));
+}
+
+// The same for a pen path, whose session captures the document when it starts.
+TEST(EditorShellTest, PenPathAppliesHeldBackSourceTextFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(TypeHeldBackSourceEdit(window, shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  for (const Vector2d& point : {Vector2d(60, 20), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  }
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr("<path")));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
+  EXPECT_THAT(source, testing::Not(testing::HasSubstr("<path")));
 }
 
 /// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
