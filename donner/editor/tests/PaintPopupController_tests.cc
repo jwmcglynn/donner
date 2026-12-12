@@ -511,5 +511,128 @@ TEST_F(PaintPopupControllerTest, DefaultPaintRestoresWhiteFillAndBlackStrokeInOn
   expectUndoRestores(before);
 }
 
+// ---------------------------------------------------------------------------
+// Gestures that outlive their stop or their document.
+// ---------------------------------------------------------------------------
+
+// Undo in the middle of a stop drag closes the drag's undo step first and undoes it, so later
+// edits keep their own undo steps.
+TEST_F(PaintPopupControllerTest, UndoDuringAStopDragUndoesTheDragSoFar) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  const std::string before = source();
+  const std::size_t entriesBefore = undoCount();
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 1));
+  EXPECT_EQ(popup_.dragStop(app_, 0.8, /*detached=*/false), PaintEditResult::Applied);
+  frame();
+
+  app_.undo();
+  frame();
+  EXPECT_EQ(source(), before);
+  EXPECT_FALSE(app_.undoGestureOpen());
+  EXPECT_FALSE(popup_.draggingStop());
+  EXPECT_EQ(undoCount(), entriesBefore + 1u) << "the drag so far is one undoable step";
+
+  EXPECT_EQ(popup_.reverse(app_), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), entriesBefore + 1u) << "the reverse replaced the undone drag";
+  EXPECT_THAT(app_.undoTimeline().nextUndoLabel(), Optional(Ne(kMoveGradientStopLabel)));
+  expectUndoRestores(before);
+}
+
+// A drag whose stop disappears, here removed by another caller, ends its undo step, so closing the
+// popup afterwards leaves no gesture open.
+TEST_F(PaintPopupControllerTest, DragOfAStopThatDisappearsEndsItsUndoStep) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 2));
+  EXPECT_EQ(RemoveGradientStop(app_, PaintProperty::Fill, 0), PaintEditResult::Applied);
+  frame();
+  EXPECT_FALSE(popup_.draggingStop());
+  EXPECT_FALSE(app_.undoGestureOpen());
+
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::InvalidRequest);
+  const std::size_t entries = undoCount();
+  EXPECT_EQ(popup_.reverse(app_), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), entries + 1u);
+}
+
+// Loading a document drops the editor's open gesture; the popup's next slider drag opens a new
+// one instead of recording a step per change.
+TEST_F(PaintPopupControllerTest, ContinuousEditAfterAReloadIsOneUndoStep) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(0);
+  popup_.beginContinuousEdit(app_, "Change stop opacity");
+  EXPECT_EQ(popup_.setSelectedStopOpacity(app_, 0.5), PaintEditResult::Applied);
+  frame();
+
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(0);
+  const std::size_t entries = undoCount();
+  popup_.beginContinuousEdit(app_, "Change stop opacity");
+  for (const double opacity : {0.6, 0.4}) {
+    EXPECT_EQ(popup_.setSelectedStopOpacity(app_, opacity), PaintEditResult::Applied);
+    frame();
+  }
+  popup_.endContinuousEdit(app_);
+  frame();
+  EXPECT_EQ(undoCount(), entries + 1u);
+}
+
+// A drag that forks a gradient shared with an object outside the selection forks once, then moves
+// the copy's stop, as one undo step that leaves the other object untouched.
+TEST_F(PaintPopupControllerTest, StopDragOnOneOfTwoUsersForksOnceInOneUndoStep) {
+  load(SharedThreeStopDocument());
+  select({"a"});
+  const std::string before = source();
+  const std::size_t entries = undoCount();
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 1));
+  for (const double offset : {0.6, 0.7, 0.8}) {
+    EXPECT_EQ(popup_.dragStop(app_, offset, /*detached=*/false), PaintEditResult::Applied);
+    frame();
+  }
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::NoChange);
+  frame();
+  EXPECT_EQ(undoCount(), entries + 1u);
+  EXPECT_THAT(attribute("b", "fill"), Optional(std::string("url(#g)")));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.0, 0.8, 1.0}));
+  EXPECT_EQ(popup_.description().paint.sharedGradient->id(), "a-fill");
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0.5" stop-color="green"/>)svg"))
+      << "the original keeps its stop";
+  expectUndoRestores(before);
+}
+
+// Objects that show different gradients share no stops or geometry: the ramp is mixed, stop and
+// geometry edits are refused, and a type switch still applies to all.
+TEST_F(PaintPopupControllerTest, DifferentGradientsSelectedRefuseStopAndGeometryEdits) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2" x2="0" y2="1">)svg"
+                R"svg(<stop offset="0" stop-color="green"/><stop offset="0.3" stop-color="red"/>)svg"
+                R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a", "b"});
+  const std::string before = source();
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  EXPECT_FALSE(popup_.gradientEditable());
+  EXPECT_EQ(popup_.addStop(app_, 0.5), PaintEditResult::InvalidRequest);
+  EXPECT_FALSE(popup_.beginStopDrag(app_, 0));
+  popup_.selectStop(0);
+  EXPECT_EQ(popup_.selectedStop(), std::nullopt);
+  EXPECT_EQ(popup_.setSelectedStopOffset(app_, 0.2), PaintEditResult::InvalidRequest);
+  EXPECT_EQ(popup_.removeStop(app_, 0), PaintEditResult::InvalidRequest);
+  EXPECT_EQ(popup_.setLinearAngle(app_, 45.0), PaintEditResult::InvalidRequest);
+  EXPECT_EQ(popup_.reverse(app_), PaintEditResult::InvalidRequest);
+  frame();
+  EXPECT_EQ(source(), before);
+
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::RadialGradient), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(popup_.kind(), PaintKind::RadialGradient);
+}
+
 }  // namespace
 }  // namespace donner::editor
