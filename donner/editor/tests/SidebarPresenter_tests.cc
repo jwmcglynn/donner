@@ -3,6 +3,7 @@
 #include "donner/editor/SidebarPresenter.h"
 
 #include <gmock/gmock.h>
+#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextEditor.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGTextElement.h"
@@ -4272,20 +4274,63 @@ TEST(SidebarStrokePreviewIcons, SvgStrokesRenderDistinctCapsAndJoins) {
   }
 }
 
+/// Smallest number of pixels by which the fill-rule icons must differ from a blank canvas and from
+/// each other at 96 px. The even-odd hole is the 10-unit inner square less its stroke, about 25 px
+/// on a side (over 600 px), and each icon covers several thousand pixels.
+constexpr int kMinFillRuleIconDifferencePixels = 400;
+
+/// Pixels in which \p actual and \p expected differ, counted by the canonical identity comparison
+/// with its mismatch report captured into \p report. The comparison writes `actual_<label>.png`,
+/// `expected_<label>.png` and `diff_<label>.png` to the test outputs whenever the bitmaps differ.
+/// Returns -1 when the bitmaps cannot be compared.
+int IdentityMismatchCount(const svg::RendererBitmap& actual, const svg::RendererBitmap& expected,
+                          std::string_view label, std::string& report) {
+  int mismatchedPixels = -1;
+  testing::TestPartResultArray differences;
+  {
+    testing::ScopedFakeTestPartResultReporter capture(
+        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
+    tests::CompareBitmapToBitmap(actual, expected, label, tests::PixelmatchIdentityParams(),
+                                 &mismatchedPixels);
+  }
+  for (int index = 0; index < differences.size(); ++index) {
+    report += "\n";
+    report += differences.GetTestPartResult(index).message();
+  }
+  return mismatchedPixels;
+}
+
 TEST(SidebarFillRuleIcons, SvgFillRulesRenderDistinctPreviews) {
   constexpr std::array<std::string_view, kFillRuleIcons.size()> kAttributes = {
       "fill-rule=\"nonzero\"", "fill-rule=\"evenodd\""};
-  std::array<std::vector<std::uint8_t>, kFillRuleIcons.size()> pixels;
+  constexpr std::array<std::string_view, kFillRuleIcons.size()> kLabels = {
+      "fill_rule_nonzero_icon_vs_blank", "fill_rule_evenodd_icon_vs_blank"};
+  std::array<svg::RendererBitmap, kFillRuleIcons.size()> bitmaps;
   for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
     const ResourceLease source = FillRuleIconSvg(kFillRuleIcons[index]);
     ASSERT_FALSE(source.empty());
     EXPECT_THAT(source.text(), testing::HasSubstr(kAttributes[index]));
-    const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(source, 96);
+    std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(source, 96);
     ASSERT_THAT(bitmap, testing::Optional(testing::_));
     ASSERT_FALSE(bitmap->empty());
-    pixels[index] = bitmap->pixels;
+    bitmaps[index] = std::move(*bitmap);
   }
-  EXPECT_NE(pixels[0], pixels[1]) << "the two fill rules must render differently";
+
+  // Comparing each icon with a transparent canvas of its size proves that it draws and, because the
+  // two differ, writes the icon to the test outputs, so a failure below leaves both to inspect.
+  for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
+    svg::RendererBitmap blank = bitmaps[index];
+    std::ranges::fill(blank.pixels, std::uint8_t{0});
+    std::string report;
+    EXPECT_THAT(IdentityMismatchCount(bitmaps[index], blank, kLabels[index], report),
+                testing::Gt(kMinFillRuleIconDifferencePixels))
+        << kLabels[index] << ": the icon must draw" << report;
+  }
+  std::string report;
+  EXPECT_THAT(IdentityMismatchCount(bitmaps[1], bitmaps[0], "fill_rule_evenodd_vs_nonzero", report),
+              testing::Gt(kMinFillRuleIconDifferencePixels))
+      << "the two fill rules must render differently; see actual_" << kLabels[0]
+      << ".png and actual_" << kLabels[1] << ".png in the test outputs" << report;
   EXPECT_NE(FillRuleIconTextureKey(FillRuleIcon::NonZero),
             FillRuleIconTextureKey(FillRuleIcon::EvenOdd));
   for (const StrokePreviewIcon icon : kStrokePreviewIcons) {
