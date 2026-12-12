@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -33,6 +34,10 @@ namespace donner::editor::mcp {
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
   static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
+  static void delayReplayRenders(EditorControlSession& session, std::chrono::milliseconds delay) {
+    session.renderWorker_.setReplayRenderDelayForTesting(delay);
+    session.renderWorker_.setReplayRenderDelayIgnoresCancellationForTesting(true);
+  }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
   }
@@ -3058,56 +3063,47 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   replay.metadata.windowHeight = 200;
   replay.metadata.displayScale = 1.0;
 
-  auto makeFrame = [](std::uint64_t index, double docX, double docY, int buttons) {
-    repro::ReproFrame frame;
-    frame.index = index;
-    frame.timestampSeconds = static_cast<double>(index) / 60.0;
-    frame.deltaMs = 1000.0 / 60.0;
+  const auto addFrame = [&](double docX, double docY, bool leftHeld) -> repro::ReproFrame& {
+    repro::ReproFrame& frame = replay.frames.emplace_back();
+    frame.index = replay.frames.size() - 1;
+    frame.timestampSeconds = static_cast<double>(frame.index) / 30.0;
+    frame.deltaMs = 1000.0 / 30.0;
     frame.mouseDocX = docX;
     frame.mouseDocY = docY;
-    frame.mouseButtonMask = buttons;
+    frame.mouseButtonMask = leftHeld ? 1 : 0;
     return frame;
   };
 
-  // Click to select #target, apply a semantic style edit, then drag #target and settle at 60 Hz
-  // so the background render worker finishes cleanly between phases under sanitizers.
-  for (std::uint64_t i = 0; i <= 26; ++i) {
-    double docX = 50.0;
-    double docY = 50.0;
-    int buttons = 0;
-    if (i == 6) {
-      buttons = 1;
-    } else if (i >= 18 && i <= 21) {
-      buttons = 1;
-      if (i >= 20) {
-        docX = 80.0;
-        docY = 65.0;
-      }
-    } else if (i >= 22) {
-      docX = 80.0;
-      docY = 65.0;
-    }
-
-    repro::ReproFrame frame = makeFrame(i, docX, docY, buttons);
-    if (i == 6 || i == 18) {
-      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
-    } else if (i == 7 || i == 22) {
-      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
-    } else if (i == 12) {
-      frame.actions.push_back({.kind = repro::ReproAction::Kind::SetStyleProperty,
-                               .propertyName = "fill",
-                               .propertyValue = "#00ff00"});
-    }
-    replay.frames.push_back(std::move(frame));
-  }
+  // INVARIANT: Seed foreground work before the press so the replay must deliver input while
+  // cancellation is pending. Every recorded input fits inside one delayed render attempt.
+  addFrame(50.0, 50.0, /*leftHeld=*/false);
+  addFrame(50.0, 50.0, /*leftHeld=*/true)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  addFrame(50.0, 50.0, /*leftHeld=*/false)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+  addFrame(50.0, 50.0, /*leftHeld=*/false)
+      .actions.push_back({.kind = repro::ReproAction::Kind::SetStyleProperty,
+                          .propertyName = "fill",
+                          .propertyValue = "#00ff00"});
+  addFrame(50.0, 50.0, /*leftHeld=*/true)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  addFrame(80.0, 65.0, /*leftHeld=*/true);
+  addFrame(80.0, 65.0, /*leftHeld=*/false)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
   ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
 
   EditorControlSession session;
+  EditorControlSessionTestAccess::delayReplayRenders(session, std::chrono::seconds(1));
   const ToolCallResult result =
       session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
                                                 {"simulate_editor_shell_frame_loop", true},
-                                                {"include_frame_results", false}});
+                                                {"max_frame_results", 7}});
   ASSERT_FALSE(result.isError) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("left_mouse_down_count"), 2) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("mouse_up_count"), 2) << result.body.dump(2);
+  const json& frames = result.body.at("frames");
+  ASSERT_THAT(frames, ::testing::SizeIs(7)) << result.body.dump(2);
+  EXPECT_EQ(frames.at(3).at("had_action"), true) << result.body.dump(2);
   ASSERT_TRUE(result.body.at("final_selection").is_object()) << result.body.dump(2);
   EXPECT_EQ(result.body.at("final_selection").value("id", ""), "target") << result.body.dump(2);
 
