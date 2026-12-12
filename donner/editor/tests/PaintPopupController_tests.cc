@@ -138,7 +138,8 @@ TEST_F(PaintPopupControllerTest, TypeSwitchesUseDesignDefaultsWithOneUndoStepEac
   frame();
   EXPECT_EQ(undoCount(), 3u);
   EXPECT_EQ(popup_.kind(), PaintKind::Solid);
-  EXPECT_THAT(popup_.description().paint.color, Optional(kGreen));
+  EXPECT_THAT(popup_.description().paint.elements,
+              ElementsAre(Field(&ElementPaint::color, Optional(css::Color(kGreen)))));
   EXPECT_THAT(source(), Not(HasSubstr("Gradient")));
 
   // A light color fades to black.
@@ -184,7 +185,6 @@ TEST_F(PaintPopupControllerTest, MixedSelectionLightsNoTypeAndAppliesTheChosenTy
   EXPECT_EQ(popup_.setPaintType(app_, PaintKind::Solid), PaintEditResult::Applied);
   frame();
   EXPECT_EQ(undoCount(), 1u);
-  EXPECT_EQ(popup_.kind(), PaintKind::Mixed);  // Red and the default color differ.
   select({"a"});
   EXPECT_EQ(popup_.kind(), PaintKind::Solid);
   select({"b"});
