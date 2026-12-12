@@ -421,6 +421,17 @@ public:
   xml::ApplySourceEditResult removeElement(const SVGElement& element);
 
   /**
+   * Remove multiple elements from the document tree in a single batched source-store pass.
+   *
+   * Foreign, invalid, root \ref svgElement, duplicate, and descendant elements already covered by
+   * a selected ancestor are filtered out. Surviving source-backed elements are removed in one
+   * \ref donner::xml::XMLDocument::removeNodes pass and each affected parent is marked once.
+   *
+   * @param elements Elements to remove.
+   */
+  xml::ApplySourceEditResult removeElements(std::span<const SVGElement> elements);
+
+  /**
    * Revert element insertions that are the most recent edits to this document's source.
    *
    * Each element must have been inserted by \ref insertElement as a new, unparented element,

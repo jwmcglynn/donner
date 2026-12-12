@@ -2035,6 +2035,131 @@ xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element)
   return xml::ApplySourceEditResult();
 }
 
+namespace {
+
+bool IsAttachedWithoutSelectedAncestor(const Registry& registry, Entity entity, Entity rootEntity,
+                                       const std::unordered_set<Entity>& entities) {
+  Entity current = registry.get<donner::components::TreeComponent>(entity).parent();
+  while (current != entt::null) {
+    if (entities.contains(current)) {
+      return false;
+    }
+    if (current == rootEntity) {
+      return true;
+    }
+    current = registry.get<donner::components::TreeComponent>(current).parent();
+  }
+  return false;
+}
+
+std::vector<SVGElement> FilterTopLevelRemovableElements(const Registry& reg, const SVGElement& root,
+                                                        std::span<const SVGElement> elements) {
+  std::vector<SVGElement> candidates;
+  candidates.reserve(elements.size());
+  std::unordered_set<Entity> candidateEntities;
+  candidateEntities.reserve(elements.size());
+  for (const SVGElement& element : elements) {
+    if (!element.belongsToRegistry(&reg)) {
+      continue;
+    }
+    const EntityHandle handle = element.entityHandle();
+    if (!handle.valid() || element == root ||
+        reg.get<donner::components::TreeComponent>(handle.entity()).parent() == entt::null) {
+      continue;
+    }
+    if (candidateEntities.insert(handle.entity()).second) {
+      candidates.push_back(element);
+    }
+  }
+
+  std::vector<SVGElement> surviving;
+  surviving.reserve(candidates.size());
+  const Entity rootEntity = root.entityHandle().entity();
+  for (const SVGElement& element : candidates) {
+    if (IsAttachedWithoutSelectedAncestor(reg, element.entityHandle().entity(), rootEntity,
+                                          candidateEntities)) {
+      surviving.push_back(element);
+    }
+  }
+  return surviving;
+}
+
+std::vector<EntityHandle> CollectUniqueParents(std::span<const SVGElement> elements) {
+  std::vector<EntityHandle> parents;
+  std::unordered_set<Entity> seen;
+  for (const SVGElement& element : elements) {
+    if (std::optional<SVGElement> parent = element.parentElement();
+        parent.has_value() && seen.insert(parent->entityHandle().entity()).second) {
+      parents.push_back(parent->entityHandle());
+    }
+  }
+  return parents;
+}
+
+void MarkAffectedParentsRemoved(std::span<const EntityHandle> parents) {
+  for (EntityHandle parent : parents) {
+    if (parent.valid()) {
+      MarkChildRemoved(parent);
+    }
+  }
+}
+
+void PartitionXmlAndNonXmlElements(std::span<const SVGElement> elements,
+                                   std::vector<xml::XMLNode>& xmlNodes,
+                                   std::vector<SVGElement>& nonXmlElements) {
+  xmlNodes.reserve(elements.size());
+  for (const SVGElement& element : elements) {
+    if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
+        xmlNode.has_value()) {
+      xmlNodes.push_back(*xmlNode);
+    } else {
+      nonXmlElements.push_back(element);
+    }
+  }
+}
+
+}  // namespace
+
+xml::ApplySourceEditResult SVGDocument::removeElements(std::span<const SVGElement> elements) {
+  DocumentWriteAccess access = writeAccess();
+  xml::ApplySourceEditResult result;
+  result.scope = xml::ReparseScope::ElementSubtree;
+  if (elements.empty()) {
+    return result;
+  }
+
+  const std::vector<SVGElement> surviving =
+      FilterTopLevelRemovableElements(access.registry(), svgElement(), elements);
+  if (surviving.empty()) {
+    return result;
+  }
+
+  const std::vector<EntityHandle> affectedParents = CollectUniqueParents(surviving);
+  if (hasSourceStore()) {
+    std::vector<xml::XMLNode> xmlNodes;
+    std::vector<SVGElement> nonXmlElements;
+    PartitionXmlAndNonXmlElements(surviving, xmlNodes, nonXmlElements);
+
+    if (!xmlNodes.empty()) {
+      result = xmlDocument().removeNodes(xmlNodes);
+      applyXMLMutations(result);
+    }
+    for (const SVGElement& element : nonXmlElements) {
+      components::TreeMutation::Remove(element.handle_);
+    }
+    if (result.applied || !nonXmlElements.empty()) {
+      MarkAffectedParentsRemoved(affectedParents);
+    }
+    return result;
+  }
+
+  MarkAffectedParentsRemoved(affectedParents);
+  for (const SVGElement& element : surviving) {
+    components::TreeMutation::Remove(element.handle_);
+  }
+  return result;
+}
+
 xml::ApplySourceEditResult SVGDocument::revertElementInsertions(
     std::span<const SVGElement> elements, std::span<const xml::XMLSourceDelta> insertions) {
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();

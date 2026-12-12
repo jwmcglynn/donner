@@ -302,6 +302,14 @@ private:
   bool applyQueuedCommand(EditorCommand& command,
                           std::unordered_map<Entity, Entity>& activeStructuralRemap);
 
+  /// Count a leading contiguous run of DeleteElement commands eligible for batched removal.
+  [[nodiscard]] std::size_t countContiguousDeleteBatch(
+      std::span<const EditorCommand> remaining) const;
+
+  /// Apply a contiguous run of DeleteElement commands in one batched source-store pass.
+  void applyDeleteBatch(std::span<EditorCommand> run,
+                        const std::unordered_map<Entity, Entity>& activeStructuralRemap);
+
   /// Accumulate flush metadata only after deferred admission accepts the command.
   void recordAppliedCommand(const EditorCommand& command);
 

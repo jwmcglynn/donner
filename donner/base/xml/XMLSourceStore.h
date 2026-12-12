@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,15 @@ struct ResolvedSourceSpan {
 struct SourceAnchorSpan {
   SourceAnchorId start;  ///< Start anchor.
   SourceAnchorId end;    ///< End anchor.
+};
+
+/// Half-open byte range `[start, end)` in current source coordinates.
+struct SourceEditRange {
+  std::size_t start = 0;  ///< Inclusive start byte offset.
+  std::size_t end = 0;    ///< Exclusive end byte offset.
+
+  /// Equality operator.
+  bool operator==(const SourceEditRange& other) const = default;
 };
 
 /// Describes one applied source edit.
@@ -203,6 +213,25 @@ public:
    */
   [[nodiscard]] std::optional<XMLSourceDelta> replace(std::size_t offset, std::size_t length,
                                                       std::string_view replacement);
+
+  /**
+   * Remove multiple sorted, non-overlapping byte ranges in a single source and anchor pass.
+   *
+   * Each range in \p ranges must satisfy `start <= end <= source().size()`, lie on UTF-8 codepoint
+   * boundaries, and appear in non-overlapping ascending order (`ranges[i - 1].end <=
+   * ranges[i].start`). The source buffer is rebuilt once in O(`source().size()`), live anchors are
+   * updated once in a single pass, \ref ResourceLimits::maximumAnchorUpdateWorkPerEdit is enforced
+   * once, and
+   * \ref sourceVersion is incremented once when \p ranges is non-empty.
+   *
+   * Returned deltas are ordered left-to-right with sequential pre-step offsets so consumers that
+   * replay deltas in order arrive at the exact rebuilt source.
+   *
+   * @param ranges Sorted, non-overlapping half-open byte ranges to remove.
+   * @return Applied deltas, or `std::nullopt` if any range is invalid or anchor work exceeds limit.
+   */
+  [[nodiscard]] std::optional<std::vector<XMLSourceDelta>> removeRanges(
+      std::span<const SourceEditRange> ranges);
 
   /**
    * Attach line and column information to a byte offset into the current source.
