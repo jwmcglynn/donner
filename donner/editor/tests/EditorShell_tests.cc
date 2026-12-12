@@ -1880,6 +1880,14 @@ public:
 
   static ToolId ActiveTool(const EditorShell& shell) { return shell.activeTool_; }
 
+  static bool ToolDragActive(const EditorShell& shell) { return shell.dragTool() != nullptr; }
+
+  static std::optional<svg::SVGElement> LockedRejectionFlashElement(const EditorShell& shell) {
+    const std::optional<SelectTool::LockedRejectionFlash> flash =
+        shell.selectTool_.lockedRejectionFlash();
+    return flash.has_value() ? std::make_optional(flash->element) : std::nullopt;
+  }
+
   static bool ActiveToolIsBone(const EditorShell& shell) {
     return shell.activeTool_ == ToolId::Bone;
   }
@@ -12374,6 +12382,176 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   app.undo();
   app.flushFrame();
   EXPECT_EQ(std::string(app.document().document().source()), before);
+}
+
+/// Press the rectangle tool at document (60, 20) and drag it to (100, 50) with replayed input.
+void BeginReplayedRectangleDrag(EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseDown = true});
+  ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+}
+
+// Undo during a shape drag finishes the shape first, so it undoes the shape, and the rest of the
+// drag writes nothing.
+TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
+  app.flushFrame();
+
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(
+      std::string(app.document().document().source()),
+      testing::AllOf(testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+}
+
+// Cut during a shape drag finishes the shape first and cuts it, and the rest of the drag does not
+// bring it back.
+TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_X}, /*ctrl=*/true);
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_THAT(EditorShellTestAccess::ShapeClipboardText(shell),
+              testing::HasSubstr(R"( width="40")"));
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
+  app.flushFrame();
+
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(before));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "the shape, then the cut";
+}
+
+/// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
+void ShapeCanvasFrame(gui::EditorWindow& window, EditorShell& shell, const Vector2d& documentPoint,
+                      bool down) {
+  RenderPaneMouseFrame(window, shell, documentPoint, down, Vector2d(0, 0), Vector2d(640, 480));
+}
+
+/// Press the rectangle tool at document (60, 20) and drag it to (100, 50) with live pointer
+/// frames.
+void BeginLiveRectangleDrag(gui::EditorWindow& window, EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), false);
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), true);
+  for (const Vector2d& point : {Vector2d(80, 35), Vector2d(100, 50), Vector2d(100, 50)}) {
+    ShapeCanvasFrame(window, shell, point, true);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+}
+
+// A frame that finds the button up ends the drag even when no release event arrived, so the
+// shape keeps its undo step and the tool is not left dragging.
+TEST(EditorShellTest, ShapeDragEndsWhenTheButtonReleaseIsMissed) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  BeginLiveRectangleDrag(window, shell);
+  // Drop the held button without a release event, as when the window misses the button-up.
+  ImGui::GetIO().ClearInputMouse();
+  ShapeCanvasFrame(window, shell, Vector2d(100, 50), false);
+  ShapeCanvasFrame(window, shell, Vector2d(100, 50), false);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// Returning from a file dialog mid-drag finishes the shape rather than leaving the tool dragging.
+TEST(EditorShellTest, FileDialogInputResetFinishesAShapeDrag) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  BeginReplayedRectangleDrag(shell);
+  EditorShellTestAccess::ResetFileDialogInput(shell);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// A drag frame whose pointer and keys did not change asks for no new frame.
+TEST(EditorShellTest, UnchangedShapeDragFrameRequestsNoRender) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  BeginReplayedRectangleDrag(shell);
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(
+      {.documentPoint = Vector2d(100, 50), .leftMouseDown = true});
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+
+  EXPECT_FALSE(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell));
+}
+
+// A shape or pen press where no container accepts new artwork flashes the refusing container, as
+// other refused edits do.
+TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  for (const ImGuiKey toolKey : {ImGuiKey_M, ImGuiKey_P}) {
+    SCOPED_TRACE(ImGui::GetKeyName(toolKey));
+    EditorShell shell(window, OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" data-donner-locked="true">
+  <rect id="background" width="120" height="80" fill="#ffffff"/>
+</svg>)svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    const std::string before(app.document().document().source());
+
+    DriveGlobalShortcut(shell, {toolKey});
+    ApplyReplayPointer(
+        shell,
+        {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 20), .leftMouseReleased = true});
+
+    const std::optional<svg::SVGElement> flashed =
+        EditorShellTestAccess::LockedRejectionFlashElement(shell);
+    ASSERT_TRUE(flashed.has_value());
+    EXPECT_EQ(*flashed, app.document().document().svgElement());
+    EXPECT_EQ(std::string(app.document().document().source()), before);
+  }
 }
 
 TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {

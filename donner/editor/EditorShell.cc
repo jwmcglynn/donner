@@ -2349,10 +2349,14 @@ void EditorShell::applyReplayHitSelection(const EditorShellDocumentReplayInput& 
 void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& input) {
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
+    lastToolDragInput_.reset();
     tool->onMouseDown(app_, input.documentPoint, input.modifiers);
+    toolDragReplayDriven_ = tool->hasActiveDrag();
+    flashRefusedInsertion(tool->hasActiveDrag());
     flushQueuedMutationAndRefreshOverlay();
   } else if (activeTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
+    flashRefusedPenInsertion(input.modifiers);
     flushQueuedMutationAndRefreshOverlay();
   } else if (activeTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
@@ -3825,6 +3829,14 @@ bool EditorShell::serviceBrowserDialogs() {
 }
 
 void EditorShell::resetFileDialogInput() {
+  // The dialog swallowed the button release, so finish a tool drag as a release would.
+  if (Tool* tool = dragTool()) {
+    toolDragReplayDriven_ = false;
+    lastToolDragInput_.reset();
+    if (tool->finishDraft(app_)) {
+      flushQueuedMutationAndRefreshOverlay();
+    }
+  }
   if (selectTool_.isDragging()) {
     selectTool_.onMouseUp(app_, Vector2d::Zero());
   }
@@ -3958,6 +3970,9 @@ void EditorShell::updateWindowTitle() {
 }
 
 void EditorShell::requestHistoryAction(HistoryAction action) {
+  // A draft in progress (a shape drag or a pen path) finishes first, as a release or Enter would,
+  // so undo acts on the finished element and the draft never writes into a restored document.
+  finishToolDraftsExcept(std::nullopt);
   pendingHistoryActions_.push_back(action);
   applyPendingHistoryActions();
   if (!pendingHistoryActions_.empty()) {
@@ -3968,6 +3983,10 @@ void EditorShell::requestHistoryAction(HistoryAction action) {
 void EditorShell::applyPendingHistoryActions() {
   if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
+  }
+  // A finished draft whose flush waited for the renderer lands, with its undo step, before undo.
+  if (app_.document().hasPendingMutations()) {
+    flushQueuedMutationAndRefreshOverlay();
   }
 
   bool applied = false;
@@ -4521,7 +4540,13 @@ void EditorShell::copySelectedShapesToClipboard() {
 }
 
 void EditorShell::cutSelectedShapesToClipboard() {
-  if (!app_.hasDocument() || !app_.hasSelection() || shapeClipboard_ == nullptr) {
+  if (!app_.hasDocument() || shapeClipboard_ == nullptr) {
+    return;
+  }
+  // A draft in progress finishes first, so the cut takes the finished element and the draft does
+  // not write it back.
+  finishToolDraftsExcept(std::nullopt);
+  if (!app_.hasSelection()) {
     return;
   }
   // Copy first; only delete if the copy captured something serializable so a
@@ -5687,10 +5712,8 @@ void EditorShell::renderToolbarPaintPopup(const char* popupId, const char* picke
 
 void EditorShell::renderFillStrokeToolbarWidget() {
   const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
-  const bool canvasInteractionActive = selectTool_.isDragging() || selectTool_.isMarqueeing() ||
-                                       penTool_.isDraggingAnchor() || textTool_.isDraggingBox() ||
-                                       textTool_.isAdjustingFrame();
-  const bool authoringSuspended = canvasInteractionActive || animationPreview_;
+  const bool authoringSuspended =
+      canvasInteractionActive() || selectTool_.isMarqueeing() || animationPreview_;
   bool canEditPaint = false;
   const ToolbarPaintState paintState =
       toolbarPaintStateForFrame(rendererBusy, authoringSuspended, &canEditPaint);
@@ -6135,6 +6158,7 @@ void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolA
     }
   } else if (penToolActive) {
     penTool_.onMouseDown(app_, pendingClick.documentPoint, pendingClick.modifiers);
+    flashRefusedPenInsertion(pendingClick.modifiers);
     if (!leftMouseDown && penTool_.isDraggingAnchor()) {
       penTool_.onMouseUp(app_, pendingClick.documentPoint);
     }
@@ -6429,24 +6453,52 @@ bool EditorShell::spacePansCanvas() const {
 
 void EditorShell::dispatchGenericToolPress(Tool& tool, const PendingClick& click,
                                            bool leftMouseDown) {
+  lastToolDragInput_.reset();
+  toolDragReplayDriven_ = false;
   tool.onMouseDown(app_, click.documentPoint, click.modifiers);
+  flashRefusedInsertion(tool.hasActiveDrag());
   if (!leftMouseDown && tool.hasActiveDrag()) {
     tool.onMouseUp(app_, click.documentPoint);
   }
 }
 
+void EditorShell::flashRefusedInsertion(bool toolStarted) {
+  const bool drawingTool =
+      activeTool_ == ToolId::Pen || DescriptorForTool(activeTool_).slot == ToolbarSlot::Shape;
+  if (toolStarted || !drawingTool || !app_.hasDocument() || app_.insertionTarget().has_value()) {
+    return;
+  }
+  selectTool_.requestLockedRejectionFlash(app_.insertionContainer());
+  window_.wakeEventLoop();
+}
+
+void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {
+  // A Cmd press only edits points, so it never asks for a new path.
+  flashRefusedInsertion(penTool_.isDrafting() || modifiers.command);
+}
+
+bool EditorShell::canvasInteractionActive() const {
+  return selectTool_.isDragging() || penTool_.isDraggingAnchor() || textTool_.isDraggingBox() ||
+         textTool_.isAdjustingFrame() || dragTool() != nullptr;
+}
+
 void EditorShell::dragGenericTool(Tool& tool, const Vector2d& documentPoint,
                                   const MouseModifiers& modifiers) {
   tool.onMouseDrag(app_, documentPoint, modifiers);
+  const std::pair<Vector2d, MouseModifiers> input(documentPoint, modifiers);
+  const bool inputChanged = lastToolDragInput_ != input;
+  lastToolDragInput_ = input;
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
-  } else {
+  } else if (inputChanged) {
     // The live preview follows the tool's geometry even while the renderer holds the document.
     requestRenderAtEndOfFrame_ = true;
   }
 }
 
 void EditorShell::releaseGenericTool(Tool& tool, const Vector2d& documentPoint) {
+  toolDragReplayDriven_ = false;
+  lastToolDragInput_.reset();
   tool.onMouseUp(app_, documentPoint);
   lastPostedScreenPoint_.reset();
   flushQueuedMutationAndRefreshOverlay();
@@ -6459,13 +6511,13 @@ void EditorShell::updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit
   }
   const Vector2d documentPoint = interactionController_.viewport().screenToDocument(
       Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
-  // Edge-triggered release, as for the pen: a replayed drag drives the tool with document-space
-  // input while the live mouse button stays up.
+  // A replayed drag drives the tool with document-space input while the live button stays up.
+  // Otherwise a button that is up ends the drag, even when its release event never arrived.
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     MouseModifiers modifiers = currentPointerModifiers(pointerHitTestPixelsPerDocUnit);
     modifiers.space = ImGui::IsKeyDown(ImGuiKey_Space);
     dragGenericTool(*tool, documentPoint, modifiers);
-  } else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+  } else if (!toolDragReplayDriven_) {
     releaseGenericTool(*tool, documentPoint);
   }
 }
@@ -9808,9 +9860,7 @@ void EditorShell::renderSidebars() {
   // so the panes keep showing their last-known content instead of flashing
   // to "(rendering...)" placeholders.
   const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
-  const bool interactionActive = selectTool_.isDragging() || penTool_.isDraggingAnchor() ||
-                                 textTool_.isDraggingBox() || textTool_.isAdjustingFrame() ||
-                                 textTool_.isSelectingText();
+  const bool interactionActive = canvasInteractionActive() || textTool_.isSelectingText();
   if (!showSamplePicker_ && ShouldRefreshSidebarSnapshots(rendererBusy, interactionActive,
                                                           auxiliaryPreviewWorkPaused())) {
     sidebarPresenter_.refreshSnapshot(app_);

@@ -684,11 +684,22 @@ private:
   [[nodiscard]] bool spacePansCanvas() const;
   /// Deliver a buffered press to @p tool, and its release when the button is already up.
   void dispatchGenericToolPress(Tool& tool, const PendingClick& click, bool leftMouseDown);
-  /// Deliver one drag frame to @p tool and flush what it queued.
+  /// Deliver one drag frame to @p tool and flush what it queued. A frame whose pointer and keys
+  /// are unchanged asks for no new frame.
   void dragGenericTool(Tool& tool, const Vector2d& documentPoint, const MouseModifiers& modifiers);
   /// Deliver the release to @p tool and flush, which also records its undo step.
   void releaseGenericTool(Tool& tool, const Vector2d& documentPoint);
-  /// Live-pointer drag and release for \ref dragTool, every frame of its drag.
+  /// When a press of a drawing tool (the pen or a shape tool) started nothing because no
+  /// container accepts new artwork, flash that container as other refused edits do.
+  void flashRefusedInsertion(bool toolStarted);
+  /// \ref flashRefusedInsertion for a pen press made with \p modifiers.
+  void flashRefusedPenInsertion(const MouseModifiers& modifiers);
+  /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool
+  /// drag) is in progress, which pauses sidebar refreshes and paint authoring.
+  [[nodiscard]] bool canvasInteractionActive() const;
+  /// Live-pointer drag and release for \ref dragTool, every frame of its drag. A frame that finds
+  /// the button up releases the drag, even without a release event, unless replayed input drives
+  /// it.
   [[gnu::noinline]] void updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit);
   /// The active tool's \ref Tool::hoverCursor over the canvas, when it names one.
   void applyToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
@@ -1605,6 +1616,10 @@ private:
   std::uint64_t focusChromeVersion_ = 0;
   std::optional<svg::SVGElement> lastTreeSelection_;
   std::optional<ImVec2> lastPostedScreenPoint_;
+  /// The last drag frame's input to \ref dragTool, to skip frame requests when it is unchanged.
+  std::optional<std::pair<Vector2d, MouseModifiers>> lastToolDragInput_;
+  /// True while replayed document-space input drives \ref dragTool, whose live button stays up.
+  bool toolDragReplayDriven_ = false;
   bool treeviewPendingScroll_ = false;
   std::uint64_t resourceDiagnosticsFrame_ = 0;
   std::uint64_t frameTelemetryFrame_ = 0;
