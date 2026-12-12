@@ -12721,6 +12721,26 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
   EXPECT_THAT(std::string(document.source()), testing::Eq(before));
 }
 
+/// Capture a frame of the toolbar paint widget and its open popup. The host window matches
+/// \ref RenderToolbarFrame, since a popup belongs to the window that opened it.
+svg::RendererBitmap CapturePaintPopupFrame(gui::EditorWindow& window, EditorShell& shell,
+                                           const ImVec2& cursor) {
+  ExpectPresentationSlot(window);
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(-1.0f, -1.0f);
+  io.AddMouseButtonEvent(0, false);
+  window.beginFrame();
+  constexpr ImGuiWindowFlags kHostFlags =
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+  ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(220.0f, 100.0f), ImGuiCond_Always);
+  ImGui::Begin("EditorShellToolbarMouseHost", nullptr, kHostFlags);
+  ImGui::SetCursorScreenPos(cursor);
+  EditorShellTestAccess::RenderFillStrokeToolbarWidget(shell);
+  ImGui::End();
+  return window.endFrameAndReadPixels();
+}
+
 /// Render popup frames until the gradient ramp preview from the render worker has landed.
 bool SettleGradientRampPreview(gui::EditorWindow& window, EditorShell& shell,
                                const ImVec2& cursor) {
@@ -12760,20 +12780,20 @@ TEST(EditorShellTest, PaintPopupScreenshots) {
   ASSERT_TRUE(SettleGradientRampPreview(window, shell, kWidgetCursor));
   ClickToolbar(window, shell, kWidgetCursor, RampPoint(shell, 0.6, /*markerBand=*/true));
   ASSERT_THAT(EditorShellTestAccess::PaintPopup(shell).selectedStop(), testing::Optional(1u));
-  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+  WriteEditorScreenshot(CapturePaintPopupFrame(window, shell, kWidgetCursor),
                         "paint_popup_linear.png");
 
   const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
   ASSERT_THAT(radial, testing::Ne(std::nullopt));
   ClickToolbar(window, shell, kWidgetCursor, *radial);
   ASSERT_TRUE(SettleGradientRampPreview(window, shell, kWidgetCursor));
-  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+  WriteEditorScreenshot(CapturePaintPopupFrame(window, shell, kWidgetCursor),
                         "paint_popup_radial.png");
 
   app.setSelection(*document.querySelector("#locked"));
   RenderToolbarFrame(window, shell, kWidgetCursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::ReadOnly));
-  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+  WriteEditorScreenshot(CapturePaintPopupFrame(window, shell, kWidgetCursor),
                         "paint_popup_read_only.png");
 }
 
