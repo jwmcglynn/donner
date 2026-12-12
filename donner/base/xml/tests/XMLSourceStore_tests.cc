@@ -1,5 +1,6 @@
 #include "donner/base/xml/XMLSourceStore.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <limits>
@@ -349,6 +350,123 @@ TEST(XMLSourceStore, RepeatedEditsBeforeSiblingDoNotRetargetSpan) {
   ASSERT_TRUE(store.replace(5, 4, "").has_value());
 
   EXPECT_EQ(SpanText(store, *bSpan), "<b/>");
+}
+
+TEST(XMLSourceStore, RemoveRangesRebuildsSourceAndUpdatesAnchorsInSinglePass) {
+  XMLSourceStore store("<svg><a/><b/><c/><d/><e/></svg>");
+  const std::string original(store.source());
+  const std::size_t aStart = original.find("<a/>");
+  const std::size_t bStart = original.find("<b/>");
+  const std::size_t cStart = original.find("<c/>");
+  const std::size_t dStart = original.find("<d/>");
+  const std::size_t eStart = original.find("<e/>");
+  ASSERT_NE(aStart, std::string::npos);
+  ASSERT_NE(bStart, std::string::npos);
+  ASSERT_NE(cStart, std::string::npos);
+  ASSERT_NE(dStart, std::string::npos);
+  ASSERT_NE(eStart, std::string::npos);
+
+  const auto aSpan = store.createSpan(aStart, aStart + 4);
+  const auto bInterior = store.createAnchor(bStart + 2);
+  const auto cSpan = store.createSpan(cStart, cStart + 4);
+  const auto dBoundary = store.createAnchor(dStart + 4);
+  const auto eSpan = store.createSpan(eStart, eStart + 4);
+  ASSERT_THAT(aSpan, testing::Optional(testing::_));
+  ASSERT_THAT(bInterior, testing::Optional(testing::_));
+  ASSERT_THAT(cSpan, testing::Optional(testing::_));
+  ASSERT_THAT(dBoundary, testing::Optional(testing::_));
+  ASSERT_THAT(eSpan, testing::Optional(testing::_));
+
+  const std::size_t initialAnchors = store.resourceStats().liveAnchorCount;
+  const std::vector<SourceEditRange> ranges = {
+      SourceEditRange{.start = bStart, .end = bStart + 4},
+      SourceEditRange{.start = dStart, .end = dStart + 4},
+  };
+  const auto deltas = store.removeRanges(ranges);
+  ASSERT_THAT(deltas, testing::Optional(testing::SizeIs(2u)));
+  EXPECT_EQ(store.source(), "<svg><a/><c/><e/></svg>");
+  EXPECT_EQ(store.sourceVersion(), 1u);
+
+  // Single anchor-update pass for the entire batch.
+  EXPECT_EQ(store.resourceStats().lastAnchorUpdateWork, initialAnchors);
+  EXPECT_EQ(store.resourceStats().totalAnchorUpdateWork, initialAnchors);
+
+  // Surviving anchors resolve to exact post-edit spans; interior anchor is retired.
+  EXPECT_EQ(SpanText(store, *aSpan), "<a/>");
+  EXPECT_THAT(store.resolveAnchor(*bInterior), testing::Eq(std::nullopt));
+  EXPECT_EQ(SpanText(store, *cSpan), "<c/>");
+  EXPECT_THAT(store.resolveAnchor(*dBoundary),
+              testing::Optional(testing::Eq(store.source().find("<e/>"))));
+  EXPECT_EQ(SpanText(store, *eSpan), "<e/>");
+
+  // Replaying returned deltas sequentially reproduces the rebuilt source exactly.
+  std::string replayed = original;
+  for (const XMLSourceDelta& delta : *deltas) {
+    EXPECT_EQ(delta.sourceVersion, 1u);
+    EXPECT_EQ(delta.insertedLength, 0u);
+    ASSERT_LE(delta.offset + delta.removedLength, replayed.size());
+    replayed.erase(delta.offset, delta.removedLength);
+  }
+  EXPECT_EQ(replayed, store.source());
+
+  // An anchor sitting on the shared boundary between two adjacent removed ranges [a, b) and [b, c)
+  // collapses to `a` without retiring, matching sequential replace() semantics.
+  XMLSourceStore adjacent("<svg><a/><b/><c/></svg>");
+  const std::size_t adjA = adjacent.source().find("<a/>");
+  const std::size_t adjB = adjacent.source().find("<b/>");
+  const std::size_t adjC = adjacent.source().find("<c/>");
+  ASSERT_NE(adjA, std::string::npos);
+  ASSERT_NE(adjB, std::string::npos);
+  ASSERT_NE(adjC, std::string::npos);
+  const auto sharedBoundary = adjacent.createAnchor(adjB);
+  ASSERT_THAT(sharedBoundary, testing::Optional(testing::_));
+
+  const auto adjDeltas = adjacent.removeRanges(std::vector<SourceEditRange>{
+      SourceEditRange{.start = adjA, .end = adjB},
+      SourceEditRange{.start = adjB, .end = adjC},
+  });
+  ASSERT_THAT(adjDeltas, testing::Optional(testing::SizeIs(2u)));
+  EXPECT_EQ(adjacent.source(), "<svg><c/></svg>");
+  EXPECT_THAT(adjacent.resolveAnchor(*sharedBoundary), testing::Optional(testing::Eq(adjA)));
+}
+
+TEST(XMLSourceStore, RemoveRangesRejectsInvalidOrMidUtf8RangesAtomically) {
+  XMLSourceStore store(
+      "a\xC3\xA9"
+      "bc");  // "aébc": 'é' is bytes [1, 3)
+  const auto versionBefore = store.sourceVersion();
+
+  // Unsorted ranges.
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{3, 4}, {0, 1}}),
+              testing::Eq(std::nullopt));
+  // Overlapping ranges.
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{0, 4}, {3, 5}}),
+              testing::Eq(std::nullopt));
+  // Inverted range.
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{4, 3}}), testing::Eq(std::nullopt));
+  // Out of bounds.
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{0, 99}}), testing::Eq(std::nullopt));
+  // Mid-UTF-8 boundary (byte 2 is continuation byte of 'é').
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{0, 2}}), testing::Eq(std::nullopt));
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{2, 4}}), testing::Eq(std::nullopt));
+
+  EXPECT_EQ(store.source(),
+            "a\xC3\xA9"
+            "bc");
+  EXPECT_EQ(store.sourceVersion(), versionBefore);
+}
+
+TEST(XMLSourceStore, RemoveRangesEnforcesAnchorUpdateWorkLimitOnce) {
+  XMLSourceStore store("<svg><a/><b/></svg>",
+                       XMLSourceStore::ResourceLimits{.maximumAnchorUpdateWorkPerEdit = 1});
+  ASSERT_THAT(store.createAnchor(0), testing::Optional(testing::_));
+  ASSERT_THAT(store.createAnchor(5), testing::Optional(testing::_));
+
+  EXPECT_THAT(store.removeRanges(std::vector<SourceEditRange>{{5, 9}, {9, 13}}),
+              testing::Eq(std::nullopt));
+  EXPECT_EQ(store.source(), "<svg><a/><b/></svg>");
+  EXPECT_EQ(store.sourceVersion(), 0u);
+  EXPECT_EQ(store.resourceStats().anchorUpdateWorkRejections, 1u);
 }
 
 }  // namespace

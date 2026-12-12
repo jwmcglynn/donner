@@ -70,6 +70,50 @@ class ArchiveSafetyTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "generated report"):
                 source.archive_members(archive, "donner-1.0.0")
 
+    def test_rejects_developer_only_and_unexpected_root_entries(self):
+        base = [("donner-1.0.0/MODULE.bazel", tarfile.REGTYPE),
+                ("donner-1.0.0/LICENSE", tarfile.REGTYPE),
+                ("donner-1.0.0/NOTICE", tarfile.REGTYPE)]
+        rejected_cases = [
+            ("donner-1.0.0/.github/workflows/main.yml", tarfile.REGTYPE, "unexpected root directory"),
+            ("donner-1.0.0/.claude/settings.json", tarfile.REGTYPE, "unexpected root directory"),
+            ("donner-1.0.0/.bcr/source.template.json", tarfile.REGTYPE, "unexpected root directory"),
+            ("donner-1.0.0/skills/example/SKILL.md", tarfile.REGTYPE, "unexpected root directory"),
+            ("donner-1.0.0/.github/", tarfile.DIRTYPE, "unexpected root directory"),
+            ("donner-1.0.0/AGENTS.md", tarfile.REGTYPE, "excluded developer file"),
+            ("donner-1.0.0/CLAUDE.md", tarfile.REGTYPE, "excluded developer file"),
+            ("donner-1.0.0/docs/AGENTS.md", tarfile.REGTYPE, "excluded developer file"),
+            ("donner-1.0.0/unexpected-root.txt", tarfile.REGTYPE, "unexpected root file"),
+            ("donner-1.0.0/CODEOWNERS", tarfile.REGTYPE, "unexpected root file"),
+            ("donner-1.0.0/renovate.json", tarfile.REGTYPE, "unexpected root file"),
+        ]
+        for entry_name, kind, message in rejected_cases:
+            with self.subTest(entry=entry_name), self.archive([*base, (entry_name, kind)]) as archive:
+                with self.assertRaisesRegex(ValueError, message):
+                    source.archive_members(archive, "donner-1.0.0")
+
+    def test_accepts_intended_release_archive_layout(self):
+        entries = [
+            ("donner-1.0.0/", tarfile.DIRTYPE),
+            ("donner-1.0.0/BUILD.bazel", tarfile.REGTYPE),
+            ("donner-1.0.0/MODULE.bazel", tarfile.REGTYPE),
+            ("donner-1.0.0/LICENSE", tarfile.REGTYPE),
+            ("donner-1.0.0/NOTICE", tarfile.REGTYPE),
+            ("donner-1.0.0/README.md", tarfile.REGTYPE),
+            ("donner-1.0.0/.bazelignore", tarfile.REGTYPE),
+            ("donner-1.0.0/.clang-format", tarfile.REGTYPE),
+            ("donner-1.0.0/donner/", tarfile.DIRTYPE),
+            ("donner-1.0.0/donner/base/BUILD.bazel", tarfile.REGTYPE),
+            ("donner-1.0.0/examples/bazel_consumer/MODULE.bazel", tarfile.REGTYPE),
+            ("donner-1.0.0/third_party/BUILD.bazel", tarfile.REGTYPE),
+            ("donner-1.0.0/tools/bcr_source.py", tarfile.REGTYPE),
+            ("donner-1.0.0/docs/img/demo.gif", tarfile.REGTYPE),
+        ]
+        with self.archive(entries) as archive:
+            members = source.archive_members(archive, "donner-1.0.0")
+        self.assertIn("donner/base/BUILD.bazel", members)
+        self.assertIn("examples/bazel_consumer/MODULE.bazel", members)
+
     def test_module_identity_and_version_are_literal_and_safe(self):
         self.assertEqual(source.module_values('module(name="donner", version="0.8.0-pre")')["version"],
                          "0.8.0-pre")
@@ -101,6 +145,8 @@ class SourceFixtureTest(unittest.TestCase):
         self.write("MODULE.bazel", 'module(name="donner", version="1.0.0")\n')
         self.write("LICENSE", "fixture license\n")
         self.write("NOTICE", "fixture notice\n")
+        self.write(".gitattributes",
+                   Path(runfiles.Create().Rlocation("donner/.gitattributes")).read_text())
         self.write(".bcr/source.template.json", json.dumps({
             "url": "https://github.com/jwmcglynn/donner/releases/download/{TAG}/donner-{VERSION}.tar.gz",
             "strip_prefix": "donner-{VERSION}", "integrity": "",
@@ -108,7 +154,7 @@ class SourceFixtureTest(unittest.TestCase):
         self.write("examples/bazel_consumer/MODULE.bazel", 'bazel_dep(name="donner", version="1.0.0")\n')
         for name in ["BUILD.bazel", "main.cc", ".bazelrc"]:
             self.write(f"examples/bazel_consumer/{name}", "fixture\n")
-        self.git("add", "--", "MODULE.bazel", "LICENSE", "NOTICE",
+        self.git("add", "--", "MODULE.bazel", "LICENSE", "NOTICE", ".gitattributes",
                  ".bcr/source.template.json", "examples")
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
         self.commit = self.git("rev-parse", "HEAD")
@@ -136,24 +182,33 @@ class SourceFixtureTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not belong"):
             source.qualify_archive(self.artifacts, self.commit, "999", "2")
 
-    def test_repository_attributes_omit_only_the_coverage_report(self):
-        attributes = Path(runfiles.Create().Rlocation("donner/.gitattributes")).read_text()
-        self.write(".gitattributes", attributes)
-        kept = ["docs/reports/binary-size/report.txt", "docs/img/demo.gif",
+    def test_repository_attributes_omit_coverage_and_developer_only_files(self):
+        kept = [".clang-format", "docs/reports/binary-size/report.txt", "docs/img/demo.gif",
+                "third_party/bootstrap-icons/docs/content/icons/claude.md",
                 "third_party/resvg-test-suite/tests/shape.svg"]
-        for name in kept:
-            self.write(name, "kept\n")
+        omitted = [".github/workflows/main.yml", ".claude/settings.json",
+                   "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "skills/demo/SKILL.md",
+                   "CODEOWNERS", "renovate.json", "codecov.yml", "dprint.json"]
+        for name in [*kept, *omitted]:
+            self.write(name, "fixture\n")
         (self.repo / "docs/reports").mkdir(parents=True, exist_ok=True)
         (self.repo / "docs/reports/coverage.zip").write_bytes(b"PK\x05\x06" + bytes(18))
-        self.git("add", "--", ".gitattributes", "docs", "third_party")
+        self.git("add", "--", ".clang-format", "docs", "third_party", *omitted)
         self.git("-c", "commit.gpgsign=false", "commit", "-qm", "reports")
         commit = self.git("rev-parse", "HEAD")
         receipt = source.create_archive(self.artifacts)
         with tarfile.open(self.artifacts / receipt["archive"]) as archive:
             names = {name.split("/", 1)[1] for name in archive.getnames() if "/" in name}
         self.assertNotIn("docs/reports/coverage.zip", names)
+        for name in omitted:
+            self.assertNotIn(name, names)
         for name in ["LICENSE", "NOTICE", "MODULE.bazel", *kept]:
             self.assertIn(name, names)
+        # Verify archive matches Git identically under both case-sensitive and case-insensitive
+        # repository configs (Linux vs macOS).
+        self.git("config", "core.ignorecase", "true")
+        self.assertEqual(source.verify_archive(self.artifacts, commit)["files"], receipt["files"])
+        self.git("config", "core.ignorecase", "false")
         self.assertEqual(source.verify_archive(self.artifacts, commit)["files"], receipt["files"])
 
     def test_tampered_archive_and_unexpected_files_are_rejected(self):

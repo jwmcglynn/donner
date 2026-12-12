@@ -650,5 +650,129 @@ TEST(AsyncSVGDocumentTest,
               ::testing::HasSubstr("#fallback { fill: blue; }"));
 }
 
+TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleSourcePass) {
+  std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"200\">\n";
+  svg += "  <g id=\"grp\"><rect id=\"nested\" x=\"0\" y=\"0\" width=\"5\" height=\"5\"/></g>\n";
+  constexpr int kDeleteCount = 40;
+  for (int i = 0; i < kDeleteCount; ++i) {
+    svg += "  <rect id=\"d" + std::to_string(i) + "\" x=\"1\" y=\"1\" width=\"2\" height=\"2\"/>\n";
+  }
+  svg += "  <rect id=\"keep\" x=\"10\" y=\"10\" width=\"20\" height=\"20\"/>\n";
+  svg += "</svg>";
+
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(svg));
+  const std::string originalSource(doc.document().source());
+  const std::uint64_t versionBefore = doc.document().sourceVersion();
+  const auto store = doc.document().xmlDocument().sharedSourceStore();
+  ASSERT_NE(store, nullptr);
+  const std::uint64_t workBefore = store->resourceStats().totalAnchorUpdateWork;
+  const std::size_t liveAnchorsBefore = store->resourceStats().liveAnchorCount;
+
+  // Queue contiguous DeleteElement commands including a group and its nested child.
+  auto grp = doc.document().querySelector("#grp");
+  auto nested = doc.document().querySelector("#nested");
+  ASSERT_THAT(grp, ::testing::Optional(::testing::_));
+  ASSERT_THAT(nested, ::testing::Optional(::testing::_));
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*grp));
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*nested));
+  for (int i = 0; i < kDeleteCount; ++i) {
+    auto el = doc.document().querySelector("#d" + std::to_string(i));
+    ASSERT_THAT(el, ::testing::Optional(::testing::_));
+    doc.applyMutation(EditorCommand::DeleteElementCommand(*el));
+  }
+
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_TRUE(doc.lastFlushResult().appliedCommands);
+  EXPECT_TRUE(doc.lastFlushResult().removedElements);
+  EXPECT_FALSE(doc.lastFlushResult().onlyTransformCommands);
+
+  // Entire multi-element delete executed in one single XMLSourceStore pass.
+  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
+  EXPECT_EQ(store->resourceStats().totalAnchorUpdateWork - workBefore, liveAnchorsBefore);
+
+  // Surviving element remains; deleted elements and nested child are gone.
+  EXPECT_THAT(doc.document().querySelector("#keep"), ::testing::Optional(::testing::_));
+  EXPECT_THAT(doc.document().querySelector("#grp"), ::testing::Eq(std::nullopt));
+  EXPECT_THAT(doc.document().querySelector("#nested"), ::testing::Eq(std::nullopt));
+  for (int i = 0; i < kDeleteCount; ++i) {
+    EXPECT_THAT(doc.document().querySelector("#d" + std::to_string(i)),
+                ::testing::Eq(std::nullopt));
+  }
+
+  // Replaying emitted sourceDeltas against the pre-flush source reproduces the exact post-flush
+  // source.
+  std::string replayed = originalSource;
+  for (const xml::XMLSourceDelta& delta : doc.lastFlushResult().sourceDeltas) {
+    ASSERT_LE(delta.offset + delta.removedLength, replayed.size());
+    EXPECT_EQ(delta.insertedLength, 0u);
+    replayed.erase(delta.offset, delta.removedLength);
+  }
+  EXPECT_EQ(replayed, doc.document().source());
+}
+
+TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
+  constexpr std::string_view kLockedSvg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <rect id=\"a\" x=\"0\" y=\"0\" width=\"10\" height=\"10\"/>\n"
+      "  <rect id=\"locked\" data-donner-locked=\"true\" x=\"20\" y=\"0\" width=\"10\" "
+      "height=\"10\"/>\n"
+      "  <rect id=\"b\" x=\"40\" y=\"0\" width=\"10\" height=\"10\"/>\n"
+      "</svg>";
+
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(std::string(kLockedSvg)));
+  const std::uint64_t versionBefore = doc.document().sourceVersion();
+
+  auto a = doc.document().querySelector("#a");
+  auto locked = doc.document().querySelector("#locked");
+  auto b = doc.document().querySelector("#b");
+  ASSERT_THAT(a, ::testing::Optional(::testing::_));
+  ASSERT_THAT(locked, ::testing::Optional(::testing::_));
+  ASSERT_THAT(b, ::testing::Optional(::testing::_));
+
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*a));
+  EditorCommand lockedDelete = EditorCommand::DeleteElementCommand(*locked);
+  lockedDelete.deferLayerLockCheck = true;
+  doc.applyMutation(std::move(lockedDelete));
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*b));
+
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_EQ(doc.document().sourceVersion(), versionBefore + 1);
+  EXPECT_THAT(doc.document().querySelector("#a"), ::testing::Eq(std::nullopt));
+  EXPECT_THAT(doc.document().querySelector("#locked"), ::testing::Optional(::testing::_));
+  EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));
+
+  // Re-queuing already-detached `#a` alongside attached `#locked` (unlocked delete) removes the
+  // surviving attached element without failing the batch.
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*a));
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*locked));
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_THAT(doc.document().querySelector("#locked"), ::testing::Eq(std::nullopt));
+
+  // Deleting a group, then later batch-deleting its descendant alongside a still-attached sibling
+  // must skip the descendant of the detached subtree and still delete the attached sibling.
+  ASSERT_TRUE(doc.loadFromString(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+      "  <g id=\"grp\"><rect id=\"c\" x=\"0\" y=\"0\" width=\"5\" height=\"5\"/></g>\n"
+      "  <rect id=\"b\" x=\"10\" y=\"0\" width=\"5\" height=\"5\"/>\n"
+      "</svg>"));
+  auto grp = doc.document().querySelector("#grp");
+  auto child = doc.document().querySelector("#c");
+  auto sibling = doc.document().querySelector("#b");
+  ASSERT_THAT(grp, ::testing::Optional(::testing::_));
+  ASSERT_THAT(child, ::testing::Optional(::testing::_));
+  ASSERT_THAT(sibling, ::testing::Optional(::testing::_));
+
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*grp));
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_THAT(doc.document().querySelector("#grp"), ::testing::Eq(std::nullopt));
+
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*child));
+  doc.applyMutation(EditorCommand::DeleteElementCommand(*sibling));
+  ASSERT_TRUE(doc.flushFrame());
+  EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));
+}
+
 }  // namespace
 }  // namespace donner::editor

@@ -153,6 +153,113 @@ void UpdateAnchorsForReplacement(AnchorVecT& anchors, std::size_t offset, std::s
   anchors.resize(write);
 }
 
+template <typename AnchorVecT, typename RetireCallbackT>
+void UpdateAnchorsForRemovals(AnchorVecT& anchors, std::span<const SourceEditRange> nonEmptyRanges,
+                              std::span<const std::size_t> prefixRemoved,
+                              RetireCallbackT&& retireCallback) {
+  const std::size_t rangeCount = nonEmptyRanges.size();
+  std::size_t write = 0;
+  for (std::size_t read = 0; read < anchors.size(); ++read) {
+    auto& anchor = anchors[read].anchor;
+    const auto it = std::lower_bound(
+        nonEmptyRanges.begin(), nonEmptyRanges.end(), anchor.offset,
+        [](const SourceEditRange& range, std::size_t offset) { return range.end < offset; });
+    if (it == nonEmptyRanges.end()) {
+      anchor.offset -= prefixRemoved[rangeCount];
+    } else {
+      const std::size_t index = static_cast<std::size_t>(it - nonEmptyRanges.begin());
+      if (anchor.offset <= it->start) {
+        anchor.offset -= prefixRemoved[index];
+      } else if (anchor.offset == it->end) {
+        anchor.offset -= prefixRemoved[index + 1];
+      } else {
+        retireCallback();
+        continue;
+      }
+    }
+    if (write != read) {
+      anchors[write] = anchors[read];
+    }
+    ++write;
+  }
+  anchors.resize(write);
+}
+
+std::string RebuildSourceWithoutRanges(std::string_view source,
+                                       std::span<const SourceEditRange> ranges,
+                                       std::size_t totalRemoved) {
+  std::string rebuilt;
+  rebuilt.reserve(source.size() - totalRemoved);
+  std::size_t cursor = 0;
+  for (const SourceEditRange& range : ranges) {
+    if (range.start > cursor) {
+      rebuilt.append(source.data() + cursor, range.start - cursor);
+    }
+    cursor = range.end;
+  }
+  if (cursor < source.size()) {
+    rebuilt.append(source.data() + cursor, source.size() - cursor);
+  }
+  return rebuilt;
+}
+
+std::vector<XMLSourceDelta> BuildRemovalDeltas(std::span<const SourceEditRange> ranges,
+                                               std::uint64_t sourceVersion) {
+  std::vector<XMLSourceDelta> deltas;
+  deltas.reserve(ranges.size());
+  std::size_t removedSoFar = 0;
+  for (const SourceEditRange& range : ranges) {
+    const std::size_t length = range.end - range.start;
+    deltas.push_back(XMLSourceDelta{
+        .offset = range.start - removedSoFar,
+        .removedLength = length,
+        .insertedLength = 0,
+        .sourceVersion = sourceVersion,
+    });
+    removedSoFar += length;
+  }
+  return deltas;
+}
+
+template <typename AnchorVecT, typename RetireCallbackT>
+void ApplyAnchorRemovals(AnchorVecT& anchors, std::span<const SourceEditRange> ranges,
+                         RetireCallbackT&& retireCallback) {
+  std::vector<SourceEditRange> nonEmptyRanges;
+  nonEmptyRanges.reserve(ranges.size());
+  std::vector<std::size_t> prefixRemoved;
+  prefixRemoved.reserve(ranges.size() + 1);
+  prefixRemoved.push_back(0);
+  for (const SourceEditRange& range : ranges) {
+    if (range.start < range.end) {
+      nonEmptyRanges.push_back(range);
+      prefixRemoved.push_back(prefixRemoved.back() + (range.end - range.start));
+    }
+  }
+  UpdateAnchorsForRemovals(anchors, nonEmptyRanges, prefixRemoved,
+                           std::forward<RetireCallbackT>(retireCallback));
+}
+
+template <typename BoundaryFn>
+std::optional<std::size_t> ValidateRemovalRanges(std::span<const SourceEditRange> ranges,
+                                                 std::size_t sourceSize,
+                                                 const BoundaryFn& isBoundary) {
+  std::size_t totalRemoved = 0;
+  for (std::size_t i = 0; i < ranges.size(); ++i) {
+    const SourceEditRange& range = ranges[i];
+    if (range.start > range.end || range.end > sourceSize) {
+      return std::nullopt;
+    }
+    if (i > 0 && ranges[i - 1].end > range.start) {
+      return std::nullopt;
+    }
+    if (!isBoundary(range.start) || !isBoundary(range.end)) {
+      return std::nullopt;
+    }
+    totalRemoved += range.end - range.start;
+  }
+  return totalRemoved;
+}
+
 template <typename AnchorVecT>
 auto LowerBoundAnchor(AnchorVecT& anchors, std::uint32_t id) {
   return std::lower_bound(anchors.begin(), anchors.end(), id,
@@ -312,6 +419,42 @@ std::optional<XMLSourceDelta> XMLSourceStore::replace(std::size_t offset, std::s
       .insertedLength = insertedLength,
       .sourceVersion = sourceVersion_,
   };
+}
+
+std::optional<std::vector<XMLSourceDelta>> XMLSourceStore::removeRanges(
+    std::span<const SourceEditRange> ranges) {
+  if (ranges.empty()) {
+    return std::vector<XMLSourceDelta>{};
+  }
+  if (sourceVersion_ == std::numeric_limits<std::uint64_t>::max()) {
+    return std::nullopt;
+  }
+
+  const std::optional<std::size_t> totalRemoved = ValidateRemovalRanges(
+      ranges, source_.size(), [this](std::size_t offset) { return isBoundary(offset); });
+  if (!totalRemoved.has_value()) {
+    return std::nullopt;
+  }
+
+  lastAnchorUpdateWork_ = 0;
+  if (anchors_.size() > resourceLimits_.maximumAnchorUpdateWorkPerEdit) {
+    SaturatingIncrement(anchorUpdateWorkRejections_);
+    return std::nullopt;
+  }
+
+  if (*totalRemoved > 0) {
+    source_ = RebuildSourceWithoutRanges(source_, ranges, *totalRemoved);
+  }
+  ++sourceVersion_;
+
+  const std::size_t anchorUpdateWork = anchors_.size();
+  if (*totalRemoved > 0 && !anchors_.empty()) {
+    ApplyAnchorRemovals(anchors_, ranges, [this]() { recordRetiredAnchor(); });
+  }
+  lastAnchorUpdateWork_ = anchorUpdateWork;
+  SaturatingAdd(totalAnchorUpdateWork_, anchorUpdateWork);
+
+  return BuildRemovalDeltas(ranges, sourceVersion_);
 }
 
 FileOffset XMLSourceStore::resolveLineInfo(FileOffset offset) const {
