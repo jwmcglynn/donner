@@ -333,8 +333,11 @@ void EditorShell::renderGradientStopControls() {
   float color[3] = {internal::ColorChannelToFloat(stop.color.r),
                     internal::ColorChannelToFloat(stop.color.g),
                     internal::ColorChannelToFloat(stop.color.b)};
+  ImGui::SetNextItemWidth(kGradientRampWidth * 0.75f);
   const bool colorChanged = ImGui::ColorPicker3(
-      "##stop_color", color, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoAlpha);
+      "##stop_color", color,
+      ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoAlpha |
+          ImGuiColorEditFlags_DisplayHex);
   continuousPaintEdit("Change stop color", colorChanged, [&] {
     const float rgba[4] = {color[0], color[1], color[2], 1.0f};
     (void)paintPopup_.setSelectedStopColor(app_, internal::ColorFromPicker(rgba));

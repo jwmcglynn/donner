@@ -1,0 +1,264 @@
+/// @file
+/// `paint_command`: the fill and stroke popup's paint type and gradient stop edits, through the
+/// same `PaintPopupController` the editor's popup drives.
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/css/parser/ColorParser.h"
+#include "donner/editor/PaintPopupController.h"
+#include "tools/mcp-servers/editor-control/EditorControlSession.h"
+#include "tools/mcp-servers/editor-control/EditorControlSessionInternal.h"
+
+namespace donner::editor::mcp {
+namespace {
+
+using nlohmann::json;
+
+/// Most elements one `paint_command` selector may select.
+constexpr std::size_t kMaxPaintSelectorMatches = 256;
+
+/// Parsed `paint_command` arguments.
+struct PaintCommandArguments {
+  std::string action;
+  std::string selector;
+  std::string property;
+  std::string type;
+  int index = -1;
+  double offset = -1.0;
+  std::string color;
+  double opacity = -1.0;
+  bool render = false;
+  EditorControlSession::CaptureOptions capture;
+};
+
+/// Paint type named by @p type, if it is one.
+std::optional<PaintKind> PaintKindNamed(std::string_view type) {
+  constexpr std::array<std::pair<std::string_view, PaintKind>, 4> kTypes = {{
+      {"none", PaintKind::None},
+      {"solid", PaintKind::Solid},
+      {"linear", PaintKind::LinearGradient},
+      {"radial", PaintKind::RadialGradient},
+  }};
+  for (const auto& [name, kind] : kTypes) {
+    if (name == type) {
+      return kind;
+    }
+  }
+  return std::nullopt;
+}
+
+/// The argument @p action needs that @p args lacks, if any.
+std::optional<std::string> MissingActionArgument(const PaintCommandArguments& args) {
+  const bool needsIndex =
+      args.action == "move_stop" || args.action == "remove_stop" || args.action == "stop_color";
+  const bool needsOffset = args.action == "add_stop" || args.action == "move_stop";
+  if (args.action == "set_type" && !PaintKindNamed(args.type).has_value()) {
+    return std::string("set_type needs type 'none', 'solid', 'linear' or 'radial'");
+  }
+  if (needsIndex && args.index < 0) {
+    return args.action + " needs a stop index";
+  }
+  if (needsOffset && (args.offset < 0.0 || args.offset > 1.0)) {
+    return args.action + " needs an offset in [0, 1]";
+  }
+  if (args.action == "stop_color" && args.color.empty() && args.opacity < 0.0) {
+    return std::string("stop_color needs a color, an opacity, or both");
+  }
+  return std::nullopt;
+}
+
+/// Read and validate `paint_command` arguments into @p out. Returns the error message on failure.
+std::optional<std::string> ReadPaintCommandArguments(const json& arguments,
+                                                     PaintCommandArguments* out) {
+  std::string error;
+  if (!ReadRequiredString(arguments, "action", &out->action, &error) ||
+      !ReadRequiredString(arguments, "selector", &out->selector, &error) ||
+      !ReadOptionalString(arguments, "property", "fill", &out->property, &error) ||
+      !ReadOptionalString(arguments, "type", "", &out->type, &error) ||
+      !ReadOptionalInt(arguments, "index", -1, &out->index, &error) ||
+      !ReadOptionalDouble(arguments, "offset", -1.0, &out->offset, &error) ||
+      !ReadOptionalString(arguments, "color", "", &out->color, &error) ||
+      !ReadOptionalDouble(arguments, "opacity", -1.0, &out->opacity, &error) ||
+      !ReadOptionalBool(arguments, "render", false, &out->render, &error) ||
+      !ReadCaptureOptions(arguments, false, &out->capture, &error)) {
+    return error;
+  }
+  constexpr std::array<std::string_view, 5> kActions = {"set_type", "add_stop", "move_stop",
+                                                        "remove_stop", "stop_color"};
+  if (std::ranges::find(kActions, out->action) == kActions.end()) {
+    return std::string(
+        "action must be 'set_type', 'add_stop', 'move_stop', 'remove_stop' or 'stop_color'");
+  }
+  if (out->property != "fill" && out->property != "stroke") {
+    return std::string("property must be 'fill' or 'stroke'");
+  }
+  if (out->opacity > 1.0) {
+    return std::string("opacity must be in [0, 1]");
+  }
+  return MissingActionArgument(*out);
+}
+
+/// Parse an authored CSS color for a stop, rejecting `currentColor`.
+std::optional<css::RGBA> ParseStopColor(std::string_view value) {
+  auto parsed = css::parser::ColorParser::ParseString(value);
+  if (parsed.hasError() || !parsed.hasResult() || parsed.result().isCurrentColor()) {
+    return std::nullopt;
+  }
+  return parsed.result().asRGBA();
+}
+
+/// Set the selected stop's color and opacity, as the popup's stop controls do in one gesture.
+PaintEditResult ApplyStopColor(EditorApp& app, PaintPopupController& popup,
+                               const PaintCommandArguments& args, const css::RGBA* color) {
+  popup.beginContinuousEdit(app, "Change stop color");
+  PaintEditResult result = PaintEditResult::NoChange;
+  if (color != nullptr) {
+    result = popup.setSelectedStopColor(app, *color);
+    app.flushFrame();
+    popup.refresh(app, popup.property());
+  }
+  const bool colorFailed =
+      result == PaintEditResult::ReadOnly || result == PaintEditResult::InvalidRequest;
+  if (args.opacity >= 0.0 && !colorFailed) {
+    const PaintEditResult opacityResult = popup.setSelectedStopOpacity(app, args.opacity);
+    result = opacityResult == PaintEditResult::NoChange ? result : opacityResult;
+    app.flushFrame();
+  }
+  popup.endContinuousEdit(app);
+  return result;
+}
+
+/// Run @p args through @p popup for @p app's selection.
+PaintEditResult RunPaintAction(EditorApp& app, PaintPopupController& popup,
+                               const PaintCommandArguments& args, const css::RGBA* color) {
+  const auto index = static_cast<std::size_t>(std::max(args.index, 0));
+  if (args.action == "set_type") {
+    return popup.setPaintType(app, *PaintKindNamed(args.type));
+  }
+  if (args.action == "add_stop") {
+    return popup.addStop(app, args.offset);
+  }
+  if (args.action == "remove_stop") {
+    return popup.removeStop(app, index);
+  }
+  popup.selectStop(index);
+  if (popup.selectedStop() != index) {
+    return PaintEditResult::InvalidRequest;
+  }
+  if (args.action == "move_stop") {
+    return popup.setSelectedStopOffset(app, args.offset);
+  }
+  return ApplyStopColor(app, popup, args, color);
+}
+
+std::string_view StatusFor(PaintEditResult result) {
+  switch (result) {
+    case PaintEditResult::Applied: return "applied";
+    case PaintEditResult::NoChange: return "no_change";
+    case PaintEditResult::ReadOnly: return "read_only";
+    case PaintEditResult::InvalidRequest: return "invalid_request";
+  }
+  return "invalid_request";
+}
+
+template <typename T>
+std::string Streamed(const T& value) {
+  std::ostringstream out;
+  out << value;
+  return out.str();
+}
+
+/// The popup's view of the selection's paint.
+json PaintStateJson(const PaintPopupController& popup) {
+  json stops = json::array();
+  if (popup.gradient().has_value()) {
+    for (const GradientStopDescription& stop : popup.gradient()->stops) {
+      stops.push_back(json{{"offset", stop.offset},
+                           {"color", stop.color.toHexString()},
+                           {"opacity", stop.opacity}});
+    }
+  }
+  const TargetPaint& paint = popup.description().paint;
+  return json{
+      {"kind", Streamed(popup.kind())},
+      {"read_only_reason",
+       paint.readOnlyReason.has_value() ? json(Streamed(*paint.readOnlyReason)) : json(nullptr)},
+      {"gradient_id", popup.gradient().has_value()
+                          ? json(std::string(popup.gradient()->gradient.id().str()))
+                          : json(nullptr)},
+      {"stops", std::move(stops)},
+      {"selected_stop",
+       popup.selectedStop().has_value() ? json(*popup.selectedStop()) : json(nullptr)},
+  };
+}
+
+}  // namespace
+
+ToolCallResult EditorControlSession::paintCommand(const json& arguments) {
+  std::string error;
+  if (!ensureDocumentLoaded(&error)) {
+    return MakeErrorResult(error);
+  }
+  (void)drainPendingWritebacks();
+
+  PaintCommandArguments args;
+  if (const std::optional<std::string> argumentError =
+          ReadPaintCommandArguments(arguments, &args)) {
+    return MakeErrorResult(*argumentError);
+  }
+  std::optional<css::RGBA> color;
+  if (!args.color.empty()) {
+    color = ParseStopColor(args.color);
+    if (!color.has_value()) {
+      return MakeErrorResult("color is not a CSS color: " + args.color);
+    }
+  }
+  // Every match is selected, as a shift-click multi-selection would be.
+  std::vector<svg::SVGElement> targets = querySelectorAll(args.selector, kMaxPaintSelectorMatches);
+  if (targets.empty()) {
+    return MakeErrorResult("selector did not match an element: " + args.selector);
+  }
+  app_.setSelection(std::move(targets));
+
+  const std::size_t undoBefore = app_.undoTimeline().entryCount();
+  PaintPopupController popup;
+  popup.refresh(app_, args.property == "fill" ? PaintProperty::Fill : PaintProperty::Stroke);
+  const PaintEditResult result =
+      RunPaintAction(app_, popup, args, color.has_value() ? &*color : nullptr);
+  app_.flushFrame();
+  syncSourceTextFromDocumentIfChanged();
+  popup.refresh(app_, popup.property());
+
+  ToolCallResult out;
+  out.body = json{
+      {"ok", true},
+      {"action", args.action},
+      {"selector", args.selector},
+      {"property", args.property},
+      {"status", StatusFor(result)},
+      {"undo_steps_added", static_cast<std::int64_t>(app_.undoTimeline().entryCount()) -
+                               static_cast<std::int64_t>(undoBefore)},
+      {"paint", PaintStateJson(popup)},
+      {"source", sourceStateJson()},
+  };
+  if (args.render) {
+    std::vector<CapturedRenderResult> renderResults;
+    if (!renderCurrentFrame(&renderResults, &error)) {
+      return MakeErrorResult(error);
+    }
+    out.body["render_stages"] =
+        RenderResultsJson(renderResults, &out, args.capture, "paint_command");
+  }
+  out.body["attached_image_count"] = out.images.size();
+  return out;
+}
+
+}  // namespace donner::editor::mcp
