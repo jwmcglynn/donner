@@ -1,0 +1,485 @@
+#include "donner/editor/PaintPopupController.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "donner/editor/EditorApp.h"
+
+namespace donner::editor {
+namespace {
+
+using ::testing::DoubleNear;
+using ::testing::ElementsAre;
+using ::testing::Eq;
+using ::testing::Field;
+using ::testing::HasSubstr;
+using ::testing::Ne;
+using ::testing::Not;
+using ::testing::Optional;
+
+constexpr css::RGBA kRed(0xFF, 0x00, 0x00, 0xFF);
+constexpr css::RGBA kBlue(0x00, 0x00, 0xFF, 0xFF);
+constexpr css::RGBA kWhite(0xFF, 0xFF, 0xFF, 0xFF);
+constexpr css::RGBA kBlack(0x00, 0x00, 0x00, 0xFF);
+constexpr css::RGBA kGreen(0x00, 0x80, 0x00, 0xFF);
+
+constexpr std::string_view kTwoStops =
+    R"svg(<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>)svg";
+
+std::string Document(std::string_view body) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">)svg" +
+         std::string(body) + "</svg>";
+}
+
+/// A shared gradient used by two rectangles, with three stops.
+std::string SharedThreeStopDocument() {
+  return Document(R"svg(<defs><linearGradient id="g">)svg"
+                  R"svg(<stop offset="0" stop-color="red"/>)svg"
+                  R"svg(<stop offset="0.5" stop-color="green"/>)svg"
+                  R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
+                  R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                  R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g)"/>)svg");
+}
+
+/// Offsets of \p stops.
+std::vector<double> Offsets(const std::vector<GradientStopDescription>& stops) {
+  std::vector<double> offsets;
+  for (const GradientStopDescription& stop : stops) {
+    offsets.push_back(stop.offset);
+  }
+  return offsets;
+}
+
+class PaintPopupControllerTest : public ::testing::Test {
+protected:
+  void load(std::string_view source) { ASSERT_TRUE(app_.loadFromString(source)); }
+
+  std::string source() const { return std::string(app_.document().document().source()); }
+
+  std::optional<svg::SVGElement> find(std::string_view id) {
+    return app_.document().document().querySelector("#" + std::string(id));
+  }
+
+  std::optional<std::string> attribute(std::string_view id, std::string_view name) {
+    const std::optional<svg::SVGElement> element = find(id);
+    EXPECT_THAT(element, Ne(std::nullopt)) << "missing #" << id << " in\n" << source();
+    if (!element.has_value()) {
+      return std::nullopt;
+    }
+    const std::optional<RcString> value = element->getAttribute(name);
+    return value.has_value() ? std::optional<std::string>(std::string(std::string_view(*value)))
+                             : std::nullopt;
+  }
+
+  void select(std::initializer_list<std::string_view> ids,
+              PaintProperty property = PaintProperty::Fill) {
+    std::vector<svg::SVGElement> selection;
+    for (const std::string_view id : ids) {
+      const std::optional<svg::SVGElement> element = find(id);
+      ASSERT_THAT(element, Ne(std::nullopt)) << "missing #" << id;
+      selection.push_back(*element);
+    }
+    app_.setSelection(std::move(selection));
+    popup_.refresh(app_, property);
+  }
+
+  /// Apply queued edits and re-read the popup, as the shell does each frame.
+  void frame() {
+    (void)app_.flushFrame();
+    popup_.refresh(app_, popup_.property());
+  }
+
+  std::size_t undoCount() const { return app_.undoTimeline().entryCount(); }
+
+  /// Undo the last entry and check that it restores \p before.
+  void expectUndoRestores(const std::string& before) {
+    app_.undo();
+    (void)app_.flushFrame();
+    EXPECT_EQ(source(), before);
+  }
+
+  const std::vector<GradientStopDescription>& stops() const { return popup_.gradient()->stops; }
+
+  EditorApp app_;
+  PaintPopupController popup_;
+};
+
+// ---------------------------------------------------------------------------
+// Paint type row.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, TypeSwitchesUseDesignDefaultsWithOneUndoStepEach) {
+  load(Document(R"svg(<rect id="dark" width="40" height="40" fill="#008000"/>)svg"
+                R"svg(<rect id="light" x="50" width="40" height="40" fill="#ffff00"/>)svg"));
+  select({"dark"});
+  EXPECT_EQ(popup_.kind(), PaintKind::Solid);
+  const std::string original = source();
+
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::LinearGradient), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color, kGreen),
+                                   Field(&GradientStopDescription::color, kWhite)));
+  EXPECT_THAT(popup_.linearAngleDegrees(), Optional(DoubleNear(0.0, 1e-9)));
+
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::RadialGradient), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 2u);
+  EXPECT_EQ(popup_.kind(), PaintKind::RadialGradient);
+
+  // Back to solid keeps the first stop's color.
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::Solid), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 3u);
+  EXPECT_EQ(popup_.kind(), PaintKind::Solid);
+  EXPECT_THAT(popup_.description().paint.color, Optional(kGreen));
+  EXPECT_THAT(source(), Not(HasSubstr("Gradient")));
+
+  // A light color fades to black.
+  select({"light"});
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::LinearGradient), PaintEditResult::Applied);
+  frame();
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color,
+                                         css::RGBA(0xFF, 0xFF, 0x00, 0xFF)),
+                                   Field(&GradientStopDescription::color, kBlack)));
+
+  for (int i = 0; i < 4; ++i) {
+    app_.undo();
+    (void)app_.flushFrame();
+  }
+  EXPECT_EQ(source(), original);
+}
+
+TEST_F(PaintPopupControllerTest, MultiSelectionGetsOneGradientPerObject) {
+  load(Document(R"svg(<rect id="a" width="40" height="40" fill="red"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="blue"/>)svg"));
+  select({"a", "b"});
+  EXPECT_EQ(popup_.kind(), PaintKind::Mixed);
+
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::LinearGradient), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("b", "style"), "fill: url(#b-fill)");
+  select({"b"});
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color, kBlue),
+                                   Field(&GradientStopDescription::color, kWhite)));
+}
+
+TEST_F(PaintPopupControllerTest, MixedSelectionLightsNoTypeAndAppliesTheChosenTypeToAll) {
+  load(Document(R"svg(<defs><radialGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</radialGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="none"/>)svg"));
+  select({"a", "b"});
+  EXPECT_EQ(popup_.kind(), PaintKind::Mixed);
+  EXPECT_FALSE(popup_.gradientEditable());
+
+  EXPECT_EQ(popup_.setPaintType(app_, PaintKind::Solid), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(popup_.kind(), PaintKind::Mixed);  // Red and the default color differ.
+  select({"a"});
+  EXPECT_EQ(popup_.kind(), PaintKind::Solid);
+  select({"b"});
+  EXPECT_EQ(popup_.kind(), PaintKind::Solid);
+}
+
+// ---------------------------------------------------------------------------
+// The sharing rule, through the popup.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, EditingOneOfTwoUsersForksTheGradient) {
+  load(SharedThreeStopDocument());
+  select({"a"});
+  popup_.selectStop(1);
+
+  EXPECT_EQ(popup_.setSelectedStopColor(app_, kRed), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("b", "fill"), "url(#g)");
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color, kRed),
+                                   Field(&GradientStopDescription::color, kRed),
+                                   Field(&GradientStopDescription::color, kBlue)));
+  select({"b"});
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color, kRed),
+                                   Field(&GradientStopDescription::color, kGreen),
+                                   Field(&GradientStopDescription::color, kBlue)));
+}
+
+TEST_F(PaintPopupControllerTest, EditingWithAllUsersSelectedEditsInPlace) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  popup_.selectStop(1);
+
+  EXPECT_EQ(popup_.setSelectedStopColor(app_, kRed), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(attribute("a", "fill"), "url(#g)");
+  EXPECT_EQ(attribute("b", "fill"), "url(#g)");
+  EXPECT_EQ(find("a-fill"), std::nullopt);
+  EXPECT_EQ(stops()[1].color, kRed);
+}
+
+TEST_F(PaintPopupControllerTest, StylesheetPaintGetsAnInlineStyle) {
+  load(Document(R"svg(<style>.g { fill: url(#g) }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" class="g" width="40" height="40"/>)svg"));
+  select({"a"});
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  popup_.selectStop(0);
+
+  EXPECT_EQ(popup_.setSelectedStopColor(app_, kGreen), PaintEditResult::Applied);
+  frame();
+  // A rule could match other elements later, so the edit forks onto the element's inline style.
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_THAT(source(), HasSubstr(".g { fill: url(#g) }"));
+  EXPECT_EQ(stops()[0].color, kGreen);
+}
+
+// ---------------------------------------------------------------------------
+// Ramp editing.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, StopDragIsOneUndoStepAndKeepsTheStopSelected) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  const std::string before = source();
+
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
+  for (const double offset : {0.2, 0.4, 0.6, 0.8}) {
+    EXPECT_EQ(popup_.dragStop(app_, offset, /*detached=*/false), PaintEditResult::Applied);
+    frame();
+  }
+  EXPECT_EQ(undoCount(), 0u);
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::NoChange);
+  frame();
+
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_THAT(app_.undoTimeline().nextUndoLabel(), Optional(kMoveGradientStopLabel));
+  // The red stop passed the green one and is now second.
+  EXPECT_THAT(Offsets(stops()), ElementsAre(0.5, 0.8, 1.0));
+  EXPECT_EQ(stops()[1].color, kRed);
+  EXPECT_THAT(popup_.selectedStop(), Optional(1u));
+  expectUndoRestores(before);
+}
+
+TEST_F(PaintPopupControllerTest, StopDraggedOffTheRampIsRemovedInOneUndoStep) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  const std::string before = source();
+
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 1));
+  EXPECT_EQ(popup_.dragStop(app_, 0.7, /*detached=*/false), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(popup_.dragStop(app_, 0.7, /*detached=*/true), PaintEditResult::NoChange);
+  EXPECT_TRUE(popup_.dragDetached());
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::Applied);
+  frame();
+
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_THAT(app_.undoTimeline().nextUndoLabel(), Optional(kRemoveGradientStopLabel));
+  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color, kRed),
+                                   Field(&GradientStopDescription::color, kBlue)));
+  EXPECT_EQ(popup_.selectedStop(), std::nullopt);
+  expectUndoRestores(before);
+}
+
+TEST_F(PaintPopupControllerTest, GradientKeepsTwoStops) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const std::string before = source();
+
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
+  EXPECT_EQ(popup_.dragStop(app_, 0.0, /*detached=*/true), PaintEditResult::NoChange);
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::NoChange);
+  frame();
+  EXPECT_EQ(popup_.removeStop(app_, 0), PaintEditResult::InvalidRequest);
+  frame();
+  EXPECT_EQ(undoCount(), 0u);
+  EXPECT_EQ(source(), before);
+}
+
+TEST_F(PaintPopupControllerTest, AddAndRemoveStopAreOneUndoStepEach) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+
+  EXPECT_EQ(popup_.addStop(app_, 0.25), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.25, 0.5, 1.0));
+  EXPECT_THAT(popup_.selectedStop(), Optional(1u));
+
+  EXPECT_EQ(popup_.removeStop(app_, 1), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 2u);
+  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.5, 1.0));
+}
+
+TEST_F(PaintPopupControllerTest, ContinuousColorEditIsOneUndoStep) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(2);
+  const std::string before = source();
+
+  popup_.beginContinuousEdit(app_, "Change stop color");
+  for (const std::uint8_t red : {0x20, 0x40, 0x60}) {
+    EXPECT_EQ(popup_.setSelectedStopColor(app_, css::RGBA(red, 0x00, 0xFF, 0xFF)),
+              PaintEditResult::Applied);
+    frame();
+  }
+  EXPECT_EQ(popup_.setSelectedStopOpacity(app_, 0.5), PaintEditResult::Applied);
+  frame();
+  popup_.endContinuousEdit(app_);
+  frame();
+
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(stops()[2].color, css::RGBA(0x60, 0x00, 0xFF, 0xFF));
+  EXPECT_EQ(stops()[2].opacity, 0.5);
+  expectUndoRestores(before);
+}
+
+TEST_F(PaintPopupControllerTest, PositionFieldReordersAndFollowsTheStop) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(0);
+
+  EXPECT_EQ(popup_.setSelectedStopOffset(app_, 0.75), PaintEditResult::Applied);
+  frame();
+  EXPECT_THAT(Offsets(stops()), ElementsAre(0.5, 0.75, 1.0));
+  EXPECT_THAT(popup_.selectedStop(), Optional(1u));
+  EXPECT_EQ(stops()[1].color, kRed);
+}
+
+TEST_F(PaintPopupControllerTest, ReverseAngleSpreadAndFocalPoint) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg"
+                R"svg(<stop offset="0" stop-color="red"/>)svg"
+                R"svg(<stop offset="0.25" stop-color="green"/>)svg"
+                R"svg(<stop offset="1" stop-color="blue"/></linearGradient>)svg"
+                R"svg(<radialGradient id="r" cx="0.5" cy="0.5" r="0.5">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</radialGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#r)"/>)svg"));
+  select({"a"});
+  popup_.selectStop(1);
+
+  EXPECT_EQ(popup_.reverse(app_), PaintEditResult::Applied);
+  frame();
+  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.75, 1.0));
+  EXPECT_THAT(popup_.selectedStop(), Optional(1u));
+  EXPECT_EQ(stops()[1].color, kGreen);
+
+  EXPECT_THAT(popup_.linearAngleDegrees(), Optional(DoubleNear(0.0, 1e-9)));
+  EXPECT_EQ(popup_.setLinearAngle(app_, 90.0), PaintEditResult::Applied);
+  frame();
+  EXPECT_THAT(popup_.linearAngleDegrees(), Optional(DoubleNear(90.0, 1e-9)));
+  ASSERT_THAT(popup_.gradient()->linearEndpoints, Ne(std::nullopt));
+  EXPECT_THAT(popup_.gradient()->linearEndpoints->first.x, DoubleNear(0.5, 1e-9));
+  EXPECT_THAT(popup_.gradient()->linearEndpoints->first.y, DoubleNear(-0.5, 1e-9));
+
+  EXPECT_EQ(popup_.setSpreadMethod(app_, svg::GradientSpreadMethod::Repeat),
+            PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(popup_.gradient()->spreadMethod, svg::GradientSpreadMethod::Repeat);
+  EXPECT_EQ(undoCount(), 3u);
+
+  select({"b"});
+  EXPECT_EQ(popup_.gradient()->radialGeometry->focal, std::nullopt);
+  EXPECT_EQ(popup_.setRadialFocalPoint(app_, Vector2d(0.25, 0.5)), PaintEditResult::Applied);
+  frame();
+  EXPECT_THAT(popup_.gradient()->radialGeometry->focal, Optional(Vector2d(0.25, 0.5)));
+  EXPECT_EQ(popup_.gradient()->radialGeometry->center, Vector2d(0.5, 0.5));
+  EXPECT_EQ(undoCount(), 4u);
+}
+
+// ---------------------------------------------------------------------------
+// Read-only states.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, ReadOnlyStatesOfferTheirAction) {
+  load(Document(R"svg(<style>#important { fill: red !important }</style>)svg"
+                R"svg(<defs><linearGradient id="g" href="#h">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="h" href="#g"/>)svg"
+                R"svg(<g id="shape"><rect width="10" height="10" fill="blue"/></g></defs>)svg"
+                R"svg(<rect id="important" width="40" height="40"/>)svg"
+                R"svg(<rect id="cycle" x="50" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<use id="instance" href="#shape" y="45"/>)svg"));
+
+  select({"important"});
+  EXPECT_EQ(popup_.kind(), PaintKind::ReadOnly);
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::None);
+  EXPECT_THAT(PaintReadOnlyReasonText(*popup_.description().paint.readOnlyReason),
+              HasSubstr("!important"));
+
+  select({"cycle"});
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::MakeLocalCopy);
+  EXPECT_FALSE(popup_.gradientEditable());
+  // The ramp still shows the read-only gradient.
+  ASSERT_THAT(popup_.gradient(), Ne(std::nullopt));
+  EXPECT_EQ(popup_.gradient()->stops.size(), 2u);
+  EXPECT_EQ(popup_.makeLocalCopy(app_), PaintEditResult::Applied);
+  frame();
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  EXPECT_TRUE(popup_.gradientEditable());
+
+  select({"instance"});
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::EditDefinition);
+  EXPECT_TRUE(popup_.editDefinition(app_));
+  ASSERT_THAT(app_.editingScope(), Ne(std::nullopt));
+  EXPECT_EQ(app_.editingScope()->id(), "shape");
+}
+
+TEST_F(PaintPopupControllerTest, ExternalTemplateOffersALocalCopy) {
+  load(Document(R"svg(<defs><linearGradient id="g" href="other.svg#base">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="direct" x="50" width="40" height="40" )svg"
+                R"svg(fill="url(other.svg#g) red"/>)svg"));
+  select({"a"});
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::MakeLocalCopy);
+  select({"direct"});
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::None);
+}
+
+// ---------------------------------------------------------------------------
+// Default paint.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, DefaultPaintRestoresWhiteFillAndBlackStrokeInOneUndoStep) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)" stroke="red"/>)svg"));
+  select({"a"});
+  const std::string before = source();
+
+  EXPECT_TRUE(popup_.applyDefaultPaint(app_, [this] { (void)app_.flushFrame(); }));
+  frame();
+
+  EXPECT_EQ(undoCount(), 1u);
+  EXPECT_EQ(app_.activePaintStyle().fill, "#ffffff");
+  EXPECT_EQ(app_.activePaintStyle().stroke, "#000000");
+  EXPECT_THAT(attribute("a", "style"), Optional(HasSubstr("fill: #ffffff")));
+  EXPECT_THAT(attribute("a", "style"), Optional(HasSubstr("stroke: #000000")));
+  // The gradient lost its only user.
+  EXPECT_EQ(find("g"), std::nullopt);
+  expectUndoRestores(before);
+}
+
+}  // namespace
+}  // namespace donner::editor

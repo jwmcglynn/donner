@@ -1,0 +1,300 @@
+#include "donner/editor/PaintPopupController.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+#include <utility>
+
+#include "donner/editor/EditorApp.h"
+
+namespace donner::editor {
+namespace {
+
+/// The first selected element whose paint is read-only for \p reason.
+std::optional<svg::SVGElement> FirstElementReadOnlyFor(const TargetPaint& paint,
+                                                       PaintReadOnlyReason reason) {
+  for (const ElementPaint& element : paint.elements) {
+    if (element.kind == PaintKind::ReadOnly && element.readOnlyReason == reason) {
+      return element.element;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Whether some selected element shows a read-only gradient that a local copy can replace.
+bool HasLocallyCopyableGradient(const TargetPaint& paint) {
+  return std::any_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
+    return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
+           (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
+            element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
+  });
+}
+
+}  // namespace
+
+std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason) {
+  switch (reason) {
+    case PaintReadOnlyReason::ImportantStyleRule:
+      return "A stylesheet rule marked !important sets this paint.";
+    case PaintReadOnlyReason::UseDefinition:
+      return "This paint belongs to a shared definition used by every instance.";
+    case PaintReadOnlyReason::ExternalReference:
+      return "This gradient uses a template from another document.";
+    case PaintReadOnlyReason::UsersUnknown:
+      return "This gradient's other users could not all be found.";
+    case PaintReadOnlyReason::UnsupportedPaint:
+      return "This paint is not a gradient the editor can change.";
+  }
+  return "This paint cannot be edited.";
+}
+
+void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
+  property_ = property;
+  description_ = DescribeSelectionPaint(app, property);
+  const std::size_t stopCount = description_.gradient ? description_.gradient->stops.size() : 0u;
+  if (selectedStop_.has_value() && *selectedStop_ >= stopCount) {
+    selectedStop_.reset();
+  }
+  if (drag_.has_value() && drag_->index >= stopCount) {
+    drag_.reset();
+  }
+}
+
+bool PaintPopupController::gradientEditable() const {
+  const PaintKind shown = kind();
+  return description_.gradient.has_value() &&
+         (shown == PaintKind::LinearGradient || shown == PaintKind::RadialGradient);
+}
+
+PaintReadOnlyAction PaintPopupController::readOnlyAction() const {
+  if (kind() != PaintKind::ReadOnly) {
+    return PaintReadOnlyAction::None;
+  }
+  const TargetPaint& paint = description_.paint;
+  if (FirstElementReadOnlyFor(paint, PaintReadOnlyReason::UseDefinition).has_value() &&
+      paint.elements.size() == 1u) {
+    return PaintReadOnlyAction::EditDefinition;
+  }
+  if (HasLocallyCopyableGradient(paint)) {
+    return PaintReadOnlyAction::MakeLocalCopy;
+  }
+  return PaintReadOnlyAction::None;
+}
+
+void PaintPopupController::selectStop(std::optional<std::size_t> index) {
+  const std::size_t stopCount = description_.gradient ? description_.gradient->stops.size() : 0u;
+  selectedStop_ = index.has_value() && *index < stopCount ? index : std::nullopt;
+}
+
+PaintEditResult PaintPopupController::setPaintType(EditorApp& app, PaintKind kind) {
+  return SetPaintType(app, property_, kind);
+}
+
+PaintEditResult PaintPopupController::addStop(EditorApp& app, double offset) {
+  const double clamped = std::clamp(offset, 0.0, 1.0);
+  const PaintEditResult result = AddGradientStop(app, property_, clamped);
+  if (result == PaintEditResult::Applied && description_.gradient.has_value()) {
+    // The new stop goes before the first stop with a greater offset.
+    const auto& stops = description_.gradient->stops;
+    selectedStop_ = static_cast<std::size_t>(
+        std::count_if(stops.begin(), stops.end(),
+                      [clamped](const GradientStopDescription& stop) {
+                        return stop.offset <= clamped;
+                      }));
+  }
+  return result;
+}
+
+std::size_t PaintPopupController::indexAfterMove(std::size_t index, double offset) const {
+  // The moved stop goes before the first other stop with a greater offset.
+  const auto& stops = description_.gradient->stops;
+  std::size_t result = 0;
+  for (std::size_t i = 0; i < stops.size(); ++i) {
+    if (i != index && stops[i].offset <= offset) {
+      ++result;
+    }
+  }
+  return result;
+}
+
+bool PaintPopupController::beginStopDrag(EditorApp& app, std::size_t index) {
+  if (!gradientEditable() || index >= description_.gradient->stops.size()) {
+    return false;
+  }
+  selectedStop_ = index;
+  drag_ = StopDrag{.index = index};
+  app.beginUndoGesture(std::string(kMoveGradientStopLabel));
+  return true;
+}
+
+PaintEditResult PaintPopupController::dragStop(EditorApp& app, double offset, bool detached) {
+  if (!drag_.has_value() || !description_.gradient.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  drag_->detached = detached;
+  if (detached) {
+    return PaintEditResult::NoChange;
+  }
+  const double clamped = std::clamp(offset, 0.0, 1.0);
+  const PaintEditResult result = MoveGradientStop(app, property_, drag_->index, clamped);
+  if (result == PaintEditResult::Applied) {
+    drag_->index = indexAfterMove(drag_->index, clamped);
+    selectedStop_ = drag_->index;
+  }
+  return result;
+}
+
+PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
+  if (!drag_.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  const StopDrag drag = *drag_;
+  drag_.reset();
+  PaintEditResult result = PaintEditResult::NoChange;
+  if (drag.detached && description_.gradient.has_value() &&
+      description_.gradient->stops.size() > 2u) {
+    app.endUndoGesture();
+    // The removal belongs to the same undo step as the moves before it.
+    app.beginUndoGesture(std::string(kRemoveGradientStopLabel));
+    result = RemoveGradientStop(app, property_, drag.index);
+    if (result == PaintEditResult::Applied) {
+      selectedStop_.reset();
+    }
+  }
+  app.endUndoGesture();
+  return result;
+}
+
+PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t index) {
+  const PaintEditResult result = RemoveGradientStop(app, property_, index);
+  if (result == PaintEditResult::Applied) {
+    selectedStop_.reset();
+  }
+  return result;
+}
+
+void PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label) {
+  if (continuousEdit_) {
+    return;
+  }
+  continuousEdit_ = true;
+  app.beginUndoGesture(std::move(label));
+}
+
+void PaintPopupController::endContinuousEdit(EditorApp& app) {
+  if (!continuousEdit_) {
+    return;
+  }
+  continuousEdit_ = false;
+  app.endUndoGesture();
+}
+
+PaintEditResult PaintPopupController::setSelectedStopColor(EditorApp& app, css::RGBA color) {
+  if (!selectedStop_.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  return SetGradientStopColor(app, property_, *selectedStop_, color);
+}
+
+PaintEditResult PaintPopupController::setSelectedStopOpacity(EditorApp& app, double opacity) {
+  if (!selectedStop_.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  return SetGradientStopOpacity(app, property_, *selectedStop_, opacity);
+}
+
+PaintEditResult PaintPopupController::setSelectedStopOffset(EditorApp& app, double offset) {
+  if (!selectedStop_.has_value() || !description_.gradient.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  const double clamped = std::clamp(offset, 0.0, 1.0);
+  const PaintEditResult result = MoveGradientStop(app, property_, *selectedStop_, clamped);
+  if (result == PaintEditResult::Applied) {
+    selectedStop_ = indexAfterMove(*selectedStop_, clamped);
+  }
+  return result;
+}
+
+PaintEditResult PaintPopupController::reverse(EditorApp& app) {
+  const PaintEditResult result = ReverseGradient(app, property_);
+  if (result == PaintEditResult::Applied && selectedStop_.has_value() &&
+      description_.gradient.has_value()) {
+    selectedStop_ = description_.gradient->stops.size() - 1u - *selectedStop_;
+  }
+  return result;
+}
+
+std::optional<double> PaintPopupController::linearAngleDegrees() const {
+  if (!description_.gradient.has_value() || !description_.gradient->linearEndpoints.has_value()) {
+    return std::nullopt;
+  }
+  const auto& [start, end] = *description_.gradient->linearEndpoints;
+  const Vector2d direction = end - start;
+  if (direction.lengthSquared() == 0.0) {
+    return 0.0;
+  }
+  return std::atan2(direction.y, direction.x) * 180.0 / std::numbers::pi;
+}
+
+PaintEditResult PaintPopupController::setLinearAngle(EditorApp& app, double degrees) {
+  if (!description_.gradient.has_value() || !description_.gradient->linearEndpoints.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  const auto& [start, end] = *description_.gradient->linearEndpoints;
+  const Vector2d middle = (start + end) * 0.5;
+  const double halfLength = (end - start).length() * 0.5;
+  const double radians = degrees * std::numbers::pi / 180.0;
+  const Vector2d half(std::cos(radians) * halfLength, std::sin(radians) * halfLength);
+  return SetLinearGradientEndpoints(app, property_, middle - half, middle + half);
+}
+
+PaintEditResult PaintPopupController::setSpreadMethod(EditorApp& app,
+                                                      svg::GradientSpreadMethod spreadMethod) {
+  return SetGradientSpreadMethod(app, property_, spreadMethod);
+}
+
+PaintEditResult PaintPopupController::setRadialFocalPoint(EditorApp& app,
+                                                          std::optional<Vector2d> focal) {
+  if (!description_.gradient.has_value() || !description_.gradient->radialGeometry.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  RadialGradientGeometry geometry = *description_.gradient->radialGeometry;
+  geometry.focal = focal;
+  return SetRadialGradientGeometry(app, property_, geometry);
+}
+
+PaintEditResult PaintPopupController::makeLocalCopy(EditorApp& app) {
+  return MakeLocalGradientCopy(app, property_);
+}
+
+bool PaintPopupController::editDefinition(EditorApp& app) {
+  const std::optional<svg::SVGElement> instance =
+      FirstElementReadOnlyFor(description_.paint, PaintReadOnlyReason::UseDefinition);
+  return instance.has_value() && app.enterUseEdit(*instance);
+}
+
+bool PaintPopupController::applyDefaultPaint(EditorApp& app, const std::function<void()>& flush) {
+  app.setActiveFill("#ffffff");
+  app.setActiveStroke("#000000");
+  if (!app.hasSelection() || !app.hasDocument()) {
+    return false;
+  }
+  app.beginUndoGesture("Default fill and stroke");
+  for (const PaintProperty property : {PaintProperty::Fill, PaintProperty::Stroke}) {
+    // Switching a gradient to solid paint first removes the gradient if this was its last user.
+    if (SetPaintType(app, property, PaintKind::Solid) == PaintEditResult::Applied) {
+      flush();
+    }
+  }
+  const std::array<std::pair<std::string_view, std::string_view>, 2> defaults{
+      {{"fill", "#ffffff"}, {"stroke", "#000000"}}};
+  const bool queued = app.setStylePropertiesOnSelection(defaults);
+  if (queued) {
+    flush();
+  }
+  app.endUndoGesture();
+  return queued;
+}
+
+}  // namespace donner::editor

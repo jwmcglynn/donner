@@ -1088,6 +1088,21 @@ donner_cc_library(
     ],
 )
 
+# Headless state and actions of the fill and stroke paint popup, shared by the shell and the
+# editor-control server.
+donner_cc_library(
+    name = "paint_popup_controller",
+    srcs = ["PaintPopupController.cc"],
+    hdrs = ["PaintPopupController.h"],
+    deps = [
+        ":editor_app",
+        ":paint_server_editing",
+        "//donner/base",
+        "//donner/css",
+        "//donner/svg",
+    ],
+)
+
 donner_cc_library(
     name = "sidebar_presenter",
     srcs = ["SidebarPresenter.cc"],

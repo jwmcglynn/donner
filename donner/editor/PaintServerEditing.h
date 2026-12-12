@@ -23,6 +23,8 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <utility>
+#include <vector>
 
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
@@ -57,6 +59,53 @@ std::ostream& operator<<(std::ostream& os, PaintEditResult result);
  * @param property Active paint property.
  */
 [[nodiscard]] TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property);
+
+/// Geometry of a radial gradient, in the gradient's own units.
+struct RadialGradientGeometry {
+  Vector2d center;                ///< `cx`, `cy`.
+  double radius = 0.5;            ///< `r`.
+  std::optional<Vector2d> focal;  ///< `fx`, `fy`; absent places the focal point at the center.
+};
+
+/// One stop of a gradient as it renders.
+struct GradientStopDescription {
+  double offset = 0.0;  ///< Offset in [0, 1], never below the previous stop's.
+  css::RGBA color;      ///< Computed `stop-color`, including its alpha.
+  double opacity = 1.0;  ///< Computed `stop-opacity`.
+};
+
+/// A gradient as it renders, resolved through its `href` templates, for display.
+struct GradientDescription {
+  svg::SVGElement gradient;                ///< The gradient the paint references.
+  bool radial = false;                     ///< True for `<radialGradient>`.
+  svg::GradientUnits units = svg::GradientUnits::Default;  ///< Effective `gradientUnits`.
+  svg::GradientSpreadMethod spreadMethod = svg::GradientSpreadMethod::Default;  ///< Effective.
+  std::vector<GradientStopDescription> stops;  ///< Effective stops, in order.
+  /// Linear `x1`, `y1` and `x2`, `y2` in the gradient's own units, when every coordinate is a plain
+  /// number, or a percentage of an `objectBoundingBox`.
+  std::optional<std::pair<Vector2d, Vector2d>> linearEndpoints;
+  /// Radial geometry in the gradient's own units, under the same condition. The focal point is
+  /// present only when the gradient sets `fx` or `fy`.
+  std::optional<RadialGradientGeometry> radialGeometry;
+};
+
+/// Paint of the selection, with the gradient its first element shows.
+struct SelectionPaintDescription {
+  TargetPaint paint;  ///< Classification of the whole selection.
+  /// The gradient the first selected element shows, including a read-only one that a local copy
+  /// can be made of.
+  std::optional<GradientDescription> gradient;
+};
+
+/**
+ * Classify the paint of the current selection for \p property and describe the gradient that its
+ * first element shows, with one users query.
+ *
+ * @param app Editor whose selection is described.
+ * @param property Active paint property.
+ */
+[[nodiscard]] SelectionPaintDescription DescribeSelectionPaint(EditorApp& app,
+                                                               PaintProperty property);
 
 /**
  * Set the paint type of every selected element.
@@ -158,13 +207,6 @@ PaintEditResult ReverseGradient(EditorApp& app, PaintProperty property);
  */
 PaintEditResult SetLinearGradientEndpoints(EditorApp& app, PaintProperty property,
                                            const Vector2d& start, const Vector2d& end);
-
-/// Geometry of a radial gradient, in the gradient's own units.
-struct RadialGradientGeometry {
-  Vector2d center;                ///< `cx`, `cy`.
-  double radius = 0.5;            ///< `r`.
-  std::optional<Vector2d> focal;  ///< `fx`, `fy`; absent places the focal point at the center.
-};
 
 /**
  * Set the center, radius and focal point of a radial gradient.

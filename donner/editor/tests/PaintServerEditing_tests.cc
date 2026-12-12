@@ -448,6 +448,53 @@ TEST_F(PaintServerEditingTest, MakeLocalCopyRefusesOtherReadOnlyReasonsAndEditab
   EXPECT_EQ(source(), before);
 }
 
+TEST_F(PaintServerEditingTest, DescribeSelectionPaintResolvesTemplatesAndUnits) {
+  load(Document(
+      R"svg(<defs><linearGradient id="base" x2="50%" spreadMethod="reflect">)svg"
+      R"svg(<stop offset="0.25" stop-color="red" stop-opacity="0.5"/>)svg"
+      R"svg(<stop offset="0.1" stop-color="rgba(0, 0, 255, 0.5)"/></linearGradient>)svg"
+      R"svg(<linearGradient id="g" href="#base" y2="1"/>)svg"
+      R"svg(<radialGradient id="r" gradientUnits="userSpaceOnUse" cx="10" cy="20" r="5" fx="12"/>)svg"
+      R"svg(<radialGradient id="viewport" gradientUnits="userSpaceOnUse"/></defs>)svg"
+      R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#r)"/>)svg"
+      R"svg(<rect id="c" y="45" width="10" height="10" fill="url(#viewport)"/>)svg"));
+
+  select({"a", "b"});
+  const SelectionPaintDescription mixed = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  EXPECT_EQ(mixed.paint.kind, PaintKind::Mixed);
+  ASSERT_THAT(mixed.gradient, Ne(std::nullopt));
+  const GradientDescription& linear = *mixed.gradient;
+  EXPECT_EQ(linear.gradient, element("g"));
+  EXPECT_FALSE(linear.radial);
+  EXPECT_EQ(linear.units, svg::GradientUnits::ObjectBoundingBox);
+  EXPECT_EQ(linear.spreadMethod, svg::GradientSpreadMethod::Reflect);
+  EXPECT_THAT(linear.linearEndpoints,
+              Optional(Eq(std::make_pair(Vector2d(0.0, 0.0), Vector2d(0.5, 1.0)))));
+  ASSERT_EQ(linear.stops.size(), 2u);
+  EXPECT_EQ(linear.stops[0].offset, 0.25);
+  EXPECT_EQ(linear.stops[0].color, css::RGBA(0xFF, 0x00, 0x00, 0xFF));
+  EXPECT_EQ(linear.stops[0].opacity, 0.5);
+  // Offsets never decrease, and a translucent color keeps its alpha.
+  EXPECT_EQ(linear.stops[1].offset, 0.25);
+  EXPECT_EQ(linear.stops[1].color.a, 0x80);
+
+  select({"b"});
+  const SelectionPaintDescription radial = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  ASSERT_THAT(radial.gradient, Ne(std::nullopt));
+  EXPECT_TRUE(radial.gradient->radial);
+  ASSERT_THAT(radial.gradient->radialGeometry, Ne(std::nullopt));
+  EXPECT_EQ(radial.gradient->radialGeometry->center, Vector2d(10.0, 20.0));
+  EXPECT_EQ(radial.gradient->radialGeometry->radius, 5.0);
+  EXPECT_THAT(radial.gradient->radialGeometry->focal, Optional(Vector2d(12.0, 20.0)));
+
+  // User-space percentages depend on the viewport, so they have no number in gradient units.
+  select({"c"});
+  const SelectionPaintDescription viewport = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  ASSERT_THAT(viewport.gradient, Ne(std::nullopt));
+  EXPECT_EQ(viewport.gradient->radialGeometry, std::nullopt);
+}
+
 TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   std::string body = R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
                      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" )svg"

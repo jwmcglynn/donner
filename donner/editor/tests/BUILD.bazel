@@ -1152,6 +1152,20 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "paint_popup_controller_tests",
+    srcs = ["PaintPopupController_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+        "//donner/editor:editor_app",
+        "//donner/editor:paint_popup_controller",
+        "//donner/editor:paint_server_editing",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "inspector_numeric_input_tests",
     srcs = ["InspectorNumericInput_tests.cc"],
     deps = [

@@ -1,0 +1,263 @@
+#pragma once
+/// @file
+/// Headless state and actions of the fill and stroke paint popup: the paint type row, the gradient
+/// ramp with its stops, and the gradient options. The ImGui popup and the editor-control server
+/// both drive it, so they share one path to the paint editing operations in
+/// `PaintServerEditing.h`.
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+
+#include "donner/css/Color.h"
+#include "donner/editor/PaintServerEditing.h"
+
+namespace donner::editor {
+
+class EditorApp;
+
+/// Distance below the ramp, in logical pixels, past which a dragged stop is removed on release.
+inline constexpr float kGradientStopDetachDistance = 24.0f;
+
+/// Undo label of a stop drag.
+inline constexpr std::string_view kMoveGradientStopLabel = "Move gradient stop";
+
+/// Undo label of a stop drag that ended with the stop pulled off the ramp.
+inline constexpr std::string_view kRemoveGradientStopLabel = "Remove gradient stop";
+
+/**
+ * Text that explains why a paint is read-only, for display in the popup.
+ *
+ * @param reason Read-only reason.
+ */
+[[nodiscard]] std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason);
+
+/// Action the popup offers for a read-only paint.
+enum class PaintReadOnlyAction : std::uint8_t {
+  None,            ///< Nothing can make the paint editable from here.
+  EditDefinition,  ///< Open the `<use>` definition that owns the paint.
+  MakeLocalCopy,   ///< Fork the gradient into a local, editable copy.
+};
+
+/**
+ * Popup state for one paint property of the editor selection.
+ *
+ * Every mutating call queues commands through the paint editing operations and returns their
+ * result; the caller flushes the editor (`EditorApp::flushFrame` or the shell's equivalent) before
+ * the next call, since each operation reads the applied document. Calls that span frames, such as
+ * a stop drag or a slider drag, hold an undo gesture so the whole interaction is one undo step.
+ */
+class PaintPopupController {
+public:
+  /**
+   * Re-read the selection's paint for \p property. Keeps the selected stop when it still exists.
+   *
+   * @param app Editor whose selection is shown.
+   * @param property Active paint property.
+   */
+  void refresh(EditorApp& app, PaintProperty property);
+
+  /// Paint described by the last \ref refresh.
+  [[nodiscard]] const SelectionPaintDescription& description() const { return description_; }
+
+  /// Property described by the last \ref refresh.
+  [[nodiscard]] PaintProperty property() const { return property_; }
+
+  /// Paint kind shown by the type row; \ref PaintKind::Mixed and \ref PaintKind::ReadOnly light no
+  /// button.
+  [[nodiscard]] PaintKind kind() const { return description_.paint.kind; }
+
+  /// The gradient shown by the ramp, absent for solid, none, mixed and most read-only paints.
+  [[nodiscard]] const std::optional<GradientDescription>& gradient() const {
+    return description_.gradient;
+  }
+
+  /// Whether the ramp and stop controls may edit the shown gradient.
+  [[nodiscard]] bool gradientEditable() const;
+
+  /// Action offered for a read-only paint.
+  [[nodiscard]] PaintReadOnlyAction readOnlyAction() const;
+
+  /// Index of the selected stop, if any.
+  [[nodiscard]] std::optional<std::size_t> selectedStop() const { return selectedStop_; }
+
+  /**
+   * Select stop \p index, or clear the stop selection.
+   *
+   * @param index Stop index in document order, or \c std::nullopt.
+   */
+  void selectStop(std::optional<std::size_t> index);
+
+  /**
+   * Set the paint type of the selection; one undo step.
+   *
+   * @param app Editor whose selection is edited.
+   * @param kind None, Solid, LinearGradient or RadialGradient.
+   */
+  PaintEditResult setPaintType(EditorApp& app, PaintKind kind);
+
+  /**
+   * Add a stop at \p offset, colored like the ramp there, and select it; one undo step.
+   *
+   * @param app Editor whose selection is edited.
+   * @param offset Offset in [0, 1].
+   */
+  PaintEditResult addStop(EditorApp& app, double offset);
+
+  /**
+   * Start dragging stop \p index: selects it and opens the drag's undo gesture.
+   *
+   * @param app Editor whose selection is edited.
+   * @param index Stop index in document order.
+   * @return False when the index is out of range or the gradient is not editable.
+   */
+  bool beginStopDrag(EditorApp& app, std::size_t index);
+
+  /**
+   * Move the dragged stop to \p offset. While \p detached, the stop keeps its last offset and is
+   * removed when the drag ends, if the gradient has more than two stops.
+   *
+   * @param app Editor whose selection is edited.
+   * @param offset Offset under the pointer, clamped to [0, 1].
+   * @param detached Whether the pointer is pulled away from the ramp.
+   */
+  PaintEditResult dragStop(EditorApp& app, double offset, bool detached);
+
+  /**
+   * End the stop drag, removing the stop when it ended detached. The drag's edits are one undo
+   * step.
+   *
+   * @param app Editor whose selection is edited.
+   */
+  PaintEditResult endStopDrag(EditorApp& app);
+
+  /// Whether a stop drag is in progress.
+  [[nodiscard]] bool draggingStop() const { return drag_.has_value(); }
+
+  /// Whether the dragged stop is pulled off the ramp and will be removed on release.
+  [[nodiscard]] bool dragDetached() const { return drag_.has_value() && drag_->detached; }
+
+  /**
+   * Remove stop \p index; a gradient keeps at least two stops. One undo step.
+   *
+   * @param app Editor whose selection is edited.
+   * @param index Stop index in document order.
+   */
+  PaintEditResult removeStop(EditorApp& app, std::size_t index);
+
+  /**
+   * Open an undo gesture for a control that edits over several frames, such as a color picker or
+   * a slider being dragged. No-op when one is open.
+   *
+   * @param app Editor whose selection is edited.
+   * @param label Undo label.
+   */
+  void beginContinuousEdit(EditorApp& app, std::string label);
+
+  /// Close the gesture opened by \ref beginContinuousEdit.
+  void endContinuousEdit(EditorApp& app);
+
+  /// Whether a continuous edit is open.
+  [[nodiscard]] bool continuousEditOpen() const { return continuousEdit_; }
+
+  /**
+   * Set the selected stop's color; its alpha is ignored.
+   *
+   * @param app Editor whose selection is edited.
+   * @param color New color.
+   */
+  PaintEditResult setSelectedStopColor(EditorApp& app, css::RGBA color);
+
+  /**
+   * Set the selected stop's opacity.
+   *
+   * @param app Editor whose selection is edited.
+   * @param opacity Opacity in [0, 1].
+   */
+  PaintEditResult setSelectedStopOpacity(EditorApp& app, double opacity);
+
+  /**
+   * Move the selected stop to \p offset, keeping it selected as it passes its neighbors.
+   *
+   * @param app Editor whose selection is edited.
+   * @param offset Offset in [0, 1].
+   */
+  PaintEditResult setSelectedStopOffset(EditorApp& app, double offset);
+
+  /// Reverse the stops; one undo step. Keeps the same stop selected.
+  PaintEditResult reverse(EditorApp& app);
+
+  /**
+   * Angle of the shown linear gradient's vector in degrees, measured in its own units from the
+   * positive x axis toward positive y, or \c std::nullopt for other paints and for endpoints that
+   * depend on the viewport.
+   */
+  [[nodiscard]] std::optional<double> linearAngleDegrees() const;
+
+  /**
+   * Rotate the linear gradient's vector about its midpoint to \p degrees, keeping its length.
+   *
+   * @param app Editor whose selection is edited.
+   * @param degrees New angle, as \ref linearAngleDegrees measures it.
+   */
+  PaintEditResult setLinearAngle(EditorApp& app, double degrees);
+
+  /**
+   * Set the spread method; one undo step.
+   *
+   * @param app Editor whose selection is edited.
+   * @param spreadMethod New spread method.
+   */
+  PaintEditResult setSpreadMethod(EditorApp& app, svg::GradientSpreadMethod spreadMethod);
+
+  /**
+   * Set the radial gradient's focal point, keeping its center and radius, or remove it.
+   *
+   * @param app Editor whose selection is edited.
+   * @param focal New focal point in the gradient's units, or \c std::nullopt for the center.
+   */
+  PaintEditResult setRadialFocalPoint(EditorApp& app, std::optional<Vector2d> focal);
+
+  /// Fork a read-only gradient into an editable local copy; one undo step.
+  PaintEditResult makeLocalCopy(EditorApp& app);
+
+  /**
+   * Open the `<use>` definition that owns the selection's paint, as the canvas does when the
+   * instance is double-clicked.
+   *
+   * @param app Editor whose selection is a `<use>` instance.
+   * @return True when the definition was opened.
+   */
+  bool editDefinition(EditorApp& app);
+
+  /**
+   * Restore the default paint: white fill and black stroke for new elements and for the selection,
+   * switching gradients to solid paint first so that unused gradients are removed. One undo step.
+   *
+   * @param app Editor whose selection is edited.
+   * @param flush Applies queued edits; called between the steps of the edit.
+   * @return True when the selection changed.
+   */
+  bool applyDefaultPaint(EditorApp& app, const std::function<void()>& flush);
+
+private:
+  /// The stop drag in progress.
+  struct StopDrag {
+    std::size_t index = 0;  ///< Current index of the dragged stop.
+    bool detached = false;  ///< Whether the pointer is pulled off the ramp.
+  };
+
+  /// Index that stop \p index takes after moving to \p offset among the shown stops.
+  [[nodiscard]] std::size_t indexAfterMove(std::size_t index, double offset) const;
+
+  SelectionPaintDescription description_;
+  PaintProperty property_ = PaintProperty::Fill;
+  std::optional<std::size_t> selectedStop_;
+  std::optional<StopDrag> drag_;
+  bool continuousEdit_ = false;
+};
+
+}  // namespace donner::editor

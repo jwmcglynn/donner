@@ -1266,6 +1266,123 @@ bool IsSettablePaintKind(PaintKind kind) {
          kind == PaintKind::RadialGradient;
 }
 
+/// \p length as a number in a gradient's own units, or \c std::nullopt when it depends on the
+/// viewport or on fonts.
+std::optional<double> GradientUnitValue(const Lengthd& length, svg::GradientUnits units) {
+  if (length.hasMathExpr()) {
+    return std::nullopt;
+  }
+  if (length.unit == Lengthd::Unit::None || length.unit == Lengthd::Unit::Px) {
+    return length.value;
+  }
+  if (length.unit == Lengthd::Unit::Percent && units == svg::GradientUnits::ObjectBoundingBox) {
+    return length.value / 100.0;
+  }
+  return std::nullopt;
+}
+
+/// Effective value of geometry length \p name: the first gradient of \p chain of the same kind
+/// whose value the engine accepted, else \p fallback, as a number in \p units.
+template <typename Gradient, std::size_t N>
+std::optional<double> EffectiveLength(
+    std::span<const svg::SVGElement> chain,
+    const std::array<std::pair<std::string_view, LengthAccessor<Gradient>>, N>& accessors,
+    std::string_view name, const Lengthd& fallback, svg::GradientUnits units) {
+  for (const svg::SVGElement& gradient : chain) {
+    const std::optional<Gradient> typed = gradient.tryCast<Gradient>();
+    if (!typed.has_value()) {
+      continue;
+    }
+    for (const auto& [accessorName, accessor] : accessors) {
+      if (accessorName != name) {
+        continue;
+      }
+      if (const std::optional<Lengthd> value = ((*typed).*accessor)()) {
+        return GradientUnitValue(*value, units);
+      }
+    }
+  }
+  return GradientUnitValue(fallback, units);
+}
+
+/// Linear endpoints of \p chain in its own units, when all four are plain numbers.
+std::optional<std::pair<Vector2d, Vector2d>> LinearEndpoints(std::span<const svg::SVGElement> chain,
+                                                             svg::GradientUnits units) {
+  const Lengthd zero(0.0, Lengthd::Unit::Percent);
+  const Lengthd full(100.0, Lengthd::Unit::Percent);
+  const auto length = [&](std::string_view name, const Lengthd& fallback) {
+    return EffectiveLength(chain, kLinearLengths, name, fallback, units);
+  };
+  const std::optional<double> x1 = length("x1", zero);
+  const std::optional<double> y1 = length("y1", zero);
+  const std::optional<double> x2 = length("x2", full);
+  const std::optional<double> y2 = length("y2", zero);
+  if (!x1 || !y1 || !x2 || !y2) {
+    return std::nullopt;
+  }
+  return std::make_pair(Vector2d(*x1, *y1), Vector2d(*x2, *y2));
+}
+
+/// Whether a gradient of \p chain sets `fx` or `fy` to a value the engine accepted.
+bool SetsFocalPoint(std::span<const svg::SVGElement> chain) {
+  return std::any_of(chain.begin(), chain.end(), [](const svg::SVGElement& gradient) {
+    return SetsValidLength(gradient, kRadialLengths, "fx") ||
+           SetsValidLength(gradient, kRadialLengths, "fy");
+  });
+}
+
+/// Radial geometry of \p chain in its own units, when every length is a plain number.
+std::optional<RadialGradientGeometry> RadialGeometry(std::span<const svg::SVGElement> chain,
+                                                     svg::GradientUnits units) {
+  const Lengthd half(50.0, Lengthd::Unit::Percent);
+  const auto length = [&](std::string_view name, const Lengthd& fallback) {
+    return EffectiveLength(chain, kRadialLengths, name, fallback, units);
+  };
+  const std::optional<double> cx = length("cx", half);
+  const std::optional<double> cy = length("cy", half);
+  const std::optional<double> r = length("r", half);
+  if (!cx || !cy || !r) {
+    return std::nullopt;
+  }
+  RadialGradientGeometry geometry{.center = Vector2d(*cx, *cy), .radius = *r};
+  if (SetsFocalPoint(chain)) {
+    const std::optional<double> fx = length("fx", Lengthd(*cx, Lengthd::Unit::None));
+    const std::optional<double> fy = length("fy", Lengthd(*cy, Lengthd::Unit::None));
+    if (!fx || !fy) {
+      return std::nullopt;
+    }
+    geometry.focal = Vector2d(*fx, *fy);
+  }
+  return geometry;
+}
+
+/// \p chain's gradient as it renders.
+GradientDescription DescribeGradient(const PaintServerUsageIndex::TemplateChain& chain) {
+  const GradientSnapshot snapshot = SnapshotGradient(chain);
+  GradientDescription description{.gradient = snapshot.gradient,
+                                  .radial = snapshot.type == svg::ElementType::RadialGradient,
+                                  .units = snapshot.units};
+  if (const auto source = TemplateDefining(chain.gradients, "spreadMethod", snapshot.type,
+                                           /*requireSameType=*/false)) {
+    description.spreadMethod = source->cast<svg::SVGGradientElement>().spreadMethod();
+  }
+  for (const StopValues& values : snapshot.stopValues) {
+    description.stops.push_back(
+        {.offset = values.offset,
+         .color = css::RGBA(values.color.r, values.color.g, values.color.b, values.colorAlpha),
+         .opacity = values.opacity});
+  }
+  std::vector<svg::SVGElement> sameKind;
+  std::copy_if(chain.gradients.begin(), chain.gradients.end(), std::back_inserter(sameKind),
+               [&snapshot](const svg::SVGElement& link) { return link.type() == snapshot.type; });
+  if (description.radial) {
+    description.radialGeometry = RadialGeometry(sameKind, snapshot.units);
+  } else {
+    description.linearEndpoints = LinearEndpoints(sameKind, snapshot.units);
+  }
+  return description;
+}
+
 /// Whether \p element shows a local gradient that is read-only only because its users are unknown
 /// or its template chain leaves the document, so a local copy of it can be made.
 bool IsLocallyCopyable(const ElementPaint& element) {
@@ -1297,6 +1414,21 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
   }
   const PaintServerUsageIndex index(app.document().document());
   return ClassifyTargetPaint(index, SelectionTarget(app, property));
+}
+
+SelectionPaintDescription DescribeSelectionPaint(EditorApp& app, PaintProperty property) {
+  if (!app.hasDocument()) {
+    return SelectionPaintDescription{};
+  }
+  const PaintServerUsageIndex index(app.document().document());
+  SelectionPaintDescription description{
+      .paint = ClassifyTargetPaint(index, SelectionTarget(app, property))};
+  if (!description.paint.elements.empty() &&
+      description.paint.elements.front().gradient.has_value()) {
+    description.gradient =
+        DescribeGradient(index.templateChain(*description.paint.elements.front().gradient));
+  }
+  return description;
 }
 
 /**
