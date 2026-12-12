@@ -6459,11 +6459,13 @@ void EditorShell::updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit
   }
   const Vector2d documentPoint = interactionController_.viewport().screenToDocument(
       Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
+  // Edge-triggered release, as for the pen: a replayed drag drives the tool with document-space
+  // input while the live mouse button stays up.
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     MouseModifiers modifiers = currentPointerModifiers(pointerHitTestPixelsPerDocUnit);
     modifiers.space = ImGui::IsKeyDown(ImGuiKey_Space);
     dragGenericTool(*tool, documentPoint, modifiers);
-  } else {
+  } else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
     releaseGenericTool(*tool, documentPoint);
   }
 }
