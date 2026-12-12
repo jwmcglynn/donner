@@ -889,6 +889,9 @@ private:
    *   that control replaces a pending one; 0 for a discrete edit, which is never replaced.
    */
   void runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl = 0);
+  /// Before a drawing tool's press, run the popup edits and gesture end still waiting for the
+  /// renderer, waiting for the document instead, so they finish inside the popup's gesture.
+  void finishPaintPopupGesturesBeforeDrawing();
   /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
   /// popup before each edit. Edits left when the renderer turns busy again stay queued.
   void runDeferredPaintPopupEdits();
@@ -1599,6 +1602,9 @@ private:
   std::optional<PaintPopupReadKey> paintPopupReadKey_;
   /// Whether the popup may edit this frame: the renderer is idle and authoring is not suspended.
   bool paintPopupCanEdit_ = false;
+  /// Set while \ref finishPaintPopupGesturesBeforeDrawing runs deferred popup work, which waits
+  /// for the document rather than for an idle frame.
+  bool forcePaintPopupEdits_ = false;
   /// A popup edit made while the popup could not edit, with what it was made on.
   struct DeferredPaintPopupEdit {
     std::function<void()> edit;                    ///< The edit.

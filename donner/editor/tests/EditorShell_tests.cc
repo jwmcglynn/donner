@@ -13648,6 +13648,73 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
   EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
 }
 
+/// Number of gradient stops in the document source.
+std::size_t SourceStopCount(EditorApp& app) {
+  const std::string source(app.document().document().source());
+  std::size_t count = 0;
+  for (std::size_t at = source.find("<stop"); at != std::string::npos;
+       at = source.find("<stop", at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+// A stop dragged off the ramp and released while the renderer is busy defers its removal. A
+// shape press before the renderer is idle still removes it, inside the stop drag's undo step,
+// and the shape is a separate step.
+TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  // Pick the rectangle tool first: tool shortcuts do not fire while the popup is open.
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  OpenFillPopupOnTarget(window, shell);
+  ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
+
+  // Drag the green stop off the ramp while the renderer is idle.
+  const ImVec2 grab = RampPoint(shell, 0.5, /*markerBand=*/true);
+  const ImVec2 off(grab.x, grab.y + 60.0f);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).dragDetached());
+
+  // Release it while the renderer is busy, so the removal waits.
+  RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
+  ASSERT_TRUE(renderer.isBusy());
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/false);
+  ASSERT_TRUE(app.undoGestureOpen());
+  ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
+
+  // Press the rectangle tool on the canvas before the renderer is idle.
+  shell.queueDocumentSpaceReplayInputForTesting(
+      {.documentPoint = Vector2d(46, 6), .leftMouseDown = true, .leftMousePressed = true});
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  EXPECT_FALSE(app.undoGestureOpen());
+  ReleaseHeldRender(renderer);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr(R"( height="24")"));
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the stop dragged off is removed";
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr(R"( height="24")")));
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the removal is not the shape's step";
+  UndoOnce(window, shell);
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(3u));
+}
+
 // An edit made while older ones still wait runs after them, even on a frame that can edit.
 TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
   gui::EditorWindow window = MakeHiddenWindow();

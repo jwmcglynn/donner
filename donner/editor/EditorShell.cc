@@ -6474,7 +6474,9 @@ void EditorShell::flashRefusedInsertion(bool toolStarted) {
 }
 
 void EditorShell::settleDocumentBeforeDrawing() {
-  // The gesture goes first, so neither the text edit nor the drawing merges into it.
+  // The gesture goes first, finished with the popup work it still waits on, so neither the text
+  // edit nor the drawing merges into it.
+  finishPaintPopupGesturesBeforeDrawing();
   app_.recordOpenUndoGestureBeforeDrawing();
   if (!textEditor_.isTextChanged() && !documentSyncController_.hasPendingSourceTextSync()) {
     return;

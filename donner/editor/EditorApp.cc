@@ -3322,13 +3322,16 @@ void EditorApp::recordOpenUndoGesture() {
 }
 
 void EditorApp::recordOpenUndoGestureBeforeDrawing() {
-  if (!undoGesture_.has_value()) {
+  if (!undoGesture_.has_value() && !pendingDocumentSourceUndo_.has_value()) {
     return;
   }
   if (document_.hasPendingMutations()) {
     (void)flushFrame();
   }
   recordOpenUndoGesture();
+  // A gesture that just ended waits for the next flush to record; that flush would hold the
+  // drawing's first edits.
+  consumePendingDocumentSourceUndo();
 }
 
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {

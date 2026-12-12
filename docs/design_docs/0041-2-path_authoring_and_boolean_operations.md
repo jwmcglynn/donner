@@ -347,7 +347,8 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   undo gesture, such as a held paint popup slider, is recorded before the draft is finished, as a
   plain undo records it, so the draft's step stays separate from the gesture's.
   A press of a drawing tool first records an open undo gesture, such as a paint popup slider
-  whose end still waits for the renderer, and then applies source-pane text that the typing
+  whose end still waits for the renderer, after running the popup work that gesture still waits
+  on (for example removing a gradient stop dragged off the ramp), and then applies source-pane text that the typing
   throttle still holds back, so the drawing's undo step starts after both and the text edit's
   reparse does not end the drawing.
 
