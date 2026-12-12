@@ -81,6 +81,52 @@ std::uint64_t RampPreviewKey(std::string_view source, const Vector2i& dimensions
          (static_cast<std::uint64_t>(dimensions.y) << 20);
 }
 
+/// Paint type the popup shows: the selection's, or for new elements none or solid.
+PaintKind ShownPaintKind(bool hasSelection, PaintKind selectionKind, bool slotIsNone) {
+  if (hasSelection) {
+    return selectionKind;
+  }
+  return slotIsNone ? PaintKind::None : PaintKind::Solid;
+}
+
+/// Draw one paint type button, lit when it names the shown paint type.
+/// @return True when the button was pressed.
+bool DrawPaintTypeButton(const PaintTypeButton& button, bool enabled, bool lit,
+                         const char* tooltip, const ToolbarIconTextureProvider& icons) {
+  const EditorTheme& theme = EditorTheme::Active();
+  ImGui::BeginDisabled(!enabled);
+  if (lit) {
+    ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
+    fill.w = theme.selectionFillAlpha;
+    ImGui::PushStyleColor(ImGuiCol_Button, fill);
+  }
+  const bool pressed = ImGui::Button(button.id, ImVec2(kPaintTypeButtonSize, kPaintTypeButtonSize));
+  DrawToolbarIcon(button.icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                  enabled ? theme.textPrimary : theme.textDisabled, icons);
+  if (lit) {
+    ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                        theme.accentDefault, theme.radiusControl, 0, 1.5f);
+    ImGui::PopStyleColor();
+  }
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("%s", tooltip);
+  }
+  ImGui::EndDisabled();
+  return pressed;
+}
+
+/// Whether the pointer moved this frame.
+bool PointerMoved() {
+  const ImVec2 delta = ImGui::GetIO().MouseDelta;
+  return delta.x != 0.0f || delta.y != 0.0f;
+}
+
+/// Whether @p mouseY is far enough above or below @p ramp to remove the dragged stop on release.
+bool DetachedFromRamp(float mouseY, const Box2d& ramp) {
+  return mouseY > ramp.bottomRight.y + kGradientStopDetachDistance ||
+         mouseY < ramp.topLeft.y - kGradientStopDetachDistance;
+}
+
 }  // namespace
 
 bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaintSlotState& slot) {
@@ -90,8 +136,7 @@ bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaint
   }
   refreshPaintPopup(target);
   renderPaintTypeRow(target, slot);
-  const PaintKind kind =
-      app_.hasSelection() ? paintPopup_.kind() : (slot.isNone ? PaintKind::None : PaintKind::Solid);
+  const PaintKind kind = ShownPaintKind(app_.hasSelection(), paintPopup_.kind(), slot.isNone);
   switch (kind) {
     case PaintKind::None:
     case PaintKind::Solid: renderSolidPaintPicker(target, slot); break;
@@ -122,10 +167,8 @@ void EditorShell::refreshPaintPopup(PaintTarget target) {
 }
 
 void EditorShell::renderPaintTypeRow(PaintTarget target, const ToolbarPaintSlotState& slot) {
-  const EditorTheme& theme = EditorTheme::Active();
   const bool hasSelection = app_.hasSelection();
-  const PaintKind shown =
-      hasSelection ? paintPopup_.kind() : (slot.isNone ? PaintKind::None : PaintKind::Solid);
+  const PaintKind shown = ShownPaintKind(hasSelection, paintPopup_.kind(), slot.isNone);
   const ToolbarIconTextureProvider icons = toolbarIconTextureProvider();
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
   for (const PaintTypeButton& button : kPaintTypeButtons) {
@@ -137,27 +180,9 @@ void EditorShell::renderPaintTypeRow(PaintTarget target, const ToolbarPaintSlotS
         button.kind == PaintKind::LinearGradient || button.kind == PaintKind::RadialGradient;
     const bool enabled = shown != PaintKind::ReadOnly && (hasSelection || !gradient);
     const bool lit = shown == button.kind;
-    ImGui::BeginDisabled(!enabled);
-    if (lit) {
-      ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
-      fill.w = theme.selectionFillAlpha;
-      ImGui::PushStyleColor(ImGuiCol_Button, fill);
-    }
-    const bool pressed =
-        ImGui::Button(button.id, ImVec2(kPaintTypeButtonSize, kPaintTypeButtonSize));
-    DrawToolbarIcon(button.icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-                    enabled ? theme.textPrimary : theme.textDisabled, icons);
-    if (lit) {
-      ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
-                                          theme.accentDefault, theme.radiusControl, 0, 1.5f);
-      ImGui::PopStyleColor();
-    }
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-      ImGui::SetTooltip(
-          "%s", enabled || !gradient ? button.tooltip : "Select an object to use a gradient");
-    }
-    ImGui::EndDisabled();
-    if (pressed && !lit) {
+    const char* tooltip =
+        enabled || !gradient ? button.tooltip : "Select an object to use a gradient";
+    if (DrawPaintTypeButton(button, enabled, lit, tooltip, icons) && !lit) {
       applyPaintType(target, button.kind);
     }
   }
@@ -297,25 +322,26 @@ void EditorShell::handleGradientRampPointer(bool editable) {
   const float left = static_cast<float>(paintRampRect_.topLeft.x);
   const double offset = std::clamp((mouse.x - left) / kGradientRampWidth, 0.0f, 1.0f);
   if (ImGui::IsItemActivated()) {
-    const std::optional<std::size_t> marker =
-        StopMarkerAt(paintPopup_.gradient()->stops, left, mouse.x);
-    if (marker.has_value()) {
-      paintPopup_.beginStopDrag(app_, *marker);
-    } else if (paintPopup_.addStop(app_, offset) == PaintEditResult::Applied) {
-      flushPaintPopupEdit();
-    }
+    pressGradientRamp(offset, mouse.x);
     return;
   }
-  const ImVec2 delta = ImGui::GetIO().MouseDelta;
-  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && (delta.x != 0.0f || delta.y != 0.0f)) {
-    const bool detached = mouse.y > paintRampRect_.bottomRight.y + kGradientStopDetachDistance ||
-                          mouse.y < paintRampRect_.topLeft.y - kGradientStopDetachDistance;
-    if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
-      flushPaintPopupEdit();
-    }
+  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && PointerMoved() &&
+      paintPopup_.dragStop(app_, offset, DetachedFromRamp(mouse.y, paintRampRect_)) ==
+          PaintEditResult::Applied) {
+    flushPaintPopupEdit();
   }
   if (ImGui::IsItemDeactivated() && paintPopup_.draggingStop()) {
     endPaintPopupGestures();
+  }
+}
+
+void EditorShell::pressGradientRamp(double offset, float mouseX) {
+  const std::optional<std::size_t> marker = StopMarkerAt(
+      paintPopup_.gradient()->stops, static_cast<float>(paintRampRect_.topLeft.x), mouseX);
+  if (marker.has_value()) {
+    paintPopup_.beginStopDrag(app_, *marker);
+  } else if (paintPopup_.addStop(app_, offset) == PaintEditResult::Applied) {
+    flushPaintPopupEdit();
   }
 }
 
@@ -384,26 +410,29 @@ void EditorShell::renderGradientOptions() {
     flushPaintPopupEdit();
   }
   if (gradient.radialGeometry.has_value()) {
-    const RadialGradientGeometry geometry = *gradient.radialGeometry;
-    bool hasFocal = geometry.focal.has_value();
-    if (ImGui::Checkbox("Focal point##gradient", &hasFocal) &&
-        paintPopup_.setRadialFocalPoint(
-            app_, hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt) ==
-            PaintEditResult::Applied) {
-      flushPaintPopupEdit();
-    }
-    if (geometry.focal.has_value()) {
-      float focal[2] = {static_cast<float>(geometry.focal->x),
-                        static_cast<float>(geometry.focal->y)};
-      ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
-      const bool changed = ImGui::DragFloat2("Focus##gradient", focal, 0.01f);
-      continuousPaintEdit("Move focal point", changed, [&] {
-        (void)paintPopup_.setRadialFocalPoint(app_, Vector2d(focal[0], focal[1]));
-        flushPaintPopupEdit();
-      });
-    }
+    renderRadialFocalControls(*gradient.radialGeometry);
   }
   ImGui::TreePop();
+}
+
+void EditorShell::renderRadialFocalControls(const RadialGradientGeometry& geometry) {
+  bool hasFocal = geometry.focal.has_value();
+  if (ImGui::Checkbox("Focal point##gradient", &hasFocal) &&
+      paintPopup_.setRadialFocalPoint(
+          app_, hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt) ==
+          PaintEditResult::Applied) {
+    flushPaintPopupEdit();
+  }
+  if (!geometry.focal.has_value()) {
+    return;
+  }
+  float focal[2] = {static_cast<float>(geometry.focal->x), static_cast<float>(geometry.focal->y)};
+  ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
+  const bool changed = ImGui::DragFloat2("Focus##gradient", focal, 0.01f);
+  continuousPaintEdit("Move focal point", changed, [&] {
+    (void)paintPopup_.setRadialFocalPoint(app_, Vector2d(focal[0], focal[1]));
+    flushPaintPopupEdit();
+  });
 }
 
 void EditorShell::renderReadOnlyPaint() {

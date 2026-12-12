@@ -55,45 +55,70 @@ std::optional<PaintKind> PaintKindNamed(std::string_view type) {
   return std::nullopt;
 }
 
-/// The argument @p action needs that @p args lacks, if any.
-std::optional<std::string> MissingActionArgument(const PaintCommandArguments& args) {
-  const bool needsIndex =
-      args.action == "move_stop" || args.action == "remove_stop" || args.action == "stop_color";
-  const bool needsOffset = args.action == "add_stop" || args.action == "move_stop";
-  if (args.action == "set_type" && !PaintKindNamed(args.type).has_value()) {
+/// What a `paint_command` action needs besides the selector.
+struct PaintActionSpec {
+  std::string_view name;  ///< Action name.
+  bool needsIndex;        ///< Whether the action names a stop by index.
+  bool needsOffset;       ///< Whether the action takes a stop offset.
+};
+
+constexpr std::array<PaintActionSpec, 5> kPaintActions = {{
+    {"set_type", false, false},
+    {"add_stop", false, true},
+    {"move_stop", true, true},
+    {"remove_stop", true, false},
+    {"stop_color", true, false},
+}};
+
+/// The argument @p spec's action needs that @p args lacks, if any.
+std::optional<std::string> MissingActionArgument(const PaintActionSpec& spec,
+                                                 const PaintCommandArguments& args) {
+  if (spec.name == "set_type" && !PaintKindNamed(args.type).has_value()) {
     return std::string("set_type needs type 'none', 'solid', 'linear' or 'radial'");
   }
-  if (needsIndex && args.index < 0) {
+  if (spec.needsIndex && args.index < 0) {
     return args.action + " needs a stop index";
   }
-  if (needsOffset && (args.offset < 0.0 || args.offset > 1.0)) {
+  if (spec.needsOffset && (args.offset < 0.0 || args.offset > 1.0)) {
     return args.action + " needs an offset in [0, 1]";
   }
-  if (args.action == "stop_color" && args.color.empty() && args.opacity < 0.0) {
+  if (spec.name == "stop_color" && args.color.empty() && args.opacity < 0.0) {
     return std::string("stop_color needs a color, an opacity, or both");
   }
   return std::nullopt;
+}
+
+/// Read the action, target and render arguments into @p out.
+bool ReadPaintTargetArguments(const json& arguments, PaintCommandArguments* out,
+                              std::string* error) {
+  return ReadRequiredString(arguments, "action", &out->action, error) &&
+         ReadRequiredString(arguments, "selector", &out->selector, error) &&
+         ReadOptionalString(arguments, "property", "fill", &out->property, error) &&
+         ReadOptionalBool(arguments, "render", false, &out->render, error) &&
+         ReadCaptureOptions(arguments, false, &out->capture, error);
+}
+
+/// Read the paint type and stop arguments into @p out.
+bool ReadPaintEditArguments(const json& arguments, PaintCommandArguments* out,
+                            std::string* error) {
+  return ReadOptionalString(arguments, "type", "", &out->type, error) &&
+         ReadOptionalInt(arguments, "index", -1, &out->index, error) &&
+         ReadOptionalDouble(arguments, "offset", -1.0, &out->offset, error) &&
+         ReadOptionalString(arguments, "color", "", &out->color, error) &&
+         ReadOptionalDouble(arguments, "opacity", -1.0, &out->opacity, error);
 }
 
 /// Read and validate `paint_command` arguments into @p out. Returns the error message on failure.
 std::optional<std::string> ReadPaintCommandArguments(const json& arguments,
                                                      PaintCommandArguments* out) {
   std::string error;
-  if (!ReadRequiredString(arguments, "action", &out->action, &error) ||
-      !ReadRequiredString(arguments, "selector", &out->selector, &error) ||
-      !ReadOptionalString(arguments, "property", "fill", &out->property, &error) ||
-      !ReadOptionalString(arguments, "type", "", &out->type, &error) ||
-      !ReadOptionalInt(arguments, "index", -1, &out->index, &error) ||
-      !ReadOptionalDouble(arguments, "offset", -1.0, &out->offset, &error) ||
-      !ReadOptionalString(arguments, "color", "", &out->color, &error) ||
-      !ReadOptionalDouble(arguments, "opacity", -1.0, &out->opacity, &error) ||
-      !ReadOptionalBool(arguments, "render", false, &out->render, &error) ||
-      !ReadCaptureOptions(arguments, false, &out->capture, &error)) {
+  if (!ReadPaintTargetArguments(arguments, out, &error) ||
+      !ReadPaintEditArguments(arguments, out, &error)) {
     return error;
   }
-  constexpr std::array<std::string_view, 5> kActions = {"set_type", "add_stop", "move_stop",
-                                                        "remove_stop", "stop_color"};
-  if (std::ranges::find(kActions, out->action) == kActions.end()) {
+  const auto spec = std::ranges::find(kPaintActions, std::string_view(out->action),
+                                      &PaintActionSpec::name);
+  if (spec == kPaintActions.end()) {
     return std::string(
         "action must be 'set_type', 'add_stop', 'move_stop', 'remove_stop' or 'stop_color'");
   }
@@ -103,7 +128,7 @@ std::optional<std::string> ReadPaintCommandArguments(const json& arguments,
   if (out->opacity > 1.0) {
     return std::string("opacity must be in [0, 1]");
   }
-  return MissingActionArgument(*out);
+  return MissingActionArgument(*spec, *out);
 }
 
 /// Parse an authored CSS color for a stop, rejecting `currentColor`.

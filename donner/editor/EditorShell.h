@@ -813,8 +813,12 @@ private:
   /// remove.
   void renderGradientRamp();
   void handleGradientRampPointer(bool editable);
+  /// Start dragging the stop marker under @p mouseX, or add a stop at @p offset when there is none.
+  void pressGradientRamp(double offset, float mouseX);
   void renderGradientStopControls();
   void renderGradientOptions();
+  /// Draw the focal point toggle and position for a radial gradient with @p geometry.
+  void renderRadialFocalControls(const RadialGradientGeometry& geometry);
   void renderReadOnlyPaint();
   /// Keep an undo gesture open while the last ImGui item is active, apply @p apply when it changed
   /// the value, and close the gesture when the item is released.
