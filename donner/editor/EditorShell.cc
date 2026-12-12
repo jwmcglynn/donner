@@ -5693,6 +5693,8 @@ void EditorShell::renderFillStrokeToolbarWidget() {
     if (paintPopup_.continuousEditOpen() || paintPopup_.draggingStop()) {
       endPaintPopupGestures();
     }
+    // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.
+    deferredPaintPopupEdits_.clear();
     paintPopupReadKey_.reset();
   }
 }

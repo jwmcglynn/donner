@@ -837,10 +837,18 @@ private:
   /// Close the popup's open undo gesture and stop drag, recording their single undo entry. While
   /// the renderer owns the document this waits for the next idle frame.
   void endPaintPopupGestures();
-  /// Run @p edit now when the popup may edit the document, otherwise on the next frame that may;
-  /// a later deferred edit replaces an earlier one.
-  void runPaintPopupEdit(std::function<void()> edit);
-  /// Run the edit and gesture end deferred while the renderer owned the document.
+  /**
+   * Run @p edit now when the popup may edit the document, otherwise on the next frame that may.
+   * Deferred edits run in order, and only against the document, selection and paint they were
+   * made on.
+   *
+   * @param edit The edit.
+   * @param valueControl ImGui id of the control whose value the edit sets, so a later value of
+   *   that control replaces a pending one; 0 for a discrete edit, which is never replaced.
+   */
+  void runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl = 0);
+  /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
+  /// popup before each edit.
   void runDeferredPaintPopupEdits();
   /// Whether the popup may read the document now: edits are allowed and the renderer is idle.
   [[nodiscard]] bool paintPopupCanReadDocument() const;
@@ -1535,8 +1543,16 @@ private:
   std::optional<PaintPopupReadKey> paintPopupReadKey_;
   /// Whether the popup may edit this frame: the renderer is idle and authoring is not suspended.
   bool paintPopupCanEdit_ = false;
-  /// Latest popup edit made while the popup could not edit, run on the next frame that can.
-  std::function<void()> deferredPaintPopupEdit_;
+  /// A popup edit made while the popup could not edit, with what it was made on.
+  struct DeferredPaintPopupEdit {
+    std::function<void()> edit;              ///< The edit.
+    std::uint64_t documentGeneration = 0;    ///< Loaded document.
+    std::vector<svg::SVGElement> selection;  ///< Selected elements.
+    PaintProperty property = PaintProperty::Fill;  ///< Property the popup showed.
+    ImGuiID valueControl = 0;  ///< Control whose value the edit sets, or 0 for a discrete edit.
+  };
+  /// Popup edits waiting for a frame that can edit, oldest first. Closing the popup drops them.
+  std::vector<DeferredPaintPopupEdit> deferredPaintPopupEdits_;
   /// Whether a gesture ended while the popup could not edit, to be ended on the next frame that
   /// can.
   bool paintPopupGestureEndDeferred_ = false;

@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <span>
@@ -49,6 +51,15 @@ constexpr std::array<const char*, 3> kSpreadMethodNames = {"Pad", "Reflect", "Re
 
 /// Half width of a stop marker, in logical pixels; a press this close to a marker grabs it.
 constexpr float kStopMarkerHalfWidth = 5.0f;
+
+/// Most popup edits kept while the renderer owns the document; more are dropped. A busy period
+/// lasts a few frames, so this only bounds a stream of clicks.
+constexpr std::size_t kMaxDeferredPaintPopupEdits = 16;
+
+/// Generation of the loaded document, or 0 with none.
+std::uint64_t LoadedDocumentGeneration(const EditorApp& app) {
+  return app.hasDocument() ? app.document().documentGeneration() : 0;
+}
 
 PaintProperty PropertyFor(bool fill) {
   return fill ? PaintProperty::Fill : PaintProperty::Stroke;
@@ -338,11 +349,13 @@ void EditorShell::handleGradientRampPointer(bool editable) {
     return;
   }
   if (paintPopup_.draggingStop() && ImGui::IsItemActive() && PointerMoved()) {
-    runPaintPopupEdit([this, offset, detached = DetachedFromRamp(mouse.y, paintRampRect_)] {
-      if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
-        flushPaintPopupEdit();
-      }
-    });
+    runPaintPopupEdit(
+        [this, offset, detached = DetachedFromRamp(mouse.y, paintRampRect_)] {
+          if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
+            flushPaintPopupEdit();
+          }
+        },
+        ImGui::GetItemID());
   }
   // A press deferred while the renderer was busy may not have started the drag yet; ending
   // after it still closes the drag it starts.
@@ -495,12 +508,14 @@ void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
   const bool active = ImGui::IsItemActive() && app_.hasSelection();
   if (changed) {
     // The gesture opens with the first change it applies, so a deferred change carries it.
-    runPaintPopupEdit([this, label = std::string(label), apply, active] {
-      if (active) {
-        paintPopup_.beginContinuousEdit(app_, label);
-      }
-      apply();
-    });
+    runPaintPopupEdit(
+        [this, label = std::string(label), apply, active] {
+          if (active) {
+            paintPopup_.beginContinuousEdit(app_, label);
+          }
+          apply();
+        },
+        ImGui::GetItemID());
   } else if (active && paintPopupCanEdit_) {
     paintPopup_.beginContinuousEdit(app_, std::string(label));
   }
@@ -509,12 +524,22 @@ void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
   }
 }
 
-void EditorShell::runPaintPopupEdit(std::function<void()> edit) {
+void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl) {
   if (paintPopupCanEdit_) {
     edit();
     return;
   }
-  deferredPaintPopupEdit_ = std::move(edit);
+  DeferredPaintPopupEdit deferred{.edit = std::move(edit),
+                                  .documentGeneration = LoadedDocumentGeneration(app_),
+                                  .selection = app_.selectedElements(),
+                                  .property = paintPopup_.property(),
+                                  .valueControl = valueControl};
+  if (valueControl != 0 && !deferredPaintPopupEdits_.empty() &&
+      deferredPaintPopupEdits_.back().valueControl == valueControl) {
+    deferredPaintPopupEdits_.back() = std::move(deferred);
+  } else if (deferredPaintPopupEdits_.size() < kMaxDeferredPaintPopupEdits) {
+    deferredPaintPopupEdits_.push_back(std::move(deferred));
+  }
   window_.wakeEventLoop();
 }
 
@@ -522,9 +547,16 @@ void EditorShell::runDeferredPaintPopupEdits() {
   if (!paintPopupCanEdit_) {
     return;
   }
-  if (deferredPaintPopupEdit_) {
-    const std::function<void()> edit = std::exchange(deferredPaintPopupEdit_, nullptr);
-    edit();
+  for (const DeferredPaintPopupEdit& deferred : std::exchange(deferredPaintPopupEdits_, {})) {
+    if (deferred.documentGeneration != LoadedDocumentGeneration(app_) ||
+        deferred.selection != app_.selectedElements() ||
+        deferred.property != paintPopup_.property()) {
+      continue;
+    }
+    // Read the document first: it may have changed since the popup last could read it.
+    refreshPaintPopup(deferred.property == PaintProperty::Fill ? PaintTarget::Fill
+                                                               : PaintTarget::Stroke);
+    deferred.edit();
   }
   if (std::exchange(paintPopupGestureEndDeferred_, false)) {
     endPaintPopupGestures();
