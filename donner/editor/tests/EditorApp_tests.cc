@@ -209,6 +209,49 @@ TEST(EditorAppTest, QueuedSelectionPaintEditsPreserveEarlierProperties) {
                                                   testing::HasSubstr("stroke-width: 8")));
 }
 
+TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto selected = app.document().document().querySelector("#r1");
+  ASSERT_THAT(selected, testing::Optional(testing::_));
+  app.setSelection(*selected);
+  const std::string before(app.document().document().source());
+
+  app.beginUndoGesture("Drag color");
+  EXPECT_THAT(app.undoGestureOpen(), testing::IsTrue());
+  for (const std::string_view color : {"#101010", "#202020", "#303030"}) {
+    const std::string sourceBefore(app.document().document().source());
+    ASSERT_TRUE(app.setStylePropertyOnSelection("fill", color));
+    app.recordDocumentSourceUndoOnNextFlush("Fill color", *selected, sourceBefore);
+    ASSERT_TRUE(app.flushFrame());
+  }
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+  app.endUndoGesture();
+  EXPECT_THAT(app.undoGestureOpen(), testing::IsFalse());
+  (void)app.flushFrame();
+  const std::string after(app.document().document().source());
+  EXPECT_THAT(after, testing::HasSubstr("fill: #303030"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*selected));
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  app.redo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(after));
+}
+
+TEST(EditorAppTest, UndoGestureWithoutChangesRecordsNothing) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  app.beginUndoGesture("Drag color");
+  app.endUndoGesture();
+  (void)app.flushFrame();
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+}
+
 TEST(EditorAppTest, EmptyByDefault) {
   EditorApp app;
   EXPECT_FALSE(app.hasDocument());

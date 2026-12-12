@@ -680,6 +680,23 @@ public:
                                            std::string beforeSource,
                                            bool preserveSelection = false);
 
+  /**
+   * Start an undo gesture: every document-source undo entry that would be recorded until
+   * \ref endUndoGesture merges into one entry named \p label, so a drag that edits the document on
+   * each frame undoes in one step. The document source and the selection are captured now, so call
+   * this with no edits waiting to be applied. A gesture that is already open is kept.
+   *
+   * @param label Undo label of the merged entry.
+   */
+  void beginUndoGesture(std::string label);
+
+  /// End the open undo gesture. The next `flushFrame()` records its single entry when the source
+  /// changed since \ref beginUndoGesture. No-op when no gesture is open.
+  void endUndoGesture();
+
+  /// Whether an undo gesture is open.
+  [[nodiscard]] bool undoGestureOpen() const { return undoGesture_.has_value(); }
+
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
 
@@ -868,6 +885,8 @@ private:
   /// unconditionally on every frame.
   std::uint64_t hiddenElementDisplayPrunedVersion_ = 0;
   std::optional<PendingDocumentSourceUndo> pendingDocumentSourceUndo_;
+  /// Entry of the open undo gesture, which absorbs every entry recorded until it ends.
+  std::optional<PendingDocumentSourceUndo> undoGesture_;
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
