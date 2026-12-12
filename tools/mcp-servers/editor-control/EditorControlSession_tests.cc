@@ -730,7 +730,7 @@ TEST(EditorControlSessionTest, PaintCommandForksASharedGradientForOneOfItsUsers)
   EXPECT_EQ(one.body.value("status", ""), "applied") << one.body.dump(2);
   EXPECT_EQ(one.body["paint"].value("gradient_id", ""), "A-fill");
   std::string source = SessionSource(session);
-  EXPECT_NE(source.find(R"(id="B" x="12" width="10" height="10" fill="url(#shared)")"),
+  EXPECT_NE(source.find(R"svg(id="B" x="12" width="10" height="10" fill="url(#shared)")svg"),
             std::string::npos)
       << source;
 
