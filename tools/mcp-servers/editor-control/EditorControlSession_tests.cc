@@ -2645,14 +2645,19 @@ TEST(EditorControlSessionTest, ReplayUsesBoundedFrameResultDefault) {
   replay.frames.push_back(repro::ReproFrame{});
   ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
 
-  EditorControlSession session;
-  const ToolCallResult result =
-      session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
-                                                {"render_each_frame", false},
-                                                {"include_frame_results", false}});
+  for (const bool simulateShellLoop : {false, true}) {
+    EditorControlSession session;
+    const ToolCallResult result = session.handleToolCall(
+        "replay_rnr", json{{"rnr_path", rnrPath.string()},
+                           {"render_each_frame", false},
+                           {"simulate_editor_shell_frame_loop", simulateShellLoop},
+                           {"include_frame_results", false}});
 
-  EXPECT_FALSE(result.isError) << result.body.dump(2);
-  EXPECT_TRUE(result.body.value("ok", false)) << result.body.dump(2);
+    ASSERT_FALSE(result.isError) << result.body.dump(2);
+    EXPECT_TRUE(result.body.value("ok", false)) << result.body.dump(2);
+    EXPECT_TRUE(result.body.at("frames").empty());
+    EXPECT_EQ(result.body.at("stored_frame_result_count"), 0);
+  }
 }
 
 TEST(EditorControlSessionTest, BoundsGlReplayHelperOutputBeforeRetention) {
@@ -3056,7 +3061,10 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
 
   EditorControlSession session;
   RenderWorker& worker = EditorControlSessionTestAccess::renderWorker(session);
-  worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(300));
+  // INVARIANT: Keep even a completed result pending through the first 60 Hz input interval
+  // so a descheduled test thread cannot miss the cancellation path.
+  worker.setReplayResultHoldFramesForTesting(32);
+  worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
   worker.setReplayRenderDelayIgnoresCancellationForTesting(true);
   const ToolCallResult result =
       session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
@@ -3070,6 +3078,8 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   EXPECT_EQ(result.body.at("processed_frame_count"), 7) << result.body.dump(2);
   const json& frames = result.body.at("frames");
   ASSERT_THAT(frames, ::testing::SizeIs(7)) << result.body.dump(2);
+  EXPECT_EQ(frames.at(0).at("pre_input_render_requested"), true);
+  EXPECT_EQ(frames.at(1).at("pending_click").at("dispatched"), true);
   EXPECT_EQ(frames.at(1).at("cancelled_render_for_pending_click"),
             worker.mode() == RenderThreadMode::Dedicated)
       << result.body.dump(2);
