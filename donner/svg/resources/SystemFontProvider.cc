@@ -1,10 +1,48 @@
 #include "donner/svg/resources/SystemFontProvider.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/fonts/SfntUtils.h"
+
+namespace donner::svg {
+
+std::optional<size_t> SystemFontProvider::ComputeBoundedSfntSize(std::span<const size_t> tableSizes,
+                                                                 size_t maximumSfntBytes) {
+  if (tableSizes.empty() || tableSizes.size() > fonts::kMaximumSfntTables) {
+    return std::nullopt;
+  }
+
+  const size_t effectiveMax =
+      std::min<size_t>(maximumSfntBytes, std::numeric_limits<uint32_t>::max());
+  const size_t headerSize = 12u + tableSizes.size() * 16u;
+  if (headerSize > effectiveMax) {
+    return std::nullopt;
+  }
+
+  size_t totalSize = headerSize;
+  for (const size_t tableSize : tableSizes) {
+    if (tableSize > std::numeric_limits<size_t>::max() - 3u ||
+        tableSize > std::numeric_limits<uint32_t>::max()) {
+      return std::nullopt;
+    }
+    const size_t paddedLen = (tableSize + 3u) & ~size_t{3};
+    if (paddedLen > effectiveMax - totalSize) {
+      return std::nullopt;
+    }
+    totalSize += paddedLen;
+  }
+
+  return totalSize;
+}
+
+}  // namespace donner::svg
 
 #ifdef __APPLE__
 
@@ -12,15 +50,10 @@
 #include <CoreText/CoreText.h>
 
 #include <cmath>
-#include <cstdint>
 #include <cstring>
 #include <iterator>
-#include <limits>
-#include <optional>
-#include <span>
 
 #include "donner/base/StringUtils.h"
-#include "donner/base/fonts/SfntUtils.h"
 
 namespace donner::svg {
 
@@ -89,31 +122,67 @@ std::optional<uint32_t> InterruptibleTableChecksum(std::span<const uint8_t> data
   return checksum;
 }
 
-/// Reconstruct a flat sfnt byte stream from a CTFont's tables. This works for fonts backed by
-/// `.ttc`/`.dfont` collections, where reading the file bytes directly would not yield a single
-/// usable font. Returns empty on failure or when \ref ScopedFontLoadInterruption asks it to stop.
-std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
+struct MaterializedTable {
+  uint32_t tag = 0;
+  std::vector<uint8_t> data;
+};
+
+struct MaterializedTables {
+  std::vector<MaterializedTable> tables;
+  std::vector<size_t> tableSizes;
+  bool hasCff = false;
+};
+
+bool AppendTableWithinBudget(uint32_t tag, CFDataRef tableData, size_t* runningSfntBytes,
+                             MaterializedTables* out) {
+  const CFIndex len = CFDataGetLength(tableData);
+  if (len < 0) {
+    return false;
+  }
+  const size_t tableLen = static_cast<size_t>(len);
+  if (tableLen > std::numeric_limits<size_t>::max() - 3u ||
+      tableLen > std::numeric_limits<uint32_t>::max()) {
+    return false;
+  }
+  const size_t paddedLen = (tableLen + 3u) & ~size_t{3};
+  if (paddedLen > SystemFontProvider::kMaximumMaterializedSfntBytes - 16u ||
+      16u + paddedLen > SystemFontProvider::kMaximumMaterializedSfntBytes - *runningSfntBytes) {
+    return false;
+  }
+  *runningSfntBytes += 16u + paddedLen;
+  out->tableSizes.push_back(tableLen);
+
+  MaterializedTable table;
+  table.tag = tag;
+  table.data.resize(tableLen);
+  if (tableLen > 0) {
+    std::memcpy(table.data.data(), CFDataGetBytePtr(tableData), tableLen);
+  }
+  if (tag == 0x43464620u /* 'CFF ' */) {
+    out->hasCff = true;
+  }
+  out->tables.push_back(std::move(table));
+  return true;
+}
+
+std::optional<MaterializedTables> CopyBoundedCTFontTables(CTFontRef font) {
   CFRef<CFArrayRef> tags(CTFontCopyAvailableTables(font, kCTFontTableOptionNoOptions));
   if (!tags) {
-    return {};
+    return std::nullopt;
   }
   const CFIndex numTablesSigned = CFArrayGetCount(tags.get());
-  if (numTablesSigned <= 0) {
-    return {};
+  if (numTablesSigned <= 0 || static_cast<size_t>(numTablesSigned) > fonts::kMaximumSfntTables) {
+    return std::nullopt;
   }
-  const uint16_t numTables = static_cast<uint16_t>(numTablesSigned);
 
-  struct Table {
-    uint32_t tag;
-    std::vector<uint8_t> data;
-  };
-  std::vector<Table> tables;
-  tables.reserve(numTables);
+  MaterializedTables result;
+  result.tables.reserve(static_cast<size_t>(numTablesSigned));
+  result.tableSizes.reserve(static_cast<size_t>(numTablesSigned));
 
-  bool hasCff = false;
+  size_t runningSfntBytes = 12u;
   for (CFIndex i = 0; i < numTablesSigned; ++i) {
     if (ScopedFontLoadInterruption::Requested()) {
-      return {};
+      return std::nullopt;
     }
     const auto tag =
         static_cast<uint32_t>(reinterpret_cast<uintptr_t>(CFArrayGetValueAtIndex(tags.get(), i)));
@@ -122,23 +191,18 @@ std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
     if (!tableData) {
       continue;
     }
-    const CFIndex len = CFDataGetLength(tableData.get());
-    Table table;
-    table.tag = tag;
-    table.data.resize(static_cast<size_t>(len));
-    if (len > 0) {
-      std::memcpy(table.data.data(), CFDataGetBytePtr(tableData.get()), static_cast<size_t>(len));
+    if (!AppendTableWithinBudget(tag, tableData.get(), &runningSfntBytes, &result)) {
+      return std::nullopt;
     }
-    if (tag == 0x43464620u /* 'CFF ' */) {
-      hasCff = true;
-    }
-    tables.push_back(std::move(table));
   }
-  if (tables.empty()) {
-    return {};
+  if (result.tables.empty()) {
+    return std::nullopt;
   }
+  return result;
+}
 
-  const uint16_t realNumTables = static_cast<uint16_t>(tables.size());
+std::vector<uint8_t> SerializeSfntTables(const MaterializedTables& materialized, size_t totalSize) {
+  const uint16_t realNumTables = static_cast<uint16_t>(materialized.tables.size());
   uint16_t searchRange = 1;
   uint16_t entrySelector = 0;
   while (searchRange * 2 <= realNumTables) {
@@ -148,18 +212,10 @@ std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
   searchRange *= 16;
   const uint16_t rangeShift = realNumTables * 16 - searchRange;
 
-  if (ScopedFontLoadInterruption::Requested()) {
-    return {};
-  }
-  const size_t headerSize = 12 + static_cast<size_t>(realNumTables) * 16;
-  size_t totalSize = headerSize;
-  for (const Table& table : tables) {
-    totalSize += (table.data.size() + 3) & ~size_t{3};
-  }
-
+  const size_t headerSize = 12u + static_cast<size_t>(realNumTables) * 16u;
   std::vector<uint8_t> sfnt(totalSize, 0);
   uint8_t* out = sfnt.data();
-  writeBE32(out, hasCff ? 0x4F54544Fu /* OTTO */ : 0x00010000u);
+  writeBE32(out, materialized.hasCff ? 0x4F54544Fu /* OTTO */ : 0x00010000u);
   writeBE16(out + 4, realNumTables);
   writeBE16(out + 6, searchRange);
   writeBE16(out + 8, entrySelector);
@@ -167,7 +223,7 @@ std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
 
   uint32_t dataOffset = static_cast<uint32_t>(headerSize);
   uint8_t* dir = out + 12;
-  for (const Table& table : tables) {
+  for (const MaterializedTable& table : materialized.tables) {
     const std::optional<uint32_t> checksum = InterruptibleTableChecksum(table.data);
     if (!checksum.has_value()) {
       return {};
@@ -184,8 +240,23 @@ std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
     }
     dataOffset += static_cast<uint32_t>(paddedLen);
   }
-
   return sfnt;
+}
+
+/// Reconstruct a flat sfnt byte stream from a CTFont's tables. This works for fonts backed by
+/// `.ttc`/`.dfont` collections, where reading the file bytes directly would not yield a single
+/// usable font. Returns empty on failure or when \ref ScopedFontLoadInterruption asks it to stop.
+std::vector<uint8_t> buildSfntFromCTFont(CTFontRef font) {
+  const std::optional<MaterializedTables> materialized = CopyBoundedCTFontTables(font);
+  if (!materialized.has_value() || ScopedFontLoadInterruption::Requested()) {
+    return {};
+  }
+  const std::optional<size_t> totalSize =
+      SystemFontProvider::ComputeBoundedSfntSize(materialized->tableSizes);
+  if (!totalSize.has_value()) {
+    return {};
+  }
+  return SerializeSfntTables(*materialized, *totalSize);
 }
 
 /**

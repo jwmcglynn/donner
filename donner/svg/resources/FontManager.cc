@@ -10,6 +10,7 @@
 #include <iostream>
 #include <iterator>
 #include <limits>
+#include <list>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -19,6 +20,7 @@
 #include <vector>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/PackagedResource.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/fonts/SfntUtils.h"
 #include "donner/base/fonts/WoffFont.h"
@@ -141,9 +143,23 @@ bool IsCompressedOrCffFont(std::span<const uint8_t> data) {
   return magic == kSfntCff || magic == kWoffMagic || magic == kWoff2Magic;
 }
 
+bool IsCompressedFontMagic(uint32_t magic) {
+  return magic == kWoffMagic || magic == kWoff2Magic;
+}
+
+/// Cap content hashing for the negative cache at the parser input ceiling. Inputs larger than this
+/// fail in O(1) at the parser boundary without hashing or decompression.
+constexpr size_t kMaxNegativeCachedCompressedFontBytes = 16u * 1024u * 1024u;
+
 bool IsSupportedFontMagic(uint32_t magic) {
   return magic == kWoffMagic || magic == kWoff2Magic || magic == kSfntTrueType ||
          magic == kSfntCff || magic == kSfntApple || magic == kSfntType1;
+}
+
+void PropagateBudgetRefusal(bool* retainedBudgetExceeded, bool localBudgetRefused) {
+  if (retainedBudgetExceeded && localBudgetRefused) {
+    *retainedBudgetExceeded = true;
+  }
 }
 
 /**
@@ -230,6 +246,41 @@ struct FontManager::HostFontFaceComponent : FontManager::FontFaceComponent {
 };
 
 struct FontManager::FontBudgetState {
+  struct FailedCompressedSourceKey {
+    const std::vector<uint8_t>* data = nullptr;
+    FontDataTrust trust = FontDataTrust::Untrusted;
+
+    bool operator==(const FailedCompressedSourceKey& other) const = default;
+  };
+
+  struct FailedCompressedSourceKeyHash {
+    size_t operator()(const FailedCompressedSourceKey& key) const noexcept {
+      size_t hash = std::hash<const std::vector<uint8_t>*>{}(key.data);
+      hash ^= std::hash<int>{}(static_cast<int>(key.trust)) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
+              (hash >> 2);
+      return hash;
+    }
+  };
+
+  struct FailedCompressedDigestKey {
+    std::string sha256;
+    FontDataTrust trust = FontDataTrust::Untrusted;
+
+    bool operator==(const FailedCompressedDigestKey& other) const = default;
+  };
+
+  struct FailedCompressedDigestKeyHash {
+    size_t operator()(const FailedCompressedDigestKey& key) const noexcept {
+      size_t hash = std::hash<std::string>{}(key.sha256);
+      hash ^= std::hash<int>{}(static_cast<int>(key.trust)) + 0x9e3779b97f4a7c15ULL + (hash << 6) +
+              (hash >> 2);
+      return hash;
+    }
+  };
+
+  using FailedSourceLruEntry =
+      std::pair<FailedCompressedSourceKey, std::weak_ptr<const std::vector<uint8_t>>>;
+
   size_t maximumBytes = 0;
   size_t maximumFonts = 0;
   size_t maximumValidationWork = 0;
@@ -239,6 +290,14 @@ struct FontManager::FontBudgetState {
   size_t compressedFontDecompressionAttempts = 0;
   std::unordered_map<const std::vector<uint8_t>*, std::weak_ptr<const std::vector<uint8_t>>>
       validationRejectedSources;
+  std::list<FailedSourceLruEntry> failedCompressedSourcesLru;
+  std::unordered_map<FailedCompressedSourceKey, std::list<FailedSourceLruEntry>::iterator,
+                     FailedCompressedSourceKeyHash>
+      failedCompressedSources;
+  std::list<FailedCompressedDigestKey> failedCompressedDigestsLru;
+  std::unordered_map<FailedCompressedDigestKey, std::list<FailedCompressedDigestKey>::iterator,
+                     FailedCompressedDigestKeyHash>
+      failedCompressedDigests;
   uint64_t retainedRevision = 0;
 };
 
@@ -333,7 +392,10 @@ FontManager::FontManager(Registry& registry, size_t maximumLoadedFontBytes,
     : registry_(registry),
       provider_(g_defaultFontProvider.load(std::memory_order_acquire)),
       candidateBudgetState_(std::make_shared<FontBudgetState>(FontBudgetState{
-          maximumLoadedFontBytes, maximumLoadedFonts, maximumFontValidationWork, 0, 0, 0, {}})) {
+          .maximumBytes = maximumLoadedFontBytes,
+          .maximumFonts = maximumLoadedFonts,
+          .maximumValidationWork = maximumFontValidationWork,
+      })) {
   // Another manager may have registered rules on this registry already, and hasFamily() must not
   // write, so the family index is complete before the first query rather than filled by one.
   auto view = registry_.view<FontFaceComponent>();
@@ -1289,11 +1351,7 @@ FontLoadingDomainIdentity FontManager::fontDomainIdentity() const {
 bool FontManager::loadFontDataSharedIntoEntity(
     Entity entity, const std::shared_ptr<const std::vector<uint8_t>>& data, FontDataTrust trust,
     bool* retainedBudgetExceeded) {
-  if (!data) {
-    return false;
-  }
-
-  if (data->size() < 4) {
+  if (!data || data->size() < 4) {
     return false;
   }
 
@@ -1307,31 +1365,27 @@ bool FontManager::loadFontDataSharedIntoEntity(
       isValidationRejectedSource(data, budgetState)) {
     return false;
   }
+
   bool workLimitExceeded = false;
-  const auto finishLoad = [&](bool loaded) {
-    rememberValidationRejectedSource(data, workLimitExceeded, budgetState);
-    return loaded;
-  };
-
-  // WOFF fonts need decompression/reconstruction, so they create new owned buffers.
-  if (magic == kWoffMagic) {
-    return finishLoad(loadWoff1(entity, *data, trust, &workLimitExceeded, retainedBudgetExceeded));
+  bool localBudgetRefused = false;
+  bool loaded = false;
+  if (IsCompressedFontMagic(magic)) {
+    if (isFailedCompressedFontSource(data, trust, budgetState)) {
+      return false;
+    }
+    loaded = loadCompressedFontIntoEntity(entity, magic, *data, trust, nullptr, &workLimitExceeded,
+                                          &localBudgetRefused, budgetState);
+    if (!loaded && !localBudgetRefused) {
+      rememberFailedCompressedFontSource(data, trust, budgetState);
+    }
+  } else {
+    // Raw TTF/OTF: share the data via shared_ptr (no copy).
+    loaded = setRawFontData(entity, data, trust, &workLimitExceeded, &localBudgetRefused);
   }
 
-  if (magic == kWoff2Magic) {
-#ifdef DONNER_TEXT_WOFF2_ENABLED
-    return finishLoad(
-        loadWoff2(entity, *data, trust, &workLimitExceeded, nullptr, retainedBudgetExceeded));
-#else
-    std::cerr << "FontManager: WOFF2 font encountered but WOFF2 support not enabled. "
-                 "Build with --config=text-full to enable.\n";
-    return false;
-#endif
-  }
-
-  // Raw TTF/OTF: share the data via shared_ptr (no copy).
-  return finishLoad(
-      setRawFontData(entity, data, trust, &workLimitExceeded, retainedBudgetExceeded));
+  PropagateBudgetRefusal(retainedBudgetExceeded, localBudgetRefused);
+  rememberValidationRejectedSource(data, workLimitExceeded, budgetState);
+  return loaded;
 }
 
 bool FontManager::isValidationRejectedSource(
@@ -1363,6 +1417,81 @@ void FontManager::rememberValidationRejectedSource(
       budgetState->validationRejectedSources.size() < budgetState->maximumFonts) {
     budgetState->validationRejectedSources.insert_or_assign(data.get(), data);
   }
+}
+
+bool FontManager::isFailedCompressedFontSource(
+    const std::shared_ptr<const std::vector<uint8_t>>& data, FontDataTrust trust,
+    const std::shared_ptr<FontBudgetState>& budgetState) const {
+  const FontBudgetState::FailedCompressedSourceKey key{data.get(), trust};
+  const auto found = budgetState->failedCompressedSources.find(key);
+  if (found == budgetState->failedCompressedSources.end()) {
+    return false;
+  }
+  if (found->second->second.lock() == data) {
+    budgetState->failedCompressedSourcesLru.splice(budgetState->failedCompressedSourcesLru.begin(),
+                                                   budgetState->failedCompressedSourcesLru,
+                                                   found->second);
+    return true;
+  }
+  budgetState->failedCompressedSourcesLru.erase(found->second);
+  budgetState->failedCompressedSources.erase(found);
+  return false;
+}
+
+bool FontManager::isFailedCompressedFontDigest(
+    const std::string& sha256, FontDataTrust trust,
+    const std::shared_ptr<FontBudgetState>& budgetState) const {
+  const FontBudgetState::FailedCompressedDigestKey key{sha256, trust};
+  const auto found = budgetState->failedCompressedDigests.find(key);
+  if (found == budgetState->failedCompressedDigests.end()) {
+    return false;
+  }
+  budgetState->failedCompressedDigestsLru.splice(budgetState->failedCompressedDigestsLru.begin(),
+                                                 budgetState->failedCompressedDigestsLru,
+                                                 found->second);
+  return true;
+}
+
+void FontManager::rememberFailedCompressedFontSource(
+    const std::shared_ptr<const std::vector<uint8_t>>& data, FontDataTrust trust,
+    const std::shared_ptr<FontBudgetState>& budgetState) {
+  const FontBudgetState::FailedCompressedSourceKey key{data.get(), trust};
+  if (const auto found = budgetState->failedCompressedSources.find(key);
+      found != budgetState->failedCompressedSources.end()) {
+    found->second->second = data;
+    budgetState->failedCompressedSourcesLru.splice(budgetState->failedCompressedSourcesLru.begin(),
+                                                   budgetState->failedCompressedSourcesLru,
+                                                   found->second);
+    return;
+  }
+  if (budgetState->failedCompressedSources.size() >= kMaximumFailedCompressedFonts) {
+    const auto oldest = std::prev(budgetState->failedCompressedSourcesLru.end());
+    budgetState->failedCompressedSources.erase(oldest->first);
+    budgetState->failedCompressedSourcesLru.erase(oldest);
+  }
+  budgetState->failedCompressedSourcesLru.emplace_front(key, data);
+  budgetState->failedCompressedSources.emplace(key,
+                                               budgetState->failedCompressedSourcesLru.begin());
+}
+
+void FontManager::rememberFailedCompressedFontDigest(
+    std::string sha256, FontDataTrust trust, const std::shared_ptr<FontBudgetState>& budgetState) {
+  FontBudgetState::FailedCompressedDigestKey key{std::move(sha256), trust};
+  if (const auto found = budgetState->failedCompressedDigests.find(key);
+      found != budgetState->failedCompressedDigests.end()) {
+    budgetState->failedCompressedDigestsLru.splice(budgetState->failedCompressedDigestsLru.begin(),
+                                                   budgetState->failedCompressedDigestsLru,
+                                                   found->second);
+    return;
+  }
+  if (budgetState->failedCompressedDigests.size() >= kMaximumFailedCompressedFonts) {
+    const auto oldest = std::prev(budgetState->failedCompressedDigestsLru.end());
+    budgetState->failedCompressedDigests.erase(*oldest);
+    budgetState->failedCompressedDigestsLru.erase(oldest);
+  }
+  budgetState->failedCompressedDigestsLru.push_front(std::move(key));
+  budgetState->failedCompressedDigests.emplace(budgetState->failedCompressedDigestsLru.front(),
+                                               budgetState->failedCompressedDigestsLru.begin());
 }
 
 std::span<const uint8_t> FontManager::fontData(FontHandle handle) const {
@@ -1470,6 +1599,10 @@ size_t FontManager::compressedFontDecompressionAttempts() const {
 
 size_t FontManager::numValidationRejectedSources() const {
   return budgetStateForRead()->validationRejectedSources.size();
+}
+
+size_t FontManager::numFailedCompressedFonts() const {
+  return budgetStateForRead()->failedCompressedDigests.size();
 }
 
 FontHandle FontManager::fallbackFont() {
@@ -1674,16 +1807,46 @@ bool FontManager::loadWoff1(Entity entity, std::span<const uint8_t> data, FontDa
                         retainedBudgetExceeded);
 }
 
+bool FontManager::loadCompressedFontIntoEntity(
+    Entity entity, uint32_t magic, std::span<const uint8_t> data, FontDataTrust trust,
+    const FontFaceAvailability* catalog, bool* workLimitExceeded, bool* retainedBudgetExceeded,
+    const std::shared_ptr<FontBudgetState>& budgetState) {
+  std::string compressedDigest;
+  if (catalog == nullptr && data.size() <= kMaxNegativeCachedCompressedFontBytes) {
+    compressedDigest = ResourceSha256(data);
+    if (isFailedCompressedFontDigest(compressedDigest, trust, budgetState)) {
+      return false;
+    }
+  }
+
+  bool localBudgetRefused = false;
+  bool loaded = false;
+  if (magic == kWoffMagic) {
+    loaded = loadWoff1(entity, data, trust, workLimitExceeded, &localBudgetRefused);
+  } else {
+#ifdef DONNER_TEXT_WOFF2_ENABLED
+    loaded = loadWoff2(entity, data, trust, workLimitExceeded, catalog, &localBudgetRefused);
+#else
+    std::cerr << "FontManager: WOFF2 font encountered but WOFF2 support not enabled. "
+                 "Build with --config=text-full to enable.\n";
+#endif
+  }
+
+  PropagateBudgetRefusal(retainedBudgetExceeded, localBudgetRefused);
+  if (!loaded && !localBudgetRefused && !compressedDigest.empty()) {
+    rememberFailedCompressedFontDigest(std::move(compressedDigest), trust, budgetState);
+  }
+  return loaded;
+}
+
 bool FontManager::loadFontDataIntoEntity(Entity entity, std::span<const uint8_t> data,
                                          FontDataTrust trust, const FontFaceAvailability* catalog,
                                          bool* retainedBudgetExceeded) {
-  (void)catalog;
   if (data.size() < 4) {
     return false;
   }
 
   const uint32_t magic = readBE32(data.data());
-
   if (!IsSupportedFontMagic(magic)) {
     return false;
   }
@@ -1693,18 +1856,9 @@ bool FontManager::loadFontDataIntoEntity(Entity entity, std::span<const uint8_t>
     return false;
   }
 
-  if (magic == kWoffMagic) {
-    return loadWoff1(entity, data, trust, nullptr, retainedBudgetExceeded);
-  }
-
-  if (magic == kWoff2Magic) {
-#ifdef DONNER_TEXT_WOFF2_ENABLED
-    return loadWoff2(entity, data, trust, nullptr, catalog, retainedBudgetExceeded);
-#else
-    std::cerr << "FontManager: WOFF2 font encountered but WOFF2 support not enabled. "
-                 "Build with --config=text-full to enable.\n";
-    return false;
-#endif
+  if (IsCompressedFontMagic(magic)) {
+    return loadCompressedFontIntoEntity(entity, magic, data, trust, catalog, nullptr,
+                                        retainedBudgetExceeded, budgetState);
   }
 
   // Validate and budget the retained index before copying the untrusted byte stream.

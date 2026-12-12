@@ -28,6 +28,7 @@ public:
     size_t maximumInputSize = 16 * 1024 * 1024;  ///< Encoded WOFF input bytes.
     size_t maximumTableSize = 30 * 1024 * 1024;  ///< Reconstructed bytes in one table.
     size_t maximumSfntSize = 64 * 1024 * 1024;   ///< Aggregate reconstructed sfnt bytes.
+    size_t maximumTableCount = 4096;             ///< Accepted sfnt table records.
   };
 
   /**
