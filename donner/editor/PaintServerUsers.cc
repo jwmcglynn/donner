@@ -653,7 +653,10 @@ ElementPaint ClassifyGradient(const PaintServerUsageIndex& index, const svg::SVG
                               const svg::SVGElement& gradient) {
   const PaintServerUsageIndex::TemplateChain chain = index.templateChain(gradient);
   if (chain.external) {
-    return ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
+    // Keep the local gradient so a local copy can be made from the chain this document holds.
+    ElementPaint paint = ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
+    paint.gradient = gradient;
+    return paint;
   }
   if (!chain.complete || !index.usersOf(gradient).complete) {
     // Keep the gradient so a switch to solid paint can start from its first stop.

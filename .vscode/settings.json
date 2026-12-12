@@ -122,22 +122,18 @@
     "bazel-*": true
   },
   "editor.tabSize": 2,
-  // C++ extension settings
   "C_Cpp.autocompleteAddParentheses": true,
   "C_Cpp.default.includePath": [
     ".",
   ],
   "C_Cpp.clang_format_sortIncludes": true,
   "C_Cpp.intelliSenseEngineFallback": "enabled",
-  // Code formatting
   "editor.formatOnSave": true,
   "bazel.buildifierFixOnFormat": true,
-  // LLDB
   "lldb.launch.initCommands": [
     "command source ${workspaceRoot}/.lldbinit"
   ],
   "lldb.loadLLDBInit": true,
-  // Tests
   "testMate.cpp.test.advancedExecutables": [
     {
       "pattern": "bazel-bin/donner/base/base_tests",
@@ -196,10 +192,10 @@
       }
     },
     {
-      "pattern": "bazel-bin/donner/svg/parser/parser_tests",
+      "pattern": "bazel-bin/donner/svg/parser/parser_core_tests",
       "runTask": {
         "before": [
-          "xml_tests"
+          "svg_parser_core_tests"
         ],
       }
     },

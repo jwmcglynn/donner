@@ -15,6 +15,12 @@
 #endif
 #endif
 
+#if defined(DONNER_GPU_CHECK_EXCLUSIVE_USE) && defined(__EMSCRIPTEN__)
+#include <emscripten/console.h>
+
+#include "donner/base/FatalAbort.h"
+#endif
+
 namespace donner::gpu::details {
 
 /**
@@ -81,11 +87,22 @@ public:
     std::thread::id expected;
     if (!owner_.compare_exchange_strong(expected, self, std::memory_order_acquire) &&
         expected != self) {
+#ifdef __EMSCRIPTEN__
+      char message[384];
+      std::snprintf(
+          message, sizeof(message),
+          "[donner-fatal] %s::%s entered from a second thread while another thread is inside "
+          "the device. A runtime device is used from one thread at a time.",
+          scopeName != nullptr ? scopeName : "", entryPoint != nullptr ? entryPoint : "");
+      emscripten_err(message);
+      ::donner::FatalAbort("gpu.exclusive-use");
+#else
       std::fprintf(stderr,
                    "%s::%s entered from a second thread while another thread is inside the "
                    "device. A runtime device is used from one thread at a time.\n",
                    scopeName, entryPoint);
       std::abort();
+#endif
     }
     ++depth_;
     return Scope(this);

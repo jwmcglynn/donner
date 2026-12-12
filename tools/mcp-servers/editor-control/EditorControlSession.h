@@ -58,7 +58,7 @@ struct ToolCallResult {
 enum class ToolProfile : std::uint8_t {
   /// Compact 5-tool agent profile (`document`, `inspect`, `mutate`, `animate`, `render`).
   Agent,
-  /// Full 26-tool profile including granular editor and RNR replay diagnostics.
+  /// Full 27-tool profile including granular editor and RNR replay diagnostics.
   Full,
 };
 
@@ -163,6 +163,7 @@ private:
   ToolCallResult selectBySelector(const nlohmann::json& arguments);
   ToolCallResult clickLayerButton(const nlohmann::json& arguments);
   ToolCallResult layerCommand(const nlohmann::json& arguments);
+  ToolCallResult paintCommand(const nlohmann::json& arguments);
   ToolCallResult historyAction(const nlohmann::json& arguments);
   ToolCallResult setActiveTool(const nlohmann::json& arguments);
   ToolCallResult setStyleProperty(const nlohmann::json& arguments);

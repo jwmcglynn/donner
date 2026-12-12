@@ -1,7 +1,10 @@
 import type { Page, test as baseTest, TestInfo } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import {
+  classifyGpuSession,
   describePreNavigationStall,
+  kGpuAcquirePrefix,
+  kGpuTracePrefix,
   startupPhaseReport,
   startupWaitMessage,
 } from "./startup-phases.mjs";
@@ -99,6 +102,16 @@ interface FatalRecord {
   firstSnapshot: Promise<unknown> | null;
 }
 const fatalRecords = new Map<string, FatalRecord>();
+/** Bound on GPU trace and acquire lines kept per armed case. */
+const kMaxGpuSessionLines = 64;
+const kMaxGpuSessionLineChars = 400;
+
+/** GPU trace and acquisition lines captured for an armed case's page. */
+export interface GpuSessionRecord {
+  traceLines: string[];
+  acquireLines: string[];
+}
+const gpuSessionRecords = new Map<string, GpuSessionRecord>();
 /** Pages whose fatal messages are already being kept; each is listened to once. */
 const listenedPages = new WeakSet<Page>();
 
@@ -287,8 +300,14 @@ export async function captureFailureCanvasEvidence(
   stepMs = kFailureEvidenceStepMs,
   fatal?: FatalRecord,
   marks?: Record<string, number>,
+  gpuSession?: GpuSessionRecord,
 ): Promise<void> {
   const record: Record<string, unknown> = { stepMs };
+  if (gpuSession !== undefined) {
+    const classification = classifyGpuSession(gpuSession.traceLines, gpuSession.acquireLines);
+    record.gpuSession = classification;
+    console.log(`failure-gpu-session ${JSON.stringify(classification)}`);
+  }
   const startedAt = Date.now();
   // Awaited last, but bounded from here, so it shares the state step's time.
   const firstFatalSnapshot = fatal?.firstSnapshot ? bounded(fatal.firstSnapshot, stepMs) : null;
@@ -390,6 +409,9 @@ export function armFailureCanvasEvidence(page: Page, testInfo: TestInfo): void {
   const fatal: FatalRecord = fatalRecords.get(testInfo.testId)
     ?? { messages: [], firstSnapshot: null };
   fatalRecords.set(testInfo.testId, fatal);
+  const gpuSession: GpuSessionRecord = gpuSessionRecords.get(testInfo.testId)
+    ?? { traceLines: [], acquireLines: [] };
+  gpuSessionRecords.set(testInfo.testId, gpuSession);
   const keep = (text: string) => {
     if (!kFatalMessage.test(text)) return;
     fatal.messages.push(text.slice(0, kMaxFatalMessageChars));
@@ -399,8 +421,22 @@ export function armFailureCanvasEvidence(page: Page, testInfo: TestInfo): void {
     fatal.firstSnapshot ??= snapshotGpuState(page, kFailureEvidenceStepMs);
   };
   page.on("console", (message) => {
+    const rawText = message.text();
+    if (rawText.startsWith(kGpuTracePrefix) && gpuSession.traceLines.length < kMaxGpuSessionLines) {
+      gpuSession.traceLines.push(rawText.slice(0, kMaxGpuSessionLineChars));
+    } else if (
+      rawText.startsWith(kGpuAcquirePrefix)
+      && gpuSession.acquireLines.length < kMaxGpuSessionLines
+    ) {
+      gpuSession.acquireLines.push(rawText.slice(0, kMaxGpuSessionLineChars));
+    }
     const { url, lineNumber } = message.location();
-    keep(`[console:${message.type()}] ${message.text()} (${url}:${lineNumber})`);
+    keep(`[console:${message.type()}] ${rawText} (${url}:${lineNumber})`);
+  });
+  page.on("crash", () => {
+    if (gpuSession.traceLines.length < kMaxGpuSessionLines) {
+      gpuSession.traceLines.push(`${kGpuTracePrefix} step=page outcome=crashed`);
+    }
   });
   // An uncaught error keeps its stack, which for a Wasm abort names the frames that reached it.
   page.on("pageerror", (error) => keep(`[pageerror] ${error.stack ?? error.message}`));
@@ -446,15 +482,24 @@ export function installFailureCanvasEvidence(test: typeof baseTest): void {
     const page = armedPages.get(testInfo.testId);
     const fatal = fatalRecords.get(testInfo.testId);
     const marks = startupMarks.get(testInfo.testId);
+    const gpuSession = gpuSessionRecords.get(testInfo.testId);
     armedPages.delete(testInfo.testId);
     fatalRecords.delete(testInfo.testId);
     startupMarks.delete(testInfo.testId);
+    gpuSessionRecords.delete(testInfo.testId);
     if (testInfo.status === testInfo.expectedStatus) return;
     const report = marks === undefined ? null : startupPhaseReport(marks, testInfo.timeout);
     if (report !== null) console.log(`failure-startup-phases ${JSON.stringify(report)}`);
     if (page !== undefined) {
       try {
-        await captureFailureCanvasEvidence(page, testInfo, kFailureEvidenceStepMs, fatal, marks);
+        await captureFailureCanvasEvidence(
+          page,
+          testInfo,
+          kFailureEvidenceStepMs,
+          fatal,
+          marks,
+          gpuSession,
+        );
       } catch (error) {
         console.error(`failure canvas evidence capture failed: ${String(error)}`);
       }

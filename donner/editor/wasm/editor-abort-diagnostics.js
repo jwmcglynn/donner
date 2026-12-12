@@ -74,5 +74,15 @@
         }
       } catch {}
     });
+    self.addEventListener("unhandledrejection", (event) => {
+      try {
+        const reason = event ? event.reason : undefined;
+        const message = String(reason !== undefined ? reason : "unhandled rejection");
+        // The abort hook already reported this thread's abort.
+        if (!message.includes("Aborted(")) {
+          report("Unhandled worker rejection", message, reason && reason.stack);
+        }
+      } catch {}
+    });
   }
 }

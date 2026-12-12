@@ -13,6 +13,7 @@
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #endif
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
@@ -303,8 +304,7 @@ TEST(GlTextureCacheTest, EmptyThumbnailAndRetainOnEmptyDoNotAllocate) {
 
 #ifdef DONNER_EDITOR_WGPU
 std::shared_ptr<geode::GeodeDevice> SharedGeodeDevice() {
-  static const std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
-  return device;
+  return geode::AcquireSharedGeodeTestDevice();
 }
 
 std::unique_ptr<ImGuiRuntimeRenderer> InstallTestUiRenderer(

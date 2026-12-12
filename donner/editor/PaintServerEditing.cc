@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -18,6 +19,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/CSS.h"
+#include "donner/css/parser/ColorParser.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/SelectionAabb.h"
@@ -103,6 +105,26 @@ struct GradientPlan {
 
 std::string FormatNumber(double value) {
   return donner::detail::FormatNumberForSVG(value);
+}
+
+/// \p value as the double nearest the shortest decimal fraction that reads back as the same
+/// float, so an offset written as 0.3 reads back as 0.3 rather than as the float's binary
+/// expansion. Nine places cover every float in [0, 1]; other values keep their expansion.
+double ShortestDecimal(float value) {
+  double scale = 1.0;
+  for (int places = 0; places <= 9; ++places, scale *= 10.0) {
+    // Integer over power of ten is one correctly rounded division: the double nearest the decimal.
+    const double candidate = std::round(static_cast<double>(value) * scale) / scale;
+    if (static_cast<float>(candidate) == value) {
+      return candidate;
+    }
+  }
+  return value;
+}
+
+/// A stop offset as written: at the float precision the document keeps it in.
+std::string FormatOffset(double offset) {
+  return FormatNumber(ShortestDecimal(static_cast<float>(offset)));
 }
 
 std::string OpaqueHex(css::RGBA color) {
@@ -325,7 +347,7 @@ std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
   for (const svg::SVGElement& element : stops) {
     const svg::SVGStopElement stop = element.cast<svg::SVGStopElement>();
     const double offset =
-        std::max(previousOffset, std::clamp(static_cast<double>(stop.offset()), 0.0, 1.0));
+        std::max(previousOffset, std::clamp(ShortestDecimal(stop.offset()), 0.0, 1.0));
     const css::RGBA color = stop.computedStopColor().resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
     values.push_back({.offset = offset,
                       .color = css::RGBA(color.r, color.g, color.b, 0xFF),
@@ -492,7 +514,7 @@ void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, d
 /// Attributes of a new stop at \p offset with an opaque \p color and \p opacity.
 AttributeList StopAttributes(double offset, const css::RGBA& color, double opacity,
                              StopValueTarget target) {
-  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatNumber(offset)}};
+  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatOffset(offset)}};
   AddStopColorAndOpacity(attributes, css::RGBA(color.r, color.g, color.b, 0xFF), opacity, target);
   return attributes;
 }
@@ -612,6 +634,7 @@ public:
   PaintEditSession(EditorApp& app, PaintEditTarget target)
       : app_(app),
         document_(app.document().document()),
+        access_(document_.writeAccess()),
         before_(document_.source()),
         index_(document_),
         target_(std::move(target)),
@@ -1027,6 +1050,10 @@ private:
 
   EditorApp& app_;
   svg::SVGDocument& document_;
+  /// Held for the session. Analysis reads elements and computes stop styles, and copies create
+  /// elements, so under ConcurrentDom the session needs write access; taking it up front waits for
+  /// other threads instead of upgrading a read scope, which fails while another thread reads.
+  svg::DocumentWriteAccess access_;
   std::string before_;
   PaintServerUsageIndex index_;
   PaintEditTarget target_;
@@ -1118,7 +1145,7 @@ std::optional<std::size_t> FollowingStop(std::span<const StopValues> values, std
 
 void ApplyMoveStop(PaintEditSession& session, const WritableGradient& writable, std::size_t index,
                    double offset) {
-  session.setAttribute(writable.stops[index], "offset", FormatNumber(offset));
+  session.setAttribute(writable.stops[index], "offset", FormatOffset(offset));
   const std::optional<std::size_t> following =
       FollowingStop(writable.snapshot.stopValues, index, offset);
   const bool alreadyPlaced =
@@ -1155,7 +1182,7 @@ void ApplyAddStop(PaintEditSession& session, const WritableGradient& writable, d
 void ApplyReverse(PaintEditSession& session, const WritableGradient& writable) {
   const std::vector<StopValues>& values = writable.snapshot.stopValues;
   for (std::size_t i = 0; i < writable.stops.size(); ++i) {
-    session.setAttribute(writable.stops[i], "offset", FormatNumber(1.0 - values[i].offset));
+    session.setAttribute(writable.stops[i], "offset", FormatOffset(1.0 - values[i].offset));
   }
   // Moving each stop in turn to the front reverses their order.
   for (std::size_t i = 1; i < writable.stops.size(); ++i) {
@@ -1266,7 +1293,143 @@ bool IsSettablePaintKind(PaintKind kind) {
          kind == PaintKind::RadialGradient;
 }
 
+/// \p length as a number in a gradient's own units, or \c std::nullopt when it depends on the
+/// viewport or on fonts.
+std::optional<double> GradientUnitValue(const Lengthd& length, svg::GradientUnits units) {
+  if (length.hasMathExpr()) {
+    return std::nullopt;
+  }
+  if (length.unit == Lengthd::Unit::None || length.unit == Lengthd::Unit::Px) {
+    return length.value;
+  }
+  if (length.unit == Lengthd::Unit::Percent && units == svg::GradientUnits::ObjectBoundingBox) {
+    return length.value / 100.0;
+  }
+  return std::nullopt;
+}
+
+/// Effective value of geometry length \p name: the first gradient of \p chain of the same kind
+/// whose value the engine accepted, else \p fallback, as a number in \p units.
+template <typename Gradient, std::size_t N>
+std::optional<double> EffectiveLength(
+    std::span<const svg::SVGElement> chain,
+    const std::array<std::pair<std::string_view, LengthAccessor<Gradient>>, N>& accessors,
+    std::string_view name, const Lengthd& fallback, svg::GradientUnits units) {
+  for (const svg::SVGElement& gradient : chain) {
+    const std::optional<Gradient> typed = gradient.tryCast<Gradient>();
+    if (!typed.has_value()) {
+      continue;
+    }
+    for (const auto& [accessorName, accessor] : accessors) {
+      if (accessorName != name) {
+        continue;
+      }
+      if (const std::optional<Lengthd> value = ((*typed).*accessor)()) {
+        return GradientUnitValue(*value, units);
+      }
+    }
+  }
+  return GradientUnitValue(fallback, units);
+}
+
+/// Linear endpoints of \p chain in its own units, when all four are plain numbers.
+std::optional<std::pair<Vector2d, Vector2d>> LinearEndpoints(std::span<const svg::SVGElement> chain,
+                                                             svg::GradientUnits units) {
+  const Lengthd zero(0.0, Lengthd::Unit::Percent);
+  const Lengthd full(100.0, Lengthd::Unit::Percent);
+  const auto length = [&](std::string_view name, const Lengthd& fallback) {
+    return EffectiveLength(chain, kLinearLengths, name, fallback, units);
+  };
+  const std::optional<double> x1 = length("x1", zero);
+  const std::optional<double> y1 = length("y1", zero);
+  const std::optional<double> x2 = length("x2", full);
+  const std::optional<double> y2 = length("y2", zero);
+  if (!x1 || !y1 || !x2 || !y2) {
+    return std::nullopt;
+  }
+  return std::make_pair(Vector2d(*x1, *y1), Vector2d(*x2, *y2));
+}
+
+/// Whether a gradient of \p chain sets `fx` or `fy` to a value the engine accepted.
+bool SetsFocalPoint(std::span<const svg::SVGElement> chain) {
+  return std::any_of(chain.begin(), chain.end(), [](const svg::SVGElement& gradient) {
+    return SetsValidLength(gradient, kRadialLengths, "fx") ||
+           SetsValidLength(gradient, kRadialLengths, "fy");
+  });
+}
+
+/// Radial geometry of \p chain in its own units, when every length is a plain number.
+std::optional<RadialGradientGeometry> RadialGeometry(std::span<const svg::SVGElement> chain,
+                                                     svg::GradientUnits units) {
+  const Lengthd half(50.0, Lengthd::Unit::Percent);
+  const auto length = [&](std::string_view name, const Lengthd& fallback) {
+    return EffectiveLength(chain, kRadialLengths, name, fallback, units);
+  };
+  const std::optional<double> cx = length("cx", half);
+  const std::optional<double> cy = length("cy", half);
+  const std::optional<double> r = length("r", half);
+  if (!cx || !cy || !r) {
+    return std::nullopt;
+  }
+  RadialGradientGeometry geometry{.center = Vector2d(*cx, *cy), .radius = *r};
+  if (SetsFocalPoint(chain)) {
+    const std::optional<double> fx = length("fx", Lengthd(*cx, Lengthd::Unit::None));
+    const std::optional<double> fy = length("fy", Lengthd(*cy, Lengthd::Unit::None));
+    if (!fx || !fy) {
+      return std::nullopt;
+    }
+    geometry.focal = Vector2d(*fx, *fy);
+  }
+  return geometry;
+}
+
+/// \p chain's gradient as it renders.
+GradientDescription DescribeGradient(const PaintServerUsageIndex::TemplateChain& chain) {
+  const GradientSnapshot snapshot = SnapshotGradient(chain);
+  GradientDescription description{.gradient = snapshot.gradient,
+                                  .radial = snapshot.type == svg::ElementType::RadialGradient,
+                                  .units = snapshot.units};
+  if (const auto source = TemplateDefining(chain.gradients, "spreadMethod", snapshot.type,
+                                           /*requireSameType=*/false)) {
+    description.spreadMethod = source->cast<svg::SVGGradientElement>().spreadMethod();
+  }
+  for (const StopValues& values : snapshot.stopValues) {
+    description.stops.push_back(
+        {.offset = values.offset,
+         .color = css::RGBA(values.color.r, values.color.g, values.color.b, values.colorAlpha),
+         .opacity = values.opacity});
+  }
+  std::vector<svg::SVGElement> sameKind;
+  std::copy_if(chain.gradients.begin(), chain.gradients.end(), std::back_inserter(sameKind),
+               [&snapshot](const svg::SVGElement& link) { return link.type() == snapshot.type; });
+  if (description.radial) {
+    description.radialGeometry = RadialGeometry(sameKind, snapshot.units);
+  } else {
+    description.linearEndpoints = LinearEndpoints(sameKind, snapshot.units);
+  }
+  return description;
+}
+
+/// Whether \p element blocks a local copy: it is read-only for a reason a copy cannot remove.
+bool BlocksLocalCopy(const ElementPaint& element) {
+  return element.kind == PaintKind::ReadOnly && !IsLocallyCopyable(element);
+}
+
 }  // namespace
+
+bool IsLocallyCopyable(const ElementPaint& element) {
+  return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
+         (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
+          element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
+}
+
+std::optional<css::Color> ParseAuthoredColor(std::string_view value) {
+  auto parsed = css::parser::ColorParser::ParseString(value);
+  if (parsed.hasError() || !parsed.hasResult()) {
+    return std::nullopt;
+  }
+  return parsed.result();
+}
 
 std::ostream& operator<<(std::ostream& os, PaintEditResult result) {
   switch (result) {
@@ -1282,8 +1445,30 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
   if (!app.hasDocument()) {
     return TargetPaint{};
   }
+  // Write access, not read: computing stop styles writes, and upgrading a read scope fails while
+  // another thread reads.
+  const svg::DocumentWriteAccess access = app.document().document().writeAccess();
   const PaintServerUsageIndex index(app.document().document());
   return ClassifyTargetPaint(index, SelectionTarget(app, property));
+}
+
+SelectionPaintDescription DescribeSelectionPaint(EditorApp& app, PaintProperty property) {
+  if (!app.hasDocument()) {
+    return SelectionPaintDescription{};
+  }
+  // Write access, not read: computing stop styles writes, and upgrading a read scope fails while
+  // another thread reads.
+  const svg::DocumentWriteAccess access = app.document().document().writeAccess();
+  const PaintServerUsageIndex index(app.document().document());
+  SelectionPaintDescription description{
+      .paint = ClassifyTargetPaint(index, SelectionTarget(app, property)),
+      .canAllocateIds = index.complete()};
+  if (!description.paint.elements.empty() &&
+      description.paint.elements.front().gradient.has_value()) {
+    description.gradient =
+        DescribeGradient(index.templateChain(*description.paint.elements.front().gradient));
+  }
+  return description;
 }
 
 /**
@@ -1340,7 +1525,9 @@ PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::si
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
           .changes =
               [index, clamped](const GradientSnapshot& snapshot) {
-                return snapshot.stopValues[index].offset != clamped;
+                // Snapshot offsets are short decimals; compare the value as it would be written.
+                return snapshot.stopValues[index].offset !=
+                       ShortestDecimal(static_cast<float>(clamped));
               },
           .apply =
               [index, clamped](PaintEditSession& session, const WritableGradient& writable) {
@@ -1497,6 +1684,40 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
               [value](PaintEditSession& session, const WritableGradient& writable) {
                 session.setAttribute(writable.gradient, "spreadMethod", value);
               }});
+}
+
+PaintEditResult MakeLocalGradientCopy(EditorApp& app, PaintProperty property) {
+  if (!CanStartEdit(app) || !app.hasSelection()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  PaintEditSession session(app, SelectionTarget(app, property));
+  const std::vector<ElementPaint>& elements = session.paint().elements;
+  // A copy needs a new id, which a rule the users query cannot see may already name.
+  if (!session.usersKnown() || std::any_of(elements.begin(), elements.end(), BlocksLocalCopy)) {
+    return PaintEditResult::ReadOnly;
+  }
+  std::unordered_set<Entity> copyable;
+  for (const ElementPaint& element : elements) {
+    if (IsLocallyCopyable(element)) {
+      copyable.insert(element.element.entity());
+    }
+  }
+  std::vector<GradientPlan> plans = session.planGradients();
+  std::erase_if(plans, [&copyable](const GradientPlan& plan) {
+    return !copyable.contains(plan.elements.front().entity());
+  });
+  if (plans.empty()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  if (std::any_of(plans.begin(), plans.end(),
+                  [](const GradientPlan& plan) { return plan.animated; })) {
+    return PaintEditResult::ReadOnly;
+  }
+  for (GradientPlan& plan : plans) {
+    plan.needsCopy = true;
+    (void)session.makeWritable(plan);
+  }
+  return session.finish("Make local copy");
 }
 
 PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& element,

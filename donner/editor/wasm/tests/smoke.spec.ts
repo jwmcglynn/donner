@@ -69,10 +69,6 @@ import { kStallGuardMs, scaledMs } from "./test-timing";
 installBrowserStallDiagnostics(test);
 installFailureCanvasEvidence(test);
 
-// CI's GitHub-hosted macOS job sets this to skip the cases quarantined for that job only
-// (#1691, #1702); every other lane and local runs still run them.
-const kHostedMacosQuarantine = process.env.DONNER_HOSTED_MACOS_QUARANTINE === "1";
-
 declare global {
   interface Window {
     __catalogFetchErrors?: { message: string; globalReceiver: boolean }[];
@@ -836,10 +832,6 @@ async function readReadbackStatsPublications(page: Page): Promise<ReadbackStatsP
 }
 
 test("welcome picker paints before asynchronously rendering real SVG thumbnails", async ({ page }) => {
-  test.skip(
-    kHostedMacosQuarantine,
-    "Quarantined in the hosted macOS CI job: offscreen thumbnails can miss the budget (#1702)",
-  );
   // Record every thumbnail-lane publication, not only the latest: proving that `drained` never
   // runs ahead of the thumbnails needs each published state, and a poll can miss one frame's.
   await page.addInitScript(() => {
@@ -3044,10 +3036,6 @@ test(
   "production Geode wasm presents visible editor pixels after delayed canvas GPU work",
   async ({ browserName, page }, testInfo) => {
     test.skip(browserName !== "chromium" || kBackend !== "geode", "controlled browser GPU gate");
-    test.skip(
-      kHostedMacosQuarantine,
-      "Quarantined in the hosted macOS CI job: the GPU device request can miss its window (#1691)",
-    );
     const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
     await expectSurfaceFrameProbeReady(page);
     const applicationOwner = await findProbedCanvasApplicationWorker(page);

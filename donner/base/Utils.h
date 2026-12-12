@@ -7,6 +7,12 @@
 #include <cstdio>
 #include <cstdlib>
 
+#if defined(NDEBUG) && defined(__EMSCRIPTEN__)
+#include <emscripten/console.h>
+
+#include "donner/base/FatalAbort.h"
+#endif
+
 #ifndef DOXYGEN_SHOULD_SKIP_THIS
 
 #ifndef __has_cpp_attribute
@@ -128,14 +134,30 @@ namespace donner::details {
 #endif
 
 [[noreturn]] DONNER_COLD_NOINLINE inline void ReleaseAssertFailed(const char* expr) {
+#ifdef __EMSCRIPTEN__
+  char message[384];
+  std::snprintf(message, sizeof(message), "[donner-fatal] UTILS_RELEASE_ASSERT failed: %s",
+                expr != nullptr ? expr : "");
+  emscripten_err(message);
+  ::donner::FatalAbort("release-assert");
+#else
   std::fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s\n", expr);
   std::abort();
+#endif
 }
 
 [[noreturn]] DONNER_COLD_NOINLINE inline void ReleaseAssertMsgFailed(const char* expr,
                                                                      const char* msg) {
+#ifdef __EMSCRIPTEN__
+  char message[384];
+  std::snprintf(message, sizeof(message), "[donner-fatal] UTILS_RELEASE_ASSERT failed: %s, %s",
+                expr != nullptr ? expr : "", msg != nullptr ? msg : "");
+  emscripten_err(message);
+  ::donner::FatalAbort("release-assert");
+#else
   std::fprintf(stderr, "Error: UTILS_RELEASE_ASSERT failed: %s, %s\n", expr, msg);
   std::abort();
+#endif
 }
 
 #undef DONNER_COLD_NOINLINE

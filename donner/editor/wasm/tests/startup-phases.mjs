@@ -119,3 +119,150 @@ export function startupWaitMessage(marks, budgetMs, waitMessage, now = Date.now(
   return `${stall}; ${seconds(Math.max(0, budgetMs - report.reportedAtMs))} of the budget was`
     + ` left when this wait started: ${waitMessage}`;
 }
+
+/** Browser GPU acquisition trace prefix (`library_donner_gpu.js`). */
+export const kGpuTracePrefix = "[Geode/browser/gpu-trace]";
+/** Browser GPU acquisition failure prefix (`GeodeBrowserRoot.cc`, `GeodeDevice.cc`). */
+export const kGpuAcquirePrefix = "[Geode/browser/acquire]";
+
+/**
+ * Parse whitespace-separated `key=value` tokens following `prefix` in a console line.
+ *
+ * @param {string} line
+ * @param {string} prefix
+ * @returns {Record<string, string> | null}
+ */
+function parsePrefixedFields(line, prefix) {
+  if (typeof line !== "string") return null;
+  const index = line.indexOf(prefix);
+  if (index === -1) return null;
+  const fields = {};
+  const rest = line.slice(index + prefix.length).trim();
+  if (rest.length === 0) return fields;
+  for (const token of rest.split(/\s+/)) {
+    const eq = token.indexOf("=");
+    if (eq > 0) {
+      fields[token.slice(0, eq)] = token.slice(eq + 1);
+    }
+  }
+  return fields;
+}
+
+/**
+ * Classify a browser session's GPU state from its `[Geode/browser/gpu-trace]` and
+ * `[Geode/browser/acquire]` console lines.
+ *
+ * @param {readonly string[]} [traceLines]
+ * @param {readonly string[]} [acquireLines]
+ * @returns {{
+ *   category: "healthy" | "slow_acquisition" | "unanswered_request" | "adapter_unavailable"
+ *     | "acquisition_rejected" | "device_lost" | "page_crashed" | "unknown",
+ *   adapter: {vendor: string, architecture: string, device: string, description: string,
+ *     fallback: boolean} | null,
+ *   lateSettlement: boolean,
+ *   stillPending: boolean,
+ *   deviceLostReason: string | null,
+ *   pageCrashed: boolean,
+ *   acquireOutcome: string | null,
+ * }}
+ */
+export function classifyGpuSession(traceLines = [], acquireLines = []) {
+  let adapter = null;
+  let adapterNull = false;
+  let deviceReady = false;
+  let deviceNull = false;
+  let lateSettlement = false;
+  let stillPending = false;
+  let requestFailure = null;
+  let deviceLostReason = null;
+  let pageCrashed = false;
+  let acquireOutcome = null;
+
+  for (const line of traceLines ?? []) {
+    const fields = parsePrefixedFields(line, kGpuTracePrefix);
+    if (fields === null) continue;
+    const { step, outcome } = fields;
+    if (step === "page" && outcome === "crashed") {
+      pageCrashed = true;
+      continue;
+    }
+    if (step === "device" && outcome === "lost") {
+      deviceLostReason = fields.reason || "unknown";
+      continue;
+    }
+    if (step === "request" && outcome === "still_pending") {
+      stillPending = true;
+      continue;
+    }
+    if (fields.late === "1") {
+      lateSettlement = true;
+    }
+    if (step === "adapter") {
+      if (outcome === "ready") {
+        adapter = {
+          vendor: fields.vendor ?? "",
+          architecture: fields.architecture ?? "",
+          device: fields.device ?? "",
+          description: fields.description ?? "",
+          fallback: fields.fallback === "1",
+        };
+      } else if (outcome === "null") {
+        adapterNull = true;
+      }
+    } else if (step === "device") {
+      if (outcome === "ready") {
+        deviceReady = true;
+      } else if (outcome === "null") {
+        deviceNull = true;
+      }
+    } else if (step === "request" && outcome) {
+      requestFailure = outcome;
+    }
+  }
+
+  for (const line of acquireLines ?? []) {
+    const fields = parsePrefixedFields(line, kGpuAcquirePrefix);
+    if (fields === null || !fields.outcome) continue;
+    // Keep the first specific acquisition outcome; GeodeDevice logs `construction_failed` after
+    // GeodeBrowserRoot has already reported the root cause (e.g. `deadline_pending`).
+    if (acquireOutcome === null || acquireOutcome === "construction_failed") {
+      acquireOutcome = fields.outcome;
+    }
+  }
+
+  let category = "unknown";
+  if (pageCrashed) {
+    category = "page_crashed";
+  } else if (deviceLostReason !== null) {
+    category = "device_lost";
+  } else if (
+    adapterNull
+    || requestFailure === "adapter_null"
+    || acquireOutcome === "adapter_null"
+    || acquireOutcome === "api_unavailable"
+  ) {
+    category = "adapter_unavailable";
+  } else if (
+    deviceNull
+    || requestFailure !== null
+    || (acquireOutcome !== null && acquireOutcome !== "deadline_pending")
+  ) {
+    category = "acquisition_rejected";
+  } else if ((stillPending || acquireOutcome === "deadline_pending") && !deviceReady) {
+    category = "unanswered_request";
+  } else if (lateSettlement || ((stillPending || acquireOutcome === "deadline_pending") && deviceReady)) {
+    category = "slow_acquisition";
+  } else if (deviceReady) {
+    category = "healthy";
+  }
+
+  return {
+    category,
+    adapter,
+    lateSettlement,
+    stillPending,
+    deviceLostReason,
+    pageCrashed,
+    acquireOutcome,
+  };
+}

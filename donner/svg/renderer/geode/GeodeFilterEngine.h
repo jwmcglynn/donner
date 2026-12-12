@@ -444,8 +444,9 @@ public:
                                uint32_t height, const Transform2d& deviceFromFilter,
                                bool preferTiles = false) const;
 
-  /// Lower the working extent for deterministic tile-boundary tests.
-  /// @param extent Maximum dimension, between 16 and 512 pixels.
+  /// Lower the working extent for deterministic tile-boundary tests, or pass 0 to restore default
+  /// adaptive tiling.
+  /// @param extent Maximum dimension, between 16 and 512 pixels, or 0 to reset to defaults.
   void setMaximumTileExtentForTesting(uint32_t extent);
 
   /// Invokes p hook after each accepted command chunk. Test seam for later-chunk failures.

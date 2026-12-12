@@ -1232,10 +1232,10 @@ def _compared_steps(main_steps, pr_steps, only_steps):
 
 
 _HOSTED_MAC_PHASES = {
-    "Build and test": ("6ce83b1610a28b75", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
+    "Build and test": ("9687d1d4a20443f4", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
                                          "metal-native", "metal-compiler"}),
     "Qualify pinned Chromium archive": ("39e1e746820947a3", {"browser-archive"}),
-    "Test (browser targets)": ("fcc384d73fcb50e6", {"headless-browser", "desktop-browser"}),
+    "Test (browser targets)": ("543cf6d1a107609d", {"headless-browser", "desktop-browser"}),
     "Test (Geode editor lane)": ("e06b7bf702cf8833", {"geode"}),
 }
 
@@ -1277,10 +1277,6 @@ def _mixed_darwin_differences(workflow, job, manifest=None):
                    for capability, needle in required.items() if needle not in text}
     if step.get("if") != "needs.gatekeeper.outputs.unified_macos == 'true'":
         differences.add(("Build and test", "incorrect-mixed-admission", "unified_macos"))
-    hosted = _config_flags("hosted-macos-quarantine")
-    for flag in set(hosted) - {"--test_env=DONNER_HOSTED_MACOS_QUARANTINE=1"}:
-        differences.add(("Build and test", "test-env-main-only" if flag.startswith("--test_env=")
-                         else "flag-main-only", flag.removeprefix("--test_env=")))
     if manifest is None:
         manifest = json.loads(_read("tools/ci/coverage_contract.json"))
     return differences | _hosted_darwin_differences(workflow, manifest)
@@ -1855,7 +1851,7 @@ class CiLaneParityTest(unittest.TestCase):
         self.assertEqual(lane_phase(test), ("macos", "test"))
         [command] = lane_commands(test)
         self.assertEqual(command[:3], ["tools/ci_bazel_test.sh", "bazelisk", "test"])
-        self.assertIn("--config=hosted-macos-quarantine", command)
+        self.assertIn("--config=hosted-macos-unvalidated", command)
         self.assertIn("main.yml", self.main_push_workflows)
 
     def test_expressions_follow_the_routing_gate(self):
@@ -2718,26 +2714,26 @@ class CiLaneParityTest(unittest.TestCase):
             for name in set(re.findall(r"--config[= ]([a-z][A-Za-z0-9_.+-]*)", text)):
                 with self.subTest(file=path.name, config=name):
                     self.assertIn(name, configs)
-        # Main's hosted macOS job passes its quarantine as a config.
+        # Main's hosted macOS job passes its Metal unvalidated mode as a config.
         self.assertEqual(
             bazelrc_configs.expand(
-                "test", ["--config=hosted-macos-quarantine", "--config=other"], configs),
-            ["--test_env=DONNER_HOSTED_MACOS_QUARANTINE=1", "--config=other"])
+                "test", ["--config=hosted-macos-unvalidated", "--config=other"], configs),
+            ["--//build_defs:metal_shader_validation=off", "--config=other"])
         # `test:` lines do not apply to a build.
         self.assertEqual(
-            bazelrc_configs.expand("build", ["--config=hosted-macos-quarantine"], configs), [])
+            bazelrc_configs.expand("build", ["--config=hosted-macos-unvalidated"], configs), [])
         widened = copy.deepcopy(configs)
-        widened["hosted-macos-quarantine"] = [
+        widened["hosted-macos-unvalidated"] = [
             (kind, flags + ["--test_env=DONNER_WIDENED=1"])
-            for kind, flags in widened["hosted-macos-quarantine"]]
+            for kind, flags in widened["hosted-macos-unvalidated"]]
         _CONFIGS[0] = widened
         try:
             observed = invocation_differences(self.workflows["main.yml"], "macos",
                                               "linux-self-hosted")
         finally:
             _CONFIGS[0] = configs
-        difference = ("main.yml", "macos", "linux-self-hosted", "Build and test", "test-env-main-only",
-                      "DONNER_WIDENED=1")
+        difference = ("main.yml", "macos", "linux-self-hosted", "Build and test",
+                      "hosted-command-changed", "")
         self.assertIn(difference[3:], observed)
         self.assertNotIn(difference, INVOCATION_ALLOWLIST)
 

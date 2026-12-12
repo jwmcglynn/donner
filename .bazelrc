@@ -760,11 +760,6 @@ test:lane-macos-vm-qualification --test_env=DONNER_CI_MACOS_LANE=vm-qualificatio
 test:lane-macos-metal --test_env=MTL_SHADER_VALIDATION_TEXTURE_USAGE=1
 test:lane-macos-metal --test_env=DONNER_CI_MACOS_LANE=native-metal
 
-# Browser cases quarantined on main's hosted macOS job only (#1691, #1702): their GPU work can miss
-# its budget on that runner. Only the jobs that reproduce that job's test environment pass it;
-# every other lane and local runs keep running them.
-test:hosted-macos-quarantine --test_env=DONNER_HOSTED_MACOS_QUARANTINE=1
-
 # Main's hosted macOS job: its virtual GPU cannot compile shader-validated Metal pipelines, so the
 # Metal device tests run there with API validation only (docs/metal_validation.md). It changes
 # only those tests' environment, not any build action. Every other lane keeps shader validation.

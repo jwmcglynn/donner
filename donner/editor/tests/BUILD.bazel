@@ -934,6 +934,7 @@ donner_cc_test(
             "//donner/editor/gui:ui_texture_registry",
             "//donner/svg/renderer:renderer_geode",
             "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
         ],
         "//conditions:default": [],
     }),
@@ -952,6 +953,7 @@ donner_cc_test(
         "//donner/editor:runtime_bitmap_upload",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1141,12 +1143,27 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/base",
+        "//donner/base:stall_guard",
         "//donner/base/xml",
         "//donner/editor:command_queue",
         "//donner/editor:editor_app",
         "//donner/editor:paint_server_editing",
         "//donner/svg",
         "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "paint_popup_controller_tests",
+    srcs = ["PaintPopupController_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+        "//donner/editor:editor_app",
+        "//donner/editor:paint_popup_controller",
+        "//donner/editor:paint_server_editing",
+        "//donner/svg",
         "@com_google_gtest//:gtest_main",
     ],
 )

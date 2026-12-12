@@ -84,7 +84,7 @@ TEST(IconPrewarmOwnership, ProducersRetireEncodedBytesWithTheirRequestsAndSessio
   auto first = restore.fresh();
   ASSERT_EQ(SetPackagedResourceSession(first), true);
   auto firstRequests = AllPrewarmRequests();
-  ASSERT_EQ(firstRequests.size(), 28u);
+  ASSERT_EQ(firstRequests.size(), 32u);
   const auto firstOwners = WeakRequestOwners(firstRequests, *first);
   ASSERT_EQ(firstOwners.size(), firstRequests.size());
 
