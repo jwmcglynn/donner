@@ -781,5 +781,17 @@ TEST_F(PaintPopupControllerTest, ADroppedContinuousEditUnblocksWhenItsControlIsR
   popup_.endContinuousEdit(app_);
 }
 
+// With rules the users query cannot see, a local copy is refused, so the popup does not offer it.
+TEST_F(PaintPopupControllerTest, ImportedRulesOfferNoLocalCopy) {
+  load(Document(R"svg(<style>@import url("data:text/css,.p%7Bfill:url(%23g)%7D");</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  ASSERT_EQ(popup_.kind(), PaintKind::ReadOnly);
+  EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::None);
+}
+
 }  // namespace
 }  // namespace donner::editor
