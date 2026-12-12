@@ -1946,22 +1946,22 @@ TEST_F(PenToolTest, HoverIntentOnDraftAnchorsFollowsClickPrecedence) {
 
 /// A path under rotation and non-uniform scale on its parent group and on the path itself.
 constexpr std::string_view kTransformedPathSvg =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
          <g transform="translate(100 50) rotate(30) scale(2 1)">
            <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 L 10 0 L 10 10"
                  fill="none" stroke="black"/>
          </g>
-       </svg>)";
+       </svg>)svg";
 
 /// The same chain as \ref kTransformedPathSvg, applied to a curve whose first anchor has only an
 /// outgoing handle.
 constexpr std::string_view kTransformedCurveSvg =
-    R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
          <g transform="translate(100 50) rotate(30) scale(2 1)">
            <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 C 0 10 10 10 10 0"
                  fill="none" stroke="black"/>
          </g>
-       </svg>)";
+       </svg>)svg";
 
 /// Maps the transformed fixtures' path coordinates into document coordinates, composed from the
 /// fixture attributes independently of the editor.
