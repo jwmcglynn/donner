@@ -22,7 +22,6 @@
 #include "donner/css/CSS.h"
 #include "donner/editor/AttachedNumericStepper.h"
 #include "donner/editor/DisclosureChevron.h"
-#include "donner/editor/EditablePath.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
@@ -517,9 +516,11 @@ bool IsCompoundPath(const svg::SVGElement& element) {
   if (!element.isa<svg::SVGPathElement>()) {
     return false;
   }
-  const std::optional<EditablePath> path =
-      EditablePath::Parse(std::string_view(element.cast<svg::SVGPathElement>().d()));
-  return path.has_value() && path->subpaths().size() > 1u;
+  const std::optional<Path> spline = element.cast<svg::SVGPathElement>().computedSpline();
+  if (!spline.has_value()) {
+    return false;
+  }
+  return std::ranges::count(spline->commands(), Path::Verb::MoveTo, &Path::Command::verb) > 1;
 }
 
 void StrokeRowLabel(const char* label, float rowStartX, const EditorTheme& theme) {

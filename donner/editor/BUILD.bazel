@@ -1099,7 +1099,6 @@ donner_cc_library(
         ":attribute_writeback",
         ":command_queue",
         ":disclosure_chevron",
-        ":editable_path",
         ":editor_app",
         ":editor_icons",
         ":editor_theme",

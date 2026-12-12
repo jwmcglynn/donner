@@ -124,6 +124,27 @@ std::string CanonicalSubpathData(const EditableSubpath& subpath) {
   return data;
 }
 
+/// Whether \p lhs and \p rhs are exactly the same point.
+bool SamePoint(const Vector2d& lhs, const Vector2d& rhs) {
+  return lhs.x == rhs.x && lhs.y == rhs.y;
+}
+
+/// Whether \p lhs and \p rhs hold exactly the same point or are both absent.
+bool SameOptionalPoint(const std::optional<Vector2d>& lhs, const std::optional<Vector2d>& rhs) {
+  return lhs.has_value() == rhs.has_value() && (!lhs.has_value() || SamePoint(*lhs, *rhs));
+}
+
+/// Whether \p subpath still holds exactly the geometry its source text parsed to.
+bool MatchesSource(const EditableSubpath& subpath, const EditableSubpathSource& source) {
+  return subpath.closed == source.closed &&
+         std::ranges::equal(subpath.anchors, source.anchors,
+                            [](const EditableAnchor& lhs, const EditableAnchor& rhs) {
+                              return SamePoint(lhs.point, rhs.point) &&
+                                     SameOptionalPoint(lhs.inHandle, rhs.inHandle) &&
+                                     SameOptionalPoint(lhs.outHandle, rhs.outHandle);
+                            });
+}
+
 /// Splits \p pathData before each moveto command. The first piece also keeps any text before the
 /// first moveto. Path data letters `M` and `m` only ever name a moveto, so no tokenizing is needed.
 std::vector<std::string_view> SplitBeforeMoveTos(std::string_view pathData) {
@@ -141,7 +162,7 @@ std::vector<std::string_view> SplitBeforeMoveTos(std::string_view pathData) {
 
 /// Records each subpath's original text from \p pathData. Leaves the subpaths without a source
 /// when the data does not split into exactly one moveto per subpath, which happens when drawing
-/// continues after a close without a moveto or when consecutive movetos collapse.
+/// continues after a close without a moveto.
 void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath>& subpaths) {
   const std::vector<std::string_view> pieces = SplitBeforeMoveTos(pathData);
   if (subpaths.size() < 2u || pieces.size() != subpaths.size()) {
@@ -153,7 +174,8 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
     const bool relativeMoveTo = i > 0u && text.front() == 'm';
     subpaths[i].source = EditableSubpathSource{
         .text = std::string(text),
-        .canonicalData = CanonicalSubpathData(subpaths[i]),
+        .anchors = subpaths[i].anchors,
+        .closed = subpaths[i].closed,
         .relativeTo =
             relativeMoveTo ? std::make_optional(SubpathEndPoint(subpaths[i - 1u])) : std::nullopt,
     };
@@ -162,14 +184,12 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
 
 /// Whether \p subpath can be written as its original text: it is unchanged, and a relative moveto
 /// at its start still resolves against the same \p previousEnd.
-bool CanReuseSource(const EditableSubpath& subpath, std::string_view canonicalData,
-                    const std::optional<Vector2d>& previousEnd) {
-  if (!subpath.source.has_value() || subpath.source->canonicalData != canonicalData) {
+bool CanReuseSource(const EditableSubpath& subpath, const std::optional<Vector2d>& previousEnd) {
+  if (!subpath.source.has_value() || !MatchesSource(subpath, *subpath.source)) {
     return false;
   }
   const std::optional<Vector2d>& relativeTo = subpath.source->relativeTo;
-  return !relativeTo.has_value() || (previousEnd.has_value() && relativeTo->x == previousEnd->x &&
-                                     relativeTo->y == previousEnd->y);
+  return !relativeTo.has_value() || SameOptionalPoint(relativeTo, previousEnd);
 }
 
 /// Whether \p c separates path data tokens.
@@ -321,11 +341,10 @@ std::string EditablePath::toPathData() const {
     if (subpath.anchors.empty()) {
       continue;
     }
-    const std::string canonicalData = CanonicalSubpathData(subpath);
-    if (CanReuseSource(subpath, canonicalData, previousEnd)) {
+    if (CanReuseSource(subpath, previousEnd)) {
       AppendSeparated(subpath.source->text, result);
     } else {
-      AppendSeparated(canonicalData, result);
+      AppendSeparated(CanonicalSubpathData(subpath), result);
     }
     previousEnd = SubpathEndPoint(subpath);
   }

@@ -23,7 +23,7 @@ namespace donner::editor {
 namespace {
 
 // Close the contour when a click lands within this many logical (screen)
-// pixels of the first anchor. Matches the v0.8 Pen tool quality bar.
+// pixels of the first anchor.
 constexpr double kClosePointScreenTolerance = 6.0;
 
 // Anchor/control-point hit tolerance in logical (screen) pixels - slightly
@@ -69,10 +69,12 @@ EditablePathHitParams PointHitParams(const Transform2d& documentFromLocal,
 
 /// Whether pointer positions can be mapped back through \p documentFromLocal.
 bool IsInvertible(const Transform2d& documentFromLocal) {
-  const Transform2d localFromDocument = documentFromLocal.inverse();
-  return documentFromLocal.determinant() != 0.0 &&
-         std::ranges::all_of(localFromDocument.data,
-                             [](double value) { return std::isfinite(value); });
+  const auto allFinite = [](const Transform2d& transform) {
+    return std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+  };
+  const double determinant = documentFromLocal.determinant();
+  return determinant != 0.0 && std::isfinite(determinant) && allFinite(documentFromLocal) &&
+         allFinite(documentFromLocal.inverse());
 }
 
 /// Maps the user space of \p parent's children into document space.
@@ -530,8 +532,7 @@ std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorA
   // each resolve the selected element's EntityHandle, a raw ECS access. The live
   // editor keeps the document in ThreadingMode::ConcurrentDom, which requires the
   // calling thread to hold an access scope keyed to that element's own document
-  // state; without it SVGElement's scoped-access release assert aborts the editor
-  // (the crash the user hit when clicking the Pen tool with a path selected).
+  // state; without it SVGElement's scoped-access release assert aborts the editor.
   // Scope the whole inspection off the selected element itself, with the write
   // scope the transform query needs (the OverlayRenderer idiom).
   const svg::SVGElement element = selection.front();

@@ -84,9 +84,10 @@ struct EditableSubpathSource {
   /// The subpath's original path data, from its moveto up to the next subpath's moveto. It keeps
   /// the separators after the subpath, and for the first subpath any leading whitespace.
   std::string text;
-  /// The canonical serialization of the geometry \ref text produced, compared against the
-  /// subpath's current canonical serialization to tell whether it was edited.
-  std::string canonicalData;
+  /// The anchors \ref text parsed to, compared exactly against the subpath's current anchors to
+  /// tell whether it was edited.
+  std::vector<EditableAnchor> anchors;
+  bool closed = false;  //!< Whether \ref text closed the subpath.
   /// For text that starts with a relative moveto, the end point of the previous subpath that the
   /// moveto is relative to. The text is reused only while that end point is unchanged.
   std::optional<Vector2d> relativeTo;
