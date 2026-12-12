@@ -5,13 +5,16 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/tests/RunfileGate.h"
@@ -33,6 +36,13 @@ namespace donner::editor::mcp {
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
   static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
+  static ShapeTool& rectangleTool(EditorControlSession& session) { return session.rectangleTool_; }
+  static void replayMouseDown(EditorControlSession& session, const Vector2d& point) {
+    session.replayMouseDown(point, MouseModifiers{});
+  }
+  static void replayMouseUp(EditorControlSession& session, const Vector2d& point) {
+    session.replayMouseUp(point);
+  }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
   }
@@ -513,6 +523,76 @@ TEST(EditorControlSessionTest, PointerGestureDrawsShapesWithTheShapeTools) {
     ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
     EXPECT_EQ(SessionSource(session), sourceBefore) << "one undo step removes the whole shape";
   }
+}
+
+/// An empty 80x80 document for the shape and pen tool tests.
+constexpr std::string_view kEmptyShapeScene =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"/>)svg";
+
+// A gesture has no later frame, so a release that finds the document held by another thread
+// waits for it within the call and still leaves the finished shape with its undo step.
+TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
+  EditorControlSession session;
+  ASSERT_TRUE(session
+                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                                   {"canvas_width", 80},
+                                                   {"canvas_height", 80},
+                                                   {"render_after_load", false}})
+                  .body.value("ok", false));
+  ASSERT_TRUE(session.handleToolCall("set_active_tool", json{{"tool", "rectangle"}})
+                  .body.value("ok", false));
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  svg::SVGDocument& document = app.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  EditorControlSessionTestAccess::replayMouseDown(session, Vector2d(10, 10));
+
+  std::promise<void> held;
+  std::thread reader([&document, &held] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    held.set_value();
+    // The release must wait for this reader, which lets go on its own.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  });
+  held.get_future().wait();
+  EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30));
+  const bool releasedInCall =
+      !EditorControlSessionTestAccess::rectangleTool(session).hasActiveDrag();
+  reader.join();
+  (void)app.flushFrame();
+
+  EXPECT_TRUE(releasedInCall) << "nothing would retry a release left pending";
+  EXPECT_THAT(
+      std::string(document.source()),
+      testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// Undo while a pen draft is open finishes the draft first, so the undo removes the whole path.
+TEST(EditorControlSessionTest, HistoryUndoFinishesAnOpenPenDraftFirst) {
+  EditorControlSession session;
+  ASSERT_TRUE(session
+                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                                   {"canvas_width", 80},
+                                                   {"canvas_height", 80},
+                                                   {"render_after_load", false}})
+                  .body.value("ok", false));
+  const std::string before = SessionSource(session);
+  const ToolCallResult pen = session.handleToolCall(
+      "pen_path",
+      json{
+          {"points", json::array({json{{"x", 10.0}, {"y", 10.0}}, json{{"x", 70.0}, {"y", 10.0}}})},
+          {"commit_open", false},
+          {"render_after_path", false}});
+  ASSERT_TRUE(pen.body.value("ok", false)) << pen.body.dump(2);
+  ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+
+  const ToolCallResult undo =
+      session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
+  ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+
+  EXPECT_TRUE(undo.body.value("applied", false));
+  EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+  EXPECT_EQ(SessionSource(session), before);
 }
 
 TEST(EditorControlSessionTest, LayerCommandAddsALayerAboveTheSelectorsLayer) {

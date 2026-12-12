@@ -1511,6 +1511,12 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
 void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
   if (Tool* tool = genericReplayTool()) {
     tool->onMouseUp(app_, documentPoint);
+    // A release that found the document held stays pending for a later frame, and automation
+    // has none, so finish it here. That waits for the reader, which holds the document for at
+    // most one render; retrying instead could still give up with the shape half drawn.
+    if (tool->hasActiveDrag() && tool->finishDraft(app_)) {
+      (void)app_.flushFrame();
+    }
   } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseUp(app_, documentPoint);
   } else if (activeReplayTool_ == ToolId::Text) {
