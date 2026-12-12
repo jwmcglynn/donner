@@ -1823,17 +1823,34 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
 }
 
 /// Whether artwork added to \p layer would be editable and painted: neither \p layer nor an
-/// ancestor is locked, and \p layer is not `display: none` or hidden by `visibility`, which new
-/// children inherit.
+/// ancestor is locked or fully transparent, and \p layer is not `display: none` or hidden by
+/// `visibility`, which new children inherit.
 bool AcceptsNewArtwork(const svg::SVGElement& layer) {
   if (IsLocked(layer)) {
     return false;
   }
   return layer.withWriteAccess([&layer](svg::DocumentWriteAccess&, EntityHandle) {
     const svg::PropertyRegistry& style = layer.getComputedStyle();
-    return style.display.getOr(svg::Display::Inline) != svg::Display::None &&
-           style.visibility.getOr(svg::Visibility::Visible) == svg::Visibility::Visible;
+    if (style.display.getOr(svg::Display::Inline) == svg::Display::None ||
+        style.visibility.getOr(svg::Visibility::Visible) != svg::Visibility::Visible) {
+      return false;
+    }
+    // Opacity is not inherited, but a transparent ancestor still hides everything inside it.
+    for (std::optional<svg::SVGElement> element = layer; element.has_value();
+         element = element->parentElement()) {
+      if (element->getComputedStyle().opacity.getOr(1.0) <= 0.0) {
+        return false;
+      }
+    }
+    return true;
   });
+}
+
+/// Whether \p element can hold drawn artwork as children.
+bool IsArtworkContainerType(const svg::SVGElement& element) {
+  const std::optional<svg::ElementType> type = element.tryType();
+  return type == svg::ElementType::G || type == svg::ElementType::Symbol ||
+         type == svg::ElementType::SVG;
 }
 
 /// The container new artwork goes into when no group is being edited in isolation. When \p selected
@@ -2220,33 +2237,46 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
   return layer;
 }
 
+svg::SVGElement EditorApp::insertionContainer() const {
+  if (editingScope_.has_value()) {
+    return *editingScope_;
+  }
+  const std::optional<svg::SVGElement> selected =
+      selection_.empty() ? std::nullopt : std::make_optional(selection_.front());
+  return ArtworkContainer(document_.document().svgElement(), selected);
+}
+
 std::optional<InsertionTarget> EditorApp::insertionTarget() const {
   if (!document_.hasDocument()) {
     return std::nullopt;
   }
-  const svg::SVGElement root = document_.document().svgElement();
-  const std::optional<svg::SVGElement> selected =
-      selection_.empty() ? std::nullopt : std::make_optional(selection_.front());
-  const svg::SVGElement parent =
-      editingScope_.has_value() ? *editingScope_ : ArtworkContainer(root, selected);
-  if (IsLocked(parent)) {
+  const svg::SVGElement parent = insertionContainer();
+  // A shared definition is edited through its instance, so only its kind and lock matter; an
+  // isolated group must also be painted, as a layer must.
+  const bool accepted =
+      focusedUse_.has_value()
+          ? !IsLocked(parent) && IsArtworkContainerType(parent)
+          : (editingScope_.has_value() ? AcceptsNewArtwork(parent) : !IsLocked(parent));
+  if (!accepted) {
     return std::nullopt;
   }
 
   InsertionTarget target{.parent = parent, .referenceElement = std::nullopt};
-  if (selected.has_value()) {
-    if (const std::optional<svg::SVGElement> holder = ScopeChildHolding(*selected, parent)) {
+  if (!selection_.empty()) {
+    if (const std::optional<svg::SVGElement> holder =
+            ScopeChildHolding(selection_.front(), parent)) {
       target.referenceElement = holder->nextSibling();
     }
   }
   // Write access, not read access: `elementFromWorld` takes write access itself to lay out, and a
-  // nested write scope may not upgrade a read scope.
-  target.documentFromParent =
-      parent.withWriteAccess([&parent](svg::DocumentWriteAccess&, EntityHandle) {
-        return parent.isa<svg::SVGGraphicsElement>()
-                   ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
-                   : Transform2d();
-      });
+  // nested write scope may not upgrade a read scope. Inside a shared definition, the focused
+  // instance's placement maps the definition onto the canvas.
+  target.documentFromParent = parent.withWriteAccess([&parent](svg::DocumentWriteAccess&,
+                                                               EntityHandle) {
+    return parent.isa<svg::SVGGraphicsElement>()
+               ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
+               : Transform2d();
+  }) * focusedInstanceFromSource_;
   const double determinant = target.documentFromParent.determinant();
   if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
     return std::nullopt;

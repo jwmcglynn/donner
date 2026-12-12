@@ -551,20 +551,27 @@ public:
   [[nodiscard]] const ActivePaintStyle& activePaintStyle() const { return activePaintStyle_; }
 
   /**
-   * Where a newly created element goes. The container is the group being edited in isolation;
+   * Where a newly created element goes. The container is the group being edited in isolation, or
+   * the shared definition (or a group inside it) being edited through a `<use>` instance;
    * otherwise the layer (a `<g>` child of the root) that holds the first selected element, or the
    * root when that element sits directly in the root; otherwise the topmost layer that is neither
-   * locked nor hidden; otherwise the root. Within the container,
-   * the element goes directly above, in paint order, the container child holding the first selected
-   * element, or on top of the container when the selection is not inside it.
+   * locked nor hidden; otherwise the root. Within the container, the element goes directly above,
+   * in paint order, the container child holding the first selected element, or on top of the
+   * container when the selection is not inside it.
    *
-   * A layer is skipped when it, or the root, is locked, or when it is not painted (`display: none`
-   * or a hidden `visibility`), so new artwork always appears where it was drawn.
+   * A layer is skipped when it, or the root, is locked, or when it is not painted (`display: none`,
+   * a hidden `visibility` or zero `opacity`), so new artwork always appears where it was drawn.
+   * Inside a shared definition the target's transform includes the focused instance's placement.
    *
-   * @return The target, or \c std::nullopt when there is no document, the chosen container is
-   *   locked, or its user space collapses to a line or point in document space.
+   * @return The target, or \c std::nullopt when there is no document; when the chosen container
+   *   is locked, is an isolated group that is not painted, or is a shared definition that cannot
+   *   hold children; or when its user space collapses to a line or point in document space.
    */
   [[nodiscard]] std::optional<InsertionTarget> insertionTarget() const;
+
+  /// The container \ref insertionTarget considers, whether or not it accepts new artwork, so a
+  /// refusal can point at it. Requires a document.
+  [[nodiscard]] svg::SVGElement insertionContainer() const;
 
   /**
    * Set the active fill attribute for newly-created elements.

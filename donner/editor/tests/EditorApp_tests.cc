@@ -4932,6 +4932,59 @@ TEST(EditorAppTest, InsertionTargetRefusesALockedRootAndADegenerateLayer) {
       << "a layer that collapses to a point has no user space to draw in";
 }
 
+// Editing a `<use>` definition in place draws into the definition, and the target's transform
+// carries the instance placement, so new artwork lands under the pointer on the instance.
+TEST(EditorAppTest, InsertionTargetInUseEditMapsThroughTheInstance) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="definition" transform="translate(5 0)"><rect id="r" width="10" height="10"/></g></defs>
+      <use id="instance" href="#definition" x="30" y="40"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  const std::optional<InsertionTarget> target = app.insertionTarget();
+
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(target->parent.id().str(), "definition");
+  EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(1, 2)), Vector2Near(36, 42));
+}
+
+// The definition of a `<use>` that names a single shape cannot take children.
+TEST(EditorAppTest, InsertionTargetRefusesAUseDefinitionThatIsNotAContainer) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <defs><rect id="definition" width="10" height="10"/></defs>
+      <use id="instance" href="#definition" x="30" y="40"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  EXPECT_FALSE(app.insertionTarget().has_value());
+}
+
+// New artwork never goes into a layer or an isolated group whose content would not be seen.
+TEST(EditorAppTest, InsertionTargetSkipsInvisibleContainers) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <g id="back"/>
+      <g id="transparent" opacity="0"/>
+    </svg>)svg"));
+  std::optional<InsertionTarget> target = app.insertionTarget();
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(target->parent.id().str(), "back") << "a fully transparent layer is skipped";
+
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <g id="hidden" visibility="hidden"><g id="inner"/></g>
+    </svg>)svg"));
+  const auto inner = app.document().document().querySelector("#inner");
+  ASSERT_THAT(inner, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterGroupEdit(*inner));
+  EXPECT_FALSE(app.insertionTarget().has_value()) << "an isolated group that is not painted";
+}
+
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {
   EditorApp app;
   EXPECT_FALSE(app.insertionTarget().has_value());
