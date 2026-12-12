@@ -2210,8 +2210,7 @@ TEST_F(PenCompoundPathTest, ResumedEarlierSubpathTakesRemovalsAndClosesAsOneUndo
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
   EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse()) << "clicking the first anchor closes";
-  EXPECT_THAT(std::string(path().d()),
-              ::testing::Eq("M 0 0 L 10 0 L 10 20 Z M 30 30 L 40 30"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 L 10 20 Z M 30 30 L 40 30"));
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
   app.undo();
   (void)app.flushFrame();
