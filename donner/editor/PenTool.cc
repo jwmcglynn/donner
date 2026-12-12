@@ -15,6 +15,7 @@
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGSVGElement.h"
 
 namespace donner::editor {
@@ -58,12 +59,28 @@ bool PreviewPointFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
 }
 
-/// Hit-test parameters for the pen's path chrome. The pen treats path coordinates as document
-/// coordinates, so the element's own transform is not applied.
-EditablePathHitParams PointHitParams(const MouseModifiers& modifiers) {
-  return EditablePathHitParams{.documentFromLocal = Transform2d(),
+/// Hit-test parameters for path chrome that \p documentFromLocal places in the document.
+EditablePathHitParams PointHitParams(const Transform2d& documentFromLocal,
+                                     const MouseModifiers& modifiers) {
+  return EditablePathHitParams{.documentFromLocal = documentFromLocal,
                                .pixelsPerDocUnit = modifiers.pixelsPerDocUnit,
                                .tolerancePixels = kPointHitScreenTolerance};
+}
+
+/// Whether pointer positions can be mapped back through \p documentFromLocal.
+bool IsInvertible(const Transform2d& documentFromLocal) {
+  const Transform2d localFromDocument = documentFromLocal.inverse();
+  return documentFromLocal.determinant() != 0.0 &&
+         std::ranges::all_of(localFromDocument.data, [](double value) { return std::isfinite(value); });
+}
+
+/// Maps the user space of \p parent's children into document space.
+Transform2d DocumentFromChildrenOf(const svg::SVGElement& parent) {
+  return parent.withWriteAccess([&parent](svg::DocumentWriteAccess&, EntityHandle) {
+    return parent.isa<svg::SVGGraphicsElement>()
+               ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
+               : Transform2d();
+  });
 }
 
 }  // namespace
@@ -77,88 +94,15 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
 
   flushPendingDrag(editor);
   dragPressDocumentPoint_ = documentPoint;
-  const EditablePathHitParams hitParams = PointHitParams(modifiers);
-
   if (activePath_.has_value()) {
-    // Close-path wins over point editing for the first anchor - unless
-    // Cmd/Ctrl explicitly restricts the gesture to point editing.
-    if (!modifiers.command && shouldCloseAt(documentPoint, modifiers)) {
-      closePath(editor, documentPoint, hitParams.toleranceDocument());
-      return;
-    }
-
-    if (std::optional<EditablePointHit> hit = draft_.hitTestPoints(documentPoint, hitParams)) {
-      beginPointDrag(*hit);
-      // Alt/Option-click (no drag) on any anchor toggles corner/smooth;
-      // otherwise a click (no drag) on the draft's last anchor retracts its
-      // outgoing handle. Both resolve on mouse-up if no movement happened.
-      pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
-      pendingRetractLastAnchor_ = !pendingConvertAnchor_ && !editingExistingPath_ &&
-                                  hit->part == EditablePathPart::Anchor &&
-                                  hit->anchor.anchor + 1u == contour().anchors.size();
-      return;
-    }
-
-    if (modifiers.command) {
-      return;  // Point-edit only: a miss never places an anchor.
-    }
-
-    if (std::optional<EditableSegmentHit> segmentHit =
-            draft_.hitTestSegments(documentPoint, hitParams)) {
-      // Clicking ON an existing segment inserts an anchor at the hit point,
-      // splitting the segment without changing the rendered shape.
-      const EditableAnchorRef inserted = draft_.insertAnchor(*segmentHit);
-      rebuildActivePathData();
-      commitActivePathData(editor);
-      beginPointDrag(EditablePointHit{.anchor = inserted});
-      return;
-    }
-
-    appendLine(editor, constrainedPoint(documentPoint, modifiers));
+    pressOnDraft(editor, documentPoint, modifiers);
     return;
   }
 
-  if (std::optional<EditablePath> selectedPath = stateForSelectedPath(editor);
-      selectedPath.has_value()) {
-    // §concurrent-dom: `cast<SVGPathElement>()` resolves the selected
-    // element's EntityHandle, a raw ECS read. The live editor keeps the
-    // document in ThreadingMode::ConcurrentDom, which requires the calling
-    // thread to hold a read-access scope keyed to that element's own document
-    // state; without it SVGElement's scoped-access release assert aborts the
-    // editor. Scope the read off the selected element itself (the same idiom
-    // SelectTool uses) so the access marker matches the entity being resolved.
-    const svg::SVGElement selectedElement = editor.selectedElements().front();
-    const svg::SVGPathElement pathElement =
-        selectedElement.withReadAccess([&selectedElement](svg::DocumentReadAccess&, EntityHandle) {
-          return selectedElement.cast<svg::SVGPathElement>();
-        });
-
-    if (std::optional<EditablePointHit> hit =
-            selectedPath->hitTestPoints(documentPoint, hitParams)) {
-      beginEditingSelectedPath(editor, pathElement, std::move(*selectedPath));
-      beginPointDrag(*hit);
-      // Alt/Option-click (no drag) toggles corner/smooth; a plain click (no
-      // drag) on the open endpoint resumes drafting from it.
-      pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
-      pendingResumeDraft_ = !pendingConvertAnchor_ && !contour().closed && !modifiers.command &&
-                            hit->part == EditablePathPart::Anchor &&
-                            hit->anchor.anchor + 1u == contour().anchors.size();
-      return;
-    }
-
-    if (!modifiers.command) {
-      if (std::optional<EditableSegmentHit> segmentHit =
-              selectedPath->hitTestSegments(documentPoint, hitParams)) {
-        // Clicking ON a segment of the selected committed path inserts an
-        // anchor at the hit point as a self-contained point-edit session.
-        beginEditingSelectedPath(editor, pathElement, std::move(*selectedPath));
-        const EditableAnchorRef inserted = draft_.insertAnchor(*segmentHit);
-        rebuildActivePathData();
-        commitActivePathData(editor);
-        beginPointDrag(EditablePointHit{.anchor = inserted});
-        return;
-      }
-    }
+  if (std::optional<SelectedPath> selected = stateForSelectedPath(editor);
+      selected.has_value() &&
+      pressOnSelectedPath(editor, std::move(*selected), documentPoint, modifiers)) {
+    return;
   }
 
   if (modifiers.command) {
@@ -170,6 +114,104 @@ void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
   // resumes drafting it, so a just-committed path is never extended by an
   // unrelated click.
   startNewPath(editor, documentPoint);
+}
+
+void PenTool::pressOnDraft(EditorApp& editor, const Vector2d& documentPoint,
+                           const MouseModifiers& modifiers) {
+  const EditablePathHitParams hitParams = draftHitParams(modifiers);
+  // Close-path wins over point editing for the first anchor - unless
+  // Cmd/Ctrl explicitly restricts the gesture to point editing.
+  if (!modifiers.command && shouldCloseAt(documentPoint, modifiers)) {
+    closePath(editor, documentPoint, hitParams.toleranceDocument());
+    return;
+  }
+
+  if (std::optional<EditablePointHit> hit = draft_.hitTestPoints(documentPoint, hitParams)) {
+    beginPointDrag(*hit);
+    // Alt/Option-click (no drag) on any anchor toggles corner/smooth;
+    // otherwise a click (no drag) on the draft's last anchor retracts its
+    // outgoing handle. Both resolve on mouse-up if no movement happened.
+    pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
+    pendingRetractLastAnchor_ =
+        !pendingConvertAnchor_ && !editingExistingPath_ && isLastAnchorOfActiveSubpath(*hit);
+    return;
+  }
+
+  if (modifiers.command) {
+    return;  // Point-edit only: a miss never places an anchor.
+  }
+
+  if (std::optional<EditableSegmentHit> segmentHit =
+          draft_.hitTestSegments(documentPoint, hitParams)) {
+    // Clicking ON an existing segment inserts an anchor at the hit point,
+    // splitting the segment without changing the rendered shape.
+    insertAnchorAndDrag(editor, *segmentHit);
+    return;
+  }
+
+  appendLine(editor, toLocal(constrainedPoint(documentPoint, modifiers)));
+}
+
+bool PenTool::pressOnSelectedPath(EditorApp& editor, SelectedPath selected,
+                                  const Vector2d& documentPoint,
+                                  const MouseModifiers& modifiers) {
+  const EditablePathHitParams hitParams = PointHitParams(selected.documentFromLocal, modifiers);
+  if (std::optional<EditablePointHit> hit = selected.path.hitTestPoints(documentPoint, hitParams)) {
+    beginEditingSelectedPath(editor, std::move(selected), hit->anchor.subpath);
+    beginPointDrag(*hit);
+    // Alt/Option-click (no drag) toggles corner/smooth; a plain click (no
+    // drag) on an open subpath's end resumes drafting from it.
+    pendingConvertAnchor_ = modifiers.option && hit->part == EditablePathPart::Anchor;
+    pendingResumeDraft_ = !pendingConvertAnchor_ && !contour().closed && !modifiers.command &&
+                          isLastAnchorOfActiveSubpath(*hit);
+    return true;
+  }
+
+  if (modifiers.command) {
+    return false;
+  }
+
+  const std::optional<EditableSegmentHit> segmentHit =
+      selected.path.hitTestSegments(documentPoint, hitParams);
+  if (!segmentHit.has_value()) {
+    return false;
+  }
+  // Clicking ON a segment of the selected committed path inserts an anchor at
+  // the hit point as a self-contained point-edit session.
+  beginEditingSelectedPath(editor, std::move(selected), segmentHit->from.subpath);
+  insertAnchorAndDrag(editor, *segmentHit);
+  return true;
+}
+
+void PenTool::insertAnchorAndDrag(EditorApp& editor, const EditableSegmentHit& hit) {
+  const EditableAnchorRef inserted = draft_.insertAnchor(hit);
+  rebuildActivePathData();
+  commitActivePathData(editor);
+  beginPointDrag(EditablePointHit{.anchor = inserted});
+}
+
+bool PenTool::isLastAnchorOfActiveSubpath(const EditablePointHit& hit) const {
+  return hit.part == EditablePathPart::Anchor && hit.anchor.subpath == activeSubpath_ &&
+         hit.anchor.anchor + 1u == contour().anchors.size();
+}
+
+void PenTool::setDocumentFromLocal(const Transform2d& documentFromLocal) {
+  documentFromLocal_ = documentFromLocal;
+  // An exact identity keeps untransformed paths free of inverse round-off.
+  localFromDocument_ =
+      documentFromLocal.isIdentity() ? Transform2d() : documentFromLocal.inverse();
+}
+
+Vector2d PenTool::toLocal(const Vector2d& documentPoint) const {
+  return localFromDocument_.transformPosition(documentPoint);
+}
+
+Vector2d PenTool::toDocument(const Vector2d& point) const {
+  return documentFromLocal_.transformPosition(point);
+}
+
+EditablePathHitParams PenTool::draftHitParams(const MouseModifiers& modifiers) const {
+  return PointHitParams(documentFromLocal_, modifiers);
 }
 
 EditablePath PenTool::EmptyDraft() {
@@ -185,15 +227,17 @@ PenTool::DragMode PenTool::DragModeFor(EditablePathPart part) {
   return DragMode::None;
 }
 
-void PenTool::beginEditingSelectedPath(EditorApp& editor, const svg::SVGPathElement& pathElement,
-                                       EditablePath path) {
+void PenTool::beginEditingSelectedPath(EditorApp& editor, SelectedPath selected,
+                                       std::size_t subpath) {
   // The point-edit session finalizes into one undoable command on mouse-up.
   beginPenSession(editor);
-  activePath_ = pathElement;
-  sessionUndoAnchor_ = pathElement;
+  activePath_ = selected.element;
+  sessionUndoAnchor_ = selected.element;
   sessionCreatedPath_ = false;
   editingExistingPath_ = true;
-  draft_ = std::move(path);
+  draft_ = std::move(selected.path);
+  activeSubpath_ = subpath;
+  setDocumentFromLocal(selected.documentFromLocal);
   startPoint_ = contour().anchors.front().point;
   currentPoint_ = contour().anchors.back().point;
   rebuildActivePathData();
@@ -294,8 +338,9 @@ void PenTool::appendPreviewSegment(PathBuilder& builder, const EditableAnchor& p
   }
 }
 
-void PenTool::appendPreviewClosingSegment(PathBuilder& builder) const {
-  const std::vector<EditableAnchor>& anchors = contour().anchors;
+void PenTool::appendPreviewClosingSegment(PathBuilder& builder,
+                                          const EditableSubpath& subpath) const {
+  const std::vector<EditableAnchor>& anchors = subpath.anchors;
   if (anchors.size() > 1 && EditablePath::IsCubicSegment(anchors.back(), anchors.front())) {
     ++previewWork_;
     appendPreviewSegment(builder, anchors.back(), anchors.front());
@@ -312,30 +357,46 @@ std::shared_ptr<const Path> PenTool::previewPath() const {
   }
   previewDirty_ = false;
   previewGeometry_.reset();
-  const std::vector<EditableAnchor>& anchors = contour().anchors;
-  if (anchors.empty() || anchors.size() > kMaximumPreviewPoints) {
+  std::size_t anchorCount = 0;
+  for (const EditableSubpath& subpath : draft_.subpaths()) {
+    anchorCount += subpath.anchors.size();
+  }
+  if (anchorCount == 0u || anchorCount > kMaximumPreviewPoints) {
     return nullptr;
   }
   PathBuilder builder(kMaximumPreviewPoints);
+  for (const EditableSubpath& subpath : draft_.subpaths()) {
+    if (!appendPreviewSubpath(builder, subpath)) {
+      return nullptr;
+    }
+  }
+  if (!builder.exceededMaximumPoints()) {
+    previewGeometry_ = std::make_shared<const Path>(builder.build());
+  }
+  return previewGeometry_;
+}
+
+bool PenTool::appendPreviewSubpath(PathBuilder& builder, const EditableSubpath& subpath) const {
+  const std::vector<EditableAnchor>& anchors = subpath.anchors;
+  if (anchors.empty()) {
+    return true;
+  }
   ++previewWork_;
   if (!PreviewPointFinite(anchors.front().point)) {
-    return nullptr;
+    return false;
   }
   builder.moveTo(anchors.front().point);
   for (std::size_t i = 1; i < anchors.size(); ++i) {
     ++previewWork_;
     appendPreviewSegment(builder, anchors[i - 1], anchors[i]);
     if (builder.exceededMaximumPoints()) {
-      return nullptr;
+      return false;
     }
   }
-  if (contour().closed) {
-    appendPreviewClosingSegment(builder);
+  if (subpath.closed) {
+    appendPreviewClosingSegment(builder, subpath);
   }
-  if (!builder.exceededMaximumPoints()) {
-    previewGeometry_ = std::make_shared<const Path>(builder.build());
-  }
-  return previewGeometry_;
+  return true;
 }
 
 void PenTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
@@ -432,6 +493,8 @@ void PenTool::cancel(EditorApp& editor) {
 void PenTool::cancel() {
   activePath_.reset();
   draft_ = EmptyDraft();
+  activeSubpath_ = 0;
+  setDocumentFromLocal(Transform2d());
   startPoint_ = Vector2d::Zero();
   currentPoint_ = Vector2d::Zero();
   activePathData_.clear();
@@ -458,38 +521,39 @@ void PenTool::cancel() {
   sessionCreatedPath_ = false;
 }
 
-std::optional<EditablePath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
-  const std::vector<svg::SVGElement>& selected = editor.selectedElements();
-  if (selected.empty()) {
+std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
+  const std::vector<svg::SVGElement>& selection = editor.selectedElements();
+  if (selection.size() != 1u) {
     return std::nullopt;
   }
 
-  // §concurrent-dom: `isa`, `cast`, and `SVGPathElement::d()` each resolve the
-  // selected element's EntityHandle, a raw ECS read. The live editor keeps the
-  // document in ThreadingMode::ConcurrentDom, which requires the calling thread
-  // to hold a read-access scope keyed to that element's own document state;
-  // without it SVGElement's scoped-access release assert aborts the editor (the
-  // crash the user hit when clicking the Pen tool with a path selected). Scope
-  // the whole inspection off the selected element itself (the same idiom
-  // SelectTool uses) so the access marker matches the entity being resolved.
-  const std::optional<std::string> pathData = selected.front().withReadAccess(
-      [&selected](svg::DocumentReadAccess&, EntityHandle) -> std::optional<std::string> {
-        if (selected.size() != 1u || !selected.front().isa<svg::SVGPathElement>()) {
+  // §concurrent-dom: `isa`, `cast`, `SVGPathElement::d()` and `elementFromWorld()`
+  // each resolve the selected element's EntityHandle, a raw ECS access. The live
+  // editor keeps the document in ThreadingMode::ConcurrentDom, which requires the
+  // calling thread to hold an access scope keyed to that element's own document
+  // state; without it SVGElement's scoped-access release assert aborts the editor
+  // (the crash the user hit when clicking the Pen tool with a path selected).
+  // Scope the whole inspection off the selected element itself, with the write
+  // scope the transform query needs (the OverlayRenderer idiom).
+  const svg::SVGElement element = selection.front();
+  std::optional<SelectedPath> selected = element.withWriteAccess(
+      [&element](svg::DocumentWriteAccess&, EntityHandle) -> std::optional<SelectedPath> {
+        if (!element.isa<svg::SVGPathElement>()) {
           return std::nullopt;
         }
-        const svg::SVGPathElement pathElement = selected.front().cast<svg::SVGPathElement>();
-        return std::string(std::string_view(pathElement.d()));
+        const svg::SVGPathElement pathElement = element.cast<svg::SVGPathElement>();
+        std::optional<EditablePath> path = EditablePath::Parse(std::string_view(pathElement.d()));
+        if (!path.has_value()) {
+          return std::nullopt;
+        }
+        return SelectedPath{.element = pathElement,
+                            .path = std::move(*path),
+                            .documentFromLocal = pathElement.elementFromWorld()};
       });
-  if (!pathData.has_value()) {
+  if (!selected.has_value() || !IsInvertible(selected->documentFromLocal)) {
     return std::nullopt;
   }
-
-  // Only single-subpath paths are editable with the pen.
-  std::optional<EditablePath> path = EditablePath::Parse(*pathData);
-  if (!path.has_value() || path->subpaths().size() != 1u) {
-    return std::nullopt;
-  }
-  return path;
+  return selected;
 }
 
 Vector2d PenTool::constrainedPoint(const Vector2d& documentPoint,
@@ -498,7 +562,7 @@ Vector2d PenTool::constrainedPoint(const Vector2d& documentPoint,
     return documentPoint;
   }
 
-  return ConstrainTo45Degrees(currentPoint_, documentPoint);
+  return ConstrainTo45Degrees(toDocument(currentPoint_), documentPoint);
 }
 
 bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers& modifiers) const {
@@ -508,21 +572,31 @@ bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers&
 
   const double pixelsPerDocUnit = std::max(modifiers.pixelsPerDocUnit, 0.000001);
   const double toleranceDoc = kClosePointScreenTolerance / pixelsPerDocUnit;
+  const Vector2d startDocument = toDocument(startPoint_);
   const double distance =
-      std::hypot(documentPoint.x - startPoint_.x, documentPoint.y - startPoint_.y);
+      std::hypot(documentPoint.x - startDocument.x, documentPoint.y - startDocument.y);
   return distance <= toleranceDoc;
 }
 
 void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
+  svg::SVGDocument& document = editor.document().document();
+  svg::SVGElement parent = document.svgElement();
+  const Transform2d documentFromParent = DocumentFromChildrenOf(parent);
+  if (!IsInvertible(documentFromParent)) {
+    return;
+  }
+
   // Capture the source baseline BEFORE queueing the first insert so the whole
   // pen session can later collapse into one undoable command.
   beginPenSession(editor);
   editor.rememberSelectionPaint();
 
-  svg::SVGDocument& document = editor.document().document();
   svg::SVGPathElement path = svg::SVGPathElement::Create(document);
   draft_ = EmptyDraft();
-  contour().anchors.push_back(EditableAnchor{.point = documentPoint});
+  activeSubpath_ = 0;
+  setDocumentFromLocal(documentFromParent);
+  const Vector2d point = toLocal(documentPoint);
+  contour().anchors.push_back(EditableAnchor{.point = point});
   rebuildActivePathData();
   path.setAttribute("d", activePathData());
   const ActivePaintStyle& paintStyle = editor.activePaintStyle();
@@ -534,14 +608,13 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
                     "fill: " + paintStyle.fill + "; stroke: " + paintStyle.stroke +
                         "; stroke-width: " + std::string(paintStyle.strokeWidth.toRcString()));
 
-  startPoint_ = documentPoint;
-  currentPoint_ = documentPoint;
+  startPoint_ = point;
+  currentPoint_ = point;
   activePath_ = path;
   sessionUndoAnchor_ = path;
   sessionCreatedPath_ = true;
   beginDragLastAnchor();
 
-  svg::SVGElement parent = document.svgElement();
   editor.applyMutation(EditorCommand::InsertElementCommand(parent, path));
   editor.setSelection(path);
 }
@@ -565,7 +638,8 @@ void PenTool::beginDragLastAnchor() {
   const std::size_t anchorCount = contour().anchors.size();
   dragMode_ = anchorCount == 0u ? DragMode::None : DragMode::NewAnchorHandles;
   draggedAnchorChanged_ = false;
-  dragAnchor_ = EditableAnchorRef{.anchor = anchorCount == 0u ? 0u : anchorCount - 1u};
+  dragAnchor_ = EditableAnchorRef{.subpath = activeSubpath_,
+                                  .anchor = anchorCount == 0u ? 0u : anchorCount - 1u};
 }
 
 bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymmetry,
@@ -583,8 +657,8 @@ bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymme
   }
 
   EditableAnchor& anchor = draft_.anchor(dragAnchor_);
-  const Vector2d target =
-      constrainAngle ? ConstrainTo45Degrees(anchor.point, documentPoint) : documentPoint;
+  const Vector2d target = toLocal(
+      constrainAngle ? ConstrainTo45Degrees(toDocument(anchor.point), documentPoint) : documentPoint);
   const Vector2d delta = target - anchor.point;
   if (std::hypot(delta.x, delta.y) <= 1e-9) {
     return false;
@@ -631,14 +705,16 @@ bool PenTool::updatePointDrag(const Vector2d& documentPoint, const MouseModifier
 
   bool changed = false;
   if (dragMode_ == DragMode::MoveAnchor) {
-    const Vector2d target = modifiers.shift
-                                ? ConstrainTo45Degrees(dragStartAnchor_.point, documentPoint)
-                                : documentPoint;
+    const Vector2d target =
+        toLocal(modifiers.shift ? ConstrainTo45Degrees(toDocument(dragStartAnchor_.point),
+                                                       documentPoint)
+                                : documentPoint);
     changed = draft_.moveAnchor(dragAnchor_, dragStartAnchor_, target - dragStartAnchor_.point);
   } else {
     const Vector2d anchorPoint = draft_.anchor(dragAnchor_).point;
-    const Vector2d target =
-        modifiers.shift ? ConstrainTo45Degrees(anchorPoint, documentPoint) : documentPoint;
+    const Vector2d target = toLocal(
+        modifiers.shift ? ConstrainTo45Degrees(toDocument(anchorPoint), documentPoint)
+                        : documentPoint);
     const bool movingOut = dragMode_ == DragMode::MoveOutHandle;
     const std::optional<Vector2d>& startOpposite =
         movingOut ? dragStartAnchor_.inHandle : dragStartAnchor_.outHandle;
@@ -713,13 +789,13 @@ void PenTool::commitActivePathData(EditorApp& editor) {
   editor.setSelection(*activePath_);
 }
 
-void PenTool::appendLine(EditorApp& editor, const Vector2d& documentPoint) {
+void PenTool::appendLine(EditorApp& editor, const Vector2d& point) {
   if (!activePath_.has_value()) {
     return;
   }
 
-  contour().anchors.push_back(EditableAnchor{.point = documentPoint});
-  currentPoint_ = documentPoint;
+  contour().anchors.push_back(EditableAnchor{.point = point});
+  currentPoint_ = point;
   rebuildActivePathData();
   commitActivePathData(editor);
   beginDragLastAnchor();
@@ -740,7 +816,7 @@ void PenTool::closePath(EditorApp& editor, const Vector2d& clickPoint, double to
   // finalizes with the anchor untouched (the close click may land up to the
   // tolerance away from the exact anchor, which must not read as a drag).
   dragMode_ = DragMode::NewAnchorHandles;
-  dragAnchor_ = EditableAnchorRef{};
+  dragAnchor_ = EditableAnchorRef{.subpath = activeSubpath_};
   draggedAnchorChanged_ = false;
   pendingFinalizeOnRelease_ = true;
   closeClickPoint_ = clickPoint;
@@ -757,7 +833,7 @@ std::optional<Path> PenTool::previewSegmentPath(const Vector2d& documentPoint,
   const EditableAnchor& last = contour().anchors.back();
   const Vector2d target = shouldCloseAt(documentPoint, modifiers)
                               ? startPoint_
-                              : constrainedPoint(documentPoint, modifiers);
+                              : toLocal(constrainedPoint(documentPoint, modifiers));
   PathBuilder builder;
   builder.moveTo(last.point);
   if (last.hasOutHandle()) {
@@ -765,7 +841,7 @@ std::optional<Path> PenTool::previewSegmentPath(const Vector2d& documentPoint,
   } else {
     builder.lineTo(target);
   }
-  return builder.build();
+  return builder.build().transformed(documentFromLocal_);
 }
 
 PenHoverIntent PenTool::draftHoverIntent(const Vector2d& documentPoint,
@@ -795,20 +871,20 @@ PenHoverIntent PenTool::hoverIntentAt(const EditorApp& editor, const Vector2d& d
     return PenHoverIntent::DragAnchor;
   }
 
-  const EditablePathHitParams hitParams = PointHitParams(modifiers);
   if (activePath_.has_value()) {
-    return draftHoverIntent(documentPoint, modifiers, hitParams);
+    return draftHoverIntent(documentPoint, modifiers, draftHitParams(modifiers));
   }
 
-  const std::optional<EditablePath> selectedPath = stateForSelectedPath(editor);
-  if (!selectedPath.has_value()) {
+  const std::optional<SelectedPath> selected = stateForSelectedPath(editor);
+  if (!selected.has_value()) {
     return PenHoverIntent::PlaceAnchor;
   }
 
-  if (selectedPath->hitTestPoints(documentPoint, hitParams)) {
+  const EditablePathHitParams hitParams = PointHitParams(selected->documentFromLocal, modifiers);
+  if (selected->path.hitTestPoints(documentPoint, hitParams)) {
     return PenHoverIntent::DragAnchor;
   }
-  if (!modifiers.command && selectedPath->hitTestSegments(documentPoint, hitParams)) {
+  if (!modifiers.command && selected->path.hitTestSegments(documentPoint, hitParams)) {
     return PenHoverIntent::InsertAnchor;
   }
   return PenHoverIntent::PlaceAnchor;
@@ -840,7 +916,7 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
     return true;
   }
 
-  draft_.removeAnchor(EditableAnchorRef{.anchor = anchorCount - 1u});
+  draft_.removeAnchor(EditableAnchorRef{.subpath = activeSubpath_, .anchor = anchorCount - 1u});
   currentPoint_ = contour().anchors.back().point;
   rebuildActivePathData();
   commitActivePathData(editor);
@@ -945,7 +1021,8 @@ std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,
   return ToolPreview{
       .path = previewSegmentPath(documentPoint, modifiers),
       .targetPoint =
-          wouldCloseAt(documentPoint, modifiers) ? std::make_optional(startPoint_) : std::nullopt,
+          wouldCloseAt(documentPoint, modifiers) ? std::make_optional(toDocument(startPoint_))
+                                                 : std::nullopt,
   };
 }
 
