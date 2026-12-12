@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <cmath>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -107,15 +107,19 @@ std::string FormatNumber(double value) {
   return donner::detail::FormatNumberForSVG(value);
 }
 
-/// \p value as the double nearest the shortest decimal that reads back as the same float, so an
-/// offset written as 0.3 reads back as 0.3 rather than as the float's binary expansion.
+/// \p value as the double nearest the shortest decimal fraction that reads back as the same
+/// float, so an offset written as 0.3 reads back as 0.3 rather than as the float's binary
+/// expansion. Nine places cover every float in [0, 1]; other values keep their expansion.
 double ShortestDecimal(float value) {
-  std::array<char, 32> buffer{};
-  const std::to_chars_result written =
-      std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-  double result = value;
-  std::from_chars(buffer.data(), written.ptr, result);
-  return result;
+  double scale = 1.0;
+  for (int places = 0; places <= 9; ++places, scale *= 10.0) {
+    // Integer over power of ten is one correctly rounded division: the double nearest the decimal.
+    const double candidate = std::round(static_cast<double>(value) * scale) / scale;
+    if (static_cast<float>(candidate) == value) {
+      return candidate;
+    }
+  }
+  return value;
 }
 
 /// A stop offset as written: at the float precision the document keeps it in.
