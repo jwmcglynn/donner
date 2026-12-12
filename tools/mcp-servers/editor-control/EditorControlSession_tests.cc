@@ -737,6 +737,13 @@ TEST(EditorControlSessionTest, PaintCommandForksASharedGradientForOneOfItsUsers)
   ToolCallResult both = session.handleToolCall(
       "paint_command", json{{"action", "add_stop"}, {"selector", "#B"}, {"offset", 0.5}});
   EXPECT_EQ(both.body["paint"].value("gradient_id", ""), "shared") << both.body.dump(2);
+
+  // #A and #B now show different gradients, which share no stops to edit together.
+  const std::string before = SessionSource(session);
+  ToolCallResult different = session.handleToolCall(
+      "paint_command", json{{"action", "add_stop"}, {"selector", "#A, #B"}, {"offset", 0.25}});
+  EXPECT_EQ(different.body.value("status", ""), "invalid_request") << different.body.dump(2);
+  EXPECT_EQ(SessionSource(session), before);
 }
 
 TEST(EditorControlSessionTest, PaintCommandRejectsBadArguments) {
