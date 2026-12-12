@@ -3325,8 +3325,21 @@ TEST(GlRnrReplayTest, PenAnchorHandleDragPresentsLiveGeometryInLockstep) {
 /// Writes a red rectangle-tool drag on the blank 80x80 canvas: press at (10,10) on frame 3, drag
 /// through (40,30) to (70,60) on frames 4 and 5, then hold there with the button down through frame
 /// 7.
-std::optional<std::filesystem::path> WriteShapeDragReplay(const std::filesystem::path& outputDir,
-                                                          std::string_view name) {
+/// One held-button frame of a replayed shape drag, with the discrete events of that frame.
+struct ShapeDragFrame {
+  Vector2d mouseDoc;
+  std::vector<repro::ReproEvent> events;
+};
+
+/// A replayed rectangle drag in red on the blank pen canvas: a press at document (10, 10), then
+/// \p dragFrames with the button held, then a release at the last frame's point when \p release.
+std::optional<std::filesystem::path> WriteShapeDragReplay(
+    const std::filesystem::path& outputDir, std::string_view name,
+    const std::vector<ShapeDragFrame>& dragFrames = {{Vector2d(40.0, 30.0)},
+                                                     {Vector2d(70.0, 60.0)},
+                                                     {Vector2d(70.0, 60.0)},
+                                                     {Vector2d(70.0, 60.0)}},
+    bool release = false) {
   std::error_code createDirError;
   std::filesystem::create_directories(outputDir, createDirError);
   if (createDirError) {
@@ -3373,9 +3386,15 @@ std::optional<std::filesystem::path> WriteShapeDragReplay(const std::filesystem:
   mouseDown.kind = repro::ReproEvent::Kind::MouseDown;
   mouseDown.mouseButton = 0;
   pushFrame(Vector2d(10.0, 10.0), 1, {}, {mouseDown});
-  for (const Vector2d& point :
-       {Vector2d(40.0, 30.0), Vector2d(70.0, 60.0), Vector2d(70.0, 60.0), Vector2d(70.0, 60.0)}) {
-    pushFrame(point, 1);
+  for (const ShapeDragFrame& frame : dragFrames) {
+    pushFrame(frame.mouseDoc, 1, {}, frame.events);
+  }
+  if (release && !dragFrames.empty()) {
+    repro::ReproEvent mouseUp;
+    mouseUp.kind = repro::ReproEvent::Kind::MouseUp;
+    mouseUp.mouseButton = 0;
+    pushFrame(dragFrames.back().mouseDoc, 0, {}, {mouseUp});
+    pushFrame(dragFrames.back().mouseDoc, 0);
   }
 
   const std::filesystem::path replayPath = outputDir / std::string(name);
@@ -3444,6 +3463,50 @@ TEST(GlRnrReplayTest, ShapeDragPresentsLiveGeometryInLockstep) {
   EXPECT_EQ(settledFrame->documentFrameVersion, settledFrame->displayedDocVersion)
       << "Holding the pointer still must let the delayed raster catch up.";
   expectRectangleAtPointer(7, "settled frame");
+
+  RemoveDiagnosticOutputOnSuccess(outputDir);
+}
+
+// Space held during a replayed shape drag moves the shape, as it does live: the recorded Space key
+// events reach the document-space input.
+TEST(GlRnrReplayTest, ShapeDragReplayCarriesSpaceHeldMidDrag) {
+  const std::filesystem::path outputDir = DiagnosticOutputDir() / "shape_drag_space";
+  const auto key = [](repro::ReproEvent::Kind kind) {
+    repro::ReproEvent event;
+    event.kind = kind;
+    event.key = static_cast<int>(ImGuiKey_Space);
+    return event;
+  };
+  const std::optional<std::filesystem::path> replayPath =
+      WriteShapeDragReplay(outputDir, "shape_drag_space.rnr",
+                           {{Vector2d(40.0, 30.0)},
+                            {Vector2d(50.0, 40.0), {key(repro::ReproEvent::Kind::KeyDown)}},
+                            {Vector2d(60.0, 50.0)},
+                            {Vector2d(60.0, 50.0), {key(repro::ReproEvent::Kind::KeyUp)}},
+                            {Vector2d(70.0, 60.0)}},
+                           /*release=*/true);
+  ASSERT_TRUE(replayPath.has_value());
+
+  repro::GlRnrReplayOptions options;
+  options.rnrPath = *replayPath;
+  options.outputDir = outputDir;
+  // Three setup frames, the press, five drag frames, the release and one settled frame.
+  options.captureFrames = {10};
+  options.maxFrame = 10;
+  options.pace = false;
+  options.workerScheduling = repro::GlRnrReplayWorkerScheduling::DrainEachFrame;
+  options.driveDocumentSpaceInput = true;
+
+  repro::GlRnrReplayResult result;
+  std::string error;
+  ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
+
+  // Space moved the press point by (20, 20) before the final resize to (70, 60).
+  ASSERT_TRUE(result.finalDocumentSource.has_value());
+  EXPECT_THAT(
+      *result.finalDocumentSource,
+      testing::AllOf(testing::HasSubstr(R"( x="30")"), testing::HasSubstr(R"( y="30")"),
+                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
 
   RemoveDiagnosticOutputOnSuccess(outputDir);
 }

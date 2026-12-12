@@ -19,6 +19,7 @@
 #include "donner/base/Box.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/EditorShell.h"
+#include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/gui/EditorWindow.h"
 #include "donner/editor/repro/ReplayResourceBudget.h"
@@ -194,6 +195,18 @@ void QueueRecordedScrollEvents(EditorShell& shell, const ReproFrame& frame) {
   modifiers.pixelsPerDocUnit =
       frame.viewport.has_value() && frame.viewport->zoom > 0.0 ? frame.viewport->zoom : 1.0;
   return modifiers;
+}
+
+/// Whether Space is held after \p frame's key events, given whether it was held before.
+[[nodiscard]] bool SpaceHeldAfterFrame(const ReproFrame& frame, bool heldBefore) {
+  bool held = heldBefore;
+  for (const ReproEvent& event : frame.events) {
+    if (event.key == static_cast<int>(ImGuiKey_Space) &&
+        (event.kind == ReproEvent::Kind::KeyDown || event.kind == ReproEvent::Kind::KeyUp)) {
+      held = event.kind == ReproEvent::Kind::KeyDown;
+    }
+  }
+  return held;
 }
 
 [[nodiscard]] std::optional<Vector2d> DocumentPointFromFrame(const ReproFrame& frame) {
@@ -628,6 +641,8 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
   // Double-click tracking for document-space input (see the frame loop).
   std::optional<double> lastLeftMousePressSeconds;
   Vector2d lastLeftMousePressDoc = Vector2d::Zero();
+  // Space held, from the recorded key events: it moves what a tool drag is drawing.
+  bool spaceHeld = false;
   const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
   ReplayExecutionResourceBudget executionBudget;
   ReplayHeldMutationKeyState heldMutationKeys;
@@ -723,7 +738,9 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
           if (options.driveDocumentSpaceInput) {
             std::optional<EditorShellDocumentReplayInput> documentInput =
                 DocumentReplayInputFromFrame(frame);
+            spaceHeld = SpaceHeldAfterFrame(frame, spaceHeld);
             if (documentInput.has_value()) {
+              documentInput->modifiers.space = spaceHeld;
               if (documentInput->leftMousePressed) {
                 constexpr double kDoubleClickSeconds = 0.30;
                 constexpr double kDoubleClickMaxDistanceDoc = 6.0;
