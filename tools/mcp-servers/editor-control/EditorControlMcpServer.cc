@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
   if (showHelp) {
     std::cout << "Usage: editor_control_mcp_server [--profile=agent|full]\n"
               << "  --profile=agent  Compact 5-tool agent schema (default)\n"
-              << "  --profile=full   Full 25-tool schema including QA/RNR replay tools\n";
+              << "  --profile=full   Full 27-tool schema including QA/RNR replay tools\n";
     return 0;
   }
 
