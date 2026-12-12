@@ -1758,4 +1758,102 @@ TEST(PathOpsTest, IntersectOfCollinearBoundariesSeparatedBeyondToleranceIsEmpty)
   EXPECT_THAT(result.paths, IsEmpty());
 }
 
+TEST(PathOpsTest, DisjointMultiContourPairClassificationRespectsAggregateWorkBudget) {
+  // Build two paths with many disjoint rectangular contours. Total segment count stays well below
+  // maxCurveCount (100000), and there are zero intersections, so without an aggregate pair
+  // classification budget this would perform quadratic bounding-box and winding scans before ever
+  // reaching maxOutputCommands.
+  auto makeDisjointGrid = [](int count, double yOffset) {
+    PathBuilder builder;
+    for (int i = 0; i < count; ++i) {
+      builder.addRect(Box2d::FromXYWH(static_cast<double>(i) * 4.0, yOffset, 2.0, 2.0));
+    }
+    return builder.build();
+  };
+
+  // 750 disjoint rectangles per input = 6000 segments total (< maxCurveCount), ~18M segment pairs.
+  const std::array<PathBooleanInput, 2> inputs = {
+      Input(makeDisjointGrid(750, 0.0)),
+      Input(makeDisjointGrid(750, 100.0)),
+  };
+
+  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Union, inputs);
+
+  EXPECT_EQ(result.status, PathBooleanStatus::TooComplex);
+  EXPECT_THAT(result.paths, IsEmpty());
+  EXPECT_THAT(result.diagnostics, Not(IsEmpty()));
+  EXPECT_THAT(Diagnostics(result), HasSubstr("maxPairClassificationWork"));
+}
+
+TEST(PathOpsTest, EdgeClassificationRespectsAggregatePairClassificationBudget) {
+  // Small inputs pass the segment-pair count check (28 pairs for two rects), then exceed a
+  // tight maxPairClassificationWork cap during edge-winding classification and fail closed.
+  PathBooleanOptions options;
+  options.maxPairClassificationWork = 40;
+  const std::array<PathBooleanInput, 2> inputs = {
+      Input(RectPath(0, 0, 20, 20)),
+      Input(RectPath(10, 10, 20, 20)),
+  };
+
+  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Union, inputs, options);
+
+  EXPECT_EQ(result.status, PathBooleanStatus::TooComplex);
+  EXPECT_THAT(result.paths, IsEmpty());
+  EXPECT_THAT(Diagnostics(result), HasSubstr("maxPairClassificationWork"));
+}
+
+TEST(PathOpsTest, FilledPathIntersectsRectRejectsDisjointMultiContourWithinBudget) {
+  PathBuilder builder;
+  for (int i = 0; i < 750; ++i) {
+    builder.addRect(Box2d::FromXYWH(static_cast<double>(i) * 4.0, 0.0, 2.0, 2.0));
+  }
+  const Path disjointGrid = builder.build();
+
+  // Rect placed inside the overall bounding box of the grid but between contours.
+  const Box2d betweenContours = Box2d::FromXYWH(2.5, 0.25, 1.0, 1.5);
+  EXPECT_FALSE(
+      FilledPathIntersectsRect(disjointGrid, FillRule::NonZero, Transform2d(), betweenContours));
+}
+
+TEST(PathOpsTest, FilledPathIntersectsRectPreservesHitAcrossManyDisjointContours) {
+  // 750 distant rectangular contours (3000+ segments, >4M segment pairs if fed to ApplyPathBoolean)
+  // plus a thin horizontal bar crossing the marquee rectangle with no path endpoint inside the
+  // marquee and no marquee corner inside the bar.
+  PathBuilder builder;
+  for (int i = 0; i < 750; ++i) {
+    builder.addRect(Box2d::FromXYWH(static_cast<double>(i) * 4.0, 100.0, 2.0, 2.0));
+  }
+  builder.addRect(Box2d::FromXYWH(0.0, 4.0, 100.0, 2.0));
+  const Path pathWithCrossingBar = builder.build();
+
+  const Box2d marquee = Box2d::FromXYWH(40.0, 0.0, 20.0, 10.0);
+  EXPECT_TRUE(
+      FilledPathIntersectsRect(pathWithCrossingBar, FillRule::NonZero, Transform2d(), marquee));
+
+  // Same setup with a narrow cubic arch crossing into the marquee while all path endpoints and all
+  // four marquee corners remain outside each other.
+  PathBuilder curvedBuilder;
+  for (int i = 0; i < 750; ++i) {
+    curvedBuilder.addRect(Box2d::FromXYWH(static_cast<double>(i) * 4.0, 100.0, 2.0, 2.0));
+  }
+  curvedBuilder.moveTo({45.0, 20.0}).curveTo({47.0, -2.0}, {53.0, -2.0}, {55.0, 20.0}).closePath();
+  const Path pathWithCrossingCurve = curvedBuilder.build();
+
+  EXPECT_TRUE(
+      FilledPathIntersectsRect(pathWithCrossingCurve, FillRule::NonZero, Transform2d(), marquee));
+}
+
+TEST(PathOpsTest, FilledPathIntersectsRectRespectsEvenOddCancellation) {
+  // Two identical overlapping rectangles cancel completely under FillRule::EvenOdd, so a marquee
+  // crossed by their canceled boundary must not report a filled intersection.
+  const Path canceledBar = PathBuilder()
+                               .addRect(Box2d::FromXYWH(-10.0, 4.0, 30.0, 2.0))
+                               .addRect(Box2d::FromXYWH(-10.0, 4.0, 30.0, 2.0))
+                               .build();
+  const Box2d marquee = Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0);
+
+  EXPECT_FALSE(FilledPathIntersectsRect(canceledBar, FillRule::EvenOdd, Transform2d(), marquee));
+  EXPECT_TRUE(FilledPathIntersectsRect(canceledBar, FillRule::NonZero, Transform2d(), marquee));
+}
+
 }  // namespace donner
