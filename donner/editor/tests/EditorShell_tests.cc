@@ -1766,6 +1766,14 @@ public:
   static void RenderFillStrokeToolbarWidget(EditorShell& shell) {
     shell.renderFillStrokeToolbarWidget();
   }
+  static const PaintPopupController& PaintPopup(const EditorShell& shell) {
+    return shell.paintPopup_;
+  }
+  static Box2d PaintRampRect(const EditorShell& shell) { return shell.paintRampRect_; }
+  static void PollAuxiliaryPreviewResult(EditorShell& shell) { shell.pollAuxiliaryPreviewResult(); }
+  static bool GradientRampPreviewSettled(const EditorShell& shell) {
+    return shell.gradientRampPreview_.has_value() && !shell.gradientRampInFlight_.has_value();
+  }
 
   static std::uint64_t ToolbarLiveSelectionIdentityReads(const EditorShell& shell) {
     return shell.toolbarLiveSelectionIdentityReadsForTesting_;
@@ -12499,6 +12507,274 @@ TEST(EditorShellTest, SolidColorPickerDragIsOneUndoStep) {
   app.undo();
   app.flushFrame();
   EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+}
+
+/// Center of paint type button @p index (None, Solid, Linear, Radial) in the open paint popup.
+std::optional<ImVec2> PaintTypeButtonCenter(int index) {
+  ImGuiContext* context = ImGui::GetCurrentContext();
+  if (context == nullptr || context->OpenPopupStack.empty() ||
+      context->OpenPopupStack.back().Window == nullptr) {
+    return std::nullopt;
+  }
+  const ImGuiWindow* popup = context->OpenPopupStack.back().Window;
+  const float step = internal::kPaintTypeButtonSize + ImGui::GetStyle().ItemSpacing.x;
+  return ImVec2(popup->DC.CursorStartPos.x + step * static_cast<float>(index) +
+                    internal::kPaintTypeButtonSize * 0.5f,
+                popup->DC.CursorStartPos.y + internal::kPaintTypeButtonSize * 0.5f);
+}
+
+/// A point on the gradient ramp at @p offset, or in the stop marker band below it.
+ImVec2 RampPoint(const EditorShell& shell, double offset, bool markerBand) {
+  const Box2d ramp = EditorShellTestAccess::PaintRampRect(shell);
+  const double y = markerBand ? ramp.bottomRight.y - internal::kGradientStopBandHeight * 0.5
+                              : ramp.topLeft.y + internal::kGradientRampHeight * 0.5;
+  return ImVec2(static_cast<float>(ramp.topLeft.x + offset * internal::kGradientRampWidth),
+                static_cast<float>(y));
+}
+
+/// Press at @p from, move through @p steps frames to @p to, and release there.
+void DragInToolbarPopup(gui::EditorWindow& window, EditorShell& shell, const ImVec2& cursor,
+                        const ImVec2& from, const ImVec2& to, int steps = 4) {
+  RenderToolbarFrame(window, shell, cursor, from, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, cursor, from, /*mouseDown=*/true);
+  for (int step = 1; step <= steps; ++step) {
+    const float t = static_cast<float>(step) / static_cast<float>(steps);
+    RenderToolbarFrame(window, shell, cursor,
+                       ImVec2(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t),
+                       /*mouseDown=*/true);
+  }
+  RenderToolbarFrame(window, shell, cursor, to, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, cursor, to, /*mouseDown=*/false);
+}
+
+std::vector<double> PopupStopOffsets(const EditorShell& shell) {
+  std::vector<double> offsets;
+  const auto& gradient = EditorShellTestAccess::PaintPopup(shell).gradient();
+  if (gradient.has_value()) {
+    for (const GradientStopDescription& stop : gradient->stops) {
+      offsets.push_back(stop.offset);
+    }
+  }
+  return offsets;
+}
+
+TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<rect id="target" x="4" y="4" width="40" height="40" fill="red"/>
+</svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  const std::string before(document.source());
+  constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
+  constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
+  ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
+  RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
+  const auto undoCount = [&] { return app.undoTimeline().entryCount(); };
+
+  // Linear: one undo step, a new gradient from red to white.
+  const std::optional<ImVec2> linear = PaintTypeButtonCenter(2);
+  ASSERT_THAT(linear, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kWidgetCursor, *linear);
+  EXPECT_THAT(undoCount(), testing::Eq(1u));
+  EXPECT_THAT(std::string(*target->getAttribute("style")),
+              testing::HasSubstr("fill: url(#target-fill)"));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
+              testing::Eq(PaintKind::LinearGradient));
+  RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
+
+  // Click the ramp to add a stop.
+  ClickToolbar(window, shell, kWidgetCursor, RampPoint(shell, 0.5, /*markerBand=*/false));
+  EXPECT_THAT(undoCount(), testing::Eq(2u));
+  EXPECT_THAT(PopupStopOffsets(shell),
+              testing::Pointwise(testing::DoubleNear(0.01), {0.0, 0.5, 1.0}));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).selectedStop(), testing::Optional(1u));
+
+  // Drag the new stop to 75%: one undo step for the whole drag.
+  DragInToolbarPopup(window, shell, kWidgetCursor, RampPoint(shell, 0.5, /*markerBand=*/true),
+                     RampPoint(shell, 0.75, /*markerBand=*/true));
+  EXPECT_THAT(undoCount(), testing::Eq(3u));
+  EXPECT_THAT(PopupStopOffsets(shell),
+              testing::Pointwise(testing::DoubleNear(0.01), {0.0, 0.75, 1.0}));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              testing::Optional(testing::Eq(kMoveGradientStopLabel)));
+
+  // Drag it off the ramp to remove it.
+  const ImVec2 grab = RampPoint(shell, 0.75, /*markerBand=*/true);
+  DragInToolbarPopup(window, shell, kWidgetCursor, grab, ImVec2(grab.x, grab.y + 60.0f));
+  EXPECT_THAT(undoCount(), testing::Eq(4u));
+  EXPECT_THAT(PopupStopOffsets(shell), testing::Pointwise(testing::DoubleNear(0.01), {0.0, 1.0}));
+
+  // Back to solid keeps the first stop's color and removes the unused gradient.
+  const std::optional<ImVec2> solid = PaintTypeButtonCenter(1);
+  ASSERT_THAT(solid, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kWidgetCursor, *solid);
+  EXPECT_THAT(undoCount(), testing::Eq(5u));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::Solid));
+  EXPECT_THAT(std::string(document.source()), testing::Not(testing::HasSubstr("Gradient")));
+
+  for (int step = 0; step < 5; ++step) {
+    app.undo();
+    app.flushFrame();
+  }
+  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+}
+
+TEST(EditorShellTest, PaintPopupMixedSelectionAppliesTheChosenTypeToAll) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+<rect id="a" x="4" y="4" width="20" height="20" fill="url(#g)"/>
+<rect id="b" x="30" y="4" width="20" height="20" fill="blue"/>
+</svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  app.setSelection(
+      std::vector<svg::SVGElement>{*document.querySelector("#a"), *document.querySelector("#b")});
+  constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
+  constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
+  ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
+  RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::Mixed));
+
+  const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
+  ASSERT_THAT(radial, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kWidgetCursor, *radial);
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
+              testing::Eq(PaintKind::RadialGradient));
+  EXPECT_THAT(std::string(*document.querySelector("#a")->getAttribute("style")),
+              testing::HasSubstr("fill: url(#a-fill)"));
+  EXPECT_THAT(std::string(*document.querySelector("#b")->getAttribute("style")),
+              testing::HasSubstr("fill: url(#b-fill)"));
+}
+
+TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+<rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)" stroke="green"/>
+</svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  const std::string before(document.source());
+
+  // X switches the active target and leaves the document alone.
+  DriveGlobalShortcut(shell, {ImGuiKey_X});
+  EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
+  DriveGlobalShortcut(shell, {ImGuiKey_X});
+  EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(false));
+  EXPECT_THAT(app.canUndo(), testing::Eq(false));
+
+  // `/` sets the active fill to none and removes the gradient it no longer uses.
+  DriveGlobalShortcut(shell, {ImGuiKey_Slash});
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              testing::Optional(testing::Eq("Set fill to none")));
+  EXPECT_THAT(std::string(*target->getAttribute("style")), testing::HasSubstr("fill: none"));
+  EXPECT_THAT(document.querySelector("#g"), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.activePaintStyle().fill, testing::Eq("none"));
+
+  // Shift+X swaps fill and stroke.
+  DriveGlobalShortcut(shell, {ImGuiKey_X}, /*ctrl=*/false, /*shift=*/true);
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              testing::Optional(testing::Eq("Swap fill and stroke")));
+  EXPECT_THAT(std::string(*target->getAttribute("style")), testing::HasSubstr("stroke: none"));
+
+  // D restores a white fill and black stroke.
+  DriveGlobalShortcut(shell, {ImGuiKey_D});
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              testing::Optional(testing::Eq("Default fill and stroke")));
+  EXPECT_THAT(std::string(*target->getAttribute("style")), testing::HasSubstr("fill: #ffffff"));
+  EXPECT_THAT(std::string(*target->getAttribute("style")), testing::HasSubstr("stroke: #000000"));
+  EXPECT_THAT(app.activePaintStyle().fill, testing::Eq("#ffffff"));
+  EXPECT_THAT(app.activePaintStyle().stroke, testing::Eq("#000000"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(3u));
+
+  for (int step = 0; step < 3; ++step) {
+    app.undo();
+    app.flushFrame();
+  }
+  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+}
+
+/// Render popup frames until the gradient ramp preview from the render worker has landed.
+bool SettleGradientRampPreview(gui::EditorWindow& window, EditorShell& shell,
+                               const ImVec2& cursor) {
+  return tests::WaitUntil([&] {
+    RenderToolbarFrame(window, shell, cursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+    EditorShellTestAccess::PollAuxiliaryPreviewResult(shell);
+    return EditorShellTestAccess::GradientRampPreviewSettled(shell);
+  });
+}
+
+TEST(EditorShellTest, PaintPopupScreenshots) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Paint popup screenshots",
+      .initialWidth = 640,
+      .initialHeight = 480,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<style>#locked { fill: orange !important }</style>
+<defs><linearGradient id="g"><stop offset="0" stop-color="#e0306a"/><stop offset="0.6" stop-color="#f6c343" stop-opacity="0.7"/><stop offset="1" stop-color="#2464d8"/></linearGradient></defs>
+<rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)"/>
+<rect id="locked" x="48" y="4" width="10" height="10"/>
+</svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  app.setSelection(*document.querySelector("#target"));
+  constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
+  constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
+  ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
+  ASSERT_TRUE(SettleGradientRampPreview(window, shell, kWidgetCursor));
+  ClickToolbar(window, shell, kWidgetCursor, RampPoint(shell, 0.6, /*markerBand=*/true));
+  ASSERT_THAT(EditorShellTestAccess::PaintPopup(shell).selectedStop(), testing::Optional(1u));
+  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+                        "paint_popup_linear.png");
+
+  const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
+  ASSERT_THAT(radial, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kWidgetCursor, *radial);
+  ASSERT_TRUE(SettleGradientRampPreview(window, shell, kWidgetCursor));
+  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+                        "paint_popup_radial.png");
+
+  app.setSelection(*document.querySelector("#locked"));
+  RenderToolbarFrame(window, shell, kWidgetCursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::ReadOnly));
+  WriteEditorScreenshot(CapturePaintWidgetFrame(window, shell, kWidgetCursor),
+                        "paint_popup_read_only.png");
 }
 
 TEST(EditorShellTest, FillAndStrokeForegroundWidgetScreenshots) {
