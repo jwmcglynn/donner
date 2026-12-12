@@ -44,13 +44,8 @@ donner_cc_test(
         "WritingMode_tests.cc",
     ],
     shard_count = 4,
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
-    # wrappers run automatically under `bazel test //...`.
-    variants = [
-        "tiny",
-        "text_full",
-        "geode",
-    ],
+    # INVARIANT: Keep these value and geometry tests independent of renderer and font backends
+    # so one product configuration covers every case.
     deps = [
         ":core_test_utils",
         "//donner/base:base_test_utils",
