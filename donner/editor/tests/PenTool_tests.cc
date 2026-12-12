@@ -2217,5 +2217,89 @@ TEST_F(PenCompoundPathTest, ResumedEarlierSubpathTakesRemovalsAndClosesAsOneUndo
   EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 M 30 30 L 40 30"));
 }
 
+/// Abandoning a resumed draft on an existing path keeps the session's edits as one undo step.
+class PenAbandonResumedDraftTest : public PenCompoundPathTest {
+protected:
+  /// Click the open end at \p end to resume drafting, then press Delete \p deletes times.
+  void ResumeAndDelete(const Vector2d& end, int deletes) {
+    tool.onMouseDown(app, end, MouseModifiers{});
+    tool.onMouseUp(app, end);
+    ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
+    for (int i = 0; i < deletes; ++i) {
+      tool.onKeyDown(app, ToolKey::Delete);
+      (void)app.flushFrame();
+    }
+  }
+
+  /// Expects \p expectedData after the abandon, one new undo entry, and that one undo restores
+  /// \p originalData exactly.
+  void ExpectOneUndoStep(std::string_view originalData, std::string_view expectedData,
+                         std::size_t history) {
+    (void)app.flushFrame();
+    EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+    EXPECT_THAT(std::string(path().d()), ::testing::Eq(expectedData));
+    EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+    app.undo();
+    (void)app.flushFrame();
+    EXPECT_THAT(std::string(path().d()), ::testing::Eq(originalData));
+  }
+};
+
+TEST_F(PenAbandonResumedDraftTest, DeletingASinglePathToOneAnchorIsOneUndoStep) {
+  constexpr std::string_view kData = "M 10 10 L 50 10 L 50 50";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(50, 50), 3));
+
+  ExpectOneUndoStep(kData, "M 10 10", history);
+}
+
+TEST_F(PenAbandonResumedDraftTest, EscapeOnASinglePathAtOneAnchorIsOneUndoStep) {
+  constexpr std::string_view kData = "M 10 10 L 50 10 L 50 50";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(50, 50), 2));
+  tool.onKeyDown(app, ToolKey::Escape);
+
+  ExpectOneUndoStep(kData, "M 10 10", history);
+}
+
+TEST_F(PenAbandonResumedDraftTest, DeletingASubpathToOneAnchorDropsItAsOneUndoStep) {
+  constexpr std::string_view kData = "M 0 0 L 10 0 M 30 30 L 40 30";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(10, 0), 2));
+
+  ExpectOneUndoStep(kData, "M 30 30 L 40 30", history);
+}
+
+TEST_F(PenAbandonResumedDraftTest, EscapeOnASubpathAtOneAnchorDropsItAsOneUndoStep) {
+  constexpr std::string_view kData = "M 0 0 L 10 0 M 30 30 L 40 30";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(10, 0), 1));
+  tool.onKeyDown(app, ToolKey::Escape);
+
+  ExpectOneUndoStep(kData, "M 30 30 L 40 30", history);
+}
+
+TEST_F(PenAbandonResumedDraftTest, CommittingAnUneditedResumeRecordsNothing) {
+  constexpr std::string_view kData = "M10,10 L50,10";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(50, 10), 0));
+  tool.onKeyDown(app, ToolKey::Enter);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq(kData)) << "an unedited resume keeps the text";
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history));
+}
+
 }  // namespace
 }  // namespace donner::editor

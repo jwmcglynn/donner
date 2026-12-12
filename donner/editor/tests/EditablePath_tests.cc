@@ -141,6 +141,24 @@ TEST(EditablePathTest, UneditedCompoundDataRoundTripsByteForByte) {
   }
 }
 
+TEST(EditablePathTest, EditingMinifiedDataAddsNoBytesBetweenUneditedSubpaths) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M0 0L1 1zM2 2L3 3zM5 5L6 6", path));
+
+  path.anchor(Ref(0, 1)).point = Vector2d(4, 1);
+
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 4 1 Z M2 2L3 3zM5 5L6 6"));
+}
+
+TEST(EditablePathTest, EditingAnEarlierSubpathKeepsTrailingWhitespaceOfTheLast) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 1 1\nM 2 2 L 3 3\n", path));
+
+  path.anchor(Ref(0, 1)).point = Vector2d(4, 1);
+
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 4 1 M 2 2 L 3 3\n"));
+}
+
 TEST(EditablePathTest, EditingOneSubpathKeepsTheOthersAsAuthored) {
   EditablePath path;
   ASSERT_NO_FATAL_FAILURE(
