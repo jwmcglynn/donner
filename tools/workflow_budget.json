@@ -1,8 +1,8 @@
 {
   "tree": {
-    "lines": 5296,
-    "comment_lines": 543,
-    "multiline_runs": 66,
+    "lines": 5264,
+    "comment_lines": 538,
+    "multiline_runs": 65,
     "longest_run": 194,
     "run_expressions": 12,
     "longest_if": 369
@@ -65,9 +65,9 @@
       "longest_if": 342
     },
     ".github/workflows/editor_wasm.yml": {
-      "lines": 378,
-      "comment_lines": 35,
-      "multiline_runs": 3,
+      "lines": 346,
+      "comment_lines": 30,
+      "multiline_runs": 2,
       "longest_run": 5,
       "run_expressions": 0,
       "longest_if": 247

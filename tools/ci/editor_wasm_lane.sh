@@ -5,7 +5,6 @@
 # prefetch resolves the same graph as build, so only repository downloads can be retried.
 # build runs hosted package, pixel, size, link and browser qualification in one Bazel invocation.
 # prove-lockfile SNAPSHOT retains the source-stamped candidate's update/error-mode lockfile proof.
-# quarantine runs the report-only scheduled Firefox cases through their own Bazel target.
 
 set -euo pipefail
 
@@ -13,8 +12,8 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 cd "${script_dir}/../.."
 
 usage() {
-  echo "Usage: tools/ci/editor_wasm_lane.sh prefetch | build | prove-lockfile SNAPSHOT | quarantine" >&2
-  sed -n '3,8p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
+  echo "Usage: tools/ci/editor_wasm_lane.sh prefetch | build | prove-lockfile SNAPSHOT" >&2
+  sed -n '3,7p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
   exit 2
 }
 
@@ -74,12 +73,6 @@ build() {
     "${graph_roots[@]}"
 }
 
-quarantine() {
-  lane_begin "Scheduled Firefox quarantine report"
-  graph_test "Run report-only Firefox project" "${RUNNER_TEMP}/editor-wasm-quarantine.bep.json" \
-    --nocache_test_results //donner/editor/wasm/tests:hosted_firefox_quarantine_report
-}
-
 # The repository ignores MODULE.bazel.lock, so the builds before this resolved one in update mode.
 # Rebuilding the package in error mode proves that generated lockfile is complete for the package
 # configuration. Later steps may resolve more modules, so the proved lockfile is snapshotted here;
@@ -100,7 +93,7 @@ prove_lockfile() {
 command="$1"
 shift
 case "${command}" in
-  prefetch | build | quarantine)
+  prefetch | build)
     [[ $# -eq 0 ]] || usage
     "${command//-/_}"
     ;;

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
-from editor_wasm_evidence import BUDGETS, HOSTED, QUARANTINE, RESIDENCY, selected_browsers, stage
+from editor_wasm_evidence import BUDGETS, HOSTED, RESIDENCY, selected_browsers, stage
 from hosted_editor_selection import PACKAGE_ROOTS, select
 
 
@@ -27,7 +27,6 @@ class HostedEvidenceTest(unittest.TestCase):
         archive = archives / "outputs.zip"
         with ZipFile(archive, "w") as output:
             output.writestr("playwright/fixture/gpu-residency-accounting.json", b"{}")
-            output.writestr("quarantine-report.json", b'{"suites":[]}')
         return {"id": {"testResult": {"label": label}}, "testResult": {
             "status": status, "testActionOutput": [
                 {"name": "test.log", "uri": (logs / "test.log").as_uri()},
@@ -55,7 +54,12 @@ class HostedEvidenceTest(unittest.TestCase):
 
     def test_invalid_browser_selection_is_rejected(self):
         label = sorted(HOSTED)[0]
-        for labels in ("", f"{label} {label}", QUARANTINE, "//tools/ci:hosted_editor_wasm_graph"):
+        for labels in (
+            "",
+            f"{label} {label}",
+            "//donner/editor/wasm/tests:hosted_firefox_quarantine_report",
+            "//tools/ci:hosted_editor_wasm_graph",
+        ):
             with self.subTest(labels=labels):
                 with self.assertRaisesRegex(ValueError, "Invalid hosted Editor Wasm"):
                     selected_browsers(labels)
@@ -76,13 +80,6 @@ class HostedEvidenceTest(unittest.TestCase):
             with self.subTest(affected=affected, graph=graph):
                 self.assertEqual(select(affected, graph), expected)
 
-    def test_failed_quarantine_still_retains_its_json_report_and_archive(self):
-        stage([json.dumps(self.event(QUARANTINE, "FAILED"))], self.root, self.destination,
-              quarantine=True, complete=False)
-        directory = self.destination / "firefox-quarantine-report"
-        self.assertEqual((directory / "quarantine-report.json").read_text(), '{"suites":[]}')
-        self.assertTrue((directory / "outputs.zip").is_file())
-
     def test_failed_browser_without_attachments_retains_its_declared_log(self):
         label = sorted(HOSTED)[0]
         event = self.event(label, "FAILED")
@@ -96,15 +93,6 @@ class HostedEvidenceTest(unittest.TestCase):
         event["testResult"]["testActionOutput"] = event["testResult"]["testActionOutput"][:1]
         with self.assertRaisesRegex(ValueError, "Missing declared browser output archive"):
             stage([json.dumps(event)], self.root, self.destination)
-
-    def test_missing_quarantine_output_reports_failure_after_retaining_log(self):
-        event = self.event(QUARANTINE, "FAILED")
-        event["testResult"]["testActionOutput"] = event["testResult"]["testActionOutput"][:1]
-        with self.assertRaisesRegex(ValueError, "Missing declared browser output archive"):
-            stage([json.dumps(event)], self.root, self.destination, quarantine=True, complete=False)
-        self.assertTrue((self.destination / "firefox-quarantine-report/test.log").is_file())
-        with self.assertRaisesRegex(ValueError, "Missing hosted browser evidence"):
-            stage([], self.root, self.destination, quarantine=True, complete=False)
 
     def test_rejects_another_targets_local_output(self):
         first, other = sorted(HOSTED)[:2]
@@ -150,7 +138,6 @@ class HostedEvidenceTest(unittest.TestCase):
             archive.parent.mkdir(parents=True, exist_ok=True)
             with ZipFile(archive, "w") as output:
                 output.writestr("playwright/fixture/gpu-residency-accounting.json", b"{}")
-                output.writestr("quarantine-report.json", b'{"suites":[]}')
             outputs.append({"name": "test.outputs__outputs.zip", "uri": archive.as_uri()})
         return {
             "id": {"testResult": {"label": label, "run": run, "shard": shard, "attempt": attempt}},
@@ -206,15 +193,6 @@ class HostedEvidenceTest(unittest.TestCase):
         bad = self._layout_event(label, "arbitrary/test.log", "arbitrary/test.outputs/outputs.zip")
         with self.assertRaisesRegex(ValueError, "Unexpected Bazel output"):
             stage([json.dumps(bad)], self.root, self.root / "evidence-bad", complete=False, subset={label})
-
-        # Sharded quarantine report fails with a clear unsupported-layout message.
-        q1 = self._layout_event(
-            QUARANTINE, "shard_1_of_2/test.log", "shard_1_of_2/test.outputs/outputs.zip", shard=1)
-        q2 = self._layout_event(
-            QUARANTINE, "shard_2_of_2/test.log", "shard_2_of_2/test.outputs/outputs.zip", shard=2)
-        with self.assertRaisesRegex(ValueError, "Unsupported sharded/multi-run layout"):
-            stage([json.dumps(q1), json.dumps(q2)], self.root, self.root / "evidence-q",
-                  quarantine=True, complete=False)
 
     def test_missing_shard_summary_mismatch_and_invalid_identity_fail_closed(self):
         label = sorted(RESIDENCY)[0]
