@@ -12564,9 +12564,9 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
   constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
 <rect id="target" x="4" y="4" width="40" height="40" fill="red"/>
-</svg>)";
+</svg>)svg";
   EditorShell shell(window, OptionsWithSource(kSource));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -12635,11 +12635,11 @@ TEST(EditorShellTest, PaintPopupMixedSelectionAppliesTheChosenTypeToAll) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
   constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
 <defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
 <rect id="a" x="4" y="4" width="20" height="20" fill="url(#g)"/>
 <rect id="b" x="30" y="4" width="20" height="20" fill="blue"/>
-</svg>)";
+</svg>)svg";
   EditorShell shell(window, OptionsWithSource(kSource));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -12670,10 +12670,10 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
   constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
 <defs><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
 <rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)" stroke="green"/>
-</svg>)";
+</svg>)svg";
   EditorShell shell(window, OptionsWithSource(kSource));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
@@ -12743,12 +12743,12 @@ TEST(EditorShellTest, PaintPopupScreenshots) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
   constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
 <style>#locked { fill: orange !important }</style>
 <defs><linearGradient id="g"><stop offset="0" stop-color="#e0306a"/><stop offset="0.6" stop-color="#f6c343" stop-opacity="0.7"/><stop offset="1" stop-color="#2464d8"/></linearGradient></defs>
 <rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)"/>
 <rect id="locked" x="48" y="4" width="10" height="10"/>
-</svg>)";
+</svg>)svg";
   EditorShell shell(window, OptionsWithSource(kSource));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
