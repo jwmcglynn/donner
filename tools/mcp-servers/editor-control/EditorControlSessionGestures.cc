@@ -519,13 +519,15 @@ json OptionalLabelJson(std::optional<std::string_view> label) {
 }  // namespace
 
 bool EditorControlSession::applyHistoryAction(bool undo) {
-  if (!(undo ? app_.canUndo() : app_.canRedo())) {
+  const Tool* const shapeTool = genericReplayTool();
+  const bool draftLive =
+      penTool_.isDrafting() || (shapeTool != nullptr && shapeTool->hasActiveDrag());
+  if (!app_.applyHistoryAction(undo, draftLive, [this] {
+        finishGenericToolDraft();
+        endPenDraft();
+      })) {
+    syncSourceTextFromDocumentIfChanged();
     return false;
-  }
-  if (undo) {
-    app_.undo();
-  } else {
-    app_.redo();
   }
   (void)app_.flushFrame();
   (void)drainPendingWritebacks();

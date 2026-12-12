@@ -1822,6 +1822,63 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
+/// Whether artwork added to \p layer would be editable and painted: neither \p layer nor an
+/// ancestor is locked or fully transparent, and \p layer is not `display: none` or hidden by
+/// `visibility`, which new children inherit.
+bool AcceptsNewArtwork(const svg::SVGElement& layer) {
+  if (IsLocked(layer)) {
+    return false;
+  }
+  return layer.withWriteAccess([&layer](svg::DocumentWriteAccess&, EntityHandle) {
+    const svg::PropertyRegistry& style = layer.getComputedStyle();
+    if (style.display.getOr(svg::Display::Inline) == svg::Display::None ||
+        style.visibility.getOr(svg::Visibility::Visible) != svg::Visibility::Visible) {
+      return false;
+    }
+    // Opacity is not inherited, but a transparent ancestor still hides everything inside it.
+    for (std::optional<svg::SVGElement> element = layer; element.has_value();
+         element = element->parentElement()) {
+      if (element->getComputedStyle().opacity.getOr(1.0) <= 0.0) {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+/// Whether \p element can hold drawn artwork as children.
+bool IsArtworkContainerType(const svg::SVGElement& element) {
+  const std::optional<svg::ElementType> type = element.tryType();
+  return type == svg::ElementType::G || type == svg::ElementType::Symbol ||
+         type == svg::ElementType::SVG;
+}
+
+/// The container new artwork goes into when no group is being edited in isolation. When \p selected
+/// sits directly in \p root, that is \p root, so the artwork lands beside it; when it is inside a
+/// layer (a `<g>` child of \p root) that accepts new artwork, that layer. Otherwise it is the
+/// topmost layer that accepts new artwork, or \p root when there is none.
+svg::SVGElement ArtworkContainer(const svg::SVGElement& root,
+                                 const std::optional<svg::SVGElement>& selected) {
+  const std::optional<svg::SVGElement> holder =
+      selected.has_value() ? ScopeChildHolding(*selected, root) : std::nullopt;
+  if (holder.has_value()) {
+    if (holder->tryType() != svg::ElementType::G) {
+      return root;
+    }
+    if (AcceptsNewArtwork(*holder)) {
+      return *holder;
+    }
+  }
+  std::optional<svg::SVGElement> topmost;
+  for (std::optional<svg::SVGElement> child = root.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->tryType() == svg::ElementType::G && AcceptsNewArtwork(*child)) {
+      topmost = child;
+    }
+  }
+  return topmost.value_or(root);
+}
+
 /// An id of the form `layer-N` that no element of the document defines and no reference or
 /// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
 /// a new layer reads as the next one in the list. Returns \c std::nullopt when the reference scan
@@ -2184,6 +2241,53 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
   applyMutation(EditorCommand::SetAttributeCommand(layer, "id", *layerId));
   pendingSelectionAfterFlush_ = std::vector<svg::SVGElement>{layer};
   return layer;
+}
+
+svg::SVGElement EditorApp::insertionContainer() const {
+  if (editingScope_.has_value()) {
+    return *editingScope_;
+  }
+  const std::optional<svg::SVGElement> selected =
+      selection_.empty() ? std::nullopt : std::make_optional(selection_.front());
+  return ArtworkContainer(document_.document().svgElement(), selected);
+}
+
+std::optional<InsertionTarget> EditorApp::insertionTarget() const {
+  if (!document_.hasDocument()) {
+    return std::nullopt;
+  }
+  const svg::SVGElement parent = insertionContainer();
+  // A shared definition is edited through its instance, so only its kind and lock matter; an
+  // isolated group must also be painted, as a layer must.
+  const bool accepted =
+      focusedUse_.has_value()
+          ? !IsLocked(parent) && IsArtworkContainerType(parent)
+          : (editingScope_.has_value() ? AcceptsNewArtwork(parent) : !IsLocked(parent));
+  if (!accepted) {
+    return std::nullopt;
+  }
+
+  InsertionTarget target{.parent = parent, .referenceElement = std::nullopt};
+  if (!selection_.empty()) {
+    if (const std::optional<svg::SVGElement> holder =
+            ScopeChildHolding(selection_.front(), parent)) {
+      target.referenceElement = holder->nextSibling();
+    }
+  }
+  // Write access, not read access: `elementFromWorld` takes write access itself to lay out, and a
+  // nested write scope may not upgrade a read scope. Inside a shared definition, the focused
+  // instance's placement maps the definition onto the canvas.
+  target.documentFromParent = parent.withWriteAccess([&parent](svg::DocumentWriteAccess&,
+                                                               EntityHandle) {
+    return parent.isa<svg::SVGGraphicsElement>()
+               ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
+               : Transform2d();
+  }) * focusedInstanceFromSource_;
+  const double determinant = target.documentFromParent.determinant();
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+    return std::nullopt;
+  }
+  return target;
 }
 
 bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimits,
@@ -3215,6 +3319,49 @@ void EditorApp::recordOpenUndoGesture() {
   }
   endUndoGesture();
   consumePendingDocumentSourceUndo();
+}
+
+void EditorApp::recordOpenUndoGestureBeforeDrawing() {
+  if (!undoGesture_.has_value() && !pendingDocumentSourceUndo_.has_value()) {
+    return;
+  }
+  if (document_.hasPendingMutations()) {
+    (void)flushFrame();
+  }
+  recordOpenUndoGesture();
+  // A gesture that just ended waits for the next flush to record; that flush would hold the
+  // drawing's first edits.
+  consumePendingDocumentSourceUndo();
+}
+
+bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
+  // Record an open gesture first, as undo() would, so the draft's edits never merge into it.
+  recordOpenUndoGesture();
+  const bool hasSource = hasDocument() && document_.document().hasSourceStore();
+  const std::string sourceBefore = hasSource ? std::string(document_.document().source()) : "";
+  const std::uint64_t revision = undoTimeline_.revision();
+  finishDrafts();
+  if (document_.hasPendingMutations()) {
+    (void)flushFrame();
+  }
+  return !(hasSource && undoTimeline_.revision() == revision &&
+           document_.document().source() != sourceBefore);
+}
+
+bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
+                                   const std::function<void()>& finishDrafts) {
+  if (draftLive && (!undo || !finishDraftsBeforeUndo(finishDrafts))) {
+    return false;
+  }
+  if (undo ? !canUndo() : !canRedo()) {
+    return false;
+  }
+  if (undo) {
+    this->undo();
+  } else {
+    redo();
+  }
+  return true;
 }
 
 void EditorApp::undo() {

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -1154,6 +1155,10 @@ public:
   }
 
   static TextEditor& Source(EditorShell& shell) { return shell.textEditor_; }
+  static bool SourceTextSyncPending(const EditorShell& shell) {
+    return shell.textEditor_.isTextChanged() ||
+           shell.documentSyncController_.hasPendingSourceTextSync();
+  }
   static const TextEditor& Source(const EditorShell& shell) { return shell.textEditor_; }
 
   static ImFont* UiBoldFont(const EditorShell& shell) { return shell.uiFontBold_; }
@@ -1932,6 +1937,18 @@ public:
     return shell.activeTool_ == ToolId::Eyedropper;
   }
 
+  static ToolId ActiveTool(const EditorShell& shell) { return shell.activeTool_; }
+
+  static bool ToolDragActive(const EditorShell& shell) { return shell.dragTool() != nullptr; }
+
+  static bool PenIsDrafting(const EditorShell& shell) { return shell.penTool_.isDrafting(); }
+
+  static std::optional<svg::SVGElement> LockedRejectionFlashElement(const EditorShell& shell) {
+    const std::optional<SelectTool::LockedRejectionFlash> flash =
+        shell.selectTool_.lockedRejectionFlash();
+    return flash.has_value() ? std::make_optional(flash->element) : std::nullopt;
+  }
+
   static bool ActiveToolIsBone(const EditorShell& shell) {
     return shell.activeTool_ == ToolId::Bone;
   }
@@ -2593,6 +2610,19 @@ void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const
   } else {
     window.endFrame();
   }
+}
+
+/// Screen center of \p slot's button in the tool palette laid out for \p paneOrigin and
+/// \p contentRegion.
+ImVec2 ToolbarSlotCenter(EditorShell& shell, const ImVec2& paneOrigin, const ImVec2& contentRegion,
+                         ToolbarSlot slot) {
+  const Box2d palette =
+      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
+  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
+  const float index = static_cast<float>(slot);
+  return ImVec2(static_cast<float>(palette.topLeft.x) + 8.0f + index * (buttonSize + 4.0f) +
+                    buttonSize * 0.5f,
+                static_cast<float>((palette.topLeft.y + palette.bottomRight.y) * 0.5));
 }
 
 void RenderPaneMouseFrame(gui::EditorWindow& window, EditorShell& shell,
@@ -4398,8 +4428,9 @@ TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
   }
 }
 
-// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names, and
-// refuses every cursor the shell applies through a dedicated setter.
+// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names and
+// the cursors tools return from `Tool::hoverCursor`, and refuses every cursor the shell applies
+// through a dedicated setter.
 TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4415,7 +4446,8 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
     SCOPED_TRACE(static_cast<int>(cursor));
     cursorSet.clearIfActive();
     const bool tableCursor = cursor == EditorCursor::Select ||
-                             cursor == EditorCursor::DirectSelect || cursor == EditorCursor::Text;
+                             cursor == EditorCursor::DirectSelect || cursor == EditorCursor::Text ||
+                             cursor == EditorCursor::Crosshair;
     EXPECT_EQ(cursorSet.setCursor(cursor), tableCursor);
     if (tableCursor) {
       ASSERT_TRUE(cursorSet.activeCursor().has_value());
@@ -8290,7 +8322,7 @@ TEST(EditorShellTest, ShellGeometryHelpersClampToViewportAndSelectionCache) {
       shell, ImVec2(0.0f, compactLandscape.topBarHeight),
       ImVec2(844.0f, 390.0f - compactLandscape.topBarHeight));
   EXPECT_LE(compactPalette.bottomRight.x, compactLandscape.panelX);
-  EXPECT_FLOAT_EQ(compactPalette.width(), 252.0f);
+  EXPECT_FLOAT_EQ(compactPalette.width(), 300.0f);
 }
 
 TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPolling) {
@@ -12290,6 +12322,627 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
 }
 
+TEST(EditorShellTest, ShapeToolShortcutsActivateEachShapeTool) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
+  DriveGlobalShortcut(shell, {ImGuiKey_L});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Ellipse);
+  DriveGlobalShortcut(shell, {ImGuiKey_Backslash});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line);
+  DriveGlobalShortcut(shell, {ImGuiMod_Alt, ImGuiKey_M});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line)
+      << "Option suppresses the shape shortcuts like every other tool shortcut";
+}
+
+// The shape slot shows the shape tool used last, and its flyout chooses among all three.
+TEST(EditorShellTest, ShapeSlotShowsTheLastUsedToolAndItsFlyoutSwitchesTools) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Shape tool flyout",
+      .initialWidth = 640,
+      .initialHeight = 480,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  const ImVec2 origin(0, 0);
+  const ImVec2 region(640, 480);
+  const float size = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
+  const ImVec2 center = ToolbarSlotCenter(shell, origin, region, ToolbarSlot::Shape);
+  const ImVec2 corner(center.x + size * 0.5f - 5.0f, center.y + size * 0.5f - 5.0f);
+  const auto click = [&](const ImVec2& position) {
+    for (bool down : {false, true, false}) {
+      RenderToolPaletteFrame(window, shell, origin, region, position, down);
+    }
+  };
+  RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
+
+  click(center);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle)
+      << "the slot starts on its first tool";
+  DriveGlobalShortcut(shell, {ImGuiKey_Backslash});
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+  RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
+  ASSERT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Select);
+  click(center);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line)
+      << "the slot shows and activates the shape tool used last";
+
+  click(corner);
+  RenderToolPaletteFrame(window, shell, origin, region, corner, false, "shape-flyout.png");
+  const std::optional<ImVec2> first = CurrentPopupFirstButtonCenter();
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  click(ImVec2(first->x, first->y + size + ImGui::GetStyle().ItemSpacing.y));
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Ellipse);
+  EXPECT_THAT(CurrentPopupFirstButtonCenter(), testing::Eq(std::nullopt));
+}
+
+/// \p text with every whitespace character removed.
+std::string WithoutWhitespace(std::string_view text) {
+  std::string out;
+  for (const char c : text) {
+    if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+/// Apply one replayed pointer step in document space, then let the renderer settle.
+void ApplyReplayPointer(EditorShell& shell, const EditorShellDocumentReplayInput& input) {
+  shell.queueDocumentSpaceReplayInputForTesting(input);
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+}
+
+// A replayed rectangle drag creates one element and one undo step; Escape during a second drag
+// leaves the document unchanged.
+TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+  for (const Vector2d& point : {Vector2d(80, 35), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseDown = true});
+  }
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+
+  const std::string drawn(app.document().document().source());
+  EXPECT_THAT(
+      drawn,
+      testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
+                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+  ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
+
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(10, 10), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseDown = true});
+  DriveGlobalShortcut(shell, {ImGuiKey_Escape});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseReleased = true});
+  // Removing the element leaves the blank line its insertion indented, as every element delete
+  // does, so compare the source without whitespace.
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+}
+
+/// Press the rectangle tool at document (60, 20) and drag it to (100, 50) with replayed input.
+void BeginReplayedRectangleDrag(EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseDown = true});
+  ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+}
+
+// Undo during a shape drag finishes the shape first, so it undoes the shape, and the rest of the
+// drag writes nothing.
+TEST(EditorShellTest, UndoDuringAShapeDragUndoesTheFinishedShape) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
+  app.flushFrame();
+
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  ASSERT_TRUE(app.canRedo());
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(
+      std::string(app.document().document().source()),
+      testing::AllOf(testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+}
+
+// Cut during a shape drag finishes the shape first and cuts it, and the rest of the drag does not
+// bring it back.
+TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_X}, /*ctrl=*/true);
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_THAT(EditorShellTestAccess::ShapeClipboardText(shell),
+              testing::HasSubstr(R"( width="40")"));
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(110, 70), .leftMouseReleased = true});
+  app.flushFrame();
+
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(before));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "the shape, then the cut";
+}
+
+// Undo while the pen is drafting a resumed path ends the pen session through its normal finish
+// first, so undo removes the whole session and redo brings it back, and the draft does not write
+// into the restored document.
+TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)"
+                        R"(<path id="p" d="M 10 20 L 50 20" fill="none" stroke="black"/></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+  app.setSelection(*app.document().document().querySelector("#p"));
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  const auto click = [&shell](const Vector2d& point) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  };
+  click(Vector2d(50, 20));
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell)) << "the endpoint resumes the path";
+  click(Vector2d(50, 60));
+  click(Vector2d(80, 60));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  ASSERT_TRUE(app.canRedo()) << "the session is one undone step";
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
+              testing::Optional(testing::Eq(RcString("M 10 20 L 50 20 L 50 60 L 80 60"))));
+}
+
+// Redo during a shape drag does nothing: finishing the shape would record an undo step and so
+// clear the very redo history the press asked for.
+TEST(EditorShellTest, RedoDuringAShapeDragDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  app.flushFrame();
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+  ASSERT_TRUE(app.canRedo());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true, /*shift=*/true);
+
+  EXPECT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_TRUE(app.canRedo());
+}
+
+// Redo while the pen drafts does nothing, for the same reason.
+TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)"
+                        R"(<path id="p" d="M 10 20 L 50 20" fill="none" stroke="black"/></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setSelection(*app.document().document().querySelector("#p"));
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  const auto click = [&shell](const Vector2d& point) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  };
+  click(Vector2d(50, 20));
+  click(Vector2d(50, 60));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+  ASSERT_TRUE(app.canRedo());
+
+  app.setSelection(*app.document().document().querySelector("#p"));
+  click(Vector2d(50, 20));
+  click(Vector2d(80, 60));
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true, /*shift=*/true);
+
+  EXPECT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  EXPECT_TRUE(app.canRedo());
+}
+
+// Undo with a one-anchor pen draft discards the draft, which records nothing, and that is all the
+// press does: the earlier, unrelated entry stays.
+TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  app.flushFrame();
+  const std::string drawn(app.document().document().source());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(5, 75), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(5, 75), .leftMouseReleased = true});
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
+  // Removing the path leaves the blank line its insertion indented, as every element delete does.
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
+  EXPECT_FALSE(app.canRedo());
+}
+
+// A shape drag in a document with CRLF line endings and tabs, with the source pane open and clean,
+// runs through full frames to the last pointer position: the source sync of its own edits never
+// replaces the document, which would end the drag.
+TEST(EditorShellTest, ShapeDragInACrlfTabbedDocumentFollowsThePointerToTheEnd) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\" "
+                        "viewBox=\"0 0 120 80\">\r\n\t<rect id=\"target\" x=\"10\" y=\"12\" "
+                        "width=\"40\" height=\"24\" fill=\"#3366cc\"/>\r\n</svg>\r\n"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 3);
+  ASSERT_FALSE(EditorShellTestAccess::SourceTextSyncPending(shell)) << "the pane starts clean";
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  const std::size_t history = app.undoTimeline().entryCount();
+  const std::uint64_t generation = app.document().documentGeneration();
+  const auto frame = [&](const Vector2d& documentPoint, bool down) {
+    const Vector2d screen = shell.viewportForReadback().documentToScreen(documentPoint);
+    RunFrameWithMouse(window, shell,
+                      ImVec2(static_cast<float>(screen.x), static_cast<float>(screen.y)), down);
+  };
+
+  frame(Vector2d(60, 20), false);
+  frame(Vector2d(60, 20), true);
+  for (const Vector2d& point :
+       {Vector2d(70, 25), Vector2d(80, 35), Vector2d(90, 45), Vector2d(100, 50)}) {
+    frame(point, true);
+    ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell)) << "the drag ended early";
+  }
+  frame(Vector2d(100, 50), false);
+  RunIdleFramesToQuiescence(window, shell, 3);
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.document().documentGeneration(), generation) << "no reparse during the drag";
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(
+      source,
+      testing::AllOf(testing::HasSubstr(R"( x="60")"), testing::HasSubstr(R"( y="20")"),
+                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), history + 1);
+}
+
+/// Load a source with the pane open, apply one source-pane edit, then type a second edit that the
+/// typing throttle still holds back (no frame has run since).
+void TypeHeldBackSourceEdit(gui::EditorWindow& window, EditorShell& shell) {
+  EditorShellTestAccess::SetSourcePaneVisible(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  std::string text = source.getText();
+  const std::size_t fill = text.find("#3366cc");
+  ASSERT_NE(fill, std::string::npos);
+  text.replace(fill, 7, "#00aa00");
+  source.setText(text);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  text.replace(fill, 7, "#aa0000");
+  source.setText(text);
+  ASSERT_TRUE(EditorShellTestAccess::SourceTextSyncPending(shell));
+}
+
+// Text typed in the source pane but held back by the typing throttle is applied before a shape
+// drag starts, so undoing the shape keeps the text edit.
+TEST(EditorShellTest, ShapeDragAppliesHeldBackSourceTextFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(TypeHeldBackSourceEdit(window, shell));
+
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr(R"( height="30")")));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
+  EXPECT_THAT(source, testing::Not(testing::HasSubstr(R"( height="30")")));
+}
+
+// The same for a pen path, whose session captures the document when it starts.
+TEST(EditorShellTest, PenPathAppliesHeldBackSourceTextFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(TypeHeldBackSourceEdit(window, shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  for (const Vector2d& point : {Vector2d(60, 20), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  }
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::AllOf(testing::HasSubstr("#aa0000"), testing::HasSubstr("<path")));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  const std::string source(app.document().document().source());
+  EXPECT_THAT(source, testing::HasSubstr("#aa0000")) << "the text edit survives the undo";
+  EXPECT_THAT(source, testing::Not(testing::HasSubstr("<path")));
+}
+
+/// Open an undo gesture holding one applied fill edit on #target, as a paint popup slider leaves
+/// it when the slider is released while the renderer is busy and its end waits for an idle frame.
+void OpenDeferredPaintGesture(gui::EditorWindow& window, EditorShell& shell) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  app.beginUndoGesture("Fill color");
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#00aa00"));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_TRUE(app.undoGestureOpen());
+}
+
+/// Whether #target carries the fill the deferred paint gesture applied.
+bool TargetHasGestureFill(EditorApp& app) {
+  const auto target = app.document().document().querySelector("#target");
+  const auto style = target.has_value() ? target->getAttribute("style") : std::nullopt;
+  return style.has_value() && std::string(*style).find("#00aa00") != std::string::npos;
+}
+
+/// Undo once with the shortcut and settle.
+void UndoOnce(gui::EditorWindow& window, EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+}
+
+// A shape drawn while a paint gesture's end is still deferred gets its own undo step: the press
+// records the gesture first, so one undo removes only the shape.
+TEST(EditorShellTest, ShapeDragDuringADeferredPaintGestureIsItsOwnUndoStep) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(OpenDeferredPaintGesture(window, shell));
+
+  BeginReplayedRectangleDrag(shell);
+  EXPECT_FALSE(app.undoGestureOpen());
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr(R"( height="30")"));
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr(R"( height="30")")));
+  EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
+  UndoOnce(window, shell);
+  EXPECT_FALSE(TargetHasGestureFill(app));
+}
+
+// The same for a pen path started while a paint gesture's end is deferred.
+TEST(EditorShellTest, PenPathDuringADeferredPaintGestureIsItsOwnUndoStep) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(OpenDeferredPaintGesture(window, shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  for (const Vector2d& point : {Vector2d(60, 20), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  }
+  EXPECT_FALSE(app.undoGestureOpen());
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()), testing::HasSubstr("<path"));
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr("<path")));
+  EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
+  UndoOnce(window, shell);
+  EXPECT_FALSE(TargetHasGestureFill(app));
+}
+
+/// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
+void ShapeCanvasFrame(gui::EditorWindow& window, EditorShell& shell, const Vector2d& documentPoint,
+                      bool down) {
+  RenderPaneMouseFrame(window, shell, documentPoint, down, Vector2d(0, 0), Vector2d(640, 480));
+}
+
+/// Press the rectangle tool at document (60, 20) and drag it to (100, 50) with live pointer
+/// frames.
+void BeginLiveRectangleDrag(gui::EditorWindow& window, EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), false);
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), true);
+  for (const Vector2d& point : {Vector2d(80, 35), Vector2d(100, 50), Vector2d(100, 50)}) {
+    ShapeCanvasFrame(window, shell, point, true);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+}
+
+// A frame that finds the button up ends the drag even when no release event arrived, so the
+// shape keeps its undo step and the tool is not left dragging.
+TEST(EditorShellTest, ShapeDragEndsWhenTheButtonReleaseIsMissed) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  BeginLiveRectangleDrag(window, shell);
+  // Drop the held button without a release event, as when the window misses the button-up.
+  ImGui::GetIO().ClearInputMouse();
+  ShapeCanvasFrame(window, shell, Vector2d(100, 50), false);
+  ShapeCanvasFrame(window, shell, Vector2d(100, 50), false);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// Returning from a file dialog mid-drag finishes the shape rather than leaving the tool dragging.
+TEST(EditorShellTest, FileDialogInputResetFinishesAShapeDrag) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+
+  BeginReplayedRectangleDrag(shell);
+  EditorShellTestAccess::ResetFileDialogInput(shell);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// A drag frame whose pointer and keys did not change asks for no new frame.
+TEST(EditorShellTest, UnchangedShapeDragFrameRequestsNoRender) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  BeginReplayedRectangleDrag(shell);
+  EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(
+      {.documentPoint = Vector2d(100, 50), .leftMouseDown = true});
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+
+  EXPECT_FALSE(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell));
+}
+
+// A shape or pen press where no container accepts new artwork flashes the refusing container, as
+// other refused edits do.
+TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  for (const ImGuiKey toolKey : {ImGuiKey_M, ImGuiKey_P}) {
+    SCOPED_TRACE(ImGui::GetKeyName(toolKey));
+    EditorShell shell(window, OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80" data-donner-locked="true">
+  <rect id="background" width="120" height="80" fill="#ffffff"/>
+</svg>)svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    const std::string before(app.document().document().source());
+
+    DriveGlobalShortcut(shell, {toolKey});
+    ApplyReplayPointer(
+        shell,
+        {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 20), .leftMouseReleased = true});
+
+    const std::optional<svg::SVGElement> flashed =
+        EditorShellTestAccess::LockedRejectionFlashElement(shell);
+    ASSERT_TRUE(flashed.has_value());
+    EXPECT_EQ(*flashed, app.document().document().svgElement());
+    EXPECT_EQ(std::string(app.document().document().source()), before);
+  }
+}
+
 TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "X-ray Selection",
@@ -12359,12 +13012,8 @@ TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationCli
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   const ImVec2 paneOrigin(0.0f, 0.0f);
   const ImVec2 contentRegion(640.0f, 480.0f);
-  const Box2d palette =
-      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
-  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
-  const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
-      static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
+  const ImVec2 eyedropperCenter =
+      ToolbarSlotCenter(shell, paneOrigin, contentRegion, ToolbarSlot::Eyedropper);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
                          /*mouseDown=*/false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
@@ -12429,12 +13078,8 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
 
   const ImVec2 paneOrigin(0.0f, 0.0f);
   const ImVec2 contentRegion(640.0f, 480.0f);
-  const Box2d palette =
-      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
-  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
-  const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
-      static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
+  const ImVec2 eyedropperCenter =
+      ToolbarSlotCenter(shell, paneOrigin, contentRegion, ToolbarSlot::Eyedropper);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, true);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
@@ -13001,6 +13646,73 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
   EXPECT_THAT(popup.kind(), testing::Eq(PaintKind::RadialGradient));
   ASSERT_THAT(popup.gradient(), testing::Ne(std::nullopt));
   EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
+}
+
+/// Number of gradient stops in the document source.
+std::size_t SourceStopCount(EditorApp& app) {
+  const std::string source(app.document().document().source());
+  std::size_t count = 0;
+  for (std::size_t at = source.find("<stop"); at != std::string::npos;
+       at = source.find("<stop", at + 1)) {
+    ++count;
+  }
+  return count;
+}
+
+// A stop dragged off the ramp and released while the renderer is busy defers its removal. A
+// shape press before the renderer is idle still removes it, inside the stop drag's undo step,
+// and the shape is a separate step.
+TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  // Pick the rectangle tool first: tool shortcuts do not fire while the popup is open.
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  OpenFillPopupOnTarget(window, shell);
+  ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
+
+  // Drag the green stop off the ramp while the renderer is idle.
+  const ImVec2 grab = RampPoint(shell, 0.5, /*markerBand=*/true);
+  const ImVec2 off(grab.x, grab.y + 60.0f);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).dragDetached());
+
+  // Release it while the renderer is busy, so the removal waits.
+  RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
+  ASSERT_TRUE(renderer.isBusy());
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/false);
+  ASSERT_TRUE(app.undoGestureOpen());
+  ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
+
+  // Press the rectangle tool on the canvas before the renderer is idle.
+  shell.queueDocumentSpaceReplayInputForTesting(
+      {.documentPoint = Vector2d(46, 6), .leftMouseDown = true, .leftMousePressed = true});
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  EXPECT_FALSE(app.undoGestureOpen());
+  ReleaseHeldRender(renderer);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr(R"( height="24")"));
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the stop dragged off is removed";
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr(R"( height="24")")));
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the removal is not the shape's step";
+  UndoOnce(window, shell);
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(3u));
 }
 
 // An edit made while older ones still wait runs after them, even on a frame that can edit.

@@ -5,13 +5,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <initializer_list>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/tests/RunfileGate.h"
@@ -33,6 +37,13 @@ namespace donner::editor::mcp {
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
   static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
+  static ShapeTool& rectangleTool(EditorControlSession& session) { return session.rectangleTool_; }
+  static void replayMouseDown(EditorControlSession& session, const Vector2d& point) {
+    session.replayMouseDown(point, MouseModifiers{});
+  }
+  static void replayMouseUp(EditorControlSession& session, const Vector2d& point) {
+    session.replayMouseUp(point);
+  }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
   }
@@ -310,7 +321,7 @@ TEST(EditorControlSessionTest, SetActiveToolSchemaPinsReplayToolNames) {
       tools, [](const json& tool) { return tool.value("name", "") == "set_active_tool"; });
   ASSERT_NE(setTool, tools.end());
   EXPECT_EQ((*setTool)["inputSchema"]["properties"]["tool"]["enum"],
-            json::array({"select", "pen", "text"}));
+            json::array({"select", "pen", "text", "rectangle", "ellipse", "line"}));
 }
 
 TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
@@ -326,7 +337,8 @@ TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
   const ToolCallResult rejected =
       session.handleToolCall("set_active_tool", json{{"tool", "eyedropper"}});
   EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
-  EXPECT_EQ(rejected.body.value("error", ""), "tool must be 'select', 'pen', or 'text'");
+  EXPECT_EQ(rejected.body.value("error", ""),
+            "tool must be 'select', 'pen', 'text', 'rectangle', 'ellipse', or 'line'");
 
   const ToolCallResult accepted = session.handleToolCall("set_active_tool", json{{"tool", "pen"}});
   EXPECT_TRUE(accepted.body.value("ok", false)) << accepted.body.dump(2);
@@ -457,6 +469,154 @@ std::string SessionSource(EditorControlSession& session) {
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   EXPECT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
   return source.body.value("text", "");
+}
+
+/// One shape tool drag through `pointer_gesture`, and the element and attributes it must leave in
+/// the source.
+struct ShapeGestureCase {
+  std::string_view tool;
+  bool shift = false;
+  std::vector<std::string> expectedSource;
+};
+
+// The shape tools are selectable by their replay names and draw through `pointer_gesture`, one
+// undo step per shape.
+TEST(EditorControlSessionTest, PointerGestureDrawsShapesWithTheShapeTools) {
+  const std::vector<ShapeGestureCase> cases = {
+      {.tool = "rectangle",
+       .expectedSource = {"<rect ", R"( x="10")", R"( y="10")", R"( width="30")",
+                          R"( height="20")"}},
+      {.tool = "ellipse",
+       .shift = true,
+       .expectedSource = {"<circle ", R"( cx="25")", R"( cy="25")", R"( r="15")"}},
+      {.tool = "line",
+       .shift = true,
+       .expectedSource = {"<line ", R"( x1="10")", R"( y1="10")", R"( x2="35")", R"( y2="35")"}}};
+  for (const ShapeGestureCase& testCase : cases) {
+    SCOPED_TRACE(testCase.tool);
+    EditorControlSession session;
+    const ToolCallResult load = session.handleToolCall(
+        "load_svg", json{{"svg_source",
+                          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"/>)svg"},
+                         {"canvas_width", 80},
+                         {"canvas_height", 80},
+                         {"render_after_load", false}});
+    ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+    const std::string sourceBefore = SessionSource(session);
+
+    const ToolCallResult tool =
+        session.handleToolCall("set_active_tool", json{{"tool", testCase.tool}});
+    ASSERT_TRUE(tool.body.value("ok", false)) << tool.body.dump(2);
+    const ToolCallResult drag =
+        session.handleToolCall("pointer_gesture", json{{"start_x", 10.0},
+                                                       {"start_y", 10.0},
+                                                       {"end_x", 40.0},
+                                                       {"end_y", 30.0},
+                                                       {"frames", 4},
+                                                       {"shift", testCase.shift}});
+    ASSERT_TRUE(drag.body.value("ok", false)) << drag.body.dump(2);
+    EXPECT_EQ(drag.body.value("active_tool", ""), testCase.tool);
+    const std::string drawn = SessionSource(session);
+    for (const std::string& expected : testCase.expectedSource) {
+      EXPECT_THAT(drawn, testing::HasSubstr(expected));
+    }
+
+    ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
+    ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+    EXPECT_EQ(SessionSource(session), sourceBefore) << "one undo step removes the whole shape";
+  }
+}
+
+/// An empty 80x80 document for the shape and pen tool tests.
+constexpr std::string_view kEmptyShapeScene =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"/>)svg";
+
+// A gesture has no later frame, so a release that finds the document held by another thread
+// waits for it within the call and still leaves the finished shape with its undo step.
+TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
+  EditorControlSession session;
+  ASSERT_TRUE(session
+                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                                   {"canvas_width", 80},
+                                                   {"canvas_height", 80},
+                                                   {"render_after_load", false}})
+                  .body.value("ok", false));
+  ASSERT_TRUE(session.handleToolCall("set_active_tool", json{{"tool", "rectangle"}})
+                  .body.value("ok", false));
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+  svg::SVGDocument& document = app.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  EditorControlSessionTestAccess::replayMouseDown(session, Vector2d(10, 10));
+
+  // The reader holds the document until a writer has been waiting for it (the release call
+  // blocking on it), or until the call returns without waiting. The lock prefers writers, so a
+  // waiting writer shows as a probe that cannot take read access; it must keep failing for a while,
+  // since the release's non-blocking attempt sets the same state for an instant.
+  std::promise<void> held;
+  std::atomic<bool> callReturned = false;
+  std::atomic<bool> writerWaited = false;
+  std::thread reader([&] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    held.set_value();
+    std::optional<std::chrono::steady_clock::time_point> blockedSince;
+    while (!callReturned.load()) {
+      const bool readable = std::async(std::launch::async, [&document] {
+                              return document.tryReadAccess().has_value();
+                            }).get();
+      const auto now = std::chrono::steady_clock::now();
+      if (readable) {
+        blockedSince.reset();
+      } else if (!blockedSince.has_value()) {
+        blockedSince = now;
+      } else if (now - *blockedSince >= std::chrono::milliseconds(20)) {
+        writerWaited = true;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  held.get_future().wait();
+  EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30));
+  callReturned = true;
+  const bool releasedInCall =
+      !EditorControlSessionTestAccess::rectangleTool(session).hasActiveDrag();
+  reader.join();
+  (void)app.flushFrame();
+
+  EXPECT_TRUE(writerWaited) << "the release waited for the reader";
+  EXPECT_TRUE(releasedInCall) << "nothing would retry a release left pending";
+  EXPECT_THAT(
+      std::string(document.source()),
+      testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// Undo while a pen draft is open finishes the draft first, so the undo removes the whole path.
+TEST(EditorControlSessionTest, HistoryUndoFinishesAnOpenPenDraftFirst) {
+  EditorControlSession session;
+  ASSERT_TRUE(session
+                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                                   {"canvas_width", 80},
+                                                   {"canvas_height", 80},
+                                                   {"render_after_load", false}})
+                  .body.value("ok", false));
+  const std::string before = SessionSource(session);
+  const ToolCallResult pen = session.handleToolCall(
+      "pen_path",
+      json{
+          {"points", json::array({json{{"x", 10.0}, {"y", 10.0}}, json{{"x", 70.0}, {"y", 10.0}}})},
+          {"commit_open", false},
+          {"render_after_path", false}});
+  ASSERT_TRUE(pen.body.value("ok", false)) << pen.body.dump(2);
+  ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+
+  const ToolCallResult undo =
+      session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
+  ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+
+  EXPECT_TRUE(undo.body.value("applied", false));
+  EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting());
+  EXPECT_EQ(SessionSource(session), before);
 }
 
 TEST(EditorControlSessionTest, LayerCommandAddsALayerAboveTheSelectorsLayer) {

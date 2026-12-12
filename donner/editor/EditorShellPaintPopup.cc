@@ -599,8 +599,20 @@ bool EditorShell::makeRoomForDeferredPaintPopupEdit() {
   return true;
 }
 
+void EditorShell::finishPaintPopupGesturesBeforeDrawing() {
+  if (!paintPopupGestureEndDeferred_ && deferredPaintPopupEdits_.empty()) {
+    return;
+  }
+  // The edits and gesture end still waiting for the renderer belong to the popup's gesture, such
+  // as removing a stop dragged off the ramp. Run them now, waiting for the document as finishing
+  // a draft does, so they land in the gesture before the drawing records it.
+  forcePaintPopupEdits_ = true;
+  runDeferredPaintPopupEdits();
+  forcePaintPopupEdits_ = false;
+}
+
 void EditorShell::runDeferredPaintPopupEdits() {
-  if (!paintPopupCanEdit_) {
+  if (!paintPopupCanEdit_ && !forcePaintPopupEdits_) {
     return;
   }
   std::vector<DeferredPaintPopupEdit> edits = std::exchange(deferredPaintPopupEdits_, {});
@@ -629,19 +641,28 @@ void EditorShell::runDeferredPaintPopupEdits() {
 
 bool EditorShell::paintPopupReadyForDeferredEdit() {
   // Paint edits refuse to start over queued mutations, so apply an earlier edit's first.
-  if (app_.hasDocument() && app_.document().hasPendingMutations()) {
-    (void)flushQueuedMutationAndRefreshOverlay();
+  if (app_.hasDocument() && app_.document().hasPendingMutations() &&
+      !flushQueuedMutationAndRefreshOverlay() && forcePaintPopupEdits_ &&
+      app_.document().hasPendingMutations()) {
+    // The renderer holds the document; wait for it.
+    (void)app_.flushFrame();
+    documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
   }
   return paintPopupCanReadDocument() &&
          !(app_.hasDocument() && app_.document().hasPendingMutations());
 }
 
 bool EditorShell::paintPopupCanReadDocument() const {
-  return paintPopupCanEdit_ && !renderCoordinator_.renderWorker().isBusy();
+  return forcePaintPopupEdits_ ||
+         (paintPopupCanEdit_ && !renderCoordinator_.renderWorker().isBusy());
 }
 
 void EditorShell::endPaintPopupGestures() {
-  if (!paintPopupCanEdit_) {
+  if (forcePaintPopupEdits_) {
+    // Apply the last edit's mutations first: a gesture end may edit, and edits refuse to start
+    // over queued ones.
+    (void)paintPopupReadyForDeferredEdit();
+  } else if (!paintPopupCanEdit_) {
     paintPopupGestureEndDeferred_ = true;
     window_.wakeEventLoop();
     return;

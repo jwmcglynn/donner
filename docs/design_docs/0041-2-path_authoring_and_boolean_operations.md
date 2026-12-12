@@ -2,7 +2,8 @@
 
 **Status:** Partially implemented. Tool palette + dispatch (M1, `ToolDescriptor` table and
 `EditorShell`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
-constraint, resuming a selected open path from its end anchor) work. The editable path model (M2,
+constraint, resuming a selected open path from its end anchor) work. The Rectangle, Ellipse and
+Line tools (`ShapeTool`) create primitives by drag from one shared palette slot. The editable path model (M2,
 `EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
 it edits, including paths with several subpaths and paths under any transform chain; the Pen tool
 cannot yet continue a path from its first anchor. Donner-level boolean path operations (M6,
@@ -34,6 +35,8 @@ can use the same operation engine.
 - Let the Pen tool create new `<path>` elements with straight and cubic segments.
 - Let the Pen tool append to a selected pre-existing unclosed path.
 - Let users close a path by clicking near its start point.
+- Let the Rectangle, Ellipse and Line tools create `<rect>`, `<circle>`/`<ellipse>` and `<line>`
+  elements by drag.
 - Keep Pen tool interaction responsive and low latency. Drafting, handle drags, and pointer previews
   must not require whole-document reparses on each frame; the UI should update immediately from local
   editor state and commit through structured DOM/source deltas.
@@ -285,6 +288,7 @@ The initial buttons are:
 | Select    | Current arrow/select icon           | Existing select, drag, resize, rotate tool  |
 | Pen       | Pen nib                             | Create new paths and append to open paths   |
 | Path Edit | Open triangle/direct-selection icon | Edit anchors, handles, segments, open paths |
+| Shapes    | Rectangle, ellipse or line outline  | Create a primitive by drag (flyout slot)    |
 
 The toolbar owns only active-tool state and presentation. Pointer behavior stays in tool classes.
 This keeps `EditorShell` from becoming a large gesture switch statement.
@@ -299,14 +303,17 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
 
 - **Palette and flyouts.** Each `ToolbarSlot` is one palette button. Tools that share a slot form
   that slot's flyout, in table order, and the button shows the slot's most recently active tool.
-  Selection is the one slot with a flyout today (Selection V, X-ray Selection A); any slot that
-  gains a second tool gets the same press-and-hold flyout without new shell code.
+  Two slots have flyouts today: Selection (Selection V, X-ray Selection A) and Shape (Rectangle M,
+  Ellipse L, Line `\`). Any slot that gains a second tool gets the same press-and-hold flyout
+  without new shell code.
 - **Shortcuts and switching.** The shortcut handler walks the table, and toolbar clicks, shortcuts
   and replayed tool switches all go through one activation path that finishes the outgoing tool's
   session: leaving the Pen tool commits its open path, or discards a draft too short to commit.
-  Single-key shortcuts fire only without Command or Option held.
+  Single-key shortcuts fire only without Command or Option held. A shortcut is an uppercase letter
+  or one of the punctuation keys listed in `kToolShortcutPunctuation` (today only the backslash).
 - **Replay and MCP names.** `.rnr` sessions and the editor-control MCP `set_active_tool` schema name
-  tools by `ToolDescriptor::replayName` (`select`, `pen`, `text`). Tools without a replay name are
+  tools by `ToolDescriptor::replayName` (`select`, `pen`, `text`, `rectangle`, `ellipse`, `line`).
+  Tools without a replay name are
   not exposed there. `//donner/editor/tests:tool_descriptor_tests` and
   `//tools/mcp-servers/editor-control:editor_control_session_tests` pin these strings, which saved
   sessions depend on.
@@ -314,10 +321,74 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   Enter, Escape and Delete before the shell's own handling, `cancel` when the document is replaced,
   and `preview` for a hover preview drawn through the overlay renderer. The Pen tool implements
   the key hooks (commit, commit-or-discard, remove last anchor) and its rubber-band segment preview
-  through them.
+  through them. Tools that create artwork by drag also use `onMouseDrag` (with `hasActiveDrag`),
+  `finishDraft` (commit an open session on a tool switch), `hoverCursor` (the canvas cursor over
+  the document), and `drawsLivePreview`/`livePreviewGeometry` (the element and its live geometry
+  for the render coordinator's live preview, so the drag presents in lockstep with the pointer
+  before the async raster lands). The shell and the editor-control server drive such a tool through
+  these hooks alone, with no tool-specific dispatch.
+- **Insertion target.** `EditorApp::insertionTarget()` is the one place that decides where new
+  artwork goes: the isolated group if one is active, else the layer holding the selection, else the
+  topmost unlocked, visible layer, else the root. The new element goes directly above the selected
+  object, and the result carries the container's document-from-user-space transform so tools write
+  coordinates in the container's user space. A selection directly under the root inserts into the
+  root above it. While a `<use>` definition is edited in place, the container is the definition
+  and the transform includes the focused instance's placement; a definition that cannot hold
+  children, a locked container, an isolated group that is not painted, and a fully transparent
+  layer accept no new artwork. The Pen and shape tools both use it: a new pen path takes the
+  container transform as its document-from-local mapping, the same mapping an existing path uses,
+  and a press with no target flashes the refusing container like other refused edits.
+- **Drafts and history.** `EditorApp::applyHistoryAction` holds the one rule the shell and the
+  editor-control server both apply. Undo first finishes an active tool draft (a shape drag, or a
+  pen session through its normal finish), so it acts on the finished element and the draft never
+  writes into a restored document; when that finish only discards the draft (a one-anchor pen
+  path), the discard is the whole undo. Redo does nothing while a draft is live, since finishing it
+  would record an undo step and clear the redo history. Cut also finishes drafts first. An open
+  undo gesture, such as a held paint popup slider, is recorded before the draft is finished, as a
+  plain undo records it, so the draft's step stays separate from the gesture's.
+  A press of a drawing tool first records an open undo gesture, such as a paint popup slider
+  whose end still waits for the renderer, after running the popup work that gesture still waits
+  on (for example removing a gradient stop dragged off the ramp), and then applies source-pane text that the typing
+  throttle still holds back, so the drawing's undo step starts after both and the text edit's
+  reparse does not end the drawing.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
+
+### Shape Tools
+
+`ShapeTool` is one `Tool` class parameterized by `ShapeKind` (Rectangle, Ellipse, Line) and bound
+to three `ToolDescriptor` rows that share the Shape palette slot.
+
+- Rectangle and Ellipse drag from corner to corner. Shift makes a square or circle; Option draws
+  from the center (both together give a centered square or circle).
+- Line drags from end to end. Shift constrains the line to the nearest 45-degree step.
+- Holding Space while dragging moves the whole shape instead of resizing it.
+- Escape during the drag removes the shape with no document change and no undo entry, and restores
+  the selection from before the drag.
+- A drag shorter than 3 screen pixels creates nothing, so a click does not leave a degenerate
+  element; neither does a rectangle or ellipse without area, and a shape flattened by the end of
+  its drag is removed on release.
+- The tool writes only to the element it created, never to the selection. When the document is
+  replaced or the element removed by anything else, the drag ends: what it wrote stays, with its
+  undo step unless the history moved on meanwhile, and it never looks for the element again in a
+  replaced document, where another element could take its place with the same geometry. A press during a drag (a missed release) finishes the first
+  shape; a frame that finds the button up releases the drag. Non-finite pointer positions are
+  ignored, and a drag frame skips its writes rather than wait while the renderer holds the
+  document. The editor-control server has no later frame, so its release waits for the document
+  instead.
+- Output: `<rect x y width height>`, `<circle cx cy r>` when the two radii are equal (else
+  `<ellipse cx cy rx ry>`, swapped in place mid-drag as Shift changes), and `<line x1 y1 x2 y2>`.
+  Coordinates are in the insertion container's user space, so a shape drawn inside a transformed
+  group lands under the pointer.
+- Paint comes from the active fill, stroke and stroke width, as for the Pen tool, written as a
+  `style` attribute. A line gets no fill.
+- The element exists from the first frame past the threshold and is presented through the live
+  preview path while the drag runs; release records exactly one undo step.
+- The cursor over the canvas is a crosshair.
+
+Not yet implemented: rounded rectangles, polygons and stars, arrow-key adjustments during a drag,
+and a numeric size popover.
 
 ### Editable Path Model
 
@@ -508,6 +579,9 @@ editing wins while the source pane has keyboard focus, so typing `p` in source n
 | `V`      | Select    |
 | `P`      | Pen       |
 | `A`      | Path Edit |
+| `M`      | Rectangle |
+| `L`      | Ellipse   |
+| `\`      | Line      |
 
 Path operation shortcuts use `Cmd+Option` on macOS and `Ctrl+Alt` on Windows/Linux:
 

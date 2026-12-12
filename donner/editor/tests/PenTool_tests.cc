@@ -563,6 +563,99 @@ TEST_F(PenToolTest, FirstClickInsertsInsideSvgWithXmlDeclaration) {
   EXPECT_LT(pathOffset, svgCloseOffset);
 }
 
+TEST_F(PenToolTest, NewPathGoesIntoTheInsertionTargetInItsUserSpace) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+
+  tool.onMouseDown(app, Vector2d(30.0, 40.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(30.0, 40.0));
+  ASSERT_TRUE(app.flushFrame());
+  tool.onMouseDown(app, Vector2d(50.0, 40.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(50.0, 40.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  const std::optional<svg::SVGElement> parent = path().parentElement();
+  ASSERT_TRUE(parent.has_value());
+  EXPECT_EQ(parent->id().str(), "layer");
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10")
+      << "anchors under the pointer at (30, 40) and (50, 40) are written in the layer's space";
+}
+
+// Drawing, closing and undoing a path in a transformed layer is one undo step that restores the
+// document, and redo brings back the closed path in the layer's coordinates.
+TEST_F(PenToolTest, ClosedPathInATransformedLayerUndoesAndRedoesAsOneStep) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+  const std::string before(app.document().document().source());
+  for (const Vector2d& point : {Vector2d(30, 40), Vector2d(50, 40), Vector2d(50, 60)}) {
+    tool.onMouseDown(app, point, MouseModifiers{});
+    tool.onMouseUp(app, point);
+    (void)app.flushFrame();
+  }
+  tool.onMouseDown(app, Vector2d(30, 40), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(30, 40));
+  (void)app.flushFrame();
+  ASSERT_FALSE(tool.isDrafting()) << "clicking the visible start closes the path";
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20 Z");
+  ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  app.redo();
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20 Z");
+  EXPECT_EQ(path().parentElement()->id().str(), "layer");
+}
+
+// A path drawn in a transformed layer stays editable where it is drawn: its visible endpoint
+// resumes it, a click at the position its layer coordinates would have in document space grabs
+// nothing, and an anchor drag moves the anchor under the pointer.
+TEST_F(PenToolTest, PathDrawnInATransformedLayerIsEditableWhereItIsDrawn) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+  const auto click = [this](const Vector2d& point, const MouseModifiers& modifiers) {
+    tool.onMouseDown(app, point, modifiers);
+    tool.onMouseUp(app, point);
+    (void)app.flushFrame();
+  };
+  click(Vector2d(30.0, 40.0), MouseModifiers{});
+  click(Vector2d(50.0, 40.0), MouseModifiers{});
+  ASSERT_TRUE(tool.commitOpenPath(app));
+  (void)app.flushFrame();
+  ASSERT_EQ(path().d(), "M 10 10 L 20 10");
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  // The end anchor is at layer (20, 10), drawn at document (50, 40); document (20, 10) is empty.
+  tool.onMouseDown(app, Vector2d(20.0, 10.0), MouseModifiers{.command = true});
+  EXPECT_FALSE(tool.isDraggingAnchor()) << "no anchor is drawn at the stale position";
+  tool.onMouseUp(app, Vector2d(20.0, 10.0));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10");
+
+  click(Vector2d(50.0, 40.0), MouseModifiers{});
+  EXPECT_TRUE(tool.isDrafting()) << "the visible endpoint resumes the path";
+  click(Vector2d(50.0, 60.0), MouseModifiers{});
+  ASSERT_TRUE(tool.commitOpenPath(app));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20");
+
+  // Drag the first anchor, drawn at document (30, 40), to document (40, 60): layer (15, 20).
+  tool.onMouseDown(app, Vector2d(30.0, 40.0), MouseModifiers{.command = true});
+  ASSERT_TRUE(tool.isDraggingAnchor());
+  tool.onMouseMove(app, Vector2d(40.0, 60.0), /*buttonHeld=*/true, MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(40.0, 60.0));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 15 20 L 20 10 L 20 20");
+  EXPECT_EQ(app.undoTimeline().entryCount(), history + 2) << "the resume and the drag";
+}
+
 TEST_F(PenToolTest, FirstClickInsertsInsideDonnerSplashRoot) {
   std::ifstream splashStream("donner_splash.svg");
   ASSERT_TRUE(splashStream.is_open());

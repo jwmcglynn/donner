@@ -61,6 +61,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SessionSvgRecording.h"
 #include "donner/editor/SessionUiShapes.h"
+#include "donner/editor/ShapeTool.h"
 #include "donner/editor/SidebarPresenter.h"
 #include "donner/editor/SourceDiagnosticsPanel.h"
 #include "donner/editor/SourceStructuralMove.h"
@@ -671,6 +672,45 @@ private:
   void movePenPointer(const Vector2d& documentPoint, MouseModifiers modifiers);
   void releasePenPointer(const Vector2d& documentPoint);
   void updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit);
+  /// Shift, Option and Command as the keyboard holds them now, with the given hit-test scale.
+  [[nodiscard]] static MouseModifiers currentPointerModifiers(
+      double pointerHitTestPixelsPerDocUnit);
+  /// The active tool's `Tool` object when the shell has no dedicated pointer handling for it (the
+  /// selection, pen and text tools have their own), or null.
+  [[nodiscard]] Tool* genericPointerTool() const;
+  /// The active tool's `Tool` object while it reports \ref Tool::hasActiveDrag, or null.
+  [[nodiscard]] Tool* dragTool() const;
+  /// Whether Space pans the canvas this frame; a tool drag that reports \ref Tool::hasActiveDrag
+  /// takes Space for itself.
+  [[nodiscard]] bool spacePansCanvas() const;
+  /// Deliver a buffered press to @p tool, and its release when the button is already up.
+  void dispatchGenericToolPress(Tool& tool, const PendingClick& click, bool leftMouseDown);
+  /// Deliver one drag frame to @p tool and flush what it queued. A frame whose pointer and keys
+  /// are unchanged asks for no new frame.
+  void dragGenericTool(Tool& tool, const Vector2d& documentPoint, const MouseModifiers& modifiers);
+  /// Deliver the release to @p tool and flush, which also records its undo step.
+  void releaseGenericTool(Tool& tool, const Vector2d& documentPoint);
+  /// When a press of a drawing tool (the pen or a shape tool) started nothing because no
+  /// container accepts new artwork, flash that container as other refused edits do.
+  void flashRefusedInsertion(bool toolStarted);
+  /// Settle the document before a drawing tool's press captures it: record an open undo gesture
+  /// (one whose end waits for the renderer), then apply source-pane text that the typing throttle
+  /// still holds back.
+  void settleDocumentBeforeDrawing();
+  /// \ref flashRefusedInsertion for a pen press made with \p modifiers.
+  void flashRefusedPenInsertion(const MouseModifiers& modifiers);
+  /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool
+  /// drag) is in progress, which pauses sidebar refreshes and paint authoring.
+  [[nodiscard]] bool canvasInteractionActive() const;
+  /// Whether a tool draft (a shape drag or a pen path) is in progress.
+  [[nodiscard]] bool toolDraftLive() const;
+  /// Live-pointer drag and release for \ref dragTool, every frame of its drag. A frame that finds
+  /// the button up releases the drag, even without a release event, unless replayed input drives
+  /// it.
+  [[gnu::noinline]] void updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit);
+  /// The active tool's \ref Tool::hoverCursor over the canvas, when it names one.
+  void applyToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
+                            double pointerHitTestPixelsPerDocUnit);
   struct FramePaneLayout {
     bool compact;
     float originY;
@@ -701,6 +741,8 @@ private:
   void completeBufferedSelectionRedrag(bool leftMouseDown);
   void dispatchBufferedToolPress(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  bool leftMouseDown);
+  /// Deliver a buffered press to the text tool, and its release when the button is already up.
+  void dispatchBufferedTextPress(const PendingClick& click, bool leftMouseDown);
   void dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  const BufferedClickIntent& intent);
   [[gnu::noinline]] void dispatchBufferedRenderPaneClick(bool selectToolActive, bool penToolActive,
@@ -847,6 +889,9 @@ private:
    *   that control replaces a pending one; 0 for a discrete edit, which is never replaced.
    */
   void runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl = 0);
+  /// Before a drawing tool's press, run the popup edits and gesture end still waiting for the
+  /// renderer, waiting for the document instead, so they finish inside the popup's gesture.
+  void finishPaintPopupGesturesBeforeDrawing();
   /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
   /// popup before each edit. Edits left when the renderer turns busy again stay queued.
   void runDeferredPaintPopupEdits();
@@ -893,9 +938,12 @@ private:
   /// now. Shortcut handling can end the session (Escape, or Delete on a pen draft), so the Layers
   /// panel, drawn later in the frame, still sees the key's owner.
   [[nodiscard]] bool toolSessionOwnedKeyboardThisFrame() const;
-  /// End a live pen draft or text session through the same finish and commit paths a tool switch
-  /// uses. The Layers panel calls this before it deletes.
+  /// End a live pen draft, shape drag or text session through the same finish and commit paths a
+  /// tool switch uses. The Layers panel calls this before it deletes.
   void endLiveToolSession();
+  /// Finish the creation session (\ref Tool::finishDraft) of every tool but @p keep, flushing
+  /// what they queue.
+  void finishToolDraftsExcept(std::optional<ToolId> keep);
   /// Abandon every tool's in-progress gesture, for document replacement.
   void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;
@@ -1269,11 +1317,11 @@ private:
   /// document extent relative to the viewport and pan the canvas when
   /// dragged. The pane window itself never scrolls.
   void renderCanvasScrollbars();
-  /// Point the render coordinator's pen live-geometry preview at the path the
-  /// Pen tool is actively editing (or keep it alive after a session ends
-  /// until the async raster of the final geometry lands), clearing it
-  /// otherwise. Called before every overlay capture.
-  void updatePenLivePreviewTarget();
+  /// Point the render coordinator's live-geometry preview at the element the active tool is
+  /// shaping (see \ref Tool::drawsLivePreview), or keep it alive after the session ends until the
+  /// async raster of the final geometry lands, clearing it otherwise. Called before every overlay
+  /// capture.
+  void updateToolLivePreviewTarget();
   void openRenderPaneContextMenu(const Vector2d& documentPoint);
   void renderRenderPaneContextMenu();
   [[nodiscard]] bool beginRenderPaneContextMenu();
@@ -1322,10 +1370,16 @@ private:
   SelectTool selectTool_;
   PenTool penTool_;
   TextTool textTool_;
+  ShapeTool rectangleTool_{ShapeKind::Rectangle};
+  ShapeTool ellipseTool_{ShapeKind::Ellipse};
+  ShapeTool lineTool_{ShapeKind::Line};
   /// `Tool` objects indexed by \ref ToolId; null for tools the shell implements itself.
-  std::array<Tool*, kToolCount> toolObjects_ = {&selectTool_, &selectTool_, &penTool_,
-                                                &textTool_,   nullptr,      nullptr};
+  std::array<Tool*, kToolCount> toolObjects_ = {&selectTool_,    &selectTool_,  &penTool_,
+                                                &textTool_,      nullptr,       nullptr,
+                                                &rectangleTool_, &ellipseTool_, &lineTool_};
   ToolId activeTool_ = ToolId::Select;
+  /// Tool whose session last drew the live preview, which keeps it until the raster catches up.
+  std::optional<ToolId> livePreviewTool_;
   /// Tool each palette slot shows, indexed by \ref ToolbarSlot: the slot's most recently active
   /// tool.
   std::array<ToolId, kToolbarSlotCount> slotTools_ = kToolbarTools;
@@ -1548,6 +1602,9 @@ private:
   std::optional<PaintPopupReadKey> paintPopupReadKey_;
   /// Whether the popup may edit this frame: the renderer is idle and authoring is not suspended.
   bool paintPopupCanEdit_ = false;
+  /// Set while \ref finishPaintPopupGesturesBeforeDrawing runs deferred popup work, which waits
+  /// for the document rather than for an idle frame.
+  bool forcePaintPopupEdits_ = false;
   /// A popup edit made while the popup could not edit, with what it was made on.
   struct DeferredPaintPopupEdit {
     std::function<void()> edit;                    ///< The edit.
@@ -1686,6 +1743,10 @@ private:
   std::uint64_t focusChromeVersion_ = 0;
   std::optional<svg::SVGElement> lastTreeSelection_;
   std::optional<ImVec2> lastPostedScreenPoint_;
+  /// The last drag frame's input to \ref dragTool, to skip frame requests when it is unchanged.
+  std::optional<std::pair<Vector2d, MouseModifiers>> lastToolDragInput_;
+  /// True while replayed document-space input drives \ref dragTool, whose live button stays up.
+  bool toolDragReplayDriven_ = false;
   bool treeviewPendingScroll_ = false;
   std::uint64_t resourceDiagnosticsFrame_ = 0;
   std::uint64_t frameTelemetryFrame_ = 0;

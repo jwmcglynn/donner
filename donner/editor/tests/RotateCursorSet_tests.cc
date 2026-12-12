@@ -245,6 +245,26 @@ TEST(RotateCursorSetTest, ContextualPenHintsProduceDistinctBitmaps) {
   EXPECT_GE(CountNonTransparentPixels(*add), CountNonTransparentPixels(*base));
 }
 
+// The shape tools' crosshair centers on its hotspot and leaves the hotspot pixel open, so the
+// point a drag starts from stays visible over the artwork.
+TEST(RotateCursorSetTest, CrosshairCursorIsCenteredOnAnOpenHotspot) {
+  const std::optional<RotateCursorImage> image =
+      RenderEditorCursorImage(EditorCursor::Crosshair, SelectionTransformCorner::TopLeft, nullptr);
+  ASSERT_TRUE(image.has_value());
+
+  const CursorHotspot hotspot = HotspotForCursor(EditorCursor::Crosshair);
+  EXPECT_EQ(hotspot.x, 16);
+  EXPECT_EQ(hotspot.y, 16);
+  const PixelBounds bounds = NonTransparentPixelBounds(*image);
+  EXPECT_EQ(bounds.minX + bounds.maxX, 2 * hotspot.x - 1) << "glyph is centered horizontally";
+  EXPECT_EQ(bounds.minY + bounds.maxY, 2 * hotspot.y - 1) << "glyph is centered vertically";
+  const std::size_t hotspotAlpha =
+      (static_cast<std::size_t>(hotspot.y) * image->width + static_cast<std::size_t>(hotspot.x)) *
+          4u +
+      3u;
+  EXPECT_EQ(image->rgba[hotspotAlpha], 0) << "the hotspot pixel is left open";
+}
+
 TEST(RotateCursorSetTest, UninitializedCursorSetRejectsCursorChanges) {
   RotateCursorSet cursorSet;
 
@@ -260,6 +280,8 @@ TEST(RotateCursorSetTest, UninitializedCursorSetRejectsCursorChanges) {
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Add));
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Remove));
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Close));
+  EXPECT_FALSE(cursorSet.setTextCursor());
+  EXPECT_FALSE(cursorSet.setCrosshairCursor());
 
   cursorSet.clearIfActive();
   EXPECT_FALSE(cursorSet.valid());

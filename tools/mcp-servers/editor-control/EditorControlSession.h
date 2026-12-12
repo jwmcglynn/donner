@@ -18,6 +18,7 @@
 #include "donner/editor/PenTool.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
+#include "donner/editor/ShapeTool.h"
 #include "donner/editor/SidebarPresenter.h"
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/TextFormatBarPresenter.h"
@@ -252,11 +253,22 @@ private:
   [[nodiscard]] bool setActiveToolForReplay(std::string_view tool, std::string* error);
   /// Finish an open pen draft as a tool switch does, flushing any change.
   void endPenDraft();
+  /// The active tool's `Tool` object when replays drive it only through the `Tool` interface (the
+  /// shape tools), or null for the selection, pen and text tools, which have dedicated handling.
+  [[nodiscard]] const Tool* genericReplayTool() const;
+  /// Mutable access to \ref genericReplayTool.
+  [[nodiscard]] Tool* genericReplayTool();
+  /// Whether a press the replay delivered started a drag that wants the pointer each frame.
+  [[nodiscard]] bool replayPointerIsDragging() const;
+  /// Finish the creation session of the active generic tool as a tool switch does, flushing any
+  /// change.
+  void finishGenericToolDraft();
   /// Commit an open text session as a tool switch does, flushing any change.
   void commitTextSession();
-  /// Whether a pen draft or a text session is open.
+  /// Whether a pen draft, a shape drag or a text session is open.
   [[nodiscard]] bool toolSessionIsLive() const;
-  /// End any open pen draft and text session, as the editor does before a Layers delete.
+  /// End any open pen draft, shape drag and text session, as the editor does before a Layers
+  /// delete.
   void endLiveToolSession();
   [[nodiscard]] bool applyStylePropertyForReplay(std::string_view propertyName,
                                                  std::string_view propertyValue);
@@ -295,6 +307,9 @@ private:
   std::unique_ptr<SelectTool> selectTool_;
   PenTool penTool_;
   TextTool textTool_;
+  ShapeTool rectangleTool_{ShapeKind::Rectangle};
+  ShapeTool ellipseTool_{ShapeKind::Ellipse};
+  ShapeTool lineTool_{ShapeKind::Line};
   /// Inspector model refreshed by `inspector_state`, so the reported geometry is the same snapshot
   /// the editor sidebar renders.
   SidebarPresenter inspector_;

@@ -573,8 +573,11 @@ bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers&
 }
 
 void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
+  const std::optional<InsertionTarget> target = editor.insertionTarget();
+  if (!target.has_value()) {
+    return;
+  }
   svg::SVGDocument& document = editor.document().document();
-  svg::SVGElement parent = document.svgElement();
 
   // Capture the source baseline BEFORE queueing the first insert so the whole
   // pen session can later collapse into one undoable command.
@@ -584,8 +587,8 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   svg::SVGPathElement path = svg::SVGPathElement::Create(document);
   draft_ = EmptyDraft();
   activeSubpath_ = 0;
-  // Children of the root are drawn in document space.
-  setDocumentFromLocal(Transform2d());
+  // The new path's coordinates are its parent's user space, mapped like any existing path's.
+  setDocumentFromLocal(target->documentFromParent);
   const Vector2d point = toLocal(documentPoint);
   contour().anchors.push_back(EditableAnchor{.point = point});
   rebuildActivePathData();
@@ -606,7 +609,8 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   sessionCreatedPath_ = true;
   beginDragLastAnchor();
 
-  editor.applyMutation(EditorCommand::InsertElementCommand(parent, path));
+  editor.applyMutation(
+      EditorCommand::InsertElementCommand(target->parent, path, target->referenceElement));
   editor.setSelection(path);
 }
 
@@ -738,9 +742,11 @@ void PenTool::commitActivePathData(EditorApp& editor) {
 
   // Re-resolve the active path against the live document before writing.
   //
-  // The editor's source-sync runs a self-writeback reparse on the frame after
-  // every pen mutation (DOM change -> source mirror -> ReplaceDocument that
-  // refreshes XML source ranges; see DocumentSyncController). That reparse swaps
+  // A reparse can replace the document mid-session: the source sync queues one
+  // when the source pane's text still differs from the document source after
+  // the pen's edits are mirrored into it (DocumentSyncController), and a
+  // source-pane edit does too. With a clean pane the mirrored edits leave the
+  // document in place, so this is not every mutation. Such a reparse swaps
   // `document_` for a fresh one, which makes the entity handle cached in
   // `activePath_` (and in `sessionUndoAnchor_`) stale: it names an element in
   // the *previous* document, whose XML node has no source range in the new

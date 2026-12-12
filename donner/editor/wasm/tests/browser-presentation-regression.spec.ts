@@ -3801,15 +3801,24 @@ async function openDonnerSplash(page: Page): Promise<{
   return { editorBounds };
 }
 
-const kToolbarButtonCount = 5;
+// One button per `ToolbarSlot` (donner/editor/ToolDescriptor.h): Selection, Pen, Text, Shape,
+// Eyedropper, Bone.
+const kToolbarButtonCount = 6;
+const kTextSlotIndex = 2;
+const kEyedropperSlotIndex = 4;
 const kToolPaletteWidth =
   kToolbarButtonCount * 32 + 120 + kToolbarButtonCount * 4 + 2 * 8;
 
-function eyedropperToolbarPoint(viewport: ViewportStats): { x: number; y: number } {
+function toolbarSlotPoint(viewport: ViewportStats, slotIndex: number): { x: number; y: number } {
   return {
-    x: viewport.paneX + (viewport.paneWidth - kToolPaletteWidth) / 2 + 8 + 3 * (32 + 4) + 16,
+    x: viewport.paneX + (viewport.paneWidth - kToolPaletteWidth) / 2 + 8 +
+      slotIndex * (32 + 4) + 16,
     y: viewport.paneY + 12 + 8 + 16,
   };
+}
+
+function eyedropperToolbarPoint(viewport: ViewportStats): { x: number; y: number } {
+  return toolbarSlotPoint(viewport, kEyedropperSlotIndex);
 }
 
 function paintWidgetPoint(
@@ -4005,7 +4014,7 @@ test("WebGPU toolbar eyedropper gives new SVG text the sampled Donner fill", asy
   const beforeTextUndo = await page.evaluate(() =>
     window.__donnerEyedropperTestState?.undoEntryCount ?? -1
   );
-  const textTool = { x: eyedropperTool.x - 36, y: eyedropperTool.y };
+  const textTool = toolbarSlotPoint(viewport, kTextSlotIndex);
   await page.mouse.move(textTool.x, textTool.y);
   await waitForAppliedPointer(page, textTool, {
     message: "Text tool after sampled Fill",
