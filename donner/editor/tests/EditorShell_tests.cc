@@ -12939,7 +12939,8 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
   ASSERT_TRUE(renderer.isBusy());
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.4, true), true);
-  ASSERT_THAT(AddGradientStop(app, PaintProperty::Fill, 0.3), testing::Eq(PaintEditResult::Applied));
+  ASSERT_THAT(AddGradientStop(app, PaintProperty::Fill, 0.3),
+              testing::Eq(PaintEditResult::Applied));
   app.flushFrame();
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.4, true), true);

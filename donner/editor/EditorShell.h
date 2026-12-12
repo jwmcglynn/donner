@@ -1545,9 +1545,9 @@ private:
   bool paintPopupCanEdit_ = false;
   /// A popup edit made while the popup could not edit, with what it was made on.
   struct DeferredPaintPopupEdit {
-    std::function<void()> edit;              ///< The edit.
-    std::uint64_t documentGeneration = 0;    ///< Loaded document.
-    std::vector<svg::SVGElement> selection;  ///< Selected elements.
+    std::function<void()> edit;                    ///< The edit.
+    std::uint64_t documentGeneration = 0;          ///< Loaded document.
+    std::vector<svg::SVGElement> selection;        ///< Selected elements.
     PaintProperty property = PaintProperty::Fill;  ///< Property the popup showed.
     ImGuiID valueControl = 0;  ///< Control whose value the edit sets, or 0 for a discrete edit.
   };

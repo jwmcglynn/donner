@@ -497,12 +497,13 @@ bool RunWhileAnotherThreadReads(svg::SVGDocument& document,
     operation();
     operationReturned = true;
   });
-  const std::optional<bool> writerWaits = donner::tests::PollForResult([&]() -> std::optional<bool> {
-    if (operationReturned) {
-      return false;
-    }
-    return document.tryReadAccess().has_value() ? std::nullopt : std::optional<bool>(true);
-  });
+  const std::optional<bool> writerWaits =
+      donner::tests::PollForResult([&]() -> std::optional<bool> {
+        if (operationReturned) {
+          return false;
+        }
+        return document.tryReadAccess().has_value() ? std::nullopt : std::optional<bool>(true);
+      });
   const bool waitedForReader = writerWaits.value_or(false) && !operationReturned;
   releaseReader.set_value();
   reader.join();
@@ -1509,10 +1510,11 @@ TEST_F(PaintServerEditingTest, StopOffsetsAreWrittenAndDescribedAsShortDecimals)
 
 // A position that reads back as the stop's offset, such as a float control's 0.3, is no change.
 TEST_F(PaintServerEditingTest, MovingAStopToTheOffsetItHasIsNoChange) {
-  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
-       R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
-       R"svg(<stop offset="0.3" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
-       R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
+      R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+      R"svg(<stop offset="0.3" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
+      R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
   select({"a"});
   EXPECT_EQ(MoveGradientStop(app_, PaintProperty::Fill, 1, static_cast<double>(0.3f)),
             PaintEditResult::NoChange);
