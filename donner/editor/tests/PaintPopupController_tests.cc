@@ -667,5 +667,25 @@ TEST_F(PaintPopupControllerTest, SelectingOtherObjectsClearsTheSelectedStop) {
   EXPECT_EQ(popup_.selectedStop(), std::nullopt);
 }
 
+// After undo ends the popup's gesture, releasing the control leaves a gesture opened elsewhere
+// alone.
+TEST_F(PaintPopupControllerTest, EndingAnUndoneGestureLeavesAnotherGestureOpen) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(0);
+  popup_.beginContinuousEdit(app_, "Change stop opacity");
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
+  EXPECT_EQ(popup_.setSelectedStopOpacity(app_, 0.5), PaintEditResult::Applied);
+  (void)app_.flushFrame();
+  app_.undo();
+  (void)app_.flushFrame();
+
+  app_.beginUndoGesture("Other gesture");
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::InvalidRequest);
+  popup_.endContinuousEdit(app_);
+  EXPECT_TRUE(app_.undoGestureOpen());
+  app_.endUndoGesture();
+}
+
 }  // namespace
 }  // namespace donner::editor
