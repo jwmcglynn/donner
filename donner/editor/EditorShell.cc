@@ -40,7 +40,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/css/parser/ColorParser.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
@@ -1107,17 +1106,11 @@ std::string ColorToSvgAttribute(const css::RGBA& color) {
 }
 
 std::optional<css::RGBA> ParseColorAttribute(std::string_view value) {
-  auto parsed = css::parser::ColorParser::ParseString(value);
-  if (parsed.hasError() || !parsed.hasResult()) {
+  const std::optional<css::Color> color = ParseAuthoredColor(value);
+  if (!color.has_value()) {
     return std::nullopt;
   }
-
-  const css::Color color = parsed.result();
-  if (color.isCurrentColor()) {
-    return css::RGBA::RGB(0, 0, 0);
-  }
-
-  return color.asRGBA();
+  return color->isCurrentColor() ? css::RGBA::RGB(0, 0, 0) : color->asRGBA();
 }
 
 css::RGBA CurrentColorForElement(const svg::SVGElement& element) {

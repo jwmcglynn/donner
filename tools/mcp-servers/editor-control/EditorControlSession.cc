@@ -432,12 +432,15 @@ json EditorControlSession::toolList(ToolProfile profile) {
           {"name", "paint_command"},
           {"description",
            "Edit fill or stroke paint through the same handlers as the toolbar fill and stroke "
-           "popup. Every element `selector` matches is selected first. `set_type` sets the paint "
+           "popup. Every element `selector` matches, at most 256, is selected first. `set_type` "
+           "sets the paint "
            "type (`none`, `solid`, `linear`, `radial`); a new gradient fades the current color to "
            "white, or to black when the color is light, and each selected object gets its own. "
            "`add_stop` adds a stop at `offset`, `move_stop` moves stop `index` to `offset`, "
            "`remove_stop` removes stop `index` (a gradient keeps two), and `stop_color` sets stop "
-           "`index`'s `color` and/or `opacity`. A gradient that objects outside the selection also "
+           "`index`'s `color` and/or `opacity`; a color's alpha becomes the stop opacity. Stop "
+           "and gradient edits need every selected object to show the same gradient. A gradient "
+           "that objects outside the selection also "
            "use is copied first, so they do not change. `status` is \"applied\", \"no_change\", "
            "\"read_only\" (see `paint.read_only_reason`) or \"invalid_request\". Each applied "
            "edit is one undo step."},

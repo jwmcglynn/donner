@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -18,6 +19,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/CSS.h"
+#include "donner/css/parser/ColorParser.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/SelectionAabb.h"
@@ -103,6 +105,22 @@ struct GradientPlan {
 
 std::string FormatNumber(double value) {
   return donner::detail::FormatNumberForSVG(value);
+}
+
+/// \p value as the double nearest the shortest decimal that reads back as the same float, so an
+/// offset written as 0.3 reads back as 0.3 rather than as the float's binary expansion.
+double ShortestDecimal(float value) {
+  std::array<char, 32> buffer{};
+  const std::to_chars_result written =
+      std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
+  double result = value;
+  std::from_chars(buffer.data(), written.ptr, result);
+  return result;
+}
+
+/// A stop offset as written: at the float precision the document keeps it in.
+std::string FormatOffset(double offset) {
+  return FormatNumber(ShortestDecimal(static_cast<float>(offset)));
 }
 
 std::string OpaqueHex(css::RGBA color) {
@@ -325,7 +343,7 @@ std::vector<StopValues> ReadStopValues(std::span<const svg::SVGElement> stops) {
   for (const svg::SVGElement& element : stops) {
     const svg::SVGStopElement stop = element.cast<svg::SVGStopElement>();
     const double offset =
-        std::max(previousOffset, std::clamp(static_cast<double>(stop.offset()), 0.0, 1.0));
+        std::max(previousOffset, std::clamp(ShortestDecimal(stop.offset()), 0.0, 1.0));
     const css::RGBA color = stop.computedStopColor().resolve(css::RGBA(0, 0, 0, 0xFF), 1.0f);
     values.push_back({.offset = offset,
                       .color = css::RGBA(color.r, color.g, color.b, 0xFF),
@@ -492,7 +510,7 @@ void AddStopColorAndOpacity(AttributeList& attributes, const css::RGBA& color, d
 /// Attributes of a new stop at \p offset with an opaque \p color and \p opacity.
 AttributeList StopAttributes(double offset, const css::RGBA& color, double opacity,
                              StopValueTarget target) {
-  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatNumber(offset)}};
+  AttributeList attributes{{xml::XMLQualifiedName("offset"), FormatOffset(offset)}};
   AddStopColorAndOpacity(attributes, css::RGBA(color.r, color.g, color.b, 0xFF), opacity, target);
   return attributes;
 }
@@ -1123,7 +1141,7 @@ std::optional<std::size_t> FollowingStop(std::span<const StopValues> values, std
 
 void ApplyMoveStop(PaintEditSession& session, const WritableGradient& writable, std::size_t index,
                    double offset) {
-  session.setAttribute(writable.stops[index], "offset", FormatNumber(offset));
+  session.setAttribute(writable.stops[index], "offset", FormatOffset(offset));
   const std::optional<std::size_t> following =
       FollowingStop(writable.snapshot.stopValues, index, offset);
   const bool alreadyPlaced =
@@ -1160,7 +1178,7 @@ void ApplyAddStop(PaintEditSession& session, const WritableGradient& writable, d
 void ApplyReverse(PaintEditSession& session, const WritableGradient& writable) {
   const std::vector<StopValues>& values = writable.snapshot.stopValues;
   for (std::size_t i = 0; i < writable.stops.size(); ++i) {
-    session.setAttribute(writable.stops[i], "offset", FormatNumber(1.0 - values[i].offset));
+    session.setAttribute(writable.stops[i], "offset", FormatOffset(1.0 - values[i].offset));
   }
   // Moving each stop in turn to the front reverses their order.
   for (std::size_t i = 1; i < writable.stops.size(); ++i) {
@@ -1388,20 +1406,26 @@ GradientDescription DescribeGradient(const PaintServerUsageIndex::TemplateChain&
   return description;
 }
 
-/// Whether \p element shows a local gradient that is read-only only because its users are unknown
-/// or its template chain leaves the document, so a local copy of it can be made.
-bool IsLocallyCopyable(const ElementPaint& element) {
-  return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
-         (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
-          element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
-}
-
 /// Whether \p element blocks a local copy: it is read-only for a reason a copy cannot remove.
 bool BlocksLocalCopy(const ElementPaint& element) {
   return element.kind == PaintKind::ReadOnly && !IsLocallyCopyable(element);
 }
 
 }  // namespace
+
+bool IsLocallyCopyable(const ElementPaint& element) {
+  return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
+         (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
+          element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
+}
+
+std::optional<css::Color> ParseAuthoredColor(std::string_view value) {
+  auto parsed = css::parser::ColorParser::ParseString(value);
+  if (parsed.hasError() || !parsed.hasResult()) {
+    return std::nullopt;
+  }
+  return parsed.result();
+}
 
 std::ostream& operator<<(std::ostream& os, PaintEditResult result) {
   switch (result) {

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -51,6 +52,22 @@ enum class PaintEditResult : std::uint8_t {
 
 /// Output the name of \p result.
 std::ostream& operator<<(std::ostream& os, PaintEditResult result);
+
+/**
+ * Parse a CSS color as authored in a paint or stop attribute, including `currentColor`.
+ *
+ * @param value Authored color text.
+ * @return The color, or \c std::nullopt when \p value is not a CSS color.
+ */
+[[nodiscard]] std::optional<css::Color> ParseAuthoredColor(std::string_view value);
+
+/**
+ * Whether a local copy can make \p element's paint editable: it shows a gradient that is
+ * read-only only because its users are unknown or its template chain leaves the document.
+ *
+ * @param element One element's classified paint.
+ */
+[[nodiscard]] bool IsLocallyCopyable(const ElementPaint& element);
 
 /**
  * Classify the paint of the current selection for \p property.

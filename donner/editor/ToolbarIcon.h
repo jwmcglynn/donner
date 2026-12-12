@@ -31,14 +31,6 @@ inline constexpr std::array<ToolbarIcon, 6> kToolIcons = {
     ToolbarIcon::Text,   ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
 };
 
-/// Icons of the paint type buttons, in display order.
-inline constexpr std::array<ToolbarIcon, 4> kPaintTypeIcons = {
-    ToolbarIcon::PaintNone,
-    ToolbarIcon::PaintSolid,
-    ToolbarIcon::PaintLinear,
-    ToolbarIcon::PaintRadial,
-};
-
 /// Every toolbar icon. The single source of truth for the icon registry and its coverage test.
 inline constexpr std::array<ToolbarIcon, 10> kToolbarIcons = {
     ToolbarIcon::Select,      ToolbarIcon::DirectSelect, ToolbarIcon::Pen,

@@ -34,7 +34,6 @@ cc_library(
     deps = [
         "//donner/base",
         "//donner/css",
-        "//donner/css/parser",
         "//donner/editor:render_worker",
         "//donner/editor:composited_presentation",
         "//donner/editor:editor_app",

@@ -23,14 +23,10 @@ std::optional<svg::SVGElement> FirstElementReadOnlyFor(const TargetPaint& paint,
   return std::nullopt;
 }
 
-/// Whether a local copy can make every read-only element of \p paint editable: each shows a
-/// gradient that is read-only only because its users are unknown or a template is external.
+/// Whether a local copy can make every read-only element of \p paint editable.
 bool LocalCopyResolvesReadOnly(const TargetPaint& paint) {
   return std::all_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
-    return element.kind != PaintKind::ReadOnly ||
-           (element.gradient.has_value() &&
-            (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
-             element.readOnlyReason == PaintReadOnlyReason::ExternalReference));
+    return element.kind != PaintKind::ReadOnly || IsLocallyCopyable(element);
   });
 }
 

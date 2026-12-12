@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include "donner/css/parser/ColorParser.h"
 #include "donner/editor/PaintPopupController.h"
 #include "tools/mcp-servers/editor-control/EditorControlSession.h"
 #include "tools/mcp-servers/editor-control/EditorControlSessionInternal.h"
@@ -34,7 +33,7 @@ struct PaintCommandArguments {
   int index = -1;
   double offset = -1.0;
   std::string color;
-  double opacity = -1.0;
+  std::optional<double> opacity;
   bool render = false;
   EditorControlSession::CaptureOptions capture;
 };
@@ -82,7 +81,7 @@ std::optional<std::string> MissingActionArgument(const PaintActionSpec& spec,
   if (spec.needsOffset && (args.offset < 0.0 || args.offset > 1.0)) {
     return args.action + " needs an offset in [0, 1]";
   }
-  if (spec.name == "stop_color" && args.color.empty() && args.opacity < 0.0) {
+  if (spec.name == "stop_color" && args.color.empty() && !args.opacity.has_value()) {
     return std::string("stop_color needs a color, an opacity, or both");
   }
   return std::nullopt;
@@ -98,13 +97,26 @@ bool ReadPaintTargetArguments(const json& arguments, PaintCommandArguments* out,
          ReadCaptureOptions(arguments, false, &out->capture, error);
 }
 
+/// Read the optional `opacity` argument into @p out.
+bool ReadOpacityArgument(const json& arguments, PaintCommandArguments* out, std::string* error) {
+  if (!arguments.contains("opacity")) {
+    return true;
+  }
+  double opacity = 0.0;
+  if (!ReadOptionalDouble(arguments, "opacity", 0.0, &opacity, error)) {
+    return false;
+  }
+  out->opacity = opacity;
+  return true;
+}
+
 /// Read the paint type and stop arguments into @p out.
 bool ReadPaintEditArguments(const json& arguments, PaintCommandArguments* out, std::string* error) {
   return ReadOptionalString(arguments, "type", "", &out->type, error) &&
          ReadOptionalInt(arguments, "index", -1, &out->index, error) &&
          ReadOptionalDouble(arguments, "offset", -1.0, &out->offset, error) &&
          ReadOptionalString(arguments, "color", "", &out->color, error) &&
-         ReadOptionalDouble(arguments, "opacity", -1.0, &out->opacity, error);
+         ReadOpacityArgument(arguments, out, error);
 }
 
 /// Read and validate `paint_command` arguments into @p out. Returns the error message on failure.
@@ -124,19 +136,37 @@ std::optional<std::string> ReadPaintCommandArguments(const json& arguments,
   if (out->property != "fill" && out->property != "stroke") {
     return std::string("property must be 'fill' or 'stroke'");
   }
-  if (out->opacity > 1.0) {
+  if (out->opacity.has_value() && (*out->opacity < 0.0 || *out->opacity > 1.0)) {
     return std::string("opacity must be in [0, 1]");
   }
   return MissingActionArgument(*spec, *out);
 }
 
-/// Parse an authored CSS color for a stop, rejecting `currentColor`.
-std::optional<css::RGBA> ParseStopColor(std::string_view value) {
-  auto parsed = css::parser::ColorParser::ParseString(value);
-  if (parsed.hasError() || !parsed.hasResult() || parsed.result().isCurrentColor()) {
+/**
+ * Parse @p args' stop color, rejecting `currentColor`. A color's alpha becomes the stop opacity,
+ * since a stop color is opaque; giving both an alpha and an opacity is an error.
+ *
+ * @param args Arguments; their opacity is set from the color's alpha.
+ * @param color Receives the parsed color.
+ * @return The error message on failure.
+ */
+std::optional<std::string> ReadStopColor(PaintCommandArguments& args,
+                                         std::optional<css::RGBA>* color) {
+  if (args.color.empty()) {
     return std::nullopt;
   }
-  return parsed.result().asRGBA();
+  const std::optional<css::Color> parsed = ParseAuthoredColor(args.color);
+  if (!parsed.has_value() || parsed->isCurrentColor()) {
+    return "color is not a CSS color: " + args.color;
+  }
+  *color = parsed->asRGBA();
+  if ((*color)->a != 0xFF) {
+    if (args.opacity.has_value()) {
+      return std::string("give a stop's opacity either as the color's alpha or as opacity");
+    }
+    args.opacity = static_cast<double>((*color)->a) / 255.0;
+  }
+  return std::nullopt;
 }
 
 /// Set the selected stop's color and opacity, as the popup's stop controls do in one gesture.
@@ -151,8 +181,8 @@ PaintEditResult ApplyStopColor(EditorApp& app, PaintPopupController& popup,
   }
   const bool colorFailed =
       result == PaintEditResult::ReadOnly || result == PaintEditResult::InvalidRequest;
-  if (args.opacity >= 0.0 && !colorFailed) {
-    const PaintEditResult opacityResult = popup.setSelectedStopOpacity(app, args.opacity);
+  if (args.opacity.has_value() && !colorFailed) {
+    const PaintEditResult opacityResult = popup.setSelectedStopOpacity(app, *args.opacity);
     result = opacityResult == PaintEditResult::NoChange ? result : opacityResult;
     app.flushFrame();
   }
@@ -238,16 +268,18 @@ ToolCallResult EditorControlSession::paintCommand(const json& arguments) {
     return MakeErrorResult(*argumentError);
   }
   std::optional<css::RGBA> color;
-  if (!args.color.empty()) {
-    color = ParseStopColor(args.color);
-    if (!color.has_value()) {
-      return MakeErrorResult("color is not a CSS color: " + args.color);
-    }
+  if (const std::optional<std::string> colorError = ReadStopColor(args, &color)) {
+    return MakeErrorResult(*colorError);
   }
   // Every match is selected, as a shift-click multi-selection would be.
-  std::vector<svg::SVGElement> targets = querySelectorAll(args.selector, kMaxPaintSelectorMatches);
+  std::vector<svg::SVGElement> targets =
+      querySelectorAll(args.selector, kMaxPaintSelectorMatches + 1u);
   if (targets.empty()) {
     return MakeErrorResult("selector did not match an element: " + args.selector);
+  }
+  if (targets.size() > kMaxPaintSelectorMatches) {
+    return MakeErrorResult("selector matched more than " +
+                           std::to_string(kMaxPaintSelectorMatches) + " elements: " + args.selector);
   }
   app_.setSelection(std::move(targets));
 
