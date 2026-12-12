@@ -59,7 +59,6 @@ import {
   scoredFrameIsStable,
   type SurfaceFrameSnapshot,
 } from "./presentation-evidence";
-import { quarantineStillSkips } from "./quarantine-report.mjs";
 import {
   sampleThumbnailLaneQuiescent,
   sampleThumbnailLaneSerial,
@@ -1797,14 +1796,13 @@ async function readCanvasCaptureEvidence(
 }
 
 // Capture the Geometry Debug Overlay frame once, as every engine does, and where the canvas surface
-// frame probe is installed (Firefox) record the editor's frame account around that capture.
-// Firefox has intermittently returned a full-page capture in which the transferred WebGPU canvas
-// contributes nothing; the account says whether the editor itself could explain such a capture.
-// It is attached on every run and never changes the outcome. The first read precedes the
-// composite wait so the capture follows that wait exactly as it does without the account.
+// frame probe is installed (Firefox) gate the capture through the quiescent canvas capture gate and
+// record the editor's frame account around that capture. Waiting for submitted GPU writes to retire
+// and checking for concurrent canvas activity prevents Firefox from capturing a blank intermediate
+// WebGPU surface while a frame is mid-presentation.
 async function captureGeometryOverlayWithAccount(
   page: Page,
-  capture: () => Promise<Buffer>,
+  capture: (timeoutMs?: number) => Promise<Buffer>,
 ): Promise<Buffer> {
   const compositeThenCapture = async () => {
     await waitForBrowserComposite(page);
@@ -1813,11 +1811,17 @@ async function captureGeometryOverlayWithAccount(
   if (!surfaceFrameProbeInstalled(page)) return compositeThenCapture();
   const boundMs = scaledMs(2_000);
   const owner = (await boundFailureDiagnostic(findCanvasOwnerWorker(page), boundMs)) ?? null;
+  const gatedCapture = owner === null
+    ? compositeThenCapture
+    : async () => {
+      await waitForBrowserComposite(page);
+      return captureSettledCanvas(page, owner, (timeoutMs) => capture(timeoutMs));
+    };
   return captureWithCanvasAccount({
     read: () => readCanvasCaptureEvidence(page, owner),
     attach: (json) => attachEvidenceFile("geometry-capture-state", json, "application/json"),
     boundMs,
-  }, compositeThenCapture);
+  }, gatedCapture);
 }
 
 // Block until the editor can accept a press.
@@ -1915,10 +1919,6 @@ test("browser overlay control stays disabled after a normal editor frame", async
 });
 
 test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges", async ({ browserName, page }) => {
-  test.skip(
-    browserName === "firefox" && quarantineStillSkips(),
-    "Quarantined: Firefox can capture a blank editor page (#1634)",
-  );
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, "overlay");
   const captureSentinelExpected = browserName === "firefox";
@@ -1942,10 +1942,14 @@ test("Geode Wasm View overlays render tile metadata and sparse Slug triangle edg
   });
   expect(rejectedControlInputs).toEqual([0, 0]);
   await attachEvidenceFile("overlay-baseline", baseline, "image/png");
-  const captureOverlay = () =>
+  const captureOverlay = (timeoutMs?: number) =>
     page.context().browser()?.browserType().name() === "firefox"
-      ? page.screenshot()
-      : page.screenshot({ clip: documentClip });
+      ? page.screenshot(timeoutMs === undefined ? undefined : { timeout: timeoutMs })
+      : page.screenshot(
+        timeoutMs === undefined
+          ? { clip: documentClip }
+          : { clip: documentClip, timeout: timeoutMs },
+      );
   // Since the single-canvas architecture the document has no element of its own to measure, so the
   // document-space mapping is recovered from the document's own pixels: the
   // Basic Shapes blue rounded rectangle spans (32,32)-(212,152) in document
@@ -2442,10 +2446,6 @@ test("Firefox keeps the dragged shape and its selection outline in every drag fr
   // blue rectangle and the teal outline together, and the shape only ever moves
   // forward.
   test.skip(browserName !== "firefox", "Firefox Geode regression");
-  test.skip(
-    browserName === "firefox" && quarantineStillSkips(),
-    "Quarantined: Firefox can capture a blank editor page (#1634)",
-  );
   armFailureCanvasEvidence(page, test.info());
   const failures = await openEditor(page, false, true);
   await installCaptureSentinel(page);

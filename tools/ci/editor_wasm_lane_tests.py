@@ -23,8 +23,6 @@ _TEST = ["bazelisk", "test", "--test_output=errors", "--keep_going", "--test_kee
 _COMMANDS = {
     "prefetch": [["bazelisk", "fetch", *_GRAPH, _BUDGETS]],
     "build": [[*_TEST, "--build_event_json_file=TEMP/editor-wasm-graph.bep.json", *_GRAPH, _BUDGETS]],
-    "quarantine": [[*_TEST, "--build_event_json_file=TEMP/editor-wasm-quarantine.bep.json",
-                    "--nocache_test_results", "//donner/editor/wasm/tests:hosted_firefox_quarantine_report"]],
     "prove-lockfile": [
         ["bazelisk", "build", "--config=editor-wasm", "--lockfile_mode=update",
          "//tools/ci:editor_wasm_package"],
@@ -351,7 +349,7 @@ class EditorWasmLaneTest(unittest.TestCase):
                 self.assertFalse(self.snapshot.exists())
 
     def test_usage_errors_are_rejected_before_any_command(self):
-        for args in ((), ("deploy",), ("build", "extra"), ("prefetch", "--config=ci"),
+        for args in ((), ("deploy",), ("quarantine",), ("build", "extra"), ("prefetch", "--config=ci"),
                      ("prove-lockfile",), ("prove-lockfile", ""),
                      ("prove-lockfile", "a", "b")):
             with self.subTest(args=args):

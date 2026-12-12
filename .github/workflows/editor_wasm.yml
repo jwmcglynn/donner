@@ -281,38 +281,6 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Run quarantined Firefox cases
-        if: ${{ !cancelled() && github.event_name == 'schedule' && (steps.wasm_graph.outcome == 'success' || steps.wasm_graph.outcome == 'failure') }}
-        continue-on-error: true
-        run: tools/ci/editor_wasm_lane.sh quarantine
-
-      - name: Collect quarantine evidence
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        continue-on-error: true
-        run: python3 tools/ci/editor_wasm_evidence.py "$RUNNER_TEMP/editor-wasm-quarantine.bep.json" "$RUNNER_TEMP/editor-wasm-browser-evidence" --quarantine --partial
-
-      # The report-only lane never fails the job, so its outcome reaches the
-      # reader through the job summary and its evidence through its own upload.
-      # Neither step fails the job on a missing report or missing evidence
-      # either: a scheduled run that passed the regular lanes stays usable as a
-      # release candidate source.
-      - name: Summarize quarantined cases
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        shell: bash
-        run: |
-          set -uo pipefail
-          node donner/editor/wasm/tests/quarantine-report-summary.mjs "$RUNNER_TEMP/editor-wasm-browser-evidence/firefox-quarantine-report/quarantine-report.json" >> "$GITHUB_STEP_SUMMARY" \
-            || echo "::warning::Could not summarize the quarantined cases"
-
-      - name: Upload quarantined case evidence
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: editor-wasm-quarantine-report-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/editor-wasm-browser-evidence/firefox-quarantine-report
-          if-no-files-found: warn
-          retention-days: 14
-
       # Each Bazel browser action owns its outputs. Keep the per-target archives and
       # positive case counts together. Retry an evidence upload under a distinct name.
       - name: Upload Playwright evidence

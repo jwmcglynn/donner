@@ -234,7 +234,6 @@ filegroup(
         "flat-capture-retake.mjs",
         "gesture-streams.ts",
         "gpu-session-console.ts",
-        "quarantine-report.mjs",
         "sample-thumbnail-quiescence.mjs",
         "sample-thumbnail-settle.ts",
         "startup-phases.mjs",
@@ -345,7 +344,6 @@ filegroup(
         "playwright.composited-firefox.config.js",
         "playwright.config.js",
         "playwright.editor-ci.config.js",
-        "playwright.quarantine-report.config.js",
         "prepare-browser-archives.js",
         "remote-webserver.mjs",
         "test-timing.cjs",
@@ -420,14 +418,6 @@ editor_browser_test(
     project = "firefox-composited-invariants",
     sources = [":editor_browser_composited_sources"],
     specs = ["composited-drag-invariants.spec.ts", "composited-invariants.spec.ts"],
-)
-
-editor_browser_test(
-    name = "firefox_quarantine_report",
-    project = "firefox-quarantine-report",
-    report_only = True,
-    sources = [":editor_browser_presentation_sources", ":editor_browser_smoke_sources"],
-    specs = ["browser-presentation-regression.spec.ts", "smoke.spec.ts"],
 )
 
 js_test(
@@ -1178,7 +1168,6 @@ playwright_bin.playwright_test(
         "playwright.bazel.config.js",
         "playwright.config.js",
         "prepare-browser-archives.js",
-        "quarantine-report.mjs",
         "remote-webserver.mjs",
         "sample-thumbnail-quiescence.mjs",
         "sample-thumbnail-settle.ts",
@@ -1258,7 +1247,6 @@ playwright_bin.playwright_test(
         "playwright.bazel.config.js",
         "playwright.config.js",
         "prepare-browser-archives.js",
-        "quarantine-report.mjs",
         "remote-webserver.mjs",
         "sample-thumbnail-quiescence.mjs",
         "sample-thumbnail-settle.ts",
