@@ -91,8 +91,8 @@ PaintKind ShownPaintKind(bool hasSelection, PaintKind selectionKind, bool slotIs
 
 /// Draw one paint type button, lit when it names the shown paint type.
 /// @return True when the button was pressed.
-bool DrawPaintTypeButton(const PaintTypeButton& button, bool enabled, bool lit,
-                         const char* tooltip, const ToolbarIconTextureProvider& icons) {
+bool DrawPaintTypeButton(const PaintTypeButton& button, bool enabled, bool lit, const char* tooltip,
+                         const ToolbarIconTextureProvider& icons) {
   const EditorTheme& theme = EditorTheme::Active();
   ImGui::BeginDisabled(!enabled);
   if (lit) {
@@ -418,9 +418,8 @@ void EditorShell::renderGradientOptions() {
 void EditorShell::renderRadialFocalControls(const RadialGradientGeometry& geometry) {
   bool hasFocal = geometry.focal.has_value();
   if (ImGui::Checkbox("Focal point##gradient", &hasFocal) &&
-      paintPopup_.setRadialFocalPoint(
-          app_, hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt) ==
-          PaintEditResult::Applied) {
+      paintPopup_.setRadialFocalPoint(app_, hasFocal ? std::optional<Vector2d>(geometry.center)
+                                                     : std::nullopt) == PaintEditResult::Applied) {
     flushPaintPopupEdit();
   }
   if (!geometry.focal.has_value()) {

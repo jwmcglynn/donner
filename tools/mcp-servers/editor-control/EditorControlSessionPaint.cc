@@ -99,8 +99,7 @@ bool ReadPaintTargetArguments(const json& arguments, PaintCommandArguments* out,
 }
 
 /// Read the paint type and stop arguments into @p out.
-bool ReadPaintEditArguments(const json& arguments, PaintCommandArguments* out,
-                            std::string* error) {
+bool ReadPaintEditArguments(const json& arguments, PaintCommandArguments* out, std::string* error) {
   return ReadOptionalString(arguments, "type", "", &out->type, error) &&
          ReadOptionalInt(arguments, "index", -1, &out->index, error) &&
          ReadOptionalDouble(arguments, "offset", -1.0, &out->offset, error) &&
@@ -116,8 +115,8 @@ std::optional<std::string> ReadPaintCommandArguments(const json& arguments,
       !ReadPaintEditArguments(arguments, out, &error)) {
     return error;
   }
-  const auto spec = std::ranges::find(kPaintActions, std::string_view(out->action),
-                                      &PaintActionSpec::name);
+  const auto spec =
+      std::ranges::find(kPaintActions, std::string_view(out->action), &PaintActionSpec::name);
   if (spec == kPaintActions.end()) {
     return std::string(
         "action must be 'set_type', 'add_stop', 'move_stop', 'remove_stop' or 'stop_color'");
