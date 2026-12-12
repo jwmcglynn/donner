@@ -45,6 +45,7 @@ class RasterPipelineBlitter final : public tiny_skia::Blitter {
 
  private:
   RasterPipelineBlitter(MutableSubPixmapView* pixmap, bool isMaskOnly,
+                        bool quantizeSourceOverCoverage,
                         std::optional<PremultipliedColorU8> memsetColor,
                         std::optional<PremultipliedColorU8> solidSrcOverColor,
                         std::optional<SubMaskView> mask, Pixmap pixmapSrcStorage,
@@ -53,6 +54,7 @@ class RasterPipelineBlitter final : public tiny_skia::Blitter {
 
   MutableSubPixmapView* pixmap_ = nullptr;
   bool isMaskOnly_ = false;
+  bool quantizeSourceOverCoverage_ = false;
   std::optional<PremultipliedColorU8> memsetColor_;
   /// Premultiplied color for solid SourceOver fast paths (blitAntiH2/blitV).
   std::optional<PremultipliedColorU8> solidSrcOverColor_;
