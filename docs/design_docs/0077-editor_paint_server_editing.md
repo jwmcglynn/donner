@@ -249,15 +249,26 @@ which calls only the operations above.
   dragging it more than 24 pixels above or below the ramp and releasing removes it, keeping at
   least two stops. The selected stop has a color picker, an opacity slider, and a position field.
   Reverse and, for linear gradients, an angle field sit below; an Options disclosure holds the
-  spread method and the radial focal point.
+  spread method and the radial focal point. The angle is measured in the gradient's own units and
+  ignores `gradientTransform`. While a new preview renders, the ramp keeps showing the last one; a
+  preview that fails to render is not requested again. When the selected objects show different
+  gradients they share no stops, so the ramp reads Mixed and only the type row applies.
 - **Read-only.** The popup shows the reason and disables the type row. A paint inside a `<use>`
   definition offers Edit Definition, which enters the definition; a template chain the index
   cannot follow or one that leaves the document offers Make Local Copy.
 - **Keys.** X switches the active swatch between fill and stroke, Shift+X swaps the two paints, D
-  restores a white fill and black stroke, and `/` sets the active paint to none.
+  restores a white fill and black stroke, and `/` sets the active paint to none. D and `/` change
+  nothing, not even the active paint, when the selection's fill or stroke is read-only. While
+  other edits are still queued, D and `/` set the style directly, since the paint cannot be
+  classified until those edits apply.
+- **Renderer handoff.** The popup reads and edits the document only on frames where the toolbar
+  may edit paint. A click or drag made while the renderer owns the document is kept and applied
+  on the next frame that may.
 - **Undo.** `EditorApp` undo gestures merge every edit applied while one is open into one entry.
   A marker drag, a picker or slider drag, a type switch, and each stop add or remove are one undo
-  step; a drag that ends by removing its stop is one step.
+  step; a drag that ends by removing its stop is one step. Undo or redo in the middle of a gesture
+  first records the gesture so far as its own step. A document load ends any open gesture, and a
+  drag whose stop disappears ends its step.
 
 ### Known limitations
 
