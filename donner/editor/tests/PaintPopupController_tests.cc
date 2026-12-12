@@ -531,11 +531,12 @@ TEST_F(PaintPopupControllerTest, UndoDuringAStopDragUndoesTheDragSoFar) {
   EXPECT_EQ(source(), before);
   EXPECT_FALSE(app_.undoGestureOpen());
   EXPECT_FALSE(popup_.draggingStop());
-  EXPECT_EQ(undoCount(), entriesBefore + 1u) << "the drag so far is one undoable step";
+  // The timeline keeps undone entries: the drag so far is one entry and its undo another.
+  EXPECT_EQ(undoCount(), entriesBefore + 2u);
 
   EXPECT_EQ(popup_.reverse(app_), PaintEditResult::Applied);
   frame();
-  EXPECT_EQ(undoCount(), entriesBefore + 1u) << "the reverse replaced the undone drag";
+  EXPECT_EQ(undoCount(), entriesBefore + 3u) << "the reverse records its own step";
   EXPECT_THAT(app_.undoTimeline().nextUndoLabel(), Optional(Ne(kMoveGradientStopLabel)));
   expectUndoRestores(before);
 }
