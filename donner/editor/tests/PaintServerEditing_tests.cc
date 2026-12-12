@@ -443,7 +443,7 @@ TEST_F(PaintServerEditingTest, MakeLocalCopyRefusesOtherReadOnlyReasonsAndEditab
   EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::InvalidRequest);
   // A paint that names another document directly has no local gradient to copy.
   select({"external"});
-  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::InvalidRequest);
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
   (void)app_.flushFrame();
   EXPECT_EQ(source(), before);
 }

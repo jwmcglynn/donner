@@ -206,10 +206,10 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
  * a template in its `href` chain is in another document, a self-contained copy of the gradient as
  * this document renders it, and repoint the element to the copy. The copy is then editable.
  *
- * Elements with any other paint are left unchanged. Returns \ref PaintEditResult::ReadOnly when a
- * selected element is read-only for another reason, or when the gradient is animated, which a copy
- * cannot reproduce, and \ref PaintEditResult::InvalidRequest when no selected element has such a
- * gradient.
+ * Elements with editable paint are left unchanged. Returns \ref PaintEditResult::ReadOnly when a
+ * selected element is read-only for another reason or names a paint server in another document
+ * directly, or when the gradient is animated, which a copy cannot reproduce, and
+ * \ref PaintEditResult::InvalidRequest when no selected element has such a gradient.
  *
  * The copy's id avoids every id in the document and every id a known reference names. While users
  * are unknown, an unseen reference could still name it, so this is an explicit request, never part
