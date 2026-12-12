@@ -1066,6 +1066,14 @@ public:
     return shell.pendingFontPreviews_.size();
   }
 
+  static void PumpPickerPreviews(EditorShell& shell) {
+    shell.prepareFrame();
+    shell.updateVisiblePreviewTasks();
+    shell.adoptCatalogFontResources();
+    shell.advanceVisiblePreviews();
+    shell.renderCoordinator_.renderWorker().runIdleWork(std::chrono::milliseconds(4));
+  }
+
   static void AdvanceVisiblePreviews(EditorShell& shell) { shell.advanceVisiblePreviews(); }
 
   static void AdvanceFontPreviewGeneration(EditorShell& shell) {
@@ -10914,63 +10922,44 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), 0u);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), 0u);
 
-  // INVARIANT: Match the normal frame driver for background work, preparing outside the active
-  // ImGui frame before collecting publish counts.
-  std::size_t previousGeneratedCount = 0u;
-  const auto completionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < completionDeadline) {
+  EXPECT_EQ(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell), 0u);
+
+  // INVARIANT: A real picker frame must schedule the first preview. Once visibility is known,
+  // redrawing the whole window while waiting competes with the worker for GPU time.
+  ASSERT_TRUE(tests::WaitUntil([&] {
     shell.prepareFrame();
     window.beginFrame();
     shell.runFrame();
     window.endFrame();
-    const std::size_t generatedCount = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
-    EXPECT_LE(generatedCount, previousGeneratedCount + 1u)
-        << "Thumbnail results must be published incrementally from one bounded worker slot";
-    previousGeneratedCount = generatedCount;
-    if (generatedCount >= sampleCount) {
-      break;
-    }
-    // INVARIANT: Wait on observed completion rather than a fixed frame count, which would depend
-    // on parallel worker load.
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
+    return EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell) > 0u;
+  }));
+
+  std::size_t previousGeneratedCount = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
+  ASSERT_LE(previousGeneratedCount, 1u);
+  ASSERT_TRUE(tests::WaitUntil([&] {
+    EditorShellTestAccess::PumpPickerPreviews(shell);
+    const auto count = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
+    EXPECT_LE(count, previousGeneratedCount + 1u)
+        << "Only one bounded worker slot may publish a thumbnail at a time";
+    previousGeneratedCount = count;
+    return count == sampleCount;
+  })) << "Generated "
+      << previousGeneratedCount << " of " << sampleCount << " previews";
 
   EXPECT_TRUE(EditorShellTestAccess::ShowSamplePicker(shell));
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailSlotCount(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), sampleCount);
 
-  // INVARIANT: Hash dimensions, stride, and pixels so a shared placeholder cannot stand in
-  // for distinct sample renders.
-  const auto fingerprint = [](const svg::RendererBitmap& bitmap) {
-    constexpr std::uint64_t kFnvOffset = 1469598103934665603ULL;
-    constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
-    std::uint64_t hash = kFnvOffset;
-    const auto mix = [&](std::uint64_t value) {
-      hash ^= value;
-      hash *= kFnvPrime;
-    };
-    mix(static_cast<std::uint64_t>(bitmap.dimensions.x));
-    mix(static_cast<std::uint64_t>(bitmap.dimensions.y));
-    mix(bitmap.rowBytes);
-    for (const std::uint8_t byte : bitmap.pixels) {
-      mix(byte);
-    }
-    return hash;
-  };
-  std::vector<std::uint64_t> fingerprints;
-  fingerprints.reserve(sampleCount);
   for (std::size_t index = 0; index < sampleCount; ++index) {
-    const std::optional<svg::RendererBitmap>& bitmap =
-        EditorShellTestAccess::SampleThumbnailBitmap(shell, index);
+    const auto& bitmap = EditorShellTestAccess::SampleThumbnailBitmap(shell, index);
     ASSERT_TRUE(bitmap.has_value()) << "Missing catalog thumbnail at index " << index;
     ASSERT_FALSE(bitmap->empty()) << "Empty catalog thumbnail at index " << index;
-    fingerprints.push_back(fingerprint(*bitmap));
-  }
-  for (std::size_t lhs = 0; lhs < fingerprints.size(); ++lhs) {
-    for (std::size_t rhs = lhs + 1u; rhs < fingerprints.size(); ++rhs) {
-      EXPECT_NE(fingerprints[lhs], fingerprints[rhs])
-          << "Samples " << lhs << " and " << rhs << " reused the same preview pixels";
+    for (std::size_t other = 0; other < index; ++other) {
+      const auto& prior = *EditorShellTestAccess::SampleThumbnailBitmap(shell, other);
+      EXPECT_FALSE(bitmap->dimensions == prior.dimensions && bitmap->rowBytes == prior.rowBytes &&
+                   bitmap->pixels == prior.pixels)
+          << "Samples " << index << " and " << other << " reused the same preview pixels";
     }
   }
 
