@@ -1583,6 +1583,18 @@ public:
     return renderer;
   }
 
+  /// Run @p edit as a popup edit of control @p valueControl, deferred while the popup cannot edit.
+  static void RunPaintPopupEdit(EditorShell& shell, std::function<void()> edit,
+                                ImGuiID valueControl) {
+    shell.runPaintPopupEdit(std::move(edit), valueControl);
+  }
+
+  static void FlushPaintPopupEdit(EditorShell& shell) { shell.flushPaintPopupEdit(); }
+
+  static const std::string& PaintPopupNotice(const EditorShell& shell) {
+    return shell.paintPopupNotice_;
+  }
+
   static void RefreshSelectionBoundsCache(EditorShell& shell) {
     shell.renderCoordinator_.refreshSelectionBoundsCache(shell.app_);
   }
@@ -12952,6 +12964,85 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   const std::string source(app.document().document().source());
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.3[0-9]*" stop-color=)"));
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.9[0-9]*" stop-color="red")"));
+}
+
+// An edit whose flush finds the renderer busy again leaves the later edits queued, not refused.
+TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  // The first deferred edit adds a stop, and a render starts before its flush.
+  EditorShellTestAccess::RunPaintPopupEdit(
+      shell,
+      [&] {
+        ASSERT_THAT(AddGradientStop(app, PaintProperty::Fill, 0.25),
+                    testing::Eq(PaintEditResult::Applied));
+        EditorShellTestAccess::BeginHeldRender(shell);
+        EditorShellTestAccess::FlushPaintPopupEdit(shell);
+      },
+      /*valueControl=*/0);
+  const std::optional<ImVec2> radial = PaintTypeButtonCenter(3);
+  ASSERT_THAT(radial, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kPaintWidgetCursor, *radial);
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  ASSERT_TRUE(renderer.isBusy());
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  const PaintPopupController& popup = EditorShellTestAccess::PaintPopup(shell);
+  EXPECT_THAT(popup.kind(), testing::Eq(PaintKind::RadialGradient));
+  ASSERT_THAT(popup.gradient(), testing::Ne(std::nullopt));
+  EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
+}
+
+// A full queue makes room for a discrete edit by dropping a pending slider value.
+TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  std::vector<int> ran;
+  for (int control = 1; control <= 16; ++control) {
+    EditorShellTestAccess::RunPaintPopupEdit(
+        shell, [&ran, control] { ran.push_back(control); }, static_cast<ImGuiID>(control));
+  }
+  EditorShellTestAccess::RunPaintPopupEdit(shell, [&ran] { ran.push_back(0); }, 0);
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  EXPECT_THAT(ran, testing::SizeIs(16u));
+  EXPECT_THAT(ran, testing::Contains(0));
+  EXPECT_THAT(ran.back(), testing::Eq(0));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::IsEmpty());
+}
+
+// A discrete edit that still finds no room is refused with a notice, never silently.
+TEST(EditorShellTest, PaintPopupFullQueueRefusesADiscreteEditWithANotice) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  int ran = 0;
+  for (int edit = 0; edit < 17; ++edit) {
+    EditorShellTestAccess::RunPaintPopupEdit(shell, [&ran] { ++ran; }, 0);
+  }
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::Not(testing::IsEmpty()));
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  EXPECT_THAT(ran, testing::Eq(16));
 }
 
 TEST(EditorShellTest, PaintPopupClosedAfterItsDraggedStopDisappearsLeavesNoGestureOpen) {

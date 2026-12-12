@@ -719,5 +719,30 @@ TEST_F(PaintPopupControllerTest, ContinuousEditInsideAnotherGestureLeavesItOpen)
   app_.endUndoGesture();
 }
 
+// A slider edit belongs to the objects it started on: selecting others ends it and its undo step,
+// and the slider cannot start another edit until it is released.
+TEST_F(PaintPopupControllerTest, SelectingOtherObjectsEndsAContinuousEdit) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a"});
+  popup_.beginContinuousEdit(app_, "Change gradient angle");
+  ASSERT_TRUE(app_.undoGestureOpen());
+  select({"b"});
+  EXPECT_FALSE(popup_.continuousEditOpen());
+  EXPECT_FALSE(app_.undoGestureOpen());
+
+  popup_.beginContinuousEdit(app_, "Change gradient angle");
+  EXPECT_FALSE(popup_.continuousEditOpen());
+  EXPECT_FALSE(app_.undoGestureOpen());
+
+  popup_.endContinuousEdit(app_);
+  popup_.beginContinuousEdit(app_, "Change gradient angle");
+  EXPECT_TRUE(popup_.continuousEditOpen());
+  popup_.endContinuousEdit(app_);
+}
+
 }  // namespace
 }  // namespace donner::editor
