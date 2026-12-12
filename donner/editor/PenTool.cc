@@ -742,9 +742,11 @@ void PenTool::commitActivePathData(EditorApp& editor) {
 
   // Re-resolve the active path against the live document before writing.
   //
-  // The editor's source-sync runs a self-writeback reparse on the frame after
-  // every pen mutation (DOM change -> source mirror -> ReplaceDocument that
-  // refreshes XML source ranges; see DocumentSyncController). That reparse swaps
+  // A reparse can replace the document mid-session: the source sync queues one
+  // when the source pane's text still differs from the document source after
+  // the pen's edits are mirrored into it (DocumentSyncController), and a
+  // source-pane edit does too. With a clean pane the mirrored edits leave the
+  // document in place, so this is not every mutation. Such a reparse swaps
   // `document_` for a fresh one, which makes the entity handle cached in
   // `activePath_` (and in `sessionUndoAnchor_`) stale: it names an element in
   // the *previous* document, whose XML node has no source range in the new
