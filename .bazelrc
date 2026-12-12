@@ -601,7 +601,7 @@ build:asan-fuzzer --copt=-fsanitize=fuzzer-no-link
 build:asan-fuzzer --define=FUZZING_ENGINE=libfuzzer
 build:asan-fuzzer --copt=-fno-omit-frame-pointer
 build:asan-fuzzer --copt=-DFUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-build:asan-fuzzer --test_env=UBSAN_OPTIONS=print_stacktrace=1
+build:asan-fuzzer --test_env=UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1
 
 # Nightly fuzz lanes, one per phase of the Fuzz workflow (.github/workflows/fuzz.yml). Each runs
 # the long-budget soaks under the ASan fuzzer build; reproduce a phase locally with

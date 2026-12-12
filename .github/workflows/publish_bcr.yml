@@ -251,15 +251,15 @@ jobs:
           PUBLISH_TOKEN: ${{ secrets.BCR_PUBLISH_TOKEN }}
         run: |
           set -euo pipefail
-          if [ -z "$PUBLISH_TOKEN" ]; then
-            echo 'The protected fork token is missing.' >&2
-            exit 1
-          fi
+          if [ -z "$PUBLISH_TOKEN" ]; then echo 'The protected fork token is missing.' >&2; exit 1; fi
           PUSH_DIR="$RUNNER_TEMP/bcr-push"
           test "$(git -C "$PUSH_DIR" rev-parse FETCH_HEAD)" = "$PREPARED_COMMIT"
-          FORK_URL="https://x-access-token:${PUBLISH_TOKEN}@github.com/jwmcglynn/bazel-central-registry.git"
+          AUTH_CFG="$(mktemp "$RUNNER_TEMP/bcr-git-auth.XXXXXX")"
+          trap 'rm -f "$AUTH_CFG"' EXIT
+          printf '[http "https://github.com/"]\n\textraheader = Authorization: Basic %s\n' "$(printf 'x-access-token:%s' "$PUBLISH_TOKEN" | base64 -w0)" > "$AUTH_CFG"
+          FORK_URL="https://github.com/jwmcglynn/bazel-central-registry.git"
           if /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
-            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$AUTH_CFG" \
             /usr/bin/git ls-remote --exit-code "$FORK_URL" "refs/heads/donner-${TAG}" \
             >/dev/null; then
             echo 'The fork branch already exists; inspect it before retrying.' >&2
@@ -268,7 +268,7 @@ jobs:
             test "$?" -eq 2
           fi
           /usr/bin/env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP" \
-            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+            GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$AUTH_CFG" \
             /usr/bin/git -C "$PUSH_DIR" -c core.hooksPath=/dev/null push \
               --force-with-lease="refs/heads/donner-${TAG}:" \
               "$FORK_URL" \
