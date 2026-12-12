@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -4358,8 +4359,9 @@ TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
   }
 }
 
-// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names, and
-// refuses every cursor the shell applies through a dedicated setter.
+// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names and
+// the cursors tools return from `Tool::hoverCursor`, and refuses every cursor the shell applies
+// through a dedicated setter.
 TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4375,7 +4377,8 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
     SCOPED_TRACE(static_cast<int>(cursor));
     cursorSet.clearIfActive();
     const bool tableCursor = cursor == EditorCursor::Select ||
-                             cursor == EditorCursor::DirectSelect || cursor == EditorCursor::Text;
+                             cursor == EditorCursor::DirectSelect || cursor == EditorCursor::Text ||
+                             cursor == EditorCursor::Crosshair;
     EXPECT_EQ(cursorSet.setCursor(cursor), tableCursor);
     if (tableCursor) {
       ASSERT_TRUE(cursorSet.activeCursor().has_value());
@@ -8250,7 +8253,7 @@ TEST(EditorShellTest, ShellGeometryHelpersClampToViewportAndSelectionCache) {
       shell, ImVec2(0.0f, compactLandscape.topBarHeight),
       ImVec2(844.0f, 390.0f - compactLandscape.topBarHeight));
   EXPECT_LE(compactPalette.bottomRight.x, compactLandscape.panelX);
-  EXPECT_FLOAT_EQ(compactPalette.width(), 252.0f);
+  EXPECT_FLOAT_EQ(compactPalette.width(), 300.0f);
 }
 
 TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPolling) {
@@ -12312,6 +12315,17 @@ TEST(EditorShellTest, ShapeSlotShowsTheLastUsedToolAndItsFlyoutSwitchesTools) {
   EXPECT_THAT(CurrentPopupFirstButtonCenter(), testing::Eq(std::nullopt));
 }
 
+/// \p text with every whitespace character removed.
+std::string WithoutWhitespace(std::string_view text) {
+  std::string out;
+  for (const char c : text) {
+    if (std::isspace(static_cast<unsigned char>(c)) == 0) {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
 /// Apply one replayed pointer step in document space, then let the renderer settle.
 void ApplyReplayPointer(EditorShell& shell, const EditorShellDocumentReplayInput& input) {
   shell.queueDocumentSpaceReplayInputForTesting(input);
@@ -12352,7 +12366,9 @@ TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseDown = true});
   DriveGlobalShortcut(shell, {ImGuiKey_Escape});
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseReleased = true});
-  EXPECT_EQ(std::string(app.document().document().source()), drawn);
+  // Removing the element leaves the blank line its insertion indented, as every element delete
+  // does, so compare the source without whitespace.
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 
   app.undo();

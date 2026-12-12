@@ -174,7 +174,7 @@ TEST_F(ShapeToolTest, EllipseWritesACircleOnlyWhenTheRadiiAreEqual) {
 TEST_F(ShapeToolTest, EllipseSwapsElementsInPlaceWhenShiftChangesMidDrag) {
   ASSERT_TRUE(
       app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-      <rect id="below" width="5" height="5"/><rect id="above" width="5" height="5"/>
+      <path id="below" d="M 0 0 H 5"/><path id="above" d="M 0 0 H 5"/>
     </svg>)svg"));
   app.setSelection(byId("below"));
   const std::string before = source();

@@ -5247,6 +5247,8 @@ void EditorShell::activateTool(ToolId tool) {
   }
   cancelEyedropper(false);
   activeTool_ = tool;
+  // The tool's palette slot shows it from now on, however it was chosen.
+  slotTools_[static_cast<std::size_t>(DescriptorForTool(tool).slot)] = tool;
   selectTool_.setDirectSelection(tool == ToolId::DirectSelect);
   if (tool == ToolId::Bone && canToggleMotionTimeline()) {
     if (!motionTimelineOpen_) {
