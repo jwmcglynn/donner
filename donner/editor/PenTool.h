@@ -150,7 +150,8 @@ public:
   /// Commit the in-progress open path without closing it (no trailing `Z`).
   /// Triggered by Enter / double-click and by tool switches. Finalizes the
   /// path as one undoable command and clears the draft. No-op when not
-  /// drafting or when the path has fewer than two anchors.
+  /// drafting, when a new path has fewer than two anchors, or when this session shortened an
+  /// existing subpath to one anchor; an existing path's own lone anchor commits as it is.
   ///
   /// @param editor Editor state and mutation queue.
   /// @return true if an open path was committed.
@@ -322,13 +323,16 @@ private:
 
   /// Record one `DocumentSource` undo entry spanning the entire pen session,
   /// then reset the draft. `editor.flushFrame()` is invoked so the recorded
-  /// "after" source includes the just-committed geometry. No-op when source
-  /// tracking is unavailable or nothing changed.
+  /// "after" source includes the just-committed geometry. Records nothing when source
+  /// tracking is unavailable, the session neither created nor wrote the path, or nothing changed.
   void finalize(EditorApp& editor);
 
   /// End a session whose active subpath has fewer than two anchors, as described for
   /// \ref removeLastAnchor.
   void endShortDraft(EditorApp& editor);
+
+  /// Whether this session removed anchors from the existing subpath it is drafting.
+  [[nodiscard]] bool shortenedActiveSubpath() const;
 
   std::optional<svg::SVGPathElement> activePath_;
   /// Anchors of the path being drafted or point-edited, every subpath, in the path's coordinates.
@@ -405,6 +409,8 @@ private:
   bool sessionCreatedPath_ = false;
   /// True once this session has written path data to the document.
   bool sessionWrotePath_ = false;
+  /// Anchors the active subpath of an existing path had when the session began.
+  std::size_t sessionStartAnchorCount_ = 0;
 };
 
 }  // namespace donner::editor

@@ -229,6 +229,7 @@ void PenTool::beginEditingSelectedPath(EditorApp& editor, SelectedPath selected,
   editingExistingPath_ = true;
   draft_ = std::move(selected.path);
   activeSubpath_ = subpath;
+  sessionStartAnchorCount_ = contour().anchors.size();
   setDocumentFromLocal(selected.documentFromLocal);
   startPoint_ = contour().anchors.front().point;
   currentPoint_ = contour().anchors.back().point;
@@ -512,6 +513,7 @@ void PenTool::cancel() {
   sessionUndoAnchor_.reset();
   sessionCreatedPath_ = false;
   sessionWrotePath_ = false;
+  sessionStartAnchorCount_ = 0;
 }
 
 std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
@@ -913,8 +915,10 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
 
 bool PenTool::commitOpenPath(EditorApp& editor) {
   // Enter / double-click / tool-switch commit of an in-progress open path.
-  // Requires at least one real segment; a lone anchor is not a path.
-  if (!activePath_.has_value() || contour().anchors.size() < 2u) {
+  // A new path needs at least one real segment; a lone anchor is not a path. An existing path's
+  // lone anchor commits as it is, unless this session shortened that subpath to it.
+  if (!activePath_.has_value() ||
+      (contour().anchors.size() < 2u && (sessionCreatedPath_ || shortenedActiveSubpath()))) {
     return false;
   }
 
@@ -960,7 +964,9 @@ void PenTool::finalize(EditorApp& editor) {
   // undo on the normal flush path keeps the source-sync writeback intact and
   // lets the entire pen session collapse into a single undoable command. Undo
   // therefore removes the whole pen path in one step, and redo restores it.
-  if (sessionBeforeSource_.has_value() && sessionUndoAnchor_.has_value()) {
+  // A session that wrote nothing leaves the pending undo slot to any other edit using it.
+  if ((sessionCreatedPath_ || sessionWrotePath_) && sessionBeforeSource_.has_value() &&
+      sessionUndoAnchor_.has_value()) {
     editor.recordDocumentSourceUndoOnNextFlush("Pen path", *sessionUndoAnchor_,
                                                *sessionBeforeSource_);
   }
@@ -1002,6 +1008,10 @@ bool PenTool::finishDraft(EditorApp& editor) {
   }
   endShortDraft(editor);
   return true;
+}
+
+bool PenTool::shortenedActiveSubpath() const {
+  return sessionStartAnchorCount_ > contour().anchors.size();
 }
 
 void PenTool::endShortDraft(EditorApp& editor) {
