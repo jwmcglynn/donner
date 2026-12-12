@@ -612,6 +612,7 @@ public:
   PaintEditSession(EditorApp& app, PaintEditTarget target)
       : app_(app),
         document_(app.document().document()),
+        readAccess_(document_.readAccess()),
         before_(document_.source()),
         index_(document_),
         target_(std::move(target)),
@@ -1027,6 +1028,9 @@ private:
 
   EditorApp& app_;
   svg::SVGDocument& document_;
+  /// Held for the session: the live editor's ConcurrentDom document needs a scope for element
+  /// reads. Commands are only queued here, so no write access is needed while it is held.
+  svg::DocumentReadAccess readAccess_;
   std::string before_;
   PaintServerUsageIndex index_;
   PaintEditTarget target_;
@@ -1412,6 +1416,7 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
   if (!app.hasDocument()) {
     return TargetPaint{};
   }
+  const svg::DocumentReadAccess access = app.document().document().readAccess();
   const PaintServerUsageIndex index(app.document().document());
   return ClassifyTargetPaint(index, SelectionTarget(app, property));
 }
@@ -1420,6 +1425,7 @@ SelectionPaintDescription DescribeSelectionPaint(EditorApp& app, PaintProperty p
   if (!app.hasDocument()) {
     return SelectionPaintDescription{};
   }
+  const svg::DocumentReadAccess access = app.document().document().readAccess();
   const PaintServerUsageIndex index(app.document().document());
   SelectionPaintDescription description{
       .paint = ClassifyTargetPaint(index, SelectionTarget(app, property))};

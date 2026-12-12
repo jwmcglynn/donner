@@ -12340,12 +12340,15 @@ TEST(EditorShellTest, StrokeColorPopupEyedropperButtonTargetsStroke) {
   ClickToolbar(window, shell, kWidgetCursor, kStrokeSwatch);
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
   ClickToolbar(window, shell, kWidgetCursor, kStrokeSwatch);
+  // The pick button sits below the paint type row.
   const std::optional<ImVec2> popupButton = CurrentPopupFirstButtonCenter();
   ASSERT_THAT(popupButton, testing::Optional(testing::_));
-  RenderToolbarFrame(window, shell, kWidgetCursor, *popupButton, /*mouseDown=*/false);
-  RenderToolbarFrame(window, shell, kWidgetCursor, *popupButton, /*mouseDown=*/true);
+  const ImVec2 pickButton(popupButton->x, popupButton->y + internal::kPaintTypeButtonSize +
+                                              ImGui::GetStyle().ItemSpacing.y);
+  RenderToolbarFrame(window, shell, kWidgetCursor, pickButton, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kWidgetCursor, pickButton, /*mouseDown=*/true);
   EXPECT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::Eq(false));
-  RenderToolbarFrame(window, shell, kWidgetCursor, *popupButton, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kWidgetCursor, pickButton, /*mouseDown=*/false);
   EXPECT_THAT(EditorShellTestAccess::ActiveToolIsEyedropper(shell), testing::Eq(true));
   EXPECT_THAT(EditorShellTestAccess::EyedropperTargetsStroke(shell), testing::Eq(true));
 }
