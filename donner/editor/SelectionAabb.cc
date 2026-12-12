@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <variant>
 
 #include "donner/base/Path.h"
@@ -29,10 +30,7 @@ namespace donner::editor {
 
 namespace {
 
-/// Subtree roots whose descendants are never part of the rendered tree
-/// (resource-only containers, CSS stylesheets, etc.). Skipping them
-/// prevents chrome from decorating hidden shapes that belong to
-/// paint-servers or clip/mask definitions.
+// INVARIANT: Definition subtrees are pruned so their uninstantiated contents get no chrome.
 bool IsNonRenderedContainer(svg::ElementType type) {
   switch (type) {
     case svg::ElementType::Defs:
@@ -49,8 +47,16 @@ bool IsNonRenderedContainer(svg::ElementType type) {
   }
 }
 
+// INVARIANT: Skip incomplete handles before reading tree links or type fields.
+std::optional<svg::ElementType> TryLiveSvgType(const svg::SVGElement& element) {
+  if (!xml::XMLNode::TryCast(element.entityHandle())) {
+    return std::nullopt;
+  }
+  return element.tryType();
+}
+
 bool HasLiveSvgTreeComponents(const svg::SVGElement& element) {
-  return xml::XMLNode::TryCast(element.entityHandle()).has_value() && element.tryType().has_value();
+  return TryLiveSvgType(element).has_value();
 }
 
 LineCap ToLineCap(svg::StrokeLinecap cap) {
@@ -73,14 +79,7 @@ LineJoin ToLineJoin(svg::StrokeLinejoin join) {
   return LineJoin::Miter;
 }
 
-/// Serializes \p identifier as a CSS identifier, per CSS Syntax Level 3 "serialize an
-/// identifier".
-///
-/// An SVG id is an arbitrary string, but a selector gives several characters meaning: `pat.a`
-/// parses as id `pat` with class `a`, and `1foo` is not a parseable identifier at all. Every
-/// character outside `[A-Za-z0-9_-]` and the non-ASCII range is emitted as a hex escape, as is a
-/// leading digit (or a digit after a leading hyphen), which makes the result parse back to exactly
-/// the input string.
+// INVARIANT: Escape selector syntax in authored IDs so a fragment like pat.a resolves literally.
 std::string SerializeCssIdentifier(std::string_view identifier) {
   const auto appendHexEscape = [](std::string& out, unsigned char c) {
     char buffer[8] = {};
@@ -106,9 +105,7 @@ std::string SerializeCssIdentifier(std::string_view identifier) {
   return result;
 }
 
-/// Returns whether a `<pattern>` paints \p style's stroke, which keeps the stroke in local space
-/// even under an anisotropic CTM. Same-document references only: an external reference cannot be
-/// resolved here, and is treated as not a pattern.
+// INVARIANT: Resolving external fragments against this document could pick an unrelated pattern.
 bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement element) {
   const svg::PaintServer stroke = style.stroke.get().value();
   const auto* reference = std::get_if<svg::PaintServer::ElementReference>(&stroke.value);
@@ -126,8 +123,6 @@ bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement 
   return target.has_value() && target->tryType() == svg::ElementType::Pattern;
 }
 
-/// Resolves how \p element's stroke is realized under \p documentFromElement. @see
-/// donner::svg::NonScalingStrokeMode.
 svg::NonScalingStrokeMode ElementStrokeMode(const svg::PropertyRegistry& style,
                                             const svg::SVGElement& element,
                                             const Transform2d& documentFromElement,
@@ -153,82 +148,37 @@ std::optional<svg::SVGElement> SafeNextSibling(const svg::SVGElement& element) {
   return element.nextSibling();
 }
 
-void CollectRenderableGeometryImpl(const svg::SVGElement& root,
-                                   std::vector<svg::SVGGeometryElement>& out,
-                                   bool allowDefinitionRoot = false) {
-  if (!HasLiveSvgTreeComponents(root)) {
+template <typename Element>
+void CollectRenderableLeaves(const svg::SVGElement& root, std::vector<Element>& out,
+                             bool allowSymbolRoot = false) {
+  const auto type = TryLiveSvgType(root);
+  if (!type ||
+      (IsNonRenderedContainer(*type) && !(allowSymbolRoot && *type == svg::ElementType::Symbol))) {
     return;
   }
 
-  if (IsNonRenderedContainer(root.type()) &&
-      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
+  if (root.isa<Element>()) {
+    out.push_back(root.cast<Element>());
     return;
   }
-  if (root.isa<svg::SVGGeometryElement>()) {
-    out.push_back(root.cast<svg::SVGGeometryElement>());
-    // Geometry elements have no graphical children worth descending into
-    // for outline purposes - stop here.
-    return;
+
+  // INVARIANT: Preserve authored geometry below text and images. Text and image collectors stop
+  // at all three leaf types so nested content does not get its own text or image frame.
+  if constexpr (!std::is_same_v<Element, svg::SVGGeometryElement>) {
+    if (svg::SVGGeometryElement::IsBaseOf(*type) || *type == svg::ElementType::Text ||
+        *type == svg::ElementType::Image) {
+      return;
+    }
   }
+
   for (auto child = SafeFirstChild(root); child.has_value();) {
     svg::SVGElement current = *child;
     child = SafeNextSibling(current);
-    CollectRenderableGeometryImpl(current, out);
+    // INVARIANT: Only a focus root can open a symbol. Nested definitions need their own use.
+    CollectRenderableLeaves(current, out);
   }
 }
 
-void CollectRenderableTextRootsImpl(const svg::SVGElement& root,
-                                    std::vector<svg::SVGTextElement>& out,
-                                    bool allowDefinitionRoot = false) {
-  if (!HasLiveSvgTreeComponents(root)) {
-    return;
-  }
-
-  if (IsNonRenderedContainer(root.type()) &&
-      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
-    return;
-  }
-  if (root.isa<svg::SVGTextElement>()) {
-    out.push_back(root.cast<svg::SVGTextElement>());
-    // Text content (tspans) contributes chrome through its root - stop here.
-    return;
-  }
-  if (root.isa<svg::SVGGeometryElement>() || root.isa<svg::SVGImageElement>()) {
-    return;
-  }
-  for (auto child = SafeFirstChild(root); child.has_value();) {
-    svg::SVGElement current = *child;
-    child = SafeNextSibling(current);
-    CollectRenderableTextRootsImpl(current, out);
-  }
-}
-
-void CollectRenderableImagesImpl(const svg::SVGElement& root,
-                                 std::vector<svg::SVGImageElement>& out,
-                                 bool allowDefinitionRoot = false) {
-  if (!HasLiveSvgTreeComponents(root)) {
-    return;
-  }
-
-  if (IsNonRenderedContainer(root.type()) &&
-      !(allowDefinitionRoot && root.type() == svg::ElementType::Symbol)) {
-    return;
-  }
-  if (root.isa<svg::SVGImageElement>()) {
-    out.push_back(root.cast<svg::SVGImageElement>());
-    return;
-  }
-  if (root.isa<svg::SVGGeometryElement>() || root.isa<svg::SVGTextElement>()) {
-    return;
-  }
-  for (auto child = SafeFirstChild(root); child.has_value();) {
-    svg::SVGElement current = *child;
-    child = SafeNextSibling(current);
-    CollectRenderableImagesImpl(current, out);
-  }
-}
-
-/// Parse @p name as a plain SVG number, or nullopt when absent/malformed.
 std::optional<double> ParseNumericAttribute(const svg::SVGElement& element, std::string_view name) {
   const std::optional<RcString> value = element.getAttribute(name);
   if (!value.has_value()) {
@@ -241,8 +191,6 @@ std::optional<double> ParseNumericAttribute(const svg::SVGElement& element, std:
   return result.result().number;
 }
 
-/// Document-space AABB covering @p localRect mapped through @p text's
-/// element transform, corner by corner.
 Box2d TextWorldAabbOfLocalRect(const svg::SVGTextElement& text, const Box2d& localRect) {
   const Transform2d documentFromText = text.elementFromWorld();
   const std::array<Vector2d, 4> corners = {
@@ -269,8 +217,6 @@ void VisitRenderableUsesImpl(const svg::SVGElement& node, Visitor&& visitor) {
   }
 }
 
-/// Merge the document-space bounds of every renderable leaf (geometry world
-/// bounds + text frame bounds) in @p root's subtree into @p merged.
 void MergeRenderableWorldBounds(const svg::SVGElement& root, std::optional<Box2d>& merged) {
   const auto mergeBox = [&](const std::optional<Box2d>& box) {
     if (box) {
@@ -374,7 +320,7 @@ void CollectLaterRenderableBoundsImpl(const svg::SVGElement& root, const svg::SV
 std::vector<svg::SVGGeometryElement> CollectRenderableGeometry(const svg::SVGElement& root) {
   std::vector<svg::SVGGeometryElement> out;
   root.withReadAccess([&out, &root](svg::DocumentReadAccess&, EntityHandle) {
-    CollectRenderableGeometryImpl(root, out);
+    CollectRenderableLeaves(root, out);
   });
   return out;
 }
@@ -382,7 +328,7 @@ std::vector<svg::SVGGeometryElement> CollectRenderableGeometry(const svg::SVGEle
 std::vector<svg::SVGTextElement> CollectRenderableTextRoots(const svg::SVGElement& root) {
   std::vector<svg::SVGTextElement> out;
   root.withReadAccess([&out, &root](svg::DocumentReadAccess&, EntityHandle) {
-    CollectRenderableTextRootsImpl(root, out);
+    CollectRenderableLeaves(root, out);
   });
   return out;
 }
@@ -390,7 +336,7 @@ std::vector<svg::SVGTextElement> CollectRenderableTextRoots(const svg::SVGElemen
 std::vector<svg::SVGImageElement> CollectRenderableImages(const svg::SVGElement& root) {
   std::vector<svg::SVGImageElement> out;
   root.withReadAccess([&out, &root](svg::DocumentReadAccess&, EntityHandle) {
-    CollectRenderableImagesImpl(root, out);
+    CollectRenderableLeaves(root, out);
   });
   return out;
 }
@@ -447,16 +393,12 @@ std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geo
   strokeStyle.join = ToLineJoin(style.strokeLinejoin.get().value());
   strokeStyle.miterLimit = style.strokeMiterlimit.get().value();
 
-  // A host-space stroke is expanded after the element transform is applied, so its outline has to
-  // be built from the document-space centerline; expanding in local space and transforming the
-  // outline would rescale the width anisotropically and report the wrong bounds.
+  // INVARIANT: Expand host-space strokes after transforming the centerline to preserve width.
   const bool strokeInDocumentSpace = strokeMode == svg::NonScalingStrokeMode::HostSpace;
   const Path strokeSource =
       strokeInDocumentSpace ? spline->transformed(documentFromGeometry) : *spline;
 
-  // World-space ink bounds are a document-space quantity, not a rasterization:
-  // the outline is only used for its bounding box, so a path-local tolerance is
-  // correct and keeps the reported bounds independent of the view zoom.
+  // INVARIANT: Use a path-local tolerance to keep document-space bounds independent of view zoom.
   const Path strokeOutline = strokeSource.strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
   if (strokeOutline.empty()) {
     return result;
@@ -490,9 +432,8 @@ std::optional<Box2d> AuthoredTextBoxLocal(const svg::SVGTextElement& text) {
     return std::nullopt;
   }
 
-  // Legacy box text derives the frame origin from the first baseline. Newer
-  // text stores its frame origin independently so a top-edge resize does not
-  // move the text baseline. 16 is the CSS `font-size` initial value.
+  // INVARIANT: Preserve the baseline-relative fallback for old box text. An authored frame origin
+  // lets a top-edge resize leave the baseline in place.
   const double fontSize = ParseNumericAttribute(text, "font-size").value_or(16.0);
   const Vector2d legacyTopLeft(ParseNumericAttribute(text, "x").value_or(0.0),
                                ParseNumericAttribute(text, "y").value_or(0.0) - fontSize);
@@ -539,7 +480,7 @@ std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
 
   const svg::PropertyRegistry style = text.getComputedStyle();
   if (!style.stroke.get().value().is<svg::PaintServer::None>()) {
-    // A text stroke expands glyph outlines in local space, so it never reaches host space.
+    // INVARIANT: Expand in glyph space to match the rendered text outline.
     const Transform2d documentFromText = text.elementFromWorld();
     const double strokeWidth = svg::EffectiveStrokeWidth(
         text.computedStrokeWidth(),
@@ -565,11 +506,6 @@ std::vector<Box2d> SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>
   std::vector<Box2d> bounds;
   bounds.reserve(selection.size());
   for (const auto& element : selection) {
-    // Expand each selection entry to its renderable leaves and union their
-    // world bounds. For a plain geometry selection this is a single-element
-    // collection that reduces to stroke-aware geometry bounds; a `<text>` root
-    // reduces to its full frame; for a `<g filter>` it unions every descendant shape and
-    // text run so the AABB envelopes the visible group.
     std::optional<Box2d> merged;
     element.withWriteAccess([&element, &merged](svg::DocumentWriteAccess&, EntityHandle) {
       MergeRenderableWorldBounds(element, merged);
@@ -877,7 +813,7 @@ std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
                                               const svg::SVGGraphicsElement& use,
                                               const svg::SVGElement& selected) {
   std::vector<svg::SVGGeometryElement> geometries;
-  CollectRenderableGeometryImpl(selected, geometries, /*allowDefinitionRoot=*/true);
+  CollectRenderableLeaves(selected, geometries, /*allowSymbolRoot=*/true);
   std::vector<svg::SVGElement> elements(geometries.begin(), geometries.end());
   const auto occurrenceGeometries = controller.occurrenceGeometries(use, elements);
   std::optional<Box2d> merged;
@@ -910,7 +846,7 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
     };
     merge(OccurrenceGeometryBounds(controller, use, selected));
     std::vector<svg::SVGTextElement> textRoots;
-    CollectRenderableTextRootsImpl(selected, textRoots, /*allowDefinitionRoot=*/true);
+    CollectRenderableLeaves(selected, textRoots, /*allowSymbolRoot=*/true);
     for (const svg::SVGTextElement& text : textRoots) {
       if (const auto occurrence = controller.textOccurrenceGeometry(use, text); occurrence) {
         const Transform2d documentFromText = text.elementFromWorld() * documentFromSourceDocument;
@@ -920,7 +856,7 @@ std::vector<Box2d> SnapshotSelectionWorldBoundsForUse(
       }
     }
     std::vector<svg::SVGImageElement> images;
-    CollectRenderableImagesImpl(selected, images, /*allowDefinitionRoot=*/true);
+    CollectRenderableLeaves(selected, images, /*allowSymbolRoot=*/true);
     for (const svg::SVGImageElement& image : images) {
       merge(CaptureSelectionBoundsAfterAxisScale(
           image, /*includeOrdinaryBounds=*/true)(documentFromSourceDocument));
