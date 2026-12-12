@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/editor/EditorShell.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -159,7 +160,8 @@ void EditorShell::refreshPaintPopup(PaintTarget target) {
     key.documentGeneration = app_.document().documentGeneration();
     key.frameVersion = app_.document().currentFrameVersion();
   }
-  if (paintPopupReadKey_ == key) {
+  // While the renderer owns the document, keep the last read; the next idle frame re-reads.
+  if (paintPopupReadKey_ == key || !paintPopupCanReadDocument()) {
     return;
   }
   paintPopup_.refresh(app_, PropertyFor(target == PaintTarget::Fill));
@@ -183,7 +185,7 @@ void EditorShell::renderPaintTypeRow(PaintTarget target, const ToolbarPaintSlotS
     const char* tooltip =
         enabled || !gradient ? button.tooltip : "Select an object to use a gradient";
     if (DrawPaintTypeButton(button, enabled, lit, tooltip, icons) && !lit) {
-      applyPaintType(target, button.kind);
+      runPaintPopupEdit([this, target, kind = button.kind] { applyPaintType(target, kind); });
     }
   }
   ImGui::PopStyleVar();
@@ -227,9 +229,9 @@ void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintS
                                          ImGuiColorEditFlags_NoSidePreview;
   const bool changed =
       ImGui::ColorPicker4(fill ? "##fill_picker" : "##stroke_picker", pickerColor, kFlags);
-  continuousPaintEdit(fill ? "Change fill color" : "Change stroke color", changed, [&] {
-    applyPaintColor(target, internal::ColorFromPicker(pickerColor), /*recordUndo=*/false);
-  });
+  const css::RGBA color = internal::ColorFromPicker(pickerColor);
+  continuousPaintEdit(fill ? "Change fill color" : "Change stroke color", changed,
+                      [this, target, color] { applyPaintColor(target, color, /*recordUndo=*/false); });
 }
 
 std::uint64_t EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
@@ -322,15 +324,19 @@ void EditorShell::handleGradientRampPointer(bool editable) {
   const float left = static_cast<float>(paintRampRect_.topLeft.x);
   const double offset = std::clamp((mouse.x - left) / kGradientRampWidth, 0.0f, 1.0f);
   if (ImGui::IsItemActivated()) {
-    pressGradientRamp(offset, mouse.x);
+    runPaintPopupEdit([this, offset, x = mouse.x] { pressGradientRamp(offset, x); });
     return;
   }
-  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && PointerMoved() &&
-      paintPopup_.dragStop(app_, offset, DetachedFromRamp(mouse.y, paintRampRect_)) ==
-          PaintEditResult::Applied) {
-    flushPaintPopupEdit();
+  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && PointerMoved()) {
+    runPaintPopupEdit([this, offset, detached = DetachedFromRamp(mouse.y, paintRampRect_)] {
+      if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
+        flushPaintPopupEdit();
+      }
+    });
   }
-  if (ImGui::IsItemDeactivated() && paintPopup_.draggingStop()) {
+  // A press deferred while the renderer was busy may not have started the drag yet; ending
+  // after it still closes the drag it starts.
+  if (ImGui::IsItemDeactivated()) {
     endPaintPopupGestures();
   }
 }
@@ -360,15 +366,16 @@ void EditorShell::renderGradientStopControls() {
       ImGui::ColorPicker3("##stop_color", color,
                           ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoAlpha |
                               ImGuiColorEditFlags_DisplayHex);
-  continuousPaintEdit("Change stop color", colorChanged, [&] {
-    const float rgba[4] = {color[0], color[1], color[2], 1.0f};
-    (void)paintPopup_.setSelectedStopColor(app_, internal::ColorFromPicker(rgba));
-    flushPaintPopupEdit();
-  });
+  const float rgba[4] = {color[0], color[1], color[2], 1.0f};
+  continuousPaintEdit("Change stop color", colorChanged,
+                      [this, stopColor = internal::ColorFromPicker(rgba)] {
+                        (void)paintPopup_.setSelectedStopColor(app_, stopColor);
+                        flushPaintPopupEdit();
+                      });
   float opacity = static_cast<float>(stop.opacity * 100.0);
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
   const bool opacityChanged = ImGui::SliderFloat("Opacity##stop", &opacity, 0.0f, 100.0f, "%.0f%%");
-  continuousPaintEdit("Change stop opacity", opacityChanged, [&] {
+  continuousPaintEdit("Change stop opacity", opacityChanged, [this, opacity] {
     (void)paintPopup_.setSelectedStopOpacity(app_, opacity / 100.0);
     flushPaintPopupEdit();
   });
@@ -376,15 +383,19 @@ void EditorShell::renderGradientStopControls() {
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
   const bool positionChanged =
       ImGui::DragFloat("Position##stop", &position, 0.5f, 0.0f, 100.0f, "%.1f%%");
-  continuousPaintEdit(kMoveGradientStopLabel, positionChanged, [&] {
+  continuousPaintEdit(kMoveGradientStopLabel, positionChanged, [this, position] {
     (void)paintPopup_.setSelectedStopOffset(app_, position / 100.0);
     flushPaintPopupEdit();
   });
 }
 
 void EditorShell::renderGradientOptions() {
-  if (ImGui::Button("Reverse##gradient") && paintPopup_.reverse(app_) == PaintEditResult::Applied) {
-    flushPaintPopupEdit();
+  if (ImGui::Button("Reverse##gradient")) {
+    runPaintPopupEdit([this] {
+      if (paintPopup_.reverse(app_) == PaintEditResult::Applied) {
+        flushPaintPopupEdit();
+      }
+    });
   }
   if (const std::optional<double> angle = paintPopup_.linearAngleDegrees()) {
     ImGui::SameLine();
@@ -392,7 +403,7 @@ void EditorShell::renderGradientOptions() {
     ImGui::SetNextItemWidth(kGradientRampWidth * 0.4f);
     const bool changed =
         ImGui::DragFloat("Angle##gradient", &degrees, 1.0f, -180.0f, 180.0f, "%.0f deg");
-    continuousPaintEdit("Change gradient angle", changed, [&] {
+    continuousPaintEdit("Change gradient angle", changed, [this, degrees] {
       (void)paintPopup_.setLinearAngle(app_, degrees);
       flushPaintPopupEdit();
     });
@@ -404,10 +415,12 @@ void EditorShell::renderGradientOptions() {
   int spread = static_cast<int>(gradient.spreadMethod);
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.5f);
   if (ImGui::Combo("Spread##gradient", &spread, kSpreadMethodNames.data(),
-                   static_cast<int>(kSpreadMethodNames.size())) &&
-      paintPopup_.setSpreadMethod(app_, static_cast<svg::GradientSpreadMethod>(spread)) ==
-          PaintEditResult::Applied) {
-    flushPaintPopupEdit();
+                   static_cast<int>(kSpreadMethodNames.size()))) {
+    runPaintPopupEdit([this, spreadMethod = static_cast<svg::GradientSpreadMethod>(spread)] {
+      if (paintPopup_.setSpreadMethod(app_, spreadMethod) == PaintEditResult::Applied) {
+        flushPaintPopupEdit();
+      }
+    });
   }
   if (gradient.radialGeometry.has_value()) {
     renderRadialFocalControls(*gradient.radialGeometry);
@@ -417,10 +430,13 @@ void EditorShell::renderGradientOptions() {
 
 void EditorShell::renderRadialFocalControls(const RadialGradientGeometry& geometry) {
   bool hasFocal = geometry.focal.has_value();
-  if (ImGui::Checkbox("Focal point##gradient", &hasFocal) &&
-      paintPopup_.setRadialFocalPoint(app_, hasFocal ? std::optional<Vector2d>(geometry.center)
-                                                     : std::nullopt) == PaintEditResult::Applied) {
-    flushPaintPopupEdit();
+  if (ImGui::Checkbox("Focal point##gradient", &hasFocal)) {
+    runPaintPopupEdit(
+        [this, focal = hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt] {
+          if (paintPopup_.setRadialFocalPoint(app_, focal) == PaintEditResult::Applied) {
+            flushPaintPopupEdit();
+          }
+        });
   }
   if (!geometry.focal.has_value()) {
     return;
@@ -428,8 +444,8 @@ void EditorShell::renderRadialFocalControls(const RadialGradientGeometry& geomet
   float focal[2] = {static_cast<float>(geometry.focal->x), static_cast<float>(geometry.focal->y)};
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
   const bool changed = ImGui::DragFloat2("Focus##gradient", focal, 0.01f);
-  continuousPaintEdit("Move focal point", changed, [&] {
-    (void)paintPopup_.setRadialFocalPoint(app_, Vector2d(focal[0], focal[1]));
+  continuousPaintEdit("Move focal point", changed, [this, point = Vector2d(focal[0], focal[1])] {
+    (void)paintPopup_.setRadialFocalPoint(app_, point);
     flushPaintPopupEdit();
   });
 }
@@ -452,9 +468,12 @@ void EditorShell::renderReadOnlyPaint() {
       }
       break;
     case PaintReadOnlyAction::MakeLocalCopy:
-      if (ImGui::Button("Make Local Copy##paint") &&
-          paintPopup_.makeLocalCopy(app_) == PaintEditResult::Applied) {
-        flushPaintPopupEdit();
+      if (ImGui::Button("Make Local Copy##paint")) {
+        runPaintPopupEdit([this] {
+          if (paintPopup_.makeLocalCopy(app_) == PaintEditResult::Applied) {
+            flushPaintPopupEdit();
+          }
+        });
       }
       break;
     case PaintReadOnlyAction::None: break;
@@ -463,18 +482,55 @@ void EditorShell::renderReadOnlyPaint() {
 
 void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
                                       const std::function<void()>& apply) {
-  if (ImGui::IsItemActive() && app_.hasSelection()) {
-    paintPopup_.beginContinuousEdit(app_, std::string(label));
-  }
+  const bool active = ImGui::IsItemActive() && app_.hasSelection();
   if (changed) {
-    apply();
+    // The gesture opens with the first change it applies, so a deferred change carries it.
+    runPaintPopupEdit([this, label = std::string(label), apply, active] {
+      if (active) {
+        paintPopup_.beginContinuousEdit(app_, label);
+      }
+      apply();
+    });
+  } else if (active && paintPopupCanEdit_) {
+    paintPopup_.beginContinuousEdit(app_, std::string(label));
   }
   if (ImGui::IsItemDeactivated()) {
     endPaintPopupGestures();
   }
 }
 
+void EditorShell::runPaintPopupEdit(std::function<void()> edit) {
+  if (paintPopupCanEdit_) {
+    edit();
+    return;
+  }
+  deferredPaintPopupEdit_ = std::move(edit);
+  window_.wakeEventLoop();
+}
+
+void EditorShell::runDeferredPaintPopupEdits() {
+  if (!paintPopupCanEdit_) {
+    return;
+  }
+  if (deferredPaintPopupEdit_) {
+    const std::function<void()> edit = std::exchange(deferredPaintPopupEdit_, nullptr);
+    edit();
+  }
+  if (std::exchange(paintPopupGestureEndDeferred_, false)) {
+    endPaintPopupGestures();
+  }
+}
+
+bool EditorShell::paintPopupCanReadDocument() const {
+  return paintPopupCanEdit_ && !renderCoordinator_.renderWorker().isBusy();
+}
+
 void EditorShell::endPaintPopupGestures() {
+  if (!paintPopupCanEdit_) {
+    paintPopupGestureEndDeferred_ = true;
+    window_.wakeEventLoop();
+    return;
+  }
   if (paintPopup_.draggingStop()) {
     (void)paintPopup_.endStopDrag(app_);
   }

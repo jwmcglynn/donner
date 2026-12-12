@@ -824,8 +824,16 @@ private:
   /// the value, and close the gesture when the item is released.
   void continuousPaintEdit(std::string_view label, bool changed,
                            const std::function<void()>& apply);
-  /// Close the popup's open undo gesture and stop drag, recording their single undo entry.
+  /// Close the popup's open undo gesture and stop drag, recording their single undo entry. While
+  /// the renderer owns the document this waits for the next idle frame.
   void endPaintPopupGestures();
+  /// Run @p edit now when the popup may edit the document, otherwise on the next frame that may;
+  /// a later deferred edit replaces an earlier one.
+  void runPaintPopupEdit(std::function<void()> edit);
+  /// Run the edit and gesture end deferred while the renderer owned the document.
+  void runDeferredPaintPopupEdits();
+  /// Whether the popup may read the document now: edits are allowed and the renderer is idle.
+  [[nodiscard]] bool paintPopupCanReadDocument() const;
   /// Apply the popup's queued edit and re-read its paint.
   void flushPaintPopupEdit();
   /// Queue the ramp preview of @p gradient on the auxiliary preview lane unless it is current.
@@ -1515,6 +1523,12 @@ private:
     bool operator==(const PaintPopupReadKey&) const = default;
   };
   std::optional<PaintPopupReadKey> paintPopupReadKey_;
+  /// Whether the popup may edit this frame: the renderer is idle and authoring is not suspended.
+  bool paintPopupCanEdit_ = false;
+  /// Latest popup edit made while the popup could not edit, run on the next frame that can.
+  std::function<void()> deferredPaintPopupEdit_;
+  /// Whether a gesture ended while the popup could not edit, to be ended on the next frame that can.
+  bool paintPopupGestureEndDeferred_ = false;
   /// Screen rectangle of the ramp preview, for mapping pointer positions to stop offsets.
   Box2d paintRampRect_;
   /// Latest Donner-rendered ramp preview and the key of the SVG it shows.

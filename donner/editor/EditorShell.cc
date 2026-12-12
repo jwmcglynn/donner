@@ -5674,6 +5674,8 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   }
   ImGui::EndDisabled();
 
+  paintPopupCanEdit_ = canEditPaint;
+  runDeferredPaintPopupEdits();
   const bool fillPopupOpen = renderToolbarPaintPopup(PaintTarget::Fill, paintState.fill);
   const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
   if (!fillPopupOpen && !strokePopupOpen) {
