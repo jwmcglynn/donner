@@ -10951,15 +10951,20 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), sampleCount);
 
+  // INVARIANT: Count differences at the identity threshold. Every pair must differ visibly.
+  auto signalParams = tests::PixelmatchIdentityParams();
+  signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
   for (std::size_t index = 0; index < sampleCount; ++index) {
     const auto& bitmap = EditorShellTestAccess::SampleThumbnailBitmap(shell, index);
     ASSERT_TRUE(bitmap.has_value()) << "Missing catalog thumbnail at index " << index;
     ASSERT_FALSE(bitmap->empty()) << "Empty catalog thumbnail at index " << index;
     for (std::size_t other = 0; other < index; ++other) {
       const auto& prior = *EditorShellTestAccess::SampleThumbnailBitmap(shell, other);
-      EXPECT_FALSE(bitmap->dimensions == prior.dimensions && bitmap->rowBytes == prior.rowBytes &&
-                   bitmap->pixels == prior.pixels)
-          << "Samples " << index << " and " << other << " reused the same preview pixels";
+      int changedPixels = -1;
+      tests::CompareBitmapToBitmap(*bitmap, prior, std::format("picker_{}_{}", index, other),
+                                   signalParams, &changedPixels);
+      EXPECT_GT(changedPixels, 0) << "Samples " << index << " and " << other
+                                  << " reused the same preview pixels";
     }
   }
 
