@@ -448,6 +448,27 @@ TEST_F(PaintServerEditingTest, MakeLocalCopyRefusesOtherReadOnlyReasonsAndEditab
   EXPECT_EQ(source(), before);
 }
 
+// The live editor keeps its document in ConcurrentDom once rendering starts, where element reads
+// need a document access scope. Every entry point takes its own.
+TEST_F(PaintServerEditingTest, OperationsReadTheDocumentUnderConcurrentDom) {
+  load(Document(R"svg(<rect id="a" width="40" height="40" fill="green"/>)svg"));
+  select({"a"});
+  app_.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::Solid);
+  EXPECT_EQ(DescribeSelectionPaint(app_, PaintProperty::Fill).paint.kind, PaintKind::Solid);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  const SelectionPaintDescription linear = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  EXPECT_EQ(linear.paint.kind, PaintKind::LinearGradient);
+  ASSERT_THAT(linear.gradient, Ne(std::nullopt));
+  EXPECT_EQ(linear.gradient->stops.size(), 2u);
+  EXPECT_EQ(AddGradientStop(app_, PaintProperty::Fill, 0.5), PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_THAT(source(), HasSubstr(R"svg(offset="0.5")svg"));
+}
+
 TEST_F(PaintServerEditingTest, DescribeSelectionPaintResolvesTemplatesAndUnits) {
   load(Document(
       R"svg(<defs><linearGradient id="base" x2="50%" spreadMethod="reflect">)svg"
