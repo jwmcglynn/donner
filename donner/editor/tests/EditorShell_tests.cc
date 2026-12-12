@@ -12804,6 +12804,7 @@ void ReleaseHeldRender(RenderWorker& renderer) {
 
 /// Open the fill popup on #target and hold a render, so popup edits wait for the renderer.
 RenderWorker& OpenFillPopupBehindAHeldRender(gui::EditorWindow& window, EditorShell& shell) {
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
   OpenFillPopupOnTarget(window, shell);
   RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
   EXPECT_TRUE(renderer.isBusy());
@@ -12817,7 +12818,6 @@ TEST(EditorShellTest, PaintPopupDefersEditsWhileTheRendererOwnsTheDocument) {
   }
   EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
-  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
   EditorApp& app = EditorShellTestAccess::App(shell);
   RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
   const std::string before(app.document().document().source());
@@ -12925,6 +12925,7 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   }
   EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
   ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
   EditorApp& app = EditorShellTestAccess::App(shell);
   OpenFillPopupOnTarget(window, shell);
 
