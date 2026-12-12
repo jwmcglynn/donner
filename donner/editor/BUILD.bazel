@@ -977,6 +977,8 @@ packaged_resources(
     resources = {
         "kEditorChevronDownSvg": "icons/chevron-down.svg",
         "kEditorChevronSvg": "icons/chevron.svg",
+        "kFillRuleEvenOddSvg": "icons/fill-rule-evenodd.svg",
+        "kFillRuleNonZeroSvg": "icons/fill-rule-nonzero.svg",
         "kStrokeCapButtSvg": "icons/stroke-cap-butt.svg",
         "kStrokeCapRoundSvg": "icons/stroke-cap-round.svg",
         "kStrokeCapSquareSvg": "icons/stroke-cap-square.svg",

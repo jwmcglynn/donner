@@ -14,6 +14,7 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/FillRule.h"
 #include "donner/base/Length.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
@@ -238,6 +239,13 @@ public:
     return index < strokeWidthPresetRects_.size() ? strokeWidthPresetRects_[index] : std::nullopt;
   }
 
+  /// Last rendered fill-rule button rectangle (0 nonzero, 1 even-odd), or no value when the
+  /// fill-rule row was not shown.
+  /// @param index Button index to inspect.
+  [[nodiscard]] std::optional<Box2d> fillRuleRectForTesting(std::size_t index) const {
+    return index < fillRuleRects_.size() ? fillRuleRects_[index] : std::nullopt;
+  }
+
   /// Last rendered cap/join icon rectangle, for interaction and alignment checks.
   [[nodiscard]] std::optional<Box2d> strokeCapRectForTesting(std::size_t index) const {
     return index < strokeCapRects_.size() ? strokeCapRects_[index] : std::nullopt;
@@ -391,6 +399,9 @@ private:
     bool hasSelection = false;
     std::vector<svg::SVGElement> selection;  ///< Identities behind the cached inspector values.
     bool transformEditable = false;
+    /// Whether the selection is one `<path>` with several subpaths, which shows the fill rule.
+    bool showFillRule = false;
+    FillRule fillRule = FillRule::NonZero;  ///< Computed fill rule of the selected element.
     bool strokeEditable = false;
     Lengthd strokeWidth = Lengthd(1.0);
     int strokeLinecap = 0;
@@ -504,6 +515,14 @@ private:
   /// matrix disclosure). Returns true if a mutation was queued.
   bool renderTransformPanel(EditorApp* liveApp);
   void renderTransformHeading(bool editable) const;
+
+  /// Render the single-selection style sections (fill rule, then stroke). Returns true if a
+  /// mutation was queued.
+  bool renderStylePanels(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider);
+
+  /// Render the fill-rule buttons for a selected compound path. Returns true if a mutation was
+  /// queued.
+  bool renderFillRulePanel(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider);
 
   /// Render SVG stroke controls from the captured selection, queuing style mutations when idle.
   bool renderStrokeControlsPanel(EditorApp* liveApp,
@@ -623,9 +642,9 @@ private:
   /// Set the offset using the captured unit, including em and percent.
   bool setStrokeDashOffset(EditorApp& liveApp, double value);
 
-  /// Queue one style change with a source-level undo checkpoint.
-  bool applyStrokeStyle(EditorApp& liveApp, std::string_view property, std::string_view value,
-                        std::string_view undoLabel);
+  /// Queue one style change on the selection with a source-level undo checkpoint.
+  bool applyStyleProperty(EditorApp& liveApp, std::string_view property, std::string_view value,
+                          std::string_view undoLabel);
 
   enum class StrokeScalarField { Width, MiterLimit, DashOffset };
   /// Capture/commit a continuous numeric edit as one source-level undo step.
@@ -719,6 +738,7 @@ private:
   std::optional<Box2d> strokeDecrementRect_;
   std::optional<Box2d> strokeWidthRect_;
   std::array<std::optional<Box2d>, 8> strokeWidthPresetRects_;
+  std::array<std::optional<Box2d>, 2> fillRuleRects_;
   std::array<std::optional<Box2d>, 3> strokeCapRects_;
   std::array<std::optional<Box2d>, 5> strokeJoinRects_;
   std::optional<Box2d> strokeDashToggleRect_;
@@ -784,6 +804,24 @@ inline constexpr std::array<StrokePreviewIcon, 6> kStrokePreviewIcons = {
     StrokePreviewIcon::ButtCap,   StrokePreviewIcon::RoundCap,  StrokePreviewIcon::SquareCap,
     StrokePreviewIcon::MiterJoin, StrokePreviewIcon::RoundJoin, StrokePreviewIcon::BevelJoin,
 };
+
+/// Fill-rule previews drawn by the SVG renderer, in button order.
+enum class FillRuleIcon : std::uint8_t {
+  NonZero,  //!< `fill-rule: nonzero`.
+  EvenOdd,  //!< `fill-rule: evenodd`.
+};
+
+/// Every fill-rule icon, in button order.
+inline constexpr std::array<FillRuleIcon, 2> kFillRuleIcons = {FillRuleIcon::NonZero,
+                                                               FillRuleIcon::EvenOdd};
+
+/// Embedded SVG source whose actual `fill-rule` property produces this preview.
+/// @param icon Which preview.
+[[nodiscard]] ResourceLease FillRuleIconSvg(FillRuleIcon icon);
+
+/// Unique UI texture key for a rendered fill-rule preview.
+/// @param icon Which preview.
+[[nodiscard]] std::uint64_t FillRuleIconTextureKey(FillRuleIcon icon);
 
 /// Common user-unit widths represented at one SVG unit per logical pixel in the preset sprite.
 inline constexpr std::array<float, 8> kStrokeWidthPresetValues = {0.5f, 1.0f, 2.0f, 3.0f,
