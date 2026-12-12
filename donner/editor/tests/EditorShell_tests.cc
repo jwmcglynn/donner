@@ -12827,14 +12827,14 @@ TEST(EditorShellTest, PaintPopupClosedAfterItsDraggedStopDisappearsLeavesNoGestu
   EditorApp& app = EditorShellTestAccess::App(shell);
   OpenFillPopupOnTarget(window, shell);
 
-  // Grab the middle stop and hold it.
-  const ImVec2 grab = RampPoint(shell, 0.5, /*markerBand=*/true);
+  // Grab the last stop, just inside the ramp's right edge, and hold it.
+  const ImVec2 grab = RampPoint(shell, 0.99, /*markerBand=*/true);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
   ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
 
   // Another edit removes the dragged stop.
-  ASSERT_THAT(RemoveGradientStop(app, PaintProperty::Fill, 1),
+  ASSERT_THAT(RemoveGradientStop(app, PaintProperty::Fill, 2),
               testing::Eq(PaintEditResult::Applied));
   app.flushFrame();
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
