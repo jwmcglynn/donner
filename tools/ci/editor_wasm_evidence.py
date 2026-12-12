@@ -18,7 +18,6 @@ from verify_unified_tests import (
 
 PACKAGE = "//donner/editor/wasm/tests:"
 HOSTED = {PACKAGE + "hosted_" + name for name in HOSTED_EDITOR_BROWSER_NAMES}
-QUARANTINE = PACKAGE + "hosted_firefox_quarantine_report"
 RESIDENCY = {PACKAGE + "hosted_chromium_editor_startup_test", PACKAGE + "hosted_firefox_editor_compatibility_test"}
 BUDGETS = {"//donner/svg/renderer/wasm:hosted_wasm_size_tests_report",
            "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"}
@@ -132,11 +131,6 @@ def stage_archive(uri, root, label, directory, require_accounting):
     with ZipFile(archive) as contents:
         if require_accounting and not any(name.endswith("/gpu-residency-accounting.json") for name in contents.namelist()):
             raise ValueError(f"Missing GPU residency accounting for {label}")
-        if label == QUARANTINE:
-            report = contents.getinfo("quarantine-report.json")
-            if report.file_size > 16 * 1024 * 1024:
-                raise ValueError("Oversized quarantine report")
-            (directory / "quarantine-report.json").write_bytes(contents.read(report))
 
 
 def stage_browser(label, status, outputs, root, destination, complete):
@@ -162,9 +156,9 @@ def _stage_one_shard(label, status, outputs, root, directory, complete):
     archive = outputs.get("test.outputs__outputs.zip") or outputs.get("test.outputs/outputs.zip")
     if archive:
         stage_archive(archive, root, label, directory, complete and label in RESIDENCY)
-    elif (complete and label in RESIDENCY) or label == QUARANTINE:
+    elif complete and label in RESIDENCY:
         raise ValueError(f"Missing declared browser output archive for {label}")
-    if not complete or label == QUARANTINE:
+    if not complete:
         return 0
     if status != "PASSED":
         raise ValueError(f"Hosted browser target did not pass: {label}")
@@ -173,14 +167,9 @@ def _stage_one_shard(label, status, outputs, root, directory, complete):
 
 
 def stage_browser_shards(label, shards, root, destination, complete, summary=None):
-    declared = _declared_grid_counts(shards, root, label)
-    if label == QUARANTINE and (len(shards) > 1 or (declared is not None and declared != (1, 1))):
-        raise ValueError(
-            f"Unsupported sharded/multi-run layout for {label}: {len(shards)} shards/runs"
-        )
-    if complete and label != QUARANTINE:
+    if complete:
         _verify_completeness(label, shards, summary, root)
-    name = "firefox-quarantine-report" if label == QUARANTINE else label.split(":")[1].removeprefix("hosted_")
+    name = label.split(":")[1].removeprefix("hosted_")
     base_dir = destination / name
     base_dir.mkdir(parents=True, exist_ok=True)
     total_cases = 0
@@ -189,7 +178,7 @@ def stage_browser_shards(label, shards, root, destination, complete, summary=Non
         archive = outputs.get("test.outputs__outputs.zip") or outputs.get("test.outputs/outputs.zip")
         directory = _shard_destination(base_dir, label, run, shard, outputs, archive, root) if sharded else base_dir
         total_cases += _stage_one_shard(label, status, outputs, root, directory, complete)
-    if complete and label != QUARANTINE:
+    if complete:
         print(f"{label}: {total_cases} editor browser cases passed")
         (base_dir / "case-count.txt").write_text(f"{total_cases}\n")
 
@@ -238,12 +227,12 @@ def _collect_selected_results(stream, root, selected, subset):
     return by_label, summaries
 
 
-def stage(stream, root, destination, *, quarantine=False, complete=True, subset=None):
-    selected = {QUARANTINE} if quarantine else (subset or HOSTED)
+def stage(stream, root, destination, *, complete=True, subset=None):
+    selected = subset or HOSTED
     by_label, summaries = _collect_selected_results(stream, root, selected, subset)
     for label in sorted(by_label):
         stage_browser_shards(label, by_label[label], root, destination, complete, summaries.get(label))
-    if (complete or quarantine) and set(by_label) != selected:
+    if complete and set(by_label) != selected:
         raise ValueError(f"Missing hosted browser evidence: {sorted(selected - set(by_label))}")
 
 
@@ -251,12 +240,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bep", type=Path)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--quarantine", action="store_true")
     parser.add_argument("--partial", action="store_true")
     args = parser.parse_args()
     selected = os.environ.get("HOSTED_EDITOR_BROWSER_TARGETS")
     subset = selected_browsers(selected) if selected else None
-    if args.quarantine or not args.partial or args.bep.exists():
+    if not args.partial or args.bep.exists():
         with args.bep.open(encoding="utf-8") as events:
             stage(events, Path("bazel-out").resolve(strict=True), args.destination,
-                  quarantine=args.quarantine, complete=not args.partial, subset=subset)
+                  complete=not args.partial, subset=subset)
