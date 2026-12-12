@@ -1553,6 +1553,8 @@ private:
   };
   /// Popup edits waiting for a frame that can edit, oldest first. Closing the popup drops them.
   std::vector<DeferredPaintPopupEdit> deferredPaintPopupEdits_;
+  /// Notice shown at the bottom of the popup until it closes, for an edit it refused.
+  std::string paintPopupNotice_;
   /// Whether a gesture ended while the popup could not edit, to be ended on the next frame that
   /// can.
   bool paintPopupGestureEndDeferred_ = false;

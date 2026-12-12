@@ -166,6 +166,11 @@ bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaint
     case PaintKind::Mixed: ImGui::TextDisabled("Mixed"); break;
     case PaintKind::ReadOnly: renderReadOnlyPaint(); break;
   }
+  if (!paintPopupNotice_.empty()) {
+    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kGradientRampWidth);
+    ImGui::TextUnformatted(paintPopupNotice_.c_str());
+    ImGui::PopTextWrapPos();
+  }
   ImGui::EndPopup();
   return true;
 }

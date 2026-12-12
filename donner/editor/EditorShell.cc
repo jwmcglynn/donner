@@ -5695,6 +5695,7 @@ void EditorShell::renderFillStrokeToolbarWidget() {
     }
     // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.
     deferredPaintPopupEdits_.clear();
+    paintPopupNotice_.clear();
     paintPopupReadKey_.reset();
   }
 }
