@@ -392,10 +392,12 @@ Core behaviors:
 - Press Escape/Enter: finish the active path without closing it.
 - Press Backspace/Delete while drafting: remove the last anchor. Removing the only anchor of a path
   the session created discards it. On a resumed existing path, removing the last anchor of the
-  active subpath, or pressing Escape there, ends the session with its edits kept as one undo step:
-  the one-anchor subpath is dropped when the path has other subpaths, and otherwise the path keeps
-  that anchor, because the pen never deletes an element it did not create. Finishing a resumed
-  path that was never changed leaves its text as authored and records no undo step.
+  active subpath, or pressing Escape after the session shortened it to one anchor, ends the session
+  with its edits kept as one undo step: the one-anchor subpath is dropped when the path has other
+  subpaths, and otherwise the path keeps that anchor, because the pen never deletes an element it
+  did not create. A subpath that was a lone anchor before the session is never dropped by finishing
+  it. Finishing a session that changed nothing leaves the text as authored and records no undo
+  step.
 - Click an endpoint of a selected unclosed path: enter append mode from that endpoint.
 - Click the last anchor of the active path: clear that anchor's control handles and convert it to a
   corner point.
