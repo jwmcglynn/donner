@@ -3,6 +3,7 @@
 #include <chrono>
 #include <future>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +17,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -4802,6 +4804,137 @@ TEST(EditorAppTest, DeletionDependentsCountsReferencesToTheDeletableSelection) {
   app.setSelection(app.document().document().svgElement());
   EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 0, .complete = true}))
       << "the document root is never deleted, so nothing depends on deleting it";
+}
+
+/// One insertion-target scenario: a document, the selection and isolated group to set up, and
+/// where a new element must go.
+struct InsertionTargetCase {
+  std::string_view name;
+  std::string_view svg;
+  std::optional<std::string_view> selectedId;
+  std::optional<std::string_view> isolatedGroupId;
+  std::string_view expectedParentId;
+  std::optional<std::string_view> expectedReferenceId;
+};
+
+void PrintTo(const InsertionTargetCase& testCase, std::ostream* os) {
+  *os << testCase.name;
+}
+
+class InsertionTargetTest : public ::testing::TestWithParam<InsertionTargetCase> {};
+
+TEST_P(InsertionTargetTest, ChoosesContainerAndPaintOrderPosition) {
+  const InsertionTargetCase& testCase = GetParam();
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(testCase.svg));
+  svg::SVGDocument& document = app.document().document();
+  const auto byId = [&document](std::string_view id) {
+    const std::optional<svg::SVGElement> element = document.querySelector("#" + std::string(id));
+    EXPECT_TRUE(element.has_value()) << "no element #" << id;
+    return element;
+  };
+  if (testCase.isolatedGroupId.has_value()) {
+    ASSERT_TRUE(app.enterGroupEdit(*byId(*testCase.isolatedGroupId)));
+  }
+  if (testCase.selectedId.has_value()) {
+    app.setSelection(*byId(*testCase.selectedId));
+  }
+
+  const std::optional<InsertionTarget> target = app.insertionTarget();
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(target->parent.id().str(), testCase.expectedParentId);
+  const std::optional<std::string> referenceId =
+      target->referenceElement.has_value()
+          ? std::make_optional(std::string(target->referenceElement->id().str()))
+          : std::nullopt;
+  EXPECT_EQ(referenceId, testCase.expectedReferenceId.has_value()
+                             ? std::make_optional(std::string(*testCase.expectedReferenceId))
+                             : std::nullopt);
+}
+
+constexpr std::string_view kLayeredSvg = R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+    <rect id="loose" width="10" height="10"/>
+    <g id="back"><rect id="b1" width="10" height="10"/><rect id="b2" width="10" height="10"/></g>
+    <g id="front"><rect id="f1" width="10" height="10"/></g>
+    <g id="locked" data-donner-locked="true"><rect id="l1" width="10" height="10"/></g>
+    <g id="hidden" display="none"><rect id="h1" width="10" height="10"/></g>
+    <g id="invisible" visibility="hidden"/>
+  </svg>)svg";
+
+INSTANTIATE_TEST_SUITE_P(
+    EditorAppTest, InsertionTargetTest,
+    ::testing::Values(
+        InsertionTargetCase{.name = "NoSelectionUsesTopmostUnlockedVisibleLayer",
+                            .svg = kLayeredSvg,
+                            .expectedParentId = "front"},
+        InsertionTargetCase{.name = "SelectionInLayerGoesDirectlyAboveIt",
+                            .svg = kLayeredSvg,
+                            .selectedId = "b1",
+                            .expectedParentId = "back",
+                            .expectedReferenceId = "b2"},
+        InsertionTargetCase{.name = "SelectedLayerReceivesTheElementOnTop",
+                            .svg = kLayeredSvg,
+                            .selectedId = "back",
+                            .expectedParentId = "back"},
+        InsertionTargetCase{.name = "SelectedRootChildGoesDirectlyAboveItInRoot",
+                            .svg = kLayeredSvg,
+                            .selectedId = "loose",
+                            .expectedParentId = "root",
+                            .expectedReferenceId = "back"},
+        InsertionTargetCase{.name = "SelectionInLockedLayerFallsBackToTopmostUsableLayer",
+                            .svg = kLayeredSvg,
+                            .selectedId = "l1",
+                            .expectedParentId = "front"},
+        InsertionTargetCase{.name = "IsolatedGroupWinsOverSelectionLayer",
+                            .svg = kLayeredSvg,
+                            .selectedId = "f1",
+                            .isolatedGroupId = "back",
+                            .expectedParentId = "back"},
+        InsertionTargetCase{.name = "IsolatedGroupPlacesAboveTheSelectedChild",
+                            .svg = kLayeredSvg,
+                            .selectedId = "b1",
+                            .isolatedGroupId = "back",
+                            .expectedParentId = "back",
+                            .expectedReferenceId = "b2"},
+        InsertionTargetCase{.name = "NoUsableLayerUsesRoot",
+                            .svg = R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+                <rect id="r" width="10" height="10"/>
+                <g id="locked" data-donner-locked="true"/>
+              </svg>)svg",
+                            .expectedParentId = "root"}),
+    [](const ::testing::TestParamInfo<InsertionTargetCase>& info) {
+      return std::string(info.param.name);
+    });
+
+TEST(EditorAppTest, InsertionTargetMapsTheLayerUserSpaceToDocumentSpace) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+
+  const std::optional<InsertionTarget> target = app.insertionTarget();
+
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(target->parent.id().str(), "layer");
+  EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(5, 5)), Vector2Near(20, 30));
+}
+
+TEST(EditorAppTest, InsertionTargetRefusesALockedRootAndADegenerateLayer) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" data-donner-locked="true"/>)svg"));
+  EXPECT_FALSE(app.insertionTarget().has_value()) << "a locked root accepts no new artwork";
+
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <g transform="scale(0)"/>
+    </svg>)svg"));
+  EXPECT_FALSE(app.insertionTarget().has_value())
+      << "a layer that collapses to a point has no user space to draw in";
+}
+
+TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {
+  EditorApp app;
+  EXPECT_FALSE(app.insertionTarget().has_value());
 }
 
 }  // namespace

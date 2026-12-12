@@ -79,6 +79,17 @@ struct ActivePaintStyle {
   Lengthd strokeWidth{1.0};      ///< SVG stroke-width, retaining the selected shape's units.
 };
 
+/// Where authoring tools insert a newly created element: a container, the child to insert before,
+/// and the mapping from that container's user space to document space.
+struct InsertionTarget {
+  svg::SVGElement parent;  //!< Container that receives the new element.
+  /// Child of \ref parent to insert before, or \c std::nullopt to append on top in paint order.
+  std::optional<svg::SVGElement> referenceElement;
+  /// Maps the parent's user space, where the new element's coordinates are written, to document
+  /// space.
+  Transform2d documentFromParent;
+};
+
 /// Top-level editor shell.
 ///
 /// Lifetime: typically one per window. All public methods are UI-thread only.
@@ -538,6 +549,22 @@ public:
 
   /// Active paint settings used by path-authoring tools for newly-created elements.
   [[nodiscard]] const ActivePaintStyle& activePaintStyle() const { return activePaintStyle_; }
+
+  /**
+   * Where a newly created element goes. The container is the group being edited in isolation;
+   * otherwise the layer (a `<g>` child of the root) that holds the first selected element, or the
+   * root when that element sits directly in the root; otherwise the topmost layer that is neither
+   * locked nor hidden; otherwise the root. Within the container,
+   * the element goes directly above, in paint order, the container child holding the first selected
+   * element, or on top of the container when the selection is not inside it.
+   *
+   * A layer is skipped when it, or the root, is locked, or when it is not painted (`display: none`
+   * or a hidden `visibility`), so new artwork always appears where it was drawn.
+   *
+   * @return The target, or \c std::nullopt when there is no document, the chosen container is
+   *   locked, or its user space collapses to a line or point in document space.
+   */
+  [[nodiscard]] std::optional<InsertionTarget> insertionTarget() const;
 
   /**
    * Set the active fill attribute for newly-created elements.

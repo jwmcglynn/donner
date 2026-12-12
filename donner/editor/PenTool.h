@@ -20,6 +20,7 @@
 #include <string>
 
 #include "donner/base/Path.h"
+#include "donner/base/Transform.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/EditablePath.h"
@@ -292,6 +293,9 @@ private:
   std::optional<svg::SVGPathElement> activePath_;
   /// Anchors of the path being drafted or point-edited; always exactly one subpath.
   EditablePath draft_ = EmptyDraft();
+  /// Maps document space into the user space of the new path's parent, where its `d` is written.
+  /// Identity when point-editing an existing path.
+  Transform2d parentFromDocument_;
   Vector2d startPoint_ = Vector2d::Zero();
   Vector2d currentPoint_ = Vector2d::Zero();
   mutable std::string activePathData_;

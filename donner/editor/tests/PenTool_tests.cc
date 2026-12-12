@@ -560,6 +560,26 @@ TEST_F(PenToolTest, FirstClickInsertsInsideSvgWithXmlDeclaration) {
   EXPECT_LT(pathOffset, svgCloseOffset);
 }
 
+TEST_F(PenToolTest, NewPathGoesIntoTheInsertionTargetInItsUserSpace) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+
+  tool.onMouseDown(app, Vector2d(30.0, 40.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(30.0, 40.0));
+  ASSERT_TRUE(app.flushFrame());
+  tool.onMouseDown(app, Vector2d(50.0, 40.0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(50.0, 40.0));
+  ASSERT_TRUE(app.flushFrame());
+
+  const std::optional<svg::SVGElement> parent = path().parentElement();
+  ASSERT_TRUE(parent.has_value());
+  EXPECT_EQ(parent->id().str(), "layer");
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10")
+      << "anchors under the pointer at (30, 40) and (50, 40) are written in the layer's space";
+}
+
 TEST_F(PenToolTest, FirstClickInsertsInsideDonnerSplashRoot) {
   std::ifstream splashStream("donner_splash.svg");
   ASSERT_TRUE(splashStream.is_open());

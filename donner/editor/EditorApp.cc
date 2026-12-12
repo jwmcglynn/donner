@@ -1822,6 +1822,46 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
+/// Whether artwork added to \p layer would be editable and painted: neither \p layer nor an
+/// ancestor is locked, and \p layer is not `display: none` or hidden by `visibility`, which new
+/// children inherit.
+bool AcceptsNewArtwork(const svg::SVGElement& layer) {
+  if (IsLocked(layer)) {
+    return false;
+  }
+  return layer.withWriteAccess([&layer](svg::DocumentWriteAccess&, EntityHandle) {
+    const svg::PropertyRegistry& style = layer.getComputedStyle();
+    return style.display.getOr(svg::Display::Inline) != svg::Display::None &&
+           style.visibility.getOr(svg::Visibility::Visible) == svg::Visibility::Visible;
+  });
+}
+
+/// The container new artwork goes into when no group is being edited in isolation. When \p selected
+/// sits directly in \p root, that is \p root, so the artwork lands beside it; when it is inside a
+/// layer (a `<g>` child of \p root) that accepts new artwork, that layer. Otherwise it is the
+/// topmost layer that accepts new artwork, or \p root when there is none.
+svg::SVGElement ArtworkContainer(const svg::SVGElement& root,
+                                 const std::optional<svg::SVGElement>& selected) {
+  const std::optional<svg::SVGElement> holder =
+      selected.has_value() ? ScopeChildHolding(*selected, root) : std::nullopt;
+  if (holder.has_value()) {
+    if (holder->tryType() != svg::ElementType::G) {
+      return root;
+    }
+    if (AcceptsNewArtwork(*holder)) {
+      return *holder;
+    }
+  }
+  std::optional<svg::SVGElement> topmost;
+  for (std::optional<svg::SVGElement> child = root.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->tryType() == svg::ElementType::G && AcceptsNewArtwork(*child)) {
+      topmost = child;
+    }
+  }
+  return topmost.value_or(root);
+}
+
 /// An id of the form `layer-N` that no element of the document defines and no reference or
 /// stylesheet selector names. `N` starts one past the number of `<g>` children of \p scopeRoot, so
 /// a new layer reads as the next one in the list. Returns \c std::nullopt when the reference scan
@@ -2178,6 +2218,40 @@ std::optional<svg::SVGElement> EditorApp::addLayer(const DependentScanLimits& re
   applyMutation(EditorCommand::SetAttributeCommand(layer, "id", *layerId));
   pendingSelectionAfterFlush_ = std::vector<svg::SVGElement>{layer};
   return layer;
+}
+
+std::optional<InsertionTarget> EditorApp::insertionTarget() const {
+  if (!document_.hasDocument()) {
+    return std::nullopt;
+  }
+  const svg::SVGElement root = document_.document().svgElement();
+  const std::optional<svg::SVGElement> selected =
+      selection_.empty() ? std::nullopt : std::make_optional(selection_.front());
+  const svg::SVGElement parent =
+      editingScope_.has_value() ? *editingScope_ : ArtworkContainer(root, selected);
+  if (IsLocked(parent)) {
+    return std::nullopt;
+  }
+
+  InsertionTarget target{.parent = parent, .referenceElement = std::nullopt};
+  if (selected.has_value()) {
+    if (const std::optional<svg::SVGElement> holder = ScopeChildHolding(*selected, parent)) {
+      target.referenceElement = holder->nextSibling();
+    }
+  }
+  // Write access, not read access: `elementFromWorld` takes write access itself to lay out, and a
+  // nested write scope may not upgrade a read scope.
+  target.documentFromParent =
+      parent.withWriteAccess([&parent](svg::DocumentWriteAccess&, EntityHandle) {
+        return parent.isa<svg::SVGGraphicsElement>()
+                   ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
+                   : Transform2d();
+      });
+  const double determinant = target.documentFromParent.determinant();
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
+    return std::nullopt;
+  }
+  return target;
 }
 
 bool EditorApp::duplicateSelection(const DependentScanLimits& referenceScanLimits,

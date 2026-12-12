@@ -54,6 +54,23 @@ Vector2d ConstrainTo45Degrees(const Vector2d& origin, const Vector2d& documentPo
   return origin + direction * (delta.dot(direction) / direction.dot(direction));
 }
 
+/// \p draft with every anchor and handle mapped through \p destFromDocument. Affine maps carry
+/// lines to lines and cubics to cubics, so the mapped anchors describe the mapped path exactly.
+EditablePath MapDraft(const EditablePath& draft, const Transform2d& destFromDocument) {
+  EditablePath mapped = draft;
+  for (EditableSubpath& subpath : mapped.subpaths()) {
+    for (EditableAnchor& anchor : subpath.anchors) {
+      anchor.point = destFromDocument.transformPosition(anchor.point);
+      for (std::optional<Vector2d>* handle : {&anchor.inHandle, &anchor.outHandle}) {
+        if (handle->has_value()) {
+          **handle = destFromDocument.transformPosition(**handle);
+        }
+      }
+    }
+  }
+  return mapped;
+}
+
 bool PreviewPointFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
 }
@@ -194,6 +211,7 @@ void PenTool::beginEditingSelectedPath(EditorApp& editor, const svg::SVGPathElem
   sessionCreatedPath_ = false;
   editingExistingPath_ = true;
   draft_ = std::move(path);
+  parentFromDocument_ = Transform2d();
   startPoint_ = contour().anchors.front().point;
   currentPoint_ = contour().anchors.back().point;
   rebuildActivePathData();
@@ -333,7 +351,10 @@ std::shared_ptr<const Path> PenTool::previewPath() const {
     appendPreviewClosingSegment(builder);
   }
   if (!builder.exceededMaximumPoints()) {
-    previewGeometry_ = std::make_shared<const Path>(builder.build());
+    // The preview is element-space geometry; the path's coordinates are its parent's user space.
+    previewGeometry_ = std::make_shared<const Path>(
+        parentFromDocument_.isIdentity() ? builder.build()
+                                         : builder.build().transformed(parentFromDocument_));
   }
   return previewGeometry_;
 }
@@ -432,6 +453,7 @@ void PenTool::cancel(EditorApp& editor) {
 void PenTool::cancel() {
   activePath_.reset();
   draft_ = EmptyDraft();
+  parentFromDocument_ = Transform2d();
   startPoint_ = Vector2d::Zero();
   currentPoint_ = Vector2d::Zero();
   activePathData_.clear();
@@ -514,6 +536,11 @@ bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers&
 }
 
 void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
+  const std::optional<InsertionTarget> target = editor.insertionTarget();
+  if (!target.has_value()) {
+    return;
+  }
+
   // Capture the source baseline BEFORE queueing the first insert so the whole
   // pen session can later collapse into one undoable command.
   beginPenSession(editor);
@@ -523,6 +550,7 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   svg::SVGPathElement path = svg::SVGPathElement::Create(document);
   draft_ = EmptyDraft();
   contour().anchors.push_back(EditableAnchor{.point = documentPoint});
+  parentFromDocument_ = target->documentFromParent.inverse();
   rebuildActivePathData();
   path.setAttribute("d", activePathData());
   const ActivePaintStyle& paintStyle = editor.activePaintStyle();
@@ -541,14 +569,16 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   sessionCreatedPath_ = true;
   beginDragLastAnchor();
 
-  svg::SVGElement parent = document.svgElement();
-  editor.applyMutation(EditorCommand::InsertElementCommand(parent, path));
+  editor.applyMutation(
+      EditorCommand::InsertElementCommand(target->parent, path, target->referenceElement));
   editor.setSelection(path);
 }
 
 const std::string& PenTool::activePathData() const {
   if (pathDataDirty_) {
-    activePathData_ = draft_.toPathData();
+    activePathData_ = parentFromDocument_.isIdentity()
+                          ? draft_.toPathData()
+                          : MapDraft(draft_, parentFromDocument_).toPathData();
     pathDataDirty_ = false;
     ++serializationCount_;
   }
