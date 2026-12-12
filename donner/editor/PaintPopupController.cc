@@ -78,19 +78,42 @@ std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stop
 void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
   property_ = property;
   description_ = DescribeSelectionPaint(app, property);
+  if (app.selectedElements() != shownSelection_) {
+    shownSelection_ = app.selectedElements();
+    selectedStop_.reset();
+  }
   const std::size_t stopCount = description_.gradient ? description_.gradient->stops.size() : 0u;
   if (selectedStop_.has_value() && *selectedStop_ >= stopCount) {
     selectedStop_.reset();
   }
-  if (drag_.has_value() && drag_->index >= stopCount) {
+  dropStaleGestures(app, stopCount);
+}
+
+void PaintPopupController::dropStaleGestures(EditorApp& app, std::size_t stopCount) {
+  if (!drag_.has_value() && !continuousEdit_) {
+    return;
+  }
+  // Undo, redo and document loads end the gesture this popup opened.
+  if (app.undoGestureId() != gestureId_) {
     drag_.reset();
+    continuousEdit_ = false;
+    return;
+  }
+  if (drag_.has_value() && drag_->index >= stopCount) {
+    // The dragged stop is gone; its moves so far are one undo step.
+    drag_.reset();
+    app.endUndoGesture();
   }
 }
 
 bool PaintPopupController::gradientEditable() const {
   const PaintKind shown = kind();
-  return description_.gradient.has_value() &&
+  return description_.gradient.has_value() && description_.paint.sharedGradient.has_value() &&
          (shown == PaintKind::LinearGradient || shown == PaintKind::RadialGradient);
+}
+
+PaintEditResult PaintPopupController::editGradient(const std::function<PaintEditResult()>& edit) {
+  return gradientEditable() ? edit() : PaintEditResult::InvalidRequest;
 }
 
 PaintReadOnlyAction PaintPopupController::readOnlyAction() const {
@@ -109,7 +132,7 @@ PaintReadOnlyAction PaintPopupController::readOnlyAction() const {
 }
 
 void PaintPopupController::selectStop(std::optional<std::size_t> index) {
-  const std::size_t stopCount = description_.gradient ? description_.gradient->stops.size() : 0u;
+  const std::size_t stopCount = gradientEditable() ? description_.gradient->stops.size() : 0u;
   selectedStop_ = index.has_value() && *index < stopCount ? index : std::nullopt;
 }
 
@@ -119,8 +142,9 @@ PaintEditResult PaintPopupController::setPaintType(EditorApp& app, PaintKind kin
 
 PaintEditResult PaintPopupController::addStop(EditorApp& app, double offset) {
   const double clamped = std::clamp(offset, 0.0, 1.0);
-  const PaintEditResult result = AddGradientStop(app, property_, clamped);
-  if (result == PaintEditResult::Applied && description_.gradient.has_value()) {
+  const PaintEditResult result =
+      editGradient([&] { return AddGradientStop(app, property_, clamped); });
+  if (result == PaintEditResult::Applied) {
     // The new stop goes before the first stop with a greater offset.
     const auto& stops = description_.gradient->stops;
     selectedStop_ = static_cast<std::size_t>(std::count_if(
@@ -149,6 +173,7 @@ bool PaintPopupController::beginStopDrag(EditorApp& app, std::size_t index) {
   selectedStop_ = index;
   drag_ = StopDrag{.index = index};
   app.beginUndoGesture(std::string(kMoveGradientStopLabel));
+  gestureId_ = app.undoGestureId();
   return true;
 }
 
@@ -156,7 +181,8 @@ PaintEditResult PaintPopupController::dragStop(EditorApp& app, double offset, bo
   if (!drag_.has_value() || !description_.gradient.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  drag_->detached = detached;
+  // A gradient keeps at least two stops, so with two the stop cannot be pulled off.
+  drag_->detached = detached && description_.gradient->stops.size() > 2u;
   if (detached) {
     return PaintEditResult::NoChange;
   }
@@ -176,8 +202,7 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
   const StopDrag drag = *drag_;
   drag_.reset();
   PaintEditResult result = PaintEditResult::NoChange;
-  if (drag.detached && description_.gradient.has_value() &&
-      description_.gradient->stops.size() > 2u) {
+  if (drag.detached) {
     // The removal belongs to the same undo step as the moves before it.
     app.relabelUndoGesture(std::string(kRemoveGradientStopLabel));
     result = RemoveGradientStop(app, property_, drag.index);
@@ -190,7 +215,8 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
 }
 
 PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t index) {
-  const PaintEditResult result = RemoveGradientStop(app, property_, index);
+  const PaintEditResult result =
+      editGradient([&] { return RemoveGradientStop(app, property_, index); });
   if (result == PaintEditResult::Applied) {
     selectedStop_.reset();
   }
@@ -203,6 +229,7 @@ void PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label
   }
   continuousEdit_ = true;
   app.beginUndoGesture(std::move(label));
+  gestureId_ = app.undoGestureId();
 }
 
 void PaintPopupController::endContinuousEdit(EditorApp& app) {
@@ -217,22 +244,24 @@ PaintEditResult PaintPopupController::setSelectedStopColor(EditorApp& app, css::
   if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  return SetGradientStopColor(app, property_, *selectedStop_, color);
+  return editGradient([&] { return SetGradientStopColor(app, property_, *selectedStop_, color); });
 }
 
 PaintEditResult PaintPopupController::setSelectedStopOpacity(EditorApp& app, double opacity) {
   if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  return SetGradientStopOpacity(app, property_, *selectedStop_, opacity);
+  return editGradient(
+      [&] { return SetGradientStopOpacity(app, property_, *selectedStop_, opacity); });
 }
 
 PaintEditResult PaintPopupController::setSelectedStopOffset(EditorApp& app, double offset) {
-  if (!selectedStop_.has_value() || !description_.gradient.has_value()) {
+  if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
   const double clamped = std::clamp(offset, 0.0, 1.0);
-  const PaintEditResult result = MoveGradientStop(app, property_, *selectedStop_, clamped);
+  const PaintEditResult result =
+      editGradient([&] { return MoveGradientStop(app, property_, *selectedStop_, clamped); });
   if (result == PaintEditResult::Applied) {
     selectedStop_ = indexAfterMove(*selectedStop_, clamped);
   }
@@ -240,16 +269,15 @@ PaintEditResult PaintPopupController::setSelectedStopOffset(EditorApp& app, doub
 }
 
 PaintEditResult PaintPopupController::reverse(EditorApp& app) {
-  const PaintEditResult result = ReverseGradient(app, property_);
-  if (result == PaintEditResult::Applied && selectedStop_.has_value() &&
-      description_.gradient.has_value()) {
+  const PaintEditResult result = editGradient([&] { return ReverseGradient(app, property_); });
+  if (result == PaintEditResult::Applied && selectedStop_.has_value()) {
     selectedStop_ = description_.gradient->stops.size() - 1u - *selectedStop_;
   }
   return result;
 }
 
 std::optional<double> PaintPopupController::linearAngleDegrees() const {
-  if (!description_.gradient.has_value() || !description_.gradient->linearEndpoints.has_value()) {
+  if (!gradientEditable() || !description_.gradient->linearEndpoints.has_value()) {
     return std::nullopt;
   }
   const auto& [start, end] = *description_.gradient->linearEndpoints;
@@ -261,7 +289,7 @@ std::optional<double> PaintPopupController::linearAngleDegrees() const {
 }
 
 PaintEditResult PaintPopupController::setLinearAngle(EditorApp& app, double degrees) {
-  if (!description_.gradient.has_value() || !description_.gradient->linearEndpoints.has_value()) {
+  if (!linearAngleDegrees().has_value()) {
     return PaintEditResult::InvalidRequest;
   }
   const auto& [start, end] = *description_.gradient->linearEndpoints;
@@ -274,12 +302,12 @@ PaintEditResult PaintPopupController::setLinearAngle(EditorApp& app, double degr
 
 PaintEditResult PaintPopupController::setSpreadMethod(EditorApp& app,
                                                       svg::GradientSpreadMethod spreadMethod) {
-  return SetGradientSpreadMethod(app, property_, spreadMethod);
+  return editGradient([&] { return SetGradientSpreadMethod(app, property_, spreadMethod); });
 }
 
 PaintEditResult PaintPopupController::setRadialFocalPoint(EditorApp& app,
                                                           std::optional<Vector2d> focal) {
-  if (!description_.gradient.has_value() || !description_.gradient->radialGeometry.has_value()) {
+  if (!gradientEditable() || !description_.gradient->radialGeometry.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
   RadialGradientGeometry geometry = *description_.gradient->radialGeometry;

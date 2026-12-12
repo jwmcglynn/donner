@@ -3167,6 +3167,7 @@ void EditorApp::beginUndoGesture(std::string label) {
     return;
   }
   svg::SVGDocument& document = document_.document();
+  ++undoGestureId_;
   undoGesture_ = PendingDocumentSourceUndo{
       .label = std::move(label),
       .before = captureDocumentSourceSnapshot(document.svgElement(), document.source()),
@@ -3208,7 +3209,16 @@ void EditorApp::rememberSelectionPaint() {
   });
 }
 
+void EditorApp::recordOpenUndoGesture() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  endUndoGesture();
+  consumePendingDocumentSourceUndo();
+}
+
 void EditorApp::undo() {
+  recordOpenUndoGesture();
   auto snapshot = undoTimeline_.undo();
   if (!snapshot.has_value()) {
     return;
@@ -3222,6 +3232,7 @@ void EditorApp::undo() {
 }
 
 void EditorApp::redo() {
+  recordOpenUndoGesture();
   auto snapshot = undoTimeline_.redo();
   if (!snapshot.has_value()) {
     return;

@@ -143,6 +143,11 @@ bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaint
     case PaintKind::Solid: renderSolidPaintPicker(target, slot); break;
     case PaintKind::LinearGradient:
     case PaintKind::RadialGradient:
+      if (!paintPopup_.gradientEditable()) {
+        // The selected objects show different gradients, which share no stops.
+        ImGui::TextDisabled("Mixed");
+        break;
+      }
       renderGradientRamp();
       renderGradientStopControls();
       renderGradientOptions();

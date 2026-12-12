@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
@@ -65,7 +66,9 @@ enum class PaintReadOnlyAction : std::uint8_t {
 class PaintPopupController {
 public:
   /**
-   * Re-read the selection's paint for \p property. Keeps the selected stop when it still exists.
+   * Re-read the selection's paint for \p property. Keeps the selected stop when it still exists
+   * and the selection is unchanged. Drops a drag or continuous edit whose undo gesture was ended
+   * elsewhere, and ends the gesture of a drag whose stop no longer exists.
    *
    * @param app Editor whose selection is shown.
    * @param property Active paint property.
@@ -87,7 +90,9 @@ public:
     return description_.gradient;
   }
 
-  /// Whether the ramp and stop controls may edit the shown gradient.
+  /// Whether the ramp, stop and gradient controls may edit the shown gradient: every selected
+  /// object shows the same gradient. Objects that show different gradients share no stops, so
+  /// only the paint type applies to them together.
   [[nodiscard]] bool gradientEditable() const;
 
   /// Action offered for a read-only paint.
@@ -149,7 +154,8 @@ public:
   /// Whether a stop drag is in progress.
   [[nodiscard]] bool draggingStop() const { return drag_.has_value(); }
 
-  /// Whether the dragged stop is pulled off the ramp and will be removed on release.
+  /// Whether the dragged stop is pulled off the ramp and will be removed on release; never for a
+  /// gradient with two stops.
   [[nodiscard]] bool dragDetached() const { return drag_.has_value() && drag_->detached; }
 
   /**
@@ -262,6 +268,13 @@ private:
     bool detached = false;  ///< Whether the pointer is pulled off the ramp.
   };
 
+  /// Forget a drag or continuous edit whose gesture ended elsewhere; end the drag of a stop that
+  /// is gone. \p stopCount is the number of shown stops.
+  void dropStaleGestures(EditorApp& app, std::size_t stopCount);
+
+  /// Run \p edit when the shown gradient is editable, else refuse it.
+  PaintEditResult editGradient(const std::function<PaintEditResult()>& edit);
+
   /// Index that stop \p index takes after moving to \p offset among the shown stops.
   [[nodiscard]] std::size_t indexAfterMove(std::size_t index, double offset) const;
 
@@ -270,6 +283,10 @@ private:
   std::optional<std::size_t> selectedStop_;
   std::optional<StopDrag> drag_;
   bool continuousEdit_ = false;
+  /// Undo gesture opened by the drag or continuous edit, see `EditorApp::undoGestureId`.
+  std::uint64_t gestureId_ = 0;
+  /// Selection the selected stop belongs to.
+  std::vector<svg::SVGElement> shownSelection_;
 };
 
 }  // namespace donner::editor

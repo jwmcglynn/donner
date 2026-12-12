@@ -709,20 +709,28 @@ public:
   /// Whether an undo gesture is open.
   [[nodiscard]] bool undoGestureOpen() const { return undoGesture_.has_value(); }
 
+  /// Identity of the open undo gesture, or 0 when none is open. Each gesture gets a new identity,
+  /// so a caller can tell whether the gesture it opened was ended elsewhere, for example by undo,
+  /// redo or a document load.
+  [[nodiscard]] std::uint64_t undoGestureId() const {
+    return undoGesture_.has_value() ? undoGestureId_ : 0u;
+  }
+
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
 
   /// Whether the most recently undone entry can be redone.
   [[nodiscard]] bool canRedo() const { return undoTimeline_.canRedo(); }
 
-  /// Undo the most recent entry. Pops the timeline's next entry and
+  /// Undo the most recent entry. An open undo gesture is ended and recorded first, so its edits
+  /// are what is undone. Pops the timeline's next entry and
   /// pushes the restored transform onto the command queue as a
   /// `SetTransformCommand` - the actual DOM mutation happens on the
   /// next `flushFrame()`, keeping every DOM write on the same path.
   /// No-op if there is nothing to undo.
   void undo();
 
-  /// Redo the most recently undone entry.
+  /// Redo the most recently undone entry. An open undo gesture is ended and recorded first.
   ///
   /// Like `undo()`, the restored transform is routed through the command
   /// queue so the mutation seam is preserved. No-op unless the most recent
@@ -828,6 +836,10 @@ private:
   /// `flushFrame()`, including no-op flushes with nothing queued.
   void consumePendingDocumentSourceUndo();
 
+  /// End an open undo gesture and record its entry now, so undo and redo act on the edits it made
+  /// instead of leaving it open over the restored document.
+  void recordOpenUndoGesture();
+
   /**
    * Record one undo entry for a Layers-panel attribute toggle, restoring the attribute's current
    * value on undo and \p valueAfter on redo. Records nothing when the value would not change.
@@ -899,6 +911,8 @@ private:
   std::optional<PendingDocumentSourceUndo> pendingDocumentSourceUndo_;
   /// Entry of the open undo gesture, which absorbs every entry recorded until it ends.
   std::optional<PendingDocumentSourceUndo> undoGesture_;
+  /// Identity of the last gesture opened; see \ref undoGestureId.
+  std::uint64_t undoGestureId_ = 0;
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
