@@ -1513,8 +1513,7 @@ bool SidebarPresenter::renderInspector(EditorApp* liveApp, const ViewportState&,
                          b.topLeft.y);
     }
     queuedMutation = renderTransformPanel(liveApp);
-    queuedMutation = renderFillRulePanel(liveApp, iconTextureProvider) || queuedMutation;
-    queuedMutation = renderStrokeControlsPanel(liveApp, iconTextureProvider) || queuedMutation;
+    queuedMutation = renderStylePanels(liveApp, iconTextureProvider) || queuedMutation;
     RenderInspectorSection("XML attributes", "##inspector_xml_attributes",
                            inspectorSnapshot_.xmlAttributes, InspectorSectionKind::XmlAttributes);
     RenderInspectorSection("Computed CSS", "##inspector_computed_style",
@@ -1527,6 +1526,12 @@ bool SidebarPresenter::renderInspector(EditorApp* liveApp, const ViewportState&,
   }
   renderSourceCssActions(liveApp);
   return queuedMutation;
+}
+
+bool SidebarPresenter::renderStylePanels(EditorApp* liveApp,
+                                         const IconTextureProvider& iconTextureProvider) {
+  const bool queuedFillRule = renderFillRulePanel(liveApp, iconTextureProvider);
+  return renderStrokeControlsPanel(liveApp, iconTextureProvider) || queuedFillRule;
 }
 
 bool SidebarPresenter::renderFillRulePanel(EditorApp* liveApp,

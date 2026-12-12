@@ -516,6 +516,10 @@ private:
   bool renderTransformPanel(EditorApp* liveApp);
   void renderTransformHeading(bool editable) const;
 
+  /// Render the single-selection style sections (fill rule, then stroke). Returns true if a
+  /// mutation was queued.
+  bool renderStylePanels(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider);
+
   /// Render the fill-rule buttons for a selected compound path. Returns true if a mutation was
   /// queued.
   bool renderFillRulePanel(EditorApp* liveApp, const IconTextureProvider& iconTextureProvider);
