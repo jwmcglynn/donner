@@ -640,7 +640,7 @@ private:
 
   /// Queue one style change on the selection with a source-level undo checkpoint.
   bool applyStyleProperty(EditorApp& liveApp, std::string_view property, std::string_view value,
-                        std::string_view undoLabel);
+                          std::string_view undoLabel);
 
   enum class StrokeScalarField { Width, MiterLimit, DashOffset };
   /// Capture/commit a continuous numeric edit as one source-level undo step.

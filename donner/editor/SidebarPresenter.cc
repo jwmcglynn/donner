@@ -352,8 +352,8 @@ const std::optional<svg::RendererBitmap>& CachedFillRuleBitmap(FillRuleIcon icon
   static const std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> bitmaps = [] {
     std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> result;
     for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
-      result[index] =
-          RenderEmbeddedSvgArtwork(FillRuleIconSvg(kFillRuleIcons[index]), kStrokePreviewRasterSizePx);
+      result[index] = RenderEmbeddedSvgArtwork(FillRuleIconSvg(kFillRuleIcons[index]),
+                                               kStrokePreviewRasterSizePx);
     }
     return result;
   }();
@@ -398,8 +398,7 @@ bool RenderIconChoice(const char* id, const char* tooltip, const ChoiceIcon& ico
   if (iconTextureProvider) {
     const std::optional<svg::RendererBitmap>& bitmap = icon.bitmap;
     if (bitmap.has_value()) {
-      const SidebarPresenter::IconTexture texture =
-          iconTextureProvider(icon.textureKey, *bitmap);
+      const SidebarPresenter::IconTexture texture = iconTextureProvider(icon.textureKey, *bitmap);
       if (texture.texture != 0) {
         const ImVec2 iconMin(min.x + 4.0f, min.y + 2.0f);
         const ImVec2 iconMax(iconMin.x + 24.0f, iconMin.y + 24.0f);
@@ -1539,8 +1538,9 @@ bool SidebarPresenter::renderFillRulePanel(EditorApp* liveApp,
   const EditorTheme& theme = EditorTheme::Active();
   ImGui::Separator();
   ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textMuted), "FILL");
-  const FillRuleIcon current =
-      inspectorSnapshot_.fillRule == FillRule::EvenOdd ? FillRuleIcon::EvenOdd : FillRuleIcon::NonZero;
+  const FillRuleIcon current = inspectorSnapshot_.fillRule == FillRule::EvenOdd
+                                   ? FillRuleIcon::EvenOdd
+                                   : FillRuleIcon::NonZero;
   ImGui::BeginDisabled(!inspectorSnapshot_.transformEditable);
   const std::optional<FillRuleIcon> chosen =
       RenderFillRuleButtons(current, theme, iconTextureProvider, fillRuleRects_);
@@ -2097,9 +2097,9 @@ bool SidebarPresenter::renderStrokeMiterStepper(const StrokeRenderContext& conte
     return false;
   }
   miterlimit = std::max(1.0, miterlimit + (steps.increment ? 1.0 : -1.0));
-  const bool changed =
-      applyStyleProperty(*context.app, "stroke-miterlimit",
-                       donner::detail::FormatNumberForSVG(miterlimit), "Change stroke miter limit");
+  const bool changed = applyStyleProperty(*context.app, "stroke-miterlimit",
+                                          donner::detail::FormatNumberForSVG(miterlimit),
+                                          "Change stroke miter limit");
   strokeMiterError_.clear();
   return changed;
 }
@@ -2114,8 +2114,9 @@ bool SidebarPresenter::renderStrokeDashSection(const StrokeRenderContext& contex
   bool queuedMutation = false;
   if (ImGui::Checkbox("Dashed line", &dashed)) {
     if (context.canMutate) {
-      queuedMutation = applyStyleProperty(*context.app, "stroke-dasharray",
-                                        dashed ? lastDashPattern_ : "none", "Toggle dashed stroke");
+      queuedMutation =
+          applyStyleProperty(*context.app, "stroke-dasharray", dashed ? lastDashPattern_ : "none",
+                             "Toggle dashed stroke");
     } else {
       dashed = snapshotDashed;
     }
@@ -2285,7 +2286,7 @@ bool SidebarPresenter::renderDashOffsetStepper(const StrokeRenderContext& contex
   const double sum = offsetLength.value + step;
   const double stepped = std::abs(sum) < 1e6 ? std::round(sum * 1e9) / 1e9 : sum;
   return applyStyleProperty(*context.app, "stroke-dashoffset",
-                          Lengthd(stepped, offsetLength.unit).toRcString(), "Change dash offset");
+                            Lengthd(stepped, offsetLength.unit).toRcString(), "Change dash offset");
 }
 
 bool SidebarPresenter::renderStrokeMarkers(const StrokeRenderContext& context) {
@@ -2406,7 +2407,7 @@ bool SidebarPresenter::applyStrokeDashOffset(EditorApp& liveApp, const Lengthd& 
 }
 
 bool SidebarPresenter::applyStyleProperty(EditorApp& liveApp, std::string_view property,
-                                        std::string_view value, std::string_view undoLabel) {
+                                          std::string_view value, std::string_view undoLabel) {
   if (!liveApp.hasSelection() || !liveApp.document().hasDocument()) {
     return false;
   }

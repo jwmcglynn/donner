@@ -154,8 +154,8 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
     subpaths[i].source = EditableSubpathSource{
         .text = std::string(text),
         .canonicalData = CanonicalSubpathData(subpaths[i]),
-        .relativeTo = relativeMoveTo ? std::make_optional(SubpathEndPoint(subpaths[i - 1u]))
-                                     : std::nullopt,
+        .relativeTo =
+            relativeMoveTo ? std::make_optional(SubpathEndPoint(subpaths[i - 1u])) : std::nullopt,
     };
   }
 }
@@ -168,9 +168,8 @@ bool CanReuseSource(const EditableSubpath& subpath, std::string_view canonicalDa
     return false;
   }
   const std::optional<Vector2d>& relativeTo = subpath.source->relativeTo;
-  return !relativeTo.has_value() ||
-         (previousEnd.has_value() && relativeTo->x == previousEnd->x &&
-          relativeTo->y == previousEnd->y);
+  return !relativeTo.has_value() || (previousEnd.has_value() && relativeTo->x == previousEnd->x &&
+                                     relativeTo->y == previousEnd->y);
 }
 
 /// Whether \p c separates path data tokens.

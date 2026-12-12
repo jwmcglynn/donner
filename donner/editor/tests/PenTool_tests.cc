@@ -2115,7 +2115,8 @@ TEST_F(PenCompoundPathTest, AnchorDragEditsOnlyItsSubpathAndKeepsTheOthersByteSt
   tool.onMouseUp(app, Vector2d(44, 30));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 L 44 30 L 40 40 Z"));
+  EXPECT_THAT(std::string(path().d()),
+              ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 L 44 30 L 40 40 Z"));
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
   app.undo();
   (void)app.flushFrame();
@@ -2167,7 +2168,8 @@ TEST_F(PenCompoundPathTest, ClickingAnOpenSubpathEndResumesThatSubpath) {
   ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
+  EXPECT_THAT(std::string(path().d()),
+              ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
 }
 
 }  // namespace

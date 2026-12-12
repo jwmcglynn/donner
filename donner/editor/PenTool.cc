@@ -71,7 +71,8 @@ EditablePathHitParams PointHitParams(const Transform2d& documentFromLocal,
 bool IsInvertible(const Transform2d& documentFromLocal) {
   const Transform2d localFromDocument = documentFromLocal.inverse();
   return documentFromLocal.determinant() != 0.0 &&
-         std::ranges::all_of(localFromDocument.data, [](double value) { return std::isfinite(value); });
+         std::ranges::all_of(localFromDocument.data,
+                             [](double value) { return std::isfinite(value); });
 }
 
 /// Maps the user space of \p parent's children into document space.
@@ -153,8 +154,7 @@ void PenTool::pressOnDraft(EditorApp& editor, const Vector2d& documentPoint,
 }
 
 bool PenTool::pressOnSelectedPath(EditorApp& editor, SelectedPath selected,
-                                  const Vector2d& documentPoint,
-                                  const MouseModifiers& modifiers) {
+                                  const Vector2d& documentPoint, const MouseModifiers& modifiers) {
   const EditablePathHitParams hitParams = PointHitParams(selected.documentFromLocal, modifiers);
   if (std::optional<EditablePointHit> hit = selected.path.hitTestPoints(documentPoint, hitParams)) {
     beginEditingSelectedPath(editor, std::move(selected), hit->anchor.subpath);
@@ -198,8 +198,7 @@ bool PenTool::isLastAnchorOfActiveSubpath(const EditablePointHit& hit) const {
 void PenTool::setDocumentFromLocal(const Transform2d& documentFromLocal) {
   documentFromLocal_ = documentFromLocal;
   // An exact identity keeps untransformed paths free of inverse round-off.
-  localFromDocument_ =
-      documentFromLocal.isIdentity() ? Transform2d() : documentFromLocal.inverse();
+  localFromDocument_ = documentFromLocal.isIdentity() ? Transform2d() : documentFromLocal.inverse();
 }
 
 Vector2d PenTool::toLocal(const Vector2d& documentPoint) const {
@@ -657,8 +656,9 @@ bool PenTool::updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymme
   }
 
   EditableAnchor& anchor = draft_.anchor(dragAnchor_);
-  const Vector2d target = toLocal(
-      constrainAngle ? ConstrainTo45Degrees(toDocument(anchor.point), documentPoint) : documentPoint);
+  const Vector2d target =
+      toLocal(constrainAngle ? ConstrainTo45Degrees(toDocument(anchor.point), documentPoint)
+                             : documentPoint);
   const Vector2d delta = target - anchor.point;
   if (std::hypot(delta.x, delta.y) <= 1e-9) {
     return false;
@@ -705,16 +705,15 @@ bool PenTool::updatePointDrag(const Vector2d& documentPoint, const MouseModifier
 
   bool changed = false;
   if (dragMode_ == DragMode::MoveAnchor) {
-    const Vector2d target =
-        toLocal(modifiers.shift ? ConstrainTo45Degrees(toDocument(dragStartAnchor_.point),
-                                                       documentPoint)
-                                : documentPoint);
+    const Vector2d target = toLocal(
+        modifiers.shift ? ConstrainTo45Degrees(toDocument(dragStartAnchor_.point), documentPoint)
+                        : documentPoint);
     changed = draft_.moveAnchor(dragAnchor_, dragStartAnchor_, target - dragStartAnchor_.point);
   } else {
     const Vector2d anchorPoint = draft_.anchor(dragAnchor_).point;
-    const Vector2d target = toLocal(
-        modifiers.shift ? ConstrainTo45Degrees(toDocument(anchorPoint), documentPoint)
-                        : documentPoint);
+    const Vector2d target =
+        toLocal(modifiers.shift ? ConstrainTo45Degrees(toDocument(anchorPoint), documentPoint)
+                                : documentPoint);
     const bool movingOut = dragMode_ == DragMode::MoveOutHandle;
     const std::optional<Vector2d>& startOpposite =
         movingOut ? dragStartAnchor_.inHandle : dragStartAnchor_.outHandle;
@@ -1020,9 +1019,9 @@ std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,
   }
   return ToolPreview{
       .path = previewSegmentPath(documentPoint, modifiers),
-      .targetPoint =
-          wouldCloseAt(documentPoint, modifiers) ? std::make_optional(toDocument(startPoint_))
-                                                 : std::nullopt,
+      .targetPoint = wouldCloseAt(documentPoint, modifiers)
+                         ? std::make_optional(toDocument(startPoint_))
+                         : std::nullopt,
   };
 }
 

@@ -244,8 +244,8 @@ private:
 
   /// The selected `<path>`, read as an editable model with its placement in the document.
   struct SelectedPath {
-    svg::SVGPathElement element;  //!< The selected element.
-    EditablePath path;            //!< Its path data as an editable model.
+    svg::SVGPathElement element;    //!< The selected element.
+    EditablePath path;              //!< Its path data as an editable model.
     Transform2d documentFromLocal;  //!< Maps the path's coordinates into document space.
   };
 
