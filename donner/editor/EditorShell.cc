@@ -5369,7 +5369,7 @@ bool EditorShell::clearSelectionPaint(bool fill) {
     }
     return true;
   }
-  // INVARIANT: Removing the last use of a gradient must also remove its definition.
+  // INVARIANT: The paint editor checks for pins and remaining users before deleting a gradient.
   app_.beginUndoGesture(std::move(label));
   const PaintEditResult result =
       SetPaintType(app_, fill ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
@@ -5513,7 +5513,7 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   const bool fillPopupOpen = renderToolbarPaintPopup(PaintTarget::Fill, paintState.fill);
   const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
   if (!fillPopupOpen && !strokePopupOpen) {
-    // INVARIANT: Closing mid-gesture must still commit a single undo entry.
+    // INVARIANT: Closing mid-gesture must finish the open undo gesture.
     if (paintPopup_.continuousEditOpen() || paintPopup_.continuousEditDropped() ||
         paintPopup_.draggingStop()) {
       endPaintPopupGestures();
