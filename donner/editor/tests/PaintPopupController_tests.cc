@@ -634,5 +634,34 @@ TEST_F(PaintPopupControllerTest, DifferentGradientsSelectedRefuseStopAndGeometry
   EXPECT_EQ(popup_.kind(), PaintKind::RadialGradient);
 }
 
+// A gradient keeps two stops, so pulling one of two stops off the ramp shows no removal.
+TEST_F(PaintPopupControllerTest, StopOfATwoStopGradientIsNeverShownAsLeaving) {
+  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
+  EXPECT_EQ(popup_.dragStop(app_, 0.2, /*detached=*/true), PaintEditResult::NoChange);
+  EXPECT_FALSE(popup_.dragDetached());
+  EXPECT_EQ(popup_.endStopDrag(app_), PaintEditResult::NoChange);
+  frame();
+  EXPECT_THAT(stops(), testing::SizeIs(2));
+}
+
+// The selected stop belongs to the objects it was selected on.
+TEST_F(PaintPopupControllerTest, SelectingOtherObjectsClearsTheSelectedStop) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a"});
+  popup_.selectStop(1);
+  ASSERT_THAT(popup_.selectedStop(), Optional(1u));
+  select({"a"});
+  EXPECT_THAT(popup_.selectedStop(), Optional(1u)) << "a re-read keeps it";
+  select({"b"});
+  EXPECT_EQ(popup_.selectedStop(), std::nullopt);
+}
+
 }  // namespace
 }  // namespace donner::editor
