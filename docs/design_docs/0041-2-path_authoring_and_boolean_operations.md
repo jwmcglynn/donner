@@ -3,10 +3,10 @@
 **Status:** Partially implemented. Tool palette + dispatch (M1, `ToolDescriptor` table and
 `EditorShell`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
 constraint, resuming a selected open path from its end anchor) work. The Rectangle, Ellipse and
-Line tools (`ShapeTool`) create primitives by drag from one shared palette slot. The editable path model (M2,
-`EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
-it edits, including paths with several subpaths and paths under any transform chain; the Pen tool
-cannot yet continue a path from its first anchor. Donner-level boolean path operations (M6,
+Line tools (`ShapeTool`) create primitives by drag from one shared palette slot. The editable
+path model (M2, `EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and
+the selected path it edits, including paths with several subpaths and paths under any transform
+chain; the Pen tool cannot yet continue a path from its first anchor. Donner-level boolean path operations (M6,
 `PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus
 an SVG visual-regression corpus. The right-side Path Operations panel (M5) is partially wired
 (actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The
@@ -348,9 +348,10 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   plain undo records it, so the draft's step stays separate from the gesture's.
   A press of a drawing tool first records an open undo gesture, such as a paint popup slider
   whose end still waits for the renderer, after running the popup work that gesture still waits
-  on (for example removing a gradient stop dragged off the ramp), and then applies source-pane text that the typing
-  throttle still holds back, so the drawing's undo step starts after both and the text edit's
-  reparse does not end the drawing.
+  on (for example removing a gradient stop dragged off the ramp). It then applies source-pane
+  text that the typing throttle still holds back, so the drawing's undo step starts after both
+  and the text edit's reparse does not end the drawing. A drag pressed and released before the
+  press reached the tool keeps its end and the modifiers held at the release.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
@@ -372,11 +373,11 @@ to three `ToolDescriptor` rows that share the Shape palette slot.
 - The tool writes only to the element it created, never to the selection. When the document is
   replaced or the element removed by anything else, the drag ends: what it wrote stays, with its
   undo step unless the history moved on meanwhile, and it never looks for the element again in a
-  replaced document, where another element could take its place with the same geometry. A press during a drag (a missed release) finishes the first
-  shape; a frame that finds the button up releases the drag. Non-finite pointer positions are
-  ignored, and a drag frame skips its writes rather than wait while the renderer holds the
-  document. The editor-control server has no later frame, so its release waits for the document
-  instead.
+  replaced document, where another element could take its place with the same geometry. A press
+  during a drag (a missed release) finishes the first shape; a frame that finds the button up
+  releases the drag. Non-finite pointer positions are ignored, and a drag frame skips its writes
+  rather than wait while the renderer holds the document. The editor-control server has no later
+  frame, so its release waits for the document instead.
 - Output: `<rect x y width height>`, `<circle cx cy r>` when the two radii are equal (else
   `<ellipse cx cy rx ry>`, swapped in place mid-drag as Shift changes), and `<line x1 y1 x2 y2>`.
   Coordinates are in the insertion container's user space, so a shape drawn inside a transformed

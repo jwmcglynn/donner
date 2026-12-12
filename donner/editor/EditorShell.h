@@ -947,7 +947,9 @@ private:
   /// Abandon every tool's in-progress gesture, for document replacement.
   void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;
-  void captureReleasedSelectionDrag();
+  /// Keep where a drag ended, and for a drawing tool its modifiers, when the button goes up
+  /// before the buffered press reached the tool.
+  void captureReleasedBufferedDrag();
   void cancelEyedropperForSessionChange();
   void handleRenderPaneRightClick(bool canvasHovered, const Vector2d& documentPoint);
   void handleEyedropperCanvasClick(bool toolEligible, bool spaceHeld, bool overCanvasScrollbar);

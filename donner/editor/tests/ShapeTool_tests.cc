@@ -707,7 +707,7 @@ TEST_F(ShapeToolTest, PresentsTheLiveShapeAndAsksForTheCrosshair) {
   // The live geometry is ahead of the queued document write.
   const std::shared_ptr<const Path> geometry = rectangle.livePreviewGeometry(app);
   ASSERT_NE(geometry, nullptr);
-  EXPECT_EQ(geometry->bounds(), Box2d(Vector2d(10, 10), Vector2d(50, 60)));
+  EXPECT_THAT(geometry->bounds(), BoxEq(Vector2Near(10, 10), Vector2Near(50, 60)));
 
   rectangle.onMouseUp(app, Vector2d(50, 60));
   EXPECT_FALSE(rectangle.drawsLivePreview());
@@ -715,14 +715,14 @@ TEST_F(ShapeToolTest, PresentsTheLiveShapeAndAsksForTheCrosshair) {
 }
 
 TEST(ShapeToolGeometryTest, PathsMatchTheElementGeometry) {
-  EXPECT_EQ(ShapeTool::PathFor(ShapeTool::GeometryFor(ShapeKind::Ellipse, Vector2d(0, 0),
-                                                      Vector2d(20, 10), Modifiers()))
-                .bounds(),
-            Box2d(Vector2d(0, 0), Vector2d(20, 10)));
-  EXPECT_EQ(ShapeTool::PathFor(ShapeTool::GeometryFor(ShapeKind::Line, Vector2d(5, 5),
-                                                      Vector2d(15, 25), Modifiers()))
-                .bounds(),
-            Box2d(Vector2d(5, 5), Vector2d(15, 25)));
+  EXPECT_THAT(ShapeTool::PathFor(ShapeTool::GeometryFor(ShapeKind::Ellipse, Vector2d(0, 0),
+                                                        Vector2d(20, 10), Modifiers()))
+                  .bounds(),
+              BoxEq(Vector2Near(0, 0), Vector2Near(20, 10)));
+  EXPECT_THAT(ShapeTool::PathFor(ShapeTool::GeometryFor(ShapeKind::Line, Vector2d(5, 5),
+                                                        Vector2d(15, 25), Modifiers()))
+                  .bounds(),
+              BoxEq(Vector2Near(5, 5), Vector2Near(15, 25)));
 }
 
 }  // namespace

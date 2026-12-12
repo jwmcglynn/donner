@@ -6226,15 +6226,24 @@ void EditorShell::dispatchIdleBufferedClick(bool selectToolActive, bool penToolA
   }
 }
 
-void EditorShell::captureReleasedSelectionDrag() {
-  if (!isSelectionToolActive() || !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+void EditorShell::captureReleasedBufferedDrag() {
+  const bool drawingTool = genericPointerTool() != nullptr;
+  const auto& pending = interactionController_.pendingClick();
+  if ((!isSelectionToolActive() && !drawingTool) || !pending.has_value() ||
+      !ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
     return;
   }
   const ImVec2 drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 2.0f);
   if (drag.x != 0.0f || drag.y != 0.0f) {
     const ImVec2 position = ImGui::GetMousePos();
+    // A drawing tool reads Shift and Option at the end of its drag, as they are at the release.
+    std::optional<MouseModifiers> modifiers;
+    if (drawingTool) {
+      modifiers = currentPointerModifiers(pending->modifiers.pixelsPerDocUnit);
+    }
     interactionController_.finishPendingDrag(
-        interactionController_.viewport().screenToDocument(Vector2d(position.x, position.y)));
+        interactionController_.viewport().screenToDocument(Vector2d(position.x, position.y)),
+        modifiers);
   }
 }
 
@@ -6459,7 +6468,12 @@ void EditorShell::dispatchGenericToolPress(Tool& tool, const PendingClick& click
   tool.onMouseDown(app_, click.documentPoint, click.modifiers);
   flashRefusedInsertion(tool.hasActiveDrag());
   if (!leftMouseDown && tool.hasActiveDrag()) {
-    tool.onMouseUp(app_, click.documentPoint);
+    // The button went up before the press was delivered: replay the drag to where it ended.
+    const Vector2d end = click.releasedDragPoint.value_or(click.documentPoint);
+    if (click.releasedDragPoint.has_value()) {
+      tool.onMouseDrag(app_, end, click.releasedModifiers.value_or(click.modifiers));
+    }
+    tool.onMouseUp(app_, end);
   }
 }
 
@@ -8064,7 +8078,7 @@ void StrokeXrayOutline(ImDrawList& draw, const ViewportState& viewport, const Pa
 }  // namespace
 
 void EditorShell::handleCanvasPick(bool eligible, const Vector2d& point, double pixelsPerDocUnit) {
-  captureReleasedSelectionDrag();
+  captureReleasedBufferedDrag();
   const bool xrayEligible = activeTool_ == ToolId::DirectSelect && eligible;
   const auto& pending = interactionController_.pendingClick();
   updateXrayHover(xrayEligible, pending ? pending->documentPoint : point);

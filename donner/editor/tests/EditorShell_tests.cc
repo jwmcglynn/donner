@@ -12854,6 +12854,96 @@ void BeginLiveRectangleDrag(gui::EditorWindow& window, EditorShell& shell) {
   ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
 }
 
+/// Holds read access to a document on another thread, as the renderer does while it draws, until
+/// \ref release, or, when asked, until a writer has been waiting for it.
+class DocumentReadHolder {
+public:
+  /// @param document Document to hold.
+  /// @param releaseForAWaitingWriter Let go once a writer has waited 20 ms, and record that.
+  DocumentReadHolder(svg::SVGDocument& document, bool releaseForAWaitingWriter)
+      : thread_([&document, releaseForAWaitingWriter, this] {
+          const svg::DocumentReadAccess access = document.readAccess();
+          held_.set_value();
+          // The lock prefers writers, so a waiting writer shows as a probe that cannot read. It
+          // must keep failing for a while: a non-blocking write attempt sets that state briefly.
+          std::optional<std::chrono::steady_clock::time_point> blockedSince;
+          while (!releaseRequested_.load()) {
+            if (releaseForAWaitingWriter) {
+              const bool readable = std::async(std::launch::async, [&document] {
+                                      return document.tryReadAccess().has_value();
+                                    }).get();
+              const auto now = std::chrono::steady_clock::now();
+              if (readable) {
+                blockedSince.reset();
+              } else if (!blockedSince.has_value()) {
+                blockedSince = now;
+              } else if (now - *blockedSince >= std::chrono::milliseconds(20)) {
+                writerWaited_ = true;
+                return;
+              }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+          }
+        }) {
+    held_.get_future().wait();
+  }
+  ~DocumentReadHolder() { release(); }
+  DocumentReadHolder(const DocumentReadHolder&) = delete;
+  DocumentReadHolder& operator=(const DocumentReadHolder&) = delete;
+
+  /// Let the document go and wait for the thread to end.
+  void release() {
+    releaseRequested_ = true;
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  /// Whether a writer waited for this holder, which then let go.
+  [[nodiscard]] bool writerWaited() const { return writerWaited_.load(); }
+
+private:
+  std::promise<void> held_;
+  std::atomic<bool> releaseRequested_ = false;
+  std::atomic<bool> writerWaited_ = false;
+  std::thread thread_;
+};
+
+// A shape drag pressed and released while another thread holds the document is buffered whole.
+// Its press reaches the tool later, and the tool still gets the drag's end and the modifiers
+// held at the release, here Shift for a square.
+TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), false);
+
+  {
+    app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+    DocumentReadHolder holder(app.document().document(), /*releaseForAWaitingWriter=*/false);
+    ShapeCanvasFrame(window, shell, Vector2d(60, 20), true);
+    ShapeCanvasFrame(window, shell, Vector2d(80, 35), true);
+    RenderPaneMouseFrame(window, shell, Vector2d(100, 50), /*mouseDown=*/false, Vector2d(0, 0),
+                         Vector2d(640, 480), /*shift=*/true);
+    ASSERT_FALSE(EditorShellTestAccess::ToolDragActive(shell)) << "the press must stay buffered";
+  }
+  for (int frame = 0; frame < 3; ++frame) {
+    ShapeCanvasFrame(window, shell, Vector2d(100, 50), false);
+  }
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::ContainsRegex(R"re(<rect height="40" [^>]*width="40" x="60" )re"))
+      << "a 40 by 30 drag with Shift held at the release draws a 40 square";
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
 // A frame that finds the button up ends the drag even when no release event arrived, so the
 // shape keeps its undo step and the tool is not left dragging.
 TEST(EditorShellTest, ShapeDragEndsWhenTheButtonReleaseIsMissed) {
@@ -13693,10 +13783,18 @@ TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
   ASSERT_TRUE(app.undoGestureOpen());
   ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
 
-  // Press the rectangle tool on the canvas before the renderer is idle.
-  shell.queueDocumentSpaceReplayInputForTesting(
-      {.documentPoint = Vector2d(46, 6), .leftMouseDown = true, .leftMousePressed = true});
-  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  // Press the rectangle tool on the canvas before the renderer is idle, with another thread
+  // reading the document as a drawing renderer does: the press waits for it.
+  {
+    svg::SVGDocument& document = app.document().document();
+    document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+    DocumentReadHolder reader(document, /*releaseForAWaitingWriter=*/true);
+    shell.queueDocumentSpaceReplayInputForTesting(
+        {.documentPoint = Vector2d(46, 6), .leftMouseDown = true, .leftMousePressed = true});
+    EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+    reader.release();
+    EXPECT_TRUE(reader.writerWaited()) << "the press waited for the reading thread";
+  }
   EXPECT_FALSE(app.undoGestureOpen());
   ReleaseHeldRender(renderer);
   ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseDown = true});

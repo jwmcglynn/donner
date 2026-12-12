@@ -1822,23 +1822,26 @@ std::optional<svg::SVGElement> ScopeChildHolding(const svg::SVGElement& element,
   return std::nullopt;
 }
 
-/// Whether artwork added to \p layer would be editable and painted: neither \p layer nor an
-/// ancestor is locked or fully transparent, and \p layer is not `display: none` or hidden by
-/// `visibility`, which new children inherit.
+/// Whether artwork added to \p layer would be editable and painted: \p layer is not locked,
+/// neither it nor an ancestor is fully transparent or `display: none`, and \p layer is not hidden
+/// by `visibility`, which new children inherit (a hidden ancestor that \p layer overrides does not
+/// hide them).
 bool AcceptsNewArtwork(const svg::SVGElement& layer) {
   if (IsLocked(layer)) {
     return false;
   }
   return layer.withWriteAccess([&layer](svg::DocumentWriteAccess&, EntityHandle) {
-    const svg::PropertyRegistry& style = layer.getComputedStyle();
-    if (style.display.getOr(svg::Display::Inline) == svg::Display::None ||
-        style.visibility.getOr(svg::Visibility::Visible) != svg::Visibility::Visible) {
+    if (layer.getComputedStyle().visibility.getOr(svg::Visibility::Visible) !=
+        svg::Visibility::Visible) {
       return false;
     }
-    // Opacity is not inherited, but a transparent ancestor still hides everything inside it.
+    // Opacity and display are not inherited, but a transparent or undisplayed ancestor still
+    // hides everything inside it.
     for (std::optional<svg::SVGElement> element = layer; element.has_value();
          element = element->parentElement()) {
-      if (element->getComputedStyle().opacity.getOr(1.0) <= 0.0) {
+      const svg::PropertyRegistry& style = element->getComputedStyle();
+      if (style.opacity.getOr(1.0) <= 0.0 ||
+          style.display.getOr(svg::Display::Inline) == svg::Display::None) {
         return false;
       }
     }

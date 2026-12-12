@@ -1,9 +1,11 @@
 #include "donner/editor/RotateCursorSet.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
@@ -253,11 +255,14 @@ TEST(RotateCursorSetTest, CrosshairCursorIsCenteredOnAnOpenHotspot) {
   ASSERT_TRUE(image.has_value());
 
   const CursorHotspot hotspot = HotspotForCursor(EditorCursor::Crosshair);
-  EXPECT_EQ(hotspot.x, 16);
-  EXPECT_EQ(hotspot.y, 16);
+  EXPECT_THAT(hotspot, testing::AllOf(testing::Field("x", &CursorHotspot::x, 16),
+                                      testing::Field("y", &CursorHotspot::y, 16)));
   const PixelBounds bounds = NonTransparentPixelBounds(*image);
-  EXPECT_EQ(bounds.minX + bounds.maxX, 2 * hotspot.x - 1) << "glyph is centered horizontally";
-  EXPECT_EQ(bounds.minY + bounds.maxY, 2 * hotspot.y - 1) << "glyph is centered vertically";
+  // Centered: each axis's first and last opaque pixels sit symmetrically about the hotspot.
+  const std::array<int, 2> boundSums = {bounds.minX + bounds.maxX, bounds.minY + bounds.maxY};
+  EXPECT_THAT(boundSums, testing::ElementsAre(2 * hotspot.x - 1, 2 * hotspot.y - 1))
+      << "glyph bounds x " << bounds.minX << ".." << bounds.maxX << ", y " << bounds.minY << ".."
+      << bounds.maxY;
   const std::size_t hotspotAlpha =
       (static_cast<std::size_t>(hotspot.y) * image->width + static_cast<std::size_t>(hotspot.x)) *
           4u +

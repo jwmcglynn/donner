@@ -3440,12 +3440,17 @@ TEST(GlRnrReplayTest, ShapeDragPresentsLiveGeometryInLockstep) {
     ASSERT_TRUE(red.has_value()) << label << ": the rectangle is not presented";
     const double pixelsPerDoc = static_cast<double>(capture->dimensions.x) / 80.0;
     const double tolerancePx = 2.0 * pixelsPerDoc;
-    EXPECT_NEAR(red->minX, 10.0 * pixelsPerDoc, tolerancePx) << label;
-    EXPECT_NEAR(red->minY, 10.0 * pixelsPerDoc, tolerancePx) << label;
-    EXPECT_NEAR(red->maxX, 70.0 * pixelsPerDoc, tolerancePx)
-        << label << ": the presented rectangle is not tracking the pointer";
-    EXPECT_NEAR(red->maxY, 60.0 * pixelsPerDoc, tolerancePx)
-        << label << ": the presented rectangle is not tracking the pointer";
+    // The bounds are whole pixels, so a range matcher compares them with the scaled expectation.
+    const auto near = [tolerancePx](double expected) {
+      return testing::AllOf(testing::Ge(expected - tolerancePx),
+                            testing::Le(expected + tolerancePx));
+    };
+    EXPECT_THAT(*red, testing::AllOf(
+                          testing::Field("minX", &RedPixelBounds::minX, near(10.0 * pixelsPerDoc)),
+                          testing::Field("minY", &RedPixelBounds::minY, near(10.0 * pixelsPerDoc)),
+                          testing::Field("maxX", &RedPixelBounds::maxX, near(70.0 * pixelsPerDoc)),
+                          testing::Field("maxY", &RedPixelBounds::maxY, near(60.0 * pixelsPerDoc))))
+        << label << ": the presented rectangle must track the pointer";
   };
 
   // Frame 5 is the drag frame: the document holds the dragged rectangle while the delayed raster

@@ -5118,6 +5118,30 @@ TEST(EditorAppTest, InsertionTargetSkipsInvisibleContainers) {
   EXPECT_FALSE(app.insertionTarget().has_value()) << "an isolated group that is not painted";
 }
 
+// `display: none` is not inherited, but it removes the whole subtree from rendering, so an isolated
+// group under such an ancestor accepts no new artwork. `visibility` is inherited and a child may
+// override it, so the container's own computed value decides.
+TEST(EditorAppTest, InsertionTargetRefusesAnIsolatedGroupUnderAnUndisplayedAncestor) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <g id="off" display="none"><g id="inner"/></g>
+    </svg>)svg"));
+  const auto inner = app.document().document().querySelector("#inner");
+  ASSERT_THAT(inner, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterGroupEdit(*inner));
+  EXPECT_FALSE(app.insertionTarget().has_value()) << "the ancestor suppresses the subtree";
+
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <g id="hidden" visibility="hidden"><g id="shown" visibility="visible"/></g>
+    </svg>)svg"));
+  const auto shown = app.document().document().querySelector("#shown");
+  ASSERT_THAT(shown, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterGroupEdit(*shown));
+  const std::optional<InsertionTarget> target = app.insertionTarget();
+  ASSERT_TRUE(target.has_value()) << "a visible group under a hidden one paints its children";
+  EXPECT_EQ(target->parent.id().str(), "shown");
+}
+
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {
   EditorApp app;
   EXPECT_FALSE(app.insertionTarget().has_value());
