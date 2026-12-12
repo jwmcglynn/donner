@@ -2016,7 +2016,7 @@ TEST_F(PenTransformedPathTest, AnchorDragMovesTheAnchorUnderThePointer) {
 
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 10 0 L 10 10"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 L 10 10"));
 }
 
 TEST_F(PenTransformedPathTest, HandleDragFollowsThePointer) {
@@ -2040,7 +2040,8 @@ TEST_F(PenTransformedPathTest, SegmentClickInsertsAnchorOnTheVisibleSegment) {
 
   const std::string d(path().d());
   EXPECT_THAT(CubicPiecesOf(d), ::testing::SizeIs(3)) << d;
-  EXPECT_THAT(d, TracesSameCurveAs("M 0 0 L 10 0 L 10 10", 1e-9));
+  // The curve comparison samples nearest points numerically, so allow its own error.
+  EXPECT_THAT(d, TracesSameCurveAs("M 0 0 L 10 0 L 10 10", 1e-4));
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
 }
 
@@ -2114,11 +2115,11 @@ TEST_F(PenCompoundPathTest, AnchorDragEditsOnlyItsSubpathAndKeepsTheOthersByteSt
   tool.onMouseUp(app, Vector2d(44, 30));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(path().d(), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 L 44 30 L 40 40 Z"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 L 44 30 L 40 40 Z"));
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
   app.undo();
   (void)app.flushFrame();
-  EXPECT_THAT(path().d(), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 l 10 0 l 0 10 z"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 l 10 0 l 0 10 z"));
 }
 
 TEST_F(PenCompoundPathTest, EditingAnEarlierSubpathKeepsARelativeLaterSubpathInPlace) {
@@ -2130,7 +2131,7 @@ TEST_F(PenCompoundPathTest, EditingAnEarlierSubpathKeepsARelativeLaterSubpathInP
   tool.onMouseUp(app, Vector2d(12, 0));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 12 0 M 30 0 L 35 0"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 12 0 M 30 0 L 35 0"));
 }
 
 TEST_F(PenCompoundPathTest, SegmentClickInsertsIntoTheHitSubpath) {
@@ -2140,7 +2141,7 @@ TEST_F(PenCompoundPathTest, SegmentClickInsertsIntoTheHitSubpath) {
   tool.onMouseUp(app, Vector2d(20, 50));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 40 0 M 0 50 L 20 50 L 40 50"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 40 0 M 0 50 L 20 50 L 40 50"));
 }
 
 TEST_F(PenCompoundPathTest, LivePreviewDrawsEverySubpathDuringADrag) {
@@ -2166,7 +2167,7 @@ TEST_F(PenCompoundPathTest, ClickingAnOpenSubpathEndResumesThatSubpath) {
   ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
-  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
 }
 
 }  // namespace

@@ -121,6 +121,67 @@ TEST(EditablePathTest, ParsesMultipleSubpaths) {
   EXPECT_THAT(path.toPathData(), Eq(kPathData));
 }
 
+TEST(EditablePathTest, RoundTripsOpenAndClosedSubpathsOfLinesAndCubics) {
+  for (const std::string_view pathData : {
+           "M 0 0 L 10 0 L 10 10 Z M 20 20 L 30 20",
+           "M 0 0 C 1 2 3 4 5 6 M 10 10 L 20 10 L 20 20 Z M 40 40 C 41 42 43 44 45 46 Z",
+           "M 0 0 L 10 0 Z M 0 0 L 0 10 Z",
+       }) {
+    EXPECT_THAT(RoundTrip(pathData), Eq(pathData));
+  }
+}
+
+TEST(EditablePathTest, UneditedCompoundDataRoundTripsByteForByte) {
+  for (const std::string_view pathData : {
+           "M0,0 L10,0 10,10Z M 30 30 l 10 0 l 0 10 z",
+           "  M 0 0 h 10 v 10 z m 20 20 q 5 5 10 0",
+           "M 0 0 A 10 10 0 0 1 20 0\nM 50 50 L 60 60",
+       }) {
+    EXPECT_THAT(RoundTrip(pathData), Eq(pathData));
+  }
+}
+
+TEST(EditablePathTest, EditingOneSubpathKeepsTheOthersAsAuthored) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(
+      ParseInto("M 0 0 A 10 10 0 0 1 20 0 M 30 30 l 10 0 l 0 10 z M50,50 H60", path));
+
+  path.anchor(Ref(1, 1)).point = Vector2d(44, 30);
+
+  EXPECT_THAT(path.toPathData(),
+              Eq("M 0 0 A 10 10 0 0 1 20 0 M 30 30 L 44 30 L 40 40 Z M50,50 H60"));
+}
+
+TEST(EditablePathTest, MovedEndPointRewritesARelativeMoveToAfterIt) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 m 20 0 l 5 0 M 50 50 l 1 1", path));
+
+  path.anchor(Ref(0, 1)).point = Vector2d(12, 0);
+
+  // The relative moveto was measured from (10, 0), so its subpath is written in absolute form;
+  // the absolute moveto after it does not depend on the edit and keeps its text.
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 12 0 M 30 0 L 35 0 M 50 50 l 1 1"));
+}
+
+TEST(EditablePathTest, RemovingASubpathRewritesARelativeMoveToAfterIt) {
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 M 5 5 L 6 6 m 20 0 l 5 0", path));
+  ASSERT_THAT(path.subpaths(), SizeIs(3));
+
+  ASSERT_THAT(path.removeAnchor(Ref(1, 1)), Eq(true));
+  ASSERT_THAT(path.removeAnchor(Ref(1, 0)), Eq(true));
+  ASSERT_THAT(path.subpaths(), SizeIs(2));
+
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0 M 26 6 L 31 6"));
+}
+
+TEST(EditablePathTest, ImplicitSubpathAfterCloseSerializesCanonically) {
+  // Drawing after `Z` without a moveto starts a subpath with no text of its own, so the data is
+  // written in canonical form rather than split by guesswork.
+  EXPECT_THAT(RoundTrip("M 10 10 L 20 10 L 20 20 Z L 0 0 M 5 5 l 1 0"),
+              Eq("M 10 10 L 20 10 L 20 20 Z M 10 10 L 0 0 M 5 5 L 6 5"));
+}
+
 TEST(EditablePathTest, DrawingAfterCloseStartsSubpathAtCloseStart) {
   EditablePath path;
   ASSERT_NO_FATAL_FAILURE(ParseInto("M 10 10 L 20 10 L 20 20 Z L 0 0", path));
