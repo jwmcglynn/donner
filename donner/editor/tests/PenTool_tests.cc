@@ -2454,5 +2454,75 @@ TEST_F(PenAbandonResumedDraftTest, CommittingAnUneditedResumeRecordsNothing) {
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history));
 }
 
+TEST_F(PenAbandonResumedDraftTest, FinishingAResumedLoneMoveToKeepsIt) {
+  constexpr std::string_view kData = "M 0 0 L 10 0 M 50 50";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  ASSERT_NO_FATAL_FAILURE(ResumeAndDelete(Vector2d(50, 50), 0));
+  tool.onKeyDown(app, ToolKey::Escape);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq(kData));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history));
+}
+
+TEST_F(PenAbandonResumedDraftTest, FinishingMidDragOfALoneMoveToKeepsTheMovedPoint) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 10 0 M 50 50"));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  tool.onMouseDown(app, Vector2d(50, 50), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(60, 55), /*buttonHeld=*/true);
+  tool.onKeyDown(app, ToolKey::Escape);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 M 60 55"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+}
+
+TEST_F(PenAbandonResumedDraftTest, FinishingAPressOnALoneMoveToChangesNothing) {
+  constexpr std::string_view kData = "M 0 0 L 10 0 M 50 50";
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kData));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  tool.onMouseDown(app, Vector2d(50, 50), MouseModifiers{});
+  tool.onKeyDown(app, ToolKey::Escape);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq(kData));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history));
+}
+
+TEST_F(PenToolTest, UneditedResumeLeavesAnotherQueuedUndoInPlace) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+           <path id="p" d="M 0 0 L 10 0" fill="none" stroke="black"/>
+           <rect id="r" width="5" height="5"/>
+         </svg>)";
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#p");
+  const std::optional<svg::SVGElement> rect = app.document().document().querySelector("#r");
+  ASSERT_THAT(selected, ::testing::Optional(::testing::_));
+  ASSERT_THAT(rect, ::testing::Optional(::testing::_));
+  app.setSelection(*selected);
+
+  tool.onMouseDown(app, Vector2d(10, 0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(10, 0));
+  ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
+
+  // Another edit queues its own undo for the same flush while the pen draft is open.
+  const std::string before(app.document().document().source());
+  app.applyMutation(EditorCommand::SetAttributeCommand(*rect, "width", "7"));
+  app.recordDocumentSourceUndoOnNextFlush("Resize rect", *rect, before);
+  tool.onKeyDown(app, ToolKey::Enter);
+  (void)app.flushFrame();
+
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), ::testing::Optional(std::string_view("Resize rect")))
+      << "a pen session that wrote nothing must not replace another queued undo";
+}
+
 }  // namespace
 }  // namespace donner::editor
