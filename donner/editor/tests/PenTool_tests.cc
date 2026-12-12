@@ -2190,7 +2190,8 @@ TEST_F(PenTransformedPathTest, CompoundPathEditsOnlyTheHitSubpath) {
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
   const std::string d(path().d());
-  EXPECT_THAT(d, ::testing::StartsWith("M 0 0 L 10 0 M 0 20 L ")) << "the first subpath is as authored";
+  EXPECT_THAT(d, ::testing::StartsWith("M 0 0 L 10 0 M 0 20 L "))
+      << "the first subpath is as authored";
   EXPECT_THAT(DocumentAnchor(d, EditableAnchorRef{.subpath = 1, .anchor = 1}),
               Vector2Near(Doc(14, 22).x, Doc(14, 22).y));
 }
@@ -2217,7 +2218,8 @@ TEST_F(PenTransformChainTest, NestedViewBoxMapsEditsUnderThePointer) {
                 <path id="p" d="M 0 0 L 10 0 L 10 10" fill="none" stroke="black"/>
               </svg>
             </svg>)svg"));
-  ASSERT_THAT(documentFromLocal_, TransformEq(Transform2d::Scale(2.0) * Transform2d::Translate(20.0, 10.0)));
+  ASSERT_THAT(documentFromLocal_,
+              TransformEq(Transform2d::Scale(2.0) * Transform2d::Translate(20.0, 10.0)));
 
   const Vector2d from = documentFromLocal_.transformPosition(Vector2d(10, 0));
   const Vector2d to = documentFromLocal_.transformPosition(Vector2d(14, 2));
