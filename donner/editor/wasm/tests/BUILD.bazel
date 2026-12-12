@@ -1352,6 +1352,19 @@ js_test(
     node_options = ["--test"],
 )
 
+js_test(
+    name = "browser_archive_check_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = [
+        "browser-archive-check.mjs",
+        "chromium-launch-env.cjs",
+        ":node_modules/@playwright/test",
+    ],
+    entry_point = "browser-archive-check.spec.mjs",
+    node_options = ["--test"],
+)
+
 # Explicit browser-only lifecycle diagnostics; no editor package is loaded.
 js_test(
     name = "chromium_context_lifecycle_diagnostic",

@@ -89,7 +89,9 @@ test("Bazel web server binds an OS-selected port and exports its URL", (t) => {
 test("Bazel browser launch preserves caller environment and launch options", (t) => {
   const { temporary, environment, baseConfig } = fixture(t);
   const config = evaluateConfig("playwright.bazel.config.js", baseConfig, environment, temporary);
-  assert.equal(config.use.launchOptions.env?.HOME, environment.HOME);
+  const expectedHome =
+    process.platform === "darwin" ? path.join(temporary, "chromium-home") : environment.HOME;
+  assert.equal(config.use.launchOptions.env?.HOME, expectedHome);
   assert.equal(config.use.launchOptions.env?.CALLER_SETTING, "preserved");
   assert.equal(config.use.launchOptions.timeout, 1234);
   assert.equal(Array.from(config.use.launchOptions.args)[0], "--existing-launch-argument");
@@ -118,7 +120,10 @@ test("Explicit launch environments retain their filtering", (t) => {
   const config = evaluateConfig("playwright.bazel.config.js", baseConfig, environment, temporary);
   assert.equal(config.use.launchOptions.env.LAUNCH_SETTING, "preserved");
   assert.equal(config.use.launchOptions.env.CALLER_SETTING, undefined);
-  assert.equal(config.use.launchOptions.env.HOME, undefined);
+  assert.equal(
+    config.use.launchOptions.env.HOME,
+    process.platform === "darwin" ? path.join(temporary, "chromium-home") : undefined,
+  );
   assert.equal(
     config.use.launchOptions.env.BREAKPAD_DUMP_LOCATION,
     path.join(temporary, "chromium-crashpad"),
