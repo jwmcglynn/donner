@@ -759,6 +759,59 @@ TEST(EditorControlSessionTest, PaintCommandRejectsBadArguments) {
       json{{"action", "add_stop"}, {"selector", "#A"}, {"offset", 0.5}, {"property", "color"}}));
 }
 
+TEST(EditorControlSessionTest, PaintCommandReportsStopOffsetsAsWritten) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+  ASSERT_TRUE(session
+                  .handleToolCall("paint_command",
+                                  json{{"action", "set_type"}, {"selector", "#C"}, {"type", "linear"}})
+                  .body.value("ok", false));
+  ToolCallResult move = session.handleToolCall(
+      "paint_command",
+      json{{"action", "move_stop"}, {"selector", "#C"}, {"index", 0}, {"offset", 0.3}});
+  EXPECT_EQ(move.body.value("status", ""), "applied") << move.body.dump(2);
+  EXPECT_THAT(ReportedOffsets(move), testing::ElementsAre(0.3, 1.0));
+  EXPECT_THAT(SessionSource(session), testing::HasSubstr(R"svg(offset="0.3")svg"));
+}
+
+TEST(EditorControlSessionTest, PaintCommandKeepsAColorsAlphaAsStopOpacity) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+  const auto stopColor = [&](json extra) {
+    json arguments{{"action", "stop_color"}, {"selector", "#A, #B"}, {"index", 0}};
+    arguments.update(extra);
+    return session.handleToolCall("paint_command", std::move(arguments));
+  };
+
+  ToolCallResult translucent = stopColor(json{{"color", "#0000ff80"}});
+  EXPECT_EQ(translucent.body.value("status", ""), "applied") << translucent.body.dump(2);
+  EXPECT_EQ(translucent.body["paint"]["stops"][0].value("color", ""), "#0000ff");
+  EXPECT_THAT(translucent.body["paint"]["stops"][0].value("opacity", 0.0),
+              testing::DoubleNear(128.0 / 255.0, 1e-3));
+
+  const std::string before = SessionSource(session);
+  EXPECT_FALSE(stopColor(json{{"color", "#00ff0080"}, {"opacity", 0.5}}).body.value("ok", true))
+      << "an alpha and an opacity are two answers to one question";
+  EXPECT_FALSE(stopColor(json{{"color", "green"}, {"opacity", -0.5}}).body.value("ok", true));
+  EXPECT_FALSE(stopColor(json{{"opacity", -0.5}}).body.value("ok", true));
+  EXPECT_EQ(SessionSource(session), before);
+}
+
+TEST(EditorControlSessionTest, PaintCommandRejectsASelectorWithTooManyMatches) {
+  std::string scene = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">)svg";
+  for (int i = 0; i < 257; ++i) {
+    scene += R"svg(<rect width="1" height="1" fill="green"/>)svg";
+  }
+  scene += "</svg>";
+  EditorControlSession session;
+  LoadLayerCommandScene(session, scene);
+  ToolCallResult result = session.handleToolCall(
+      "paint_command", json{{"action", "set_type"}, {"selector", "rect"}, {"type", "none"}});
+  EXPECT_FALSE(result.body.value("ok", true)) << result.body.dump(2);
+  EXPECT_THAT(result.body.dump(), testing::HasSubstr("256"));
+  EXPECT_EQ(SessionSource(session), scene);
+}
+
 TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCapturesImmediateAndSettledFrames) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
