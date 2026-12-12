@@ -266,7 +266,11 @@ which calls only the operations above.
   and applied on the next frame that may; a newer value of the same slider or drag replaces a
   pending one, and a discrete edit is never replaced. Each kept edit applies only to the document,
   selection and paint it was made on: if any of them changed, or the popup closed, it is dropped.
-  The popup re-reads the document before applying each one.
+  The popup re-reads the document before applying each one, and if the renderer turns busy again
+  the rest wait for the next idle frame. At most 16 wait: a full queue first drops a pending
+  slider value, and a click that still finds no room is refused with a notice in the popup.
+  Selecting other objects ends a slider or picker edit in progress, which then edits nothing
+  until it is released.
 - **Undo.** `EditorApp` undo gestures merge every edit applied while one is open into one entry.
   A marker drag, a picker or slider drag, a type switch, and each stop add or remove are one undo
   step; a drag that ends by removing its stop is one step. Undo or redo in the middle of a gesture
