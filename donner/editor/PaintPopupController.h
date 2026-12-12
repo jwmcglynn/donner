@@ -273,8 +273,12 @@ private:
   /// is gone. \p stopCount is the number of shown stops.
   void dropStaleGestures(EditorApp& app, std::size_t stopCount);
 
-  /// Whether the editor's open undo gesture, if any, is the one this popup opened.
-  [[nodiscard]] bool ownsGesture(const EditorApp& app) const;
+  /// Join the editor's undo gesture for a drag or continuous edit, opening one labeled \p label
+  /// when none is open. A gesture opened elsewhere is joined but left for its owner to end.
+  void joinGesture(EditorApp& app, std::string label);
+
+  /// End the joined undo gesture if this popup opened it and it is still open.
+  void endOwnGesture(EditorApp& app);
 
   /// Run \p edit when the shown gradient is editable, else refuse it.
   PaintEditResult editGradient(const std::function<PaintEditResult()>& edit);
@@ -287,8 +291,10 @@ private:
   std::optional<std::size_t> selectedStop_;
   std::optional<StopDrag> drag_;
   bool continuousEdit_ = false;
-  /// Undo gesture opened by the drag or continuous edit, see `EditorApp::undoGestureId`.
+  /// Undo gesture joined by the drag or continuous edit, see `EditorApp::undoGestureId`.
   std::uint64_t gestureId_ = 0;
+  /// Whether this popup opened that gesture, and so ends it.
+  bool openedGesture_ = false;
   /// Selection the selected stop belongs to.
   std::vector<svg::SVGElement> shownSelection_;
 };

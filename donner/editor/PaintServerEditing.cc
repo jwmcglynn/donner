@@ -1524,7 +1524,9 @@ PaintEditResult MoveGradientStop(EditorApp& app, PaintProperty property, std::si
               [index](const GradientSnapshot& snapshot) { return index < snapshot.stops.size(); },
           .changes =
               [index, clamped](const GradientSnapshot& snapshot) {
-                return snapshot.stopValues[index].offset != clamped;
+                // Snapshot offsets are short decimals; compare the value as it would be written.
+                return snapshot.stopValues[index].offset !=
+                       ShortestDecimal(static_cast<float>(clamped));
               },
           .apply =
               [index, clamped](PaintEditSession& session, const WritableGradient& writable) {
