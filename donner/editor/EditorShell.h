@@ -853,7 +853,7 @@ private:
   /// Make room in the deferred popup edit queue, dropping a pending slider value if it is full.
   /// @return False when the queue is full of discrete edits.
   [[nodiscard]] bool makeRoomForDeferredPaintPopupEdit();
-  /// Apply queued mutations, then report whether a deferred popup edit can run now.
+  /// Apply queued mutations, then report whether a popup edit can run now.
   [[nodiscard]] bool paintPopupReadyForDeferredEdit();
   /// Whether the popup may read the document now: edits are allowed and the renderer is idle.
   [[nodiscard]] bool paintPopupCanReadDocument() const;

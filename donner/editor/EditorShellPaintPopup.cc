@@ -148,6 +148,7 @@ bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaint
     return false;
   }
   refreshPaintPopup(target);
+  paintPopup_.releaseDroppedControl(ImGui::GetActiveID());
   renderPaintTypeRow(target, slot);
   const PaintKind kind = ShownPaintKind(app_.hasSelection(), paintPopup_.kind(), slot.isNone);
   switch (kind) {
@@ -532,7 +533,9 @@ void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
 }
 
 void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl) {
-  if (paintPopupCanEdit_) {
+  // An edit runs at once only with none waiting, so edits keep the order they were made in.
+  if (paintPopupCanEdit_ && deferredPaintPopupEdits_.empty() &&
+      paintPopupReadyForDeferredEdit()) {
     edit();
     return;
   }

@@ -185,7 +185,11 @@ public:
   [[nodiscard]] bool continuousEditOpen() const { return continuousEdit_; }
 
   /// Whether a selection change ended a continuous edit whose control is still held.
-  [[nodiscard]] bool continuousEditDropped() const { return continuousEditDropped_; }
+  [[nodiscard]] bool continuousEditDropped() const { return droppedControl_.has_value(); }
+
+  /// Let the control whose edit a selection change ended edit again once it is released.
+  /// @param activeControl Id of the control now held, or 0 when none is.
+  void releaseDroppedControl(std::uint32_t activeControl);
 
   /**
    * Set the selected stop's color; its alpha is ignored.
@@ -297,8 +301,10 @@ private:
   std::optional<std::size_t> selectedStop_;
   std::optional<StopDrag> drag_;
   bool continuousEdit_ = false;
-  /// Whether a selection change ended the continuous edit before its control was released.
-  bool continuousEditDropped_ = false;
+  /// Control of the open continuous edit, see \ref beginContinuousEdit.
+  std::uint32_t continuousControl_ = 0;
+  /// Control whose continuous edit a selection change ended while it was held.
+  std::optional<std::uint32_t> droppedControl_;
   /// Undo gesture joined by the drag or continuous edit, see `EditorApp::undoGestureId`.
   std::uint64_t gestureId_ = 0;
   /// Whether this popup opened that gesture, and so ends it.

@@ -762,5 +762,24 @@ TEST_F(PaintPopupControllerTest, ADroppedContinuousEditBlocksOnlyItsOwnControl) 
   popup_.endContinuousEdit(app_);
 }
 
+// The blocked control edits again once it is no longer held, even if its release went unseen.
+TEST_F(PaintPopupControllerTest, ADroppedContinuousEditUnblocksWhenItsControlIsReleased) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a"});
+  constexpr std::uint32_t kAngle = 9;
+  EXPECT_TRUE(popup_.beginContinuousEdit(app_, "Change gradient angle", kAngle));
+  select({"b"});
+  popup_.releaseDroppedControl(kAngle);
+  EXPECT_FALSE(popup_.beginContinuousEdit(app_, "Change gradient angle", kAngle));
+  popup_.releaseDroppedControl(0);
+  EXPECT_FALSE(popup_.continuousEditDropped());
+  EXPECT_TRUE(popup_.beginContinuousEdit(app_, "Change gradient angle", kAngle));
+  popup_.endContinuousEdit(app_);
+}
+
 }  // namespace
 }  // namespace donner::editor

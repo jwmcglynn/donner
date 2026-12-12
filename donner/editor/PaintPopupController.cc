@@ -94,7 +94,7 @@ void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
   if (selectionChanged && continuousEdit_) {
     // So does a slider edit; the slider starts no other until it is released.
     continuousEdit_ = false;
-    continuousEditDropped_ = true;
+    droppedControl_ = continuousControl_;
     endOwnGesture(app);
   }
 }
@@ -256,23 +256,30 @@ PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t ind
 
 bool PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label,
                                                std::uint32_t control) {
-  if (continuousEditDropped_) {
+  if (droppedControl_ == control) {
     return false;
   }
   if (!continuousEdit_) {
     continuousEdit_ = true;
+    continuousControl_ = control;
     joinGesture(app, std::move(label));
   }
   return true;
 }
 
 void PaintPopupController::endContinuousEdit(EditorApp& app) {
-  continuousEditDropped_ = false;
+  droppedControl_.reset();
   if (!continuousEdit_) {
     return;
   }
   continuousEdit_ = false;
   endOwnGesture(app);
+}
+
+void PaintPopupController::releaseDroppedControl(std::uint32_t activeControl) {
+  if (droppedControl_ != activeControl) {
+    droppedControl_.reset();
+  }
 }
 
 PaintEditResult PaintPopupController::setSelectedStopColor(EditorApp& app, css::RGBA color) {
