@@ -26,6 +26,7 @@ constexpr std::size_t kBytesPerPixel = 4;
 }  // namespace
 
 RasterPipelineBlitter::RasterPipelineBlitter(MutableSubPixmapView* pixmap, bool isMaskOnly,
+                                             bool quantizeSourceOverCoverage,
                                              std::optional<PremultipliedColorU8> memsetColor,
                                              std::optional<PremultipliedColorU8> solidSrcOverColor,
                                              std::optional<SubMaskView> mask,
@@ -33,6 +34,7 @@ RasterPipelineBlitter::RasterPipelineBlitter(MutableSubPixmapView* pixmap, bool 
                                              RasterPipeline blitRectRp, RasterPipeline blitMaskRp)
     : pixmap_(pixmap),
       isMaskOnly_(isMaskOnly),
+      quantizeSourceOverCoverage_(quantizeSourceOverCoverage),
       memsetColor_(memsetColor),
       solidSrcOverColor_(solidSrcOverColor),
       mask_(mask),
@@ -159,7 +161,7 @@ std::optional<RasterPipelineBlitter> RasterPipelineBlitter::create(Premultiplied
     solidSrcOverColor = color;
   }
 
-  return RasterPipelineBlitter(pixmap, false, memsetColor, solidSrcOverColor, mask,
+  return RasterPipelineBlitter(pixmap, false, false, memsetColor, solidSrcOverColor, mask,
                                makeDummyPixmapSrc(), blitAntiHRp,
                                blitRectRp, blitMaskRp);
 }
@@ -189,15 +191,22 @@ std::optional<RasterPipelineBlitter> RasterPipelineBlitter::create(const tiny_sk
     return std::nullopt;
   }
 
-  // Strength-reduce SourceOver to Source when opaque and no mask.
+  // Strength-reduce SourceOver to Source when opaque and no mask. When
+  // `quantizeSourceOverCoverage` is set, keep `SourceOver` on partial-coverage AA paths so flat
+  // draws match 8-bit premultiplied tile compositing, while still allowing full-coverage fills
+  // (`blitRect` / `cov == 255`) to overwrite directly.
+  const bool opaqueSourceOver =
+      isShaderOpaque(paint.shader) && paint.blendMode == BlendMode::SourceOver && !mask.has_value();
+  const bool quantizeOpaqueSourceOver = opaqueSourceOver && paint.quantizeSourceOverCoverage;
   auto blendMode = paint.blendMode;
-  if (isShaderOpaque(paint.shader) && blendMode == BlendMode::SourceOver && !mask.has_value()) {
+  if (opaqueSourceOver && !quantizeOpaqueSourceOver) {
     blendMode = BlendMode::Source;
   }
 
-  // When drawing a constant color in Source mode with no mask, use memset.
+  // When drawing a constant color in Source mode (or opaque SourceOver) with no mask, use memset.
   std::optional<PremultipliedColorU8> memsetColor;
-  if (paint.isSolidColor() && blendMode == BlendMode::Source && !mask.has_value()) {
+  if (paint.isSolidColor() && (blendMode == BlendMode::Source || quantizeOpaqueSourceOver) &&
+      !mask.has_value()) {
     const auto& color = std::get<Color>(paint.shader);
     memsetColor = color.premultiply().toColorU8();
   }
@@ -258,15 +267,16 @@ std::optional<RasterPipelineBlitter> RasterPipelineBlitter::create(const tiny_sk
       p.push(Stage::MaskU8);
     }
     // SourceOverRgba is a combined lowp fast path.
-    if (blendMode == BlendMode::SourceOver && !mask.has_value()) {
+    const BlendMode rectBlendMode = quantizeOpaqueSourceOver ? BlendMode::Source : blendMode;
+    if (rectBlendMode == BlendMode::SourceOver && !mask.has_value()) {
       if (const auto stage = compressStage(paint.colorspace)) {
         p.push(*stage);
       }
       p.push(Stage::SourceOverRgba);
     } else {
-      if (blendMode != BlendMode::Source) {
+      if (rectBlendMode != BlendMode::Source) {
         p.push(Stage::LoadDestination);
-        if (const auto blendStage = toStage(blendMode)) {
+        if (const auto blendStage = toStage(rectBlendMode)) {
           if (const auto stage = expandDestStage(paint.colorspace)) {
             p.push(*stage);
           }
@@ -347,9 +357,9 @@ std::optional<RasterPipelineBlitter> RasterPipelineBlitter::create(const tiny_sk
     solidSrcOverColor = color.premultiply().toColorU8();
   }
 
-  return RasterPipelineBlitter(pixmap, false, memsetColor, solidSrcOverColor, mask,
-                               std::move(pixmapSrcStorage), *blitAntiHRp, *blitRectRp,
-                               *blitMaskRp);
+  return RasterPipelineBlitter(pixmap, false, quantizeOpaqueSourceOver, memsetColor,
+                               solidSrcOverColor, mask, std::move(pixmapSrcStorage), *blitAntiHRp,
+                               *blitRectRp, *blitMaskRp);
 }
 
 std::optional<RasterPipelineBlitter> RasterPipelineBlitter::createMask(MutableSubPixmapView* pixmap) {
@@ -388,7 +398,7 @@ std::optional<RasterPipelineBlitter> RasterPipelineBlitter::createMask(MutableSu
     return p.compile();
   }();
 
-  return RasterPipelineBlitter(pixmap, true, memsetColor, std::nullopt, std::nullopt,
+  return RasterPipelineBlitter(pixmap, true, false, memsetColor, std::nullopt, std::nullopt,
                                makeDummyPixmapSrc(), blitAntiHRp, blitRectRp, blitMaskRp);
 }
 
@@ -500,8 +510,9 @@ void RasterPipelineBlitter::blitV(std::uint32_t x, std::uint32_t y, LengthU32 he
     return;
   }
 
-  // Fast path for opaque Source: simple lerp.
-  if (memsetColor_.has_value() && !isMaskOnly_ && pixmap_ != nullptr && x < pixmap_->width()) {
+  // Fast path for opaque Source: simple lerp (or full-coverage overwrite when quantizing).
+  if (memsetColor_.has_value() && (!quantizeSourceOverCoverage_ || alpha == 255) && !isMaskOnly_ &&
+      pixmap_ != nullptr && x < pixmap_->width()) {
     const auto c = *memsetColor_;
     auto* data = pixmap_->data;
     const auto rw = pixmap_->realWidth;
@@ -641,7 +652,8 @@ void RasterPipelineBlitter::blitAntiH2(std::uint32_t x, std::uint32_t y, AlphaU8
   }
 
   // Fast path for opaque Source (strength-reduced from SourceOver): simple lerp.
-  if (memsetColor_.has_value() && !isMaskOnly_ && pixmap_ != nullptr) {
+  if (memsetColor_.has_value() && !quantizeSourceOverCoverage_ && !isMaskOnly_ &&
+      pixmap_ != nullptr) {
     const auto c = *memsetColor_;
     auto* data = pixmap_->data;
     const auto rw = pixmap_->realWidth;

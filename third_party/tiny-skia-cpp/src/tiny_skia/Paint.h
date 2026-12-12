@@ -28,6 +28,12 @@ struct Paint {
   /// Force the high-quality (highp) rendering pipeline. Default: false.
   bool forceHqPipeline = false;
 
+  /// When true, keep opaque `SourceOver` anti-aliased edge coverage on the two-step quantized
+  /// `SourceOver` path (`div255(src * cov) + div255(dst * (255 - cov))`) instead of
+  /// strength-reducing to `Source` (`Lerp`). Full-coverage interior pixels still use fast
+  /// overwrite. Default: false (preserves upstream Rust tiny-skia behavior).
+  bool quantizeSourceOverCoverage = false;
+
   /// Sets the shader to a solid color.
   void setColor(const Color& color) { shader = color; }
 
