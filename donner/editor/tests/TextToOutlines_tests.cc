@@ -1403,4 +1403,70 @@ TEST(TextToOutlinesPaint, NonScalingStrokeUnderAScale) {
                                tests::PixelmatchIdentityParams());
 }
 
+TEST(TextToOutlines, ConvertTextToOutlinesRefusesAtomicallyWhenNodeBudgetExceeded) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><text id="t">ABC</text></svg>)svg";
+  svg::SVGDocument document = Parse(kSource);
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Ne(std::nullopt));
+
+  // 3 live XML nodes (<svg>, <text>, "ABC"); cap at 5 leaves budget 2, whereas
+  // converting "ABC" needs 1 <g> + 3 <path> = 4 nodes.
+  document.xmlDocument().setSourceEditTreeLimits(5, 128);
+  const std::size_t elementCountBefore = document.elementCount();
+  const std::string sourceBefore(document.source());
+
+  const ConvertTextToOutlinesResult result = convertTextToOutlines(document, *text);
+  EXPECT_THAT(result.ok, Eq(false));
+  EXPECT_THAT(result.error, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(result.outlineGroup, Eq(std::nullopt));
+  EXPECT_THAT(result.outlinePaths, testing::IsEmpty());
+  EXPECT_THAT(document.elementCount(), Eq(elementCountBefore));
+  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(document.querySelector("#t"), testing::Optional(Eq(*text)));
+}
+
+TEST(TextToOutlines, ConvertTextsToOutlinesRefusesAtomicallyOnBatchCapacityOrSecondFailure) {
+  {
+    constexpr std::string_view kSource =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><text id="first">ABC</text><text id="second">ABC</text></svg>)svg";
+    svg::SVGDocument document = Parse(kSource);
+    const auto first = document.querySelector("#first");
+    const auto second = document.querySelector("#second");
+    ASSERT_THAT(first, testing::Ne(std::nullopt));
+    ASSERT_THAT(second, testing::Ne(std::nullopt));
+
+    // 5 live XML nodes; cap at 10 leaves budget 5. One <text> needs 4 nodes (fits),
+    // both need 8 nodes (exceeds budget).
+    document.xmlDocument().setSourceEditTreeLimits(10, 128);
+    const std::size_t elementCountBefore = document.elementCount();
+    const std::vector<svg::SVGElement> selected{*first, *second};
+
+    const ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
+    EXPECT_THAT(batch.ok, Eq(false));
+    EXPECT_THAT(batch.error, testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(batch.conversions, testing::IsEmpty());
+    EXPECT_THAT(document.elementCount(), Eq(elementCountBefore));
+  }
+
+  {
+    constexpr std::string_view kSource =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><text id="first">ABC</text><text id="empty"></text></svg>)svg";
+    svg::SVGDocument document = Parse(kSource);
+    const auto first = document.querySelector("#first");
+    const auto empty = document.querySelector("#empty");
+    ASSERT_THAT(first, testing::Ne(std::nullopt));
+    ASSERT_THAT(empty, testing::Ne(std::nullopt));
+
+    const std::size_t elementCountBefore = document.elementCount();
+    const std::vector<svg::SVGElement> selected{*first, *empty};
+
+    const ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
+    EXPECT_THAT(batch.ok, Eq(false));
+    EXPECT_THAT(batch.error, testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(batch.conversions, testing::IsEmpty());
+    EXPECT_THAT(document.elementCount(), Eq(elementCountBefore));
+  }
+}
+
 }  // namespace donner::editor
