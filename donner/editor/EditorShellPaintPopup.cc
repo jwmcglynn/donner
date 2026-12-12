@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -515,14 +516,14 @@ void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
     // The gesture opens with the first change it applies, so a deferred change carries it.
     runPaintPopupEdit(
         [this, label = std::string(label), apply, active] {
-          if (active) {
-            paintPopup_.beginContinuousEdit(app_, label);
+          if (active && !paintPopup_.beginContinuousEdit(app_, label)) {
+            return;
           }
           apply();
         },
         ImGui::GetItemID());
   } else if (active && paintPopupCanEdit_) {
-    paintPopup_.beginContinuousEdit(app_, std::string(label));
+    (void)paintPopup_.beginContinuousEdit(app_, std::string(label));
   }
   if (ImGui::IsItemDeactivated()) {
     endPaintPopupGestures();
@@ -542,30 +543,78 @@ void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueCon
   if (valueControl != 0 && !deferredPaintPopupEdits_.empty() &&
       deferredPaintPopupEdits_.back().valueControl == valueControl) {
     deferredPaintPopupEdits_.back() = std::move(deferred);
-  } else if (deferredPaintPopupEdits_.size() < kMaxDeferredPaintPopupEdits) {
+  } else if (makeRoomForDeferredPaintPopupEdit()) {
     deferredPaintPopupEdits_.push_back(std::move(deferred));
+  } else {
+    paintPopupNotice_ = "Some edits were not applied while the canvas was busy. Try again.";
   }
   window_.wakeEventLoop();
+}
+
+bool EditorShell::makeRoomForDeferredPaintPopupEdit() {
+  if (deferredPaintPopupEdits_.size() < kMaxDeferredPaintPopupEdits) {
+    return true;
+  }
+  // Drop a slider value a later value of the same control supersedes, else the oldest one.
+  std::vector<DeferredPaintPopupEdit>& edits = deferredPaintPopupEdits_;
+  auto drop = edits.end();
+  for (auto edit = edits.begin(); edit != edits.end(); ++edit) {
+    if (edit->valueControl == 0) {
+      continue;
+    }
+    if (drop == edits.end()) {
+      drop = edit;
+    }
+    const auto sameControl = [&](const DeferredPaintPopupEdit& later) {
+      return later.valueControl == edit->valueControl;
+    };
+    if (std::any_of(std::next(edit), edits.end(), sameControl)) {
+      drop = edit;
+      break;
+    }
+  }
+  if (drop == edits.end()) {
+    return false;
+  }
+  edits.erase(drop);
+  return true;
 }
 
 void EditorShell::runDeferredPaintPopupEdits() {
   if (!paintPopupCanEdit_) {
     return;
   }
-  for (const DeferredPaintPopupEdit& deferred : std::exchange(deferredPaintPopupEdits_, {})) {
-    if (deferred.documentGeneration != LoadedDocumentGeneration(app_) ||
-        deferred.selection != app_.selectedElements() ||
-        deferred.property != paintPopup_.property()) {
+  std::vector<DeferredPaintPopupEdit> edits = std::exchange(deferredPaintPopupEdits_, {});
+  for (auto deferred = edits.begin(); deferred != edits.end(); ++deferred) {
+    if (!paintPopupReadyForDeferredEdit()) {
+      // An earlier edit's flush met a busy renderer; the rest wait for the next idle frame.
+      deferredPaintPopupEdits_.assign(std::make_move_iterator(deferred),
+                                      std::make_move_iterator(edits.end()));
+      window_.wakeEventLoop();
+      return;
+    }
+    if (deferred->documentGeneration != LoadedDocumentGeneration(app_) ||
+        deferred->selection != app_.selectedElements() ||
+        deferred->property != paintPopup_.property()) {
       continue;
     }
     // Read the document first: it may have changed since the popup last could read it.
-    refreshPaintPopup(deferred.property == PaintProperty::Fill ? PaintTarget::Fill
-                                                               : PaintTarget::Stroke);
-    deferred.edit();
+    refreshPaintPopup(deferred->property == PaintProperty::Fill ? PaintTarget::Fill
+                                                                : PaintTarget::Stroke);
+    deferred->edit();
   }
   if (std::exchange(paintPopupGestureEndDeferred_, false)) {
     endPaintPopupGestures();
   }
+}
+
+bool EditorShell::paintPopupReadyForDeferredEdit() {
+  // Paint edits refuse to start over queued mutations, so apply an earlier edit's first.
+  if (app_.hasDocument() && app_.document().hasPendingMutations()) {
+    (void)flushQueuedMutationAndRefreshOverlay();
+  }
+  return paintPopupCanReadDocument() &&
+         !(app_.hasDocument() && app_.document().hasPendingMutations());
 }
 
 bool EditorShell::paintPopupCanReadDocument() const {

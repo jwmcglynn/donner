@@ -168,18 +168,23 @@ public:
 
   /**
    * Open an undo gesture for a control that edits over several frames, such as a color picker or
-   * a slider being dragged. No-op when one is open.
+   * a slider being dragged. No-op when one is open. A selection change ends the edit, and the
+   * control may not edit again until \ref endContinuousEdit reports it released.
    *
    * @param app Editor whose selection is edited.
    * @param label Undo label.
+   * @return False when the control's edit was ended by a selection change and it must not edit.
    */
-  void beginContinuousEdit(EditorApp& app, std::string label);
+  bool beginContinuousEdit(EditorApp& app, std::string label);
 
-  /// Close the gesture opened by \ref beginContinuousEdit.
+  /// Close the gesture opened by \ref beginContinuousEdit, once its control is released.
   void endContinuousEdit(EditorApp& app);
 
   /// Whether a continuous edit is open.
   [[nodiscard]] bool continuousEditOpen() const { return continuousEdit_; }
+
+  /// Whether a selection change ended a continuous edit whose control is still held.
+  [[nodiscard]] bool continuousEditDropped() const { return continuousEditDropped_; }
 
   /**
    * Set the selected stop's color; its alpha is ignored.
@@ -291,6 +296,8 @@ private:
   std::optional<std::size_t> selectedStop_;
   std::optional<StopDrag> drag_;
   bool continuousEdit_ = false;
+  /// Whether a selection change ended the continuous edit before its control was released.
+  bool continuousEditDropped_ = false;
   /// Undo gesture joined by the drag or continuous edit, see `EditorApp::undoGestureId`.
   std::uint64_t gestureId_ = 0;
   /// Whether this popup opened that gesture, and so ends it.

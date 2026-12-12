@@ -5690,7 +5690,8 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
   if (!fillPopupOpen && !strokePopupOpen) {
     // A popup closed mid-gesture, for example by Escape, still records its single undo entry.
-    if (paintPopup_.continuousEditOpen() || paintPopup_.draggingStop()) {
+    if (paintPopup_.continuousEditOpen() || paintPopup_.continuousEditDropped() ||
+        paintPopup_.draggingStop()) {
       endPaintPopupGestures();
     }
     // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.

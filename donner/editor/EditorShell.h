@@ -848,8 +848,13 @@ private:
    */
   void runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl = 0);
   /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
-  /// popup before each edit.
+  /// popup before each edit. Edits left when the renderer turns busy again stay queued.
   void runDeferredPaintPopupEdits();
+  /// Make room in the deferred popup edit queue, dropping a pending slider value if it is full.
+  /// @return False when the queue is full of discrete edits.
+  [[nodiscard]] bool makeRoomForDeferredPaintPopupEdit();
+  /// Apply queued mutations, then report whether a deferred popup edit can run now.
+  [[nodiscard]] bool paintPopupReadyForDeferredEdit();
   /// Whether the popup may read the document now: edits are allowed and the renderer is idle.
   [[nodiscard]] bool paintPopupCanReadDocument() const;
   /// Apply the popup's queued edit and re-read its paint.

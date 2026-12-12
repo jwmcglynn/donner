@@ -91,6 +91,12 @@ void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
   }
   // A drag belongs to the objects it started on, so other objects have none of its stops.
   dropStaleGestures(app, selectionChanged ? 0u : stopCount);
+  if (selectionChanged && continuousEdit_) {
+    // So does a slider edit; the slider starts no other until it is released.
+    continuousEdit_ = false;
+    continuousEditDropped_ = true;
+    endOwnGesture(app);
+  }
 }
 
 void PaintPopupController::dropStaleGestures(EditorApp& app, std::size_t stopCount) {
@@ -248,15 +254,19 @@ PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t ind
   return result;
 }
 
-void PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label) {
-  if (continuousEdit_) {
-    return;
+bool PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label) {
+  if (continuousEditDropped_) {
+    return false;
   }
-  continuousEdit_ = true;
-  joinGesture(app, std::move(label));
+  if (!continuousEdit_) {
+    continuousEdit_ = true;
+    joinGesture(app, std::move(label));
+  }
+  return true;
 }
 
 void PaintPopupController::endContinuousEdit(EditorApp& app) {
+  continuousEditDropped_ = false;
   if (!continuousEdit_) {
     return;
   }
