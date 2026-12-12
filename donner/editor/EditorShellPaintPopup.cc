@@ -21,6 +21,7 @@
 #include "donner/editor/EditorShellInternal.h"
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/ImGuiInternalIncludes.h"
 #include "donner/editor/ToolbarIconSet.h"
 
 namespace donner::editor {
