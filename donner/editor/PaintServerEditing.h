@@ -69,15 +69,15 @@ struct RadialGradientGeometry {
 
 /// One stop of a gradient as it renders.
 struct GradientStopDescription {
-  double offset = 0.0;  ///< Offset in [0, 1], never below the previous stop's.
-  css::RGBA color;      ///< Computed `stop-color`, including its alpha.
+  double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
+  css::RGBA color;       ///< Computed `stop-color`, including its alpha.
   double opacity = 1.0;  ///< Computed `stop-opacity`.
 };
 
 /// A gradient as it renders, resolved through its `href` templates, for display.
 struct GradientDescription {
-  svg::SVGElement gradient;                ///< The gradient the paint references.
-  bool radial = false;                     ///< True for `<radialGradient>`.
+  svg::SVGElement gradient;                                ///< The gradient the paint references.
+  bool radial = false;                                     ///< True for `<radialGradient>`.
   svg::GradientUnits units = svg::GradientUnits::Default;  ///< Effective `gradientUnits`.
   svg::GradientSpreadMethod spreadMethod = svg::GradientSpreadMethod::Default;  ///< Effective.
   std::vector<GradientStopDescription> stops;  ///< Effective stops, in order.

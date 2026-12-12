@@ -181,9 +181,8 @@ json PaintStateJson(const PaintPopupController& popup) {
   json stops = json::array();
   if (popup.gradient().has_value()) {
     for (const GradientStopDescription& stop : popup.gradient()->stops) {
-      stops.push_back(json{{"offset", stop.offset},
-                           {"color", stop.color.toHexString()},
-                           {"opacity", stop.opacity}});
+      stops.push_back(json{
+          {"offset", stop.offset}, {"color", stop.color.toHexString()}, {"opacity", stop.opacity}});
     }
   }
   const TargetPaint& paint = popup.description().paint;

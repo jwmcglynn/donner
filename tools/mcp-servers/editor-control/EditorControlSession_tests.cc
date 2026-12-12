@@ -693,12 +693,11 @@ TEST(EditorControlSessionTest, PaintCommandDrivesTypeAndStopEditsWithOneUndoStep
   EXPECT_EQ(move.body.value("status", ""), "applied") << move.body.dump(2);
   EXPECT_THAT(ReportedOffsets(move), testing::ElementsAre(0.0, 0.75, 1.0));
 
-  ToolCallResult color = session.handleToolCall(
-      "paint_command", json{{"action", "stop_color"},
-                            {"selector", "#C"},
-                            {"index", 1},
-                            {"color", "#0000ff"},
-                            {"opacity", 0.5}});
+  ToolCallResult color = session.handleToolCall("paint_command", json{{"action", "stop_color"},
+                                                                      {"selector", "#C"},
+                                                                      {"index", 1},
+                                                                      {"color", "#0000ff"},
+                                                                      {"opacity", 0.5}});
   EXPECT_EQ(color.body.value("status", ""), "applied") << color.body.dump(2);
   EXPECT_EQ(color.body.value("undo_steps_added", 0), 1) << "color and opacity are one step";
   EXPECT_EQ(color.body["paint"]["stops"][1].value("color", ""), "#0000ff");
@@ -715,7 +714,8 @@ TEST(EditorControlSessionTest, PaintCommandDrivesTypeAndStopEditsWithOneUndoStep
   EXPECT_EQ(belowMinimum.body.value("undo_steps_added", -1), 0);
 
   for (int step = 0; step < 5; ++step) {
-    ASSERT_TRUE(session.handleToolCall("history", json{{"action", "undo"}}).body.value("ok", false));
+    ASSERT_TRUE(
+        session.handleToolCall("history", json{{"action", "undo"}}).body.value("ok", false));
   }
   EXPECT_EQ(SessionSource(session), std::string(kPaintCommandScene));
 }
@@ -735,8 +735,7 @@ TEST(EditorControlSessionTest, PaintCommandForksASharedGradientForOneOfItsUsers)
       << source;
 
   ToolCallResult both = session.handleToolCall(
-      "paint_command",
-      json{{"action", "add_stop"}, {"selector", "#B"}, {"offset", 0.5}});
+      "paint_command", json{{"action", "add_stop"}, {"selector", "#B"}, {"offset", 0.5}});
   EXPECT_EQ(both.body["paint"].value("gradient_id", ""), "shared") << both.body.dump(2);
 }
 
@@ -753,8 +752,8 @@ TEST(EditorControlSessionTest, PaintCommandRejectsBadArguments) {
   EXPECT_FALSE(call(json{{"action", "move_stop"}, {"selector", "#A"}, {"offset", 0.5}}))
       << "move_stop needs an index";
   EXPECT_FALSE(call(json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}}));
-  EXPECT_FALSE(call(
-      json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}, {"color", "nope"}}));
+  EXPECT_FALSE(
+      call(json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}, {"color", "nope"}}));
   EXPECT_FALSE(call(json{{"action", "add_stop"}, {"selector", "#nope"}, {"offset", 0.5}}));
   EXPECT_FALSE(call(
       json{{"action", "add_stop"}, {"selector", "#A"}, {"offset", 0.5}, {"property", "color"}}));

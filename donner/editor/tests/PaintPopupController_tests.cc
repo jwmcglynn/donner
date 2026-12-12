@@ -148,9 +148,9 @@ TEST_F(PaintPopupControllerTest, TypeSwitchesUseDesignDefaultsWithOneUndoStepEac
   select({"light"});
   EXPECT_EQ(popup_.setPaintType(app_, PaintKind::LinearGradient), PaintEditResult::Applied);
   frame();
-  EXPECT_THAT(stops(), ElementsAre(Field(&GradientStopDescription::color,
-                                         css::RGBA(0xFF, 0xFF, 0x00, 0xFF)),
-                                   Field(&GradientStopDescription::color, kBlack)));
+  EXPECT_THAT(stops(),
+              ElementsAre(Field(&GradientStopDescription::color, css::RGBA(0xFF, 0xFF, 0x00, 0xFF)),
+                          Field(&GradientStopDescription::color, kBlack)));
 
   for (int i = 0; i < 4; ++i) {
     app_.undo();
@@ -474,17 +474,17 @@ TEST_F(PaintPopupControllerTest, RampPreviewShowsTheStopsAsTheyRender) {
 
   EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
   // Color alpha folds into the stop opacity.
-  EXPECT_THAT(stops(),
-              ElementsAre(AllOf(Field(&GradientStopDescription::offset, 0.0),
-                                Field(&GradientStopDescription::color, kRed),
-                                Field(&GradientStopDescription::opacity, 0.5)),
-                          AllOf(Field(&GradientStopDescription::offset, DoubleNear(0.4, 1e-6)),
-                                Field(&GradientStopDescription::color, kBlue),
-                                Field(&GradientStopDescription::opacity,
-                                      DoubleNear(128.0 / 255.0, 1e-6))),
-                          AllOf(Field(&GradientStopDescription::offset, 1.0),
-                                Field(&GradientStopDescription::color, kGreen),
-                                Field(&GradientStopDescription::opacity, 1.0))));
+  EXPECT_THAT(
+      stops(),
+      ElementsAre(AllOf(Field(&GradientStopDescription::offset, 0.0),
+                        Field(&GradientStopDescription::color, kRed),
+                        Field(&GradientStopDescription::opacity, 0.5)),
+                  AllOf(Field(&GradientStopDescription::offset, DoubleNear(0.4, 1e-6)),
+                        Field(&GradientStopDescription::color, kBlue),
+                        Field(&GradientStopDescription::opacity, DoubleNear(128.0 / 255.0, 1e-6))),
+                  AllOf(Field(&GradientStopDescription::offset, 1.0),
+                        Field(&GradientStopDescription::color, kGreen),
+                        Field(&GradientStopDescription::opacity, 1.0))));
 }
 
 // ---------------------------------------------------------------------------

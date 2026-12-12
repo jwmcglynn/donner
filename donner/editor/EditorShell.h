@@ -1504,10 +1504,10 @@ private:
   PaintPopupController paintPopup_;
   /// Identity of the document, selection and target the popup last read, to skip unchanged reads.
   struct PaintPopupReadKey {
-    std::uint64_t documentGeneration = 0;         ///< Loaded document.
-    std::uint64_t frameVersion = 0;               ///< Document frame version.
-    std::vector<svg::SVGElement> selection;       ///< Selected elements.
-    PaintTarget target = PaintTarget::Fill;       ///< Popup target.
+    std::uint64_t documentGeneration = 0;    ///< Loaded document.
+    std::uint64_t frameVersion = 0;          ///< Document frame version.
+    std::vector<svg::SVGElement> selection;  ///< Selected elements.
+    PaintTarget target = PaintTarget::Fill;  ///< Popup target.
     bool operator==(const PaintPopupReadKey&) const = default;
   };
   std::optional<PaintPopupReadKey> paintPopupReadKey_;
@@ -1515,8 +1515,8 @@ private:
   Box2d paintRampRect_;
   /// Latest Donner-rendered ramp preview and the key of the SVG it shows.
   struct GradientRampPreview {
-    std::uint64_t key = 0;        ///< Hash of the preview SVG source.
-    svg::RendererBitmap bitmap;   ///< Rendered preview.
+    std::uint64_t key = 0;       ///< Hash of the preview SVG source.
+    svg::RendererBitmap bitmap;  ///< Rendered preview.
   };
   std::optional<GradientRampPreview> gradientRampPreview_;
   /// Key of the ramp preview on the auxiliary lane.

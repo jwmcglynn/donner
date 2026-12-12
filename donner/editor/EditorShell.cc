@@ -5535,9 +5535,8 @@ void EditorShell::setActivePaintNone() {
   if (app_.hasSelection()) {
     // Through the paint editing module, so a gradient that loses its last user is removed.
     app_.beginUndoGesture(fillIsActive ? "Set fill to none" : "Set stroke to none");
-    const PaintEditResult result =
-        SetPaintType(app_, fillIsActive ? PaintProperty::Fill : PaintProperty::Stroke,
-                     PaintKind::None);
+    const PaintEditResult result = SetPaintType(
+        app_, fillIsActive ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
     app_.endUndoGesture();
     if (result == PaintEditResult::Applied) {
       flushQueuedMutationAndRefreshOverlay();

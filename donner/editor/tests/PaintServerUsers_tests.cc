@@ -244,8 +244,9 @@ TEST_F(PaintServerUsersTest, ReadOnlyReasons) {
   EXPECT_THAT(reasonFor("externalPaint"), Optional(PaintReadOnlyReason::ExternalReference));
   EXPECT_THAT(reasonFor("externalHref"), Optional(PaintReadOnlyReason::ExternalReference));
   // Only a local gradient whose template is external is kept, for making a local copy.
-  EXPECT_THAT(classify({"externalHref"}, PaintProperty::Fill).elements,
-              ElementsAre(Field(&ElementPaint::gradient, Optional(ElementWithId("externalTemplate")))));
+  EXPECT_THAT(
+      classify({"externalHref"}, PaintProperty::Fill).elements,
+      ElementsAre(Field(&ElementPaint::gradient, Optional(ElementWithId("externalTemplate")))));
   EXPECT_THAT(classify({"externalPaint"}, PaintProperty::Fill).elements,
               ElementsAre(Field(&ElementPaint::gradient, testing::Eq(std::nullopt))));
   EXPECT_THAT(reasonFor("pattern"), Optional(PaintReadOnlyReason::UnsupportedPaint));

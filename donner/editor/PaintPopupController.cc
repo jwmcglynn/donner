@@ -52,8 +52,7 @@ std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason) {
   return "This paint cannot be edited.";
 }
 
-std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stops,
-                                   Vector2d size) {
+std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stops, Vector2d size) {
   const std::string width = std::format("{}", size.x);
   const std::string height = std::format("{}", size.y);
   std::string svg = std::format(
@@ -65,9 +64,9 @@ std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stop
       width, height);
   for (const GradientStopDescription& stop : stops) {
     const double opacity = stop.opacity * static_cast<double>(stop.color.a) / 255.0;
-    svg += std::format(R"svg(<stop offset="{}" stop-color="{}" stop-opacity="{}"/>)svg", stop.offset,
-                       css::RGBA::RGB(stop.color.r, stop.color.g, stop.color.b).toHexString(),
-                       opacity);
+    svg += std::format(
+        R"svg(<stop offset="{}" stop-color="{}" stop-opacity="{}"/>)svg", stop.offset,
+        css::RGBA::RGB(stop.color.r, stop.color.g, stop.color.b).toHexString(), opacity);
   }
   svg += std::format(
       R"svg(</linearGradient></defs><rect width="{0}" height="{1}" fill="url(#checker)"/>)svg"
@@ -124,11 +123,9 @@ PaintEditResult PaintPopupController::addStop(EditorApp& app, double offset) {
   if (result == PaintEditResult::Applied && description_.gradient.has_value()) {
     // The new stop goes before the first stop with a greater offset.
     const auto& stops = description_.gradient->stops;
-    selectedStop_ = static_cast<std::size_t>(
-        std::count_if(stops.begin(), stops.end(),
-                      [clamped](const GradientStopDescription& stop) {
-                        return stop.offset <= clamped;
-                      }));
+    selectedStop_ = static_cast<std::size_t>(std::count_if(
+        stops.begin(), stops.end(),
+        [clamped](const GradientStopDescription& stop) { return stop.offset <= clamped; }));
   }
   return result;
 }
