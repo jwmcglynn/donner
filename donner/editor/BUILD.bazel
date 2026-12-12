@@ -1047,8 +1047,7 @@ donner_cc_library(
     ],
 )
 
-# Headless state and actions of the fill and stroke paint popup, shared by the shell and the
-# editor-control server.
+# INVARIANT: The editor-control server must be able to edit paint without an ImGui context.
 donner_cc_library(
     name = "paint_popup_controller",
     srcs = ["PaintPopupController.cc"],

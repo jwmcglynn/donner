@@ -12155,7 +12155,7 @@ TEST(EditorShellTest, StrokeColorPopupEyedropperButtonTargetsStroke) {
   ClickToolbar(window, shell, kWidgetCursor, kStrokeSwatch);
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
   ClickToolbar(window, shell, kWidgetCursor, kStrokeSwatch);
-  // The pick button sits below the paint type row.
+  // INVARIANT: The pointer must land below the paint type row to activate the eyedropper.
   const std::optional<ImVec2> popupButton = CurrentPopupFirstButtonCenter();
   ASSERT_THAT(popupButton, testing::Optional(testing::_));
   const ImVec2 pickButton(popupButton->x, popupButton->y + internal::kPaintTypeButtonSize +
@@ -12399,7 +12399,6 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
   RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
   const auto undoCount = [&] { return app.undoTimeline().entryCount(); };
 
-  // Linear: one undo step, a new gradient from red to white.
   const std::optional<ImVec2> linear = PaintTypeButtonCenter(2);
   ASSERT_THAT(linear, testing::Ne(std::nullopt));
   ClickToolbar(window, shell, kWidgetCursor, *linear);
@@ -12410,14 +12409,12 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
               testing::Eq(PaintKind::LinearGradient));
   RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
 
-  // Click the ramp to add a stop.
   ClickToolbar(window, shell, kWidgetCursor, RampPoint(shell, 0.5, /*markerBand=*/false));
   EXPECT_THAT(undoCount(), testing::Eq(2u));
   EXPECT_THAT(PopupStopOffsets(shell),
               testing::Pointwise(testing::DoubleNear(0.01), {0.0, 0.5, 1.0}));
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).selectedStop(), testing::Optional(1u));
 
-  // Drag the new stop to 75%: one undo step for the whole drag.
   DragInToolbarPopup(window, shell, kWidgetCursor, RampPoint(shell, 0.5, /*markerBand=*/true),
                      RampPoint(shell, 0.75, /*markerBand=*/true));
   EXPECT_THAT(undoCount(), testing::Eq(3u));
@@ -12426,13 +12423,11 @@ TEST(EditorShellTest, PaintPopupEditsAGradientWithOneUndoStepPerGesture) {
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq(kMoveGradientStopLabel)));
 
-  // Drag it off the ramp to remove it.
   const ImVec2 grab = RampPoint(shell, 0.75, /*markerBand=*/true);
   DragInToolbarPopup(window, shell, kWidgetCursor, grab, ImVec2(grab.x, grab.y + 60.0f));
   EXPECT_THAT(undoCount(), testing::Eq(4u));
   EXPECT_THAT(PopupStopOffsets(shell), testing::Pointwise(testing::DoubleNear(0.01), {0.0, 1.0}));
 
-  // Back to solid keeps the first stop's color and removes the unused gradient.
   const std::optional<ImVec2> solid = PaintTypeButtonCenter(1);
   ASSERT_THAT(solid, testing::Ne(std::nullopt));
   ClickToolbar(window, shell, kWidgetCursor, *solid);
@@ -12501,14 +12496,12 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
   app.setSelection(*target);
   const std::string before(document.source());
 
-  // X switches the active target and leaves the document alone.
   DriveGlobalShortcut(shell, {ImGuiKey_X});
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
   DriveGlobalShortcut(shell, {ImGuiKey_X});
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(false));
   EXPECT_THAT(app.canUndo(), testing::Eq(false));
 
-  // `/` sets the active fill to none and removes the gradient it no longer uses.
   DriveGlobalShortcut(shell, {ImGuiKey_Slash});
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq("Set fill to none")));
@@ -12516,13 +12509,11 @@ TEST(EditorShellTest, PaintKeysSwitchSwapDefaultAndClearPaint) {
   EXPECT_THAT(document.querySelector("#g"), testing::Eq(std::nullopt));
   EXPECT_THAT(app.activePaintStyle().fill, testing::Eq("none"));
 
-  // Shift+X swaps fill and stroke.
   DriveGlobalShortcut(shell, {ImGuiKey_X}, /*ctrl=*/false, /*shift=*/true);
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq("Swap fill and stroke")));
   EXPECT_THAT(std::string(*target->getAttribute("style")), testing::HasSubstr("stroke: none"));
 
-  // D restores a white fill and black stroke.
   DriveGlobalShortcut(shell, {ImGuiKey_D});
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
               testing::Optional(testing::Eq("Default fill and stroke")));
@@ -12588,7 +12579,7 @@ RenderWorker& OpenFillPopupBehindAHeldRender(gui::EditorWindow& window, EditorSh
   OpenFillPopupOnTarget(window, shell);
   RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
   EXPECT_TRUE(renderer.isBusy());
-  // Let the popup see the busy renderer, so it defers edits from here on.
+  // INVARIANT: The popup must observe a busy frame before the next edit can be deferred.
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   return renderer;
 }
@@ -12627,7 +12618,6 @@ constexpr std::string_view kGradientAndSolidSvg =
 <rect id="other" x="48" y="4" width="12" height="12" fill="orange"/>
 </svg>)svg";
 
-// An edit that waited for the renderer belongs to the objects it was made on.
 TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenTheSelectionChanges) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12676,7 +12666,6 @@ TEST(EditorShellTest, PaintPopupDropsADeferredEditWhenItCloses) {
   EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
 }
 
-// Discrete edits made while the renderer is busy all run, in order, once it is idle.
 TEST(EditorShellTest, PaintPopupRunsEveryDeferredDiscreteEdit) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12698,8 +12687,6 @@ TEST(EditorShellTest, PaintPopupRunsEveryDeferredDiscreteEdit) {
   EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
 }
 
-// A drag move that waited for the renderer finds its stop among the stops as they are when it
-// runs, including edits the popup has not read yet.
 TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12711,13 +12698,12 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   EditorApp& app = EditorShellTestAccess::App(shell);
   OpenFillPopupOnTarget(window, shell);
 
-  // Grab the red stop at the ramp's left edge.
   const ImVec2 grab = RampPoint(shell, 0.01, /*markerBand=*/true);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
   ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
 
-  // While the renderer is busy, another edit adds a stop before the drag's first move.
+  // INVARIANT: Insert before the first drag move so a stale stop index would move the wrong stop.
   RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
   ASSERT_TRUE(renderer.isBusy());
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.4, true), true);
@@ -12727,7 +12713,6 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.4, true), true);
 
-  // The next move still moves the red stop.
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.9, true), true);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.9, true), false);
   app.flushFrame();
@@ -12736,7 +12721,6 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.9[0-9]*" stop-color="red")"));
 }
 
-// An edit whose flush finds the renderer busy again leaves the later edits queued, not refused.
 TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12746,7 +12730,7 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   EditorApp& app = EditorShellTestAccess::App(shell);
   RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
-  // The first deferred edit adds a stop, and a render starts before its flush.
+  // INVARIANT: Start rendering between applying the first queued edit and flushing it.
   EditorShellTestAccess::RunPaintPopupEdit(
       shell,
       [&] {
@@ -12771,7 +12755,6 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
   EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
 }
 
-// An edit made while older ones still wait runs after them, even on a frame that can edit.
 TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12797,14 +12780,13 @@ TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   ASSERT_THAT(ran, testing::ElementsAre("first"));
 
-  // Later in the same frame, a new edit arrives behind the one still waiting.
+  // INVARIANT: A new edit in this frame must not overtake the queued edit.
   EditorShellTestAccess::RunPaintPopupEdit(shell, [&] { ran.push_back("third"); }, 0);
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   EXPECT_THAT(ran, testing::ElementsAre("first", "second", "third"));
 }
 
-// A ramp press that waited behind a switch to solid paint finds no ramp and does nothing.
 TEST(EditorShellTest, PaintPopupDeferredRampPressAfterASwitchToSolidDoesNothing) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12833,7 +12815,6 @@ constexpr std::string_view kSolidTargetSvg =
 <rect id="target" x="4" y="4" width="40" height="40" fill="orange"/>
 </svg>)svg";
 
-// A color picked after a switch to a gradient was queued does not turn the gradient back solid.
 TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNothing) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12860,7 +12841,6 @@ TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNo
               testing::HasSubstr("fill: url(#target-fill)"));
 }
 
-// A full queue makes room for a discrete edit by dropping a pending slider value.
 TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12884,7 +12864,6 @@ TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
   EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::IsEmpty());
 }
 
-// A discrete edit that still finds no room is refused with a notice, never silently.
 TEST(EditorShellTest, PaintPopupFullQueueRefusesADiscreteEditWithANotice) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12914,20 +12893,18 @@ TEST(EditorShellTest, PaintPopupClosedAfterItsDraggedStopDisappearsLeavesNoGestu
   EditorApp& app = EditorShellTestAccess::App(shell);
   OpenFillPopupOnTarget(window, shell);
 
-  // Grab the last stop, just inside the ramp's right edge, and hold it.
   const ImVec2 grab = RampPoint(shell, 0.99, /*markerBand=*/true);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
   ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
 
-  // Another edit removes the dragged stop.
   ASSERT_THAT(RemoveGradientStop(app, PaintProperty::Fill, 2),
               testing::Eq(PaintEditResult::Applied));
   app.flushFrame();
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
   EXPECT_FALSE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
 
-  // Close the popup with the button still held.
+  // INVARIANT: Keep the button held so closing the popup must end the gesture.
   ImGui::GetIO().AddMouseButtonEvent(0, true);
   ImGui::NewFrame();
   ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
@@ -13033,7 +13010,6 @@ TEST(EditorShellTest, GradientRampKeepsItsLastPreviewUntilTheNextLands) {
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   ASSERT_TRUE(DrawDataContainsTexture(settled));
 
-  // A stop color change needs a new preview; until it lands the ramp shows the last one.
   ASSERT_THAT(SetGradientStopColor(app, PaintProperty::Fill, 1, css::RGBA(0, 0, 0, 255)),
               testing::Eq(PaintEditResult::Applied));
   app.flushFrame();
@@ -13053,7 +13029,7 @@ TEST(EditorShellTest, GradientRampDoesNotRetryAFailedPreview) {
   ASSERT_TRUE(EditorShellTestAccess::GradientRampPreviewInFlight(shell));
   EditorShellTestAccess::FailGradientRampPreview(shell);
 
-  // Drain the lane's own answer to the failed request, then keep drawing the popup.
+  // INVARIANT: Consume the failed request before checking for unintended retries.
   RenderWorker& renderer = EditorShellTestAccess::Renderer(shell);
   ASSERT_TRUE(tests::WaitUntil([&] { return renderer.pollSampleThumbnailResult().has_value(); }));
   for (int frame = 0; frame < 3; ++frame) {

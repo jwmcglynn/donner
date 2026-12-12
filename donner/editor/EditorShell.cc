@@ -5359,7 +5359,7 @@ void EditorShell::setActivePaintNone() {
 bool EditorShell::clearSelectionPaint(bool fill) {
   std::string label = fill ? "Set fill to none" : "Set stroke to none";
   if (app_.document().hasPendingMutations()) {
-    // Queued edits are not applied yet, so the paint cannot be classified; set the style directly.
+    // INVARIANT: Queued edits make the current paint classification stale.
     std::string sourceBefore(app_.document().document().source());
     if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
       app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
@@ -5369,7 +5369,7 @@ bool EditorShell::clearSelectionPaint(bool fill) {
     }
     return true;
   }
-  // Through the paint editing module, so a gradient that loses its last user is removed.
+  // INVARIANT: Removing the last use of a gradient must also remove its definition.
   app_.beginUndoGesture(std::move(label));
   const PaintEditResult result =
       SetPaintType(app_, fill ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
@@ -5513,12 +5513,12 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   const bool fillPopupOpen = renderToolbarPaintPopup(PaintTarget::Fill, paintState.fill);
   const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
   if (!fillPopupOpen && !strokePopupOpen) {
-    // A popup closed mid-gesture, for example by Escape, still records its single undo entry.
+    // INVARIANT: Closing mid-gesture must still commit a single undo entry.
     if (paintPopup_.continuousEditOpen() || paintPopup_.continuousEditDropped() ||
         paintPopup_.draggingStop()) {
       endPaintPopupGestures();
     }
-    // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.
+    // INVARIANT: Deferred edits belong to this popup and must not replay when it reopens.
     deferredPaintPopupEdits_.clear();
     paintPopupNotice_.clear();
     paintPopupReadKey_.reset();
@@ -5633,9 +5633,7 @@ void EditorShell::renderToolbarSlot(const ToolbarSlotDescriptor& slot,
 }
 
 ToolbarIconTextureProvider EditorShell::toolbarIconTextureProvider() {
-  // Toolbar icons are Donner-rendered two-tone SVGs (art/*_icon.svg), uploaded once to a
-  // persistent texture cache. Their black core and white halo match the OS cursors and stay
-  // legible on every button state.
+  // INVARIANT: Preserve both SVG icon tones for contrast on every button background.
   return [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
     const GlTextureCache::ThumbnailTextureView uploaded =
         toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
