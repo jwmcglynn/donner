@@ -791,6 +791,11 @@ private:
   /// Set the active paint target to none for new elements and the selection; refused, with
   /// nothing changed, when the selection's paint is read-only.
   void setActivePaintNone();
+  /// X: switch the active paint target, or with \p swap (Shift+X) swap fill and stroke.
+  void switchOrSwapPaint(bool swap);
+  /// Restore a white fill and black stroke for new elements and the selection; refused, with
+  /// nothing changed, when the selection's paint is read-only.
+  void restoreDefaultPaint();
   /// Set the selection's \p fill or stroke paint to none, removing gradients left unused.
   /// @return False when the paint is read-only and nothing was changed.
   bool clearSelectionPaint(bool fill);

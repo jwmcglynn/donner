@@ -562,14 +562,7 @@ void EditorShell::handlePaintShortcuts() {
     return;
   }
   if (ImGui::IsKeyPressed(ImGuiKey_X, /*repeat=*/false)) {
-    if (!ImGui::GetIO().KeyShift) {
-      setActivePaintTarget(activePaintTarget_ == PaintTarget::Fill ? PaintTarget::Stroke
-                                                                   : PaintTarget::Fill);
-      return;
-    }
-    bool canEditPaint = false;
-    const ToolbarPaintState paintState = currentToolbarPaintState(&canEditPaint);
-    swapToolbarPaint(paintState, canEditPaint);
+    switchOrSwapPaint(ImGui::GetIO().KeyShift);
     return;
   }
   const bool pressedDefault = ImGui::IsKeyPressed(ImGuiKey_D, /*repeat=*/false);
@@ -584,8 +577,23 @@ void EditorShell::handlePaintShortcuts() {
   }
   if (pressedNone) {
     setActivePaintNone();
+  } else {
+    restoreDefaultPaint();
+  }
+}
+
+void EditorShell::switchOrSwapPaint(bool swap) {
+  if (!swap) {
+    setActivePaintTarget(activePaintTarget_ == PaintTarget::Fill ? PaintTarget::Stroke
+                                                                 : PaintTarget::Fill);
     return;
   }
+  bool canEditPaint = false;
+  const ToolbarPaintState paintState = currentToolbarPaintState(&canEditPaint);
+  swapToolbarPaint(paintState, canEditPaint);
+}
+
+void EditorShell::restoreDefaultPaint() {
   const PaintEditResult result =
       paintPopup_.applyDefaultPaint(app_, [this] { flushQueuedMutationAndRefreshOverlay(); });
   if (result == PaintEditResult::ReadOnly) {
