@@ -12820,6 +12820,8 @@ RenderWorker& OpenFillPopupBehindAHeldRender(gui::EditorWindow& window, EditorSh
   OpenFillPopupOnTarget(window, shell);
   RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
   EXPECT_TRUE(renderer.isBusy());
+  // Let the popup see the busy renderer, so it defers edits from here on.
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   return renderer;
 }
 
