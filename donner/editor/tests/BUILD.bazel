@@ -9,6 +9,7 @@ load(
     "donner_cc_library",
     "donner_multi_transitioned_test",
     "libc_compat_deps",
+    core_cc_test = "donner_cc_test",
 )
 load(
     "//donner/editor:editor_product_config.bzl",
@@ -237,21 +238,26 @@ objc_library(
     ],
 )
 
+core_cc_test(
+    name = "editor_frame_scheduling_tests",
+    srcs = ["EditorFrameScheduling_tests.cc"],
+    deps = [
+        "//donner/editor:editor_frame_scheduling",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "editor_shell_tests",
-    visibility = ["//donner/editor/wasm/tests:__pkg__"],
-    # The suite renders at 2x content scale. Under AddressSanitizer its heaviest held-drag cases
-    # take tens of seconds to minutes each, so a shard exceeds the 60 s the implicit "small"
-    # allows while every render is still making progress. Each wait pumps until its condition
-    # holds under the shared hang guard in AsyncTestPolling.h, so this ceiling only has to catch
-    # a hung process.
+    # INVARIANT: Held-drag rendering at 2x content scale can exceed the small-test timeout
+    # under AddressSanitizer while still making progress. AsyncTestPolling.h guards each wait.
     size = "medium",
     srcs = ["EditorShell_tests.cc"],
     opens_gpu_device = True,
     renderer_backend = "geode",
-    # GPU-backed framebuffer cases need short shards; opens_gpu_device keeps local device use
-    # isolated.
+    # INVARIANT: GPU framebuffer cases need short shards to stay within the test timeout.
     shard_count = 8,
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
     deps = [
         ":async_test_polling",
         ":bitmap_golden_compare",

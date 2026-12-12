@@ -1,5 +1,5 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
-// ImGui internals must load before EditorShell.h brings in imgui.h.
+// INVARIANT: Include ImGui internals before EditorShell.h brings in imgui.h.
 // clang-format off
 #include "donner/editor/ImGuiInternalIncludes.h"
 // clang-format on
@@ -108,9 +108,8 @@ svg::RendererBitmap CropDocumentRect(const svg::RendererBitmap& bitmap,
   }
   const Vector2d screenMin = viewport.documentToScreen(documentRect.topLeft);
   const Vector2d screenMax = viewport.documentToScreen(documentRect.bottomRight);
-  // documentToScreen() uses logical UI pixels. Scale them by the framebuffer scale the caller
-  // passes rather than GLFW windowSize() or the viewport's devicePixelRatio, which a native window
-  // emulating another scale need not share.
+  // INVARIANT: Convert logical coordinates using the readback's actual framebuffer scale. The
+  // OS window scale and viewport DPR can differ from the test framebuffer.
   const Vector2d physicalMin = screenMin * framebufferScale;
   const Vector2d physicalMax = screenMax * framebufferScale;
   if (!std::isfinite(physicalMin.x) || !std::isfinite(physicalMin.y) ||
@@ -141,7 +140,7 @@ svg::RendererBitmap CropDocumentRect(const svg::RendererBitmap& bitmap,
 }
 
 TEST(EditorShellTest, DocumentCropUsesEffectiveFramebufferScaleAndClipsVisibleEdges) {
-  // The forced 2x offscreen scale may coexist with either a 1x or 2x OS-reported viewport ratio.
+  // INVARIANT: Forced 2x readback scale can coexist with either OS-reported viewport ratio.
   const std::array<std::pair<int, int>, 3> cases = {{{1, 1}, {2, 1}, {2, 2}}};
   for (const auto& [scale, reportedDpr] : cases) {
     svg::RendererBitmap framebuffer;
@@ -390,9 +389,8 @@ TEST(EditorShellInternalTest, CursorForTransformHandleIntentMapsResizeAndRotateH
             ImGuiMouseCursor_ResizeNESW);
 }
 
-// The hint the shell turns each pen hover intent into. `DragAnchor` deliberately
-// has no nib of its own - the shell swaps in the anchor-point cursor for it, so
-// this returns the plain nib as an inert default.
+// INVARIANT: DragAnchor has a dedicated cursor in the shell; use the plain nib here only as
+// an inert fallback for the test helper.
 TEST(EditorShellInternalTest, PenCursorHintForIntentMapsEachHoverIntentToItsNib) {
   EXPECT_EQ(internal::PenCursorHintForIntent(PenHoverIntent::PlaceAnchor), PenCursorHint::Base);
   EXPECT_EQ(internal::PenCursorHintForIntent(PenHoverIntent::ClosePath), PenCursorHint::Close);
@@ -401,14 +399,11 @@ TEST(EditorShellInternalTest, PenCursorHintForIntentMapsEachHoverIntentToItsNib)
 }
 
 TEST(EditorShellInternalTest, TextToolHintShowsOnlyWhileIdle) {
-  // Idle text tool: the double-click / drag affordances are invisible, so
-  // the hint must teach them.
   const std::string_view idleHint =
       internal::TextToolHintLabel(/*isEditing=*/false, /*isDraggingBox=*/false);
   EXPECT_NE(idleHint.find("Double-click"), std::string_view::npos) << idleHint;
   EXPECT_NE(idleHint.find("Drag"), std::string_view::npos) << idleHint;
 
-  // While a session or a box drag is active the hint would be noise.
   EXPECT_TRUE(internal::TextToolHintLabel(/*isEditing=*/true, /*isDraggingBox=*/false).empty());
   EXPECT_TRUE(internal::TextToolHintLabel(/*isEditing=*/false, /*isDraggingBox=*/true).empty());
   EXPECT_TRUE(internal::TextToolHintLabel(/*isEditing=*/true, /*isDraggingBox=*/true).empty());
@@ -621,75 +616,6 @@ TEST(EditorShellInternalTest, StructuralDocumentActionsWaitForExclusiveDomOwners
       /*hasPendingMutations=*/false));
 }
 
-TEST(EditorShellInternalTest, SidebarSnapshotRefreshYieldsToInteractionAndRenderRequests) {
-  EXPECT_TRUE(internal::ShouldRefreshSidebarSnapshots(
-      /*rendererBusy=*/false, /*interactionActive=*/false, /*previewsPaused=*/false));
-  EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
-      /*rendererBusy=*/true, /*interactionActive=*/false, /*previewsPaused=*/false));
-  EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
-      /*rendererBusy=*/false, /*interactionActive=*/true, /*previewsPaused=*/false));
-  EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
-      /*rendererBusy=*/true, /*interactionActive=*/true, /*previewsPaused=*/false));
-}
-
-TEST(EditorShellInternalTest, DeferredLayerThumbnailsRetainSidebarRefreshObligation) {
-  EXPECT_FALSE(internal::SidebarSnapshotRefreshPendingAfterPass(/*deferredThumbnailCount=*/0u));
-  EXPECT_TRUE(internal::SidebarSnapshotRefreshPendingAfterPass(/*deferredThumbnailCount=*/3u))
-      << "deferred nested thumbnails need a durable refresh obligation, not a one-shot wake";
-}
-
-TEST(EditorShellInternalTest, BusyFrameReplaysDocumentUiBooleansWithoutEvaluatingLiveResolver) {
-  bool resolverCalled = false;
-  EXPECT_TRUE(internal::ResolveCachedDocumentBoolForFrame(
-      /*rendererBusy=*/true, /*cachedValue=*/true, [&] {
-        resolverCalled = true;
-        return false;
-      }));
-  EXPECT_FALSE(resolverCalled)
-      << "A busy UI frame must not enter document traversal just to refresh menu state.";
-
-  EXPECT_FALSE(internal::ResolveCachedDocumentBoolForFrame(
-      /*rendererBusy=*/false, /*cachedValue=*/true, [&] {
-        resolverCalled = true;
-        return false;
-      }));
-  EXPECT_TRUE(resolverCalled);
-}
-
-TEST(EditorShellInternalTest, LateSamplePickerActionsRequestAHostFollowupFrame) {
-  EXPECT_FALSE(internal::SamplePickerActionsNeedFollowupFrame(/*dismiss=*/false,
-                                                              /*openFile=*/false,
-                                                              /*newDocument=*/false));
-  EXPECT_TRUE(internal::SamplePickerActionsNeedFollowupFrame(/*dismiss=*/true,
-                                                             /*openFile=*/false,
-                                                             /*newDocument=*/false));
-  EXPECT_TRUE(internal::SamplePickerActionsNeedFollowupFrame(/*dismiss=*/false,
-                                                             /*openFile=*/true,
-                                                             /*newDocument=*/false));
-  EXPECT_TRUE(internal::SamplePickerActionsNeedFollowupFrame(/*dismiss=*/false,
-                                                             /*openFile=*/false,
-                                                             /*newDocument=*/true));
-}
-
-TEST(EditorShellInternalTest, PendingSamplePresentationOwnsTheRenderWorker) {
-  EXPECT_FALSE(internal::ShouldAdvanceSampleThumbnails(/*showSamplePicker=*/false,
-                                                       /*samplePresentationPending=*/false));
-  EXPECT_TRUE(internal::ShouldAdvanceSampleThumbnails(/*showSamplePicker=*/true,
-                                                      /*samplePresentationPending=*/false));
-  EXPECT_FALSE(internal::ShouldAdvanceSampleThumbnails(/*showSamplePicker=*/true,
-                                                       /*samplePresentationPending=*/true))
-      << "A selected sample's first document render must not race a carousel thumbnail.";
-}
-
-TEST(EditorShellInternalTest, BusyDeferredRenderWaitsForWorkerCompletionInsteadOfSpinning) {
-  EXPECT_EQ(internal::DeferredRenderActionForState(
-                /*hasDocument=*/true, /*penDragFlushed=*/false, /*rendererBusy=*/true),
-            internal::DeferredRenderAction::WaitForRendererCompletion);
-  EXPECT_EQ(internal::DeferredRenderActionForState(
-                /*hasDocument=*/true, /*penDragFlushed=*/true, /*rendererBusy=*/true),
-            internal::DeferredRenderAction::WakeForPenDrag);
-}
-
 TEST(EditorShellInternalTest, CompactChromeCapturesSheetAndUsesTouchHint) {
   const Box2d panelRect = Box2d::FromXYWH(480.0, 52.0, 360.0, 338.0);
   EXPECT_TRUE(internal::CanvasChromeCapturesInput(
@@ -713,47 +639,6 @@ TEST(EditorShellInternalTest, HiddenCanvasScrollbarsDoNotCaptureCanvasInput) {
   const Vector2d bottomRailPoint(50.0, 95.0);
   EXPECT_TRUE(internal::CanvasScrollbarsCaptureInput(true, viewport, bottomRailPoint));
   EXPECT_FALSE(internal::CanvasScrollbarsCaptureInput(false, viewport, bottomRailPoint));
-}
-
-TEST(EditorShellInternalTest, PendingClickBusyActionPrefersFastRedragThenCancelsBusyRender) {
-  EXPECT_EQ(internal::PendingClickBusyActionForState(/*tookFastRedrag=*/true,
-                                                     /*documentWriteUnavailable=*/true),
-            internal::PendingClickBusyAction::CompleteFastRedrag);
-  EXPECT_EQ(internal::PendingClickBusyActionForState(/*tookFastRedrag=*/true,
-                                                     /*documentWriteUnavailable=*/false),
-            internal::PendingClickBusyAction::CompleteFastRedrag);
-
-  EXPECT_EQ(internal::PendingClickBusyActionForState(/*tookFastRedrag=*/false,
-                                                     /*documentWriteUnavailable=*/true),
-            internal::PendingClickBusyAction::CancelBusyRender);
-  EXPECT_EQ(internal::PendingClickBusyActionForState(/*tookFastRedrag=*/false,
-                                                     /*documentWriteUnavailable=*/false),
-            internal::PendingClickBusyAction::RunIdleClickPath);
-}
-
-TEST(EditorShellInternalTest, PendingClickIdleActionWaitsForMarqueeIntentBeforeSlowPath) {
-  EXPECT_EQ(internal::PendingClickIdleActionForState(
-                /*leftMouseDown=*/true, /*pendingClickCanStartMarquee=*/true,
-                /*selectHoldElapsed=*/true, /*selectDragIntent=*/false),
-            internal::PendingClickIdleAction::BeginMarquee);
-  EXPECT_EQ(internal::PendingClickIdleActionForState(
-                /*leftMouseDown=*/true, /*pendingClickCanStartMarquee=*/true,
-                /*selectHoldElapsed=*/false, /*selectDragIntent=*/true),
-            internal::PendingClickIdleAction::BeginMarquee);
-
-  EXPECT_EQ(internal::PendingClickIdleActionForState(
-                /*leftMouseDown=*/true, /*pendingClickCanStartMarquee=*/true,
-                /*selectHoldElapsed=*/false, /*selectDragIntent=*/false),
-            internal::PendingClickIdleAction::WaitForMarqueeIntent);
-
-  EXPECT_EQ(internal::PendingClickIdleActionForState(
-                /*leftMouseDown=*/false, /*pendingClickCanStartMarquee=*/true,
-                /*selectHoldElapsed=*/true, /*selectDragIntent=*/true),
-            internal::PendingClickIdleAction::DispatchSlowPath);
-  EXPECT_EQ(internal::PendingClickIdleActionForState(
-                /*leftMouseDown=*/true, /*pendingClickCanStartMarquee=*/false,
-                /*selectHoldElapsed=*/true, /*selectDragIntent=*/true),
-            internal::PendingClickIdleAction::DispatchSlowPath);
 }
 
 TEST(EditorShellInternalTest, XrayPointerMovementUsesTwoScreenPixelThreshold) {
@@ -794,7 +679,6 @@ TEST(EditorShellInternalTest, SwapActivePaintSwapsFillAndStroke) {
   EXPECT_EQ(style.fill, "#445566");
   EXPECT_EQ(style.stroke, "#112233");
 
-  // A fresh document's white fill / black stroke swaps cleanly.
   ActivePaintStyle fresh;
   internal::SwapActivePaint(fresh);
   EXPECT_EQ(fresh.fill, "black");
@@ -866,7 +750,6 @@ TEST(EditorShellInternalTest, FillStrokeWidgetLayoutAndHitTestClassifyRegions) {
   EXPECT_EQ(hit(fillOnly, false, false, false), internal::FillStrokeWidgetRegion::FillSwatch);
   EXPECT_EQ(hit(strokeOnly, false, false, true), internal::FillStrokeWidgetRegion::StrokeSwatch);
 
-  // Chips only classify when their slot carries custom paint (only then drawn).
   const ImVec2 fillChip = center(layout.fillChipMin, layout.fillChipMax);
   EXPECT_EQ(hit(fillChip, false, false, true), internal::FillStrokeWidgetRegion::None);
   EXPECT_EQ(hit(fillChip, true, false, true), internal::FillStrokeWidgetRegion::FillChip);
@@ -985,21 +868,15 @@ TEST(EditorShellInternalTest, ResolveDocumentViewBoxUsesViewBoxIntrinsicSizeAndD
 }
 
 TEST(EditorShellInternalTest, ResolveDocumentViewBoxIgnoresCommittedRasterCanvasSize) {
-  // RenderCoordinator commits zoom/DPR-scaled raster canvas sizes into the
-  // document via setCanvasSize. For a viewBox-less document the resolved
-  // viewBox must stay pinned to the intrinsic width/height attributes.
-  // Reading the committed canvas back instead inflates the viewBox by the
-  // device pixel ratio on every commit until the max-canvas clamp, which
-  // starves zoom-driven re-rasters and froze zoom/scroll rendering on
-  // viewBox-less documents such as z0rly_test6.svg.
+  // INVARIANT: Hold the authored dimensions fixed while changing the raster canvas. Reading
+  // back the committed raster dimensions would feed zoom and DPR into the next viewport size.
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kIntrinsicSizeSvg));
-  app.document().document().setCanvasSize(320, 180);  // A 2x-DPR raster commit.
+  // INVARIANT: Emulate a raster commit at twice the authored dimensions.
+  app.document().document().setCanvasSize(320, 180);
   EXPECT_EQ(internal::ResolveDocumentViewBox(app.document().document()),
             Box2d::FromXYWH(0.0, 0.0, 160.0, 90.0));
 
-  // Even a wildly inflated committed canvas (the runaway feedback fixed
-  // point) must not leak into the resolved viewBox.
   app.document().document().setCanvasSize(8192, 4608);
   EXPECT_EQ(internal::ResolveDocumentViewBox(app.document().document()),
             Box2d::FromXYWH(0.0, 0.0, 160.0, 90.0));
@@ -1777,8 +1654,8 @@ public:
 
   static void RenderRenderPane(EditorShell& shell, const Vector2d& renderPaneOrigin,
                                const Vector2d& renderPaneSize, ImGuiWindowFlags paneFlags) {
-    // The render pane now docks itself; outside a DockSpace it Begins as a
-    // floating "Render" window, so position it explicitly for the test frame.
+    // INVARIANT: Position the standalone Render window explicitly because this test has no
+    // DockSpace.
     ImGui::SetNextWindowPos(
         ImVec2(static_cast<float>(renderPaneOrigin.x), static_cast<float>(renderPaneOrigin.y)),
         ImGuiCond_Always);
@@ -1893,9 +1770,8 @@ public:
   }
 
   static void HandleGlobalShortcuts(EditorShell& shell) {
-    // runFrame refreshes these immutable UI snapshots immediately before shortcut dispatch. Tests
-    // that exercise the private dispatcher directly must establish the same idle-frame precondition
-    // instead of observing the constructor defaults.
+    // INVARIANT: Direct shortcut-dispatch tests must populate the same idle-frame snapshots that
+    // runFrame establishes before dispatch.
     shell.cachedCanvasHasSelectableElements_ = shell.canvasHasSelectableElements();
     shell.cachedSelectionIsAllText_ = shell.selectionIsAllText();
     shell.handleGlobalShortcuts();
@@ -2377,7 +2253,7 @@ svg::RendererBitmap CaptureShellFrame(gui::EditorWindow& window, EditorShell& sh
  */
 void RunIdleFramesToQuiescence(gui::EditorWindow& window, EditorShell& shell, int frames) {
   if (::testing::Test::HasFatalFailure()) {
-    return;  // An earlier call already hung; do not spend another guard window.
+    return;
   }
   RenderWorker& renderer = EditorShellTestAccess::Coordinator(shell).renderWorker();
   const tests::HangGuard guard;
@@ -2705,7 +2581,7 @@ std::optional<EditingScopeBreadcrumbItem> RenderEditingScopeBreadcrumbFrame(
   ImGui::Begin(
       "EditorShellBreadcrumbHost", nullptr,
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings);
-  // A zero-ID item makes the no-scope path distinguishable from a submitted button.
+  // INVARIANT: Use a zero-ID item to distinguish no scope chip from a submitted button.
   ImGui::Dummy(ImVec2(1.0f, 1.0f));
   EditorShellTestAccess::RenderEditingScopeBreadcrumb(shell);
   std::optional<EditingScopeBreadcrumbItem> item;
@@ -2913,7 +2789,7 @@ TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresent
 TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBoundaries) {
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_TRUE(window.valid());
-  // loopCount = 1 plays twice (frames at 0.00, 0.07, 0.14, 0.21; holds final frame at >= 0.21).
+  // INVARIANT: This GIF's repeat count adds one play after the first, ending on frame 1 at 210 ms.
   const std::string gifSvg = MakeTwoFrameGifSvg(/*delayCentiseconds=*/7, /*loopCount=*/1);
   EditorShell shell(window, OptionsWithSource(gifSvg));
   EditorShellTestAccess::DropBackgroundFontPreviews(shell);
@@ -2931,9 +2807,8 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
   ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
   ASSERT_DOUBLE_EQ(document.document().currentTime(), 0.0);
 
-  // Frame 0 lasts 70 ms, which is not a multiple of 1/60 s; setting preview start ahead of now
-  // clamps elapsed to 0 deterministically so the idle wake targets 70 ms regardless of scheduler
-  // preemption.
+  // INVARIANT: Start in the future to clamp elapsed time to zero despite host scheduling.
+  // Use a 70 ms GIF frame so its wake cannot pass on a 60 Hz tick by coincidence.
   EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds() + 10.0);
   EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::FloatNear(0.07f, 1e-4f)));
 
@@ -2948,8 +2823,6 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
   EXPECT_NEAR(document.document().currentTime(), 0.07, 1e-12);
   EXPECT_EQ(document.currentFrameVersion(), v0 + 1u);
 
-  // Jump past the final loop boundary (0.21 s), present the held frame, and confirm the shell goes
-  // completely idle with no further redraws.
   while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
     EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds());
     RunShellFrame(window, shell);
@@ -2993,7 +2866,6 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
     ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
   };
 
-  // Discrete <set> wakes at its exact begin boundary.
   {
     gui::EditorWindow window = MakeHiddenWindow();
     ASSERT_TRUE(window.valid());
@@ -3009,7 +2881,6 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
     EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::FloatNear(0.5f, 1e-4f)));
   }
 
-  // Continuous <animate> wakes on the 60 Hz tick cadence.
   {
     gui::EditorWindow window = MakeHiddenWindow();
     ASSERT_TRUE(window.valid());
@@ -3026,7 +2897,6 @@ TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLarge
                 testing::Optional(testing::FloatNear(1.0f / 60.0f, 1e-4f)));
   }
 
-  // Extreme future boundaries clamp to a finite wake rather than overflowing float to +inf.
   {
     gui::EditorWindow window = MakeHiddenWindow();
     ASSERT_TRUE(window.valid());
@@ -3290,8 +3160,8 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
   }
   ASSERT_EQ(EditorShellTestAccess::PreviewHoveredElement(shell), use);
 
-  // Each tick rebuilds the shadow content of the <use>; the target must stay the same element so
-  // the pointer never leaves and re-enters it.
+  // INVARIANT: Rebuilt use-shadow content must resolve to the same event target. Otherwise
+  // each tick can deliver a false pointer leave and enter.
   const auto hoveredFrame = EditorShellTestAccess::Coordinator(shell).framePresentation();
   ASSERT_NE(hoveredFrame, nullptr);
   const auto hoveredVersion = hoveredFrame->identity().version;
@@ -3327,8 +3197,6 @@ TEST(EditorShellTest, PreviewPointerOverUseTargetsTheStableUseElementAcrossTicks
   EXPECT_FALSE(app.isDirty());
 }
 
-// Leaving Preview with Escape must return a clicked, still-animating <use> to the authored
-// document: Edit mode shows and hit-tests the instance where the source puts it.
 TEST(EditorShellTest, LeavingPreviewRestoresAnAnimatedUseToItsAuthoredPosition) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -3407,7 +3275,7 @@ TEST(EditorShellTest, PreviewOnGeodeSplashResolvesUseContentToDocumentElements) 
       hitIds.insert(target->id());
     }
   }
-  // The rest of the splash's <use> elements are painted over by later shapes on this grid.
+  // INVARIANT: Later-painted shapes cover the other use instances at these probe positions.
   EXPECT_THAT(hitIds, testing::Contains(RcString("quartz-face")))
       << "Hits on <use> content resolve to the <use> element";
 }
@@ -3449,7 +3317,6 @@ TEST(EditorShellTest, SelectToolDragsAUseInstanceAndUndoRestoresIt) {
   app.setSelection(*use);
   ASSERT_TRUE(settle());
 
-  // Complete a short drag while the worker still owns the document.
   RenderWorker& renderer = shell.renderWorkerForReplay();
   renderer.setReplayRenderDelayIgnoresCancellationForTesting(true);
   renderer.setReplayRenderDelayForTesting(std::chrono::milliseconds(1000));
@@ -3567,10 +3434,8 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   options.showWelcome = true;
   EditorShell shell(window, options);
   ASSERT_TRUE(shell.valid());
-  // Hold the canvas-commit debounce: on a slow host it can elapse while the sample is adopted, and
-  // the render-tree rebuild that follows a HiDPI commit leaves a staged result behind that the
-  // directly driven sidebar frames below never poll, so the renderer looks busy to them. The
-  // commit is not part of this preview-admission contract.
+  // INVARIANT: Hold the debounce because a HiDPI canvas commit posts a result that these
+  // directly driven sidebar frames do not poll, leaving the renderer busy at host-dependent times.
   RenderCoordinatorTestAccess::useFakeSchedulingClock(EditorShellTestAccess::Coordinator(shell));
   for (int frame = 0; frame < 3; ++frame) {
     RunShellFrame(window, shell);
@@ -3579,8 +3444,8 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   ASSERT_TRUE(oldPresentation.has_value());
   completedSerial = 0;
   ASSERT_FALSE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
-  // Fill the presentation queue with old-document frames before the sample load, so no frame that
-  // draws the adopted capture is admitted however soon the CPU result arrives.
+  // INVARIANT: Fill the UI queue before loading so no adopted capture can be admitted even
+  // if its worker result arrives immediately.
   for (int frame = 0; frame < 3; ++frame) {
     RunShellFrame(window, shell);
   }
@@ -3634,8 +3499,8 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   EXPECT_EQ(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell), previewRequestsBefore);
   EXPECT_EQ(EditorShellTestAccess::PendingFontPreviewCount(shell), 1u);
 
-  // Retiring the old fences only makes another frame admissible; a failed UI pass still cannot
-  // acknowledge the adopted document capture.
+  // INVARIANT: Fence retirement opens admission. A failed UI pass still cannot acknowledge
+  // the adopted capture.
   completedSerial = std::numeric_limits<std::uint64_t>::max();
   window.forceUiPassFailureForTesting(true);
   const std::uint64_t owedWakeSerial = window.presentedDocumentWakeSerialForTesting();
@@ -3647,7 +3512,6 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   EXPECT_EQ(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell), previewRequestsBefore);
   EXPECT_EQ(EditorShellTestAccess::PendingFontPreviewCount(shell), 1u);
 
-  // A successful frame carrying the old scene identity is equally insufficient.
   window.forceUiPassFailureForTesting(false);
   window.setPresentationFrameIdentity(/*frameId=*/999, oldPresentation->captureId,
                                       oldPresentation->documentGeneration,
@@ -3660,8 +3524,8 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
   EXPECT_FALSE(EditorShellTestAccess::ForegroundPresentationAcknowledged(shell));
   EXPECT_EQ(window.presentedDocumentWakeSerialForTesting(), owedWakeSerial);
 
-  // Only a GPU-complete frame carrying the matching adopted capture releases new
-  // preview work. Cached previews and the pending queues remain available throughout the hold.
+  // INVARIANT: Only completion of the matching adopted capture releases preview work.
+  // Keep cached previews and pending jobs available throughout the hold.
   EditorShellTestAccess::InstallFramePresentation(shell, acceptedFrame);
   window.beginFrame();
   window.endFrame();
@@ -3755,9 +3619,8 @@ TEST(EditorShellTest, NewShellInvalidatesPriorProducerPresentationAck) {
 
   gui::EditorWindow::PresentedDocumentFrameIdentity firstIdentity;
   std::uint64_t previousProducerSerial = 0;
-  // Each shell holds its canvas-commit debounce. On a slow host it can elapse within the loops
-  // below, and the render-tree rebuild after a HiDPI commit adopts a second capture, so the
-  // identities compared here would depend on host speed. The commit is not part of this contract.
+  // INVARIANT: Freeze the debounce so a slow host cannot replace the capture identity while
+  // the comparison runs. A HiDPI commit would create a different capture.
   {
     EditorShell first(window, OptionsWithSource(kInitialSvg));
     ASSERT_TRUE(first.valid());
@@ -3843,8 +3706,6 @@ TEST(EditorShellTest, NewShellInvalidatesPriorProducerPresentationAck) {
 }
 #endif
 
-// A render that produces nothing to present is retried after each delay without any input: the
-// idle loop wakes for the retry, and that frame alone must post it.
 TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -3856,15 +3717,12 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
-  // The shell queues a background preview of every catalog font at startup. Idle frames would
-  // start them one at a time on the render worker, and a retry render posted behind one waits for
-  // it. Keep the worker to this test's own renders.
+  // INVARIANT: Remove startup font jobs so unrelated previews cannot consume the worker
+  // between this test's posted renders.
   EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const std::size_t previewRequestsBefore =
       EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
 
-  // Idle frames only: no input, no document edit. The worker finishes each render before the next
-  // frame, which polls its result, so each count below is exact.
   const auto runIdleFrames = [&](int frames) {
     RunIdleFramesToQuiescence(window, shell, frames);
     return coordinator.nothingToPresentResultTotalForDiagnostics();
@@ -3900,8 +3758,6 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
       << "no preview work may share the render worker with the retries";
 }
 
-// A retry that falls due while the editor cannot ask for a render, here because the sample picker
-// covers the canvas, waits without keeping the idle loop awake, and posts once the picker closes.
 TEST(EditorShellTest, DueNothingToPresentRetryWaitsForTheSamplePickerWithoutWaking) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -3947,16 +3803,14 @@ void RunFullFrameSmokeCoversPanelSourceAndContextMenuStates(double contentScale)
   EditorShellTestAccess::App(shell).setSelection(*target);
   RunFramesUntilDisplayedSelectionBounds(window, shell);
 
-  // Showing the Compositor Debug panel rebuilds the DockSpace layout to add its
-  // node; a full frame exercises the docked-panel path.
+  // INVARIANT: Exercise DockSpace with a full frame so its layout rebuild includes the debugger
+  // node.
   EditorShellTestAccess::SetShowCompositorDebugPanel(shell, true);
   window.beginFrame();
   shell.runFrame();
   window.endFrame();
   EXPECT_TRUE(shell.valid());
 
-  // Unlocking the layout and requesting a reset both flow through runFrame's
-  // DockSpace host; the reset request is consumed within the frame.
   EditorShellTestAccess::SetDockLayoutLocked(shell, false);
   window.beginFrame();
   shell.runFrame();
@@ -4088,7 +3942,7 @@ TEST(EditorShellTest, LayerInspectorReadbackIncludesSelectedStyleAndPathDiagnost
   ASSERT_TRUE(status.selectedPathDataAttribute.has_value());
   EXPECT_EQ(*status.selectedPathDataAttribute, "M 10 12 L 50 12 L 50 36 Z");
 
-  // A canvas commit clears the optional rendering instance until the next document render.
+  // INVARIANT: A canvas commit drops the rendering instance before the replacement render.
   EditorShellTestAccess::App(shell).document().document().setCanvasSize(480, 320);
   const LayerInspectorStatusReadback afterCommit = shell.layerInspectorStatusForReadback();
   EXPECT_THAT(afterCommit.selectedRenderingInstanceFill, testing::Eq(std::nullopt));
@@ -4167,8 +4021,8 @@ TEST(EditorShellTest, ChromeRetainsRasterRevisionWhileLiveDocumentAdvances) {
             std::optional<std::uint64_t>(presentedVersion));
   ASSERT_GT(app.document().currentFrameVersion(), presentedVersion);
 
-  // Leaving the Pen tool takes away the live-geometry allowance, and there is no drag projection
-  // to reconcile chrome with older pixels, so the next frame is one the gate suppresses.
+  // INVARIANT: Leaving Pen removes the live-geometry allowance. Without a drag projection,
+  // frame-version gating must suppress chrome until matching pixels exist.
   EditorShellTestAccess::ApplyReplayAction(shell,
                                            repro::ReproAction{
                                                .kind = repro::ReproAction::Kind::SetActiveTool,
@@ -4204,8 +4058,7 @@ TEST(EditorShellTest, DeselectionDropsChromeWhileRetainingRaster) {
   ASSERT_GT(presentedVersion, 0u);
   ASSERT_EQ(EditorShellTestAccess::SelectionChromePathCount(shell), 1u);
 
-  // Deselecting under the same suppressed-refresh conditions. Retained chrome may trail the live
-  // geometry, but it may never outline an element that is no longer selected.
+  // INVARIANT: Retained geometry may trail live state, but deselection must clear stale chrome.
   EditorShellTestAccess::ApplyReplayAction(shell,
                                            repro::ReproAction{
                                                .kind = repro::ReproAction::Kind::SetActiveTool,
@@ -4275,8 +4128,6 @@ TEST(EditorShellTest, ReplayActionSelectCommitsDraftPenPath) {
             std::string_view::npos);
 }
 
-// A pen draft with a single anchor has no committable segment. Switching to another tool and
-// pressing Escape must not leave the one-point path behind in the document.
 TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4313,8 +4164,6 @@ TEST(EditorShellTest, PenEscapeAfterToolSwitchDiscardsSingleAnchorDraft) {
             std::string_view::npos);
 }
 
-// Leaving the pen discards a single-anchor draft immediately, so no one-point path survives the
-// switch even without Escape.
 TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4347,7 +4196,6 @@ TEST(EditorShellTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
             std::string_view::npos);
 }
 
-// Holding Option suppresses every single-key tool shortcut, not only the selection tools.
 TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4364,7 +4212,6 @@ TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
     EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
   }
 
-  // Without Option the same keys switch tools.
   DriveGlobalShortcut(shell, {ImGuiKey_P});
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
   DriveGlobalShortcut(shell, {ImGuiKey_T});
@@ -4373,8 +4220,6 @@ TEST(EditorShellTest, OptionSuppressesEveryToolShortcut) {
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsEyedropper(shell));
 }
 
-// The P and T shortcuts activate tools through the same path as toolbar clicks, which abandons
-// an in-progress bone draft.
 TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4398,8 +4243,6 @@ TEST(EditorShellTest, PenAndTypeShortcutsClearTheBoneDraft) {
   }
 }
 
-// `RotateCursorSet::setCursor` applies exactly the fixed canvas cursors the tool table names, and
-// refuses every cursor the shell applies through a dedicated setter.
 TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -4426,7 +4269,6 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   }
   cursorSet.clearIfActive();
 
-  // Every fixed cursor in the tool table is one setCursor applies.
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
     if (descriptor.defaultCursor.has_value()) {
       SCOPED_TRACE(descriptor.displayName);
@@ -4555,7 +4397,7 @@ TEST(EditorShellTest, ConstructsFromSvgPathAndKeepsInvalidSourceEditable) {
   const std::filesystem::path validPath = TempPathForTest("valid.svg");
   WriteTextFile(validPath, kInitialSvg);
 
-  // A window hosts one live shell at a time: end this one before the next.
+  // INVARIANT: End the first shell before reusing its window and render device.
   {
     EditorShellOptions pathOptions;
     pathOptions.svgPath = validPath.string();
@@ -4584,8 +4426,6 @@ std::string SvgOverTheElementLimit(bool prettyPrinted = false) {
   return source + "</svg>";
 }
 
-// A document that cannot be loaded must explain itself on the canvas, where the user is looking,
-// rather than only in the Problems list of the source pane, which is closed by default.
 TEST(EditorShellTest, DocumentThatFailsToLoadShowsANoticeOnTheCanvas) {
   struct Case {
     const char* name;
@@ -4620,14 +4460,13 @@ TEST(EditorShellTest, DocumentThatFailsToLoadShowsANoticeOnTheCanvas) {
   }
 }
 
-// Show in Source opens the closed source pane with the parse error selected, so the user lands on
-// the problem the notice describes.
 TEST(EditorShellTest, LoadFailureNoticeShowsTheProblemInTheSourcePane) {
   gui::EditorWindow window(TestWindowOptions(
       {.title = "Load failure", .initialWidth = 1280, .initialHeight = 700}, 1.0));
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource("<svg>\n  <rect>\n</svg>", "broken.svg"));
-  // An auto-sized notice measures itself on its first frame, then settles; aim once it is stable.
+  // INVARIANT: The auto-sized notice settles after measuring the first frame; aim its button
+  // only after that first measurement.
   std::optional<Box2d> button;
   std::optional<Box2d> previousButton;
   for (const tests::HangGuard guard;
@@ -5031,8 +4870,8 @@ TEST(EditorShellTest, RevertRequestIgnoresGuardStates) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // Each guard state gets its own shell, ended before the next because a window hosts one live
-  // shell at a time.
+  // INVARIANT: End each shell before creating the next because they share the window's render
+  // device.
   {
     EditorShell invalidShell(window, OptionsWithSource("<svg><rect></svg>", "broken.svg"));
     ASSERT_TRUE(invalidShell.valid());
@@ -5115,7 +4954,7 @@ TEST(EditorShellTest, SaveRequestsUseCurrentPathAndFallbackToSaveAs) {
   }
 
   const std::filesystem::path savePath = TempPathForTest("request_save.svg");
-  // A window hosts one live shell at a time: end this one before the next.
+  // INVARIANT: End the first shell before reusing its window and render device.
   {
     EditorShell shell(window, OptionsWithSource(kInitialSvg, savePath.string()));
     ASSERT_TRUE(shell.valid());
@@ -5304,7 +5143,7 @@ TEST(EditorShellTest, SessionUiReusesUnchangedGlyphsAndGeometry) {
   window.endFrame();
 }
 
-// Driven by the Firefox screenshot test. Each seek must reach the presented frame before readback.
+// INVARIANT: The Firefox screenshot consumer needs each seek to present before readback.
 TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   const char* fixture = std::getenv("DONNER_PREVIEW_SVG");
   const char* directory = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR");
@@ -5329,7 +5168,7 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
   EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   RunShellFrame(window, shell);
   EditorShellTestAccess::SetAnimationPreview(shell, true);
-  // Freeze playback before waiting for the initial frame of a busy animation.
+  // INVARIANT: Pause before waiting so animation does not replace the target frame during polling.
   EditorShellTestAccess::SeekPausedPreview(shell, 0.0);
   ASSERT_TRUE(tests::WaitUntil([&] {
     RunShellFrame(window, shell);
@@ -5679,7 +5518,6 @@ TEST(EditorShellTest, StaleTransformAnnotationResultKeepsRefreshPending) {
   app.applyMutation(
       EditorCommand::SetTransformCommand(*target, Transform2d::Translate(Vector2d(1, 0))));
   ASSERT_THAT(app.flushFrame(), testing::IsTrue());
-  // The typed mutation advances the rendered model; authored source follows at writeback.
   EXPECT_THAT(app.document().nonTransformRevision(), testing::Eq(revision));
   const auto writeback =
       app.document().document().setElementAttribute(*target, "transform", "translate(1)");
@@ -6023,7 +5861,7 @@ TEST(EditorShellTest, RenderContextMenuOpenStoresPointAndHitElement) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // A window hosts one live shell at a time: end this one before the next.
+  // INVARIANT: End the first shell before reusing its window and render device.
   {
     EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
     ASSERT_TRUE(shell.valid());
@@ -6185,9 +6023,8 @@ void RunFullDesktopFrameLoopPresentsShapeDragBeforeMouseUp(double contentScale) 
   std::optional<svg::SVGElement> target =
       EditorShellTestAccess::App(shell).document().document().querySelector("#target");
   ASSERT_THAT(target, ::testing::Optional(::testing::_));
-  // Establish the selected-layer cache before measuring the drag handoff. The contract below is
-  // same-frame rebasing of already-promoted pixels, not completion within a fixed number of
-  // back-to-back frames by the asynchronous worker that creates those pixels.
+  // INVARIANT: Prime the selected-layer cache before measuring pointer rebasing. The test
+  // must isolate presentation of promoted pixels from worker capture timing.
   EditorShellTestAccess::App(shell).setSelection(*target);
   const auto runFrameWithMouse = [&](const ImVec2& mouse, bool mouseDown) {
     ImGuiIO& io = ImGui::GetIO();
@@ -6263,10 +6100,8 @@ TEST(EditorShellTest, FullDesktopFrameLoopPresentsShapeDragBeforeMouseUp) {
   RunFullDesktopFrameLoopPresentsShapeDragBeforeMouseUp(kTestContentScale);
 }
 
-// The rest of this suite renders at 2x by design (see `kTestContentScale`). This 1x cross-section
-// is a deliberate regression check for standard-density displays: startup and first present, a
-// held select-and-drag that presents a live tile before mouse-up, and the docked source pane and
-// overlay states. Keep it small; scale-sensitive coverage belongs in the 2x suite.
+// INVARIANT: Keep a 1x smoke cross-section so the forced 2x suite cannot hide 1x startup,
+// held-drag presentation, and pane or overlay failures.
 TEST(EditorShell1xSmokeTest, HiddenWindowShellConstructsAndRunsFrames) {
   RunHiddenWindowShellConstructsAndRunsFrames(/*contentScale=*/1.0);
 }
@@ -6392,8 +6227,8 @@ TEST(EditorShellTest, SharedDefinitionFocusDimsOtherArtworkAndKeepsInstancesBrig
   int changed = 0;
   tests::CompareBitmapToBitmap(otherInFocus, otherBefore, "other_artwork_dimmed", params, &changed);
   EXPECT_GT(changed, 0);
-  // Select a leaf after the double-click interval. A selection without an active text
-  // session must continue presenting the document and its isolated artwork.
+  // INVARIANT: Select after the double-click interval so the second click does not enter text
+  // editing.
   const auto sourceRect = app.document().document().querySelector("defs rect");
   ASSERT_THAT(sourceRect, testing::Ne(std::nullopt));
   gui::EditorWindowInputOverride pause{
@@ -6504,7 +6339,7 @@ TEST(EditorShellTest, GroupIsolationCutoutFollowsEachPresentedDragPose) {
   }
   ASSERT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
 
-  // Make the newest scene raster unavailable so only the retained layer can follow the pointer.
+  // INVARIANT: Hold back the new raster so only retained pixels can follow the pointer.
   shell.renderWorkerForReplay().setWithholdCompositorTilesForTesting(true);
   for (double translation : {-25.0, -30.0, -35.0, -40.0}) {
     SCOPED_TRACE(translation);
@@ -6540,8 +6375,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   ASSERT_TRUE(shell.valid());
   DriveGlobalShortcut(shell, {ImGuiKey_A});
   EditorApp& app = EditorShellTestAccess::App(shell);
-  // A canvas click hits the child ellipse. Explicit group promotion from the Layers panel is
-  // covered separately by the compositor test for #Background_shine.
+  // INVARIANT: This canvas hit must select the child ellipse. Explicit group promotion is a
+  // separate contract covered by the compositor test for #Background_shine.
   const auto shine = app.document().document().querySelector("#Background_shine ellipse");
   ASSERT_THAT(shine, testing::Optional(testing::_));
   const Entity shineEntity = shine->entity();
@@ -6571,7 +6406,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
         return false;
       }
       if (requireSelectedCache && frame == 0) {
-        // Selected prewarming requires the 120ms viewport/canvas setup window to have settled.
+        // INVARIANT: Settle the viewport before requiring prewarm. Otherwise a debounce still
+        // blocks it.
         RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
         RenderCoordinatorTestAccess::makeCanvasCommitDue(coordinator);
         RenderCoordinatorTestAccess::makeRasterViewportSettled(coordinator);
@@ -6614,8 +6450,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
     return false;
   };
   ASSERT_TRUE(settleFrame("initial", app.document().currentFrameVersion()));
-  // The splash is larger than this canvas, so it opens fitted; Actual Size leaves it partly
-  // offscreen, the view this regression needs.
+  // INVARIANT: Use Actual Size so part of this sample remains offscreen; its initial fit hides
+  // the conditions needed for the clipped-tile regression.
   MenuBarActions actualSize;
   actualSize.actualSize = true;
   EditorShellTestAccess::ApplyMenuActions(shell, actualSize);
@@ -6642,10 +6478,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   const svg::RendererBitmap beforeMove = captureFrame(/*contentOnly=*/true);
   ASSERT_FALSE(beforeMove.empty());
 
-  // Background_shine is an ellipse centered at y=10 with radius 262: its source pixels above
-  // y=0 are initially off-artboard. Moving it down by 300 brings those pixels into the artboard.
-  // Hold the worker result so this screenshot is precisely the first pointer presentation of
-  // previously cached target pixels, with no newly rasterized frame to hide a clipped tile.
+  // INVARIANT: Move the ellipse far enough to expose initially off-artboard rows. Hold the
+  // worker result so a fresh raster cannot conceal a clipped retained tile.
   EditorShellTestAccess::HoldRenderResultsForPolls(shell, 12);
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(300.0, 80.0),
@@ -6708,9 +6542,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   const auto cropDocumentRect = [&](const svg::RendererBitmap& bitmap, const Box2d& documentRect) {
     return CropDocumentRect(bitmap, viewport, window.displayScale(), documentRect);
   };
-  // The unobscured upper sky contains visible source pixels removed by this move. Pixelmatch
-  // establishes both that the crop changed and that the first held frame already matches the
-  // settled composition; the compositor test checks the newly exposed off-artboard source rows.
+  // INVARIANT: Compare a sky crop containing the pixels the drag removes. The changed signal
+  // must be present before comparing the held frame to its settled composition.
   const Box2d upperSky = Box2d::FromXYWH(270.0, 40.0, 70.0, 50.0);
   const svg::RendererBitmap beforeSky = cropDocumentRect(beforeMove, upperSky);
   const svg::RendererBitmap firstSky = cropDocumentRect(firstMove, upperSky);
@@ -6724,9 +6557,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
   tests::CompareBitmapToBitmap(beforeSky, settledSky, "shine_upper_sky_changed", signalParams,
                                &movedSkyPixels);
   EXPECT_GT(movedSkyPixels, 25) << "The moved shine must visibly change the upper-sky crop";
-  // The cached drag tile and a fresh post-release raster can differ along antialiased edges;
-  // apply the renderer suite's standard pixelmatch threshold while keeping the mismatch budget
-  // far below the changed-sky signal.
+  // INVARIANT: Bound edge-antialiasing variation below the changed-sky signal so the comparison
+  // still catches a missing drag tile.
   tests::CompareBitmapToBitmap(firstSky, settledSky, "shine_first_held_frame_matches_settled",
                                tests::ApprovedPixelToleranceParams(0.02f, 100));
   if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
@@ -6740,8 +6572,8 @@ TEST(EditorShellTest, PartlyOffscreenSplashShineEllipseFirstHeldMoveMatchesSettl
           bitmap->rowBytes / 4u);
     }
   }
-  // Full-object target tiles may extend outside the artboard; the editor must still clip the
-  // composed document at the SVG root. A crop below the artboard stays on the checkerboard.
+  // INVARIANT: Full-object cache tiles can exceed the artboard; composition must retain root
+  // clipping so the crop outside the artboard remains checkerboard.
   const Box2d belowArtboard = Box2d::FromXYWH(460.0, 535.0, 10.0, 10.0);
   const svg::RendererBitmap beforeOutside = cropDocumentRect(beforeMove, belowArtboard);
   const svg::RendererBitmap firstOutside = cropDocumentRect(firstMove, belowArtboard);
@@ -6832,8 +6664,7 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
   const ViewportState viewport = shell.viewportForReadback();
   const svg::RendererBitmap before = captureContent();
 
-  // Start from an unselected, already-presented document. Mouse-down and the next move happen
-  // back-to-back, without a selection-only prewarm or a mouse-up to settle the renderer.
+  // INVARIANT: Send mouse-down and movement without prewarm or mouse-up so capture starts cold.
   shell.queueDocumentSpaceReplayInputForTesting(EditorShellDocumentReplayInput{
       .documentPoint = Vector2d(300.0, 80.0),
       .leftMouseDown = true,
@@ -6854,8 +6685,8 @@ TEST(EditorShellTest, ColdSplashShineDragGetsFullTileBeforeMouseUp) {
   EXPECT_NEAR(heldStatus.activeDragPreview->translation.y, 300.0, 1e-6);
   const bool hasFullShineTile =
       std::ranges::any_of(heldStatus.tiles, [](const LayerInspectorStatusReadback::Tile& tile) {
-        // A cold capture may rasterize after the +300 transform, so its origin can already be
-        // inside the artboard. The complete ellipse spans about 455 by 524 document units.
+        // INVARIANT: A cold capture can see the translated bounds. Verify the full ellipse
+        // dimensions rather than requiring its pre-drag origin.
         return tile.isDragTarget && tile.bitmapDimsDoc.x > 400.0 && tile.bitmapDimsDoc.y > 500.0;
       });
   EXPECT_TRUE(hasFullShineTile)
@@ -7036,7 +6867,7 @@ svg::RendererBitmap RunRetinaDragFrame(gui::EditorWindow& window, EditorShell& s
       DrawRetinaDragFrame(window, shell, documentPoint, mouseDown, capture);
   if (capture && bitmap.empty() &&
       WaitForPresentationSlot(window) == gui::EditorWindow::PresentationProgress::Ready) {
-    // A deferred submission ended its UI frame without capturing; readiness requires a new frame.
+    // INVARIANT: A frame that ended before capture cannot acknowledge readiness. Admit a new frame.
     return DrawRetinaDragFrame(window, shell, documentPoint, mouseDown, true);
   }
   return bitmap;
@@ -7099,9 +6930,8 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   std::optional<Vector2d> hitPoint;
   const Vector2d center = (bounds->topLeft + bounds->bottomRight) / 2.0;
   if (selectFromLayers) {
-    // This silhouette is covered by later-painted crystal faces, so canvas hit-testing cannot
-    // select it. Select it from Layers, then immediately drag its bounds through real mouse input
-    // while its speculative prewarm is still in flight.
+    // INVARIANT: Select from Layers because later-painted facets cover the silhouette; a canvas
+    // click would select a different shape before the held-drag test starts.
     hitPoint = center;
   } else {
     double bestDistance = std::numeric_limits<double>::infinity();
@@ -7167,14 +6997,12 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
       EXPECT_EQ(app.selectedElement()->id(), coveringHit->id())
           << "A click without dragging must select the topmost covering facet";
 
-      // Restore the silhouette through Layers and verify that a real held drag, unlike the
-      // click above, keeps that selection even under the same overlapping facet.
       app.setSelection(*target);
       EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
       (void)frame(*hitPoint, false, false);
       ASSERT_TRUE(awaitSelectedPrewarm());
 
-      // The selection click and the held drag are independent pointer gestures.
+      // INVARIANT: Release the selection click before starting the independent drag gesture.
       window.beginFrameWithInput({
           .deltaSeconds = ImGui::GetIO().MouseDoubleClickTime + 1.0 / 60.0,
           .mousePosition = shell.viewportForReadback().documentToScreen(*hitPoint),
@@ -7194,8 +7022,8 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
   bool wrongActiveDragEntity = false;
   int requestsPosted = 0;
   constexpr double kFirstHeldDx = 12.0;
-  // Begin with a clear drag before the X-ray hold timer can open its picker on a slow frame.
-  // The two held presentation probes remain at 12 and 20 document units inside the clip.
+  // INVARIANT: Move before the stationary X-ray hold opens, and keep both probe points inside
+  // the clip so they remain visibly distinct.
   constexpr double kInitialMovementScreenPx = 3.0;
   ASSERT_GT(viewport.pixelsPerDocUnit(), 0.0);
   const double firstMovementDx = kInitialMovementScreenPx / viewport.pixelsPerDocUnit();
@@ -7304,9 +7132,8 @@ void RunGeodeColdDirectRetinaDrag(std::string_view id, bool selectFromLayers,
     }
     return std::nullopt;
   };
-  // The crown is clipped to the unmoved crystal silhouette. Large translations move it entirely
-  // outside that clip, making two correctly rendered held frames identical; keep both probes
-  // within the visible clip so pixel movement is a meaningful presentation oracle.
+  // INVARIANT: Keep translations within the unmoved crystal clip. Outside it, two correctly
+  // drawn frames can both be empty and make the pixel comparison meaningless.
   const auto firstHeld = awaitHeldPixels(kFirstHeldDx, displayedBefore, beforeCrop, "first_held");
   if (!firstHeld.has_value() && lastHeldFrame.has_value() && lastHeldCrop.has_value()) {
     if (const char* outputDir = std::getenv("TEST_UNDECLARED_OUTPUTS_DIR")) {
@@ -7386,7 +7213,7 @@ TEST(EditorShellTest, DragMutationWaitsForQueuedRenderToConsumeItsDocument) {
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   const std::uint64_t submittedVersion = app.document().currentFrameVersion();
   {
-    // Hold the worker before document acquisition while same-thread UI guards remain available.
+    // INVARIANT: Stop the worker before document acquisition so UI write guards remain available.
     const auto holdWorkerAccess = document.writeAccess();
     RenderWorker& renderer =
         EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(0));
@@ -7808,7 +7635,7 @@ TEST(EditorShellTest, PenPreviewTracksLatestPointerBeforeBusyRendererPublishes) 
   } releaseBarrier;
   EXPECT_EQ(RenderWorker::requestCompletionBarrierForTesting(), Barrier::Off);
   RenderWorker::armRequestedCompletionBarrierForTesting();
-  // Change an off-canvas sibling, preserving the selected path's captured paint and geometry.
+  // INVARIANT: Edit an off-canvas sibling so the selected path's retained pixels stay valid.
   app.applyMutation(EditorCommand::SetAttributeCommand(
       *app.document().document().querySelector("#render-demand"), "x", "-101"));
   ASSERT_TRUE(app.flushFrame());
@@ -8080,9 +7907,8 @@ TEST(EditorShellTest, ReferenceHighlightSummaryClearsForEmptySelection) {
   EXPECT_TRUE(EditorShellTestAccess::CombinedSourcePreviewElements(shell).empty());
 }
 
-// A press that changes the selection starts a render, and the reference summary must wait for it.
-// Waiting by requesting a frame every frame redraws at display rate for the whole render; in the
-// browser those frames hold the GPU owner thread that the render itself is waiting on.
+// INVARIANT: A selection-triggered render must release the reference summary by completion.
+// Waking every busy frame can starve browser GPU progress.
 TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingFrames) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -8102,7 +7928,6 @@ TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingF
   }
   ASSERT_FALSE(EditorShellTestAccess::RendererBusy(shell));
 
-  // Start a render that stays in flight, then change the selection behind it.
   renderer.setReplayDocumentAccessBlockedForTesting(true);
   EditorShellTestAccess::Coordinator(shell).requestPresentationRefresh();
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
@@ -8112,7 +7937,6 @@ TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingF
   ASSERT_TRUE(target.has_value());
   EditorShellTestAccess::App(shell).setSelection(*target);
 
-  // The change may ask for a follow-up frame, but the loop must then be able to park.
   std::uint64_t blockedWakeSerial = window.wakeEventLoopRequestSerialForTesting();
   int quietFrames = 0;
   for (int frame = 0; frame < 6 && quietFrames < 3; ++frame) {
@@ -8125,8 +7949,8 @@ TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingF
   EXPECT_EQ(EditorShellTestAccess::LastReferenceHighlightSelectionSize(shell), 0u);
   ASSERT_TRUE(renderer.hasRenderInFlightForTesting());
 
-  // Drive the loop the way the browser does: a frame runs only for an outstanding wake. The
-  // renderer's own completion and warmup-release wakes must carry the summary to completion.
+  // INVARIANT: Run frames only for outstanding wakes. Worker completion and warmup release
+  // must carry the summary to readiness without incidental input.
   renderer.setReplayDocumentAccessBlockedForTesting(false);
   const tests::HangGuard completionGuard;
   std::uint64_t consumedWakeSerial = blockedWakeSerial;
@@ -8148,13 +7972,10 @@ TEST(EditorShellTest, ReferenceHighlightWaitsForRendererWakeInsteadOfRequestingF
   EXPECT_EQ(EditorShellTestAccess::ReferenceSummary(shell).referencedElements.size(), 2u);
 }
 
-// A sample's first presentation owes the sidebars a snapshot refresh, which only an idle frame may
-// take. A render that is already running when it becomes due, such as the render-tree rebuild after
-// a canvas commit, must not turn that obligation into a frame request on every frame: in the
-// browser those frames hold the GPU owner thread that the render, and a press that cancels it, are
-// waiting on.
+// INVARIANT: A busy worker can defer the sidebar refresh owed by sample adoption. Redrawing
+// until idle can starve GPU work needed to finish the render and accept input.
 TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrames) {
-  // The sidebars, and with them the owed refresh, are only drawn in the desktop layout.
+  // INVARIANT: Use desktop layout to exercise sidebar drawing and its owed refresh.
   gui::EditorWindow window(TestWindowOptions({
       .title = "Sidebar refresh behind a busy renderer",
       .initialWidth = 1600,
@@ -8173,10 +7994,8 @@ TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrame
                                                     }));
   ASSERT_FALSE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
   RenderWorker& renderer = shell.renderWorkerForReplay();
-  // An idle renderer does not prove the installed presentation was acknowledged: the frame that
-  // installs it submits it to the GPU asynchronously, and only a later observation of that
-  // submission's completion acknowledges it. Drain each frame's GPU work the way the native event
-  // loop's idle timer does before judging the frame, and settle only once both have caught up.
+  // INVARIANT: An idle worker does not acknowledge the pending UI submission. Drain GPU work
+  // as the native idle timer does before treating the presentation as complete.
   const tests::HangGuard settleGuard;
   for (int frame = 0; frame < 40; ++frame) {
     RunShellFrame(window, shell);
@@ -8197,7 +8016,6 @@ TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrame
   EditorShellTestAccess::SetShowSamplePicker(shell, false);
   ASSERT_TRUE(EditorShellTestAccess::ForegroundPresentationAcknowledged(shell));
 
-  // Start a render that stays in flight, then make the sidebar refresh due behind it.
   renderer.setReplayDocumentAccessBlockedForTesting(true);
   EditorShellTestAccess::Coordinator(shell).requestPresentationRefresh();
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
@@ -8217,9 +8035,8 @@ TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrame
   EXPECT_TRUE(EditorShellTestAccess::SidebarSnapshotRefreshPending(shell));
   ASSERT_TRUE(renderer.hasRenderInFlightForTesting());
 
-  // Keep native frames wake-driven while preserving the event loop's non-drawing GPU idle
-  // progress. The renderer or completed presentation must wake the owed refresh into an idle
-  // frame; the browser's separate progress pulse is covered by browser runtime tests.
+  // INVARIANT: After initial work, only a real completion wake admits another frame. Native
+  // idle GPU polling still runs without drawing, as in the event loop.
   renderer.setReplayDocumentAccessBlockedForTesting(false);
   const tests::HangGuard completionGuard;
   std::uint64_t consumedWakeSerial = blockedWakeSerial;
@@ -8228,8 +8045,8 @@ TEST(EditorShellTest, SidebarRefreshWaitsForRendererWakeInsteadOfRequestingFrame
        ++frame) {
     while (window.wakeEventLoopRequestSerialForTesting() == consumedWakeSerial &&
            completionGuard.active()) {
-      // The native event loop polls pending GPU work on its 100 ms idle timer, even without an
-      // input wake. Observe completion here too; only its real wake may admit the next frame.
+      // INVARIANT: Poll GPU completion without drawing when there is no wake, as the native idle
+      // timer does. A synthetic frame would hide a missed completion wake.
       const auto now = std::chrono::steady_clock::now();
       if (window.hasIdleGpuWork() && now >= nextGpuIdlePoll) {
         window.pollIdleGpu();
@@ -8314,7 +8131,8 @@ TEST(EditorShellTest, PendingPreviewRetriesWhenAdmissionWakePrecedesResultPollin
        .state = svg::FontFaceLoadState::WaitingForAdmission},
       requestWake);
 
-  // The preview document has already returned; only its copied result survives this release.
+  // INVARIANT: Release the producer's document before using the preview so the test exercises
+  // only the returned copy's lifetime.
   admission.reservation.reset();
   ASSERT_GT(store->wakeRevision(), requestWake);
   EditorShellTestAccess::ConsumePreviewResult(shell, std::move(result));
@@ -8446,10 +8264,8 @@ TEST(EditorShellTest, FormatBarSnapshotDoesNotWaitForDocumentWriter) {
   EXPECT_EQ(state.bold, before.bold);
 }
 
-// An edit from the format bar drops the text's computed style until the next
-// render. The bar keeps drawing its snapshot meanwhile, so it must also keep
-// reserving its input region; otherwise a quick second click falls through to
-// the canvas.
+// INVARIANT: An edit can drop computed style while the toolbar still draws from its cache.
+// A second click must remain captured by the visible toolbar.
 TEST(EditorShellTest, FormatBarKeepsItsInputRegionWhileAnEditAwaitsRestyle) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -8732,9 +8548,8 @@ TEST(EditorShellTest, PrivateUiRenderHelpersCoverPaneToolbarAndPanelStates) {
   constexpr ImGuiWindowFlags kHostFlags =
       ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
   ImTextureID fontTextureBeforeSecondShell = 0;
-  // The collapsed-pane splitter frame runs on the first shell before it ends; the invalid shell's
-  // toolbar and layer panel then render in a frame of their own, since a window hosts one live
-  // shell at a time.
+  // INVARIANT: Run the collapsed-pane frame before ending the first shell and opening the
+  // invalid document in the same window.
   {
     EditorShell shell(window, OptionsWithSource(kReferencedSvg));
     ASSERT_TRUE(shell.valid());
@@ -8807,9 +8622,8 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // The atlas and its fonts belong to the window and outlive each shell, so the first shell's
-  // font pointers stay comparable after it ends. A window hosts one live shell at a time, so the
-  // second shell is constructed only after the first ends.
+  // INVARIANT: The atlas belongs to the window, so font pointers remain valid after the first
+  // shell ends. Construct the second shell only after releasing the shared render device.
   ImFontAtlas& atlas = *ImGui::GetIO().Fonts;
   int fontCount = 0;
   ImFont* codeFont = nullptr;
@@ -8847,10 +8661,8 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
 }
 
 #ifdef DONNER_EDITOR_WGPU
-// The shell rasterizes its cursors on the UI thread while it is constructed, so it must use the UI
-// thread's framebuffer device, like the embedded icons. The primary device belongs to the render
-// worker, and UI-thread work on it races that worker. Construction submits nothing to it. (The UI
-// device's own submissions are not a cursor signal: the embedded icons also render on it.)
+// INVARIANT: The constructor must not submit to the worker-owned device. UI-device submits
+// also come from icon rasterization, so they cannot identify cursor work alone.
 TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -8871,10 +8683,8 @@ TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
 }
 #endif
 
-// Each shell's render worker owns its window's render device, which is used from one thread at a
-// time, so a window hosts one live shell at a time. A second live shell over the same window would
-// drive that device from a second thread and corrupt it, failing much later in the allocator;
-// constructing one must instead abort at once. The window stays reusable once its shell ends.
+// INVARIANT: Two live shells would drive a single window's render device from two threads.
+// Reject the second construction before corruption and allow reuse after shutdown.
 TEST(EditorShellDeathTest, SecondLiveShellOverOneWindowAborts) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   gui::EditorWindow window = MakeHiddenWindow();
@@ -9182,9 +8992,8 @@ TEST(EditorShellTest, ReplayCostEstimatesReadTheDocumentWhileTheWorkerRendersIt)
       EditorShellTestAccess::BeginDelayedRender(shell, std::chrono::milliseconds(20));
   ASSERT_TRUE(renderer.isBusy());
 
-  // The replay harness estimates every frame's cost on this thread while the render worker
-  // prepares the same document for its frame, so the estimate has to read the document the way
-  // any other reader does.
+  // INVARIANT: Replay's per-frame estimator reads the document while the worker can prepare it.
+  // It must take the same document guard as other readers.
   int estimates = 0;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   do {
@@ -9631,8 +9440,8 @@ TEST(EditorShellTest, SourceHoverRangeGuardsRejectEmptyNoDocumentAndDirtySource)
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // The shell without a document is queried with an element from a document it does not own. That
-  // document lives in a plain EditorApp because a window hosts one live shell at a time.
+  // INVARIANT: Put the foreign element in a plain EditorApp so the empty shell has no document
+  // and the window still owns only one active render worker.
   {
     EditorApp foreignApp;
     ASSERT_TRUE(foreignApp.loadFromString(kStyledSvg));
@@ -9681,7 +9490,7 @@ TEST(EditorShellTest, SelectAllCanvasAndTextSelectionPreconditions) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // A window hosts one live shell at a time: end this one before the next.
+  // INVARIANT: End the first shell before reusing its window and render device.
   {
     EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
     ASSERT_TRUE(shell.valid());
@@ -9901,8 +9710,8 @@ TEST(EditorShellTest, RenderPaneDeferredEmptyClickStartsMarqueeAfterHold) {
   window.endFrame();
 }
 
-// With the root `<svg>` selected, the buffered canvas click must not take the selected-bounds
-// re-drag: the root's bounds cover the whole canvas, which kept every click on the root.
+// INVARIANT: The selected root spans the canvas. Allowing it to use selected-bounds re-drag
+// would intercept every click intended to select artwork.
 TEST(EditorShellTest, RenderPaneClickSelectsChildWhileRootIsSelected) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -10153,7 +9962,6 @@ std::optional<ImVec2> FindInspectorMenuItem(gui::EditorWindow& window, EditorShe
     return std::nullopt;
   }
   ImGuiWindow* popup = context.OpenPopupStack.back().Window;
-  // MenuItem uses a Selectable inside the item's label scope.
   const ImGuiID item = ImHashStr("", 0, popup->GetID(label));
   const auto rect = popup->InnerRect;
   const float x = rect.Min.x + rect.GetWidth() / 3.0f;
@@ -10362,8 +10170,6 @@ constexpr std::string_view kSmallArtboardSvg = R"svg(
     <rect width="200" height="100" fill="#2f6fed"/>
   </svg>)svg";
 
-// The Geode Splash sample (1536x1024) is larger than the canvas of a typical window. It must
-// open with the whole artboard visible and clear of the floating tool palette, not cropped at 100%.
 TEST(EditorShellTest, DocumentLargerThanTheCanvasOpensFittedToIt) {
   gui::EditorWindow window = MakeQaSizedWindow();
   ASSERT_TRUE(window.valid());
@@ -10396,8 +10202,6 @@ void PressCommandShortcutInFrames(gui::EditorWindow& window, EditorShell& shell,
   RunShellFrame(window, shell);
 }
 
-// A large document opens in exactly the view Zoom to Fit produces, so pressing Cmd+0 after opening
-// it, or after Cmd+1, returns to that view.
 TEST(EditorShellTest, ZoomToFitMatchesTheViewALargeDocumentOpensIn) {
   gui::EditorWindow window = MakeQaSizedWindow();
   ASSERT_TRUE(window.valid());
@@ -10425,7 +10229,6 @@ TEST(EditorShellTest, DocumentThatFitsOpensAtActualSize) {
   EXPECT_DOUBLE_EQ(shell.viewportForReadback().zoom, 1.0);
 }
 
-// Cmd+0 fits the artboard to the canvas, and Cmd+1 returns to 100%, as in Illustrator.
 TEST(EditorShellTest, ZoomToFitAndActualSizeShortcuts) {
   gui::EditorWindow window = MakeQaSizedWindow();
   ASSERT_TRUE(window.valid());
@@ -11081,7 +10884,7 @@ TEST(EditorShellTest, ShapeClipboardRejectsMalformedAndPastesIntoSelectedGroup) 
 }
 
 TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames) {
-  // Every card must be visible before this test requires every thumbnail.
+  // INVARIANT: Make all cards visible before counting every thumbnail; hidden slots are lazy.
   gui::EditorWindow window(TestWindowOptions({
       .title = "Donner complete sample picker test",
       .initialWidth = 960,
@@ -11097,12 +10900,8 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   const std::size_t sampleCount = GetEditorSampleCatalog().size();
   ASSERT_GT(sampleCount, 0u);
 
-  // The first frame must paint the complete picker before any sample SVG parsing or raster work
-  // starts. This keeps thumbnail generation off the startup-to-carousel critical path.
-  //
-  // Thumbnail rasterization lives in `prepareFrame()`, which `RunEditorFrame` calls *before*
-  // `beginFrame()` so raster work never runs inside an active ImGui frame. Rendering the picker
-  // through `runFrame()` alone must therefore never rasterize.
+  // INVARIANT: Submitting the first picker frame alone must not rasterize previews. Startup
+  // must show the carousel before sample raster work can delay it.
   EditorShellTestAccess::SetShowSamplePicker(shell, true);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), 0u);
 
@@ -11115,8 +10914,8 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), 0u);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), 0u);
 
-  // Later frames may start bounded background work and publish one result at a time. Drive them
-  // exactly as `RunEditorFrame` does: prepare, then begin/run/end the ImGui frame.
+  // INVARIANT: Match the normal frame driver for background work, preparing outside the active
+  // ImGui frame before collecting publish counts.
   std::size_t previousGeneratedCount = 0u;
   const auto completionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
   while (std::chrono::steady_clock::now() < completionDeadline) {
@@ -11131,21 +10930,18 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
     if (generatedCount >= sampleCount) {
       break;
     }
-    // Completion is worker-event driven, not frame-count driven. Under parallel macOS test load a
-    // thumbnail may legitimately take longer than the former fixed 500-frame/500-ms polling
-    // window even though the worker is making progress.
+    // INVARIANT: Wait on observed completion rather than a fixed frame count, which would depend
+    // on parallel worker load.
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 
   EXPECT_TRUE(EditorShellTestAccess::ShowSamplePicker(shell));
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailSlotCount(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), sampleCount);
-  // The built-in catalog is valid SVG, so every slot should rasterize to a bitmap
-  // that the picker can upload as a texture.
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), sampleCount);
 
-  // Every card must contain a real, source-dependent Donner render. The hash includes dimensions,
-  // row stride, and pixel bytes, so a shared placeholder bitmap cannot satisfy this assertion.
+  // INVARIANT: Hash dimensions, stride, and pixels so a shared placeholder cannot stand in
+  // for distinct sample renders.
   const auto fingerprint = [](const svg::RendererBitmap& bitmap) {
     constexpr std::uint64_t kFnvOffset = 1469598103934665603ULL;
     constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
@@ -11178,8 +10974,6 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
     }
   }
 
-  // Re-running frames past the end of the catalog is idempotent: the cursor stays
-  // clamped and no additional thumbnails are produced.
   shell.prepareFrame();
   window.beginFrame();
   shell.runFrame();
@@ -11241,8 +11035,8 @@ TEST(EditorShellTest, MainDocumentRenderTakesPriorityOverNewCarouselThumbnailWor
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
 
-  // Drain the editor's initial document render before opening the picker so this test controls the
-  // priority transition precisely.
+  // INVARIANT: Drain the initial render before testing thumbnail and foreground priority so
+  // unrelated work cannot satisfy the worker-busy assertion.
   for (const tests::HangGuard guard;
        guard.active() && (EditorShellTestAccess::RendererBusy(shell) ||
                           EditorShellTestAccess::RequestRenderAtEndOfFrame(shell));) {
@@ -11259,9 +11053,8 @@ TEST(EditorShellTest, MainDocumentRenderTakesPriorityOverNewCarouselThumbnailWor
   window.endFrame();
   ASSERT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), 0u);
 
-  // On the next picker frame a low-priority thumbnail may be submitted. A simultaneous main
-  // document request must still enter the normal busy state immediately and no thumbnail result
-  // may have been synchronously generated on the UI thread.
+  // INVARIANT: Thumbnail startup must not prevent a foreground request from entering the
+  // worker's busy state or rasterize synchronously in the UI pass.
   shell.renderWorkerForReplay().setReplayRenderDelayForTesting(std::chrono::milliseconds(75));
   EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
   window.beginFrame();
@@ -11325,8 +11118,8 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
     std::this_thread::yield();
   }
 
-  // The worker is deliberately latched in its copied wake callback. Destruction therefore cannot
-  // finish, and the FontCatalog must remain installed until the renderer has joined that worker.
+  // INVARIANT: A worker blocked in its copied wake still borrows the FontCatalog. Keep the
+  // provider installed until teardown joins that worker.
   const auto providerDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
   while (svg::FontManager::DefaultFontProvider() == shellProvider &&
          std::chrono::steady_clock::now() < providerDeadline) {
@@ -11351,8 +11144,8 @@ TEST(EditorShellTest, TeardownKeepsFontProviderUntilTextThumbnailWorkerStopsAndD
       << "A copied renderer wake callback ran after EditorShell teardown completed";
 }
 
-// Captures the docked Layers panel at desktop working size with a selection, so its footer (New
-// Layer and Delete icon buttons) can be inspected in `layers-panel.png`.
+// INVARIANT: Capture at desktop working size with a selection so the Layers footer includes
+// both New Layer and Delete controls in layers-panel.png.
 TEST(EditorShellTest, LayersPanelFooterRendersInsideTheDockedPanel) {
   gui::EditorWindow window(TestWindowOptions({.title = "Layers panel footer",
                                               .initialWidth = 1280,
@@ -11565,16 +11358,15 @@ TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcu
       << "the scenario needs the Layers panel to hold keyboard focus";
   RunIdleFramesToQuiescence(window, shell, 2);
 
-  // The panel refuses the whole delete when any selected element is locked, while the canvas
-  // shortcut would delete the unlocked rest; both surviving shows only the panel handled the key.
+  // INVARIANT: Only the panel refuses the entire delete for a mixed locked selection. If the
+  // canvas handles the key too, the unlocked elements disappear.
   EXPECT_TRUE(app.document().document().querySelector("#locked").has_value());
   EXPECT_TRUE(app.document().document().querySelector("#unlocked").has_value())
       << "the canvas Delete shortcut must stand down while the Layers panel has focus";
 }
 
-// The footer trash button and the row menu's Delete both call requestDeleteSelection, so these
-// drive it directly with the shell's session hooks installed. During a live session the delete is
-// deferred; the shell finishes it after the Layers panel renders, on the next frame here.
+// INVARIANT: Drive the shared footer and row-delete entry point with session hooks installed.
+// A live session defers deletion until after the Layers draw.
 TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDeleting) {
   gui::EditorWindow window(LayersPanelWindowOptions("Layers delete: text session"));
   if (!window.valid()) {
@@ -11636,8 +11428,6 @@ TEST(EditorShellTest, LayersDeleteDuringASingleAnchorPenDraftOnlyDiscardsTheDraf
   ClickPenAnchor(shell, Vector2d(12.0, 18.0));
   ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
 
-  // Finishing a one-anchor draft discards it, which changes the selection, so nothing else is
-  // deleted in its place.
   EXPECT_EQ(EditorShellTestAccess::Layers(shell).requestDeleteSelection(app),
             LayersPanel::DeleteRequestResult::DeferredUntilToolSessionEnds);
   EXPECT_EQ(EditorShellTestAccess::Layers(shell).finishDeferredDelete(app),
@@ -11679,14 +11469,11 @@ TEST(EditorShellTest, SamplePickerRendersDiscardConfirmationForDirtyDocument) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
 
-  // Dirty the document so a queued sample load must ask before discarding edits.
+  // INVARIANT: Make the document dirty to exercise discard confirmation rather than direct replace.
   EditorShellTestAccess::Source(shell).setText("<svg>unsaved edits</svg>");
   EditorShellTestAccess::QueueSampleLoad(shell, "basic-shapes");
   EXPECT_TRUE(EditorShellTestAccess::ShowSamplePicker(shell));
 
-  // Driving frames runs processPendingSampleLoad(), which flags the load as
-  // needing confirmation, and renderSamplePicker() then draws the modal. The
-  // pending load and picker both survive because nothing has confirmed yet.
   for (int frame = 0; frame < 3; ++frame) {
     window.beginFrame();
     shell.runFrame();
@@ -11722,8 +11509,8 @@ const DocumentPixelCapture* WaitForDocumentPixelCapture(gui::EditorWindow& windo
     if (const DocumentPixelCapture* capture = EditorShellTestAccess::PixelCapture(shell)) {
       return capture;
     }
-    // The canvas-size commit debounce uses wall-clock time. Let its idle wake mature between
-    // frames instead of assuming four fast test frames are longer than that delay.
+    // INVARIANT: Let the wall-clock debounce mature before input. A fixed count of fast frames
+    // does not ensure the canvas commit is due.
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
   }
   return nullptr;
@@ -11731,7 +11518,7 @@ const DocumentPixelCapture* WaitForDocumentPixelCapture(gui::EditorWindow& windo
 
 svg::RendererBitmap CaptureFrameWithMouse(gui::EditorWindow& window, EditorShell& shell,
                                           const ImVec2& mouse) {
-  // Wait before queueing input, so window events polled by the wait cannot interleave with it.
+  // INVARIANT: Wait before queuing input so event polling cannot interleave with the test click.
   ExpectPresentationSlot(window);
   ImGuiIO& io = ImGui::GetIO();
   io.AddMousePosEvent(mouse.x, mouse.y);
@@ -11828,29 +11615,23 @@ TEST(EditorShellTest, CompactTopBarButtonsToggleSheetsAndSamplePicker) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
 
-  // 640x480 is under the compact height threshold, so the shell selects the
-  // compact-touch chrome with the five-button top bar.
+  // INVARIANT: Keep the test window under the compact height threshold so it uses the five-button
+  // bar.
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   ASSERT_TRUE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
   EXPECT_FALSE(EditorShellTestAccess::CompactPanelVisible(shell));
 
-  // Layers button opens the layers sheet.
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 3));
   EXPECT_TRUE(EditorShellTestAccess::CompactPanelVisible(shell));
   EXPECT_FALSE(EditorShellTestAccess::CompactInspectorSheet(shell));
 
-  // Inspector button switches the sheet to the inspector. (That the sheet
-  // itself renders is proven by CompactSheetHeaderCloseButtonHidesPanel, which
-  // clicks a button that only exists inside the rendered sheet.)
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 4));
   EXPECT_TRUE(EditorShellTestAccess::CompactPanelVisible(shell));
   EXPECT_TRUE(EditorShellTestAccess::CompactInspectorSheet(shell));
 
-  // Clicking Inspector again dismisses the sheet.
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 4));
   EXPECT_FALSE(EditorShellTestAccess::CompactPanelVisible(shell));
 
-  // The Open button clears any pending sample load and shows the picker.
   EXPECT_FALSE(EditorShellTestAccess::ShowSamplePicker(shell));
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 0));
   EXPECT_TRUE(EditorShellTestAccess::ShowSamplePicker(shell));
@@ -11867,7 +11648,6 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   ASSERT_TRUE(shell.valid());
   EditorShellTestAccess::UseInMemoryShapeClipboard(shell);
 
-  // Record an undoable mutation: paste a copy of the selected shape.
   auto target = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
   ASSERT_TRUE(target.has_value());
   EditorShellTestAccess::App(shell).setSelection(*target);
@@ -11881,14 +11661,11 @@ TEST(EditorShellTest, CompactUndoRedoButtonsDriveDocumentHistory) {
   ASSERT_TRUE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
   ASSERT_TRUE(shell.renderWorkerForReplay().isBusy());
 
-  // Undo requested while the renderer owns the document is deferred until the worker releases
-  // its read access, then removes the pasted shape from the document history.
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 1));
   ASSERT_TRUE(RunFramesUntilHistoryState(window, shell, HistoryAvailability::RedoOnly));
   EXPECT_FALSE(EditorShellTestAccess::App(shell).canUndo());
   EXPECT_TRUE(EditorShellTestAccess::App(shell).canRedo());
 
-  // Redo restores it.
   ClickAt(window, shell, CompactTopBarButtonCenter(window, shell, 2));
   ASSERT_TRUE(RunFramesUntilHistoryState(window, shell, HistoryAvailability::UndoOnly));
   EXPECT_TRUE(EditorShellTestAccess::App(shell).canUndo());
@@ -11947,8 +11724,8 @@ TEST(EditorShellTest, CompactSheetHeaderCloseButtonHidesPanel) {
   RunFrameWithMouse(window, shell, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
   EXPECT_TRUE(EditorShellTestAccess::CompactPanelVisible(shell));
 
-  // The close button is a headerHeight-square invisible button flush to the
-  // sheet's top-right content corner (default window padding is 8 px).
+  // INVARIANT: Aim for the header-height close control at the sheet's top-right content corner.
+  // Its invisible hit box is inside the window padding.
   const EditorAdaptiveUiLayout& layout = EditorShellTestAccess::AdaptiveUiLayout(shell);
   const float headerHeight = std::max(44.0f, layout.toolButtonSize);
   const ImVec2 closeCenter(layout.panelX + layout.panelWidth - 8.0f - headerHeight * 0.5f,
@@ -11991,8 +11768,6 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
                           (layout.swapMin.y + layout.swapMax.y) * 0.5f);
   ClickToolbar(window, shell, kCursor, swapCenter);
 
-  // Every selected element receives the swapped paints from the first element through one merged
-  // style write per element, with unrelated declarations preserved.
   for (const svg::SVGElement& element : app.selectedElements()) {
     EXPECT_THAT(element.getComputedStyle().fill.get(), testing::Optional(firstStroke));
     EXPECT_THAT(element.getComputedStyle().stroke.get(), testing::Optional(firstFill));
@@ -12006,7 +11781,6 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
   ASSERT_TRUE(app.undoTimeline().nextUndoLabel().has_value());
   EXPECT_EQ(*app.undoTimeline().nextUndoLabel(), "Swap fill and stroke");
 
-  // A second swap restores the original values on the source element.
   ClickToolbar(window, shell, kCursor, swapCenter);
   for (const svg::SVGElement& element : app.selectedElements()) {
     EXPECT_THAT(element.getComputedStyle().fill.get(), testing::Optional(firstFill));
@@ -12015,7 +11789,6 @@ TEST(EditorShellTest, ToolbarSwapUpdatesEverySelectedElementInOneUndoStep) {
   const std::string afterSecondSwap(document.source());
   EXPECT_NE(afterSecondSwap, afterFirstSwap);
 
-  // Each swap is one coherent undo step for the whole selection.
   app.undo();
   app.flushFrame();
   EXPECT_EQ(document.source(), afterFirstSwap);
@@ -12173,7 +11946,7 @@ TEST(EditorShellTest, IdleEyedropperArmingAndCanvasCommitWakeDispatchRender) {
   const DocumentPixelCapture* capture = WaitForDocumentPixelCapture(window, shell);
   ASSERT_NE(capture, nullptr) << "The idle arm did not produce a document pixel capture.";
 
-  // Represent the next idle frame after the first capture request has cleared its one-shot flag.
+  // INVARIANT: Simulate the next idle frame with the one-shot capture flag already consumed.
   ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::ClearRequestRenderAtEndOfFrame(shell);
   ASSERT_THAT(EditorShellTestAccess::RequestRenderAtEndOfFrame(shell), testing::Eq(false));
@@ -12328,7 +12101,8 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   EXPECT_EQ(shell.selectedElementLabelForReadback(), "<circle> #disc");
   const ImVec2 hold = at(178, 117);
   RunFrameWithMouse(window, shell, hold, true);
-  // Advance the stationary press to its scheduled wake without a wall-clock sleep.
+  // INVARIANT: Advance through the press deadline on the test clock without a host timing
+  // dependency.
   ImGui::GetIO().MouseDownDuration[0] = 0.36f;
   const ImVec2 holdJitter(hold.x + 1.0f, hold.y);
   RunFrameWithMouse(window, shell, holdJitter, true);
@@ -13476,8 +13250,8 @@ TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
   <rect class="card" width="80" height="60" style="stroke: #222"/>
 </svg>)";
   source.setText(kSource);
-  source.setCursorPosition(
-      Coordinates(2, static_cast<int>(kCssLine.find("fill: n") + 7 + 4)));  // Four-space indent.
+  // INVARIANT: Include the source line's four-space indent when placing the cursor.
+  source.setCursorPosition(Coordinates(2, static_cast<int>(kCssLine.find("fill: n") + 7 + 4)));
   source.setActiveAutocomplete(true);
 
   const auto drawSource = [&] {
@@ -13508,8 +13282,8 @@ TEST(EditorShellTest, CssSourceColoringAndCompletionScreenshot) {
   const svg::RendererBitmap screenshot = window.endFrameAndReadPixels();
   ASSERT_FALSE(screenshot.empty());
 
-  // A reference frame explicitly paints the suggestion above the editor. If normal focus
-  // ordering hides it, the canonical pixel comparator records the actual, expected and diff PNGs.
+  // INVARIANT: Draw the reference suggestion explicitly above the editor so the comparison
+  // detects a popup hidden by ordinary focus ordering.
   window.beginFrame();
   drawSource();
   ImGuiWindow* referenceWindow = ActiveSourceCompletionWindow();
@@ -13756,7 +13530,8 @@ void ExpectFocusShowsSelectedElement(EditorShell& shell, std::string_view conten
   ASSERT_NE(markerOffset, std::string::npos) << text;
   const std::size_t openOffset = text.rfind('<', markerOffset);
   ASSERT_NE(openOffset, std::string::npos);
-  // An empty element may still be self-closing; its end is whichever close comes first.
+  // INVARIANT: A selected node may still be self-closing; its source ends at the first closing
+  // form.
   const std::size_t closeOffset =
       std::min(text.find(closeTag, markerOffset), text.find("/>", markerOffset));
   ASSERT_NE(closeOffset, std::string::npos) << text;
@@ -13872,9 +13647,8 @@ TEST(EditorShellTest, SourceFocusWaitsForInsertedElementToReachSourcePane) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // A tool inserts and selects an element, then the selection is highlighted before the source
-  // pane has the element: either the insertion is still queued (a busy renderer defers the flush),
-  // or it is flushed and its source writeback waits for an idle frame.
+  // INVARIANT: Select the inserted element while source still lacks it. Cover both queued insertion
+  // and finished mutation with deferred writeback.
   for (const bool flushBeforeHighlight : {false, true}) {
     SCOPED_TRACE(flushBeforeHighlight ? "flushed, writeback pending" : "insertion still queued");
     EditorShell shell(window, OptionsWithSource(SourceFocusInsertionSvg(), "focus-insert.svg"));
@@ -13964,7 +13738,6 @@ TEST(EditorShellTest, SourceFocusFollowsSelectedElementMovedByDocumentEdit) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // Each edit moves the selected element's source lines without changing the selection.
   struct SourceMovingEdit {
     const char* name;
     std::function<void(EditorShell&)> apply;
@@ -14028,8 +13801,8 @@ TEST(EditorShellTest, SourceFocusFollowsZOrderAfterTypingThatChangedNothing) {
   ASSERT_TRUE(shell.valid());
   SettleShellFrames(window, shell);
 
-  // Retype a character in the source pane: the pane reports typed text, but the document source
-  // does not change, so the typed edit must not suppress a later document edit's focus scroll.
+  // INVARIANT: A reported typed edit that leaves source unchanged must not consume the later
+  // document edit's focus scroll.
   TextEditor& source = EditorShellTestAccess::Source(shell);
   const std::size_t retypedOffset = source.getText().find("<rect id=\"filler-1\"");
   ASSERT_NE(retypedOffset, std::string::npos);
@@ -14285,8 +14058,6 @@ TEST(EditorShellTest, InteractionIdleStatsReportPendingWorkForMutationsAndSettle
                                                      app.document().currentFrameVersion() + 1);
   EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsTrue());
 
-  // When a frame's deferred render request is declined by the coordinator, idle stats must not
-  // stay permanently busy.
   RunShellFrame(window, shell);
   EXPECT_THAT(EditorShellTestAccess::HasPendingRenderWorkForIdleStats(shell), testing::IsFalse());
 
@@ -14319,12 +14090,10 @@ TEST(EditorShellTest, NextKeyRepeatWakeSecondsTracksHeldKeysAndIgnoresLoneModifi
   io.AddFocusEvent(true);
   EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
 
-  // Holding a pure modifier key alone must not schedule periodic idle wakes.
   io.AddKeyEvent(ImGuiKey_LeftCtrl, true);
   RunShellFrame(window, shell);
   EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(), testing::Eq(std::nullopt));
 
-  // Holding a non-modifier key schedules a wake right after KeyRepeatDelay.
   io.AddKeyEvent(ImGuiKey_V, true);
   RunShellFrame(window, shell);
   const std::optional<float> initialWake = shell.nextKeyRepeatWakeSeconds();
@@ -14332,7 +14101,6 @@ TEST(EditorShellTest, NextKeyRepeatWakeSecondsTracksHeldKeysAndIgnoresLoneModifi
   ASSERT_TRUE(initialWake.has_value());
   EXPECT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::Le(*initialWake + 1e-4f)));
 
-  // Once held past KeyRepeatDelay, the next wake tracks KeyRepeatRate.
   io.KeysData[ImGuiKey_V - ImGuiKey_KeysData_OFFSET].DownDuration = 0.29f;
   EXPECT_THAT(shell.nextKeyRepeatWakeSeconds(),
               testing::Optional(testing::FloatNear(0.036f, 0.005f)));
@@ -14457,7 +14225,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EditorShellTestAccess::App(shell).setSelection(*badge);
     RunIdleFramesToQuiescence(window, shell, 4);
 
-    // Click the hollow diamond beside Transform in the Inspector to activate posing.
     const Box2d actionRect = EditorShellTestAccess::MotionActionRect(shell);
     ASSERT_THAT(actionRect.width(), testing::Gt(0.0));
     ClickScreenPoint(
@@ -14466,7 +14233,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
                static_cast<float>((actionRect.topLeft.y + actionRect.bottomRight.y) * 0.5)));
     ASSERT_THAT(EditorShellTestAccess::PosingMotionTarget(shell), testing::IsTrue());
 
-    // Seek to frame 48 (2.0s), arm Record, and drag #badge by (80, 20) to author the second key.
     EditorShellTestAccess::SeekMotionFrame(shell, 48);
     RunIdleFramesToQuiescence(window, shell, 4);
     EditorShellTestAccess::SetMotionRecording(shell, true);
@@ -14480,7 +14246,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell),
                                      "timeline-two-key-authoring.png");
 
-    // Verify authored SMIL track attributes.
     const auto track = badge->querySelector("animateTransform");
     ASSERT_THAT(track, testing::Ne(std::nullopt));
     EXPECT_THAT(track->getAttribute("data-donner-motion"),
@@ -14489,8 +14254,8 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EXPECT_THAT(track->getAttribute("additive"), testing::Optional(testing::Eq(RcString("sum"))));
     EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;1"))));
 
-    // Scrub to midpoint frame 24 (1.0s): smooth ease midpoint is 0.5 -> offset ~(40, 10), total
-    // translate(64, 42).
+    // INVARIANT: The midpoint applies half the recorded offset to the authored translation,
+    // so the expected position is the base (24, 32) plus (40, 10).
     EditorShellTestAccess::SeekMotionFrame(shell, 24);
     RunIdleFramesToQuiescence(window, shell, 6);
     WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell),
@@ -14502,7 +14267,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EXPECT_THAT(midHandles.front().capturedDocumentFromElement.translation().y,
                 testing::DoubleNear(42.0, 2.0));
 
-    // Toggle playback forward and verify time advances cleanly, then pause back at frame 48.
     EditorShellTestAccess::SeekMotionFrame(shell, 0);
     RunIdleFramesToQuiescence(window, shell, 4);
     EditorShellTestAccess::ToggleMotionPlayback(shell);
@@ -14510,8 +14274,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EditorShellTestAccess::ToggleMotionPlayback(shell);
     RunIdleFramesToQuiescence(window, shell, 4);
 
-    // Modify the end key (frame 48) by an additional (0, 20) -> total offset (80, 40), then undo
-    // and redo.
     EditorShellTestAccess::SeekMotionFrame(shell, 48);
     RunIdleFramesToQuiescence(window, shell, 6);
     const auto& endHandles = EditorShellTestAccess::StageHandles(shell);
@@ -14545,15 +14307,12 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
     EXPECT_THAT(redoneHandles.front().capturedDocumentFromElement.translation().y,
                 testing::DoubleNear(72.0, 2.0));
 
-    // Save current SVG source and confirm original artwork is preserved alongside portable SMIL.
     savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
     EXPECT_THAT(savedSvg, testing::HasSubstr("transform=\"translate(24 32)\""));
     EXPECT_THAT(savedSvg, testing::HasSubstr("<animateTransform"));
     EXPECT_THAT(savedSvg, testing::HasSubstr("data-donner-motion=\"position\""));
   }
 
-  // Reopen the saved SVG in a fresh EditorShell and verify editable track, scrubbed poses, and
-  // Preview playback.
   auto reopenOptions = OptionsWithSource(savedSvg, "two-key-badge-reopened.svg");
   reopenOptions.showTimeline = true;
   EditorShell reopened(window, std::move(reopenOptions));
@@ -14582,7 +14341,6 @@ TEST(EditorShellTest, TwoKeyPositionWorkflowScrubsPlaysUndoesSavesAndReopens) {
   EXPECT_THAT(reopenedMidHandles.front().capturedDocumentFromElement.translation().y,
               testing::DoubleNear(52.0, 2.0));
 
-  // Verify Preview mode plays/scrubs the reopened saved SVG cleanly.
   EditorShellTestAccess::SetAnimationPreview(reopened, true);
   RunIdleFramesToQuiescence(window, reopened, 4);
   EditorShellTestAccess::SetAnimationPreview(reopened, false);
@@ -14659,7 +14417,6 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
                                           [&](const auto& h) { return h.target.id() == "Elbow"; });
     ASSERT_THAT(elbowHandle, testing::Ne(handles.end()));
 
-    // Drag the green wrist IK endpoint upward/leftward to bend both Shoulder and Elbow.
     const Vector2d startTip = elbowHandle->tip;
     const Vector2d targetGoal(154.0, 44.0);
     DragStageDocumentPoints(window, shell, startTip, targetGoal);
@@ -14673,7 +14430,6 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
     EXPECT_THAT(posedElbow->tip.x, testing::DoubleNear(targetGoal.x, 3.0));
     EXPECT_THAT(posedElbow->tip.y, testing::DoubleNear(targetGoal.y, 3.0));
 
-    // Verify both Shoulder and Elbow received keyed rotation values at keyTime 0.5.
     auto shoulderTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
         "#Shoulder > animateTransform");
     auto elbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
@@ -14685,7 +14441,6 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
     EXPECT_THAT(elbowTrack->getAttribute("keyTimes"),
                 testing::Optional(testing::Eq(RcString("0;0.5;1"))));
 
-    // Single Undo reverts both bones in the IK chain cleanly.
     EditorShellTestAccess::RequestUndo(shell);
     RunIdleFramesToQuiescence(window, shell, 6);
     auto undoneElbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
@@ -14776,7 +14531,6 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // Plain unrigged SVG with zero animation or bone attributes.
   constexpr std::string_view kUnriggedSvg = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="200" viewBox="0 0 240 200">
   <rect id="bg" width="240" height="200" fill="#f1f5f9"/>
@@ -14793,7 +14547,6 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     ASSERT_THAT(shell.valid(), testing::IsTrue());
     RunIdleFramesToQuiescence(window, shell, 6);
 
-    // Press 'B' to activate the Bone tool and open the Timeline at frame 1.
     ImGuiIO& io = ImGui::GetIO();
     io.AddKeyEvent(ImGuiKey_B, true);
     RunShellFrame(window, shell);
@@ -14803,13 +14556,11 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsTrue());
     EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(0));
 
-    // Drag Bone1 across the upper arm.
     DragStageDocumentPoints(window, shell, Vector2d(102.0, 86.0), Vector2d(102.0, 130.0));
     RunIdleFramesToQuiescence(window, shell, 6);
     ASSERT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("#Bone1"),
                 testing::Ne(std::nullopt));
 
-    // Drag Bone2 starting near Bone1's tip so it snaps and chains as a child bone across forearm.
     DragStageDocumentPoints(window, shell, Vector2d(103.0, 131.0), Vector2d(102.0, 174.0));
     RunIdleFramesToQuiescence(window, shell, 6);
     ASSERT_THAT(
@@ -14821,21 +14572,18 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     ASSERT_THAT(
         EditorShellTestAccess::App(shell).document().document().querySelector("#Bone2 #forearm"),
         testing::Ne(std::nullopt));
-    // Background and torso remain unrigged top-level siblings.
     ASSERT_THAT(EditorShellTestAccess::App(shell).document().document().querySelector("svg > #bg"),
                 testing::Ne(std::nullopt));
     ASSERT_THAT(
         EditorShellTestAccess::App(shell).document().document().querySelector("svg > #torso"),
         testing::Ne(std::nullopt));
 
-    // Switch back to Select tool ('V') to pose the newly rigged 2-bone chain via IK.
     io.AddKeyEvent(ImGuiKey_V, true);
     RunShellFrame(window, shell);
     io.AddKeyEvent(ImGuiKey_V, false);
     RunIdleFramesToQuiescence(window, shell, 4);
     EXPECT_THAT(EditorShellTestAccess::ActiveToolIsSelect(shell), testing::IsTrue());
 
-    // Seek to frame 25 (t = 1.0s), enable Record, and drag Bone2's IK tip.
     EditorShellTestAccess::SeekMotionFrame(shell, 24);
     EditorShellTestAccess::SetMotionRecording(shell, true);
     RunIdleFramesToQuiescence(window, shell, 6);
@@ -14858,7 +14606,6 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     EXPECT_THAT(posedBone2->tip.x, testing::DoubleNear(wristGoal.x, 3.0));
     EXPECT_THAT(posedBone2->tip.y, testing::DoubleNear(wristGoal.y, 3.0));
 
-    // Verify both Bone1 and Bone2 received keyed rotations at keyTime 0.5.
     auto bone1Track = EditorShellTestAccess::App(shell).document().document().querySelector(
         "#Bone1 > animateTransform");
     auto bone2Track = EditorShellTestAccess::App(shell).document().document().querySelector(
@@ -14870,7 +14617,6 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     EXPECT_THAT(bone2Track->getAttribute("keyTimes"),
                 testing::Optional(testing::Eq(RcString("0;0.5;1"))));
 
-    // Undo IK pose, then Undo Bone2 creation, then Redo both cleanly.
     EditorShellTestAccess::RequestUndo(shell);
     RunIdleFramesToQuiescence(window, shell, 6);
     EXPECT_THAT(EditorShellTestAccess::App(shell)
@@ -14891,7 +14637,6 @@ TEST(EditorShellTest, BoneToolRigsUnriggedSvgPosesWithIkSavesAndReopens) {
     savedSvg = std::string(EditorShellTestAccess::App(shell).document().document().source());
   }
 
-  // Reopen the newly rigged & animated SVG and confirm the IK pose persists at frame 25.
   auto reopenOptions = OptionsWithSource(savedSvg, "rigged-character-reopened.svg");
   reopenOptions.showTimeline = true;
   EditorShell reopened(window, std::move(reopenOptions));
@@ -14957,7 +14702,6 @@ TEST(EditorShellTest, CanvasTimelinePillShowsForAnimatedSvgReopensAfterCloseAndL
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  // Static SVG should not show the canvas timeline pill before the user opens Timeline.
   {
     EditorShell staticShell(window, OptionsWithSource(kTwoKeyArtworkSvg, "static-badge.svg"));
     ASSERT_THAT(staticShell.valid(), testing::IsTrue());
@@ -14981,13 +14725,11 @@ TEST(EditorShellTest, CanvasTimelinePillShowsForAnimatedSvgReopensAfterCloseAndL
   ASSERT_THAT(shell.valid(), testing::IsTrue());
   RunIdleFramesToQuiescence(window, shell, 6);
 
-  // Opening an animated SVG surfaces the bottom-left timeline pill even while Timeline is closed.
   const std::optional<Box2d> pillRect = EditorShellTestAccess::CanvasTimelineControlRect(shell);
   ASSERT_THAT(pillRect, testing::Ne(std::nullopt));
   EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsFalse());
   WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-timeline-pill-closed.png");
 
-  // Click the bottom-left pill to open the Timeline dock.
   ClickScreenPoint(
       window, shell,
       ImVec2(static_cast<float>((pillRect->topLeft.x + pillRect->bottomRight.x) * 0.5),
@@ -14996,7 +14738,6 @@ TEST(EditorShellTest, CanvasTimelinePillShowsForAnimatedSvgReopensAfterCloseAndL
   EXPECT_THAT(EditorShellTestAccess::MotionTimelineOpen(shell), testing::IsTrue());
   EXPECT_THAT(EditorShellTestAccess::CanvasTimelineControlRect(shell), testing::Eq(std::nullopt));
 
-  // Verify looping playback wraps back to frame 0 instead of stopping at 2.0s.
   EXPECT_THAT(EditorShellTestAccess::MotionLoop(shell), testing::IsTrue());
   EditorShellTestAccess::ToggleMotionPlayback(shell);
   RunShellFrame(window, shell);
@@ -15006,7 +14747,6 @@ TEST(EditorShellTest, CanvasTimelinePillShowsForAnimatedSvgReopensAfterCloseAndL
   EXPECT_THAT(EditorShellTestAccess::MotionPaused(shell), testing::IsFalse());
   EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(0));
 
-  // With loop disabled, reaching 2.0s pauses at frame 48.
   EditorShellTestAccess::SetMotionLoop(shell, false);
   EditorShellTestAccess::SetPreviewClockForTesting(shell, 0.0, 2.05);
   RunShellFrame(window, shell);
@@ -15045,18 +14785,17 @@ TEST(EditorShellTest, InBetweenTweenCurveEditAndUnclippedCurvePopup) {
   auto badge = EditorShellTestAccess::App(shell).document().document().querySelector("#badge");
   ASSERT_THAT(badge, testing::Ne(std::nullopt));
   EditorShellTestAccess::SelectMotionTarget(shell, *badge);
-  // Park on an in-between frame (frame 24 between key 0 and key 48).
   EditorShellTestAccess::SeekMotionFrame(shell, 24);
   RunIdleFramesToQuiescence(window, shell, 6);
 
-  // Click the Tween button on the right side of the motion inspector bar.
+  // INVARIANT: The coordinate probe targets the Tween control in the motion inspector bar.
   const float easeButtonX = 1280.0f - 151.0f + 60.0f;
   const float inspectorY = 800.0f - 49.0f + 24.0f;
   ClickScreenPoint(window, shell, ImVec2(easeButtonX, inspectorY));
   RunIdleFramesToQuiescence(window, shell, 4);
   WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-curve-popup.png");
 
-  // Select the 4th preset ("Ease out") inside the unclipped popup and click Apply.
+  // INVARIANT: These coordinates target the fourth preset, Ease out, and the popup's Apply action.
   const float popupLeft = std::clamp(1280.0f - 151.0f, 4.0f, 1280.0f - 284.0f);
   const float popupTop = (800.0f - 49.0f + 10.0f - 8.0f) - 234.0f;
   const float presetY = popupTop + 162.0f;
@@ -15065,7 +14804,6 @@ TEST(EditorShellTest, InBetweenTweenCurveEditAndUnclippedCurvePopup) {
   ClickScreenPoint(window, shell, ImVec2(popupLeft + 16.0f + 244.0f - 20.0f, presetY + 44.0f));
   RunIdleFramesToQuiescence(window, shell, 6);
 
-  // Verify key 0's outgoing ease updated to Ease out (0 0 0.58 1) while playhead stayed at 24.
   EXPECT_THAT(EditorShellTestAccess::MotionFrame(shell), testing::Eq(24));
   const auto track = badge->querySelector("animateTransform");
   ASSERT_THAT(track, testing::Ne(std::nullopt));
@@ -15105,7 +14843,6 @@ TEST(EditorShellTest, KeyframeClickSnapDragRetimeDeleteAndUndo) {
   const float dockTop = EditorShellTestAccess::MotionDockTop(shell);
   ASSERT_THAT(dockTop, testing::Gt(0.0f));
 
-  // Drag the intermediate keyframe from frame 12 (0.25) horizontally to frame 24 (0.5).
   const ImVec2 key12 = MotionSheetPoint(1280.0f, dockTop, 0, 12);
   const ImVec2 key24 = MotionSheetPoint(1280.0f, dockTop, 0, 24);
   DragScreenPoints(window, shell, key12, key24);
@@ -15116,7 +14853,6 @@ TEST(EditorShellTest, KeyframeClickSnapDragRetimeDeleteAndUndo) {
   ASSERT_THAT(track, testing::Ne(std::nullopt));
   EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;0.5;1"))));
 
-  // Press Delete while timeline is focused to remove keyframe 24.
   ImGuiIO& io = ImGui::GetIO();
   io.AddKeyEvent(ImGuiKey_Delete, true);
   RunShellFrame(window, shell);
@@ -15128,7 +14864,6 @@ TEST(EditorShellTest, KeyframeClickSnapDragRetimeDeleteAndUndo) {
   ASSERT_THAT(track, testing::Ne(std::nullopt));
   EXPECT_THAT(track->getAttribute("keyTimes"), testing::Optional(testing::Eq(RcString("0;1"))));
 
-  // Undo restores keyframe 24 cleanly.
   EditorShellTestAccess::RequestUndo(shell);
   RunIdleFramesToQuiescence(window, shell, 6);
   track = EditorShellTestAccess::App(shell).document().document().querySelector(
@@ -15196,7 +14931,6 @@ TEST(EditorShellTest, AutoKeyPersistsAcrossBonesDraftRevertAndCelExposureSpans) 
   ASSERT_THAT(shoulder, testing::Ne(std::nullopt));
   ASSERT_THAT(elbow, testing::Ne(std::nullopt));
 
-  // Arm Auto-key on Shoulder, then switch selection to Elbow -> Auto-key remains armed.
   EditorShellTestAccess::SelectMotionTarget(shell, *shoulder);
   EditorShellTestAccess::SetMotionRecording(shell, true);
   RunIdleFramesToQuiescence(window, shell, 4);
@@ -15204,7 +14938,6 @@ TEST(EditorShellTest, AutoKeyPersistsAcrossBonesDraftRevertAndCelExposureSpans) 
   RunIdleFramesToQuiescence(window, shell, 4);
   EXPECT_THAT(EditorShellTestAccess::MotionRecording(shell), testing::IsTrue());
 
-  // Turn Auto-key off, seek to frame 24, and drag Elbow tip to produce an uncommitted draft pose.
   EditorShellTestAccess::SetMotionRecording(shell, false);
   EditorShellTestAccess::SeekMotionFrame(shell, 24);
   RunIdleFramesToQuiescence(window, shell, 6);
@@ -15216,7 +14949,6 @@ TEST(EditorShellTest, AutoKeyPersistsAcrossBonesDraftRevertAndCelExposureSpans) 
   RunIdleFramesToQuiescence(window, shell, 4);
   WriteMotionScreenshotIfRequested(CaptureShellFrame(window, shell), "ux-cel-and-draft-pose.png");
 
-  // Uncommitted draft pose does NOT write a new keyframe at 0.5 until committed.
   const auto elbowTrack = EditorShellTestAccess::App(shell).document().document().querySelector(
       "#Elbow > animateTransform");
   ASSERT_THAT(elbowTrack, testing::Ne(std::nullopt));

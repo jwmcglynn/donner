@@ -1402,6 +1402,14 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "editor_frame_scheduling",
+    srcs = ["EditorFrameScheduling.cc"],
+    hdrs = ["EditorFrameScheduling.h"],
+    variant_neutral = True,
+    visibility = ["//donner/editor/tests:__pkg__"],
+)
+
+donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
@@ -1441,6 +1449,7 @@ donner_cc_library(
         ":drag_coalesce",
         ":editor_app",
         ":editor_dock_layout",
+        ":editor_frame_scheduling",
         ":editor_input_bridge",
         ":editor_parse_options",
         ":editor_sample_catalog",
