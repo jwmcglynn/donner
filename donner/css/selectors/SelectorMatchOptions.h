@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <string_view>
 
 #include "donner/base/element/ElementLike.h"
 
@@ -13,6 +14,8 @@ class SelectorTraversalBudget {
 public:
   /// Maximum work steps in one aggregate cascade or standalone match.
   static constexpr std::size_t kMaximumSteps = 4 * 1024 * 1024;
+  /// Number of inspected text bytes charged per work step.
+  static constexpr std::size_t kTextBytesPerStep = 64;
 
   SelectorTraversalBudget() = default;
   /// Create an aggregate selector traversal budget with a caller-selected work-step ceiling.
@@ -26,6 +29,22 @@ public:
       return false;
     }
     ++steps_;
+    return true;
+  }
+
+  /// Charge one work step per bounded chunk of inspected text bytes.
+  /// @param byteCount Number of text bytes to inspect.
+  [[nodiscard]] bool consumeTextBytes(std::size_t byteCount) {
+    if (byteCount == 0) {
+      return !rejected_;
+    }
+    const std::size_t steps = (byteCount - 1) / kTextBytesPerStep + 1;
+    if (rejected_ || steps > maximumSteps_ - steps_) {
+      steps_ = maximumSteps_;
+      rejected_ = true;
+      return false;
+    }
+    steps_ += steps;
     return true;
   }
 
@@ -136,5 +155,64 @@ struct SelectorMatchOptions {
   SelectorTraversalBudget* traversalBudget = nullptr;  ///< Shared selector-work budget.
   bool allowScopeOnlyMatch = false;  ///< Permit scope-only ancestor and filter matching.
 };
+
+namespace details {
+
+/// Advance \p pos across bytes in \p text matching (or not matching) CSS whitespace separators
+/// (`" \t\n\f\r"`), charging 1 step per \ref SelectorTraversalBudget::kTextBytesPerStep bytes
+/// inspected so long runs of whitespace or tokens stop immediately on budget exhaustion.
+inline bool AdvanceSelectorTokenScan(std::string_view text, std::size_t& pos,
+                                     std::size_t& chargedBytes, bool skipSeparators,
+                                     SelectorTraversalBudget* traversalBudget) {
+  constexpr std::string_view kSeparators = " \t\n\f\r";
+  while (pos < text.size()) {
+    const std::size_t chunkEnd =
+        std::min(text.size(), pos + SelectorTraversalBudget::kTextBytesPerStep);
+    if (traversalBudget != nullptr && chunkEnd > chargedBytes) {
+      if (!traversalBudget->consume()) {
+        return false;
+      }
+      chargedBytes += SelectorTraversalBudget::kTextBytesPerStep;
+    }
+    const std::string_view chunk = text.substr(pos, chunkEnd - pos);
+    const std::size_t found =
+        skipSeparators ? chunk.find_first_not_of(kSeparators) : chunk.find_first_of(kSeparators);
+    if (found != std::string_view::npos) {
+      pos += found;
+      return true;
+    }
+    pos = chunkEnd;
+  }
+  return true;
+}
+
+/// Lazily scan CSS whitespace-separated tokens in \p text under \p traversalBudget, returning true
+/// as soon as \p predicate matches a token without scanning or allocating the remainder of \p text.
+template <typename Predicate>
+bool MatchesWhitespaceTokenBudgeted(std::string_view text, SelectorTraversalBudget* traversalBudget,
+                                    Predicate&& predicate) {
+  std::size_t pos = 0;
+  std::size_t chargedBytes = 0;
+  while (pos < text.size()) {
+    if (!AdvanceSelectorTokenScan(text, pos, chargedBytes, /*skipSeparators=*/true,
+                                  traversalBudget)) {
+      return false;
+    }
+    if (pos >= text.size()) {
+      return false;
+    }
+    const std::size_t tokenStart = pos;
+    if (!AdvanceSelectorTokenScan(text, pos, chargedBytes, /*skipSeparators=*/false,
+                                  traversalBudget)) {
+      return false;
+    }
+    if (predicate(text.substr(tokenStart, pos - tokenStart))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace details
 
 }  // namespace donner::css

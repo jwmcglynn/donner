@@ -82,7 +82,7 @@ using CssRuleReferenceIndex = VectorMap<CssRuleKey, IndexedCssRule>;
 class FocusTraversalBudget {
 public:
   [[nodiscard]] bool consume(std::size_t work = 1) {
-    if (rejected_ || work > kMaximumFocusTraversalWork - work_) {
+    if (rejected() || work > kMaximumFocusTraversalWork - work_) {
       rejected_ = true;
       return false;
     }
@@ -92,13 +92,15 @@ public:
 
   void reject() { rejected_ = true; }
   [[nodiscard]] std::size_t work() const { return work_; }
-  [[nodiscard]] bool rejected() const { return rejected_; }
+  [[nodiscard]] bool rejected() const { return rejected_ || styleQueryBudget_.rejected; }
+  [[nodiscard]] svg::SVGStyleQueryBudget* styleQueryBudget() { return &styleQueryBudget_; }
 
   CssRuleReferenceIndex& cssRules(const Registry* registry) { return cssRules_[registry]; }
 
 private:
   std::size_t work_ = 0;
   bool rejected_ = false;
+  svg::SVGStyleQueryBudget styleQueryBudget_;
   VectorMap<const Registry*, CssRuleReferenceIndex> cssRules_;
 };
 
@@ -705,6 +707,25 @@ bool ReferencesAnyFragmentId(std::span<const FragmentReference> references,
   });
 }
 
+void AppendMatchedCssFragmentReferencesForElement(std::string_view source,
+                                                  const svg::SVGElement& element,
+                                                  std::vector<FragmentReference>* references,
+                                                  FocusTraversalBudget* budget) {
+  svg::SVGStyleQueryBudget* queryBudget = budget != nullptr ? budget->styleQueryBudget() : nullptr;
+  for (const svg::SVGMatchedStyleRule& matchedRule :
+       svg::CollectMatchedStyleRules(element, /*includeDeclarations=*/false, queryBudget)) {
+    if (budget != nullptr && !budget->consume()) {
+      return;
+    }
+    if (!matchedRule.ruleSourceRange.has_value()) {
+      continue;
+    }
+    if (ResolveSourceRange(source, *matchedRule.ruleSourceRange).has_value()) {
+      AppendMatchedRuleReferences(matchedRule, element, references, budget);
+    }
+  }
+}
+
 void AppendMatchedCssFragmentReferencesInSubtree(std::string_view source,
                                                  const svg::SVGElement& root,
                                                  std::vector<FragmentReference>* references,
@@ -721,20 +742,9 @@ void AppendMatchedCssFragmentReferencesInSubtree(std::string_view source,
   }
 
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (budget != nullptr && !budget->consume()) {
-        return;
-      }
-      if (!matchedRule.ruleSourceRange.has_value()) {
-        continue;
-      }
-
-      const std::optional<ByteRange> ruleRange =
-          ResolveSourceRange(source, *matchedRule.ruleSourceRange);
-      if (ruleRange.has_value()) {
-        AppendMatchedRuleReferences(matchedRule, root, references, budget);
-      }
+    AppendMatchedCssFragmentReferencesForElement(source, root, references, budget);
+    if (budget != nullptr && budget->rejected()) {
+      return;
     }
   }
 
@@ -819,8 +829,8 @@ bool MatchedCssReferencesAnyFragmentId(std::string_view source, const svg::SVGEl
     return false;
   }
 
-  for (const svg::SVGMatchedStyleRule& matchedRule :
-       svg::CollectMatchedStyleRules(element, /*includeDeclarations=*/false)) {
+  for (const svg::SVGMatchedStyleRule& matchedRule : svg::CollectMatchedStyleRules(
+           element, /*includeDeclarations=*/false, budget->styleQueryBudget())) {
     if (!budget->consume()) {
       return false;
     }
@@ -898,32 +908,53 @@ bool IsGroupElement(const svg::SVGElement& element) {
   return type.has_value() && *type == svg::ElementType::G;
 }
 
+bool ElementMatchesStyleSourceRule(const svg::SVGElement& element,
+                                   const svg::SVGStyleRuleAtSourceOffset& sourceRule,
+                                   FocusTraversalBudget* budget) {
+  for (const svg::SVGMatchedStyleRule& match : svg::CollectMatchedStyleRules(
+           element, /*includeDeclarations=*/false, budget->styleQueryBudget())) {
+    if (!budget->consume()) {
+      return false;
+    }
+    if (MatchesStyleSourceRule(match, sourceRule)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ShouldStopImpactedElementScan(const std::vector<svg::SVGElement>& impactedElements,
+                                   std::size_t maxElements, const FocusTraversalBudget* budget) {
+  return budget->rejected() || impactedElements.size() > maxElements;
+}
+
 void AppendImpactedElementsForStyleRule(const svg::SVGElement& root,
                                         const svg::SVGStyleRuleAtSourceOffset& sourceRule,
                                         std::vector<svg::SVGElement>* impactedElements,
-                                        std::size_t maxElements) {
-  if (impactedElements->size() > maxElements) {
+                                        std::size_t maxElements, FocusTraversalBudget* budget,
+                                        std::size_t depth = 0) {
+  if (depth > kMaximumFocusTraversalDepth) {
+    budget->reject();
+    return;
+  }
+  if (ShouldStopImpactedElementScan(*impactedElements, maxElements, budget) ||
+      !HasLiveSvgTreeComponents(root) || !budget->consume()) {
     return;
   }
 
-  if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& match :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
-      if (MatchesStyleSourceRule(match, sourceRule)) {
-        impactedElements->push_back(root);
-        if (impactedElements->size() > maxElements) {
-          return;
-        }
-        break;
-      }
-    }
+  if (IsRenderedStyleTarget(root) && ElementMatchesStyleSourceRule(root, sourceRule, budget)) {
+    impactedElements->push_back(root);
+  }
+  if (ShouldStopImpactedElementScan(*impactedElements, maxElements, budget)) {
+    return;
   }
 
   for (auto child = SafeFirstChild(root); child.has_value();) {
     svg::SVGElement current = *child;
     child = SafeNextSibling(current);
-    AppendImpactedElementsForStyleRule(current, sourceRule, impactedElements, maxElements);
-    if (impactedElements->size() > maxElements) {
+    AppendImpactedElementsForStyleRule(current, sourceRule, impactedElements, maxElements, budget,
+                                       depth + 1u);
+    if (ShouldStopImpactedElementScan(*impactedElements, maxElements, budget)) {
       return;
     }
   }
@@ -1231,8 +1262,8 @@ void AppendMatchedCssRulesForElement(std::string_view source,
   Registry& registry = *root.entityHandle().registry();
   const bool emitLinks = linkSourceMode != FocusLinkSourceMode::None;
   const std::optional<std::size_t> selectorLinkSource = SelectorLinkSourceOffset(source, root);
-  for (const svg::SVGMatchedStyleRule& matchedRule :
-       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+  for (const svg::SVGMatchedStyleRule& matchedRule : svg::CollectMatchedStyleRules(
+           root, /*includeDeclarations=*/false, budget->styleQueryBudget())) {
     if (!budget->consume()) {
       return;
     }
@@ -1381,8 +1412,8 @@ void AppendReverseCssRulesForElement(
     FocusElementCollection* result, VectorSet<CssRuleKey>* visitedCssRules,
     std::vector<Entity>* reverseExpandableEntities, FocusTraversalBudget* budget) {
   Registry& registry = *root.entityHandle().registry();
-  for (const svg::SVGMatchedStyleRule& matchedRule :
-       svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+  for (const svg::SVGMatchedStyleRule& matchedRule : svg::CollectMatchedStyleRules(
+           root, /*includeDeclarations=*/false, budget->styleQueryBudget())) {
     if (!budget->consume()) {
       return;
     }
@@ -1483,8 +1514,8 @@ void AppendReverseCssReferenceElements(std::string_view source, const svg::SVGEl
   }
 
   if (IsRenderedStyleTarget(root)) {
-    for (const svg::SVGMatchedStyleRule& matchedRule :
-         svg::CollectMatchedStyleRules(root, /*includeDeclarations=*/false)) {
+    for (const svg::SVGMatchedStyleRule& matchedRule : svg::CollectMatchedStyleRules(
+             root, /*includeDeclarations=*/false, budget->styleQueryBudget())) {
       if (!budget->consume()) {
         return;
       }
@@ -1755,28 +1786,34 @@ void DeduplicateLinks(std::vector<FocusReferenceLink>* links) {
   *links = std::move(unique);
 }
 
-bool ContainsLine(const std::vector<LineRange>& ranges, int line) {
-  return std::ranges::any_of(ranges, [line](const LineRange& range) {
-    return line >= range.startLine && line < range.endLine;
-  });
-}
-
 std::vector<LineRange> HiddenLineRanges(int lineCount, const std::vector<LineRange>& visible) {
   std::vector<LineRange> result;
-  int hiddenStart = -1;
-  for (int line = 0; line < lineCount; ++line) {
-    if (ContainsLine(visible, line)) {
-      if (hiddenStart != -1) {
-        result.push_back(LineRange{.startLine = hiddenStart, .endLine = line});
-        hiddenStart = -1;
-      }
-    } else if (hiddenStart == -1) {
-      hiddenStart = line;
+  if (lineCount <= 0) {
+    return result;
+  }
+
+  result.reserve(visible.size() + 1);
+  int cursor = 0;
+  for (const LineRange& range : visible) {
+    if (range.endLine <= cursor) {
+      continue;
+    }
+    if (range.startLine >= lineCount) {
+      break;
+    }
+
+    const int clampedStart = std::max(cursor, range.startLine);
+    if (cursor < clampedStart) {
+      result.push_back(LineRange{.startLine = cursor, .endLine = clampedStart});
+    }
+    cursor = std::min(lineCount, range.endLine);
+    if (cursor >= lineCount) {
+      break;
     }
   }
 
-  if (hiddenStart != -1) {
-    result.push_back(LineRange{.startLine = hiddenStart, .endLine = lineCount});
+  if (cursor < lineCount) {
+    result.push_back(LineRange{.startLine = cursor, .endLine = lineCount});
   }
   return result;
 }
@@ -1816,13 +1853,17 @@ void AppendReferenceUnderCaret(const svg::SVGStylesheetRule& rule, const svg::SV
 
 const svg::SVGElement* SelectedRuleSubject(const svg::SVGDocument& document,
                                            const svg::SVGStyleRuleAtSourceOffset& rule,
-                                           std::span<const svg::SVGElement> selection) {
+                                           std::span<const svg::SVGElement> selection,
+                                           FocusTraversalBudget* budget) {
   if (selection.size() != 1 || !selection.front().belongsToRegistry(&document.unsafeRegistry()) ||
-      !IsRenderedStyleTarget(selection.front())) {
+      !IsRenderedStyleTarget(selection.front()) || budget->rejected()) {
     return nullptr;
   }
-  for (const auto& match :
-       svg::CollectMatchedStyleRules(selection.front(), /*includeDeclarations=*/false)) {
+  for (const auto& match : svg::CollectMatchedStyleRules(
+           selection.front(), /*includeDeclarations=*/false, budget->styleQueryBudget())) {
+    if (!budget->consume()) {
+      return nullptr;
+    }
     if (MatchesStyleSourceRule(match, rule)) {
       return &selection.front();
     }
@@ -1834,11 +1875,16 @@ FocusElementCollection CollectRuleFocusContext(const svg::SVGDocument& document,
                                                const svg::SVGStyleRuleAtSourceOffset& rule,
                                                std::span<const svg::SVGElement> selection,
                                                const std::vector<svg::SVGElement>& impacted,
-                                               const std::vector<std::size_t>& lineStarts) {
+                                               const std::vector<std::size_t>& lineStarts,
+                                               FocusTraversalBudget budget) {
+  if (budget.rejected()) {
+    FocusElementCollection result;
+    result.traversalBudget = std::move(budget);
+    return result;
+  }
   const auto parsed =
       svg::CollectStylesheetRuleAtSourceOffset(document, offset, /*includeDeclarations=*/false);
   if (!impacted.empty() && !IsLargeReverseReferenceFanout(impacted.size())) {
-    FocusTraversalBudget budget;
     std::vector<FragmentReference> references;
     if (parsed && parsed->stylesheetElement && parsed->ruleCssRange) {
       if (const auto* indexed = GetIndexedRuleReferences(
@@ -1849,9 +1895,11 @@ FocusElementCollection CollectRuleFocusContext(const svg::SVGDocument& document,
     return CollectFocusElements(document, impacted, references, lineStarts, std::move(budget));
   }
   FocusElementCollection result;
-  if (parsed) {
-    AppendReferenceUnderCaret(*parsed, document, offset,
-                              SelectedRuleSubject(document, rule, selection), result);
+  result.traversalBudget = std::move(budget);
+  if (parsed && !result.traversalBudget.rejected()) {
+    AppendReferenceUnderCaret(
+        *parsed, document, offset,
+        SelectedRuleSubject(document, rule, selection, &result.traversalBudget), result);
   }
   return result;
 }
@@ -2016,14 +2064,16 @@ std::optional<StyleFocus> ComputeStyleFocusAtSourceOffset(
 
   const svg::SVGElement root = document.svgElement();
   Registry& registry = *root.entityHandle().registry();
+  FocusTraversalBudget traversalBudget;
   std::vector<svg::SVGElement> impactedElements;
   AppendImpactedElementsForStyleRule(root, *sourceRule, &impactedElements,
-                                     kMaxExpandedReverseReferences);
+                                     kMaxExpandedReverseReferences, &traversalBudget);
   const bool suppressReverseReferenceExpansion =
-      IsLargeReverseReferenceFanout(impactedElements.size());
+      IsLargeReverseReferenceFanout(impactedElements.size()) || traversalBudget.rejected();
 
-  auto focusElements = CollectRuleFocusContext(document, sourceOffset, *sourceRule, selection,
-                                               impactedElements, *lineStarts);
+  auto focusElements =
+      CollectRuleFocusContext(document, sourceOffset, *sourceRule, selection, impactedElements,
+                              *lineStarts, std::move(traversalBudget));
 
   ResolveVariableLinks(source, *lineStarts, focusElements);
 

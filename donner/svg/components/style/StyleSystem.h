@@ -781,10 +781,12 @@ public:
    *
    * @param handle Entity handle to trace stylesheet matches for.
    * @param includeDeclarations Project declarations in addition to rule and selector ranges.
+   * @param traversalBudget Optional shared selector-traversal budget across multiple queries.
    * @return Matched stylesheet rules in cascade scan order.
    */
-  std::vector<MatchedStyleRule> collectMatchedStyleRules(EntityHandle handle,
-                                                         bool includeDeclarations = true) const;
+  std::vector<MatchedStyleRule> collectMatchedStyleRules(
+      EntityHandle handle, bool includeDeclarations = true,
+      css::SelectorTraversalBudget* traversalBudget = nullptr) const;
 
   /// Number of stylesheet source indices constructed on this thread.
   static std::size_t StylesheetSourceIndexBuildsForTesting();

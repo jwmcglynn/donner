@@ -3,6 +3,7 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/element/ElementLike.h"  // IWYU pragma: keep, for ElementLike
+#include "donner/css/selectors/SelectorMatchOptions.h"
 
 namespace donner::css {
 
@@ -45,21 +46,15 @@ struct ClassSelector {
    * Comparison is case-sensitive.
    *
    * @param element The element to check.
+   * @param traversalBudget Optional shared selector-work budget for bounded text inspection.
    */
   template <ElementLike T>
-  bool matches(const T& element) const {
+  bool matches(const T& element, SelectorTraversalBudget* traversalBudget = nullptr) const {
     // Matching is equivalent to `[class=~name]`.
-
-    // Returns true if attribute value is a whitespace-separated list of values, and one of them
-    // exactly matches the matcher value.
     const RcString className = element.className();
-    for (auto str : StringUtils::SplitAsciiWhitespace(className)) {
-      if (str == name) {
-        return true;
-      }
-    }
-
-    return false;
+    return details::MatchesWhitespaceTokenBudgeted(
+        std::string_view(className), traversalBudget,
+        [this](std::string_view token) { return token == name; });
   }
 
   /// Ostream output operator.
