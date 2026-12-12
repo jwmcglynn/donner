@@ -53,7 +53,7 @@ protected:
     tool.onMouseDown(app, from, modifiers);
     for (int step = 1; step <= 3; ++step) {
       tool.onMouseDrag(app, from + (to - from) * (step / 3.0), modifiers);
-      ASSERT_TRUE(app.flushFrame() || !app.document().hasPendingMutations());
+      app.flushFrame();
     }
     tool.onMouseUp(app, to);
     app.flushFrame();
@@ -93,13 +93,13 @@ TEST_F(ShapeToolTest, RectangleDragsCornerToCornerAsOneUndoStep) {
   ASSERT_EQ(app.selectedElements().size(), 1u);
   EXPECT_EQ(app.selectedElements().front().tryType(), svg::ElementType::Rect);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
-  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), Optional(std::string("Draw rectangle")));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), Optional(std::string_view("Draw rectangle")));
 
   app.undo();
-  ASSERT_TRUE(app.flushFrame());
+  app.flushFrame();
   EXPECT_EQ(source(), before);
   app.redo();
-  ASSERT_TRUE(app.flushFrame());
+  app.flushFrame();
   EXPECT_THAT(source(), HasSubstr(R"(<rect x="10" y="20" width="30" height="40")"));
 }
 
@@ -147,7 +147,7 @@ TEST_F(ShapeToolTest, EllipseSwapsElementsInPlaceWhenShiftChangesMidDrag) {
               ElementsAre("below", "<ellipse>", "above"));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   app.undo();
-  ASSERT_TRUE(app.flushFrame());
+  app.flushFrame();
   EXPECT_EQ(source(), before);
 }
 

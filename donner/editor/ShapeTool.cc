@@ -64,6 +64,13 @@ svg::SVGElement CreateElement(svg::SVGDocument& document, svg::ElementType type)
 
 /// Inline paint for a new element, in the form the pen writes: the active fill (unless the
 /// element has no interior to fill), stroke and stroke width.
+/// Write \p geometry's attributes on \p element, which must already have its element type.
+void SetGeometryAttributes(svg::SVGElement& element, const ShapeTool::Geometry& geometry) {
+  for (const auto& [name, value] : geometry.attributes) {
+    element.setAttribute(std::string_view(name), donner::detail::FormatNumberForSVG(value));
+  }
+}
+
 std::string PaintStyle(const ActivePaintStyle& paint, bool withFill) {
   std::string style = withFill ? "fill: " + paint.fill + "; " : std::string();
   return style + "stroke: " + paint.stroke +
@@ -255,9 +262,7 @@ bool ShapeTool::createElement(EditorApp& editor) {
 
   const Geometry geometry = currentGeometry();
   svg::SVGElement element = CreateElement(document, geometry.type);
-  for (const auto& [name, value] : geometry.attributes) {
-    element.setAttribute(name, donner::detail::FormatNumberForSVG(value));
-  }
+  SetGeometryAttributes(element, geometry);
   element.setAttribute("style", PaintStyle(editor.activePaintStyle(),
                                            /*withFill=*/geometry.type != svg::ElementType::Line));
   editor.applyMutation(
@@ -284,9 +289,7 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
                             current.getAttribute("style"));
         });
     svg::SVGElement replacement = CreateElement(editor.document().document(), geometry.type);
-    for (const auto& [name, value] : geometry.attributes) {
-      replacement.setAttribute(name, donner::detail::FormatNumberForSVG(value));
-    }
+    SetGeometryAttributes(replacement, geometry);
     if (style.has_value()) {
       replacement.setAttribute("style", *style);
     }

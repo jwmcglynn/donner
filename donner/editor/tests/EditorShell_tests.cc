@@ -1877,6 +1877,8 @@ public:
     return shell.activeTool_ == ToolId::Eyedropper;
   }
 
+  static ToolId ActiveTool(const EditorShell& shell) { return shell.activeTool_; }
+
   static bool ActiveToolIsBone(const EditorShell& shell) {
     return shell.activeTool_ == ToolId::Bone;
   }
@@ -2538,6 +2540,19 @@ void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const
   } else {
     window.endFrame();
   }
+}
+
+/// Screen center of \p slot's button in the tool palette laid out for \p paneOrigin and
+/// \p contentRegion.
+ImVec2 ToolbarSlotCenter(const EditorShell& shell, const ImVec2& paneOrigin,
+                         const ImVec2& contentRegion, ToolbarSlot slot) {
+  const Box2d palette =
+      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
+  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
+  const float index = static_cast<float>(slot);
+  return ImVec2(static_cast<float>(palette.topLeft.x) + 8.0f + index * (buttonSize + 4.0f) +
+                    buttonSize * 0.5f,
+                static_cast<float>((palette.topLeft.y + palette.bottomRight.y) * 0.5));
 }
 
 void RenderPaneMouseFrame(gui::EditorWindow& window, EditorShell& shell,
@@ -12235,6 +12250,113 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
 }
 
+TEST(EditorShellTest, ShapeToolShortcutsActivateEachShapeTool) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
+  DriveGlobalShortcut(shell, {ImGuiKey_L});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Ellipse);
+  DriveGlobalShortcut(shell, {ImGuiKey_Backslash});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line);
+  DriveGlobalShortcut(shell, {ImGuiMod_Alt, ImGuiKey_M});
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line)
+      << "Option suppresses the shape shortcuts like every other tool shortcut";
+}
+
+// The shape slot shows the shape tool used last, and its flyout chooses among all three.
+TEST(EditorShellTest, ShapeSlotShowsTheLastUsedToolAndItsFlyoutSwitchesTools) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Shape tool flyout",
+      .initialWidth = 640,
+      .initialHeight = 480,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  const ImVec2 origin(0, 0);
+  const ImVec2 region(640, 480);
+  const float size = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
+  const ImVec2 center = ToolbarSlotCenter(shell, origin, region, ToolbarSlot::Shape);
+  const ImVec2 corner(center.x + size * 0.5f - 5.0f, center.y + size * 0.5f - 5.0f);
+  const auto click = [&](const ImVec2& position) {
+    for (bool down : {false, true, false}) {
+      RenderToolPaletteFrame(window, shell, origin, region, position, down);
+    }
+  };
+  RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
+
+  click(center);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle)
+      << "the slot starts on its first tool";
+  DriveGlobalShortcut(shell, {ImGuiKey_Backslash});
+  DriveGlobalShortcut(shell, {ImGuiKey_V});
+  RenderToolPaletteFrame(window, shell, origin, region, ImVec2(-100, -100), false);
+  ASSERT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Select);
+  click(center);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Line)
+      << "the slot shows and activates the shape tool used last";
+
+  click(corner);
+  RenderToolPaletteFrame(window, shell, origin, region, corner, false, "shape-flyout.png");
+  const std::optional<ImVec2> first = CurrentPopupFirstButtonCenter();
+  ASSERT_THAT(first, testing::Ne(std::nullopt));
+  click(ImVec2(first->x, first->y + size + ImGui::GetStyle().ItemSpacing.y));
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Ellipse);
+  EXPECT_THAT(CurrentPopupFirstButtonCenter(), testing::Eq(std::nullopt));
+}
+
+/// Apply one replayed pointer step in document space, then let the renderer settle.
+void ApplyReplayPointer(EditorShell& shell, const EditorShellDocumentReplayInput& input) {
+  shell.queueDocumentSpaceReplayInputForTesting(input);
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+}
+
+// A replayed rectangle drag creates one element and one undo step; Escape during a second drag
+// leaves the document unchanged.
+TEST(EditorShellTest, ShapeDragCreatesOneUndoableElementAndEscapeCancels) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(60, 20), .leftMouseDown = true, .leftMousePressed = true});
+  for (const Vector2d& point : {Vector2d(80, 35), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseDown = true});
+  }
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+
+  const std::string drawn(app.document().document().source());
+  EXPECT_THAT(drawn, testing::HasSubstr(R"(<rect x="60" y="20" width="40" height="30")"));
+  ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
+
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(10, 10), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseDown = true});
+  DriveGlobalShortcut(shell, {ImGuiKey_Escape});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(40, 40), .leftMouseReleased = true});
+  EXPECT_EQ(std::string(app.document().document().source()), drawn);
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+}
+
 TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "X-ray Selection",
@@ -12304,12 +12426,8 @@ TEST(EditorShellTest, ToolbarEyedropperButtonArmsWithoutSamplingItsActivationCli
   ASSERT_THAT(shell.valid(), testing::Eq(true));
   const ImVec2 paneOrigin(0.0f, 0.0f);
   const ImVec2 contentRegion(640.0f, 480.0f);
-  const Box2d palette =
-      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
-  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
-  const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
-      static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
+  const ImVec2 eyedropperCenter =
+      ToolbarSlotCenter(shell, paneOrigin, contentRegion, ToolbarSlot::Eyedropper);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
                          /*mouseDown=*/false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter,
@@ -12371,12 +12489,8 @@ TEST(EditorShellTest, ActivePaintSwatchRoutesToolbarAndShortcutWithoutChangingSo
 
   const ImVec2 paneOrigin(0.0f, 0.0f);
   const ImVec2 contentRegion(640.0f, 480.0f);
-  const Box2d palette =
-      EditorShellTestAccess::ToolPaletteScreenRect(shell, paneOrigin, contentRegion);
-  const float buttonSize = EditorShellTestAccess::AdaptiveUiLayout(shell).toolButtonSize;
-  const ImVec2 eyedropperCenter(
-      static_cast<float>(palette.topLeft.x) + 8.0f + 3.0f * (buttonSize + 4.0f) + buttonSize * 0.5f,
-      static_cast<float>(palette.topLeft.y) + 8.0f + buttonSize * 0.5f);
+  const ImVec2 eyedropperCenter =
+      ToolbarSlotCenter(shell, paneOrigin, contentRegion, ToolbarSlot::Eyedropper);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, true);
   RenderToolPaletteFrame(window, shell, paneOrigin, contentRegion, eyedropperCenter, false);
