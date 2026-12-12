@@ -69,12 +69,12 @@ EditablePathHitParams PointHitParams(const Transform2d& documentFromLocal,
 
 /// Whether pointer positions can be mapped back through \p documentFromLocal.
 bool IsInvertible(const Transform2d& documentFromLocal) {
-  const auto allFinite = [](const Transform2d& transform) {
-    return std::ranges::all_of(transform.data, [](double value) { return std::isfinite(value); });
+  const auto allFinite = [](const auto& coefficients) {
+    return std::ranges::all_of(coefficients, [](double value) { return std::isfinite(value); });
   };
   const double determinant = documentFromLocal.determinant();
-  return determinant != 0.0 && std::isfinite(determinant) && allFinite(documentFromLocal) &&
-         allFinite(documentFromLocal.inverse());
+  return determinant != 0.0 && std::isfinite(determinant) && allFinite(documentFromLocal.data) &&
+         allFinite(documentFromLocal.inverse().data);
 }
 
 }  // namespace
