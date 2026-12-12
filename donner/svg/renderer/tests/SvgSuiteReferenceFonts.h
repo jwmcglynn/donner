@@ -8,10 +8,11 @@
 
 namespace donner::svg {
 
-inline constexpr std::array<std::string_view, 18> kSvgSuiteReferenceFontHashes = {
+inline constexpr std::array<std::string_view, 19> kSvgSuiteReferenceFontHashes = {
     "f3615b08cc3d78409474c28ed7c9e0fb5cc42435e12080a385e1a4163ab46708",  // Amiri-Regular.ttf
     "c6a5f15dcbce870497c580de7fa578a75eb8846d2b5603a65eb8fb69ab949892",  // MPLUS1p-Regular.ttf
     "21fc478e003fc871200ba3bcf4215295a80e06a5c1b96f5368adc2183956f01a",  // NotoColorEmoji.ttf
+    "4dd87408bcb72d8d8b9282a696abf02af9713296fc4327ee439d66f447965e36",  // NotoColorEmojiCBDT.subset.ttf
     "415dc6290378574135b64c808dc640c1df7531973290c4970c51fdeb849cb0c5",  // NotoEmoji-Regular.ttf
     "41fd7ccc82375e2a1e47f0cc2c941c14d7c99ba2f57cf69c9f738d07fb257686",  // NotoMono-Regular.ttf
     "d82477c7cf4f3de0b9b946639ccf5695b8f150b5ed4c5f0f14301738f7eefff0",  // NotoSans-Black.ttf
