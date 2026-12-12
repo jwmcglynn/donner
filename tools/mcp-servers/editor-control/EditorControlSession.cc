@@ -429,6 +429,52 @@ json EditorControlSession::toolList(ToolProfile profile) {
            }},
       },
       {
+          {"name", "paint_command"},
+          {"description",
+           "Edit fill or stroke paint through the same handlers as the toolbar fill and stroke "
+           "popup. Every element `selector` matches, at most 256, is selected first. `set_type` "
+           "sets the paint "
+           "type (`none`, `solid`, `linear`, `radial`); a new gradient fades the current color to "
+           "white, or to black when the color is light, and each selected object gets its own. "
+           "`add_stop` adds a stop at `offset`, `move_stop` moves stop `index` to `offset`, "
+           "`remove_stop` removes stop `index` (a gradient keeps two), and `stop_color` sets stop "
+           "`index`'s `color` and/or `opacity`; a color's alpha becomes the stop opacity. Stop "
+           "and gradient edits need every selected object to show the same gradient. A gradient "
+           "that objects outside the selection also "
+           "use is copied first, so they do not change. `status` is \"applied\", \"no_change\", "
+           "\"read_only\" (see `paint.read_only_reason`) or \"invalid_request\". Each applied "
+           "edit is one undo step."},
+          {"inputSchema",
+           {
+               {"type", "object"},
+               {"properties",
+                {
+                    {"action",
+                     {{"type", "string"},
+                      {"enum", json::array({"set_type", "add_stop", "move_stop", "remove_stop",
+                                            "stop_color"})}}},
+                    {"selector", {{"type", "string"}}},
+                    {"property",
+                     {{"type", "string"},
+                      {"enum", json::array({"fill", "stroke"})},
+                      {"default", "fill"}}},
+                    {"type",
+                     {{"type", "string"},
+                      {"enum", json::array({"none", "solid", "linear", "radial"})}}},
+                    {"index", {{"type", "integer"}, {"minimum", 0}}},
+                    {"offset", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+                    {"color", {{"type", "string"}, {"description", "CSS color, e.g. #ff0000."}}},
+                    {"opacity", {{"type", "number"}, {"minimum", 0}, {"maximum", 1}}},
+                    {"render", {{"type", "boolean"}, {"default", false}}},
+                    {"include_final_frame", {{"type", "boolean"}, {"default", false}}},
+                    {"include_tile_images", {{"type", "boolean"}, {"default", false}}},
+                    {"include_display_frame", {{"type", "boolean"}, {"default", false}}},
+                    {"embed_png_base64", {{"type", "boolean"}, {"default", false}}},
+                }},
+               {"required", json::array({"action", "selector"})},
+           }},
+      },
+      {
           {"name", "history"},
           {"description",
            "Undo or redo one entry of the editor's undo timeline through the same EditorApp path "
@@ -767,6 +813,7 @@ ToolCallResult EditorControlSession::handleToolCall(std::string_view name, const
       {"click_layer_button",
        [](EditorControlSession& s, const json& a) { return s.clickLayerButton(a); }},
       {"layer_command", [](EditorControlSession& s, const json& a) { return s.layerCommand(a); }},
+      {"paint_command", [](EditorControlSession& s, const json& a) { return s.paintCommand(a); }},
       {"history", [](EditorControlSession& s, const json& a) { return s.historyAction(a); }},
       {"set_active_tool",
        [](EditorControlSession& s, const json& a) { return s.setActiveTool(a); }},

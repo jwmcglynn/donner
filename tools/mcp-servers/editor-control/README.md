@@ -14,7 +14,7 @@ The server auto-detects both **newline-delimited JSON** (MCP stdio specification
 ## Tool Profiles
 
 - **`--profile=agent` (default)**: 5 compact tools (`document`, `inspect`, `mutate`, `animate`, `render`) designed for low schema-token overhead.
-- **`--profile=full`**: all 5 agent tools plus the 21 granular editor-QA and `.rnr` replay tools.
+- **`--profile=full`**: all 5 agent tools plus the 22 granular editor-QA and `.rnr` replay tools.
 
 See [`skills/donner-editor/SKILL.md`](../../../skills/donner-editor/SKILL.md) for the complete agent workflow guide.
 

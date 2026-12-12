@@ -268,7 +268,8 @@ struct ElementPaint {
   PaintKind kind = PaintKind::None;                   ///< Never \ref PaintKind::Mixed.
   std::optional<PaintReadOnlyReason> readOnlyReason;  ///< Set when kind is ReadOnly.
   std::optional<css::Color> color;                    ///< The color, for a solid paint.
-  /// The gradient, for gradient kinds and gradients read-only because their users are unknown.
+  /// The gradient, for gradient kinds, gradients read-only because their users are unknown, and
+  /// local gradients read-only because a template in their `href` chain is in another document.
   std::optional<svg::SVGElement> gradient;
 };
 

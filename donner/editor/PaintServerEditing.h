@@ -23,6 +23,9 @@
 #include <cstdint>
 #include <optional>
 #include <ostream>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
@@ -51,12 +54,77 @@ enum class PaintEditResult : std::uint8_t {
 std::ostream& operator<<(std::ostream& os, PaintEditResult result);
 
 /**
+ * Parse a CSS color as authored in a paint or stop attribute, including `currentColor`.
+ *
+ * @param value Authored color text.
+ * @return The color, or \c std::nullopt when \p value is not a CSS color.
+ */
+[[nodiscard]] std::optional<css::Color> ParseAuthoredColor(std::string_view value);
+
+/**
+ * Whether a local copy can make \p element's paint editable: it shows a gradient that is
+ * read-only only because its users are unknown or its template chain leaves the document.
+ *
+ * @param element One element's classified paint.
+ */
+[[nodiscard]] bool IsLocallyCopyable(const ElementPaint& element);
+
+/**
  * Classify the paint of the current selection for \p property.
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.
  */
 [[nodiscard]] TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property);
+
+/// Geometry of a radial gradient, in the gradient's own units.
+struct RadialGradientGeometry {
+  Vector2d center;                ///< `cx`, `cy`.
+  double radius = 0.5;            ///< `r`.
+  std::optional<Vector2d> focal;  ///< `fx`, `fy`; absent places the focal point at the center.
+};
+
+/// One stop of a gradient as it renders.
+struct GradientStopDescription {
+  double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
+  css::RGBA color;       ///< Computed `stop-color`, including its alpha.
+  double opacity = 1.0;  ///< Computed `stop-opacity`.
+};
+
+/// A gradient as it renders, resolved through its `href` templates, for display.
+struct GradientDescription {
+  svg::SVGElement gradient;                                ///< The gradient the paint references.
+  bool radial = false;                                     ///< True for `<radialGradient>`.
+  svg::GradientUnits units = svg::GradientUnits::Default;  ///< Effective `gradientUnits`.
+  svg::GradientSpreadMethod spreadMethod = svg::GradientSpreadMethod::Default;  ///< Effective.
+  std::vector<GradientStopDescription> stops;  ///< Effective stops, in order.
+  /// Linear `x1`, `y1` and `x2`, `y2` in the gradient's own units, when every coordinate is a plain
+  /// number, or a percentage of an `objectBoundingBox`.
+  std::optional<std::pair<Vector2d, Vector2d>> linearEndpoints;
+  /// Radial geometry in the gradient's own units, under the same condition. The focal point is
+  /// present only when the gradient sets `fx` or `fy`.
+  std::optional<RadialGradientGeometry> radialGeometry;
+};
+
+/// Paint of the selection, with the gradient its first element shows.
+struct SelectionPaintDescription {
+  TargetPaint paint;  ///< Classification of the whole selection.
+  /// The gradient the first selected element shows, including a read-only one that a local copy
+  /// can be made of.
+  std::optional<GradientDescription> gradient;
+  /// Whether every reference in the document is known, so an edit may allocate a new gradient id.
+  bool canAllocateIds = true;
+};
+
+/**
+ * Classify the paint of the current selection for \p property and describe the gradient that its
+ * first element shows, with one users query.
+ *
+ * @param app Editor whose selection is described.
+ * @param property Active paint property.
+ */
+[[nodiscard]] SelectionPaintDescription DescribeSelectionPaint(EditorApp& app,
+                                                               PaintProperty property);
 
 /**
  * Set the paint type of every selected element.
@@ -159,13 +227,6 @@ PaintEditResult ReverseGradient(EditorApp& app, PaintProperty property);
 PaintEditResult SetLinearGradientEndpoints(EditorApp& app, PaintProperty property,
                                            const Vector2d& start, const Vector2d& end);
 
-/// Geometry of a radial gradient, in the gradient's own units.
-struct RadialGradientGeometry {
-  Vector2d center;                ///< `cx`, `cy`.
-  double radius = 0.5;            ///< `r`.
-  std::optional<Vector2d> focal;  ///< `fx`, `fy`; absent places the focal point at the center.
-};
-
 /**
  * Set the center, radius and focal point of a radial gradient.
  *
@@ -200,6 +261,27 @@ PaintEditResult SetGradientTransform(EditorApp& app, PaintProperty property,
  */
 PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
                                         svg::GradientSpreadMethod spreadMethod);
+
+/**
+ * Give each selected element whose gradient is read-only because its users are unknown, or because
+ * a template in its `href` chain is in another document, a self-contained copy of the gradient as
+ * this document renders it, and repoint the element to the copy. The copy is then editable.
+ *
+ * Elements with editable paint are left unchanged. Returns \ref PaintEditResult::ReadOnly when a
+ * selected element is read-only for another reason or names a paint server in another document
+ * directly, when the gradient is animated, which a copy cannot reproduce, or when the document has
+ * rules the users query cannot see, such as an imported stylesheet, since one could already name
+ * the copy's new id. Returns \ref PaintEditResult::InvalidRequest when no selected element has
+ * such a gradient.
+ *
+ * The copy's id avoids every id in the document and every id a reference names, so a gradient
+ * whose users are unknown only because of a template cycle can still be copied. The original
+ * gradient is removed only when the users query is complete and the copy took its last user.
+ *
+ * @param app Editor whose selection is the edit target.
+ * @param property Active paint property.
+ */
+PaintEditResult MakeLocalGradientCopy(EditorApp& app, PaintProperty property);
 
 /**
  * Keep \p element's gradient attached through an edit that maps its local coordinates by

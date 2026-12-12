@@ -1,5 +1,8 @@
 #include "donner/editor/ToolbarIconSet.h"
 
+#include <array>
+#include <cstddef>
+
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ToolIconsSvg.h"
 
@@ -13,6 +16,17 @@ constexpr int kToolbarIconRasterSizePx = 80;
 /// Icon display size inside the button, in logical px.
 constexpr float kToolbarIconDisplaySize = 20.0f;
 
+/// Whether `kToolbarIcons` lists every icon at the index of its enum value.
+constexpr bool IconsListedInEnumOrder() {
+  for (std::size_t index = 0; index < kToolbarIcons.size(); ++index) {
+    if (static_cast<std::size_t>(kToolbarIcons[index]) != index) {
+      return false;
+    }
+  }
+  return true;
+}
+static_assert(IconsListedInEnumOrder(), "the bitmap cache indexes kToolbarIcons by enum value");
+
 }  // namespace
 
 ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
@@ -23,6 +37,10 @@ ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
     case ToolbarIcon::Text: return embedded::kToolTextIconSvg;
     case ToolbarIcon::Eyedropper: return embedded::kToolEyedropperIconSvg;
     case ToolbarIcon::Bone: return embedded::kToolBoneIconSvg;
+    case ToolbarIcon::PaintNone: return embedded::kPaintNoneIconSvg;
+    case ToolbarIcon::PaintSolid: return embedded::kPaintSolidIconSvg;
+    case ToolbarIcon::PaintLinear: return embedded::kPaintLinearIconSvg;
+    case ToolbarIcon::PaintRadial: return embedded::kPaintRadialIconSvg;
   }
   return embedded::kToolSelectIconSvg;
 }
@@ -36,58 +54,34 @@ std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
     case ToolbarIcon::Text: return kIconTextureKeyBase + 3u;
     case ToolbarIcon::Eyedropper: return kIconTextureKeyBase + 4u;
     case ToolbarIcon::Bone: return kIconTextureKeyBase + 6u;
+    case ToolbarIcon::PaintNone: return kIconTextureKeyBase + 7u;
+    case ToolbarIcon::PaintSolid: return kIconTextureKeyBase + 8u;
+    case ToolbarIcon::PaintLinear: return kIconTextureKeyBase + 9u;
+    case ToolbarIcon::PaintRadial: return kIconTextureKeyBase + 10u;
   }
   return kIconTextureKeyBase;
 }
 
 std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
-  return {
-      {ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Pen), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx,
-       /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-  };
+  std::vector<EmbeddedSvgIconRequest> requests;
+  requests.reserve(kToolbarIcons.size());
+  for (const ToolbarIcon icon : kToolbarIcons) {
+    requests.push_back({ToolbarIconSvg(icon), kToolbarIconRasterSizePx, /*tintableMask=*/false});
+  }
+  return requests;
 }
 
 const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon icon) {
-  switch (icon) {
-    case ToolbarIcon::Select: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx);
-      return bitmap;
+  // Rendered once, on first use, for the process lifetime.
+  static const std::array<std::optional<svg::RendererBitmap>, kToolbarIcons.size()> bitmaps = [] {
+    std::array<std::optional<svg::RendererBitmap>, kToolbarIcons.size()> rendered;
+    for (const ToolbarIcon each : kToolbarIcons) {
+      rendered[static_cast<std::size_t>(each)] =
+          RenderEmbeddedSvgArtwork(ToolbarIconSvg(each), kToolbarIconRasterSizePx);
     }
-    case ToolbarIcon::DirectSelect: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
-          ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Pen: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Pen), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Text: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Eyedropper: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
-          ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Bone: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-  }
-
-  static const std::optional<svg::RendererBitmap> empty;
-  return empty;
+    return rendered;
+  }();
+  return bitmaps[static_cast<std::size_t>(icon)];
 }
 
 void DrawToolbarIcon(ToolbarIcon icon, const ImVec2& min, const ImVec2& max, ImU32 tintColor,

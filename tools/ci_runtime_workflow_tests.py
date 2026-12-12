@@ -30,13 +30,13 @@ ENFORCED_PAYLOAD_CEILINGS = {
     "--max-js-gzip-bytes": 60000,
     "--max-js-raw-bytes": 217000,
     "--max-jspi-wasm-function-body-bytes": 29500,
-    "--max-jspi-wasm-gzip-bytes": 2520000,
-    "--max-jspi-wasm-raw-bytes": 6142500,
-    "--max-total-raw-bytes": 13900000,
+    "--max-jspi-wasm-gzip-bytes": 2535000,
+    "--max-jspi-wasm-raw-bytes": 6160000,
+    "--max-total-raw-bytes": 14000000,
     "--max-wasm-data-segments": 64,
     "--max-wasm-function-body-bytes": 41500,
-    "--max-wasm-gzip-bytes": 3664500,
-    "--max-wasm-raw-bytes": 11290000,
+    "--max-wasm-gzip-bytes": 3705000,
+    "--max-wasm-raw-bytes": 11400000,
 }
 PAYLOAD_SIZE_TEST = "//donner/editor/wasm:wasm_geode_package_size_tests"
 # The standalone renderer Wasm ceilings CI enforces, changed together with that test's arguments.

@@ -279,6 +279,7 @@ TEST(EditorControlSessionTest, ToolListExposesSelectorDragAndRenderTools) {
   EXPECT_TRUE(hasTool("select_by_selector"));
   EXPECT_TRUE(hasTool("click_layer_button"));
   EXPECT_TRUE(hasTool("layer_command"));
+  EXPECT_TRUE(hasTool("paint_command"));
   EXPECT_TRUE(hasTool("history"));
   EXPECT_TRUE(hasTool("drag_selector"));
   EXPECT_TRUE(hasTool("transform_selector"));
@@ -647,6 +648,176 @@ TEST(EditorControlSessionTest, LayerCommandRejectsBadArguments) {
   EXPECT_FALSE(
       session.handleToolCall("layer_command", json{{"action", "duplicate"}, {"selector", "#nope"}})
           .body.value("ok", true));
+}
+
+constexpr std::string_view kPaintCommandScene =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+  <defs><linearGradient id="shared"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+  <rect id="A" width="10" height="10" fill="url(#shared)"/>
+  <rect id="B" x="12" width="10" height="10" fill="url(#shared)"/>
+  <rect id="C" x="24" width="10" height="10" fill="green"/>
+</svg>)svg";
+
+/// Offsets of the stops `paint_command` reports.
+std::vector<double> ReportedOffsets(const ToolCallResult& result) {
+  std::vector<double> offsets;
+  for (const json& stop : result.body["paint"]["stops"]) {
+    offsets.push_back(stop.value("offset", -1.0));
+  }
+  return offsets;
+}
+
+TEST(EditorControlSessionTest, PaintCommandDrivesTypeAndStopEditsWithOneUndoStepEach) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+
+  ToolCallResult linear = session.handleToolCall(
+      "paint_command", json{{"action", "set_type"}, {"selector", "#C"}, {"type", "linear"}});
+  ASSERT_TRUE(linear.body.value("ok", false)) << linear.body.dump(2);
+  EXPECT_EQ(linear.body.value("status", ""), "applied");
+  EXPECT_EQ(linear.body.value("undo_steps_added", 0), 1);
+  EXPECT_EQ(linear.body["paint"].value("kind", ""), "LinearGradient");
+  EXPECT_EQ(linear.body["paint"].value("gradient_id", ""), "C-fill");
+  EXPECT_EQ(linear.body["paint"]["stops"][0].value("color", ""), "#008000");
+  EXPECT_EQ(linear.body["paint"]["stops"][1].value("color", ""), "#ffffff");
+
+  ToolCallResult add = session.handleToolCall(
+      "paint_command", json{{"action", "add_stop"}, {"selector", "#C"}, {"offset", 0.25}});
+  EXPECT_EQ(add.body.value("status", ""), "applied") << add.body.dump(2);
+  EXPECT_EQ(add.body.value("undo_steps_added", 0), 1);
+  EXPECT_THAT(ReportedOffsets(add), testing::ElementsAre(0.0, 0.25, 1.0));
+
+  ToolCallResult move = session.handleToolCall(
+      "paint_command",
+      json{{"action", "move_stop"}, {"selector", "#C"}, {"index", 1}, {"offset", 0.75}});
+  EXPECT_EQ(move.body.value("status", ""), "applied") << move.body.dump(2);
+  EXPECT_THAT(ReportedOffsets(move), testing::ElementsAre(0.0, 0.75, 1.0));
+
+  ToolCallResult color = session.handleToolCall("paint_command", json{{"action", "stop_color"},
+                                                                      {"selector", "#C"},
+                                                                      {"index", 1},
+                                                                      {"color", "#0000ff"},
+                                                                      {"opacity", 0.5}});
+  EXPECT_EQ(color.body.value("status", ""), "applied") << color.body.dump(2);
+  EXPECT_EQ(color.body.value("undo_steps_added", 0), 1) << "color and opacity are one step";
+  EXPECT_EQ(color.body["paint"]["stops"][1].value("color", ""), "#0000ff");
+  EXPECT_EQ(color.body["paint"]["stops"][1].value("opacity", 0.0), 0.5);
+
+  ToolCallResult remove = session.handleToolCall(
+      "paint_command", json{{"action", "remove_stop"}, {"selector", "#C"}, {"index", 1}});
+  EXPECT_EQ(remove.body.value("status", ""), "applied") << remove.body.dump(2);
+  EXPECT_THAT(ReportedOffsets(remove), testing::ElementsAre(0.0, 1.0));
+
+  ToolCallResult belowMinimum = session.handleToolCall(
+      "paint_command", json{{"action", "remove_stop"}, {"selector", "#C"}, {"index", 0}});
+  EXPECT_EQ(belowMinimum.body.value("status", ""), "invalid_request");
+  EXPECT_EQ(belowMinimum.body.value("undo_steps_added", -1), 0);
+
+  for (int step = 0; step < 5; ++step) {
+    ASSERT_TRUE(
+        session.handleToolCall("history", json{{"action", "undo"}}).body.value("ok", false));
+  }
+  EXPECT_EQ(SessionSource(session), std::string(kPaintCommandScene));
+}
+
+TEST(EditorControlSessionTest, PaintCommandForksASharedGradientForOneOfItsUsers) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+
+  ToolCallResult one = session.handleToolCall(
+      "paint_command",
+      json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}, {"color", "green"}});
+  EXPECT_EQ(one.body.value("status", ""), "applied") << one.body.dump(2);
+  EXPECT_EQ(one.body["paint"].value("gradient_id", ""), "A-fill");
+  std::string source = SessionSource(session);
+  EXPECT_NE(source.find(R"svg(id="B" x="12" width="10" height="10" fill="url(#shared)")svg"),
+            std::string::npos)
+      << source;
+
+  ToolCallResult both = session.handleToolCall(
+      "paint_command", json{{"action", "add_stop"}, {"selector", "#B"}, {"offset", 0.5}});
+  EXPECT_EQ(both.body["paint"].value("gradient_id", ""), "shared") << both.body.dump(2);
+
+  // #A and #B now show different gradients, which share no stops to edit together.
+  const std::string before = SessionSource(session);
+  ToolCallResult different = session.handleToolCall(
+      "paint_command", json{{"action", "add_stop"}, {"selector", "#A, #B"}, {"offset", 0.25}});
+  EXPECT_EQ(different.body.value("status", ""), "invalid_request") << different.body.dump(2);
+  EXPECT_EQ(SessionSource(session), before);
+}
+
+TEST(EditorControlSessionTest, PaintCommandRejectsBadArguments) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+  const auto call = [&](json arguments) {
+    return session.handleToolCall("paint_command", std::move(arguments)).body.value("ok", true);
+  };
+  EXPECT_FALSE(call(json{{"action", "paint"}, {"selector", "#A"}}));
+  EXPECT_FALSE(call(json{{"action", "set_type"}, {"selector", "#A"}, {"type", "conic"}}));
+  EXPECT_FALSE(call(json{{"action", "add_stop"}, {"selector", "#A"}}))
+      << "add_stop needs an offset";
+  EXPECT_FALSE(call(json{{"action", "move_stop"}, {"selector", "#A"}, {"offset", 0.5}}))
+      << "move_stop needs an index";
+  EXPECT_FALSE(call(json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}}));
+  EXPECT_FALSE(
+      call(json{{"action", "stop_color"}, {"selector", "#A"}, {"index", 0}, {"color", "nope"}}));
+  EXPECT_FALSE(call(json{{"action", "add_stop"}, {"selector", "#nope"}, {"offset", 0.5}}));
+  EXPECT_FALSE(call(
+      json{{"action", "add_stop"}, {"selector", "#A"}, {"offset", 0.5}, {"property", "color"}}));
+}
+
+TEST(EditorControlSessionTest, PaintCommandReportsStopOffsetsAsWritten) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+  ASSERT_TRUE(
+      session
+          .handleToolCall("paint_command",
+                          json{{"action", "set_type"}, {"selector", "#C"}, {"type", "linear"}})
+          .body.value("ok", false));
+  ToolCallResult move = session.handleToolCall(
+      "paint_command",
+      json{{"action", "move_stop"}, {"selector", "#C"}, {"index", 0}, {"offset", 0.3}});
+  EXPECT_EQ(move.body.value("status", ""), "applied") << move.body.dump(2);
+  EXPECT_THAT(ReportedOffsets(move), testing::ElementsAre(0.3, 1.0));
+  EXPECT_THAT(SessionSource(session), testing::HasSubstr(R"svg(offset="0.3")svg"));
+}
+
+TEST(EditorControlSessionTest, PaintCommandKeepsAColorsAlphaAsStopOpacity) {
+  EditorControlSession session;
+  LoadLayerCommandScene(session, kPaintCommandScene);
+  const auto stopColor = [&](json extra) {
+    json arguments{{"action", "stop_color"}, {"selector", "#A, #B"}, {"index", 0}};
+    arguments.update(extra);
+    return session.handleToolCall("paint_command", std::move(arguments));
+  };
+
+  ToolCallResult translucent = stopColor(json{{"color", "#0000ff80"}});
+  EXPECT_EQ(translucent.body.value("status", ""), "applied") << translucent.body.dump(2);
+  EXPECT_EQ(translucent.body["paint"]["stops"][0].value("color", ""), "#0000ff");
+  EXPECT_THAT(translucent.body["paint"]["stops"][0].value("opacity", 0.0),
+              testing::DoubleNear(128.0 / 255.0, 1e-3));
+
+  const std::string before = SessionSource(session);
+  EXPECT_FALSE(stopColor(json{{"color", "#00ff0080"}, {"opacity", 0.5}}).body.value("ok", true))
+      << "an alpha and an opacity are two answers to one question";
+  EXPECT_FALSE(stopColor(json{{"color", "green"}, {"opacity", -0.5}}).body.value("ok", true));
+  EXPECT_FALSE(stopColor(json{{"opacity", -0.5}}).body.value("ok", true));
+  EXPECT_EQ(SessionSource(session), before);
+}
+
+TEST(EditorControlSessionTest, PaintCommandRejectsASelectorWithTooManyMatches) {
+  std::string scene = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">)svg";
+  for (int i = 0; i < 257; ++i) {
+    scene += R"svg(<rect width="1" height="1" fill="green"/>)svg";
+  }
+  scene += "</svg>";
+  EditorControlSession session;
+  LoadLayerCommandScene(session, scene);
+  ToolCallResult result = session.handleToolCall(
+      "paint_command", json{{"action", "set_type"}, {"selector", "rect"}, {"type", "none"}});
+  EXPECT_FALSE(result.body.value("ok", true)) << result.body.dump(2);
+  EXPECT_THAT(result.body.dump(), testing::HasSubstr("256"));
+  EXPECT_EQ(SessionSource(session), scene);
 }
 
 TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCapturesImmediateAndSettledFrames) {
