@@ -256,7 +256,13 @@ void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintS
   const css::RGBA color = internal::ColorFromPicker(pickerColor);
   continuousPaintEdit(
       fill ? "Change fill color" : "Change stroke color", changed,
-      [this, target, color] { applyPaintColor(target, color, /*recordUndo=*/false); });
+      [this, target, color] {
+        // An edit queued before this one may have given the selection a gradient.
+        const PaintKind kind = paintPopup_.kind();
+        if (!app_.hasSelection() || kind == PaintKind::Solid || kind == PaintKind::None) {
+          applyPaintColor(target, color, /*recordUndo=*/false);
+        }
+      });
 }
 
 void EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
@@ -373,6 +379,10 @@ void EditorShell::handleGradientRampPointer(bool editable) {
 }
 
 void EditorShell::pressGradientRamp(double offset, float mouseX) {
+  // An edit queued before this press may have replaced the gradient the ramp showed.
+  if (!paintPopup_.gradientEditable() || !paintPopup_.gradient().has_value()) {
+    return;
+  }
   const std::optional<std::size_t> marker = StopMarkerAt(
       paintPopup_.gradient()->stops, static_cast<float>(paintRampRect_.topLeft.x), mouseX);
   if (marker.has_value()) {
@@ -462,12 +472,18 @@ void EditorShell::renderGradientOptions() {
 void EditorShell::renderRadialFocalControls(const RadialGradientGeometry& geometry) {
   bool hasFocal = geometry.focal.has_value();
   if (ImGui::Checkbox("Focal point##gradient", &hasFocal)) {
-    runPaintPopupEdit(
-        [this, focal = hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt] {
-          if (paintPopup_.setRadialFocalPoint(app_, focal) == PaintEditResult::Applied) {
-            flushPaintPopupEdit();
-          }
-        });
+    runPaintPopupEdit([this, hasFocal] {
+      // Read the center when the edit runs: an edit queued before it may have moved it.
+      const std::optional<GradientDescription>& gradient = paintPopup_.gradient();
+      if (!gradient.has_value() || !gradient->radialGeometry.has_value()) {
+        return;
+      }
+      const std::optional<Vector2d> focal =
+          hasFocal ? std::optional<Vector2d>(gradient->radialGeometry->center) : std::nullopt;
+      if (paintPopup_.setRadialFocalPoint(app_, focal) == PaintEditResult::Applied) {
+        flushPaintPopupEdit();
+      }
+    });
   }
   if (!geometry.focal.has_value()) {
     return;
