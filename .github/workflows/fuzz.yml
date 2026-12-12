@@ -1,10 +1,9 @@
 name: Fuzz
-
 # Keep third-party Bazel module telemetry off, as the telemetry section of .bazelrc explains.
 env:
   DO_NOT_TRACK: "1"
   ASPECT_TOOLS_TELEMETRY: "-all"
-
+  FUZZ_DEFER_FAILURES: "1"
 # Runs the libFuzzer-tagged corpus regression suite. Split out of `main.yml`
 # so it doesn't gate every main push (it adds 5–7 min and uses a separate
 # toolchain that fights with the main build for cache slots).
@@ -36,14 +35,11 @@ on:
   schedule:
     - cron: "0 6 * * *"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: run-${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
-
 jobs:
   linux:
     runs-on: ubuntu-26.04
@@ -53,7 +49,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
@@ -85,11 +80,14 @@ jobs:
       - name: Test Geode render fuzzers
         run: python3 tools/ci/fuzz_lane.py fuzz-lane-geode //...
 
+      - name: Check fuzz phase results
+        run: if [ -s "$RUNNER_TEMP/fuzz-phase-failures.txt" ]; then cat "$RUNNER_TEMP/fuzz-phase-failures.txt" >&2; exit 1; fi
       - name: Retain failed test evidence
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
           name: fuzz-${{ github.job }}-${{ runner.os }}
+          testlogs: ${{ runner.temp }}/fuzz-phase-artifacts
 
   macos:
     runs-on: xcode-27
@@ -99,7 +97,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Select pinned Xcode
         shell: bash
         run: tools/ci_select_macos_xcode.sh
@@ -124,8 +121,11 @@ jobs:
       - name: Soak image loader at production decode budget
         run: python3 tools/ci/fuzz_lane.py fuzz-lane-production-soak //tools/ci:image_loader_production_soak
 
+      - name: Check fuzz phase results
+        run: if [ -s "$RUNNER_TEMP/fuzz-phase-failures.txt" ]; then cat "$RUNNER_TEMP/fuzz-phase-failures.txt" >&2; exit 1; fi
       - name: Retain failed test evidence
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
           name: fuzz-${{ github.job }}-${{ runner.os }}
+          testlogs: ${{ runner.temp }}/fuzz-phase-artifacts

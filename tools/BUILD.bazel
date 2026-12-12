@@ -1411,4 +1411,19 @@ genrule(
     visibility = ["//donner/editor/wasm/tests:__pkg__"],
 )
 
+py_test(
+    name = "release_and_fuzz_workflow_policy_tests",
+    size = "small",
+    srcs = ["release_and_fuzz_workflow_policy_tests.py"],
+    data = [
+        "//:.bazelrc",
+        "//:MODULE.bazel",
+        "//:github_action_definitions",
+        "//third_party:bazel/dav1d.bzl",
+        "//third_party:bazel/non_bcr_deps.bzl",
+        "//third_party/licenses:BUILD.bazel",
+    ],
+    deps = ["@rules_python//python/runfiles"],
+)
+
 ci_darwin_targets()
