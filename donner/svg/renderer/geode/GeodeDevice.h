@@ -267,6 +267,12 @@ public:
   [[nodiscard]] uint32_t maxTextureDimension2D() const;
 
   /**
+   * Wait, bounded by lack of progress, for all submitted GPU work to complete, using this
+   * context's default queue-idle stall bound (\ref defaultQueueIdleStallBound).
+   */
+  GpuWaitResult waitForQueueIdle() const;
+
+  /**
    * Wait, bounded by lack of progress, for all submitted GPU work to complete.
    *
    * Waits through this context's runtime device for its last submitted serial, rather than asking
@@ -278,14 +284,31 @@ public:
    * runtime device that declares that loss itself reports it as `DeviceLost` rather than
    * `TimedOut`.
    *
-   * @param stallBound Longest the work may go without progress; defaults to the shared bound.
+   * @param stallBound Longest the work may go without progress.
    * @return `Complete` when the queue drained, `TimedOut` when the work stopped progressing or the
    *   backend failed before the queue went idle (the device is now marked lost either way), or
    *   `DeviceLost` when the device was already lost and no wait was
    *   performed, or a loss was declared while the wait was running.
    */
-  GpuWaitResult waitForQueueIdle(
-      std::chrono::milliseconds stallBound = kDefaultGpuWaitTimeout) const;
+  GpuWaitResult waitForQueueIdle(std::chrono::milliseconds stallBound) const;
+
+  /// Override the default stall bound used when \ref waitForQueueIdle() or internal queue-idle
+  /// waits (submission pacing, split-frame sync, filter chunk sync, teardown, and ordered texture
+  /// registration) wait without an explicit caller bound. Explicit caller bounds still take
+  /// precedence. Production default remains \ref kDefaultGpuWaitTimeout.
+  /// @param bound Positive stall bound (clamped to `[1ms, 1h]`).
+  void setDefaultQueueIdleStallBoundForTesting(std::chrono::milliseconds bound) {
+    constexpr int64_t kMaxStallBoundMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::hours(1)).count();
+    defaultQueueIdleStallBoundMs_.store(
+        std::clamp<int64_t>(bound.count(), int64_t{1}, kMaxStallBoundMs),
+        std::memory_order_relaxed);
+  }
+
+  /// Default stall bound used by queue-idle waits when no explicit bound is supplied.
+  [[nodiscard]] std::chrono::milliseconds defaultQueueIdleStallBound() const {
+    return std::chrono::milliseconds(defaultQueueIdleStallBoundMs_.load(std::memory_order_relaxed));
+  }
 
   /// Number of \ref waitForQueueIdle calls on this context so far, including ones that returned at
   /// once. Test accessor.
@@ -383,12 +406,20 @@ public:
     uint64_t sharedTextureTailBytes = 0;
   };
 
-  /// Override the total capture budget for deterministic cancellation/deadline tests.
-  /// @param budget Includes context acquisition and GPU mapping.
+  /// Override the total capture budget for deterministic cancellation/deadline tests and
+  /// slow-runner test devices. Production default remains \ref kReadbackMapTimeout.
+  /// @param budget Includes context acquisition and GPU mapping (clamped to `[0ms, 1h]`).
   void setSnapshotReadbackBudgetForTesting(std::chrono::milliseconds budget) {
+    constexpr int64_t kMaxSnapshotReadbackBudgetMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::hours(1)).count();
     snapshotReadbackBudgetMs_.store(
-        std::clamp<int64_t>(budget.count(), 0, kReadbackMapTimeout.count()),
+        std::clamp<int64_t>(budget.count(), int64_t{0}, kMaxSnapshotReadbackBudgetMs),
         std::memory_order_relaxed);
+  }
+
+  /// Current total capture budget for snapshot readbacks. Test accessor.
+  [[nodiscard]] std::chrono::milliseconds snapshotReadbackBudgetForTesting() const {
+    return std::chrono::milliseconds(snapshotReadbackBudgetMs_.load(std::memory_order_relaxed));
   }
 
   /// Explicit capture phases exposed only for deterministic protocol tests.
@@ -541,8 +572,9 @@ public:
    * @param timeout Bound on the queue wait; a timeout is declared like any queue-idle wait.
    * @return \ref GpuWaitResult::Complete when the queue is idle or no capture context exists.
    */
+  [[nodiscard]] GpuWaitResult waitForSnapshotCaptureIdleForTesting();
   [[nodiscard]] GpuWaitResult waitForSnapshotCaptureIdleForTesting(
-      std::chrono::milliseconds timeout = kDefaultGpuWaitTimeout);
+      std::chrono::milliseconds timeout);
 
   /**
    * Key identifying a scene-batch bind group by its exact buffer bindings:
@@ -921,8 +953,9 @@ public:
   /// lazy path - most documents don't use `<clipPath>` and the
   /// production WASM path avoids the cost.
   GeodeMaskPipeline& maskPipeline() const;
-  /// GPU filter-graph executor. Owns ~15 compute pipelines for SVG
-  /// filter primitives.
+  /// GPU filter-graph executor. Owns ~18 compute pipelines for SVG
+  /// filter primitives. Built lazily on first access so contexts that
+  /// never execute SVG filters avoid compiling filter shaders at startup.
   GeodeFilterEngine& filterEngine() const;
   /// Framebuffer checkerboard underlay pipeline used by the editor's direct
   /// presentation path. Built lazily on first access - only the editor draws
@@ -936,8 +969,9 @@ public:
 
   /**
    * Builds the browser editor's on-demand pipelines at startup: the batched fill variant, the
-   * clip-path mask, the replace-blend checkerboard under each presented document, and the snapshot
-   * readback. The destination-over checkerboard stays lazy because the editor never draws it.
+   * clip-path mask, the filter engine's compute pipelines, the replace-blend checkerboard under
+   * each presented document, and the snapshot readback. The destination-over checkerboard stays
+   * lazy because the editor never draws it.
    *
    * The raster worker uses RGBA8Unorm targets even when the canvas uses another format. In that
    * case, also seeds the default and batched RGBA fill, gradient, and image pipelines on this
@@ -1130,6 +1164,7 @@ private:
   std::atomic<int> readbackCount_{0};
   std::atomic<int> readbackPollIterations_{0};
   std::atomic<bool> readbackUsedTimedWaitAny_{false};
+  std::atomic<int64_t> defaultQueueIdleStallBoundMs_{kDefaultGpuWaitTimeout.count()};
   std::atomic<int64_t> snapshotReadbackBudgetMs_{kReadbackMapTimeout.count()};
   std::atomic<uint64_t> readbackCaptureCancellations_{0};
   std::atomic<uint64_t> readbackCaptureTimeouts_{0};

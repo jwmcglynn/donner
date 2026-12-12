@@ -934,6 +934,7 @@ donner_cc_test(
             "//donner/editor/gui:ui_texture_registry",
             "//donner/svg/renderer:renderer_geode",
             "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
         ],
         "//conditions:default": [],
     }),
@@ -952,6 +953,7 @@ donner_cc_test(
         "//donner/editor:runtime_bitmap_upload",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer/geode:geode_device",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
         "@com_google_gtest//:gtest_main",
     ],
 )

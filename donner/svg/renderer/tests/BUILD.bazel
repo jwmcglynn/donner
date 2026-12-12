@@ -251,6 +251,7 @@ donner_cc_library(
             "//donner/gpu:device_lost",
             "//donner/svg/renderer:renderer_geode",
             "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
         ],
         "//conditions:default": [],
     }),
@@ -284,6 +285,7 @@ donner_cc_library(
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/geode:geode_device_wgpu_reference_linux",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
         "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest",
     ],
@@ -1846,6 +1848,7 @@ donner_cc_test(
         "//donner/svg/renderer/geode:geode_path_cache_component",
         "//donner/svg/renderer/geode:geode_resident_image_component",
         "//donner/svg/renderer/geode:geode_test_contexts",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
         "@tiny-skia-cpp//src:tiny_skia_lib",
@@ -2776,7 +2779,10 @@ donner_cc_test(
         "//donner/svg/parser",
         "@com_google_gtest//:gtest_main",
     ] + select({
-        "//donner/svg/renderer:renderer_backend_geode": ["//donner/svg/renderer/geode:geode_device"],
+        "//donner/svg/renderer:renderer_backend_geode": [
+            "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
+        ],
         "//conditions:default": [],
     }),
 )

@@ -71,6 +71,7 @@
 #include "donner/svg/renderer/geode/GeodeResidentImageComponent.h"
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ImageResource.h"
 #include "tiny_skia/Pixmap.h"
@@ -245,12 +246,9 @@ TEST(RendererGeodeDeviceSharing, DefaultRenderersReuseHeadlessDevice) {
 
 class RendererGeodeTest : public ::testing::Test {
 protected:
-  /// Returns a process-wide shared GeodeDevice (created once, destroyed at exit).
+  /// Returns a process-wide shared GeodeDevice (with lost-device replacement and test budgets).
   static std::shared_ptr<geode::GeodeDevice> sharedDevice() {
-    static auto device = [] {
-      return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-    }();
-    return device;
+    return geode::AcquireSharedGeodeTestDevice();
   }
 
   /// Convenience: construct a RendererGeode that shares the test device.
@@ -14658,27 +14656,32 @@ constexpr std::array<ReducedFilterCase, 20> kTileableFilters = {{
                            yChannelSelector="G"/>)"},
 }};
 
-/// \p source rendered at \p canvas on a fresh device whose filter engine executes at most
+/// \p source rendered at \p canvas on the shared device whose filter engine executes at most
 /// \p maximumTileExtent pixels per tile edge, or chooses its own tiles when zero. \p tiles receives
 /// the number of tiles the last filter ran in.
 RendererBitmap RenderOnTiledDevice(const std::string& source, Vector2i canvas,
                                    uint32_t maximumTileExtent, uint64_t& tiles,
                                    RendererResourceStats& stats) {
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::AcquireSharedGeodeTestDevice();
   EXPECT_THAT(device, testing::NotNull());
   std::optional<SVGDocument> document;
   ParseDocumentWithoutWarnings(source, document);
   if (!device || !document) {
     return {};
   }
-  if (maximumTileExtent != 0) {
-    device->filterEngine().setMaximumTileExtentForTesting(maximumTileExtent);
-  }
+  struct TileExtentGuard {
+    geode::GeodeFilterEngine& engine;
+    ~TileExtentGuard() { engine.setMaximumTileExtentForTesting(0); }
+  };
+  TileExtentGuard tileExtentGuard{device->filterEngine()};
+  device->filterEngine().setMaximumTileExtentForTesting(maximumTileExtent);
   document->setCanvasSize(canvas.x, canvas.y);
   RendererGeode renderer(device);
   renderer.draw(*document);
   tiles = device->filterEngine().lastExecutionMemory().tileExecutions;
   stats = renderer.resourceStats();
+  EXPECT_THAT(device->waitForQueueIdle(geode::TestFrameStallBound()),
+              testing::Eq(geode::GpuWaitResult::Complete));
   return renderer.takeSnapshot();
 }
 

@@ -2112,6 +2112,11 @@ FilterTilePlan GeodeFilterEngine::executionPlan(const svg::components::FilterGra
 }
 
 void GeodeFilterEngine::setMaximumTileExtentForTesting(uint32_t extent) {
+  if (extent == 0) {
+    preferredTileExtent_ = 512;
+    adaptiveTiles_ = true;
+    return;
+  }
   UTILS_RELEASE_ASSERT(extent >= 16 && extent <= 512);
   preferredTileExtent_ = extent;
   adaptiveTiles_ = false;

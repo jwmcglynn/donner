@@ -2627,8 +2627,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (const auto* it = frameSnapshotImports.find(key); it != frameSnapshotImports.end()) {
       return it->second.get();
     }
-    gpu::Result<gpu::Texture> registered =
-        geode::RegisterOrderedTexture(device->runtimeDevice(), exported);
+    gpu::Result<gpu::Texture> registered = geode::RegisterOrderedTexture(
+        device->runtimeDevice(), exported, device->defaultQueueIdleStallBound());
     if (registered.hasError()) {
       return nullptr;
     }
@@ -12867,6 +12867,13 @@ bool RendererGeode::filterFrameFailureInjectionPendingForTesting() const {
 
 bool RendererGeode::deviceLost() const {
   return impl_->device && impl_->device->isDeviceLost();
+}
+
+geode::GpuWaitResult RendererGeode::waitForSubmittedWork() {
+  if (!impl_->device) {
+    return geode::GpuWaitResult::Complete;
+  }
+  return impl_->device->waitForQueueIdle();
 }
 
 geode::GpuWaitResult RendererGeode::waitForSubmittedWork(std::chrono::milliseconds stallBound) {

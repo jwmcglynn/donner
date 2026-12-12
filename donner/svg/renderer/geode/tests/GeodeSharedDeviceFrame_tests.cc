@@ -46,6 +46,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
@@ -84,10 +85,7 @@ bool isBlue(const std::array<uint8_t, 4>& px) {
 class GeodeSharedDeviceFrameTest : public ::testing::Test {
 protected:
   static std::shared_ptr<geode::GeodeDevice> sharedDevice() {
-    static auto device = [] {
-      return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-    }();
-    return device;
+    return geode::AcquireSharedGeodeTestDevice();
   }
 };
 

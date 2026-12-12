@@ -16,6 +16,7 @@
 
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::editor {
 namespace {
@@ -25,8 +26,7 @@ const Vector2i kAllocationDimensions = Vector2i(4, 2);
 constexpr std::size_t kPayloadRowBytes = 12u;
 
 std::shared_ptr<geode::GeodeDevice> SharedGeodeDevice() {
-  static const std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
-  return device;
+  return geode::AcquireSharedGeodeTestDevice();
 }
 
 /// Tightly packed RGBA payload matching \ref kPayloadDimensions.
