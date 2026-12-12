@@ -535,8 +535,7 @@ void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
 
 void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl) {
   // An edit runs at once only with none waiting, so edits keep the order they were made in.
-  if (paintPopupCanEdit_ && deferredPaintPopupEdits_.empty() &&
-      paintPopupReadyForDeferredEdit()) {
+  if (paintPopupCanEdit_ && deferredPaintPopupEdits_.empty() && paintPopupReadyForDeferredEdit()) {
     edit();
     return;
   }
