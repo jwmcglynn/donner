@@ -2802,5 +2802,129 @@ TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodel
   checkBounds("#label", /*expectedUnknown=*/true);
 }
 
+TEST_F(RendererDriverTest, DrawInterruptiblyAbortsMidPrepareBeforeDrawing) {
+  std::string body = "<style>.active + rect { fill: green; }</style>";
+  for (int i = 0; i < 16; ++i) {
+    body += "<rect id=\"r" + std::to_string(i) + "\" x=\"" + std::to_string(i * 4) +
+            "\" y=\"0\" width=\"3\" height=\"10\" fill=\"red\"/>";
+  }
+  const RenderViewport viewport{.size = Vector2d(64, 16)};
+  const auto collectEntityIds = [](auto view) {
+    std::vector<std::uint32_t> ids;
+    for (const Entity entity : view) {
+      ids.push_back(static_cast<std::uint32_t>(entt::to_integral(entity)));
+    }
+    return ids;
+  };
+
+  // Case 1: Cancel inside createComputedComponents right after ComputeFrameStyles has populated
+  // ComputedStyleComponent, before subsystem instantiation or tree traversal finishes.
+  {
+    SVGDocument document = makeDocument(body, Vector2i(64, 16));
+    const std::size_t initialStyleCount =
+        document.registry().view<components::ComputedStyleComponent>().size();
+    bool sawComputedStyles = false;
+    auto cancelAfterStylePass = [&]() {
+      if (document.registry().view<components::ComputedStyleComponent>().size() >
+          initialStyleCount) {
+        sawComputedStyles = true;
+        return true;
+      }
+      return false;
+    };
+
+    EXPECT_CALL(renderer, beginFrame(_)).Times(0);
+    EXPECT_CALL(renderer, drawPath(_, _)).Times(0);
+
+    RendererDriver::InterruptibleDrawTimings cancelledTimings;
+    EXPECT_FALSE(driver.drawInterruptibly(document, viewport, Transform2d(), cancelAfterStylePass,
+                                          &cancelledTimings));
+    EXPECT_TRUE(sawComputedStyles);
+    EXPECT_THAT(collectEntityIds(document.registry().view<components::ComputedStyleComponent>()),
+                testing::IsEmpty())
+        << "Mid-prepare cancellation must discard partially computed styles";
+    EXPECT_GE(cancelledTimings.prepareMs, 0.0);
+    EXPECT_DOUBLE_EQ(cancelledTimings.drawMs, 0.0);
+
+    // Mutate an attribute on the never-built document and verify the follow-up uncancelled render
+    // recomputes styles and draws the updated color rather than reusing stale pre-cancel styles.
+    auto rect0 = document.querySelector("#r0");
+    ASSERT_THAT(rect0, testing::Ne(std::nullopt));
+    rect0->setAttribute("fill", "blue");
+
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, drawPath(_, _)).Times(16);
+
+    RendererDriver::InterruptibleDrawTimings completedTimings;
+    EXPECT_TRUE(driver.drawInterruptibly(
+        document, viewport, Transform2d(), []() { return false; }, &completedTimings));
+    EXPECT_GE(completedTimings.prepareMs, 0.0);
+    EXPECT_GE(completedTimings.drawMs, 0.0);
+
+    const auto* computedStyle = document.registry().try_get<components::ComputedStyleComponent>(
+        rect0->entityHandle().entity());
+    ASSERT_NE(computedStyle, nullptr);
+    EXPECT_EQ(computedStyle->properties()->fill.get().value(),
+              PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))));
+  }
+
+  // Case 2: Cancel inside RenderingContextImpl::traverseTree after some RenderingInstanceComponents
+  // have already been emplaced, before traversal completes or drawing begins.
+  {
+    SVGDocument document = makeDocument(body, Vector2i(64, 16));
+    bool sawPartialInstances = false;
+    auto cancelMidTraversal = [&]() {
+      if (document.registry().view<components::RenderingInstanceComponent>().size() >= 4u) {
+        sawPartialInstances = true;
+        return true;
+      }
+      return false;
+    };
+
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+    EXPECT_CALL(renderer, beginFrame(_)).Times(0);
+    EXPECT_CALL(renderer, drawPath(_, _)).Times(0);
+
+    RendererDriver::InterruptibleDrawTimings cancelledTimings;
+    EXPECT_FALSE(driver.drawInterruptibly(document, viewport, Transform2d(), cancelMidTraversal,
+                                          &cancelledTimings));
+    EXPECT_TRUE(sawPartialInstances);
+    EXPECT_THAT(
+        collectEntityIds(document.registry().view<components::RenderingInstanceComponent>()),
+        testing::IsEmpty())
+        << "Mid-traversal cancellation must invalidate partial render instances";
+    EXPECT_THAT(collectEntityIds(document.registry().view<components::ComputedStyleComponent>()),
+                testing::IsEmpty())
+        << "Mid-traversal cancellation must discard computed styles on a never-built document";
+    EXPECT_GE(cancelledTimings.prepareMs, 0.0);
+    EXPECT_DOUBLE_EQ(cancelledTimings.drawMs, 0.0);
+
+    // Trigger a sibling-selector match (.active + rect) between traversal cancellation and retry
+    // so stale ComputedStyleComponent on #r1 would be exposed.
+    auto rect0 = document.querySelector("#r0");
+    auto rect1 = document.querySelector("#r1");
+    ASSERT_THAT(rect0, testing::Ne(std::nullopt));
+    ASSERT_THAT(rect1, testing::Ne(std::nullopt));
+    rect0->setAttribute("class", "active");
+
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, drawPath(_, _)).Times(16);
+
+    RendererDriver::InterruptibleDrawTimings completedTimings;
+    EXPECT_TRUE(driver.drawInterruptibly(
+        document, viewport, Transform2d(), []() { return false; }, &completedTimings));
+    EXPECT_GE(completedTimings.prepareMs, 0.0);
+    EXPECT_GE(completedTimings.drawMs, 0.0);
+
+    const auto* siblingStyle = document.registry().try_get<components::ComputedStyleComponent>(
+        rect1->entityHandle().entity());
+    ASSERT_NE(siblingStyle, nullptr);
+    EXPECT_EQ(siblingStyle->properties()->fill.get().value(),
+              PaintServer::Solid(css::Color(css::RGBA(0, 128, 0, 255))));
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

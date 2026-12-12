@@ -631,6 +631,22 @@ struct SampleThumbnailRenderRequest {
   svg::RendererInterface* nativeRenderer = nullptr;
 };
 
+/// Per-stage wall-clock timings (in milliseconds) for one sample-thumbnail render attempt.
+struct SampleThumbnailStageTimings {
+  /// Time spent acquiring or lazily constructing the worker-local offscreen renderer.
+  double offscreenAcquireMs = 0.0;
+  /// Time spent parsing the thumbnail SVG source.
+  double parseMs = 0.0;
+  /// Time spent preparing the parsed document (styles, layout, shapes, render tree).
+  double prepareMs = 0.0;
+  /// Time spent drawing the prepared document into the offscreen renderer.
+  double drawMs = 0.0;
+  /// Time spent reading back the rendered bitmap snapshot.
+  double snapshotMs = 0.0;
+  /// Time from cancellation request to cancelled iteration completion (`0.0` when not cancelled).
+  double cancelLatencyMs = 0.0;
+};
+
 /// CPU bitmap returned by one asynchronous sample-thumbnail attempt.
 struct SampleThumbnailRenderResult {
   AuxiliaryPreviewKind kind =
@@ -646,6 +662,8 @@ struct SampleThumbnailRenderResult {
 
   /// Self-contained SVG with font-preview text replaced by glyph paths.
   std::string outlinedSvg;
+  /// Per-stage wall-clock timings recorded for this sample-thumbnail attempt.
+  SampleThumbnailStageTimings stageTimings;
 };
 
 /// Observable state and monotonic counters for the bounded sample-thumbnail lane.
@@ -678,6 +696,8 @@ struct SampleThumbnailRenderStats {
   bool active = false;
   /// Whether a result awaits polling.
   bool resultReady = false;
+  /// Per-stage wall-clock timings from the most recently completed sample-thumbnail iteration.
+  SampleThumbnailStageTimings lastStageTimings;
 };
 
 /// Whether construction starts the render worker or leaves it inert until an explicit start call.
@@ -1376,6 +1396,10 @@ private:
   void delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
                                                       int constructionStart) const;
   void finishSampleThumbnailRendererCreation();
+  /// Record the monotonic timestamp of the first cancellation request for the active thumbnail.
+  void recordSampleThumbnailCancelRequested();
+  /// Compute elapsed milliseconds since \ref sampleThumbnailCancelRequestedNs_ (or `0.0` if unset).
+  [[nodiscard]] double sampleThumbnailCancelLatencyMs() const;
 
   RenderThreadMode mode_ = RenderThreadMode::Dedicated;
 #if DONNER_THREADING_ENABLED
@@ -1433,6 +1457,9 @@ private:
   bool foregroundHandoffCountedForRendererCreation_ = false;
   SampleThumbnailRenderStats sampleThumbnailCounters_;
   svg::compositor::CancellationToken cancelSampleThumbnail_;
+  /// Steady-clock nanoseconds timestamp of the first cancellation request for the active thumbnail
+  /// iteration (`0` when not cancelled).
+  std::atomic<std::int64_t> sampleThumbnailCancelRequestedNs_{0};
   std::atomic<std::chrono::milliseconds::rep> sampleThumbnailRenderDelayMsForTesting_{0};
   std::atomic<int> sampleThumbnailRendererCreationRequestForTesting_{0};
   std::atomic<std::chrono::milliseconds::rep> sampleThumbnailRendererCreationDelayMsForTesting_{0};

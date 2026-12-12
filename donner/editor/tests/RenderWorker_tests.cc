@@ -8798,6 +8798,87 @@ TEST(CapturedPresentationTest, CaptureRejectsForeignSelectionWithoutTouchingFore
   foreignWriter.join();
 }
 
+TEST(RenderWorkerSampleThumbnailTest, CompletedThumbnailPopulatesStageTimings) {
+  svg::Renderer thumbnailRoot;
+  RenderWorker worker;
+  ASSERT_TRUE(worker.requestSampleThumbnail(WallclockThumbnailRequest(101u, thumbnailRoot)));
+
+  std::optional<SampleThumbnailRenderResult> result;
+  ASSERT_TRUE(WaitUntil([&] {
+    result = worker.pollSampleThumbnailResult();
+    return result.has_value();
+  }));
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(result->outcome, SampleThumbnailRenderOutcome::Rendered);
+  EXPECT_GE(result->stageTimings.offscreenAcquireMs, 0.0);
+  EXPECT_GE(result->stageTimings.parseMs, 0.0);
+  EXPECT_GE(result->stageTimings.prepareMs, 0.0);
+  EXPECT_GE(result->stageTimings.drawMs, 0.0);
+  EXPECT_GE(result->stageTimings.snapshotMs, 0.0);
+  EXPECT_DOUBLE_EQ(result->stageTimings.cancelLatencyMs, 0.0);
+
+  const SampleThumbnailRenderStats stats = worker.sampleThumbnailRenderStats();
+  EXPECT_EQ(stats.rendered, 1u);
+  EXPECT_EQ(stats.cancelled, 0u);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.offscreenAcquireMs,
+                   result->stageTimings.offscreenAcquireMs);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.cancelLatencyMs, 0.0);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.parseMs, result->stageTimings.parseMs);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.prepareMs, result->stageTimings.prepareMs);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.drawMs, result->stageTimings.drawMs);
+  EXPECT_DOUBLE_EQ(stats.lastStageTimings.snapshotMs, result->stageTimings.snapshotMs);
+}
+
+TEST(RenderWorkerSampleThumbnailTest, CancelledThumbnailRecordsCancelLatencyAndSkipsDraw) {
+  ::testing::NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  auto offscreen = std::make_unique<::testing::NiceMock<svg::tests::MockRendererInterface>>();
+  EXPECT_CALL(*offscreen, beginFrame(::testing::_)).Times(0);
+  EXPECT_CALL(*offscreen, takeSnapshotInterruptibly(::testing::_)).Times(0);
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce(::testing::Return(
+          ::testing::ByMove(std::unique_ptr<svg::RendererInterface>(std::move(offscreen)))));
+
+  RenderWorker worker;
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(500));
+  ASSERT_TRUE(worker.requestSampleThumbnail(WallclockThumbnailRequest(102u, thumbnailRoot)));
+  ASSERT_TRUE(WaitUntil([&] { return worker.sampleThumbnailRenderStats().active; }));
+
+  worker.cancelSampleThumbnailWork();
+  ASSERT_TRUE(WaitUntil([&] {
+    const SampleThumbnailRenderStats stats = worker.sampleThumbnailRenderStats();
+    return !stats.active && stats.completed == 1u;
+  }));
+
+  const SampleThumbnailRenderStats cancelledStats = worker.sampleThumbnailRenderStats();
+  EXPECT_EQ(cancelledStats.cancelled, 1u);
+  EXPECT_EQ(cancelledStats.rendered, 0u);
+  EXPECT_GE(cancelledStats.lastStageTimings.offscreenAcquireMs, 0.0);
+  EXPECT_GT(cancelledStats.lastStageTimings.cancelLatencyMs, 0.0);
+  EXPECT_DOUBLE_EQ(cancelledStats.lastStageTimings.drawMs, 0.0);
+  EXPECT_DOUBLE_EQ(cancelledStats.lastStageTimings.snapshotMs, 0.0);
+
+  // A follow-up uncancelled thumbnail must reset cancel latency back to 0.0.
+  svg::Renderer realThumbnailRoot;
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
+  ASSERT_TRUE(worker.requestSampleThumbnail(WallclockThumbnailRequest(103u, realThumbnailRoot)));
+
+  std::optional<SampleThumbnailRenderResult> followUp;
+  ASSERT_TRUE(WaitUntil([&] {
+    followUp = worker.pollSampleThumbnailResult();
+    return followUp.has_value();
+  }));
+  ASSERT_TRUE(followUp.has_value());
+  EXPECT_EQ(followUp->outcome, SampleThumbnailRenderOutcome::Rendered);
+  EXPECT_DOUBLE_EQ(followUp->stageTimings.cancelLatencyMs, 0.0);
+
+  const SampleThumbnailRenderStats followUpStats = worker.sampleThumbnailRenderStats();
+  EXPECT_EQ(followUpStats.rendered, 1u);
+  EXPECT_EQ(followUpStats.cancelled, 1u);
+  EXPECT_DOUBLE_EQ(followUpStats.lastStageTimings.cancelLatencyMs, 0.0);
+  EXPECT_DOUBLE_EQ(followUpStats.lastStageTimings.offscreenAcquireMs,
+                   followUp->stageTimings.offscreenAcquireMs);
+}
+
 }  // namespace
 #endif  // DONNER_THREADING_ENABLED
 

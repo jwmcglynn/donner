@@ -290,11 +290,13 @@ class RenderingContextImpl {
 public:
   explicit RenderingContextImpl(Registry& registry, bool verbose,
                                 const ContextPaintServers& initialContext = {},
-                                bool ignoreNonrenderable = false)
+                                bool ignoreNonrenderable = false,
+                                const std::function<bool()>* shouldCancel = nullptr)
       : registry_(registry),
         verbose_(verbose),
         ignoreNonrenderable_(ignoreNonrenderable),
-        contextPaintServers_(initialContext) {
+        contextPaintServers_(initialContext),
+        shouldCancel_(shouldCancel) {
     // Get the LayoutSystem from the registry context if available
     LayoutSystem* layoutSystem = nullptr;
     if (registry_.ctx().contains<LayoutSystem*>()) {
@@ -925,6 +927,9 @@ public:
           std::move(walk.patterns);
     }
     for (const Entity span : walk.effectSpans) {
+      if (isCancelled()) {
+        break;
+      }
       currentTextSpanRoot_ = treeEntity;
       traverseTree(span);
       currentTextSpanRoot_ = entt::null;
@@ -973,47 +978,66 @@ public:
    * @param lastRenderedEntityIfSubtree Optional, entity of the last rendered element if this is a
    *   subtree.
    */
-  void traverseTree(Entity treeEntity, Entity* lastRenderedEntityIfSubtree = nullptr) {
-    std::optional<PreparedTraversalNode> prepared = prepareTraversalNode(treeEntity);
-    if (!prepared.has_value()) {
+  void traverseChildren(Entity treeEntity, bool selectSwitchChild) {
+    const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
+    if (selectSwitchChild) {
+      // <switch> ranks language matches up to the first unconditional child.
+      if (const Entity selectedChild = this->selectSwitchChild(tree); selectedChild != entt::null) {
+        traverseTree(selectedChild);
+      }
       return;
     }
-    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
-
-#ifdef DONNER_TEXT_ENABLED
-    traverseTextSpans(treeEntity);
-#endif
-
-    if (prepared->traverseChildren) {
-      const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
-      if (prepared->selectSwitchChild) {
-        // <switch> ranks language matches up to the first unconditional child.
-        if (const Entity selectedChild = selectSwitchChild(tree); selectedChild != entt::null) {
-          traverseTree(selectedChild);
-        }
-      } else {
-        for (auto cur = tree.firstChild(); cur != entt::null;
-             cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-          traverseTree(cur);
-        }
-      }
+    for (auto cur = tree.firstChild(); cur != entt::null && !isCancelled();
+         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
+      traverseTree(cur);
     }
+  }
 
-    registry_.get<RenderingInstanceComponent>(prepared->styleEntity).subtreeLastEntity =
+  void finishTraversalNode(PreparedTraversalNode& prepared, Entity* lastRenderedEntityIfSubtree) {
+    registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeLastEntity =
         lastRenderedEntity_;
 
-    if (prepared->layerDepth > 0) {
-      registry_.get<RenderingInstanceComponent>(prepared->styleEntity).subtreeInfo =
-          SubtreeInfo{prepared->styleEntity, lastRenderedEntity_, prepared->layerDepth};
+    if (prepared.layerDepth > 0) {
+      registry_.get<RenderingInstanceComponent>(prepared.styleEntity).subtreeInfo =
+          SubtreeInfo{prepared.styleEntity, lastRenderedEntity_, prepared.layerDepth};
     }
 
-    if (prepared->savedContextPaintServers) {
-      contextPaintServers_ = std::move(prepared->savedContextPaintServers).value();
+    if (prepared.savedContextPaintServers) {
+      contextPaintServers_ = std::move(prepared.savedContextPaintServers).value();
     }
 
     if (lastRenderedEntityIfSubtree) {
       *lastRenderedEntityIfSubtree = lastRenderedEntity_;
     }
+  }
+
+  void traverseTree(Entity treeEntity, Entity* lastRenderedEntityIfSubtree = nullptr) {
+    if (isCancelled()) {
+      return;
+    }
+
+    std::optional<PreparedTraversalNode> prepared = prepareTraversalNode(treeEntity);
+    if (!prepared.has_value() || isCancelled()) {
+      return;
+    }
+    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
+
+#ifdef DONNER_TEXT_ENABLED
+    if (isCancelled()) {
+      return;
+    }
+    traverseTextSpans(treeEntity);
+#endif
+
+    if (prepared->traverseChildren) {
+      traverseChildren(treeEntity, prepared->selectSwitchChild);
+    }
+
+    if (cancelled_) {
+      return;
+    }
+
+    finishTraversalNode(*prepared, lastRenderedEntityIfSubtree);
   }
 
   /**
@@ -1803,8 +1827,26 @@ private:
   /// attribute. Defaults to {"en"} when the document context is unavailable.
   std::vector<RcString> userLanguages_ = {RcString("en")};
 
+public:
+  /// Whether traversal stopped early due to the caller's cancellation callback.
+  bool wasCancelled() const { return cancelled_; }
+
+private:
+  bool isCancelled() {
+    if (cancelled_) {
+      return true;
+    }
+    if (shouldCancel_ != nullptr && *shouldCancel_ && (*shouldCancel_)()) {
+      cancelled_ = true;
+      return true;
+    }
+    return false;
+  }
+
   /// Extension IRIs the host declared, for evaluating `requiredExtensions`. Empty by default.
   std::vector<RcString> supportedExtensions_;
+  const std::function<bool()>* shouldCancel_ = nullptr;
+  bool cancelled_ = false;
 
   /// The cached languages and extensions, for conditional-processing evaluation. The result
   /// borrows this object's lists, so use it within the evaluation call that receives it.
@@ -2113,8 +2155,32 @@ void RecordUnrenderedChangesBeforePrepare(Registry& registry, RenderTreeState& r
 
 }  // namespace
 
+namespace {
+
+bool IsRenderTreeCurrent(const RenderTreeState& renderState, bool hasDirtyEntities) {
+  return renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
+         !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities;
+}
+
+bool IsPreparationCancelled(const std::function<bool()>& shouldCancel) {
+  return shouldCancel && shouldCancel();
+}
+
+}  // namespace
+
 void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
                                              StylePassScheduler scheduler) {
+  std::ignore = instantiateRenderTreeInterruptibly(verbose, warningSink, {}, std::move(scheduler));
+}
+
+bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
+                                                          ParseWarningSink& warningSink,
+                                                          const std::function<bool()>& shouldCancel,
+                                                          StylePassScheduler scheduler) {
+  if (IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
+
   if (!registry_.ctx().contains<ExternalUseStyleContext>()) {
     ExternalUseStyleRetention::RestoreStandalone(registry_);
   }
@@ -2125,25 +2191,35 @@ void RenderingContext::instantiateRenderTree(bool verbose, ParseWarningSink& war
 
   // Fast path: if the render tree has been built, nothing is dirty, and no rebuild is required,
   // skip all recomputation.
-  if (renderState.hasBeenBuilt && !renderState.needsFullStyleRecompute &&
-      !renderState.needsFullRebuild && !renderState.needsInstanceRebuild && !hasDirtyEntities) {
+  if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
-    return;
+    return true;
   }
 
   if (renderState.hasBeenBuilt) {
     RecordUnrenderedChangesBeforePrepare(registry_, renderState);
   }
 
-  ensureComputedComponents(warningSink, scheduler);
+  if (!ensureComputedComponentsInterruptibly(warningSink, scheduler, shouldCancel)) {
+    return false;
+  }
+
   ++renderState.counters.instanceRebuilds;
-  instantiateRenderTreeWithPrecomputedTree(verbose);
+  if (IsPreparationCancelled(shouldCancel) ||
+      !instantiateRenderTreeWithPrecomputedTree(verbose, shouldCancel)) {
+    StyleSystem::discardComputedStylesForFullRestyle(registry_);
+    renderState.needsFullRebuild = true;
+    renderState.requestFullStyleRecompute();
+    renderState.needsInstanceRebuild = true;
+    return false;
+  }
 
   renderState.needsFullRebuild = false;
   renderState.needsFullStyleRecompute = false;
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
+  return true;
 }
 
 void RenderingContext::consumeContentFrameMarks() {
@@ -2160,12 +2236,22 @@ void RenderingContext::consumePendingRenderInvalidation() {
 
 void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
                                                 StylePassScheduler scheduler) {
+  std::ignore = ensureComputedComponentsInterruptibly(warningSink, std::move(scheduler), {});
+}
+
+bool RenderingContext::ensureComputedComponentsInterruptibly(
+    ParseWarningSink& warningSink, StylePassScheduler scheduler,
+    const std::function<bool()>& shouldCancel) {
+  if (shouldCancel && shouldCancel()) {
+    return false;
+  }
+
   InvalidateReferenceDependents(registry_);
   auto& renderState = getRenderTreeState(registry_);
   const bool hasDirtyEntities = !registry_.view<DirtyFlagsComponent>().empty();
 
   if (!renderState.needsFullStyleRecompute && !renderState.needsFullRebuild && !hasDirtyEntities) {
-    return;
+    return true;
   }
 
   if (renderState.hasBeenBuilt) {
@@ -2174,9 +2260,19 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
 
   if (!tryRetainedUpdate(warningSink, scheduler)) {
     ++renderState.counters.fullRebuilds;
-    if (!rebuildComputedComponents(renderState, warningSink, scheduler)) {
+    ComputedComponentsResult rebuildResult =
+        rebuildComputedComponents(renderState, warningSink, scheduler, shouldCancel);
+    if (rebuildResult == ComputedComponentsResult::NeedsFullStyleRecompute) {
       renderState.requestFullStyleRecompute();
-      std::ignore = rebuildComputedComponents(renderState, warningSink, scheduler);
+      rebuildResult = rebuildComputedComponents(renderState, warningSink, scheduler, shouldCancel);
+    }
+    if (rebuildResult == ComputedComponentsResult::Cancelled) {
+      StyleSystem::discardComputedStylesForFullRestyle(registry_);
+      renderState.needsFullRebuild = true;
+      renderState.requestFullStyleRecompute();
+      renderState.needsInstanceRebuild = true;
+      renderState.computeEditedFrameStyles = nullptr;
+      return false;
     }
     registry_.clear<DirtyFlagsComponent>();
     renderState.needsFullRebuild = false;
@@ -2184,15 +2280,22 @@ void RenderingContext::ensureComputedComponents(ParseWarningSink& warningSink,
     renderState.needsInstanceRebuild = true;
   }
   renderState.computeEditedFrameStyles = nullptr;
+  return true;
 }
 
-bool RenderingContext::rebuildComputedComponents(RenderTreeState& renderState,
-                                                 ParseWarningSink& warningSink,
-                                                 StylePassScheduler scheduler) {
+RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComponents(
+    RenderTreeState& renderState, ParseWarningSink& warningSink, StylePassScheduler scheduler,
+    const std::function<bool()>& shouldCancel) {
+  if (shouldCancel && shouldCancel()) {
+    return ComputedComponentsResult::Cancelled;
+  }
   ShadowTreeSystem::beginRebuild(registry_);
   const auto shadowView = registry_.view<ComputedShadowTreeComponent>();
   const std::vector<Entity> shadowHosts(shadowView.begin(), shadowView.end());
   for (const Entity entity : shadowHosts) {
+    if (shouldCancel && shouldCancel()) {
+      return ComputedComponentsResult::Cancelled;
+    }
     if (!registry_.valid(entity)) {
       continue;
     }
@@ -2217,7 +2320,7 @@ bool RenderingContext::rebuildComputedComponents(RenderTreeState& renderState,
     renderState.requestFullStyleRecompute();
   }
 
-  return createComputedComponents(renderState, warningSink, scheduler);
+  return createComputedComponents(renderState, warningSink, scheduler, shouldCancel);
 }
 
 bool RenderingContext::tryRetainedUpdate(ParseWarningSink& warningSink,
@@ -3025,23 +3128,17 @@ void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarnin
 }  // namespace
 #endif
 
-bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
-                                                ParseWarningSink& warningSink,
-                                                StylePassScheduler scheduler) {
-  OwnerMeasuredViewportScope measuredViewportScope(registry_);
-
-  RestoreAnimationPresentation(registry_);
-
-  if (!registry_.ctx().contains<AnimationStyleContext>()) {
-    registry_.ctx().emplace<AnimationStyleContext>();
-  }
-  registry_.ctx().get<AnimationStyleContext>().enabled = false;
-
+RenderingContext::ComputedComponentsResult RenderingContext::computeFrameStylesForRebuild(
+    RenderTreeState& renderState, ParseWarningSink& warningSink, StylePassScheduler scheduler,
+    const std::function<bool()>& shouldCancel) {
   // Stylesheet imports must be in place before any style is computed. Reloading them changes
   // which rules match anywhere in the document, so every cached style is discarded, including
   // styles that queries computed before the first render.
   const bool importsReloaded =
       registry_.ctx().get<components::ResourceManagerContext>().loadStylesheetImports(warningSink);
+  if (IsPreparationCancelled(shouldCancel)) {
+    return ComputedComponentsResult::Cancelled;
+  }
   if (importsReloaded) {
     renderState.requestFullStyleRecompute();
   }
@@ -3056,14 +3153,23 @@ bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
   if (renderState.computeEditedFrameStyles && !renderState.needsFullStyleRecompute) {
     if (!renderState.computeEditedFrameStyles(registry_, warningSink, scheduler,
                                               ComputeFrameStyles)) {
-      return false;
+      return ComputedComponentsResult::NeedsFullStyleRecompute;
     }
   } else {
     std::ignore = ComputeFrameStyles(registry_, warningSink, scheduler, nullptr);
   }
+  return IsPreparationCancelled(shouldCancel) ? ComputedComponentsResult::Cancelled
+                                              : ComputedComponentsResult::Completed;
+}
 
+bool RenderingContext::prepareFontAndTextContext(ParseWarningSink& warningSink,
+                                                 StylePassScheduler scheduler,
+                                                 const std::function<bool()>& shouldCancel) {
   // After styles are computed, we can load fonts and other embedded resources.
   registry_.ctx().get<components::ResourceManagerContext>().loadResources(warningSink);
+  if (IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
   AdvanceNewlyLoadedAnimatedImages(registry_);
 
 #ifdef DONNER_TEXT_ENABLED
@@ -3084,24 +3190,78 @@ bool RenderingContext::createComputedComponents(RenderTreeState& renderState,
     ReportMissingFallbackFontOnce(registry_, fontManager, warningSink);
     RecomputeStylesIfFontMetricFontSizesPresent(registry_, warningSink, scheduler);
   }
+  if (IsPreparationCancelled(shouldCancel)) {
+    return false;
+  }
+#else
+  (void)scheduler;
 #endif
-
-  InstantiateStyledPaintTrees(registry_, warningSink);
-  PopulateOffscreenPaintTrees(registry_, warningSink);
-  InstantiateNestedMarkerTrees(registry_, warningSink);
-
-  LayoutSystem().instantiateAllComputedComponents(registry_, warningSink);
-
-  // Shapes are computed before text so that a <textPath> referencing a basic shape, such as a
-  // <rect>, finds that shape's equivalent path already attached.
-  ShapeSystem().instantiateAllComputedPaths(registry_, warningSink);
-
-  TextSystem().instantiateAllComputedComponents(registry_, warningSink);
-
-  PaintSystem().instantiateAllComputedComponents(registry_, warningSink);
-
-  FilterSystem().instantiateAllComputedComponents(registry_, warningSink);
   return true;
+}
+
+bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSink,
+                                                     const std::function<bool()>& shouldCancel) {
+  using PhaseFn = void (*)(Registry&, ParseWarningSink&);
+  constexpr std::array<PhaseFn, 8> kPhases = {
+      &InstantiateStyledPaintTrees,
+      &PopulateOffscreenPaintTrees,
+      &InstantiateNestedMarkerTrees,
+      [](Registry& reg, ParseWarningSink& sink) {
+        LayoutSystem().instantiateAllComputedComponents(reg, sink);
+      },
+      // Shapes are computed before text so that a <textPath> referencing a basic shape, such as a
+      // <rect>, finds that shape's equivalent path already attached.
+      [](Registry& reg, ParseWarningSink& sink) {
+        ShapeSystem().instantiateAllComputedPaths(reg, sink);
+      },
+      [](Registry& reg, ParseWarningSink& sink) {
+        TextSystem().instantiateAllComputedComponents(reg, sink);
+      },
+      [](Registry& reg, ParseWarningSink& sink) {
+        PaintSystem().instantiateAllComputedComponents(reg, sink);
+      },
+      [](Registry& reg, ParseWarningSink& sink) {
+        FilterSystem().instantiateAllComputedComponents(reg, sink);
+      },
+  };
+
+  for (const PhaseFn phase : kPhases) {
+    phase(registry_, warningSink);
+    if (IsPreparationCancelled(shouldCancel)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+RenderingContext::ComputedComponentsResult RenderingContext::createComputedComponents(
+    RenderTreeState& renderState, ParseWarningSink& warningSink, StylePassScheduler scheduler,
+    const std::function<bool()>& shouldCancel) {
+  if (IsPreparationCancelled(shouldCancel)) {
+    return ComputedComponentsResult::Cancelled;
+  }
+
+  OwnerMeasuredViewportScope measuredViewportScope(registry_);
+
+  RestoreAnimationPresentation(registry_);
+
+  if (!registry_.ctx().contains<AnimationStyleContext>()) {
+    registry_.ctx().emplace<AnimationStyleContext>();
+  }
+  registry_.ctx().get<AnimationStyleContext>().enabled = false;
+
+  const ComputedComponentsResult styleResult =
+      computeFrameStylesForRebuild(renderState, warningSink, scheduler, shouldCancel);
+  if (styleResult != ComputedComponentsResult::Completed) {
+    return styleResult;
+  }
+
+  if (!prepareFontAndTextContext(warningSink, scheduler, shouldCancel) ||
+      !instantiateComputedSubsystems(warningSink, shouldCancel)) {
+    return ComputedComponentsResult::Cancelled;
+  }
+
+  return ComputedComponentsResult::Completed;
 }
 
 namespace {
@@ -3196,7 +3356,8 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
   return FeImageSubtreeResult{shadowRoot, lastEntity};
 }
 
-void RenderingContext::instantiateRenderTreeWithPrecomputedTree(bool verbose) {
+bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
+    bool verbose, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
 
   // An external use draws only its instance, which renders whether or not this document does.
@@ -3214,13 +3375,20 @@ void RenderingContext::instantiateRenderTreeWithPrecomputedTree(bool verbose) {
     initialContext.contextStroke = *initialContextStroke_;
   }
 
-  RenderingContextImpl impl(registry_, verbose, initialContext);
+  RenderingContextImpl impl(registry_, verbose, initialContext, /*ignoreNonrenderable=*/false,
+                            shouldCancel ? &shouldCancel : nullptr);
   impl.traverseTree(rootEntity);
+  if (impl.wasCancelled()) {
+    invalidateRenderTree();
+    StyleSystem::discardComputedStylesForFullRestyle(registry_);
+    return false;
+  }
 
   registry_.sort<RenderingInstanceComponent>(
       [](const RenderingInstanceComponent& lhs, const RenderingInstanceComponent& rhs) {
         return lhs.drawOrder < rhs.drawOrder;
       });
+  return true;
 }
 
 }  // namespace donner::svg::components

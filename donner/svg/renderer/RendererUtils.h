@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include <functional>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
@@ -27,6 +29,21 @@ public:
   static void prepareDocumentForRendering(SVGDocument& document, bool verbose,
                                           ParseWarningSink& warningSink,
                                           StylePassScheduler scheduler = {});
+
+  /**
+   * Prepare the document for rendering while polling @p shouldCancel between preparation phases
+   * and render-tree traversal nodes.
+   *
+   * @param document Document to prepare.
+   * @param verbose If true, enable verbose logging.
+   * @param warningSink Sink to collect warnings.
+   * @param shouldCancel Optional cancellation callback polled during preparation.
+   * @param scheduler Optional scheduler borrowed during document preparation.
+   * @return True when preparation completed, false when cancellation stopped work early.
+   */
+  [[nodiscard]] static bool prepareDocumentForRenderingInterruptibly(
+      SVGDocument& document, bool verbose, ParseWarningSink& warningSink,
+      const std::function<bool()>& shouldCancel, StylePassScheduler scheduler = {});
 };
 
 }  // namespace donner::svg
