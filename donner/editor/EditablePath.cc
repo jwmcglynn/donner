@@ -178,6 +178,7 @@ void AttachSubpathSources(std::string_view pathData, std::vector<EditableSubpath
         .closed = subpaths[i].closed,
         .relativeTo =
             relativeMoveTo ? std::make_optional(SubpathEndPoint(subpaths[i - 1u])) : std::nullopt,
+        .endsData = i + 1u == subpaths.size(),
     };
   }
 }
@@ -339,6 +340,7 @@ std::string EditablePath::toPathData() const {
   std::string result;
   std::optional<Vector2d> previousEnd;
   bool previousCanonical = false;
+  bool keepTrailingWhitespace = false;
   for (const EditableSubpath& subpath : subpaths_) {
     if (subpath.anchors.empty()) {
       continue;
@@ -346,11 +348,17 @@ std::string EditablePath::toPathData() const {
     if (CanReuseSource(subpath, previousEnd)) {
       AppendSubpathPiece(subpath.source->text, previousCanonical, result);
       previousCanonical = false;
+      keepTrailingWhitespace = subpath.source->endsData;
     } else {
       AppendSubpathPiece(CanonicalSubpathData(subpath), /*separate=*/true, result);
       previousCanonical = true;
+      keepTrailingWhitespace = false;
     }
     previousEnd = SubpathEndPoint(subpath);
+  }
+  // A reused piece that no longer ends the data carries a separator meant for what followed it.
+  while (!keepTrailingWhitespace && !result.empty() && IsPathDataWhitespace(result.back())) {
+    result.pop_back();
   }
   return result;
 }

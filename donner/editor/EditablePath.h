@@ -91,6 +91,9 @@ struct EditableSubpathSource {
   /// For text that starts with a relative moveto, the end point of the previous subpath that the
   /// moveto is relative to. The text is reused only while that end point is unchanged.
   std::optional<Vector2d> relativeTo;
+  /// Whether \ref text ends the original data, so its trailing whitespace is the data's own
+  /// rather than a separator before a following subpath.
+  bool endsData = false;
 };
 
 /// One subpath of an editable path: an ordered run of anchors, open or closed.
