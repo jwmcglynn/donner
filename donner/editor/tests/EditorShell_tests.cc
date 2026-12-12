@@ -12901,6 +12901,36 @@ TEST(EditorShellTest, NoneKeyClearsPaintWhileOtherEditsAreQueued) {
   EXPECT_THAT(app.activePaintStyle().fill, testing::Eq("none"));
 }
 
+/// Capture a frame of the toolbar paint widget and its open popup. The host window matches
+/// \ref RenderToolbarFrame, since a popup belongs to the window that opened it.
+svg::RendererBitmap CapturePaintPopupFrame(gui::EditorWindow& window, EditorShell& shell,
+                                           const ImVec2& cursor) {
+  ExpectPresentationSlot(window);
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddMousePosEvent(-1.0f, -1.0f);
+  io.AddMouseButtonEvent(0, false);
+  window.beginFrame();
+  constexpr ImGuiWindowFlags kHostFlags =
+      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
+  ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
+  ImGui::SetNextWindowSize(ImVec2(220.0f, 100.0f), ImGuiCond_Always);
+  ImGui::Begin("EditorShellToolbarMouseHost", nullptr, kHostFlags);
+  ImGui::SetCursorScreenPos(cursor);
+  EditorShellTestAccess::RenderFillStrokeToolbarWidget(shell);
+  ImGui::End();
+  return window.endFrameAndReadPixels();
+}
+
+/// Render popup frames until the gradient ramp preview from the render worker has landed.
+bool SettleGradientRampPreview(gui::EditorWindow& window, EditorShell& shell,
+                               const ImVec2& cursor) {
+  return tests::WaitUntil([&] {
+    RenderToolbarFrame(window, shell, cursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
+    EditorShellTestAccess::PollAuxiliaryPreviewResult(shell);
+    return EditorShellTestAccess::GradientRampPreviewSettled(shell);
+  });
+}
+
 TEST(EditorShellTest, GradientRampKeepsItsLastPreviewUntilTheNextLands) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -12944,36 +12974,6 @@ TEST(EditorShellTest, GradientRampDoesNotRetryAFailedPreview) {
                        /*mouseDown=*/false);
     EXPECT_FALSE(EditorShellTestAccess::GradientRampPreviewInFlight(shell)) << "frame " << frame;
   }
-}
-
-/// Capture a frame of the toolbar paint widget and its open popup. The host window matches
-/// \ref RenderToolbarFrame, since a popup belongs to the window that opened it.
-svg::RendererBitmap CapturePaintPopupFrame(gui::EditorWindow& window, EditorShell& shell,
-                                           const ImVec2& cursor) {
-  ExpectPresentationSlot(window);
-  ImGuiIO& io = ImGui::GetIO();
-  io.AddMousePosEvent(-1.0f, -1.0f);
-  io.AddMouseButtonEvent(0, false);
-  window.beginFrame();
-  constexpr ImGuiWindowFlags kHostFlags =
-      ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoSavedSettings;
-  ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f), ImGuiCond_Always);
-  ImGui::SetNextWindowSize(ImVec2(220.0f, 100.0f), ImGuiCond_Always);
-  ImGui::Begin("EditorShellToolbarMouseHost", nullptr, kHostFlags);
-  ImGui::SetCursorScreenPos(cursor);
-  EditorShellTestAccess::RenderFillStrokeToolbarWidget(shell);
-  ImGui::End();
-  return window.endFrameAndReadPixels();
-}
-
-/// Render popup frames until the gradient ramp preview from the render worker has landed.
-bool SettleGradientRampPreview(gui::EditorWindow& window, EditorShell& shell,
-                               const ImVec2& cursor) {
-  return tests::WaitUntil([&] {
-    RenderToolbarFrame(window, shell, cursor, ImVec2(-1.0f, -1.0f), /*mouseDown=*/false);
-    EditorShellTestAccess::PollAuxiliaryPreviewResult(shell);
-    return EditorShellTestAccess::GradientRampPreviewSettled(shell);
-  });
 }
 
 TEST(EditorShellTest, PaintPopupScreenshots) {
