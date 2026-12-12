@@ -18,6 +18,7 @@
 /// belongs). It is just enough surface for `SelectTool` to do its job.
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -734,6 +735,22 @@ public:
   /// timeline action was an undo.
   void redo();
 
+  /**
+   * Undo or redo as the user asked, with a tool draft (a shape drag or a pen path) possibly in
+   * progress. The one rule for every caller that applies history actions:
+   * - Redo does nothing while a draft is live: finishing it would record an undo step, which
+   *   clears the redo history the press asked for.
+   * - Undo first ends the draft through its normal finish, so it undoes the finished element. When
+   *   that finish only discards the draft (it changes the document but records nothing), the
+   *   discard is the whole undo and nothing else is undone.
+   *
+   * @param undo True for undo, false for redo.
+   * @param draftLive Whether a tool draft is in progress.
+   * @param finishDrafts Ends every live draft through its normal finish and flushes it.
+   * @return Whether an undo or redo was applied.
+   */
+  bool applyHistoryAction(bool undo, bool draftLive, const std::function<void()>& finishDrafts);
+
   // ---------------------------------------------------------------------------
   // Structured editing
   // ---------------------------------------------------------------------------
@@ -815,6 +832,10 @@ private:
   bool reconcileDocumentReplacement(const std::optional<svg::SVGDocument>& documentBeforeFlush,
                                     const std::vector<AttributeWritebackTarget>& selectionTargets,
                                     const AsyncSVGDocument::FlushResult& documentFlush);
+
+  /// The undo part of \ref applyHistoryAction while a draft is live: finish the drafts, and return
+  /// false when that only discarded a draft, which consumes the undo.
+  bool finishDraftsBeforeUndo(const std::function<void()>& finishDrafts);
 
   /// Restore an explicitly deferred selection after a document reparse.
   void restorePendingSelectionTargets();

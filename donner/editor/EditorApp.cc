@@ -3285,6 +3285,34 @@ void EditorApp::rememberSelectionPaint() {
   });
 }
 
+bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
+  const bool hasSource = hasDocument() && document_.document().hasSourceStore();
+  const std::string sourceBefore = hasSource ? std::string(document_.document().source()) : "";
+  const std::uint64_t revision = undoTimeline_.revision();
+  finishDrafts();
+  if (document_.hasPendingMutations()) {
+    (void)flushFrame();
+  }
+  return !(hasSource && undoTimeline_.revision() == revision &&
+           document_.document().source() != sourceBefore);
+}
+
+bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
+                                   const std::function<void()>& finishDrafts) {
+  if (draftLive && (!undo || !finishDraftsBeforeUndo(finishDrafts))) {
+    return false;
+  }
+  if (undo ? !canUndo() : !canRedo()) {
+    return false;
+  }
+  if (undo) {
+    this->undo();
+  } else {
+    redo();
+  }
+  return true;
+}
+
 void EditorApp::undo() {
   auto snapshot = undoTimeline_.undo();
   if (!snapshot.has_value()) {

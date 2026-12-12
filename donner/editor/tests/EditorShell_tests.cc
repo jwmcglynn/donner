@@ -12488,6 +12488,94 @@ TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
               testing::Optional(testing::Eq(RcString("M 10 20 L 50 20 L 50 60 L 80 60"))));
 }
 
+// Redo during a shape drag does nothing: finishing the shape would record an undo step and so
+// clear the very redo history the press asked for.
+TEST(EditorShellTest, RedoDuringAShapeDragDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  app.flushFrame();
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+  ASSERT_TRUE(app.canRedo());
+
+  BeginReplayedRectangleDrag(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true, /*shift=*/true);
+
+  EXPECT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_TRUE(app.canRedo());
+}
+
+// Redo while the pen drafts does nothing, for the same reason.
+TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)"
+                        R"(<path id="p" d="M 10 20 L 50 20" fill="none" stroke="black"/></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setSelection(*app.document().document().querySelector("#p"));
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  const auto click = [&shell](const Vector2d& point) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  };
+  click(Vector2d(50, 20));
+  click(Vector2d(50, 60));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+  ASSERT_TRUE(app.canRedo());
+
+  app.setSelection(*app.document().document().querySelector("#p"));
+  click(Vector2d(50, 20));
+  click(Vector2d(80, 60));
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true, /*shift=*/true);
+
+  EXPECT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  EXPECT_TRUE(app.canRedo());
+}
+
+// Undo with a one-anchor pen draft discards the draft, which records nothing, and that is all the
+// press does: the earlier, unrelated entry stays.
+TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  app.flushFrame();
+  const std::string drawn(app.document().document().source());
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(5, 75), .leftMouseDown = true, .leftMousePressed = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(5, 75), .leftMouseReleased = true});
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell));
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
+  // Removing the path leaves the blank line its insertion indented, as every element delete does.
+  EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(drawn));
+  EXPECT_FALSE(app.canRedo());
+}
+
 /// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
 void ShapeCanvasFrame(gui::EditorWindow& window, EditorShell& shell, const Vector2d& documentPoint,
                       bool down) {

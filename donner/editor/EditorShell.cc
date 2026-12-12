@@ -3970,9 +3970,6 @@ void EditorShell::updateWindowTitle() {
 }
 
 void EditorShell::requestHistoryAction(HistoryAction action) {
-  // A draft in progress (a shape drag or a pen path) finishes first, as a release or Enter would,
-  // so undo acts on the finished element and the draft never writes into a restored document.
-  finishToolDraftsExcept(std::nullopt);
   pendingHistoryActions_.push_back(action);
   applyPendingHistoryActions();
   if (!pendingHistoryActions_.empty()) {
@@ -3993,15 +3990,11 @@ void EditorShell::applyPendingHistoryActions() {
   while (!pendingHistoryActions_.empty()) {
     const HistoryAction action = pendingHistoryActions_.front();
     pendingHistoryActions_.pop_front();
-    if (action == HistoryAction::Undo) {
-      if (app_.canUndo()) {
-        app_.undo();
-        applied = true;
-      }
-    } else if (app_.canRedo()) {
-      app_.redo();
-      applied = true;
-    }
+    // Applied, not requested, is when a draft matters: one can start while a request waits for
+    // the renderer.
+    applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
+      finishToolDraftsExcept(std::nullopt);
+    }) || applied;
   }
   if (applied) {
     requestRenderAtEndOfFrame_ = true;
@@ -6475,6 +6468,10 @@ void EditorShell::flashRefusedInsertion(bool toolStarted) {
 void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {
   // A Cmd press only edits points, so it never asks for a new path.
   flashRefusedInsertion(penTool_.isDrafting() || modifiers.command);
+}
+
+bool EditorShell::toolDraftLive() const {
+  return dragTool() != nullptr || penTool_.isDrafting();
 }
 
 bool EditorShell::canvasInteractionActive() const {

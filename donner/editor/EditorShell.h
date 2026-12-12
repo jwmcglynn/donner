@@ -697,6 +697,8 @@ private:
   /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool
   /// drag) is in progress, which pauses sidebar refreshes and paint authoring.
   [[nodiscard]] bool canvasInteractionActive() const;
+  /// Whether a tool draft (a shape drag or a pen path) is in progress.
+  [[nodiscard]] bool toolDraftLive() const;
   /// Live-pointer drag and release for \ref dragTool, every frame of its drag. A frame that finds
   /// the button up releases the drag, even without a release event, unless replayed input drives
   /// it.

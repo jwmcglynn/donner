@@ -1,5 +1,7 @@
 #include "donner/editor/UndoTimeline.h"
 
+#include <cstdint>
+
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -95,6 +97,35 @@ TEST(UndoTimelineTest, UndoRestoresBeforeStateAndAppendsUndoEntry) {
   EXPECT_DOUBLE_EQ(graphics.transform().data[5], startXform.data[5]);
   EXPECT_EQ(timeline.entryCount(), 2u);
   EXPECT_TRUE(timeline.canRedo());
+}
+
+// The revision changes with every change to the history and with nothing else.
+TEST(UndoTimelineTest, RevisionChangesWithTheHistory) {
+  auto doc = ParseOrDie();
+  auto rect = FirstRect(doc);
+  UndoTimeline timeline;
+  const UndoSnapshot snapshot{.element = rect, .transform = Transform2d()};
+  std::uint64_t revision = timeline.revision();
+  const auto changed = [&timeline, &revision] {
+    const bool different = timeline.revision() != revision;
+    revision = timeline.revision();
+    return different;
+  };
+
+  EXPECT_FALSE(timeline.undo().has_value());
+  EXPECT_FALSE(changed()) << "nothing to undo";
+  timeline.record("Move", snapshot, snapshot);
+  EXPECT_TRUE(changed()) << "record";
+  ASSERT_TRUE(timeline.undo().has_value());
+  EXPECT_TRUE(changed()) << "undo";
+  ASSERT_TRUE(timeline.redo().has_value());
+  EXPECT_TRUE(changed()) << "redo";
+  timeline.beginTransaction("Edit", snapshot);
+  EXPECT_FALSE(changed()) << "an open transaction";
+  timeline.commitTransaction(snapshot);
+  EXPECT_TRUE(changed()) << "commit";
+  timeline.clear();
+  EXPECT_TRUE(changed()) << "clear";
 }
 
 TEST(UndoTimelineTest, RedoRestoresMostRecentUndo) {
