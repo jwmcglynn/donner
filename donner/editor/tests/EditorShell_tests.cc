@@ -12442,6 +12442,64 @@ TEST(EditorShellTest, SingleNoneControlClearsActiveSelectedStrokeWithOneUndo) {
   EXPECT_THAT(EditorShellTestAccess::ActivePaintTargetIsStroke(shell), testing::Eq(true));
 }
 
+/// A point \p offset into the saturation and value square of the solid color picker of the open
+/// paint popup, below the Pick from document button.
+std::optional<ImVec2> SolidPaintPickerPoint(const ImVec2& offset) {
+  ImGuiContext* context = ImGui::GetCurrentContext();
+  if (context == nullptr || context->OpenPopupStack.empty() ||
+      context->OpenPopupStack.back().Window == nullptr) {
+    return std::nullopt;
+  }
+  const ImGuiWindow* popup = context->OpenPopupStack.back().Window;
+  const float rowsAbove = ImGui::GetFrameHeightWithSpacing();
+  return ImVec2(popup->DC.CursorStartPos.x + offset.x,
+                popup->DC.CursorStartPos.y + rowsAbove + offset.y);
+}
+
+TEST(EditorShellTest, SolidColorPickerDragIsOneUndoStep) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<rect id="target" x="4" y="4" width="40" height="40" fill="red"/>
+</svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  svg::SVGDocument& document = app.document().document();
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  const std::string before(document.source());
+  constexpr ImVec2 kWidgetCursor(20.0f, 40.0f);
+  constexpr ImVec2 kFillSwatch(28.0f, 48.0f);
+  ClickToolbar(window, shell, kWidgetCursor, kFillSwatch);
+  RenderToolbarFrame(window, shell, kWidgetCursor, kFillSwatch, /*mouseDown=*/false);
+
+  const std::optional<ImVec2> start = SolidPaintPickerPoint(ImVec2(30.0f, 30.0f));
+  ASSERT_THAT(start, testing::Ne(std::nullopt));
+  RenderToolbarFrame(window, shell, kWidgetCursor, *start, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kWidgetCursor, *start, /*mouseDown=*/true);
+  for (int step = 1; step <= 4; ++step) {
+    const ImVec2 point(start->x + 8.0f * step, start->y + 6.0f * step);
+    RenderToolbarFrame(window, shell, kWidgetCursor, point, /*mouseDown=*/true);
+  }
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+  const ImVec2 end(start->x + 32.0f, start->y + 24.0f);
+  RenderToolbarFrame(window, shell, kWidgetCursor, end, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kWidgetCursor, end, /*mouseDown=*/false);
+
+  EXPECT_THAT(std::string(document.source()), testing::Ne(before));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              testing::Optional(testing::Eq("Change fill color")));
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(std::string(document.source()), testing::Eq(before));
+}
+
 TEST(EditorShellTest, FillAndStrokeForegroundWidgetScreenshots) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Fill and Stroke foreground screenshots",
