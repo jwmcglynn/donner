@@ -49,6 +49,10 @@ struct FontManagerTestAccess {
   static size_t CompressedFontDecompressionAttempts(const FontManager& manager) {
     return manager.compressedFontDecompressionAttempts();
   }
+
+  static size_t NumFailedCompressedFonts(const FontManager& manager) {
+    return manager.numFailedCompressedFonts();
+  }
 };
 
 namespace {
@@ -628,6 +632,111 @@ TEST(FontManagerTest, ExhaustedCffWorkDoesNotGrowRejectionMetadataForDistinctSou
 
   EXPECT_EQ(manager.fontValidationWork(), 1u);
   EXPECT_EQ(FontManagerTestAccess::NumValidationRejectedSources(manager), 1u);
+}
+
+TEST(FontManagerTest, FailedInlineCompressedFontIsNegativeCachedAcrossRepeatedLookups) {
+  Registry registry;
+  FontManager manager(registry);
+
+  // Truncated WOFF1 payload: valid 'wOFF' magic, fails WoffParser::Parse.
+  auto badWoff1 = std::make_shared<const std::vector<uint8_t>>(
+      std::vector<uint8_t>{0x77, 0x4F, 0x46, 0x46, 0x00, 0x01, 0x00, 0x00});
+  css::FontFace face1;
+  face1.familyName = RcString("MalformedWoff1");
+  css::FontFaceSource source1;
+  source1.kind = css::FontFaceSource::Kind::Data;
+  source1.payload = badWoff1;
+  face1.sources.push_back(std::move(source1));
+  manager.addFontFace(face1);
+
+  const FontHandle fallback = manager.findFont("MalformedWoff1");
+  ASSERT_TRUE(static_cast<bool>(fallback));
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+
+  // Repeated layout queries for the same @font-face must not re-parse/re-decompress.
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_EQ(manager.findFont("MalformedWoff1"), fallback);
+  }
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+
+  // A separate @font-face carrying identical malformed bytes in a distinct buffer also hits the
+  // content-digest negative cache without repeating decompression.
+  css::FontFace duplicateFace;
+  duplicateFace.familyName = RcString("MalformedWoff1Duplicate");
+  css::FontFaceSource duplicateSource;
+  duplicateSource.kind = css::FontFaceSource::Kind::Data;
+  duplicateSource.payload = std::make_shared<const std::vector<uint8_t>>(*badWoff1);
+  duplicateFace.sources.push_back(std::move(duplicateSource));
+  manager.addFontFace(duplicateFace);
+
+  EXPECT_EQ(manager.findFont("MalformedWoff1Duplicate"), fallback);
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 1u);
+
+  if (IsWoff2BuiltIn()) {
+    // Truncated WOFF2 payload: valid 'wOF2' magic, fails Woff2Parser::Decompress.
+    auto badWoff2 = std::make_shared<const std::vector<uint8_t>>(
+        std::vector<uint8_t>{0x77, 0x4F, 0x46, 0x32, 0x00, 0x01, 0x00, 0x00});
+    css::FontFace face2;
+    face2.familyName = RcString("MalformedWoff2");
+    css::FontFaceSource source2;
+    source2.kind = css::FontFaceSource::Kind::Data;
+    source2.payload = badWoff2;
+    face2.sources.push_back(std::move(source2));
+    manager.addFontFace(face2);
+
+    EXPECT_EQ(manager.findFont("MalformedWoff2"), fallback);
+    EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 2u);
+    for (int i = 0; i < 5; ++i) {
+      EXPECT_EQ(manager.findFont("MalformedWoff2"), fallback);
+    }
+    EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), 2u);
+  }
+}
+
+TEST(FontManagerTest, FailedCompressedFontNegativeCacheIsBounded) {
+  Registry registry;
+  FontManager manager(registry);
+
+  const size_t totalDistinct = FontManager::kMaximumFailedCompressedFonts + 32;
+  std::vector<std::shared_ptr<const std::vector<uint8_t>>> payloads;
+  payloads.reserve(totalDistinct);
+  for (size_t i = 0; i < totalDistinct; ++i) {
+    auto bytes = std::make_shared<std::vector<uint8_t>>(
+        std::vector<uint8_t>{0x77, 0x4F, 0x46, 0x46, static_cast<uint8_t>((i >> 8) & 0xFF),
+                             static_cast<uint8_t>(i & 0xFF), 0x00, 0x00});
+    payloads.push_back(bytes);
+    EXPECT_FALSE(static_cast<bool>(manager.loadFontData(*bytes)));
+  }
+
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), totalDistinct);
+  EXPECT_EQ(FontManagerTestAccess::NumFailedCompressedFonts(manager),
+            FontManager::kMaximumFailedCompressedFonts);
+
+  // The most recent entry is still in the negative cache and does not repeat decompression.
+  EXPECT_FALSE(static_cast<bool>(manager.loadFontData(*payloads.back())));
+  EXPECT_EQ(FontManagerTestAccess::CompressedFontDecompressionAttempts(manager), totalDistinct);
+}
+
+TEST(FontManagerTest, RetainedBudgetFailureDoesNotNegativeCacheValidCompressedFont) {
+  Registry registry;
+  const std::vector<uint8_t> validWoff = readFile("donner/base/fonts/testdata/valid-001.woff");
+  ASSERT_FALSE(validWoff.empty());
+
+  // Allow at most 1 loaded font so the first load fills the retained-font count budget.
+  FontManager manager(registry, FontManager::kDefaultMaximumLoadedFontBytes, 1);
+  const std::vector<uint8_t> filler(embedded::kPublicSansMediumOtf.begin(),
+                                    embedded::kPublicSansMediumOtf.end());
+  const FontHandle fillerHandle = manager.loadFontData(filler, FontDataTrust::Trusted);
+  ASSERT_TRUE(static_cast<bool>(fillerHandle));
+
+  // Loading validWoff fails only because the retained budget is full.
+  EXPECT_FALSE(static_cast<bool>(manager.loadFontData(validWoff)));
+  EXPECT_EQ(FontManagerTestAccess::NumFailedCompressedFonts(manager), 0u);
+
+  // Once the retained budget is freed, validWoff must load cleanly.
+  registry.destroy(fillerHandle.entity());
+  const FontHandle loaded = manager.loadFontData(validWoff);
+  EXPECT_TRUE(static_cast<bool>(loaded));
 }
 
 TEST(FontManagerTest, ReplacementUpdatesExactAggregateCharge) {
@@ -2139,6 +2248,33 @@ TEST(FontManagerTest, IdleLentFacesYieldTheBudgetToTheFallbackFace) {
 
     const FontHandle fallback = manager->fallbackFont();
     EXPECT_THAT(manager->fontData(fallback), testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(manager->hostFontOverlayStats().evictions, Eq(1u));
+  }
+}
+
+/// A malformed WOFF source later in a multi-source @font-face must not clear a retained-budget
+/// refusal from an earlier valid source, or idle lent faces would never be released to admit it.
+TEST(FontManagerTest, MultiSourceFontFacePreservesRetainedBudgetRefusalAcrossLaterMalformedWoff) {
+  for (const FilledBudget& budget : kFilledBudgets) {
+    SCOPED_TRACE(budget.name);
+    Registry registry;
+    const auto manager = budget.makeManager(registry, 2);
+    const FontHandle fallback = manager->fallbackFont();
+    ASSERT_TRUE(static_cast<bool>(fallback));
+    LoadAndIdleALentFace(*manager);
+    ASSERT_THAT(manager->numLoadedFonts(), Eq(2u));
+
+    css::FontFace face = MakeEmbeddedFace("OwnWithTrailingBadWoff");
+    css::FontFaceSource malformedWoff;
+    malformedWoff.kind = css::FontFaceSource::Kind::Data;
+    malformedWoff.payload = std::make_shared<const std::vector<uint8_t>>(
+        std::vector<uint8_t>{0x77, 0x4F, 0x46, 0x46, 0x00, 0x01, 0x00, 0x00});
+    face.sources.push_back(std::move(malformedWoff));
+    manager->addFontFace(face);
+
+    const FontHandle loaded = manager->findFont("OwnWithTrailingBadWoff");
+    EXPECT_THAT(loaded, testing::Ne(fallback));
+    EXPECT_THAT(manager->fontData(loaded), testing::Not(testing::IsEmpty()));
     EXPECT_THAT(manager->hostFontOverlayStats().evictions, Eq(1u));
   }
 }

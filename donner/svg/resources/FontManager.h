@@ -128,6 +128,9 @@ public:
   static constexpr size_t kDefaultMaximumFontValidationWork =
       fonts::kMaximumCffOutlineValidationWork;
 
+  /// Maximum number of failed inline compressed font entries retained in the negative cache.
+  static constexpr size_t kMaximumFailedCompressedFonts = 256;
+
   /**
    * Construct a FontManager tied to the provided ECS @p registry.
    *
@@ -655,6 +658,20 @@ private:
   void rememberValidationRejectedSource(const std::shared_ptr<const std::vector<uint8_t>>& data,
                                         bool workLimitExceeded,
                                         const std::shared_ptr<FontBudgetState>& budgetState);
+  bool isFailedCompressedFontSource(const std::shared_ptr<const std::vector<uint8_t>>& data,
+                                    FontDataTrust trust,
+                                    const std::shared_ptr<FontBudgetState>& budgetState) const;
+  bool isFailedCompressedFontDigest(const std::string& sha256, FontDataTrust trust,
+                                    const std::shared_ptr<FontBudgetState>& budgetState) const;
+  void rememberFailedCompressedFontSource(const std::shared_ptr<const std::vector<uint8_t>>& data,
+                                          FontDataTrust trust,
+                                          const std::shared_ptr<FontBudgetState>& budgetState);
+  void rememberFailedCompressedFontDigest(std::string sha256, FontDataTrust trust,
+                                          const std::shared_ptr<FontBudgetState>& budgetState);
+  bool loadCompressedFontIntoEntity(Entity entity, uint32_t magic, std::span<const uint8_t> data,
+                                    FontDataTrust trust, const FontFaceAvailability* catalog,
+                                    bool* workLimitExceeded, bool* retainedBudgetExceeded,
+                                    const std::shared_ptr<FontBudgetState>& budgetState);
   std::optional<fonts::SfntFont> validateSfntForLoad(
       Entity entity, std::span<const uint8_t> data, FontDataTrust trust,
       const std::shared_ptr<FontBudgetState>& budgetState,
@@ -698,6 +715,9 @@ private:
 
   /// Number of immutable @font-face sources memoized after permanent validation rejection.
   size_t numValidationRejectedSources() const;
+
+  /// Number of failed inline compressed-font digests currently in the negative cache.
+  size_t numFailedCompressedFonts() const;
 
   /// Returns true if \p handle refers to a live font entity in the registry.
   bool isValidHandle(FontHandle handle) const;

@@ -1,11 +1,19 @@
 #include "donner/base/fonts/WoffParser.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <limits>
 
 #include "donner/base/encoding/Decompress.h"
 
 namespace donner::fonts {
 namespace {
+
+constexpr size_t kWoffHeaderSize = 44;
+constexpr size_t kWoffTableDirectoryEntrySize = 20;
+constexpr size_t kSfntHeaderSize = 12;
+constexpr size_t kSfntTableDirectoryEntrySize = 16;
+constexpr size_t kMaxWoffTables = 4096;
 
 uint32_t ReadBE32(const uint8_t* p) {
   return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
@@ -132,6 +140,108 @@ struct TableRecord {
   uint32_t checksum;
 };
 
+struct WoffHeader {
+  uint32_t flavor = 0;
+  uint16_t numTables = 0;
+};
+
+ParseResult<WoffHeader> ParseWoffHeader(std::span<const uint8_t> bytes,
+                                        const WoffParser::Options& options) {
+  if (bytes.size() > options.maximumInputSize) {
+    return ParseDiagnostic::Error("WOFF input exceeds limit", FileOffset::Offset(0));
+  }
+  if (bytes.size() < kWoffHeaderSize) {
+    return ParseDiagnostic::Error("WOFF data too short", FileOffset::Offset(0));
+  }
+
+  const uint8_t* p = bytes.data();
+  if (ReadBE32(p) != 0x774F4646) {  // 'wOFF'
+    return ParseDiagnostic::Error("Invalid WOFF signature", FileOffset::Offset(0));
+  }
+
+  WoffHeader header;
+  header.flavor = ReadBE32(p + 4);
+  const uint32_t length = ReadBE32(p + 8);
+  header.numTables = ReadBE16(p + 12);
+  if (header.numTables > std::min(kMaxWoffTables, options.maximumTableCount)) {
+    return ParseDiagnostic::Error("WOFF table count exceeds limit", FileOffset::Offset(0));
+  }
+
+  const uint32_t totalSfntSize = ReadBE32(p + 16);
+  if (totalSfntSize > options.maximumSfntSize) {
+    return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
+  }
+  if (length != bytes.size()) {
+    return ParseDiagnostic::Error("WOFF length mismatch", FileOffset::Offset(0));
+  }
+  if (kWoffHeaderSize + static_cast<std::size_t>(header.numTables) * kWoffTableDirectoryEntrySize >
+      bytes.size()) {
+    return ParseDiagnostic::Error("Truncated WOFF table directory", FileOffset::Offset(0));
+  }
+  return header;
+}
+
+std::optional<ParseDiagnostic> ValidateTableRecord(const TableRecord& rec, size_t inputSize,
+                                                   const WoffParser::Options& options,
+                                                   size_t* reconstructedSize) {
+  if (rec.offset > inputSize || rec.compLength > inputSize - rec.offset) {
+    return ParseDiagnostic::Error("Table outside of data", FileOffset::Offset(0));
+  }
+  if (rec.compLength > rec.origLength) {
+    return ParseDiagnostic::Error("Compressed table larger than original size",
+                                  FileOffset::Offset(0));
+  }
+  if (rec.origLength > options.maximumTableSize ||
+      static_cast<size_t>(rec.origLength) > std::numeric_limits<size_t>::max() - 3) {
+    return ParseDiagnostic::Error("Table size is too large", FileOffset::Offset(0));
+  }
+  const size_t paddedLength = (static_cast<size_t>(rec.origLength) + 3) & ~size_t{3};
+  if (paddedLength > options.maximumSfntSize - *reconstructedSize) {
+    return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
+  }
+  *reconstructedSize += paddedLength;
+  return std::nullopt;
+}
+
+ParseResult<std::vector<TableRecord>> ParseTableDirectory(std::span<const uint8_t> bytes,
+                                                          uint16_t numTables,
+                                                          const WoffParser::Options& options) {
+  size_t reconstructedSize =
+      kSfntHeaderSize + static_cast<size_t>(numTables) * kSfntTableDirectoryEntrySize;
+  if (reconstructedSize > options.maximumSfntSize) {
+    return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
+  }
+
+  std::vector<TableRecord> records;
+  records.reserve(numTables);
+  const uint8_t* dir = bytes.data() + kWoffHeaderSize;
+  for (uint16_t i = 0; i < numTables; ++i, dir += kWoffTableDirectoryEntrySize) {
+    const TableRecord rec{
+        .tag = ReadBE32(dir),
+        .offset = ReadBE32(dir + 4),
+        .compLength = ReadBE32(dir + 8),
+        .origLength = ReadBE32(dir + 12),
+        .checksum = ReadBE32(dir + 16),
+    };
+    if (auto err = ValidateTableRecord(rec, bytes.size(), options, &reconstructedSize)) {
+      return std::move(*err);
+    }
+    records.push_back(rec);
+  }
+  return records;
+}
+
+ParseResult<std::vector<uint8_t>> DecodeWoffTable(std::span<const uint8_t> bytes,
+                                                  const TableRecord& rec) {
+  const uint8_t* src = bytes.data() + rec.offset;
+  if (rec.compLength == rec.origLength) {
+    return std::vector<uint8_t>(src, src + rec.origLength);
+  }
+  // TODO(jwm): The error should be annotated with the table tag.
+  return Decompress::Zlib(std::string_view(reinterpret_cast<const char*>(src), rec.compLength),
+                          rec.origLength);
+}
+
 }  // namespace
 
 ParseResult<WoffFont> WoffParser::Parse(std::span<const uint8_t> bytes) {
@@ -139,112 +249,26 @@ ParseResult<WoffFont> WoffParser::Parse(std::span<const uint8_t> bytes) {
 }
 
 ParseResult<WoffFont> WoffParser::Parse(std::span<const uint8_t> bytes, const Options& options) {
-  if (bytes.size() > options.maximumInputSize) {
-    return ParseDiagnostic::Error("WOFF input exceeds limit", FileOffset::Offset(0));
+  auto maybeHeader = ParseWoffHeader(bytes, options);
+  if (maybeHeader.hasError()) {
+    return std::move(maybeHeader.error());
   }
-  if (bytes.size() < 44) {
-    return ParseDiagnostic::Error("WOFF data too short", FileOffset::Offset(0));
-  }
+  const WoffHeader header = maybeHeader.result();
 
-  const uint8_t* p = bytes.data();
-  const uint32_t signature = ReadBE32(p);
-  p += 4;
-  if (signature != 0x774F4646) {  // 'wOFF'
-    return ParseDiagnostic::Error("Invalid WOFF signature", FileOffset::Offset(0));
+  auto maybeRecords = ParseTableDirectory(bytes, header.numTables, options);
+  if (maybeRecords.hasError()) {
+    return std::move(maybeRecords.error());
   }
 
   WoffFont font;
-  font.flavor = ReadBE32(p);
-  p += 4;
-  const uint32_t length = ReadBE32(p);
-  p += 4;
-  const uint16_t numTables = ReadBE16(p);
-  p += 2;
-  p += 2;  // reserved
-  const uint32_t totalSfntSize = ReadBE32(p);
-  p += 4;
-  if (totalSfntSize > options.maximumSfntSize) {
-    return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
-  }
-  p += 2;  // majorVersion
-  p += 2;  // minorVersion
-  const uint32_t metaOffset = ReadBE32(p);
-  p += 4;
-  const uint32_t metaLength = ReadBE32(p);
-  p += 4;
-  const uint32_t metaOrigLength = ReadBE32(p);
-  p += 4;
-  const uint32_t privOffset = ReadBE32(p);
-  p += 4;
-  const uint32_t privLength = ReadBE32(p);
-  p += 4;
-  (void)metaOffset;
-  (void)metaLength;
-  (void)metaOrigLength;
-  (void)privOffset;
-  (void)privLength;
-
-  if (length != bytes.size()) {
-    return ParseDiagnostic::Error("WOFF length mismatch", FileOffset::Offset(0));
-  }
-
-  if (44 + static_cast<std::size_t>(numTables) * 20 > bytes.size()) {
-    return ParseDiagnostic::Error("Truncated WOFF table directory", FileOffset::Offset(0));
-  }
-
-  std::vector<TableRecord> records;
-  records.reserve(numTables);
-  const uint8_t* dir = bytes.data() + 44;
-  for (uint16_t i = 0; i < numTables; ++i) {
-    TableRecord rec{};
-    rec.tag = ReadBE32(dir);
-    dir += 4;
-    rec.offset = ReadBE32(dir);
-    dir += 4;
-    rec.compLength = ReadBE32(dir);
-    dir += 4;
-    rec.origLength = ReadBE32(dir);
-    dir += 4;
-    rec.checksum = ReadBE32(dir);
-    dir += 4;
-    if (rec.offset > bytes.size() || rec.compLength > bytes.size() - rec.offset) {
-      return ParseDiagnostic::Error("Table outside of data", FileOffset::Offset(0));
+  font.flavor = header.flavor;
+  font.tables.reserve(header.numTables);
+  for (const auto& rec : maybeRecords.result()) {
+    auto maybeTable = DecodeWoffTable(bytes, rec);
+    if (maybeTable.hasError()) {
+      return std::move(maybeTable.error());
     }
-    records.push_back(rec);
-  }
-
-  font.tables.reserve(numTables);
-  size_t reconstructedSize = 12 + static_cast<size_t>(numTables) * 16;
-  if (reconstructedSize > options.maximumSfntSize) {
-    return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
-  }
-  for (const auto& rec : records) {
-    if (rec.origLength > options.maximumTableSize) {
-      return ParseDiagnostic::Error("Table size is too large", FileOffset::Offset(0));
-    }
-    const size_t paddedLength = (static_cast<size_t>(rec.origLength) + 3) & ~size_t{3};
-    if (paddedLength > options.maximumSfntSize - reconstructedSize) {
-      return ParseDiagnostic::Error("WOFF total sfnt size exceeds limit", FileOffset::Offset(0));
-    }
-    reconstructedSize += paddedLength;
-
-    std::vector<uint8_t> table;
-
-    const uint8_t* src = bytes.data() + rec.offset;
-    if (rec.compLength == rec.origLength) {
-      table.assign(src, src + rec.origLength);
-    } else {
-      auto maybeDecompressedData = Decompress::Zlib(
-          std::string_view(reinterpret_cast<const char*>(src), rec.compLength), rec.origLength);
-      if (maybeDecompressedData.hasError()) {
-        // TODO(jwm): The error should be annotated with the table tag.
-        return std::move(maybeDecompressedData.error());
-      }
-
-      table = std::move(maybeDecompressedData.result());
-    }
-
-    font.tables.push_back({rec.tag, std::move(table)});
+    font.tables.push_back({rec.tag, std::move(maybeTable.result())});
   }
 
   // Extract family name from the 'name' table if available.
