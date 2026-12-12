@@ -332,7 +332,15 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   topmost unlocked, visible layer, else the root. The new element goes directly above the selected
   object, and the result carries the container's document-from-user-space transform so tools write
   coordinates in the container's user space. A selection directly under the root inserts into the
-  root above it. The Pen and shape tools both use it.
+  root above it. While a `<use>` definition is edited in place, the container is the definition
+  and the transform includes the focused instance's placement; a definition that cannot hold
+  children, a locked container, an isolated group that is not painted, and a fully transparent
+  layer accept no new artwork. The Pen and shape tools both use it: a new pen path takes the
+  container transform as its document-from-local mapping, the same mapping an existing path uses,
+  and a press with no target flashes the refusing container like other refused edits.
+- **Drafts and history.** Undo, redo and cut first finish an active tool draft (a shape drag, or a
+  pen session through its normal finish), so they act on the finished element and the draft never
+  writes into a restored document.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
@@ -346,9 +354,17 @@ to three `ToolDescriptor` rows that share the Shape palette slot.
   from the center (both together give a centered square or circle).
 - Line drags from end to end. Shift constrains the line to the nearest 45-degree step.
 - Holding Space while dragging moves the whole shape instead of resizing it.
-- Escape during the drag removes the shape with no document change and no undo entry.
+- Escape during the drag removes the shape with no document change and no undo entry, and restores
+  the selection from before the drag.
 - A drag shorter than 3 screen pixels creates nothing, so a click does not leave a degenerate
-  element.
+  element; neither does a rectangle or ellipse without area, and a shape flattened by the end of
+  its drag is removed on release.
+- The tool writes only to the element it created. After a reparse it finds the element again by
+  its place in the tree, type and last written geometry, never through the selection, and the drag
+  ends when the element is gone. A press during a drag (a missed release) finishes the first
+  shape; a frame that finds the button up releases the drag. Non-finite pointer positions are
+  ignored, and a drag frame skips its writes rather than wait while the renderer holds the
+  document.
 - Output: `<rect x y width height>`, `<circle cx cy r>` when the two radii are equal (else
   `<ellipse cx cy rx ry>`, swapped in place mid-drag as Shift changes), and `<line x1 y1 x2 y2>`.
   Coordinates are in the insertion container's user space, so a shape drawn inside a transformed
