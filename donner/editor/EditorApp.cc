@@ -3322,6 +3322,8 @@ void EditorApp::recordOpenUndoGesture() {
 }
 
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
+  // Record an open gesture first, as undo() would, so the draft's edits never merge into it.
+  recordOpenUndoGesture();
   const bool hasSource = hasDocument() && document_.document().hasSourceStore();
   const std::string sourceBefore = hasSource ? std::string(document_.document().source()) : "";
   const std::uint64_t revision = undoTimeline_.revision();

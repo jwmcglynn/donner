@@ -211,6 +211,120 @@ TEST(EditorAppTest, QueuedSelectionPaintEditsPreserveEarlierProperties) {
                                                   testing::HasSubstr("stroke-width: 8")));
 }
 
+TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto selected = app.document().document().querySelector("#r1");
+  ASSERT_THAT(selected, testing::Optional(testing::_));
+  app.setSelection(*selected);
+  const std::string before(app.document().document().source());
+
+  app.beginUndoGesture("Drag color");
+  EXPECT_THAT(app.undoGestureOpen(), testing::IsTrue());
+  for (const std::string_view color : {"#101010", "#202020", "#303030"}) {
+    const std::string sourceBefore(app.document().document().source());
+    ASSERT_TRUE(app.setStylePropertyOnSelection("fill", color));
+    app.recordDocumentSourceUndoOnNextFlush("Fill color", *selected, sourceBefore);
+    ASSERT_TRUE(app.flushFrame());
+  }
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+  app.endUndoGesture();
+  EXPECT_THAT(app.undoGestureOpen(), testing::IsFalse());
+  (void)app.flushFrame();
+  const std::string after(app.document().document().source());
+  EXPECT_THAT(after, testing::HasSubstr("fill: #303030"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
+  EXPECT_THAT(app.selectedElements(), testing::ElementsAre(*selected));
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+  app.redo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(after));
+}
+
+TEST(EditorAppTest, RecordingAnUndoGestureChangesTheHistoryRevision) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const auto selected = app.document().document().querySelector("#r1");
+  ASSERT_THAT(selected, testing::Optional(testing::_));
+  app.setSelection(*selected);
+
+  app.beginUndoGesture("Drag color");
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#101010"));
+  ASSERT_TRUE(app.flushFrame());
+  const std::uint64_t revision = app.undoTimeline().revision();
+  app.endUndoGesture();
+  (void)app.flushFrame();
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().revision(), testing::Ne(revision));
+}
+
+/// Opens a gesture holding one flushed fill edit, as a held paint slider does.
+void OpenFillGesture(EditorApp& app) {
+  const auto selected = app.document().document().querySelector("#r1");
+  ASSERT_THAT(selected, testing::Optional(testing::_));
+  app.setSelection(*selected);
+  app.beginUndoGesture("Drag color");
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#101010"));
+  ASSERT_TRUE(app.flushFrame());
+}
+
+TEST(EditorAppTest, UndoWithAnOpenGestureAndALiveDraftKeepsThemApart) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  const std::string before(app.document().document().source());
+  OpenFillGesture(app);
+  const std::string afterGesture(app.document().document().source());
+
+  // Finishing the draft records its own step, which is what this undo removes.
+  const bool applied = app.applyHistoryAction(/*undo=*/true, /*draftLive=*/true, [&app] {
+    const std::string sourceBefore(app.document().document().source());
+    ASSERT_TRUE(app.setStylePropertyOnSelection("stroke", "#202020"));
+    app.recordDocumentSourceUndoOnNextFlush("Draw", app.document().document().svgElement(),
+                                            sourceBefore);
+  });
+  (void)app.flushFrame();
+  EXPECT_TRUE(applied);
+  EXPECT_FALSE(app.undoGestureOpen());
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterGesture));
+
+  ASSERT_TRUE(app.canUndo());
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+}
+
+TEST(EditorAppTest, UndoThatDiscardsADraftKeepsAnOpenGestureRecorded) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  OpenFillGesture(app);
+  const std::string afterGesture(app.document().document().source());
+
+  // A discarded draft changes the source without a step; the undo is spent on it.
+  const bool applied = app.applyHistoryAction(/*undo=*/true, /*draftLive=*/true, [&app] {
+    ASSERT_TRUE(app.setStylePropertyOnSelection("stroke", "#202020"));
+  });
+  (void)app.flushFrame();
+  EXPECT_FALSE(applied);
+  EXPECT_FALSE(app.undoGestureOpen());
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), testing::Optional(testing::Eq("Drag color")));
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Ne(afterGesture));
+}
+
+TEST(EditorAppTest, UndoGestureWithoutChangesRecordsNothing) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kTrivialSvg));
+  app.beginUndoGesture("Drag color");
+  app.endUndoGesture();
+  (void)app.flushFrame();
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
+}
+
 TEST(EditorAppTest, EmptyByDefault) {
   EditorApp app;
   EXPECT_FALSE(app.hasDocument());

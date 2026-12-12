@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ToolIconsSvg.h"
@@ -27,45 +28,41 @@ constexpr bool IconsListedInEnumOrder() {
 }
 static_assert(IconsListedInEnumOrder(), "the bitmap cache indexes kToolbarIcons by enum value");
 
+/// Artwork and texture cache key of one icon.
+struct ToolbarIconEntry {
+  const PackagedResource* svg;     ///< Embedded SVG artwork.
+  std::uint64_t textureKeyOffset;  ///< Offset of the icon's texture key from the toolbar base.
+};
+
+/// Every icon's entry, indexed by enum value. A new icon takes the next unused key offset.
+constexpr std::array<ToolbarIconEntry, kToolbarIcons.size()> kIconEntries = {{
+    {&embedded::kToolSelectIconSvg, 1u},
+    {&embedded::kToolDirectSelectIconSvg, 5u},
+    {&embedded::kToolPenIconSvg, 2u},
+    {&embedded::kToolTextIconSvg, 3u},
+    {&embedded::kToolEyedropperIconSvg, 4u},
+    {&embedded::kToolBoneIconSvg, 6u},
+    {&embedded::kPaintNoneIconSvg, 7u},
+    {&embedded::kPaintSolidIconSvg, 8u},
+    {&embedded::kPaintLinearIconSvg, 9u},
+    {&embedded::kPaintRadialIconSvg, 10u},
+    {&embedded::kToolRectangleIconSvg, 11u},
+    {&embedded::kToolEllipseIconSvg, 12u},
+    {&embedded::kToolLineIconSvg, 13u},
+}};
+
 }  // namespace
 
 ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
-  switch (icon) {
-    case ToolbarIcon::Select: return embedded::kToolSelectIconSvg;
-    case ToolbarIcon::DirectSelect: return embedded::kToolDirectSelectIconSvg;
-    case ToolbarIcon::Pen: return embedded::kToolPenIconSvg;
-    case ToolbarIcon::Text: return embedded::kToolTextIconSvg;
-    case ToolbarIcon::Eyedropper: return embedded::kToolEyedropperIconSvg;
-    case ToolbarIcon::Bone: return embedded::kToolBoneIconSvg;
-    case ToolbarIcon::PaintNone: return embedded::kPaintNoneIconSvg;
-    case ToolbarIcon::PaintSolid: return embedded::kPaintSolidIconSvg;
-    case ToolbarIcon::PaintLinear: return embedded::kPaintLinearIconSvg;
-    case ToolbarIcon::PaintRadial: return embedded::kPaintRadialIconSvg;
-    case ToolbarIcon::Rectangle: return embedded::kToolRectangleIconSvg;
-    case ToolbarIcon::Ellipse: return embedded::kToolEllipseIconSvg;
-    case ToolbarIcon::Line: return embedded::kToolLineIconSvg;
-  }
-  return embedded::kToolSelectIconSvg;
+  const std::size_t index = static_cast<std::size_t>(icon);
+  return index < kIconEntries.size() ? *kIconEntries[index].svg : embedded::kToolSelectIconSvg;
 }
 
 std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
   constexpr std::uint64_t kIconTextureKeyBase = 0xf700000000000000ull;
-  switch (icon) {
-    case ToolbarIcon::Select: return kIconTextureKeyBase + 1u;
-    case ToolbarIcon::DirectSelect: return kIconTextureKeyBase + 5u;
-    case ToolbarIcon::Pen: return kIconTextureKeyBase + 2u;
-    case ToolbarIcon::Text: return kIconTextureKeyBase + 3u;
-    case ToolbarIcon::Eyedropper: return kIconTextureKeyBase + 4u;
-    case ToolbarIcon::Bone: return kIconTextureKeyBase + 6u;
-    case ToolbarIcon::PaintNone: return kIconTextureKeyBase + 7u;
-    case ToolbarIcon::PaintSolid: return kIconTextureKeyBase + 8u;
-    case ToolbarIcon::PaintLinear: return kIconTextureKeyBase + 9u;
-    case ToolbarIcon::PaintRadial: return kIconTextureKeyBase + 10u;
-    case ToolbarIcon::Rectangle: return kIconTextureKeyBase + 11u;
-    case ToolbarIcon::Ellipse: return kIconTextureKeyBase + 12u;
-    case ToolbarIcon::Line: return kIconTextureKeyBase + 13u;
-  }
-  return kIconTextureKeyBase;
+  const std::size_t index = static_cast<std::size_t>(icon);
+  return kIconTextureKeyBase +
+         (index < kIconEntries.size() ? kIconEntries[index].textureKeyOffset : 0u);
 }
 
 std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {

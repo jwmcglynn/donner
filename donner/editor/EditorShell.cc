@@ -5118,10 +5118,8 @@ void EditorShell::handlePaintSwatchClicked(PaintTarget target, bool canOpenPopup
 }
 
 bool EditorShell::canArmEyedropper() const {
-  return app_.hasDocument() && !selectTool_.isDragging() && !selectTool_.isMarqueeing() &&
-         !penTool_.isDraggingAnchor() && !textTool_.isDraggingBox() &&
-         !textTool_.isAdjustingFrame() && !interactionController_.panning() &&
-         dragTool() == nullptr;
+  return app_.hasDocument() && !canvasInteractionActive() && !selectTool_.isMarqueeing() &&
+         !interactionController_.panning();
 }
 
 bool EditorShell::armEyedropper(PaintTarget target) {
