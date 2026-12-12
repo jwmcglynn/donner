@@ -77,15 +77,6 @@ bool IsInvertible(const Transform2d& documentFromLocal) {
          allFinite(documentFromLocal.inverse());
 }
 
-/// Maps the user space of \p parent's children into document space.
-Transform2d DocumentFromChildrenOf(const svg::SVGElement& parent) {
-  return parent.withWriteAccess([&parent](svg::DocumentWriteAccess&, EntityHandle) {
-    return parent.isa<svg::SVGGraphicsElement>()
-               ? parent.cast<svg::SVGGraphicsElement>().elementFromWorld()
-               : Transform2d();
-  });
-}
-
 }  // namespace
 
 void PenTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
@@ -582,10 +573,6 @@ bool PenTool::shouldCloseAt(const Vector2d& documentPoint, const MouseModifiers&
 void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   svg::SVGDocument& document = editor.document().document();
   svg::SVGElement parent = document.svgElement();
-  const Transform2d documentFromParent = DocumentFromChildrenOf(parent);
-  if (!IsInvertible(documentFromParent)) {
-    return;
-  }
 
   // Capture the source baseline BEFORE queueing the first insert so the whole
   // pen session can later collapse into one undoable command.
@@ -595,7 +582,8 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   svg::SVGPathElement path = svg::SVGPathElement::Create(document);
   draft_ = EmptyDraft();
   activeSubpath_ = 0;
-  setDocumentFromLocal(documentFromParent);
+  // Children of the root are drawn in document space.
+  setDocumentFromLocal(Transform2d());
   const Vector2d point = toLocal(documentPoint);
   contour().anchors.push_back(EditableAnchor{.point = point});
   rebuildActivePathData();
