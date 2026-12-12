@@ -4,8 +4,9 @@
 [#3112](https://github.com/jwmcglynn/donner/issues/3112), and the implementation plan checklist
 records which stages are on `main`. The headless gradient users
 query and the copy-before-write editing operations are implemented in
-`//donner/editor:paint_server_editing` with tests for every sharing rule. The inspector controls
-and on-canvas gradient handles that call them are not built yet.
+`//donner/editor:paint_server_editing` with tests for every sharing rule. The toolbar fill and
+stroke popup edits paint type and gradient stops through them, and the editor-control server
+exposes the same edits. On-canvas gradient handles are not built yet.
 **Author:** Not attributed
 **Model:** Withheld
 **Created:** 2026-12-09
@@ -49,17 +50,14 @@ The module is UI-free so the inspector panel, on-canvas handles, and automation 
 
 ## Non-Goals
 
-- Inspector widgets, popups, or ImGui controls. This module is called by them.
-- On-canvas gradient handles.
-- Automation (MCP) operations for gradients.
-- A solid color picker; solid paint writes go through the existing fill and stroke path.
+- On-canvas gradient handles, a shared-by-N indicator, and selecting every user of a gradient.
+- Separate solid color editing; solid paint writes go through the existing fill and stroke path.
 - Pattern paint servers. A `<pattern>` paint classifies as read-only (unsupported).
 - Editing gradients referenced from other documents. External references are read-only.
 - Cross-document gradient libraries or swatches.
 
 ## Next Steps
 
-- Wire the classification and operations into the inspector paint controls.
 - Add on-canvas handles for linear endpoints and radial center, radius, and focal point that call
   the geometry operations.
 
@@ -80,7 +78,9 @@ The module is UI-free so the inspector panel, on-canvas handles, and automation 
         radial geometry, gradient transform, spread method, and element remapping.
   - [x] Unused gradient cleanup in the same undo step.
 - [ ] Milestone 3: Editor surfaces
-  - [ ] Inspector paint controls driven by `ClassifySelectionPaint`.
+  - [x] Fill and stroke popup driven by `ClassifySelectionPaint`: paint type row, Donner-rendered
+        ramp with stop editing, read-only states, paint keys, one undo step per gesture.
+  - [x] Editor-control `paint_command` for paint type and stop edits.
   - [ ] On-canvas gradient handles.
 
 ## Proposed Architecture
@@ -229,6 +229,36 @@ whole-document undo entry. Analysis reads the applied document, so an operation 
   pure box resize needs no transform at all. Other elements, such as groups and text, return
   `InvalidRequest`, since their bounding box is not their own geometry.
 
+- `MakeLocalGradientCopy` turns a read-only gradient into an editable copy for the selection when
+  the reason is a template chain the index cannot follow (a cycle or an over-budget fan-out) or a
+  template chain that ends in another document; the copy flattens the chain's local part.
+- `DescribeSelectionPaint` reads the first selected element's gradient for display: stops resolved
+  through `href` templates, units, spread method, and linear or radial geometry.
+
+### Fill and stroke popup
+
+The toolbar fill and stroke swatches open a popup whose state lives in `PaintPopupController`,
+which calls only the operations above.
+
+- **Paint type row.** None, Solid, Linear, and Radial buttons show the selection's paint. A mixed
+  selection lights no button and labels the ramp Mixed; choosing a type applies it to every
+  selected element, each getting its own gradient. Switching from a gradient back to solid keeps the
+  first stop's color. Without a selection only None and Solid apply, to new elements.
+- **Ramp.** The preview bar is an SVG rendered by Donner on the auxiliary preview lane, over a
+  checkerboard, with a marker per stop. Clicking the ramp adds a stop; dragging a marker moves it;
+  dragging it more than 24 pixels above or below the ramp and releasing removes it, keeping at
+  least two stops. The selected stop has a color picker, an opacity slider, and a position field.
+  Reverse and, for linear gradients, an angle field sit below; an Options disclosure holds the
+  spread method and the radial focal point.
+- **Read-only.** The popup shows the reason and disables the type row. A paint inside a `<use>`
+  definition offers Edit Definition, which enters the definition; a template chain the index
+  cannot follow or one that leaves the document offers Make Local Copy.
+- **Keys.** X switches the active swatch between fill and stroke, Shift+X swaps the two paints, D
+  restores a white fill and black stroke, and `/` sets the active paint to none.
+- **Undo.** `EditorApp` undo gestures merge every edit applied while one is open into one entry.
+  A marker drag, a picker or slider drag, a type switch, and each stop add or remove are one undo
+  step; a drag that ends by removing its stop is one step.
+
 ### Known limitations
 
 - **Structural selectors.** Creating the root `<defs>`, inserting a copy, or deleting a gradient
@@ -291,6 +321,15 @@ way tool tests do:
   compared by rendering before and after an edit with no visible effect.
 - Transform writes over a normal stylesheet rule, refusal under an `!important` one, and remapping
   limited to geometry elements.
+
+`//donner/editor/tests:paint_popup_controller_tests` covers the popup state through `EditorApp`,
+asserting the document source and the undo entry count: type switches, mixed and multiple
+selections, the three sharing cases (one of two users forks, all users edit in place, stylesheet
+paint gets inline style), marker drags and removal, continuous edits, read-only actions, and the
+ramp preview source. `//donner/editor/tests:editor_shell_tests` drives the popup with replayed
+mouse and keyboard input for gradient editing, a mixed selection, the paint keys, and a solid
+picker drag, and captures the popup for inspection. The editor-control tests drive `paint_command`
+through a type switch and every stop edit, a fork, and argument errors.
 
 `//donner/svg/tests:svg_tests` covers `svg::AnimatedAttributeValues`,
 `svg::HasAuthorStyleRulesOutsideQueries`, and `SVGGradientElement::authoredGradientTransform`.
