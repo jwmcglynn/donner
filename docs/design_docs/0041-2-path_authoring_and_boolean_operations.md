@@ -361,9 +361,11 @@ one-segment loop keeps its curve. Corner or smooth is derived from the handles r
 stored; handle coupling modes (Symmetric, Aligned, Independent) are not yet part of the model.
 
 A path holds any number of subpaths, open or closed. When `d` has more than one subpath, parsing
-keeps each subpath's authored text alongside the canonical form it parsed to. Serializing reuses
-that text for every subpath whose canonical form is unchanged, so editing one subpath leaves the
-others byte for byte as authored. A subpath that starts with a relative `m` reuses its text only
+keeps each subpath's authored text alongside the anchors it parsed to. Serializing reuses that text
+for every subpath whose anchors are exactly unchanged, so editing one subpath leaves the others byte
+for byte as authored. Consecutive authored pieces are joined exactly as written, and a single space
+sets a rewritten piece apart from its neighbors; every piece starts with a moveto, so no other
+separator is needed. A subpath that starts with a relative `m` reuses its text only
 while the previous subpath still ends where it did; otherwise it serializes canonically, which
 keeps it in place when an earlier subpath's end point moves or an earlier subpath is removed. A
 single-subpath path always serializes in canonical form.
@@ -388,7 +390,12 @@ Core behaviors:
 - Click-drag while drafting: add a cubic anchor and set its outgoing control handle.
 - Click near the first anchor: close the path by adding `Z`.
 - Press Escape/Enter: finish the active path without closing it.
-- Press Backspace/Delete while drafting: remove the last anchor.
+- Press Backspace/Delete while drafting: remove the last anchor. Removing the only anchor of a path
+  the session created discards it. On a resumed existing path, removing the last anchor of the
+  active subpath, or pressing Escape there, ends the session with its edits kept as one undo step:
+  the one-anchor subpath is dropped when the path has other subpaths, and otherwise the path keeps
+  that anchor, because the pen never deletes an element it did not create. Finishing a resumed
+  path that was never changed leaves its text as authored and records no undo step.
 - Click an endpoint of a selected unclosed path: enter append mode from that endpoint.
 - Click the last anchor of the active path: clear that anchor's control handles and convert it to a
   corner point.
@@ -406,7 +413,9 @@ committed — its anchors and control points are live hit targets:
   anchor wins ties.
 - Drag a control point: reshapes that handle. If the anchor is currently smooth (its handles are
   collinear), the opposite handle rotates to stay collinear while preserving its own length
-  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves.
+  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves. Coupling
+  works in the path's own coordinates, so under a non-uniform scale or skew the opposite handle
+  stays collinear on screen while its on-screen length can change.
 - Alt/Option-drag a control point: moves only the grabbed handle regardless of smoothness
   (independent coupling).
 - Shift-drag a control point: constrains the handle direction to 45-degree increments around its
