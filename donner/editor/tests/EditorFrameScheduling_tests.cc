@@ -10,6 +10,8 @@ TEST(EditorShellInternalTest, SidebarSnapshotRefreshYieldsToInteractionAndRender
   EXPECT_TRUE(internal::ShouldRefreshSidebarSnapshots(
       /*rendererBusy=*/false, /*interactionActive=*/false, /*previewsPaused=*/false));
   EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
+      /*rendererBusy=*/false, /*interactionActive=*/false, /*previewsPaused=*/true));
+  EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
       /*rendererBusy=*/true, /*interactionActive=*/false, /*previewsPaused=*/false));
   EXPECT_FALSE(internal::ShouldRefreshSidebarSnapshots(
       /*rendererBusy=*/false, /*interactionActive=*/true, /*previewsPaused=*/false));
@@ -64,6 +66,15 @@ TEST(EditorShellInternalTest, PendingSamplePresentationOwnsTheRenderWorker) {
   EXPECT_FALSE(internal::ShouldAdvanceSampleThumbnails(/*showSamplePicker=*/true,
                                                        /*samplePresentationPending=*/true))
       << "A selected sample's first document render must not race a carousel thumbnail.";
+}
+
+TEST(EditorShellInternalTest, DeferredRenderClearsWithoutADocumentAndSubmitsWhenIdle) {
+  EXPECT_EQ(internal::DeferredRenderActionForState(
+                /*hasDocument=*/false, /*penDragFlushed=*/true, /*rendererBusy=*/true),
+            internal::DeferredRenderAction::ClearRequest);
+  EXPECT_EQ(internal::DeferredRenderActionForState(
+                /*hasDocument=*/true, /*penDragFlushed=*/false, /*rendererBusy=*/false),
+            internal::DeferredRenderAction::SubmitRender);
 }
 
 TEST(EditorShellInternalTest, BusyDeferredRenderWaitsForWorkerCompletionInsteadOfSpinning) {

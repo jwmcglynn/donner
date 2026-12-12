@@ -1385,7 +1385,7 @@ Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
   if (viewBox.has_value()) {
     return *viewBox;
   }
-  // SPEC: SVG 2 sections 8.3 and 8.12 establish user units at the viewport origin and derive
+  // SPEC: SVG 2 sections 8.4 and 8.12 establish user units at the viewport origin and derive
   // intrinsic dimensions from absolute root sizes. When available, use those sizes: feeding the
   // committed raster size back as document geometry multiplies it by zoom and DPR on each commit.
   if (rootWidth.has_value() && rootHeight.has_value() && rootWidth->isAbsoluteSize() &&
@@ -6333,9 +6333,8 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
                          ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
   const bool popupCapturingInput = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
   const ImVec2 mousePosition = ImGui::GetMousePos();
-  // WORKAROUND: ImGui can report the closed picker's window as hovered for one frame.
-  // Use current pane geometry and exclude real overlaps. Retire once the ImGui hover cache
-  // passes the sample-click handoff in browser-responsiveness.perf.ts without the geometry check.
+  // INVARIANT: Hit-test the current pane and overlays. The previous frame's hovered window
+  // can still be the dismissed picker, which would swallow the first canvas click.
   const bool paneHovered = paneRect.contains(Vector2d(mousePosition.x, mousePosition.y));
   const bool canvasHovered =
       paneHovered && !canvasChromeHovered && !showSamplePicker_ && !popupCapturingInput;
@@ -11445,7 +11444,7 @@ void EditorShell::applyDeferredRenderRequest() {
     }
     case internal::DeferredRenderAction::WaitForRendererCompletion:
       // INVARIANT: The worker completion callback owns the wake. Waking here would spin
-      // the Wasm main thread at requestAnimationFrame cadence throughout rendering.
+      // the Wasm app thread at requestAnimationFrame cadence throughout rendering.
       break;
   }
 }
