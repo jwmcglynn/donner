@@ -1817,14 +1817,9 @@ test("completion checks enforce by default and report only tracked misses", asyn
       Object.entries(gates.kCompletionChecks).map(([check, { report }]) => [check, report]),
     ),
     {
-      coldZoomPresents: { browsers: ["chromium"], issue: "#1675", restoreWhen: "#1675 is fixed" },
-      dragInputsComplete: { browsers: ["firefox"], issue: "#1676", restoreWhen: "#1676 is fixed" },
-      heldDragPositions: {
-        browsers: ["chromium", "firefox"],
-        phases: ["geode-crown"],
-        issue: "#2106",
-        restoreWhen: "#2106 is fixed",
-      },
+      coldZoomPresents: undefined,
+      dragInputsComplete: undefined,
+      heldDragPositions: undefined,
       heldDragFastPathResults: undefined,
       heldMaskedDragDamagePatch: undefined,
     },
@@ -1843,20 +1838,13 @@ test("completion checks enforce by default and report only tracked misses", asyn
     }).then((result) => ({ result }), (error) => ({ error }));
     return { ...outcome, lines };
   };
-  const reported = await run("report", "firefox", () => Promise.reject(miss));
-  assert.deepEqual(reported.result, {
-    check: "dragInputsComplete",
-    browser: "firefox-dpr1",
-    phase: "first-drag-193",
-    detail: "58 of 60 inputs completed",
-    met: false,
-    mode: "report",
-    error: "every dispatched input must complete",
-  });
-  assert.deepEqual(reported.lines, [
-    `${gates.kCompletionCheckRecordPrefix}${JSON.stringify(reported.result)}`,
-  ]);
-  for (const [mode, browserName] of [["enforce", "firefox"], ["report", "chromium"]]) {
+  for (
+    const [mode, browserName] of [
+      ["enforce", "firefox"],
+      ["report", "firefox"],
+      ["report", "chromium"],
+    ]
+  ) {
     const enforced = await run(mode, browserName, () => {
       throw miss;
     });
@@ -1866,53 +1854,49 @@ test("completion checks enforce by default and report only tracked misses", asyn
   }
   assert.equal((await run("enforce", "firefox", () => {})).result.met, true);
   const heldMiss = new Error("held drag must complete multiple represented positions");
-  const runHeld = (browserName, phase) =>
+  const runHeld = (browserName, phase, mode = "report") =>
     gates.runCompletionCheck("heldDragPositions", () => Promise.reject(heldMiss), {
       browserName,
       project: browserName,
       phase,
       detail: "1 held positions completed",
-      mode: "report",
+      mode,
       log: () => {},
     }).then((result) => ({ result }), (error) => ({ error }));
-  assert.equal((await runHeld("chromium", "geode-crown")).result?.mode, "report");
-  assert.equal((await runHeld("firefox", "geode-crown")).result?.mode, "report");
-  for (const browserName of ["chromium", "firefox"]) {
-    const enforcedHeld = await gates.runCompletionCheck(
-      "heldDragPositions",
-      () => Promise.reject(heldMiss),
-      {
-        browserName,
-        project: browserName,
-        phase: "geode-crown",
-        detail: "1 held positions completed",
-        mode: "enforce",
-        log: () => {},
-      },
-    ).then((result) => ({ result }), (error) => ({ error }));
-    assert.equal(enforcedHeld.error, heldMiss, `an enforcing run rethrows a tracked miss in ${browserName}`);
-  }
   const enforcedPhases = [
+    ["chromium", "geode-crown"],
+    ["firefox", "geode-crown"],
     ["chromium", "first-drag-193"],
     ["chromium", "second-drag-193"],
     ["firefox", "first-drag-193"],
     ["firefox", "second-drag-193"],
   ];
   for (const [browserName, phase] of enforcedPhases) {
-    assert.equal(
-      (await runHeld(browserName, phase)).error,
-      heldMiss,
-      `a held-position miss in ${browserName} ${phase} stays enforced in report mode`,
-    );
+    for (const mode of ["enforce", "report"]) {
+      assert.equal(
+        (await runHeld(browserName, phase, mode)).error,
+        heldMiss,
+        `a held-position miss in ${browserName} ${phase} stays enforced in ${mode} mode`,
+      );
+    }
   }
-  assert.equal(gates.completionCheckTracks("dragInputsComplete", "firefox", "any-phase"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "chromium", "geode-crown"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "geode-crown"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "first-drag-193"), false);
   for (const browserName of ["chromium", "firefox"]) {
-    for (const check of ["heldDragFastPathResults", "heldMaskedDragDamagePatch"]) {
+    for (
+      const check of [
+        "coldZoomPresents",
+        "dragInputsComplete",
+        "heldDragPositions",
+        "heldDragFastPathResults",
+        "heldMaskedDragDamagePatch",
+      ]
+    ) {
       assert.equal(
         gates.completionCheckTracks(check, browserName, "geode-crown"),
+        false,
+        `${check} stays enforced in ${browserName}`,
+      );
+      assert.equal(
+        gates.completionCheckTracks(check, browserName, "first-drag-193"),
         false,
         `${check} stays enforced in ${browserName}`,
       );
@@ -1938,10 +1922,6 @@ test("completion checks enforce by default and report only tracked misses", asyn
       `a damage patch miss in the ${project} project stays enforced in report mode`,
     );
   }
-  assert.equal(
-    gates.completionCheckTracks("heldDragPositions", "chromium", "first-drag-193"),
-    false,
-  );
   await assert.rejects(
     gates.runCompletionCheck("anyOtherCheck", () => {}, {
       browserName: "firefox",
@@ -1953,8 +1933,17 @@ test("completion checks enforce by default and report only tracked misses", asyn
     }),
     /unknown completion check/,
   );
+  const reportedRecord = `${gates.kCompletionCheckRecordPrefix}${JSON.stringify({
+    check: "dragInputsComplete",
+    browser: "firefox-dpr1",
+    phase: "first-drag-193",
+    detail: "58 of 60 inputs completed",
+    met: false,
+    mode: "report",
+    error: "every dispatched input must complete",
+  })}`;
   assert.ok(
-    gates.latencyGateSummary(reported.lines.join("\n")).includes(
+    gates.latencyGateSummary(reportedRecord).includes(
       "| first-drag-193 | dragInputsComplete | 58 of 60 inputs completed | missed (reported) |",
     ),
   );
@@ -3486,4 +3475,323 @@ test("uncensoredDragInputLatencies penalizes dropped inputs instead of omitting 
   assert.match(spec, /inputToGpuCompletedFrameMs:\s*distribution\(uncensoredLatencies\)/);
   assert.match(spec, /else\s*\{\s*latencies\.push\(10000\);\s*\}/);
   assert.match(spec, /"cold-press-and-drag"/);
+});
+
+test("zoomStepPresented handles cross-thread clock skew without accepting stale presentation", async () => {
+  const { zoomStepPresented } = await import("./drag-input-stream.mjs");
+  const prior = {
+    viewport: { zoom: 1.0 },
+    frameLoop: { renderedFrames: 10 },
+    presentation: { submittedSerial: 5 },
+  };
+  // Cross-thread clock skew: worker/app lastFrameAtMs is earlier than main-DOM input.atMs,
+  // yet zoom changed, a new frame rendered, and presentation completed strictly after prior submission.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 995 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.25005 },
+    }),
+    true,
+    "presented zoom must pass even when lastFrameAtMs < input.atMs",
+  );
+  // Stale presentation zoom: viewport updated, but presented frame still shows old zoom.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.0 },
+    }),
+    false,
+    "must fail when presented frame has not yet reached the new zoom",
+  );
+  // Pre-zoom serial (equal to or behind priorSubmittedSerial) must be rejected.
+  for (const completedSerial of [4, 5]) {
+    assert.equal(
+      zoomStepPresented(prior, {
+        viewport: { zoom: 1.25 },
+        frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+        input: { atMs: 1000 },
+        presentation: { completedSerial, viewportZoom: 1.25 },
+      }),
+      false,
+      `must fail when completedSerial (${completedSerial}) is not strictly after priorSubmittedSerial`,
+    );
+  }
+  // No new rendered frame yet.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 10, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.25 },
+    }),
+    false,
+  );
+  // Zoom did not change.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.0 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.0 },
+    }),
+    false,
+  );
+});
+
+test("settledClickPresented accepts idle follow-up frames and rejects pre-click or unselected state", async () => {
+  const { settledClickPresented } = await import("./drag-input-stream.mjs");
+  const point = { x: 320, y: 240 };
+  const beforeClick = {
+    presentation: { frameId: 20, submittedSerial: 15, completedSerial: 14 },
+  };
+  // Direct paired frame with inputRepresented === true.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 21,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    true,
+  );
+  // Idle follow-up frame cleared inputRepresented after click landed and presented.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: false,
+        },
+      },
+      point,
+    ),
+    true,
+    "idle follow-up frame with selection intact and serial past prior submission must pass",
+  );
+  // Pre-click in-flight frame (e.g., aiming mousemove) must be rejected even with inputRepresented === true.
+  for (const inputRepresented of [false, true]) {
+    assert.equal(
+      settledClickPresented(
+        beforeClick,
+        {
+          interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+          presentation: {
+            frameId: 21,
+            completedSerial: 15,
+            pointerX: 320,
+            pointerY: 240,
+            mouseDown: false,
+            inputRepresented,
+          },
+        },
+        point,
+      ),
+      false,
+      `pre-click frame submitted before click must fail (inputRepresented=${inputRepresented})`,
+    );
+  }
+  // Intermediate mousedown frame must be rejected even with inputRepresented === true.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 21,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: true,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+    "mousedown frame must not satisfy settled click",
+  );
+  // Unselected state must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 0, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+  // Pending click must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: true, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: false,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+  // Stale frameId must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 20,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+});
+
+test("evaluateDragContract handles PromotedLayer, OwningTilesRequired, and refused promotions", async () => {
+  const { evaluateDragContract, summarizeDragPromotion } = await import("./drag-input-stream.mjs");
+  const promotedSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "PromotedLayer" },
+      fastPathFrames: 2,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+    {
+      interactionPromotion: null,
+      fastPathFrames: 3,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(promotedSummary.admittedPromotions.length, 1);
+  assert.equal(promotedSummary.owningTilesPromotions.length, 0);
+  assert.equal(promotedSummary.refusedPromotions.length, 0);
+  assert.equal(promotedSummary.fastPathFrames, 5);
+  assert.equal(promotedSummary.slowPathFramesWithDirty, 0);
+  assert.equal(promotedSummary.nothingToPresentCount, 0);
+  assert.deepEqual(
+    evaluateDragContract({
+      promotionSummary: promotedSummary,
+      enteredDragMode: true,
+      nothingToPresentCount: 0,
+      releaseFramePresent: true,
+      settledAtRelease: true,
+    }),
+    { mode: "fast-path", checkHeldPositions: true, failures: [] },
+  );
+
+  // Masked-child drag (e.g., geode-crown) validly uses OwningTilesRequired when permitted,
+  // while keeping heldDragPositions enforced.
+  const owningTilesSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "OwningTilesRequired" },
+      fastPathFrames: 2,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(owningTilesSummary.owningTilesPromotions.length, 1);
+  assert.equal(owningTilesSummary.refusedPromotions.length, 0);
+  assert.deepEqual(
+    evaluateDragContract({
+      allowOwningTiles: true,
+      promotionSummary: owningTilesSummary,
+      enteredDragMode: true,
+      nothingToPresentCount: 0,
+      releaseFramePresent: true,
+      settledAtRelease: true,
+    }),
+    { mode: "owning-tiles-fast-path", checkHeldPositions: true, failures: [] },
+  );
+  const unexpectedOwningTiles = evaluateDragContract({
+    allowOwningTiles: false,
+    promotionSummary: owningTilesSummary,
+    enteredDragMode: true,
+    nothingToPresentCount: 0,
+    releaseFramePresent: true,
+    settledAtRelease: true,
+  });
+  assert.equal(unexpectedOwningTiles.mode, "fast-path");
+  assert.equal(unexpectedOwningTiles.checkHeldPositions, true);
+  assert.equal(unexpectedOwningTiles.failures.length, 1);
+  assert.match(unexpectedOwningTiles.failures[0], /OwningTilesRequired/);
+
+  // Refused promotions (MemoryLimit / LayerLimit) fail with their refusal reasons and skip
+  // host-speed-dependent heldDragPositions checks, even when allowOwningTiles is true.
+  const refusedSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "MemoryLimit" },
+      fastPathFrames: 0,
+      slowPathFramesWithDirty: 2,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(refusedSummary.refusedPromotions.length, 1);
+  const refusedContract = evaluateDragContract({
+    allowOwningTiles: true,
+    promotionSummary: refusedSummary,
+    enteredDragMode: true,
+    nothingToPresentCount: 0,
+    releaseFramePresent: true,
+    settledAtRelease: true,
+  });
+  assert.equal(refusedContract.mode, "refused-slow-path");
+  assert.equal(refusedContract.checkHeldPositions, false);
+  assert.equal(refusedContract.failures.length, 1);
+  assert.match(refusedContract.failures[0], /MemoryLimit/);
+
+  // Slow-path invariant failures (drag mode, nothingToPresent, release, settled) are also reported.
+  const brokenSlowPath = evaluateDragContract({
+    promotionSummary: refusedSummary,
+    enteredDragMode: false,
+    nothingToPresentCount: 2,
+    releaseFramePresent: false,
+    settledAtRelease: false,
+  });
+  assert.equal(brokenSlowPath.mode, "refused-slow-path");
+  assert.equal(brokenSlowPath.checkHeldPositions, false);
+  assert.equal(brokenSlowPath.failures.length, 5);
+  assert.match(brokenSlowPath.failures[1], /nothingToPresent.*2/);
+  assert.match(brokenSlowPath.failures[4], /MemoryLimit/);
 });

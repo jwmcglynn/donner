@@ -328,3 +328,193 @@ export function physicallyHeldDragPositionCount(stream, completedFrames) {
   }
   return positions.size;
 }
+
+const kZoomMatchTolerance = 1e-4;
+
+/**
+ * Whether a zoom step has been applied and presented without comparing unrelated thread clocks
+ * (#1675). Requires the viewport zoom to change, at least one new rendered frame, and (when
+ * candidate presentation telemetry is present) a completed presentation strictly after the prior
+ * submitted serial whose viewport zoom matches the new zoom. Falls back to the legacy clock check
+ * only for historical baseline bundles that publish no presentation queue stats.
+ * @param {{ viewport?: { zoom?: number }, frameLoop?: { renderedFrames?: number },
+ *   presentation?: { submittedSerial?: number } }} prior Snapshot before dispatching the wheel.
+ * @param {{ viewport?: { zoom?: number }, frameLoop?: { renderedFrames?: number,
+ *   lastFrameAtMs?: number }, input?: { atMs?: number },
+ *   presentation?: { completedSerial?: number, viewportZoom?: number } }} current Current snapshot.
+ * @returns {boolean}
+ */
+export function zoomStepPresented(prior, current) {
+  const priorZoom = prior?.viewport?.zoom;
+  const currentZoom = current?.viewport?.zoom;
+  if (typeof currentZoom !== "number" || currentZoom === priorZoom) return false;
+  if ((current?.frameLoop?.renderedFrames ?? 0) <= (prior?.frameLoop?.renderedFrames ?? 0)) {
+    return false;
+  }
+  if (current?.presentation) {
+    const priorSubmittedSerial = prior?.presentation?.submittedSerial ?? 0;
+    return (current.presentation.completedSerial ?? 0) > priorSubmittedSerial
+      && typeof current.presentation.viewportZoom === "number"
+      && Math.abs(current.presentation.viewportZoom - currentZoom) <= kZoomMatchTolerance;
+  }
+  return (current?.frameLoop?.lastFrameAtMs ?? 0) >= (current?.input?.atMs ?? Infinity);
+}
+
+/**
+ * Whether a settled click has landed and been presented (#1683). Requires selection to be active
+ * with no pending click, and (for candidate bundles) a released-button presentation completed
+ * strictly after the pre-click frameId, submittedSerial, and completedSerial at the clicked point.
+ * Accepts either a paired frame (`inputRepresented === true`) or an idle follow-up frame that
+ * cleared `inputRepresented` while keeping selection and pointer position intact.
+ * @param {{ presentation?: { frameId?: number, submittedSerial?: number,
+ *   completedSerial?: number } }} beforeClick Snapshot before dispatching the click.
+ * @param {{ interaction?: { selectedCount?: number, pendingClick?: boolean,
+ *   pointerX?: number, pointerY?: number }, presentation?: { frameId?: number,
+ *   completedSerial?: number, pointerX?: number, pointerY?: number, mouseDown?: boolean,
+ *   inputRepresented?: boolean } }} current Current snapshot.
+ * @param {{ x: number, y: number }} point Clicked canvas point.
+ * @param {{ candidate?: boolean }} [options] Whether candidate presentation telemetry is required.
+ * @returns {boolean}
+ */
+export function settledClickPresented(beforeClick, current, point, { candidate = true } = {}) {
+  if (current?.interaction?.selectedCount !== 1) return false;
+  if (current?.interaction?.pendingClick === true) return false;
+  if (!candidate) return true;
+  const completion = current?.presentation;
+  if (!completion) return false;
+  const priorFrameId = beforeClick?.presentation?.frameId ?? 0;
+  const priorSubmittedSerial = beforeClick?.presentation?.submittedSerial ?? 0;
+  const priorCompletedSerial = beforeClick?.presentation?.completedSerial ?? 0;
+  if ((completion.frameId ?? 0) <= priorFrameId) return false;
+  if (completion.mouseDown !== false) return false;
+  if ((completion.completedSerial ?? 0) <= priorSubmittedSerial) return false;
+  if ((completion.completedSerial ?? 0) <= priorCompletedSerial) return false;
+  if (!matchesDispatchedPoint(point, completion)) return false;
+  if (completion.inputRepresented === true) return true;
+  return typeof current.interaction.pointerX === "number"
+    && typeof current.interaction.pointerY === "number"
+    && matchesDispatchedPoint(point, {
+      pointerX: current.interaction.pointerX,
+      pointerY: current.interaction.pointerY,
+    });
+}
+
+/**
+ * Summarize interaction-layer promotion outcomes and compositor frame paths from worker results
+ * captured around a drag (#2615).
+ * @param {Array<{ interactionPromotion?: { requested?: boolean, result?: string | null } | null,
+ *   fastPathFrames?: number, slowPathFramesWithDirty?: number,
+ *   nothingToPresent?: boolean }>} workerResults
+ * @returns {{
+ *   promotions: Array<{ requested?: boolean, result?: string | null }>,
+ *   admittedPromotions: Array<{ requested?: boolean, result?: string | null }>,
+ *   owningTilesPromotions: Array<{ requested?: boolean, result?: string | null }>,
+ *   refusedPromotions: Array<{ requested?: boolean, result?: string | null }>,
+ *   fastPathFrames: number,
+ *   slowPathFramesWithDirty: number,
+ *   nothingToPresentCount: number,
+ * }}
+ */
+export function summarizeDragPromotion(workerResults) {
+  const promotions = workerResults
+    .map((result) => result.interactionPromotion)
+    .filter((promotion) => Boolean(promotion?.requested));
+  const admittedPromotions = promotions.filter((promotion) => promotion.result === "PromotedLayer");
+  const owningTilesPromotions = promotions.filter(
+    (promotion) => promotion.result === "OwningTilesRequired",
+  );
+  const refusedPromotions = promotions.filter(
+    (promotion) => promotion.result !== "PromotedLayer"
+      && promotion.result !== "OwningTilesRequired",
+  );
+  const fastPathFrames = workerResults.reduce(
+    (sum, result) => sum + (Number.isFinite(result.fastPathFrames) ? result.fastPathFrames : 0),
+    0,
+  );
+  const slowPathFramesWithDirty = workerResults.reduce(
+    (sum, result) =>
+      sum + (Number.isFinite(result.slowPathFramesWithDirty) ? result.slowPathFramesWithDirty : 0),
+    0,
+  );
+  const nothingToPresentCount = workerResults.filter(
+    (result) => result.nothingToPresent === true,
+  ).length;
+  return {
+    promotions,
+    admittedPromotions,
+    owningTilesPromotions,
+    refusedPromotions,
+    fastPathFrames,
+    slowPathFramesWithDirty,
+    nothingToPresentCount,
+  };
+}
+
+/**
+ * Evaluate the drag contract from observed promotion outcomes and drag invariants (#2615).
+ *
+ * - Always checks the runner-speed-independent drag invariants: drag mode entered,
+ *   `nothingToPresentCount === 0`, release frame present, and settled at release.
+ * - Accepts `PromotedLayer` for normal fast-path drags and `OwningTilesRequired` when
+ *   `allowOwningTiles` is true (e.g., masked-child drags such as `geode-crown`), keeping
+ *   `checkHeldPositions: true` for both fast-path modes.
+ * - Rejects unexpected `OwningTilesRequired` when `allowOwningTiles` is false.
+ * - When promotion was refused (`MemoryLimit`, `LayerLimit`, etc.), classifies the drag as
+ *   `refused-slow-path`, reports the refusal reason(s), and sets `checkHeldPositions: false` so a
+ *   refused drag does not also fail with a host-speed-dependent held-position count.
+ * @param {{
+ *   allowOwningTiles?: boolean,
+ *   promotionSummary: ReturnType<typeof summarizeDragPromotion>,
+ *   enteredDragMode: boolean,
+ *   nothingToPresentCount: number,
+ *   releaseFramePresent: boolean,
+ *   settledAtRelease: boolean,
+ * }} input
+ * @returns {{ mode: "fast-path" | "owning-tiles-fast-path" | "refused-slow-path",
+ *   checkHeldPositions: boolean, failures: string[] }}
+ */
+export function evaluateDragContract({
+  allowOwningTiles = false,
+  promotionSummary,
+  enteredDragMode,
+  nothingToPresentCount,
+  releaseFramePresent,
+  settledAtRelease,
+}) {
+  const failures = [];
+  if (!enteredDragMode) {
+    failures.push("drag must enter drag mode");
+  }
+  if (nothingToPresentCount !== 0) {
+    failures.push(
+      `drag must not report nothingToPresent frames (got ${nothingToPresentCount})`,
+    );
+  }
+  if (!releaseFramePresent) {
+    failures.push("drag release must reach a current paired frame at the requested camera");
+  }
+  if (!settledAtRelease) {
+    failures.push("drag presented frame after idle must represent the final pointer and camera");
+  }
+  if (promotionSummary.refusedPromotions.length > 0) {
+    const reasons = promotionSummary.refusedPromotions
+      .map((promotion) => promotion.result ?? "unknown")
+      .join(", ");
+    failures.push(
+      `expected fast-path drag, but ${promotionSummary.refusedPromotions.length} `
+        + `promotion request(s) were refused: ${reasons}`,
+    );
+    return { mode: "refused-slow-path", checkHeldPositions: false, failures };
+  }
+  if (promotionSummary.owningTilesPromotions.length > 0) {
+    if (!allowOwningTiles) {
+      failures.push(
+        `expected PromotedLayer fast-path drag, but ${promotionSummary.owningTilesPromotions.length} `
+          + "promotion request(s) returned OwningTilesRequired",
+      );
+      return { mode: "fast-path", checkHeldPositions: true, failures };
+    }
+    return { mode: "owning-tiles-fast-path", checkHeldPositions: true, failures };
+  }
+  return { mode: "fast-path", checkHeldPositions: true, failures };
+}
