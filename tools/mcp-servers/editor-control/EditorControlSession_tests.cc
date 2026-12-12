@@ -41,8 +41,13 @@ struct EditorControlSessionTestAccess {
   static void replayMouseDown(EditorControlSession& session, const Vector2d& point) {
     session.replayMouseDown(point, MouseModifiers{});
   }
-  static void replayMouseUp(EditorControlSession& session, const Vector2d& point) {
-    session.replayMouseUp(point);
+  static void replayMouseMove(EditorControlSession& session, const Vector2d& point,
+                              MouseModifiers modifiers) {
+    session.replayMouseMove(point, /*buttonHeld=*/true, modifiers);
+  }
+  static void replayMouseUp(EditorControlSession& session, const Vector2d& point,
+                            MouseModifiers modifiers = {}) {
+    session.replayMouseUp(point, modifiers);
   }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
@@ -535,14 +540,15 @@ constexpr std::string_view kEmptyShapeScene =
 // waits for it within the call and still leaves the finished shape with its undo step.
 TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   EditorControlSession session;
-  ASSERT_TRUE(session
-                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
-                                                   {"canvas_width", 80},
-                                                   {"canvas_height", 80},
-                                                   {"render_after_load", false}})
-                  .body.value("ok", false));
-  ASSERT_TRUE(session.handleToolCall("set_active_tool", json{{"tool", "rectangle"}})
-                  .body.value("ok", false));
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                              {"canvas_width", 80},
+                                              {"canvas_height", 80},
+                                              {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+  const ToolCallResult tool =
+      session.handleToolCall("set_active_tool", json{{"tool", "rectangle"}});
+  ASSERT_TRUE(tool.body.value("ok", false)) << tool.body.dump(2);
   EditorApp& app = EditorControlSessionTestAccess::app(session);
   svg::SVGDocument& document = app.document().document();
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
@@ -591,15 +597,48 @@ TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 }
 
+// Shift let go in the release frame ends a replayed shape drag without it: the release frame's
+// modifiers reach the tool before the drag ends.
+TEST(EditorControlSessionTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
+  EditorControlSession session;
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                              {"canvas_width", 80},
+                                              {"canvas_height", 80},
+                                              {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+  const ToolCallResult tool =
+      session.handleToolCall("set_active_tool", json{{"tool", "rectangle"}});
+  ASSERT_TRUE(tool.body.value("ok", false)) << tool.body.dump(2);
+  EditorApp& app = EditorControlSessionTestAccess::app(session);
+
+  EditorControlSessionTestAccess::replayMouseDown(session, Vector2d(10, 10));
+  EditorControlSessionTestAccess::replayMouseMove(session, Vector2d(40, 30),
+                                                  MouseModifiers{.shift = true});
+  (void)app.flushFrame();
+  ASSERT_THAT(
+      std::string(app.document().document().source()),
+      testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="30")")))
+      << "Shift held during the drag draws a square";
+  EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30), MouseModifiers{});
+  (void)app.flushFrame();
+
+  EXPECT_THAT(
+      std::string(app.document().document().source()),
+      testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")))
+      << "the release frame has no Shift, so the drag ends as a 30 by 20 rectangle";
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
 // Undo while a pen draft is open finishes the draft first, so the undo removes the whole path.
 TEST(EditorControlSessionTest, HistoryUndoFinishesAnOpenPenDraftFirst) {
   EditorControlSession session;
-  ASSERT_TRUE(session
-                  .handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
-                                                   {"canvas_width", 80},
-                                                   {"canvas_height", 80},
-                                                   {"render_after_load", false}})
-                  .body.value("ok", false));
+  const ToolCallResult load =
+      session.handleToolCall("load_svg", json{{"svg_source", std::string(kEmptyShapeScene)},
+                                              {"canvas_width", 80},
+                                              {"canvas_height", 80},
+                                              {"render_after_load", false}});
+  ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
   const std::string before = SessionSource(session);
   const ToolCallResult pen = session.handleToolCall(
       "pen_path",
@@ -614,7 +653,7 @@ TEST(EditorControlSessionTest, HistoryUndoFinishesAnOpenPenDraftFirst) {
       session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
   ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
 
-  EXPECT_TRUE(undo.body.value("applied", false));
+  EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
   EXPECT_FALSE(EditorControlSessionTestAccess::penTool(session).isDrafting());
   EXPECT_EQ(SessionSource(session), before);
 }

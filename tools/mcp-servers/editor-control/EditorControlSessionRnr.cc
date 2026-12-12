@@ -59,6 +59,15 @@ bool NearlyEqual(double a, double b) {
   return std::abs(a - b) <= 1e-9;
 }
 
+/// Pointer modifiers a recorded frame holds, with the hit-test scale of \p viewport.
+MouseModifiers FrameMouseModifiers(const repro::ReproFrame& frame, const ViewportState& viewport) {
+  return MouseModifiers{
+      .shift = (frame.modifiers & 2) != 0,
+      .option = (frame.modifiers & 4) != 0,
+      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
+  };
+}
+
 void ApplyReproViewport(ViewportState* viewport, const repro::ReproViewport& reproViewport) {
   viewport->paneOrigin = Vector2d(reproViewport.paneOriginX, reproViewport.paneOriginY);
   viewport->paneSize = Vector2d(reproViewport.paneSizeW, reproViewport.paneSizeH);
@@ -983,12 +992,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
           frameHadLeftMouseDown = true;
           pendingClick = PendingClick{
               .documentPoint = mouseDoc,
-              .modifiers =
-                  MouseModifiers{
-                      .shift = (frame.modifiers & 2) != 0,
-                      .option = (frame.modifiers & 4) != 0,
-                      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
-                  },
+              .modifiers = FrameMouseModifiers(frame, viewport),
               .leftMouseDownOrdinal = leftMouseDownCount,
           };
         }
@@ -1006,17 +1010,13 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
         for (const repro::ReproEvent& event : frame.events) {
           if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-            replayMouseUp(mouseDoc);
+            replayMouseUp(mouseDoc, FrameMouseModifiers(frame, viewport));
             ++mouseUpCount;
           }
         }
 
         if (replayPointerIsDragging() && nowHeld && leftButtonHeld) {
-          MouseModifiers modifiers;
-          modifiers.shift = (frame.modifiers & 2) != 0;
-          modifiers.option = (frame.modifiers & 4) != 0;
-          modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
-          replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
+          replayMouseMove(mouseDoc, /*buttonHeld=*/true, FrameMouseModifiers(frame, viewport));
         }
         (void)app_.flushFrame();
       } else {
@@ -1139,16 +1139,13 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       return MakeErrorResult(error);
     }
 
-    MouseModifiers modifiers;
-    modifiers.shift = (frame.modifiers & 2) != 0;
-    modifiers.option = (frame.modifiers & 4) != 0;
-    modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
+    const MouseModifiers modifiers = FrameMouseModifiers(frame, viewport);
     for (const repro::ReproEvent& event : frame.events) {
       if (event.kind == repro::ReproEvent::Kind::MouseDown && event.mouseButton == 0) {
         replayMouseDown(mouseDoc, modifiers);
         frameNeedsRender = true;
       } else if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-        replayMouseUp(mouseDoc);
+        replayMouseUp(mouseDoc, modifiers);
         ++mouseUpCount;
         frameNeedsRender = true;
       }
@@ -1508,8 +1505,12 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
   }
 }
 
-void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
+void EditorControlSession::replayMouseUp(const Vector2d& documentPoint, MouseModifiers modifiers) {
   if (Tool* tool = genericReplayTool()) {
+    // The release frame's modifiers apply to the drag's end, as a live release does.
+    if (tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
     tool->onMouseUp(app_, documentPoint);
     // A release that found the document held stays pending for a later frame, and automation
     // has none, so finish it here. That waits for the reader, which holds the document for at

@@ -1267,7 +1267,7 @@ ToolCallResult EditorControlSession::pointerGesture(const json& arguments) {
       }
     }
 
-    replayMouseUp(end);
+    replayMouseUp(end, modifiers);
     repro::ReproEvent mouseUp;
     mouseUp.kind = repro::ReproEvent::Kind::MouseUp;
     mouseUp.mouseButton = 0;

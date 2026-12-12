@@ -688,8 +688,10 @@ private:
   /// Deliver one drag frame to @p tool and flush what it queued. A frame whose pointer and keys
   /// are unchanged asks for no new frame.
   void dragGenericTool(Tool& tool, const Vector2d& documentPoint, const MouseModifiers& modifiers);
-  /// Deliver the release to @p tool and flush, which also records its undo step.
-  void releaseGenericTool(Tool& tool, const Vector2d& documentPoint);
+  /// Deliver the release frame's pointer and @p modifiers, then the release, to @p tool and flush,
+  /// which also records its undo step.
+  void releaseGenericTool(Tool& tool, const Vector2d& documentPoint,
+                          const MouseModifiers& modifiers);
   /// When a press of a drawing tool (the pen or a shape tool) started nothing because no
   /// container accepts new artwork, flash that container as other refused edits do.
   void flashRefusedInsertion(bool toolStarted);
@@ -891,6 +893,8 @@ private:
   void runPaintPopupEdit(std::function<void()> edit, ImGuiID valueControl = 0);
   /// Before a drawing tool's press, run the popup edits and gesture end still waiting for the
   /// renderer, waiting for the document instead, so they finish inside the popup's gesture.
+  /// Work that still cannot run, because writebacks keep queueing edits, is dropped with the
+  /// popup notice, so the press records the gesture with what landed.
   void finishPaintPopupGesturesBeforeDrawing();
   /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
   /// popup before each edit. Edits left when the renderer turns busy again stay queued.
@@ -1607,6 +1611,9 @@ private:
   /// Set while \ref finishPaintPopupGesturesBeforeDrawing runs deferred popup work, which waits
   /// for the document rather than for an idle frame.
   bool forcePaintPopupEdits_ = false;
+  /// Flush rounds a forced popup run gives writebacks that queue further edits before it leaves
+  /// the rest for a later frame. Tests lower it to model work that does not drain.
+  int forcedPaintPopupFlushRounds_ = 4;
   /// A popup edit made while the popup could not edit, with what it was made on.
   struct DeferredPaintPopupEdit {
     std::function<void()> edit;                    ///< The edit.

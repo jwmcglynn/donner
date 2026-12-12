@@ -57,6 +57,9 @@ constexpr float kStopMarkerHalfWidth = 5.0f;
 /// Most popup edits kept while the renderer owns the document; more are dropped. A busy period
 /// lasts a few frames, so this only bounds a stream of clicks.
 constexpr std::size_t kMaxDeferredPaintPopupEdits = 16;
+/// Popup notice for edits the popup could not apply.
+constexpr const char* kPaintEditsNotAppliedNotice =
+    "Some edits were not applied while the canvas was busy. Try again.";
 
 /// Generation of the loaded document, or 0 with none.
 std::uint64_t LoadedDocumentGeneration(const EditorApp& app) {
@@ -565,7 +568,7 @@ void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueCon
   } else if (makeRoomForDeferredPaintPopupEdit()) {
     deferredPaintPopupEdits_.push_back(std::move(deferred));
   } else {
-    paintPopupNotice_ = "Some edits were not applied while the canvas was busy. Try again.";
+    paintPopupNotice_ = kPaintEditsNotAppliedNotice;
   }
   window_.wakeEventLoop();
 }
@@ -609,6 +612,14 @@ void EditorShell::finishPaintPopupGesturesBeforeDrawing() {
   forcePaintPopupEdits_ = true;
   runDeferredPaintPopupEdits();
   forcePaintPopupEdits_ = false;
+  if (paintPopupGestureEndDeferred_ || !deferredPaintPopupEdits_.empty()) {
+    // Writebacks kept queueing edits, so some of the work could not run. The press records the
+    // gesture with what landed: leaving it open would merge the drawing into it and let its later
+    // end edit the drawn shape. The rest is dropped, and the popup says so. The deferred end still
+    // runs to close the popup's drag, which then finds its gesture recorded and edits nothing.
+    deferredPaintPopupEdits_.clear();
+    paintPopupNotice_ = kPaintEditsNotAppliedNotice;
+  }
 }
 
 void EditorShell::runDeferredPaintPopupEdits() {
@@ -651,8 +662,7 @@ bool EditorShell::paintPopupReadyForDeferredEdit() {
   } else {
     // Wait for the document instead of an idle frame. Writebacks can queue further edits, so
     // drain a few rounds; only a writeback that keeps queueing more is left for the next frame.
-    constexpr int kMaxForcedFlushRounds = 4;
-    for (int round = 0; round < kMaxForcedFlushRounds && pending(); ++round) {
+    for (int round = 0; round < forcedPaintPopupFlushRounds_ && pending(); ++round) {
       if (!flushQueuedMutationAndRefreshOverlay() && pending()) {
         (void)app_.flushFrame();
         documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);

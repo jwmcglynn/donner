@@ -2397,7 +2397,7 @@ void EditorShell::moveReplayTextPointer(const EditorShellDocumentReplayInput& in
 
 void EditorShell::applyReplayPointerRelease(const EditorShellDocumentReplayInput& input) {
   if (Tool* tool = dragTool()) {
-    releaseGenericTool(*tool, input.documentPoint);
+    releaseGenericTool(*tool, input.documentPoint, input.modifiers);
     return;
   }
   if (activeTool_ == ToolId::Text &&
@@ -6534,9 +6534,13 @@ void EditorShell::dragGenericTool(Tool& tool, const Vector2d& documentPoint,
   }
 }
 
-void EditorShell::releaseGenericTool(Tool& tool, const Vector2d& documentPoint) {
+void EditorShell::releaseGenericTool(Tool& tool, const Vector2d& documentPoint,
+                                     const MouseModifiers& modifiers) {
   toolDragReplayDriven_ = false;
   lastToolDragInput_.reset();
+  // The release frame's modifiers and pointer apply to the drag's end: releasing Shift with the
+  // button must not keep the square the previous frame drew.
+  tool.onMouseDrag(app_, documentPoint, modifiers);
   tool.onMouseUp(app_, documentPoint);
   lastPostedScreenPoint_.reset();
   flushQueuedMutationAndRefreshOverlay();
@@ -6551,12 +6555,12 @@ void EditorShell::updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit
       Vector2d(ImGui::GetMousePos().x, ImGui::GetMousePos().y));
   // A replayed drag drives the tool with document-space input while the live button stays up.
   // Otherwise a button that is up ends the drag, even when its release event never arrived.
+  MouseModifiers modifiers = currentPointerModifiers(pointerHitTestPixelsPerDocUnit);
+  modifiers.space = ImGui::IsKeyDown(ImGuiKey_Space);
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-    MouseModifiers modifiers = currentPointerModifiers(pointerHitTestPixelsPerDocUnit);
-    modifiers.space = ImGui::IsKeyDown(ImGuiKey_Space);
     dragGenericTool(*tool, documentPoint, modifiers);
   } else if (!toolDragReplayDriven_) {
-    releaseGenericTool(*tool, documentPoint);
+    releaseGenericTool(*tool, documentPoint, modifiers);
   }
 }
 

@@ -1596,6 +1596,11 @@ public:
 
   static void FlushPaintPopupEdit(EditorShell& shell) { shell.flushPaintPopupEdit(); }
 
+  /// Set how many flush rounds a forced popup run gives queued edits before it leaves them.
+  static void SetForcedPaintPopupFlushRounds(EditorShell& shell, int rounds) {
+    shell.forcedPaintPopupFlushRounds_ = rounds;
+  }
+
   static const std::string& PaintPopupNotice(const EditorShell& shell) {
     return shell.paintPopupNotice_;
   }
@@ -12689,8 +12694,8 @@ void TypeHeldBackSourceEdit(gui::EditorWindow& window, EditorShell& shell) {
   RunIdleFramesToQuiescence(window, shell, 2);
   TextEditor& source = EditorShellTestAccess::Source(shell);
   std::string text = source.getText();
+  ASSERT_THAT(text, testing::HasSubstr("#3366cc"));
   const std::size_t fill = text.find("#3366cc");
-  ASSERT_NE(fill, std::string::npos);
   text.replace(fill, 7, "#00aa00");
   source.setText(text);
   RunIdleFramesToQuiescence(window, shell, 2);
@@ -12925,11 +12930,14 @@ TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
 
   {
     app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
-    DocumentReadHolder holder(app.document().document(), /*releaseForAWaitingWriter=*/false);
+    // A frame that blocked on the held document would wait forever, so the holder lets go for a
+    // waiting writer and records it, and the test fails at once instead of at the timeout.
+    DocumentReadHolder holder(app.document().document(), /*releaseForAWaitingWriter=*/true);
     ShapeCanvasFrame(window, shell, Vector2d(60, 20), true);
     ShapeCanvasFrame(window, shell, Vector2d(80, 35), true);
     RenderPaneMouseFrame(window, shell, Vector2d(100, 50), /*mouseDown=*/false, Vector2d(0, 0),
                          Vector2d(640, 480), /*shift=*/true);
+    EXPECT_FALSE(holder.writerWaited()) << "no frame may block on a document another thread holds";
     ASSERT_FALSE(EditorShellTestAccess::ToolDragActive(shell)) << "the press must stay buffered";
   }
   for (int frame = 0; frame < 3; ++frame) {
@@ -12941,6 +12949,72 @@ TEST(EditorShellTest, ShapeDragReleasedBeforeThePressIsDeliveredKeepsItsEnd) {
   EXPECT_THAT(std::string(app.document().document().source()),
               testing::ContainsRegex(R"re(<rect height="40" [^>]*width="40" x="60" )re"))
       << "a 40 by 30 drag with Shift held at the release draws a 40 square";
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
+// Shift let go in the same frame as the button ends the drag without it: the release frame's keys
+// and pointer reach the tool before the drag ends.
+TEST(EditorShellTest, ShapeDragReleasedWithShiftInOneFrameUsesTheReleaseFrameKeys) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  ShapeCanvasFrame(window, shell, Vector2d(60, 20), false);
+  // Apply each frame's queued key, pointer and button events together, as one host frame does;
+  // the frame helper lets go of Shift after each frame.
+  ImGuiIO& io = ImGui::GetIO();
+  const bool trickle = io.ConfigInputTrickleEventQueue;
+  io.ConfigInputTrickleEventQueue = false;
+  for (const Vector2d& point : {Vector2d(60, 20), Vector2d(80, 35), Vector2d(100, 50)}) {
+    RenderPaneMouseFrame(window, shell, point, /*mouseDown=*/true, Vector2d(0, 0),
+                         Vector2d(640, 480), /*shift=*/true);
+  }
+  ASSERT_TRUE(EditorShellTestAccess::ToolDragActive(shell));
+
+  RenderPaneMouseFrame(window, shell, Vector2d(100, 50), /*mouseDown=*/false, Vector2d(0, 0),
+                       Vector2d(640, 480), /*shift=*/false);
+  io.ConfigInputTrickleEventQueue = trickle;
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_FALSE(EditorShellTestAccess::ToolDragActive(shell));
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::ContainsRegex(R"re(<rect height="30" [^>]*width="40" x="60" )re"))
+      << "the release frame has no Shift, so the drag ends as a 40 by 30 rectangle";
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
+// A replayed release delivers its own modifiers too.
+TEST(EditorShellTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  const MouseModifiers shift{.shift = true};
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 20),
+                             .leftMouseDown = true,
+                             .leftMousePressed = true,
+                             .modifiers = shift});
+  ApplyReplayPointer(
+      shell, {.documentPoint = Vector2d(100, 50), .leftMouseDown = true, .modifiers = shift});
+  (void)app.flushFrame();
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::ContainsRegex(R"re(<rect height="40" [^>]*width="40" x="60" )re"))
+      << "Shift held during the drag draws a square";
+
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::ContainsRegex(R"re(<rect height="30" [^>]*width="40" x="60" )re"))
+      << "the release frame has no Shift, so the drag ends as a 40 by 30 rectangle";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
 }
 
@@ -13027,8 +13101,7 @@ TEST(EditorShellTest, DrawingToolPressWithNoInsertionTargetFlashesTheLock) {
 
     const std::optional<svg::SVGElement> flashed =
         EditorShellTestAccess::LockedRejectionFlashElement(shell);
-    ASSERT_TRUE(flashed.has_value());
-    EXPECT_EQ(*flashed, app.document().document().svgElement());
+    EXPECT_THAT(flashed, testing::Optional(app.document().document().svgElement()));
     EXPECT_EQ(std::string(app.document().document().source()), before);
   }
 }
@@ -13810,6 +13883,68 @@ TEST(EditorShellTest, ShapePressFinishesADeferredStopRemovalFirst) {
               testing::Not(testing::HasSubstr(R"( height="24")")));
   EXPECT_THAT(SourceStopCount(app), testing::Eq(2u)) << "the removal is not the shape's step";
   UndoOnce(window, shell);
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(3u));
+}
+
+// When the stop removal still cannot run at the shape press, because edits keep queueing, the
+// press records the gesture with what landed and the popup says the rest was not applied. The
+// removal's later end then edits nothing, rather than the drawn shape, and the shape stays its own
+// undo step.
+TEST(EditorShellTest, ShapePressDropsPopupWorkThatCannotRunWithANotice) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_M});
+  OpenFillPopupOnTarget(window, shell);
+  ASSERT_THAT(SourceStopCount(app), testing::Eq(3u));
+
+  // Drag the green stop off the ramp, and release it while the renderer is busy.
+  const ImVec2 grab = RampPoint(shell, 0.5, /*markerBand=*/true);
+  const ImVec2 off(grab.x, grab.y + 60.0f);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  ASSERT_TRUE(EditorShellTestAccess::PaintPopup(shell).dragDetached());
+  RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
+  ASSERT_TRUE(renderer.isBusy());
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, off, /*mouseDown=*/false);
+  ASSERT_TRUE(app.undoGestureOpen());
+
+  // An edit is queued and the forced run gets no flush rounds, so its gesture end stays deferred.
+  const std::optional<svg::SVGElement> target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.applyMutation(EditorCommand::SetAttributeCommand(*target, "data-queued", "1"));
+  EditorShellTestAccess::SetForcedPaintPopupFlushRounds(shell, 0);
+  shell.queueDocumentSpaceReplayInputForTesting(
+      {.documentPoint = Vector2d(46, 6), .leftMouseDown = true, .leftMousePressed = true});
+  EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
+  EditorShellTestAccess::SetForcedPaintPopupFlushRounds(shell, 4);
+  EXPECT_FALSE(app.undoGestureOpen()) << "the press records the gesture with what landed";
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell),
+              testing::HasSubstr("Some edits were not applied"));
+
+  ReleaseHeldRender(renderer);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseDown = true});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(60, 30), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  EXPECT_FALSE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr(R"( height="24")"));
+  EXPECT_THAT(SourceStopCount(app), testing::Eq(3u))
+      << "the dropped removal edits neither the target nor the drawn shape";
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr(R"( height="24")")))
+      << "the shape is its own step";
   EXPECT_THAT(SourceStopCount(app), testing::Eq(3u));
 }
 

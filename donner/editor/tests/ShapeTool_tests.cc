@@ -124,7 +124,7 @@ protected:
   svg::SVGElement byId(std::string_view id) {
     std::optional<svg::SVGElement> element =
         app.document().document().querySelector("#" + std::string(id));
-    EXPECT_TRUE(element.has_value()) << "no element #" << id;
+    EXPECT_THAT(element, Optional(testing::_)) << "no element #" << id;
     return *element;
   }
 
@@ -141,7 +141,7 @@ TEST_F(ShapeToolTest, RectangleDragsCornerToCornerAsOneUndoStep) {
 
   EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=20 width=30 height=40"));
   EXPECT_EQ(selectedStyle(), "fill: white; stroke: black; stroke-width: 1");
-  ASSERT_EQ(app.selectedElements().size(), 1u);
+  ASSERT_THAT(app.selectedElements(), testing::SizeIs(1));
   EXPECT_EQ(app.selectedElements().front().tryType(), svg::ElementType::Rect);
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(), Optional(std::string_view("Draw rectangle")));
@@ -343,7 +343,7 @@ TEST_F(ShapeToolTest, SelectionChangeMidDragNeverRetargetsTheShape) {
   rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
   ASSERT_TRUE(app.flushFrame());
   app.setSelection(byId("existing"));
-  EXPECT_EQ(rectangle.livePreviewGeometry(app), nullptr)
+  EXPECT_THAT(rectangle.livePreviewGeometry(app), testing::IsNull())
       << "the live preview belongs to the drawn shape, not to the selection";
   rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
   app.flushFrame();
@@ -380,14 +380,14 @@ TEST_F(ShapeToolTest, DocumentReplacementEndsTheLivePreview) {
   rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
   rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
   ASSERT_TRUE(app.flushFrame());
-  ASSERT_NE(rectangle.livePreviewGeometry(app), nullptr);
+  ASSERT_THAT(rectangle.livePreviewGeometry(app), testing::NotNull());
 
   ASSERT_TRUE(
       app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
       <rect id="other" x="0" y="0" width="5" height="5"/>
     </svg>)svg"));
   app.setSelection(byId("other"));
-  EXPECT_EQ(rectangle.livePreviewGeometry(app), nullptr);
+  EXPECT_THAT(rectangle.livePreviewGeometry(app), testing::IsNull());
   rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
   rectangle.onMouseUp(app, Vector2d(60, 60));
   app.flushFrame();
@@ -404,8 +404,8 @@ TEST_F(ShapeToolTest, ReparseThatChangesTheShapeKeepsItWithItsUndoStep) {
   rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
   ASSERT_TRUE(app.flushFrame());
   std::string edited = source();
+  ASSERT_THAT(edited, HasSubstr(R"(width="30")"));
   const std::size_t width = edited.find(R"(width="30")");
-  ASSERT_NE(width, std::string::npos) << edited;
   edited.replace(width, 10, R"(width="31")");
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(edited, /*preserveUndoOnReparse=*/true));
   ASSERT_TRUE(app.flushFrame());
@@ -488,7 +488,7 @@ TEST_F(ShapeToolTest, EscapeRestoresTheSelectionFromBeforeTheDrag) {
   ASSERT_TRUE(app.flushFrame());
 
   EXPECT_THAT(shapes(), IsEmpty());
-  ASSERT_EQ(app.selectedElements().size(), 1u);
+  ASSERT_THAT(app.selectedElements(), testing::SizeIs(1));
   EXPECT_EQ(app.selectedElements().front().id(), "first");
 }
 
@@ -706,12 +706,12 @@ TEST_F(ShapeToolTest, PresentsTheLiveShapeAndAsksForTheCrosshair) {
 
   // The live geometry is ahead of the queued document write.
   const std::shared_ptr<const Path> geometry = rectangle.livePreviewGeometry(app);
-  ASSERT_NE(geometry, nullptr);
+  ASSERT_THAT(geometry, testing::NotNull());
   EXPECT_THAT(geometry->bounds(), BoxEq(Vector2Near(10, 10), Vector2Near(50, 60)));
 
   rectangle.onMouseUp(app, Vector2d(50, 60));
   EXPECT_FALSE(rectangle.drawsLivePreview());
-  EXPECT_EQ(rectangle.livePreviewGeometry(app), nullptr);
+  EXPECT_THAT(rectangle.livePreviewGeometry(app), testing::IsNull());
 }
 
 TEST(ShapeToolGeometryTest, PathsMatchTheElementGeometry) {

@@ -348,10 +348,14 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   plain undo records it, so the draft's step stays separate from the gesture's.
   A press of a drawing tool first records an open undo gesture, such as a paint popup slider
   whose end still waits for the renderer, after running the popup work that gesture still waits
-  on (for example removing a gradient stop dragged off the ramp). It then applies source-pane
-  text that the typing throttle still holds back, so the drawing's undo step starts after both
-  and the text edit's reparse does not end the drawing. A drag pressed and released before the
-  press reached the tool keeps its end and the modifiers held at the release.
+  on (for example removing a gradient stop dragged off the ramp). Work that still cannot run,
+  because writebacks keep queueing edits, is dropped with the popup's not-applied notice rather
+  than left to edit the drawn shape later; the gesture is recorded with what landed. The press
+  then applies source-pane text
+  that the typing throttle still holds back, so the drawing's undo step starts after both and the
+  text edit's reparse does not end the drawing. A drag pressed and released before the press
+  reached the tool keeps its end and the modifiers held at the release, and a live release
+  delivers the modifiers and pointer of its own frame before the drag ends.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.

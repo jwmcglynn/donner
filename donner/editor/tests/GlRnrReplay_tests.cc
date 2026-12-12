@@ -3415,7 +3415,7 @@ TEST(GlRnrReplayTest, ShapeDragPresentsLiveGeometryInLockstep) {
   const std::filesystem::path outputDir = DiagnosticOutputDir() / "shape_drag_lockstep";
   const std::optional<std::filesystem::path> replayPath =
       WriteShapeDragReplay(outputDir, "shape_drag_lockstep.rnr");
-  ASSERT_TRUE(replayPath.has_value());
+  ASSERT_THAT(replayPath, testing::Ne(std::nullopt));
 
   repro::GlRnrReplayOptions options;
   options.rnrPath = *replayPath;
@@ -3435,9 +3435,9 @@ TEST(GlRnrReplayTest, ShapeDragPresentsLiveGeometryInLockstep) {
   // The rectangle spans document (10,10)-(70,60) on the 80x80 canvas, which fills the capture.
   const auto expectRectangleAtPointer = [&](std::uint64_t frameIndex, std::string_view label) {
     const std::optional<svg::RendererBitmap> capture = LoadCaptureBitmap(result, frameIndex);
-    ASSERT_TRUE(capture.has_value());
+    ASSERT_THAT(capture, testing::Ne(std::nullopt));
     const std::optional<RedPixelBounds> red = BrightRedPixelBounds(*capture);
-    ASSERT_TRUE(red.has_value()) << label << ": the rectangle is not presented";
+    ASSERT_THAT(red, testing::Ne(std::nullopt)) << label << ": the rectangle is not presented";
     const double pixelsPerDoc = static_cast<double>(capture->dimensions.x) / 80.0;
     const double tolerancePx = 2.0 * pixelsPerDoc;
     // The bounds are whole pixels, so a range matcher compares them with the scaled expectation.
@@ -3456,15 +3456,15 @@ TEST(GlRnrReplayTest, ShapeDragPresentsLiveGeometryInLockstep) {
   // Frame 5 is the drag frame: the document holds the dragged rectangle while the delayed raster
   // has not landed, so the live preview must present it.
   const repro::GlRnrReplayFrameDiagnostics* dragFrame = FindFrameDiagnostics(result, 5);
-  ASSERT_NE(dragFrame, nullptr);
+  ASSERT_THAT(dragFrame, testing::NotNull());
   EXPECT_GT(dragFrame->documentFrameVersion, dragFrame->displayedDocVersion)
       << "Test setup: the drag frame must model the real async gap.";
-  ASSERT_TRUE(dragFrame->immediateOverlayDocumentVersion.has_value());
-  EXPECT_EQ(*dragFrame->immediateOverlayDocumentVersion, dragFrame->documentFrameVersion);
+  EXPECT_THAT(dragFrame->immediateOverlayDocumentVersion,
+              testing::Optional(dragFrame->documentFrameVersion));
   expectRectangleAtPointer(5, "drag frame");
 
   const repro::GlRnrReplayFrameDiagnostics* settledFrame = FindFrameDiagnostics(result, 7);
-  ASSERT_NE(settledFrame, nullptr);
+  ASSERT_THAT(settledFrame, testing::NotNull());
   EXPECT_EQ(settledFrame->documentFrameVersion, settledFrame->displayedDocVersion)
       << "Holding the pointer still must let the delayed raster catch up.";
   expectRectangleAtPointer(7, "settled frame");
@@ -3490,7 +3490,7 @@ TEST(GlRnrReplayTest, ShapeDragReplayCarriesSpaceHeldMidDrag) {
                             {Vector2d(60.0, 50.0), {key(repro::ReproEvent::Kind::KeyUp)}},
                             {Vector2d(70.0, 60.0)}},
                            /*release=*/true);
-  ASSERT_TRUE(replayPath.has_value());
+  ASSERT_THAT(replayPath, testing::Ne(std::nullopt));
 
   repro::GlRnrReplayOptions options;
   options.rnrPath = *replayPath;
@@ -3507,11 +3507,10 @@ TEST(GlRnrReplayTest, ShapeDragReplayCarriesSpaceHeldMidDrag) {
   ASSERT_GL_REPLAY_OR_SKIP(options, result, error);
 
   // Space moved the press point by (20, 20) before the final resize to (70, 60).
-  ASSERT_TRUE(result.finalDocumentSource.has_value());
-  EXPECT_THAT(
-      *result.finalDocumentSource,
-      testing::AllOf(testing::HasSubstr(R"( x="30")"), testing::HasSubstr(R"( y="30")"),
-                     testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")")));
+  EXPECT_THAT(result.finalDocumentSource,
+              testing::Optional(testing::AllOf(
+                  testing::HasSubstr(R"( x="30")"), testing::HasSubstr(R"( y="30")"),
+                  testing::HasSubstr(R"( width="40")"), testing::HasSubstr(R"( height="30")"))));
 
   RemoveDiagnosticOutputOnSuccess(outputDir);
 }

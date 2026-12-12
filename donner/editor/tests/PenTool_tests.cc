@@ -577,7 +577,7 @@ TEST_F(PenToolTest, NewPathGoesIntoTheInsertionTargetInItsUserSpace) {
   ASSERT_TRUE(app.flushFrame());
 
   const std::optional<svg::SVGElement> parent = path().parentElement();
-  ASSERT_TRUE(parent.has_value());
+  ASSERT_THAT(parent, testing::Ne(std::nullopt));
   EXPECT_EQ(parent->id().str(), "layer");
   EXPECT_EQ(path().d(), "M 10 10 L 20 10")
       << "anchors under the pointer at (30, 40) and (50, 40) are written in the layer's space";

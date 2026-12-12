@@ -287,7 +287,8 @@ private:
   [[nodiscard]] bool tryStartSelectedBoundsRedrag(const Vector2d& documentPoint,
                                                   MouseModifiers modifiers);
   void replayMouseMove(const Vector2d& documentPoint, bool buttonHeld, MouseModifiers modifiers);
-  void replayMouseUp(const Vector2d& documentPoint);
+  /// Release the replayed pointer at @p documentPoint with the release frame's @p modifiers.
+  void replayMouseUp(const Vector2d& documentPoint, MouseModifiers modifiers);
   [[nodiscard]] std::optional<svg::SVGElement> querySelector(std::string_view selector);
   [[nodiscard]] std::vector<svg::SVGElement> querySelectorAll(std::string_view selector,
                                                               std::size_t limit);

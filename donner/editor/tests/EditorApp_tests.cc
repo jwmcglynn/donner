@@ -4920,6 +4920,33 @@ TEST(EditorAppTest, DeletionDependentsCountsReferencesToTheDeletableSelection) {
       << "the document root is never deleted, so nothing depends on deleting it";
 }
 
+/// The ids an insertion target names, so a mismatch prints the container and position it chose.
+struct InsertionIds {
+  std::string parent;
+  std::optional<std::string> reference;
+};
+
+void PrintTo(const InsertionIds& ids, std::ostream* os) {
+  *os << "{parent #" << ids.parent << ", before "
+      << (ids.reference.has_value() ? "#" + *ids.reference : std::string("nothing")) << "}";
+}
+
+std::optional<InsertionIds> InsertionIdsOf(const std::optional<InsertionTarget>& target) {
+  if (!target.has_value()) {
+    return std::nullopt;
+  }
+  InsertionIds ids{.parent = std::string(target->parent.id().str()), .reference = std::nullopt};
+  if (target->referenceElement.has_value()) {
+    ids.reference = std::string(target->referenceElement->id().str());
+  }
+  return ids;
+}
+
+/// Matches an insertion target whose container has the id \p parentId.
+auto InsertsInto(std::string_view parentId) {
+  return testing::Optional(testing::Field(&InsertionIds::parent, parentId));
+}
+
 /// One insertion-target scenario: a document, the selection and isolated group to set up, and
 /// where a new element must go.
 struct InsertionTargetCase {
@@ -4944,7 +4971,7 @@ TEST_P(InsertionTargetTest, ChoosesContainerAndPaintOrderPosition) {
   svg::SVGDocument& document = app.document().document();
   const auto byId = [&document](std::string_view id) {
     const std::optional<svg::SVGElement> element = document.querySelector("#" + std::string(id));
-    EXPECT_TRUE(element.has_value()) << "no element #" << id;
+    EXPECT_THAT(element, testing::Ne(std::nullopt)) << "no element #" << id;
     return element;
   };
   if (testCase.isolatedGroupId.has_value()) {
@@ -4954,16 +4981,10 @@ TEST_P(InsertionTargetTest, ChoosesContainerAndPaintOrderPosition) {
     app.setSelection(*byId(*testCase.selectedId));
   }
 
-  const std::optional<InsertionTarget> target = app.insertionTarget();
-  ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(target->parent.id().str(), testCase.expectedParentId);
-  const std::optional<std::string> referenceId =
-      target->referenceElement.has_value()
-          ? std::make_optional(std::string(target->referenceElement->id().str()))
-          : std::nullopt;
-  EXPECT_EQ(referenceId, testCase.expectedReferenceId.has_value()
-                             ? std::make_optional(std::string(*testCase.expectedReferenceId))
-                             : std::nullopt);
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()),
+              testing::Optional(testing::AllOf(
+                  testing::Field(&InsertionIds::parent, testCase.expectedParentId),
+                  testing::Field(&InsertionIds::reference, testCase.expectedReferenceId))));
 }
 
 constexpr std::string_view kLayeredSvg = R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
@@ -5028,8 +5049,7 @@ TEST(EditorAppTest, InsertionTargetMapsTheLayerUserSpaceToDocumentSpace) {
 
   const std::optional<InsertionTarget> target = app.insertionTarget();
 
-  ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(target->parent.id().str(), "layer");
+  ASSERT_THAT(InsertionIdsOf(target), InsertsInto("layer"));
   EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(5, 5)), Vector2Near(20, 30));
 }
 
@@ -5037,12 +5057,13 @@ TEST(EditorAppTest, InsertionTargetRefusesALockedRootAndADegenerateLayer) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" data-donner-locked="true"/>)svg"));
-  EXPECT_FALSE(app.insertionTarget().has_value()) << "a locked root accepts no new artwork";
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt))
+      << "a locked root accepts no new artwork";
 
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
       <g transform="scale(0)"/>
     </svg>)svg"));
-  EXPECT_FALSE(app.insertionTarget().has_value())
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt))
       << "a layer that collapses to a point has no user space to draw in";
 }
 
@@ -5060,8 +5081,7 @@ TEST(EditorAppTest, InsertionTargetInUseEditMapsThroughTheInstance) {
 
   const std::optional<InsertionTarget> target = app.insertionTarget();
 
-  ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(target->parent.id().str(), "definition");
+  ASSERT_THAT(InsertionIdsOf(target), InsertsInto("definition"));
   EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(1, 2)), Vector2Near(36, 42));
 }
 
@@ -5079,7 +5099,7 @@ TEST(EditorAppTest, InsertionTargetInUseEditMapsThroughARotatedScaledInstance) {
 
   const std::optional<InsertionTarget> target = app.insertionTarget();
 
-  ASSERT_TRUE(target.has_value());
+  ASSERT_THAT(InsertionIdsOf(target), InsertsInto("definition"));
   // (1, 2) + (5, 0) + (30, 40) = (36, 42), scaled to (72, 84), rotated a quarter turn.
   EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(1, 2)), Vector2Near(-84, 72));
 }
@@ -5095,7 +5115,7 @@ TEST(EditorAppTest, InsertionTargetRefusesAUseDefinitionThatIsNotAContainer) {
   ASSERT_THAT(instance, testing::Ne(std::nullopt));
   ASSERT_TRUE(app.enterUseEdit(*instance));
 
-  EXPECT_FALSE(app.insertionTarget().has_value());
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt));
 }
 
 // New artwork never goes into a layer or an isolated group whose content would not be seen.
@@ -5105,9 +5125,8 @@ TEST(EditorAppTest, InsertionTargetSkipsInvisibleContainers) {
       <g id="back"/>
       <g id="transparent" opacity="0"/>
     </svg>)svg"));
-  std::optional<InsertionTarget> target = app.insertionTarget();
-  ASSERT_TRUE(target.has_value());
-  EXPECT_EQ(target->parent.id().str(), "back") << "a fully transparent layer is skipped";
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), InsertsInto("back"))
+      << "a fully transparent layer is skipped";
 
   ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
       <g id="hidden" visibility="hidden"><g id="inner"/></g>
@@ -5115,7 +5134,8 @@ TEST(EditorAppTest, InsertionTargetSkipsInvisibleContainers) {
   const auto inner = app.document().document().querySelector("#inner");
   ASSERT_THAT(inner, testing::Ne(std::nullopt));
   ASSERT_TRUE(app.enterGroupEdit(*inner));
-  EXPECT_FALSE(app.insertionTarget().has_value()) << "an isolated group that is not painted";
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt))
+      << "an isolated group that is not painted";
 }
 
 // `display: none` is not inherited, but it removes the whole subtree from rendering, so an isolated
@@ -5129,7 +5149,8 @@ TEST(EditorAppTest, InsertionTargetRefusesAnIsolatedGroupUnderAnUndisplayedAnces
   const auto inner = app.document().document().querySelector("#inner");
   ASSERT_THAT(inner, testing::Ne(std::nullopt));
   ASSERT_TRUE(app.enterGroupEdit(*inner));
-  EXPECT_FALSE(app.insertionTarget().has_value()) << "the ancestor suppresses the subtree";
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt))
+      << "the ancestor suppresses the subtree";
 
   ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
       <g id="hidden" visibility="hidden"><g id="shown" visibility="visible"/></g>
@@ -5137,14 +5158,13 @@ TEST(EditorAppTest, InsertionTargetRefusesAnIsolatedGroupUnderAnUndisplayedAnces
   const auto shown = app.document().document().querySelector("#shown");
   ASSERT_THAT(shown, testing::Ne(std::nullopt));
   ASSERT_TRUE(app.enterGroupEdit(*shown));
-  const std::optional<InsertionTarget> target = app.insertionTarget();
-  ASSERT_TRUE(target.has_value()) << "a visible group under a hidden one paints its children";
-  EXPECT_EQ(target->parent.id().str(), "shown");
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), InsertsInto("shown"))
+      << "a visible group under a hidden one paints its children";
 }
 
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {
   EditorApp app;
-  EXPECT_FALSE(app.insertionTarget().has_value());
+  EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt));
 }
 
 }  // namespace

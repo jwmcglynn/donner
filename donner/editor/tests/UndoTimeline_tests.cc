@@ -5,6 +5,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
@@ -112,13 +113,13 @@ TEST(UndoTimelineTest, RevisionChangesWithTheHistory) {
     return different;
   };
 
-  EXPECT_FALSE(timeline.undo().has_value());
+  EXPECT_THAT(timeline.undo(), testing::Eq(std::nullopt));
   EXPECT_FALSE(changed()) << "nothing to undo";
   timeline.record("Move", snapshot, snapshot);
   EXPECT_TRUE(changed()) << "record";
-  ASSERT_TRUE(timeline.undo().has_value());
+  ASSERT_THAT(timeline.undo(), testing::Ne(std::nullopt));
   EXPECT_TRUE(changed()) << "undo";
-  ASSERT_TRUE(timeline.redo().has_value());
+  ASSERT_THAT(timeline.redo(), testing::Ne(std::nullopt));
   EXPECT_TRUE(changed()) << "redo";
   timeline.beginTransaction("Edit", snapshot);
   EXPECT_FALSE(changed()) << "an open transaction";

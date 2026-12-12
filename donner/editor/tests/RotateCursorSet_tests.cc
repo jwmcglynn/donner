@@ -252,7 +252,7 @@ TEST(RotateCursorSetTest, ContextualPenHintsProduceDistinctBitmaps) {
 TEST(RotateCursorSetTest, CrosshairCursorIsCenteredOnAnOpenHotspot) {
   const std::optional<RotateCursorImage> image =
       RenderEditorCursorImage(EditorCursor::Crosshair, SelectionTransformCorner::TopLeft, nullptr);
-  ASSERT_TRUE(image.has_value());
+  ASSERT_THAT(image, testing::Ne(std::nullopt));
 
   const CursorHotspot hotspot = HotspotForCursor(EditorCursor::Crosshair);
   EXPECT_THAT(hotspot, testing::AllOf(testing::Field("x", &CursorHotspot::x, 16),
