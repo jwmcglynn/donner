@@ -3036,9 +3036,11 @@ TEST(EditorControlSessionTest, CollapsedPaneReportsSelectionWithoutRequestingARe
   const auto result = session.handleToolCall(
       "replay_rnr", json{{"rnr_path", path.string()}, {"simulate_editor_shell_frame_loop", true}});
   ASSERT_FALSE(result.isError) << result.body.dump(2);
+  ASSERT_THAT(result.body.at("frames"), ::testing::SizeIs(1)) << result.body.dump(2);
   const auto& reported = result.body.at("frames").at(0);
   EXPECT_EQ(reported.at("pre_input_render_requested"), false);
   EXPECT_EQ(reported.at("post_input_render_requested"), false);
+  ASSERT_TRUE(reported.at("selection").is_object()) << reported.dump(2);
   EXPECT_EQ(reported.at("selection").at("id"), "target");
   EXPECT_EQ(result.body.at("final_selection"), reported.at("selection"));
 }
@@ -3108,6 +3110,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   const json& frames = result.body.at("frames");
   ASSERT_THAT(frames, ::testing::SizeIs(7)) << result.body.dump(2);
   EXPECT_EQ(frames.at(0).at("pre_input_render_requested"), true);
+  ASSERT_TRUE(frames.at(1).at("pending_click").is_object()) << frames.at(1).dump(2);
   EXPECT_EQ(frames.at(1).at("pending_click").at("dispatched"), true);
   EXPECT_EQ(frames.at(1).at("cancelled_render_for_pending_click"),
             worker.mode() == RenderThreadMode::Dedicated)
