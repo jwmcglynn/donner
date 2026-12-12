@@ -59,6 +59,26 @@ bool NearlyEqual(double a, double b) {
   return std::abs(a - b) <= 1e-9;
 }
 
+Vector2d ReplayDocumentPoint(const repro::ReproFrame& frame, const ViewportState& viewport) {
+  if (frame.mouseDocX && frame.mouseDocY) {
+    return Vector2d(*frame.mouseDocX, *frame.mouseDocY);
+  }
+  return viewport.screenToDocument(Vector2d(frame.mouseX, frame.mouseY));
+}
+
+MouseModifiers ReplayModifiers(const repro::ReproFrame& frame, const ViewportState& viewport) {
+  return MouseModifiers{
+      .shift = (frame.modifiers & 2) != 0,
+      .option = (frame.modifiers & 4) != 0,
+      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
+  };
+}
+
+bool IsLeftButtonTransition(const repro::ReproEvent& event) {
+  return event.mouseButton == 0 && (event.kind == repro::ReproEvent::Kind::MouseDown ||
+                                    event.kind == repro::ReproEvent::Kind::MouseUp);
+}
+
 void ApplyReproViewport(ViewportState* viewport, const repro::ReproViewport& reproViewport) {
   viewport->paneOrigin = Vector2d(reproViewport.paneOriginX, reproViewport.paneOriginY);
   viewport->paneSize = Vector2d(reproViewport.paneSizeW, reproViewport.paneSizeH);
@@ -827,12 +847,12 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     }
     return true;
   };
-  const auto reserveInput = [&](const repro::ReproFrame& frame) {
+  const auto reserveInput = [&](const repro::ReproFrame& frame, std::size_t elementCount) {
     const std::size_t selectedElementCount = app_.selectedElements().size();
     const std::size_t heldRepeatSourceRewriteUnits = heldMutationKeys.advanceFrame(frame);
-    const repro::ReplayInputFrameCost cost = repro::EstimateReplayInputFrameCost(
-        frame, currentSourceText_.size(), selectedElementCount,
-        app_.document().document().elementCount(), heldRepeatSourceRewriteUnits);
+    const repro::ReplayInputFrameCost cost =
+        repro::EstimateReplayInputFrameCost(frame, currentSourceText_.size(), selectedElementCount,
+                                            elementCount, heldRepeatSourceRewriteUnits);
     if (!executionBudget.reserveInput(cost)) {
       error = "replay input mutation resource budget exceeded before frame " +
               std::to_string(frame.index);
@@ -841,25 +861,61 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     return true;
   };
 
+  const auto dispatchActions = [&](const repro::ReproFrame& frame) {
+    for (const auto& action : frame.actions) {
+      if (!reserveAction(frame, action)) {
+        return false;
+      }
+      if (!applyReproAction(action, &error)) {
+        error = "action failed while replaying .rnr frame " + std::to_string(frame.index) + ": " +
+                error;
+        return false;
+      }
+    }
+    if (!frame.actions.empty()) {
+      (void)app_.flushFrame();
+      syncSourceTextFromDocumentIfChanged();
+    }
+    return true;
+  };
+
+  int mouseUpCount = 0;
+  int leftMouseDownCount = 0;
+  const auto dispatchButtons = [&](const repro::ReproFrame& frame, const Vector2d& mouseDoc,
+                                   MouseModifiers modifiers) {
+    bool dispatched = false;
+    for (const auto& event : frame.events) {
+      if (!IsLeftButtonTransition(event)) {
+        continue;
+      }
+      if (event.kind == repro::ReproEvent::Kind::MouseDown) {
+        replayMouseDown(mouseDoc, modifiers);
+        ++leftMouseDownCount;
+      } else {
+        replayMouseUp(mouseDoc);
+        ++mouseUpCount;
+      }
+      dispatched = true;
+    }
+    return dispatched;
+  };
+
   if (simulateEditorShellFrameLoop) {
     out.body["mode"] = "editor_shell_frame_loop";
 
-    struct PendingClick {
-      Vector2d documentPoint = Vector2d::Zero();
-      MouseModifiers modifiers;
-      int leftMouseDownOrdinal = 0;
-      bool dispatched = false;
-    };
-
-    std::optional<PendingClick> pendingClick;
     bool leftButtonHeld = false;
     int processedFrameCount = 0;
     int skippedIdleFrameCount = 0;
     int renderedFrameCount = 0;
     int storedFrameResults = 0;
-    int mouseUpCount = 0;
-    int leftMouseDownCount = 0;
     PresentationRenderScheduler renderScheduler;
+
+    // INVARIANT: The worker can hold document write access until cancellation settles.
+    // Busy frames must use the values captured before submission, including for input budgets.
+    std::size_t submittedElementCount = 0;
+    Box2d presentedViewBox = viewport.documentViewBox;
+    Vector2i presentedCanvasSize = viewport.desiredCanvasSize();
+    json presentedSelection = nullptr;
 
     const auto pollRenderResult = [&]() {
       std::optional<RenderResult> result = renderWorker_.pollResult();
@@ -874,16 +930,26 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       return true;
     };
 
-    const auto maybeRequestGuiRender = [&]() {
-      if (renderWorker_.isBusyOrHasUnpolledResult() || !app_.hasDocument() ||
-          viewport.paneSize.x <= 0.0 || viewport.paneSize.y <= 0.0) {
+    const auto maybeRequestGuiRender = [&](bool storeFrame) {
+      if (renderWorker_.isBusyOrHasUnpolledResult() || !app_.hasDocument()) {
         return false;
       }
 
       (void)syncCanvasSize(viewport);
       (void)app_.flushFrame();
 
-      const Vector2i currentCanvasSize = app_.document().document().canvasSize();
+      const auto& document = app_.document().document();
+      const Vector2i currentCanvasSize = document.canvasSize();
+      if (storeFrame) {
+        presentedCanvasSize = currentCanvasSize;
+        presentedViewBox =
+            DocumentViewBoxOr(document, Box2d::FromXYWH(0.0, 0.0, canvasWidth_, canvasHeight_));
+        presentedSelection = selectedElementJson();
+      }
+      if (viewport.paneSize.x <= 0.0 || viewport.paneSize.y <= 0.0) {
+        return false;
+      }
+
       const EditorRasterViewport currentRasterViewport = viewport.rasterViewport();
       const std::uint64_t currentVersion = app_.document().currentFrameVersion();
       const std::optional<SelectTool::ActiveDragPreview> dragPreview =
@@ -917,11 +983,15 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       if (schedule.dragPreview.has_value()) {
         request.dragPreview = *schedule.dragPreview;
       }
+      submittedElementCount = document.elementCount();
       renderWorker_.requestRender(request);
       return true;
     };
 
     const auto replayStart = std::chrono::steady_clock::now();
+    // INVARIANT: Every input handoff and the final drain share one deadline.
+    const auto workerWaitDeadline = replayStart + kWorkerWaitLimit;
+
     for (const repro::ReproFrame& frame : replay->frames) {
       const auto targetTime =
           replayStart + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -933,134 +1003,87 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
       ++processedFrameCount;
       const bool polledAtFrameStart = pollRenderResult();
-      if (!renderWorker_.isBusy()) {
-        (void)drainPendingWritebacks();
-        (void)app_.flushFrame();
-      }
-
       if (frame.viewport.has_value()) {
         ApplyReproViewport(&viewport, *frame.viewport);
       }
       if (!reserveFrame(frame)) {
         return MakeErrorResult(error);
       }
-      const bool preInputRenderRequested = maybeRequestGuiRender();
 
-      const Vector2d mouseScreen(frame.mouseX, frame.mouseY);
-      const Vector2d mouseDoc = frame.mouseDocX.has_value() && frame.mouseDocY.has_value()
-                                    ? Vector2d(*frame.mouseDocX, *frame.mouseDocY)
-                                    : viewport.screenToDocument(mouseScreen);
       const bool nowHeld = (frame.mouseButtonMask & 1) != 0;
-      bool frameHadAction = false;
-      bool frameHadLeftMouseDown = false;
-      bool cancelledForPendingClick = false;
-      if (!frame.actions.empty() && renderWorker_.isBusy()) {
+      const bool heldAcrossFrames = nowHeld && leftButtonHeld;
+      const bool hasInput =
+          !frame.actions.empty() || std::ranges::any_of(frame.events, IsLeftButtonTransition) ||
+          (heldAcrossFrames && (selectTool_->isDragging() || penTool_.isDraggingAnchor()));
+
+      // INVARIANT: A recorded input frame must finish before advancing. Dropping a release or
+      // action during cancellation can leave a gesture open or reorder a source mutation.
+      const bool cancelledForInput = hasInput && renderWorker_.isBusy();
+      if (cancelledForInput) {
         renderWorker_.cancelInFlight();
-        cancelledForPendingClick = true;
+        if (!waitUntilIdle(&error, workerWaitDeadline)) {
+          return MakeErrorResult(error + " before replay frame " + std::to_string(frame.index));
+        }
       }
       if (!renderWorker_.isBusy()) {
-        for (const repro::ReproAction& action : frame.actions) {
-          if (!reserveAction(frame, action)) {
-            return MakeErrorResult(error);
-          }
-          if (!applyReproAction(action, &error)) {
-            return MakeErrorResult("action failed while replaying .rnr frame " +
-                                   std::to_string(frame.index) + ": " + error);
-          }
-          frameHadAction = true;
-        }
-        if (frameHadAction) {
-          (void)app_.flushFrame();
-          syncSourceTextFromDocumentIfChanged();
-        }
-      }
-      if (!reserveInput(frame)) {
-        return MakeErrorResult(error);
-      }
-      for (const repro::ReproEvent& event : frame.events) {
-        if (event.kind == repro::ReproEvent::Kind::MouseDown && event.mouseButton == 0) {
-          ++leftMouseDownCount;
-          frameHadLeftMouseDown = true;
-          pendingClick = PendingClick{
-              .documentPoint = mouseDoc,
-              .modifiers =
-                  MouseModifiers{
-                      .shift = (frame.modifiers & 2) != 0,
-                      .option = (frame.modifiers & 4) != 0,
-                      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
-                  },
-              .leftMouseDownOrdinal = leftMouseDownCount,
-          };
-        }
-      }
-      if (pendingClick.has_value() && !pendingClick->dispatched && renderWorker_.isBusy()) {
-        renderWorker_.cancelInFlight();
-        cancelledForPendingClick = true;
-      }
-
-      if (!renderWorker_.isBusy()) {
-        if (pendingClick.has_value() && !pendingClick->dispatched) {
-          replayMouseDown(pendingClick->documentPoint, pendingClick->modifiers);
-          pendingClick->dispatched = true;
-        }
-
-        for (const repro::ReproEvent& event : frame.events) {
-          if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-            replayMouseUp(mouseDoc);
-            ++mouseUpCount;
-          }
-        }
-
-        if ((selectTool_->isDragging() || penTool_.isDraggingAnchor()) && nowHeld &&
-            leftButtonHeld) {
-          MouseModifiers modifiers;
-          modifiers.shift = (frame.modifiers & 2) != 0;
-          modifiers.option = (frame.modifiers & 4) != 0;
-          modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
-          replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
+        (void)drainPendingWritebacks();
+        if (hasInput) {
+          (void)syncCanvasSize(viewport);
         }
         (void)app_.flushFrame();
-      } else {
-        for (const repro::ReproEvent& event : frame.events) {
-          if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-            ++mouseUpCount;
-          }
-        }
+      }
+
+      const Vector2d mouseDoc = ReplayDocumentPoint(frame, viewport);
+      if (!dispatchActions(frame)) {
+        return MakeErrorResult(error);
+      }
+      const auto elementCount = renderWorker_.isBusy() ? submittedElementCount
+                                                       : app_.document().document().elementCount();
+      if (!reserveInput(frame, elementCount)) {
+        return MakeErrorResult(error);
+      }
+
+      const MouseModifiers modifiers = ReplayModifiers(frame, viewport);
+      const int previousMouseDownCount = leftMouseDownCount;
+      dispatchButtons(frame, mouseDoc, modifiers);
+      if (heldAcrossFrames && (selectTool_->isDragging() || penTool_.isDraggingAnchor())) {
+        replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
+      }
+      if (hasInput) {
+        (void)app_.flushFrame();
       }
 
       leftButtonHeld = nowHeld;
-      const bool postInputRenderRequested = maybeRequestGuiRender();
-      const DisplayFrameSnapshot presentedFrame = currentDisplayFrame();
-      const Box2d viewBox = DocumentViewBoxOr(
-          app_.document().document(), Box2d::FromXYWH(0.0, 0.0, canvasWidth_, canvasHeight_));
-      const std::optional<svg::RendererBitmap> presentedBitmap =
-          displayTextures_.composeDisplayFrame(presentedFrame, viewBox,
-                                               app_.document().document().canvasSize());
+      const bool storeFrame = includeFrameResults && storedFrameResults < maxFrameResults;
+      const bool requested = maybeRequestGuiRender(storeFrame);
+      if (storeFrame) {
+        const DisplayFrameSnapshot presentedFrame = currentDisplayFrame();
+        const auto presentedBitmap = displayTextures_.composeDisplayFrame(
+            presentedFrame, presentedViewBox, presentedCanvasSize);
 
-      json frameJson{
-          {"frame_index", frame.index},
-          {"mouse_doc", VectorToJson(mouseDoc)},
-          {"actions", ReproActionsJson(frame.actions)},
-          {"events", ReproEventsJson(frame.events)},
-          {"had_action", frameHadAction},
-          {"left_mouse_down_ordinal", frameHadLeftMouseDown ? leftMouseDownCount : 0},
-          {"worker_busy_after_frame", renderWorker_.isBusy()},
-          {"pending_click",
-           pendingClick.has_value()
-               ? json{{"left_mouse_down_ordinal", pendingClick->leftMouseDownOrdinal},
-                      {"dispatched", pendingClick->dispatched}}
-               : json(nullptr)},
-          {"polled_render_result_at_frame_start", polledAtFrameStart},
-          {"pre_input_render_requested", preInputRenderRequested},
-          {"post_input_render_requested", postInputRenderRequested},
-          {"cancelled_render_for_pending_click", cancelledForPendingClick},
-          {"selection", selectedElementJson()},
-          {"presented_frame", DisplayFrameJson(presentedFrame)},
-          {"presented_frame_bitmap",
-           presentedBitmap.has_value() ? BitmapSummary(*presentedBitmap) : json(nullptr)},
-      };
+        json frameJson{
+            {"frame_index", frame.index},
+            {"mouse_doc", VectorToJson(mouseDoc)},
+            {"actions", ReproActionsJson(frame.actions)},
+            {"events", ReproEventsJson(frame.events)},
+            {"had_action", !frame.actions.empty()},
+            {"left_mouse_down_ordinal",
+             leftMouseDownCount > previousMouseDownCount ? leftMouseDownCount : 0},
+            {"worker_busy_after_frame", renderWorker_.isBusy()},
+            {"pending_click",
+             leftMouseDownCount > 0
+                 ? json{{"left_mouse_down_ordinal", leftMouseDownCount}, {"dispatched", true}}
+                 : json(nullptr)},
+            {"polled_render_result_at_frame_start", polledAtFrameStart},
+            {"pre_input_render_requested", !hasInput && requested},
+            {"post_input_render_requested", hasInput && requested},
+            {"cancelled_render_for_pending_click", cancelledForInput},
+            {"selection", presentedSelection},
+            {"presented_frame", DisplayFrameJson(presentedFrame)},
+            {"presented_frame_bitmap",
+             presentedBitmap.has_value() ? BitmapSummary(*presentedBitmap) : json(nullptr)},
+        };
 
-      if (includeFrameResults && storedFrameResults < maxFrameResults) {
         out.body["frames"].push_back(std::move(frameJson));
         ++storedFrameResults;
       }
@@ -1071,7 +1094,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       }
     }
 
-    if (!waitUntilIdle(&error)) {
+    if (!waitUntilIdle(&error, workerWaitDeadline)) {
       return MakeErrorResult(error);
     }
     (void)drainPendingWritebacks();
@@ -1093,7 +1116,6 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
   int skippedIdleFrameCount = 0;
   int renderedFrameCount = 0;
   int storedFrameResults = 0;
-  int mouseUpCount = 0;
   for (const repro::ReproFrame& frame : replay->frames) {
     bool frameNeedsRender = drainPendingWritebacks();
     const bool nowHeld = (frame.mouseButtonMask & 1) != 0;
@@ -1109,7 +1131,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
     if (!frameNeedsRender && !nowHeld && !leftButtonHeld && frame.actions.empty() &&
         frame.events.empty() && viewportUnchanged) {
-      if (!reserveInput(frame)) {
+      if (!reserveInput(frame, app_.document().document().elementCount())) {
         return MakeErrorResult(error);
       }
       ++skippedIdleFrameCount;
@@ -1117,43 +1139,14 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     }
     ++processedFrameCount;
 
-    const Vector2d mouseScreen(frame.mouseX, frame.mouseY);
-    const Vector2d mouseDoc = frame.mouseDocX.has_value() && frame.mouseDocY.has_value()
-                                  ? Vector2d(*frame.mouseDocX, *frame.mouseDocY)
-                                  : viewport.screenToDocument(mouseScreen);
-
-    for (const repro::ReproAction& action : frame.actions) {
-      if (!reserveAction(frame, action)) {
-        return MakeErrorResult(error);
-      }
-      if (!applyReproAction(action, &error)) {
-        return MakeErrorResult("action failed while replaying .rnr frame " +
-                               std::to_string(frame.index) + ": " + error);
-      }
-      frameNeedsRender = true;
-    }
-    if (!frame.actions.empty()) {
-      frameNeedsRender |= app_.flushFrame();
-      syncSourceTextFromDocumentIfChanged();
-    }
-    if (!reserveInput(frame)) {
+    const Vector2d mouseDoc = ReplayDocumentPoint(frame, viewport);
+    if (!dispatchActions(frame) ||
+        !reserveInput(frame, app_.document().document().elementCount())) {
       return MakeErrorResult(error);
     }
-
-    MouseModifiers modifiers;
-    modifiers.shift = (frame.modifiers & 2) != 0;
-    modifiers.option = (frame.modifiers & 4) != 0;
-    modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
-    for (const repro::ReproEvent& event : frame.events) {
-      if (event.kind == repro::ReproEvent::Kind::MouseDown && event.mouseButton == 0) {
-        replayMouseDown(mouseDoc, modifiers);
-        frameNeedsRender = true;
-      } else if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-        replayMouseUp(mouseDoc);
-        ++mouseUpCount;
-        frameNeedsRender = true;
-      }
-    }
+    frameNeedsRender |= !frame.actions.empty();
+    const MouseModifiers modifiers = ReplayModifiers(frame, viewport);
+    frameNeedsRender |= dispatchButtons(frame, mouseDoc, modifiers);
 
     if (nowHeld && leftButtonHeld) {
       replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
@@ -1364,7 +1357,7 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     *error = "tool must be " + ReplayToolNameListText();
     return false;
   }
-  // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
+  // INVARIANT: Finalize the old tool before switching so its draft does not outlive it.
   if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen) {
     endPenDraft();
   }

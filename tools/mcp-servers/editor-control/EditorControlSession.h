@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -286,7 +287,10 @@ private:
   [[nodiscard]] nlohmann::json textFormatJson() const;
 
   [[nodiscard]] bool ensureDocumentLoaded(std::string* error) const;
+  static constexpr auto kWorkerWaitLimit = std::chrono::seconds(60);
   [[nodiscard]] bool waitUntilIdle(std::string* error);
+  [[nodiscard]] bool waitUntilIdle(std::string* error,
+                                   std::chrono::steady_clock::time_point deadline);
 
   /// Same catalog used by EditorShell, declared first so render workers cannot
   /// outlive the provider they resolve family changes through.
