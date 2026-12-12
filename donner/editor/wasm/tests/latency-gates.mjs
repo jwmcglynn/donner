@@ -3,9 +3,9 @@
 // Every run records each gate's measured value and each completion check's result. A gate miss
 // fails the run unless the run sets DONNER_BROWSER_LATENCY_GATES=report, and a completion check
 // miss fails it unless the run sets DONNER_BROWSER_COMPLETION_CHECKS=report and the miss is in a
-// browser and phase that the check's report scope covers. Only the GitHub-hosted macOS Perf job
-// sets either: the gates miss their targets on that runner (#1666), and the completion checks fail
-// there (#1675, #1676, #2106).
+// browser and phase that the check's report scope covers. The GitHub-hosted macOS Perf job still
+// reports latency gates (#1666), while all five completion checks are enforced there now that
+// #1675, #1676, and #2106 are resolved.
 
 import { kNominalCompletedResultHandoffLimitMs } from "./completed-result-handoff.mjs";
 
@@ -40,34 +40,9 @@ export const kCompletionChecksEnv = "DONNER_BROWSER_COMPLETION_CHECKS";
  * or wider scope is a visible, reviewed change.
  */
 export const kCompletionChecks = {
-  coldZoomPresents: {
-    observes: "cold zoom presentation",
-    report: Object.freeze({
-      browsers: Object.freeze(["chromium"]),
-      issue: "#1675",
-      restoreWhen: "#1675 is fixed",
-    }),
-  },
-  dragInputsComplete: {
-    observes: "drag input completion",
-    report: Object.freeze({
-      browsers: Object.freeze(["firefox"]),
-      issue: "#1676",
-      restoreWhen: "#1676 is fixed",
-    }),
-  },
-  // On the hosted runner the masked crown drag can render too slowly to complete a second held
-  // position before release (#2106); every other phase stays enforced, as do the fast-path result
-  // and damage-patch checks below.
-  heldDragPositions: {
-    observes: "held drag progress",
-    report: Object.freeze({
-      browsers: Object.freeze(["chromium", "firefox"]),
-      phases: Object.freeze(["geode-crown"]),
-      issue: "#2106",
-      restoreWhen: "#2106 is fixed",
-    }),
-  },
+  coldZoomPresents: { observes: "cold zoom presentation" },
+  dragInputsComplete: { observes: "drag input completion" },
+  heldDragPositions: { observes: "held drag progress" },
   // Whether any move rendered a fast-path result while the masked child was held. A drag slower
   // than its hold fails this, with a message that says so, on every project and run.
   heldDragFastPathResults: { observes: "held drag progress" },
