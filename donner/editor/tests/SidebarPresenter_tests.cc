@@ -2191,6 +2191,160 @@ TEST_F(SidebarPresenterImGuiTest, SegmentedStrokeChoicesAlignAndApplyCss) {
   EXPECT_FALSE(presenter.strokeMiterLimitRectForTesting().has_value());
 }
 
+/// A document whose `#target` is a compound path (two nested squares) and whose `#single` is a
+/// one-subpath path.
+constexpr std::string_view kFillRuleSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+         <path id="target" d="M 10 10 H 70 V 70 H 10 Z M 25 25 H 55 V 55 H 25 Z" fill="teal"/>
+         <path id="single" d="M 80 10 H 110 V 40 Z" fill="teal"/>
+       </svg>)";
+
+TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsShowOnlyForCompoundPaths) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kFillRuleSvg));
+  constexpr char kWindowName[] = "##fill_rule_visibility";
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  const auto nonzero = presenter.fillRuleRectForTesting(0);
+  const auto evenodd = presenter.fillRuleRectForTesting(1);
+  ASSERT_THAT(nonzero, testing::Optional(testing::_)) << "compound path shows the fill rule";
+  ASSERT_THAT(evenodd, testing::Optional(testing::_));
+  EXPECT_THAT(nonzero->topLeft.y, testing::DoubleNear(evenodd->topLeft.y, 0.01));
+  EXPECT_THAT(nonzero->bottomRight.x, testing::Lt(evenodd->topLeft.x));
+
+  const auto single = app.document().document().querySelector("#single");
+  ASSERT_THAT(single, testing::Optional(testing::_));
+  app.setSelection(*single);
+  presenter.refreshSnapshot(app);
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  EXPECT_THAT(presenter.fillRuleRectForTesting(0), testing::Eq(std::nullopt))
+      << "a single-subpath path has no fill-rule buttons";
+
+  ASSERT_TRUE(app.loadFromString(kInspectorSvg));
+  const auto rect = app.document().document().querySelector("#target");
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  app.setSelection(*rect);
+  presenter.refreshSnapshot(app);
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  EXPECT_THAT(presenter.fillRuleRectForTesting(0), testing::Eq(std::nullopt))
+      << "a rect has no fill-rule buttons";
+}
+
+TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsWriteTheRuleAsOneUndoStepEach) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kFillRuleSvg));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  constexpr char kWindowName[] = "##fill_rule_apply";
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  const auto clickFillRule = [&](std::size_t index) {
+    ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+    const auto button = presenter.fillRuleRectForTesting(index);
+    ASSERT_THAT(button, testing::Optional(testing::_));
+    RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button), /*mouseDown=*/true);
+    EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button),
+                                     /*mouseDown=*/false));
+    ASSERT_TRUE(app.flushFrame());
+    presenter.refreshSnapshot(app);
+  };
+
+  ASSERT_NO_FATAL_FAILURE(clickFillRule(1));
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("fill-rule: evenodd"))));
+  EXPECT_THAT(target->getComputedStyle().fillRule.get(), testing::Optional(FillRule::EvenOdd));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(history + 1u));
+
+  ASSERT_NO_FATAL_FAILURE(clickFillRule(0));
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("fill-rule: nonzero"))));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(history + 2u));
+
+  // Undo restores the source, so re-query the element after each step.
+  app.undo();
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  const auto afterFirstUndo = app.document().document().querySelector("#target");
+  ASSERT_THAT(afterFirstUndo, testing::Optional(testing::_));
+  EXPECT_THAT(afterFirstUndo->getComputedStyle().fillRule.get(),
+              testing::Optional(FillRule::EvenOdd));
+  app.undo();
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  const auto afterSecondUndo = app.document().document().querySelector("#target");
+  ASSERT_THAT(afterSecondUndo, testing::Optional(testing::_));
+  EXPECT_THAT(afterSecondUndo->getAttribute("style"), testing::Eq(std::nullopt));
+}
+
+TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsShowAndOverrideAnInheritedRule) {
+  constexpr std::string_view kInheritedSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+           <g fill-rule="evenodd">
+             <path id="target" d="M 10 10 H 70 V 70 H 10 Z M 25 25 H 55 V 55 H 25 Z"/>
+           </g>
+         </svg>)";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInheritedSvg));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  constexpr char kWindowName[] = "##fill_rule_inherited";
+
+  const auto click = [&](std::size_t index) {
+    const auto button = presenter.fillRuleRectForTesting(index);
+    EXPECT_THAT(button, testing::Optional(testing::_));
+    if (!button.has_value()) {
+      return false;
+    }
+    RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button), /*mouseDown=*/true);
+    return RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button),
+                                /*mouseDown=*/false);
+  };
+
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  EXPECT_FALSE(click(1)) << "the inherited even-odd rule is already the current one";
+  EXPECT_FALSE(app.canUndo());
+
+  EXPECT_TRUE(click(0));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("fill-rule: nonzero"))))
+      << "the click overrides the inherited rule on the path itself";
+}
+
+TEST_F(SidebarPresenterImGuiTest, FillRuleClickIgnoresAChangedSelection) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kFillRuleSvg));
+  constexpr char kWindowName[] = "##fill_rule_stale_selection";
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  const auto evenodd = presenter.fillRuleRectForTesting(1);
+  ASSERT_THAT(evenodd, testing::Optional(testing::_));
+
+  const auto single = app.document().document().querySelector("#single");
+  ASSERT_THAT(single, testing::Optional(testing::_));
+  app.setSelection(*single);
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*evenodd), /*mouseDown=*/true);
+  EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*evenodd),
+                                    /*mouseDown=*/false));
+  EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
+  EXPECT_THAT(single->getAttribute("style"), testing::Eq(std::nullopt));
+}
+
+TEST_F(SidebarPresenterImGuiTest, ClickingTheCurrentFillRuleQueuesNothing) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kFillRuleSvg));
+  constexpr char kWindowName[] = "##fill_rule_current";
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  const auto nonzero = presenter.fillRuleRectForTesting(0);
+  ASSERT_THAT(nonzero, testing::Optional(testing::_));
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*nonzero), /*mouseDown=*/true);
+  EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*nonzero),
+                                    /*mouseDown=*/false));
+  EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
+  EXPECT_FALSE(app.canUndo());
+}
+
 TEST_F(SidebarPresenterImGuiTest, DashedLineToggleAppliesAndRestoresPattern) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kInspectorSvg));
@@ -4115,6 +4269,44 @@ TEST(SidebarStrokePreviewIcons, SvgStrokesRenderDistinctCapsAndJoins) {
         EXPECT_NE(pixels[first], pixels[second]) << "SVG preview variants must render differently";
       }
     }
+  }
+}
+
+TEST(SidebarFillRuleIcons, SvgFillRulesRenderDistinctPreviews) {
+  constexpr std::array<std::string_view, kFillRuleIcons.size()> kAttributes = {
+      "fill-rule=\"nonzero\"", "fill-rule=\"evenodd\""};
+  std::array<std::vector<std::uint8_t>, kFillRuleIcons.size()> pixels;
+  for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
+    const ResourceLease source = FillRuleIconSvg(kFillRuleIcons[index]);
+    ASSERT_FALSE(source.empty());
+    EXPECT_THAT(source.text(), testing::HasSubstr(kAttributes[index]));
+    const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(source, 96);
+    ASSERT_THAT(bitmap, testing::Optional(testing::_));
+    ASSERT_FALSE(bitmap->empty());
+    pixels[index] = bitmap->pixels;
+  }
+  EXPECT_NE(pixels[0], pixels[1]) << "the two fill rules must render differently";
+  EXPECT_NE(FillRuleIconTextureKey(FillRuleIcon::NonZero),
+            FillRuleIconTextureKey(FillRuleIcon::EvenOdd));
+  for (const StrokePreviewIcon icon : kStrokePreviewIcons) {
+    for (const FillRuleIcon fillRule : kFillRuleIcons) {
+      EXPECT_NE(StrokePreviewIconTextureKey(icon), FillRuleIconTextureKey(fillRule));
+    }
+  }
+  EXPECT_NE(StrokeWidthPresetTextureKey(), FillRuleIconTextureKey(FillRuleIcon::NonZero));
+  EXPECT_NE(StrokeWidthPresetTextureKey(), FillRuleIconTextureKey(FillRuleIcon::EvenOdd));
+}
+
+TEST(SidebarFillRuleIcons, PrewarmRequestsIncludeEveryFillRuleSvg) {
+  const std::vector<EmbeddedSvgIconRequest> requests = SidebarIconPrewarmRequests();
+  for (const FillRuleIcon icon : kFillRuleIcons) {
+    const ResourceLease source = FillRuleIconSvg(icon);
+    const bool present = std::ranges::any_of(requests, [&](const EmbeddedSvgIconRequest& request) {
+      return request.svgBytes.data() == source.data() && request.outputSizePx == 96 &&
+             !request.tintableMask;
+    });
+    EXPECT_TRUE(present) << "fill-rule preview " << static_cast<int>(icon)
+                         << " is missing from startup prewarm";
   }
 }
 

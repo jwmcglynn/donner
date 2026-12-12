@@ -64,6 +64,12 @@ enum class PenHoverIntent : std::uint8_t {
 /// clicking the open endpoint of a selected path resumes drafting from it,
 /// and Cmd/Ctrl restricts the gesture to point editing so a miss never
 /// places an anchor.
+///
+/// Pointer positions arrive in document space and path data lives in the path's own coordinates.
+/// The pen maps between them with the edited element's document-from-local transform, so hit tests,
+/// point edits and the rubber-band preview stay under the pointer for a path under any chain of
+/// transforms. Hit radii are screen pixels at any zoom. A selected path with several subpaths shows
+/// and edits all of them; drafting continues one subpath at a time.
 class PenTool final : public Tool {
 public:
   /// Handle a click in document space.
@@ -103,7 +109,7 @@ public:
   /// @param editor Editor state used to bind the release to its document and selection.
   /// @param documentPoint Final pointer location in SVG document coordinates.
   void deferMouseUp(EditorApp& editor, const Vector2d& documentPoint);
-  /// Owning element-space path geometry for the current local drag.
+  /// Owning path geometry for the current local drag, every subpath, in the path's own coordinates.
   /// @return Cached geometry, or nullptr when no bounded preview is available.
   [[nodiscard]] std::shared_ptr<const Path> previewPath() const;
   /// Owning preview only while the original pen subject and deferred document remain selected.
@@ -144,15 +150,16 @@ public:
   /// Commit the in-progress open path without closing it (no trailing `Z`).
   /// Triggered by Enter / double-click and by tool switches. Finalizes the
   /// path as one undoable command and clears the draft. No-op when not
-  /// drafting or when the path has fewer than two anchors.
+  /// drafting, when a new path has fewer than two anchors, or when this session shortened an
+  /// existing subpath to one anchor; an existing path's own lone anchor commits as it is.
   ///
   /// @param editor Editor state and mutation queue.
   /// @return true if an open path was committed.
   bool commitOpenPath(EditorApp& editor);
 
-  /// End the pen session: commit the open path, or discard a draft with fewer than two anchors
-  /// (which has no committable segment), restoring the document and undo stack to the pre-pen
-  /// baseline. Escape and every switch away from the pen, in the editor and in editor-control
+  /// End the pen session: commit the open path, or end a draft whose active subpath has fewer
+  /// than two anchors (which has no committable segment) as \ref removeLastAnchor does at its last
+  /// anchor. Escape and every switch away from the pen, in the editor and in editor-control
   /// replays, end the session through here so they leave the same document behind.
   ///
   /// @param editor Editor state and mutation queue.
@@ -160,20 +167,24 @@ public:
   ///   was not drafting.
   bool finishDraft(EditorApp& editor) override;
 
-  /// Remove the most recently placed anchor from the creation draft
-  /// (Backspace/Delete while drafting). Removing the only remaining anchor
-  /// discards the draft entirely. No-op during an active drag or a point-edit
-  /// session on a committed path.
+  /// Remove the most recently placed anchor from the draft (Backspace/Delete while drafting).
+  /// Removing the only remaining anchor ends the session: a path the session created is
+  /// discarded, restoring the pre-pen document and undo stack. A resumed existing path keeps the
+  /// session's edits as one undo step; its emptied subpath is dropped when the path has other
+  /// subpaths, and otherwise the path keeps its one remaining anchor, since the pen never deletes
+  /// an element it did not create. No-op during an active drag or a point-edit session on a
+  /// committed path.
   ///
   /// @param editor Editor state and mutation queue.
   /// @return true if an anchor was removed (or the draft was discarded).
   bool removeLastAnchor(EditorApp& editor);
 
   /// Live rubber-band preview of the segment a click at `documentPoint`
-  /// would commit: from the draft's last anchor (honoring its outgoing
-  /// handle and the Shift 45-degree constraint) to the pointer - or to the
-  /// first anchor when the pointer is within closing range. Returns nullopt
-  /// while not drafting, mid-drag, in a point-edit session, or after close.
+  /// would commit, in document coordinates: from the draft's last anchor
+  /// (honoring its outgoing handle and the Shift 45-degree constraint) to the
+  /// pointer - or to the first anchor when the pointer is within closing
+  /// range. Returns nullopt while not drafting, mid-drag, in a point-edit
+  /// session, or after close.
   ///
   /// @param documentPoint Pointer location in SVG document coordinates.
   /// @param modifiers Modifier-key state for the hover.
@@ -200,9 +211,6 @@ public:
   /// @param modifiers Modifier-key state for the hover.
   [[nodiscard]] PenHoverIntent hoverIntentAt(const EditorApp& editor, const Vector2d& documentPoint,
                                              const MouseModifiers& modifiers) const;
-
-  /// First anchor of the active draft (the close-path target).
-  [[nodiscard]] const Vector2d& draftStartPoint() const { return startPoint_; }
 
   /// Whether the tool is currently appending to or point-editing a path.
   [[nodiscard]] bool isDrafting() const { return activePath_.has_value(); }
@@ -247,21 +255,49 @@ private:
     MoveOutHandle,     //!< Reshaping an existing anchor's outgoing handle.
   };
 
-  /// A draft with one empty subpath. The pen edits exactly one subpath at a time.
+  /// The selected `<path>`, read as an editable model with its placement in the document.
+  struct SelectedPath {
+    svg::SVGPathElement element;    //!< The selected element.
+    EditablePath path;              //!< Its path data as an editable model.
+    Transform2d documentFromLocal;  //!< Maps the path's coordinates into document space.
+  };
+
+  /// A draft with one empty subpath.
   [[nodiscard]] static EditablePath EmptyDraft();
   /// The drag that a point hit on \p part starts.
   [[nodiscard]] static DragMode DragModeFor(EditablePathPart part);
-  /// The draft's only subpath.
-  [[nodiscard]] EditableSubpath& contour() { return draft_.subpaths().front(); }
-  /// The draft's only subpath.
-  [[nodiscard]] const EditableSubpath& contour() const { return draft_.subpaths().front(); }
+  /// The subpath being drafted, or the one holding the point being edited.
+  [[nodiscard]] EditableSubpath& contour() { return draft_.subpaths()[activeSubpath_]; }
+  /// The subpath being drafted, or the one holding the point being edited.
+  [[nodiscard]] const EditableSubpath& contour() const { return draft_.subpaths()[activeSubpath_]; }
 
   /// The selected `<path>` as an editable model, or nullopt when the selection is not exactly one
-  /// path with exactly one subpath.
-  [[nodiscard]] std::optional<EditablePath> stateForSelectedPath(const EditorApp& editor) const;
+  /// path with parseable data and an invertible placement.
+  [[nodiscard]] std::optional<SelectedPath> stateForSelectedPath(const EditorApp& editor) const;
   /// Begin a self-contained point-edit session on the selected committed path.
-  void beginEditingSelectedPath(EditorApp& editor, const svg::SVGPathElement& pathElement,
-                                EditablePath path);
+  /// @param editor Editor state and mutation queue.
+  /// @param selected The selected path.
+  /// @param subpath Index of the subpath holding the edited point.
+  void beginEditingSelectedPath(EditorApp& editor, SelectedPath selected, std::size_t subpath);
+  /// Map the active path into document space with \p documentFromLocal.
+  void setDocumentFromLocal(const Transform2d& documentFromLocal);
+  /// \p documentPoint in the active path's coordinates.
+  [[nodiscard]] Vector2d toLocal(const Vector2d& documentPoint) const;
+  /// \p point, given in the active path's coordinates, in document space.
+  [[nodiscard]] Vector2d toDocument(const Vector2d& point) const;
+  /// Hit-test parameters for the active path.
+  [[nodiscard]] EditablePathHitParams draftHitParams(const MouseModifiers& modifiers) const;
+  /// Whether \p hit is the last anchor of the active subpath.
+  [[nodiscard]] bool isLastAnchorOfActiveSubpath(const EditablePointHit& hit) const;
+  /// Resolve a press while a path is being drafted or point-edited.
+  void pressOnDraft(EditorApp& editor, const Vector2d& documentPoint,
+                    const MouseModifiers& modifiers);
+  /// Resolve a press against the selected committed path. Returns false when the press missed it.
+  [[nodiscard]] bool pressOnSelectedPath(EditorApp& editor, SelectedPath selected,
+                                         const Vector2d& documentPoint,
+                                         const MouseModifiers& modifiers);
+  /// Split a segment of the draft at \p hit and start dragging the new anchor.
+  void insertAnchorAndDrag(EditorApp& editor, const EditableSegmentHit& hit);
   [[nodiscard]] Vector2d constrainedPoint(const Vector2d& documentPoint,
                                           const MouseModifiers& modifiers) const;
   [[nodiscard]] bool shouldCloseAt(const Vector2d& documentPoint,
@@ -272,7 +308,8 @@ private:
   [[nodiscard]] bool updateDraggedAnchor(const Vector2d& documentPoint, bool breakSymmetry,
                                          bool constrainAngle);
   void commitActivePathData(EditorApp& editor);
-  void appendLine(EditorApp& editor, const Vector2d& documentPoint);
+  /// Append a corner anchor at \p point, in the path's coordinates, to the active subpath.
+  void appendLine(EditorApp& editor, const Vector2d& point);
   /// Close the active contour at a click on the first anchor. Keeps the
   /// session alive so the held click can drag to shape the closing anchor's
   /// handles; mouse-up finalizes.
@@ -295,17 +332,30 @@ private:
 
   /// Record one `DocumentSource` undo entry spanning the entire pen session,
   /// then reset the draft. `editor.flushFrame()` is invoked so the recorded
-  /// "after" source includes the just-committed geometry. No-op when source
-  /// tracking is unavailable or nothing changed.
+  /// "after" source includes the just-committed geometry. Records nothing when source
+  /// tracking is unavailable, the session neither created nor wrote the path, or nothing changed.
   void finalize(EditorApp& editor);
 
+  /// End a session whose active subpath has fewer than two anchors, as described for
+  /// \ref removeLastAnchor.
+  void endShortDraft(EditorApp& editor);
+
+  /// Whether the active subpath can be committed as it is: it has a segment, or it is an existing
+  /// path's lone anchor that this session did not shorten.
+  [[nodiscard]] bool canCommitActiveSubpath() const;
+
   std::optional<svg::SVGPathElement> activePath_;
-  /// Anchors of the path being drafted or point-edited; always exactly one subpath.
+  /// Anchors of the path being drafted or point-edited, every subpath, in the path's coordinates.
   EditablePath draft_ = EmptyDraft();
-  /// Maps document space into the user space of the new path's parent, where its `d` is written.
-  /// Identity when point-editing an existing path.
-  Transform2d parentFromDocument_;
+  /// Index into `draft_` of the subpath being drafted or holding the edited point.
+  std::size_t activeSubpath_ = 0;
+  /// Maps the active path's coordinates into document space.
+  Transform2d documentFromLocal_;
+  /// Inverse of `documentFromLocal_`.
+  Transform2d localFromDocument_;
+  /// First anchor of the active subpath (the close target), in the path's coordinates.
   Vector2d startPoint_ = Vector2d::Zero();
+  /// Last placed anchor of the active subpath, in the path's coordinates.
   Vector2d currentPoint_ = Vector2d::Zero();
   mutable std::string activePathData_;
   mutable bool pathDataDirty_ = false;
@@ -317,7 +367,10 @@ private:
   bool pendingDragCommit_ = false;
   void appendPreviewSegment(PathBuilder& builder, const EditableAnchor& previous,
                             const EditableAnchor& current) const;
-  void appendPreviewClosingSegment(PathBuilder& builder) const;
+  void appendPreviewClosingSegment(PathBuilder& builder, const EditableSubpath& subpath) const;
+  /// Append \p subpath to the live preview. Returns false when the preview must be abandoned.
+  [[nodiscard]] bool appendPreviewSubpath(PathBuilder& builder,
+                                          const EditableSubpath& subpath) const;
   PenHoverIntent draftHoverIntent(const Vector2d& documentPoint, const MouseModifiers& modifiers,
                                   const EditablePathHitParams& hitParams) const;
 
@@ -364,6 +417,10 @@ private:
   /// True when this session created `activePath_` from scratch (vs. continuing
   /// a pre-existing selected path). Escape only deletes paths we created.
   bool sessionCreatedPath_ = false;
+  /// True once this session has written path data to the document.
+  bool sessionWrotePath_ = false;
+  /// Anchors the active subpath of an existing path had when the session began.
+  std::size_t sessionStartAnchorCount_ = 0;
 };
 
 }  // namespace donner::editor

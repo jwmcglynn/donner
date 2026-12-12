@@ -5,8 +5,8 @@
 constraint, resuming a selected open path from its end anchor) work. The Rectangle, Ellipse and
 Line tools (`ShapeTool`) create primitives by drag from one shared palette slot. The editable path model (M2,
 `EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
-it edits; the Pen tool still edits only single-subpath paths in document coordinates and cannot
-continue a path from its first anchor. Donner-level boolean path operations (M6,
+it edits, including paths with several subpaths and paths under any transform chain; the Pen tool
+cannot yet continue a path from its first anchor. Donner-level boolean path operations (M6,
 `PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus
 an SVG visual-regression corpus. The right-side Path Operations panel (M5) is partially wired
 (actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The
@@ -74,8 +74,7 @@ can use the same operation engine.
 ## Next Steps
 
 - Grow the checked-in `PathOps` corpus with minimized real-world artwork cases.
-- Let the Pen tool edit multi-subpath and transformed paths through `EditablePath`, and continue a
-  selected open path from its first anchor.
+- Let the Pen tool continue a selected open path from its first anchor.
 - Add arrange controls next to the Path Operations panel.
 
 ## Implementation Plan
@@ -381,6 +380,7 @@ struct EditableAnchor {
 struct EditableSubpath {
   std::vector<EditableAnchor> anchors;
   bool closed = false;
+  std::optional<EditableSubpathSource> source;  // Authored text, for byte-stable output.
 };
 
 class EditablePath {
@@ -403,6 +403,16 @@ anchor folds into a bare `Z` the same way. A closed subpath of two anchors stays
 one-segment loop keeps its curve. Corner or smooth is derived from the handles rather than
 stored; handle coupling modes (Symmetric, Aligned, Independent) are not yet part of the model.
 
+A path holds any number of subpaths, open or closed. When `d` has more than one subpath, parsing
+keeps each subpath's authored text alongside the anchors it parsed to. Serializing reuses that text
+for every subpath whose anchors are exactly unchanged, so editing one subpath leaves the others byte
+for byte as authored. Consecutive authored pieces are joined exactly as written, and a single space
+sets a rewritten piece apart from its neighbors; every piece starts with a moveto, so no other
+separator is needed. A subpath that starts with a relative `m` reuses its text only
+while the previous subpath still ends where it did; otherwise it serializes canonically, which
+keeps it in place when an earlier subpath's end point moves or an earlier subpath is removed. A
+single-subpath path always serializes in canonical form.
+
 Hit tests take a document-from-local transform plus a screen-pixel tolerance and the current
 pixels-per-document-unit, so a path under any transform chain can be hit tested in document space.
 Edits change only the model, never the document: insert an anchor on a segment (shape-preserving de
@@ -423,7 +433,14 @@ Core behaviors:
 - Click-drag while drafting: add a cubic anchor and set its outgoing control handle.
 - Click near the first anchor: close the path by adding `Z`.
 - Press Escape/Enter: finish the active path without closing it.
-- Press Backspace/Delete while drafting: remove the last anchor.
+- Press Backspace/Delete while drafting: remove the last anchor. Removing the only anchor of a path
+  the session created discards it. On a resumed existing path, removing the last anchor of the
+  active subpath, or pressing Escape after the session shortened it to one anchor, ends the session
+  with its edits kept as one undo step: the one-anchor subpath is dropped when the path has other
+  subpaths, and otherwise the path keeps that anchor, because the pen never deletes an element it
+  did not create. A subpath that was a lone anchor before the session is never dropped by finishing
+  it. Finishing a session that changed nothing leaves the text as authored and records no undo
+  step.
 - Click an endpoint of a selected unclosed path: enter append mode from that endpoint.
 - Click the last anchor of the active path: clear that anchor's control handles and convert it to a
   corner point.
@@ -441,7 +458,9 @@ committed — its anchors and control points are live hit targets:
   anchor wins ties.
 - Drag a control point: reshapes that handle. If the anchor is currently smooth (its handles are
   collinear), the opposite handle rotates to stay collinear while preserving its own length
-  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves.
+  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves. Coupling
+  works in the path's own coordinates, so under a non-uniform scale or skew the opposite handle
+  stays collinear on screen while its on-screen length can change.
 - Alt/Option-drag a control point: moves only the grabbed handle regardless of smoothness
   (independent coupling).
 - Shift-drag a control point: constrains the handle direction to 45-degree increments around its
@@ -459,6 +478,16 @@ committed — its anchors and control points are live hit targets:
 - Point edits on a committed selected path form a self-contained session: mouse-down loads the
   path's anchors, the drag commits live `d` updates, and mouse-up finalizes exactly one undoable
   command. Point edits during a draft fold into the draft's single undo entry as usual.
+- Transforms: the tool works in the selected element's local coordinates and maps through its
+  document-from-local transform (the element's own `transform` composed with every ancestor's).
+  Anchor, handle and segment hit tests, inserted anchors, anchor moves, handle drags and resumed
+  drafting all land under the pointer whatever rotation, skew or non-uniform scale that chain
+  holds. Hit radii stay in screen pixels, Shift constraints are measured in document space so their
+  angles match the screen, and the live preview and point chrome are drawn through the same
+  transform. A path whose transform chain is not invertible is not editable with the pen.
+- Compound paths: selecting a path with several subpaths shows and edits all of them. A press hits
+  whichever subpath is under the pointer; an anchor or handle drag rewrites only that subpath, and
+  a click on the open end of any subpath resumes drafting from that subpath.
 
 Append mode should support both open endpoints. If the user starts from the first point, the editor
 prepends anchors and reverses segment orientation only as needed to keep serialization simple. The
@@ -589,6 +618,15 @@ element provides paint style and insertion position. The original selected eleme
 the command, not hidden. Because PathOps classifies geometry in document space, the editor must
 convert the result path back into the insertion parent's local coordinate system before serializing
 `d`; this applies to transformed groups and root `viewBox` transforms.
+
+### Fill Rule
+
+When the selection is a single `<path>` whose data has more than one subpath, the inspector shows a
+Fill section with two icon buttons, nonzero and even-odd, with the current computed `fill-rule`
+highlighted. Clicking the other rule writes `fill-rule` to the element's style through the same
+selection style path the stroke controls use, as one undo step. The icons are SVG assets rendered
+by Donner that use the real `fill-rule` property on the same nested-square artwork. The section is
+hidden for single-subpath paths and other elements, where the rule rarely changes the result.
 
 The Arrange section sits near Path Operations because both affect selected geometry. It is also a
 compact icon-button list with tooltips, not text buttons:
@@ -816,7 +854,13 @@ target as the backend grows.
 - `//donner/editor/tests:render_pane_presenter_tests`: toolbar layout, centered placement, icon
   hit-testing, hover/active states, and no overlap with render content at small pane sizes.
 - `//donner/editor/tests:sidebar_presenter_tests`: Path Operations and Arrange section visibility,
-  icon-only buttons, tooltip labels, disabled reasons, and shortcut hints.
+  icon-only buttons, tooltip labels, disabled reasons, and shortcut hints; fill-rule button
+  visibility for compound paths, the written style, and one undo step per change.
+- `//donner/editor/tests:pen_tool_tests`: pen editing under a rotated, non-uniformly scaled element
+  inside a rotated, non-uniformly scaled group (anchor drag, handle drag, segment insert, hover
+  intent, resumed drafting), and compound-path editing that keeps untouched subpaths byte-stable.
+- `//donner/editor/tests:editable_path_tests`: multi-subpath round trips for open and closed
+  subpaths of lines and cubics, and subpath-local edits with relative move-to handling.
 - `//donner/editor/tests:editor_app_tests`: path operation command routing, arrange command routing,
   multi-selection order preservation, primary-element preservation, unsupported arrange scopes, undo,
   and source writeback.
