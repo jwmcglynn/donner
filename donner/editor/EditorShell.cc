@@ -2344,13 +2344,13 @@ void EditorShell::applyReplayPointerPress(const EditorShellDocumentReplayInput& 
   lastPostedScreenPoint_.reset();
   if (Tool* tool = genericPointerTool()) {
     lastToolDragInput_.reset();
-    applyHeldBackSourceTextBeforeDrawing();
+    settleDocumentBeforeDrawing();
     tool->onMouseDown(app_, input.documentPoint, input.modifiers);
     toolDragReplayDriven_ = tool->hasActiveDrag();
     flashRefusedInsertion(tool->hasActiveDrag());
     flushQueuedMutationAndRefreshOverlay();
   } else if (activeTool_ == ToolId::Pen) {
-    applyHeldBackSourceTextBeforeDrawing();
+    settleDocumentBeforeDrawing();
     penTool_.onMouseDown(app_, input.documentPoint, input.modifiers);
     flashRefusedPenInsertion(input.modifiers);
     flushQueuedMutationAndRefreshOverlay();
@@ -6156,7 +6156,7 @@ void EditorShell::dispatchBufferedToolPress(bool selectToolActive, bool penToolA
       }
     }
   } else if (penToolActive) {
-    applyHeldBackSourceTextBeforeDrawing();
+    settleDocumentBeforeDrawing();
     penTool_.onMouseDown(app_, pendingClick.documentPoint, pendingClick.modifiers);
     flashRefusedPenInsertion(pendingClick.modifiers);
     if (!leftMouseDown && penTool_.isDraggingAnchor()) {
@@ -6455,7 +6455,7 @@ void EditorShell::dispatchGenericToolPress(Tool& tool, const PendingClick& click
                                            bool leftMouseDown) {
   lastToolDragInput_.reset();
   toolDragReplayDriven_ = false;
-  applyHeldBackSourceTextBeforeDrawing();
+  settleDocumentBeforeDrawing();
   tool.onMouseDown(app_, click.documentPoint, click.modifiers);
   flashRefusedInsertion(tool.hasActiveDrag());
   if (!leftMouseDown && tool.hasActiveDrag()) {
@@ -6473,7 +6473,9 @@ void EditorShell::flashRefusedInsertion(bool toolStarted) {
   window_.wakeEventLoop();
 }
 
-void EditorShell::applyHeldBackSourceTextBeforeDrawing() {
+void EditorShell::settleDocumentBeforeDrawing() {
+  // The gesture goes first, so neither the text edit nor the drawing merges into it.
+  app_.recordOpenUndoGestureBeforeDrawing();
   if (!textEditor_.isTextChanged() && !documentSyncController_.hasPendingSourceTextSync()) {
     return;
   }

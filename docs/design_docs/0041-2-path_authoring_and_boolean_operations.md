@@ -346,9 +346,10 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   would record an undo step and clear the redo history. Cut also finishes drafts first. An open
   undo gesture, such as a held paint popup slider, is recorded before the draft is finished, as a
   plain undo records it, so the draft's step stays separate from the gesture's.
-  A press of a drawing tool first applies source-pane text that the typing throttle still holds
-  back, so the drawing's undo step starts after the text edit and the edit's reparse does not end
-  the drawing.
+  A press of a drawing tool first records an open undo gesture, such as a paint popup slider
+  whose end still waits for the renderer, and then applies source-pane text that the typing
+  throttle still holds back, so the drawing's undo step starts after both and the text edit's
+  reparse does not end the drawing.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.

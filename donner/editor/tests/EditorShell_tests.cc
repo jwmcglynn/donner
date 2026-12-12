@@ -12753,6 +12753,89 @@ TEST(EditorShellTest, PenPathAppliesHeldBackSourceTextFirst) {
   EXPECT_THAT(source, testing::Not(testing::HasSubstr("<path")));
 }
 
+/// Open an undo gesture holding one applied fill edit on #target, as a paint popup slider leaves
+/// it when the slider is released while the renderer is busy and its end waits for an idle frame.
+void OpenDeferredPaintGesture(gui::EditorWindow& window, EditorShell& shell) {
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  app.setSelection(*target);
+  app.beginUndoGesture("Fill color");
+  ASSERT_TRUE(app.setStylePropertyOnSelection("fill", "#00aa00"));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_TRUE(app.undoGestureOpen());
+}
+
+/// Whether #target carries the fill the deferred paint gesture applied.
+bool TargetHasGestureFill(EditorApp& app) {
+  const auto target = app.document().document().querySelector("#target");
+  const auto style = target.has_value() ? target->getAttribute("style") : std::nullopt;
+  return style.has_value() && std::string(*style).find("#00aa00") != std::string::npos;
+}
+
+/// Undo once with the shortcut and settle.
+void UndoOnce(gui::EditorWindow& window, EditorShell& shell) {
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+}
+
+// A shape drawn while a paint gesture's end is still deferred gets its own undo step: the press
+// records the gesture first, so one undo removes only the shape.
+TEST(EditorShellTest, ShapeDragDuringADeferredPaintGestureIsItsOwnUndoStep) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(OpenDeferredPaintGesture(window, shell));
+
+  BeginReplayedRectangleDrag(shell);
+  EXPECT_FALSE(app.undoGestureOpen());
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr(R"( height="30")"));
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr(R"( height="30")")));
+  EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
+  UndoOnce(window, shell);
+  EXPECT_FALSE(TargetHasGestureFill(app));
+}
+
+// The same for a pen path started while a paint gesture's end is deferred.
+TEST(EditorShellTest, PenPathDuringADeferredPaintGestureIsItsOwnUndoStep) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(OpenDeferredPaintGesture(window, shell));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  for (const Vector2d& point : {Vector2d(60, 20), Vector2d(100, 50)}) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  }
+  EXPECT_FALSE(app.undoGestureOpen());
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  RunIdleFramesToQuiescence(window, shell, 2);
+  ASSERT_THAT(std::string(app.document().document().source()), testing::HasSubstr("<path"));
+
+  UndoOnce(window, shell);
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::Not(testing::HasSubstr("<path")));
+  EXPECT_TRUE(TargetHasGestureFill(app)) << "the paint change is a separate step";
+  UndoOnce(window, shell);
+  EXPECT_FALSE(TargetHasGestureFill(app));
+}
+
 /// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
 void ShapeCanvasFrame(gui::EditorWindow& window, EditorShell& shell, const Vector2d& documentPoint,
                       bool down) {

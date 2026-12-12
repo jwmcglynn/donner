@@ -729,6 +729,12 @@ public:
   /// changed since \ref beginUndoGesture. No-op when no gesture is open.
   void endUndoGesture();
 
+  /// Record the open undo gesture's single entry now, applying queued edits first and waiting for
+  /// the document if the renderer holds it. A drawing tool calls this before its press, so a
+  /// gesture whose end is still deferred never takes the drawing's edits. No-op when no gesture
+  /// is open.
+  void recordOpenUndoGestureBeforeDrawing();
+
   /**
    * Rename the open undo gesture, for a gesture whose outcome changes before it ends, such as a
    * drag that ends by removing what it moved. No-op when no gesture is open.

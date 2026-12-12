@@ -3321,6 +3321,16 @@ void EditorApp::recordOpenUndoGesture() {
   consumePendingDocumentSourceUndo();
 }
 
+void EditorApp::recordOpenUndoGestureBeforeDrawing() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  if (document_.hasPendingMutations()) {
+    (void)flushFrame();
+  }
+  recordOpenUndoGesture();
+}
+
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
   // Record an open gesture first, as undo() would, so the draft's edits never merge into it.
   recordOpenUndoGesture();
