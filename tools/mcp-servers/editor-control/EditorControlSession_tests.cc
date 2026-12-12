@@ -3016,6 +3016,33 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       << afterRedo.dump(2);
 }
 
+TEST(EditorControlSessionTest, CollapsedPaneReportsSelectionWithoutRequestingARender) {
+  const auto path = TestTempDir() / "collapsed_pane.rnr";
+  repro::ReproFile replay;
+  replay.metadata.svgPath = "collapsed.svg";
+  replay.metadata.svgSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect id="target" width="100" height="100"/>
+      </svg>)svg";
+  auto& frame = replay.frames.emplace_back();
+  frame.viewport = repro::ReproViewport{.viewBoxW = 100.0, .viewBoxH = 100.0};
+  frame.mouseDocX = 50.0;
+  frame.mouseDocY = 50.0;
+  frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+  ASSERT_TRUE(repro::WriteReproFile(path, replay));
+
+  EditorControlSession session;
+  const auto result = session.handleToolCall(
+      "replay_rnr", json{{"rnr_path", path.string()}, {"simulate_editor_shell_frame_loop", true}});
+  ASSERT_FALSE(result.isError) << result.body.dump(2);
+  const auto& reported = result.body.at("frames").at(0);
+  EXPECT_EQ(reported.at("pre_input_render_requested"), false);
+  EXPECT_EQ(reported.at("post_input_render_requested"), false);
+  EXPECT_EQ(reported.at("selection").at("id"), "target");
+  EXPECT_EQ(result.body.at("final_selection"), reported.at("selection"));
+}
+
 TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragWriteback) {
   const std::filesystem::path rnrPath = TestTempDir() / "shell_loop_style_and_drag.rnr";
   repro::ReproFile replay;
@@ -3063,7 +3090,9 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   RenderWorker& worker = EditorControlSessionTestAccess::renderWorker(session);
   // INVARIANT: Keep even a completed result pending through the first 60 Hz input interval
   // so a descheduled test thread cannot miss the cancellation path.
-  worker.setReplayResultHoldFramesForTesting(32);
+  if (worker.mode() == RenderThreadMode::Dedicated) {
+    worker.setReplayResultHoldFramesForTesting(32);
+  }
   worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
   worker.setReplayRenderDelayIgnoresCancellationForTesting(true);
   const ToolCallResult result =
