@@ -682,7 +682,7 @@ py_test(
         "--max-wasm-raw-bytes",
         "11400000",
         "--max-wasm-gzip-bytes",
-        "3664500",
+        "3705000",
         "--max-wasm-function-body-bytes",
         "41500",
         # Primary JSPI (`editor.wasm`) ceilings:

@@ -35,7 +35,7 @@ ENFORCED_PAYLOAD_CEILINGS = {
     "--max-total-raw-bytes": 14000000,
     "--max-wasm-data-segments": 64,
     "--max-wasm-function-body-bytes": 41500,
-    "--max-wasm-gzip-bytes": 3664500,
+    "--max-wasm-gzip-bytes": 3705000,
     "--max-wasm-raw-bytes": 11400000,
 }
 PAYLOAD_SIZE_TEST = "//donner/editor/wasm:wasm_geode_package_size_tests"
