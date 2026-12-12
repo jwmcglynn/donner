@@ -3,14 +3,21 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <functional>
+#include <future>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -386,6 +393,207 @@ TEST_F(PaintServerEditingTest, SharingRuleReferenceCycleIsReadOnly) {
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
   app_.flushFrame();
   EXPECT_EQ(source(), before);
+}
+
+TEST_F(PaintServerEditingTest, MakeLocalCopyForksACycleIntoAnEditableGradient) {
+  load(Document(R"svg(<defs><linearGradient id="g" href="#h">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="h" href="#g"/></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  const std::string after =
+      applyWithUndoRoundTrip([&] { return MakeLocalGradientCopy(app_, PaintProperty::Fill); });
+
+  // The copy is flat and self-contained; the cycle stays, since users are unknown.
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  EXPECT_EQ(CountOccurrences(after, "<stop"), 4u);
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
+  EXPECT_THAT(find("h"), Ne(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(40, 40), "local_copy_of_cycle");
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::Applied);
+}
+
+TEST_F(PaintServerEditingTest, MakeLocalCopyFlattensTheLocalPartOfAnExternalChain) {
+  load(Document(R"svg(<defs><linearGradient id="g" href="other.svg#base">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::ExternalReference));
+
+  applyWithUndoRoundTrip([&] { return MakeLocalGradientCopy(app_, PaintProperty::Fill); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  // The original lost its only user and is removed in the same undo entry.
+  EXPECT_THAT(find("g"), Eq(std::nullopt));
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+}
+
+TEST_F(PaintServerEditingTest, MakeLocalCopyRefusesOtherReadOnlyReasonsAndEditablePaint) {
+  load(Document(R"svg(<style>#important { fill: red !important }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="important" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="plain" x="50" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="external" y="45" width="10" height="10" )svg"
+                R"svg(fill="url(other.svg#g)"/>)svg"));
+  const std::string before = source();
+  select({"important"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
+  select({"plain"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::InvalidRequest);
+  // A paint that names another document directly has no local gradient to copy.
+  select({"external"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
+  (void)app_.flushFrame();
+  EXPECT_EQ(source(), before);
+}
+
+// The live editor keeps its document in ConcurrentDom once rendering starts, where element reads
+// need a document access scope. Every entry point takes its own.
+TEST_F(PaintServerEditingTest, OperationsReadTheDocumentUnderConcurrentDom) {
+  load(Document(R"svg(<rect id="a" width="40" height="40" fill="green"/>)svg"));
+  select({"a"});
+  app_.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::Solid);
+  EXPECT_EQ(DescribeSelectionPaint(app_, PaintProperty::Fill).paint.kind, PaintKind::Solid);
+  EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
+            PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  const SelectionPaintDescription linear = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  EXPECT_EQ(linear.paint.kind, PaintKind::LinearGradient);
+  ASSERT_THAT(linear.gradient, Ne(std::nullopt));
+  EXPECT_EQ(linear.gradient->stops.size(), 2u);
+  EXPECT_EQ(AddGradientStop(app_, PaintProperty::Fill, 0.5), PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_THAT(source(), HasSubstr(R"svg(offset="0.5")svg"));
+}
+
+/// Run \p operation on its own thread while another thread holds read access to \p document, as
+/// the render worker does. The reader holds its access until this function releases it, which it
+/// does only after the operation is seen waiting for write access: a read probe that never waits
+/// is refused while a writer waits. Returns whether the operation had not returned before the
+/// release, so it met the reader and waited for it.
+bool RunWhileAnotherThreadReads(svg::SVGDocument& document,
+                                const std::function<void()>& operation) {
+  std::promise<void> readerHoldsAccess;
+  std::promise<void> releaseReader;
+  std::thread reader([&] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    readerHoldsAccess.set_value();
+    releaseReader.get_future().wait();
+  });
+  readerHoldsAccess.get_future().wait();
+
+  std::atomic<bool> operationReturned = false;
+  std::thread writer([&] {
+    operation();
+    operationReturned = true;
+  });
+  const std::optional<bool> writerWaits =
+      donner::tests::PollForResult([&]() -> std::optional<bool> {
+        if (operationReturned) {
+          return false;
+        }
+        return document.tryReadAccess().has_value() ? std::nullopt : std::optional<bool>(true);
+      });
+  const bool waitedForReader = writerWaits.value_or(false) && !operationReturned;
+  releaseReader.set_value();
+  reader.join();
+  writer.join();
+  return waitedForReader;
+}
+
+// A paint edit that meets another reader waits for it instead of upgrading its own read access,
+// which a second reader makes impossible.
+TEST_F(PaintServerEditingTest, OperationsWaitForAReaderOnAnotherThread) {
+  load(Document(R"svg(<defs><linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+                R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="green"/>)svg"));
+  select({"a"});
+  svg::SVGDocument& document = app_.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  SelectionPaintDescription description;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { description = DescribeSelectionPaint(app_, PaintProperty::Fill); }));
+  ASSERT_THAT(description.gradient, Ne(std::nullopt));
+  EXPECT_EQ(description.gradient->stops.size(), 2u);
+
+  TargetPaint paint;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { paint = ClassifySelectionPaint(app_, PaintProperty::Fill); }));
+  EXPECT_EQ(paint.kind, PaintKind::LinearGradient);
+
+  PaintEditResult added = PaintEditResult::InvalidRequest;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { added = AddGradientStop(app_, PaintProperty::Fill, 0.5); }));
+  EXPECT_EQ(added, PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+
+  select({"b"});
+  PaintEditResult created = PaintEditResult::InvalidRequest;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(document, [&] {
+    created = SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient);
+  }));
+  EXPECT_EQ(created, PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_THAT(source(), HasSubstr(R"svg(id="b-fill")svg"));
+}
+
+TEST_F(PaintServerEditingTest, DescribeSelectionPaintResolvesTemplatesAndUnits) {
+  load(Document(
+      R"svg(<defs><linearGradient id="base" x2="50%" spreadMethod="reflect">)svg"
+      R"svg(<stop offset="0.25" stop-color="red" stop-opacity="0.5"/>)svg"
+      R"svg(<stop offset="0.1" stop-color="rgba(0, 0, 255, 0.5)"/></linearGradient>)svg"
+      R"svg(<linearGradient id="g" href="#base" y2="1"/>)svg"
+      R"svg(<radialGradient id="r" gradientUnits="userSpaceOnUse" cx="10" cy="20" r="5" fx="12"/>)svg"
+      R"svg(<radialGradient id="viewport" gradientUnits="userSpaceOnUse"/></defs>)svg"
+      R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#r)"/>)svg"
+      R"svg(<rect id="c" y="45" width="10" height="10" fill="url(#viewport)"/>)svg"));
+
+  select({"a", "b"});
+  const SelectionPaintDescription mixed = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  EXPECT_EQ(mixed.paint.kind, PaintKind::Mixed);
+  ASSERT_THAT(mixed.gradient, Ne(std::nullopt));
+  const GradientDescription& linear = *mixed.gradient;
+  EXPECT_EQ(linear.gradient, element("g"));
+  EXPECT_FALSE(linear.radial);
+  EXPECT_EQ(linear.units, svg::GradientUnits::ObjectBoundingBox);
+  EXPECT_EQ(linear.spreadMethod, svg::GradientSpreadMethod::Reflect);
+  EXPECT_THAT(linear.linearEndpoints,
+              Optional(Eq(std::make_pair(Vector2d(0.0, 0.0), Vector2d(0.5, 1.0)))));
+  ASSERT_EQ(linear.stops.size(), 2u);
+  EXPECT_EQ(linear.stops[0].offset, 0.25);
+  EXPECT_EQ(linear.stops[0].color, css::RGBA(0xFF, 0x00, 0x00, 0xFF));
+  EXPECT_EQ(linear.stops[0].opacity, 0.5);
+  // Offsets never decrease, and a translucent color keeps its alpha.
+  EXPECT_EQ(linear.stops[1].offset, 0.25);
+  EXPECT_EQ(linear.stops[1].color.a, 0x80);
+
+  select({"b"});
+  const SelectionPaintDescription radial = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  ASSERT_THAT(radial.gradient, Ne(std::nullopt));
+  EXPECT_TRUE(radial.gradient->radial);
+  ASSERT_THAT(radial.gradient->radialGeometry, Ne(std::nullopt));
+  EXPECT_EQ(radial.gradient->radialGeometry->center, Vector2d(10.0, 20.0));
+  EXPECT_EQ(radial.gradient->radialGeometry->radius, 5.0);
+  EXPECT_THAT(radial.gradient->radialGeometry->focal, Optional(Vector2d(12.0, 20.0)));
+
+  // User-space percentages depend on the viewport, so they have no number in gradient units.
+  select({"c"});
+  const SelectionPaintDescription viewport = DescribeSelectionPaint(app_, PaintProperty::Fill);
+  ASSERT_THAT(viewport.gradient, Ne(std::nullopt));
+  EXPECT_EQ(viewport.gradient->radialGeometry, std::nullopt);
 }
 
 TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
@@ -769,6 +977,26 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedRulesKeepSolidPaintEditable) {
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient),
             PaintEditResult::ReadOnly);
   EXPECT_FALSE(app_.flushFrame());
+}
+
+// A local copy needs a new id, and an imported rule the query cannot see may already name it.
+TEST_F(PaintServerEditingTest, SharingRuleImportedRulesRefuseALocalCopy) {
+  // The imported rule paints `b` with `a-fill`, the id a copy for `a` would take, or green.
+  load(Document(
+      R"svg(<style>@import url("data:text/css,.p%7Bfill:url(%23a-fill)%20green%7D");</style>)svg"
+      R"svg(<defs><linearGradient id="g">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs>)svg"
+      R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"));
+  const svg::RendererBitmap before = render();
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
+  app_.flushFrame();
+  EXPECT_THAT(find("a-fill"), Eq(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_fallback");
 }
 
 TEST_F(PaintServerEditingTest, StylesheetSourceEditKeepsRulesVisibleToTheUsersQuery) {
@@ -1278,6 +1506,38 @@ TEST_F(PaintServerEditingTest, RequestsWithoutSelectionOrGradientAreRejected) {
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::Solid), PaintEditResult::NoChange);
   EXPECT_FALSE(app_.flushFrame());
   EXPECT_EQ(app_.undoTimeline().entryCount(), 0u);
+}
+
+// Stop offsets are floats in the document; they are written and described as the short decimal
+// they read back as, not as the float's binary expansion.
+TEST_F(PaintServerEditingTest, StopOffsetsAreWrittenAndDescribedAsShortDecimals) {
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
+      R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+      R"svg(<stop offset="0.8" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
+      R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
+  select({"a"});
+  ASSERT_EQ(ReverseGradient(app_, PaintProperty::Fill), PaintEditResult::Applied);
+  app_.flushFrame();
+  EXPECT_THAT(source(), HasSubstr(R"svg(<stop offset="0.2" stop-color="green"/>)svg"));
+  ASSERT_EQ(MoveGradientStop(app_, PaintProperty::Fill, 1, 0.3), PaintEditResult::Applied);
+  app_.flushFrame();
+  const std::optional<GradientDescription> gradient =
+      DescribeSelectionPaint(app_, PaintProperty::Fill).gradient;
+  ASSERT_THAT(gradient, Ne(std::nullopt));
+  EXPECT_EQ(gradient->stops[1].offset, 0.3);
+}
+
+// A position that reads back as the stop's offset, such as a float control's 0.3, is no change.
+TEST_F(PaintServerEditingTest, MovingAStopToTheOffsetItHasIsNoChange) {
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
+      R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+      R"svg(<stop offset="0.3" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
+      R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
+  select({"a"});
+  EXPECT_EQ(MoveGradientStop(app_, PaintProperty::Fill, 1, static_cast<double>(0.3f)),
+            PaintEditResult::NoChange);
 }
 
 }  // namespace

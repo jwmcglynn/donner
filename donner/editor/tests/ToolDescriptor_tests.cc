@@ -163,7 +163,7 @@ TEST(ToolDescriptor, EveryToolbarIconBelongsToExactlyOneTool) {
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
     icons.push_back(descriptor.icon);
   }
-  EXPECT_THAT(icons, testing::UnorderedElementsAreArray(kToolbarIcons));
+  EXPECT_THAT(icons, testing::UnorderedElementsAreArray(kToolIcons));
 }
 
 }  // namespace

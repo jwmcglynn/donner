@@ -654,7 +654,9 @@ enum class BrowserManagedFrame : std::uint32_t { Driven, Event, Proxied };
 // clang-format off
 EM_JS(void, ScheduleBrowserManagedFrame, (unsigned int generation, unsigned int kind), {
   setTimeout(() => {
-    Promise.resolve(_donner_browser_managed_frame(generation, kind)).catch(abort);
+    Promise.resolve(_donner_browser_managed_frame(generation, kind)).catch(function(err) {
+      abort("frame-driver.managed-frame: " + (err && err.stack ? err.stack : err));
+    });
   }, 0);
 });
 
@@ -666,7 +668,9 @@ EM_JS(void, StartBrowserManagedFrameDriver, (unsigned int generation, int useRaf
     // The next tick cannot enter the editor before the current Wasm promise settles.
     Promise.resolve(_donner_browser_managed_frame(generation, 0)).then((active) => {
       if (active) schedule(tick);
-    }).catch(abort);
+    }).catch(function(err) {
+      abort("frame-driver.managed-frame: " + (err && err.stack ? err.stack : err));
+    });
   };
   schedule(tick);
 });

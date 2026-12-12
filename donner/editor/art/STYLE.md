@@ -1,7 +1,8 @@
 # Editor SVG art style spec (W6)
 
 One family of SVG art, rendered by Donner itself, covering the editor's OS
-cursors and toolbar tool icons. Cursors rasterize through the
+cursors, toolbar tool icons and the paint type icons of the fill and stroke
+popup. Cursors rasterize through the
 `RotateCursorSet` pipeline (Donner render at 4x, box downsample, GLFW cursor
 with a hotspot). Toolbar icons preserve authored colors through
 `RenderEmbeddedSvgArtwork` and rasterize at 80 px for exact downsampling to
@@ -68,6 +69,8 @@ spec is what makes the two suites read as a set.
    `EditorCursor` value in `EditorCursor.h`, and a case in `RotateCursorSet.cc`
    (hotspot table + render dispatch). The completeness test iterates the enum,
    so a new cursor without art fails the build.
-3. Icons: add a `ToolbarIcon` value in `ToolbarIcon.h` and a case in
-   `ToolbarIconSet.cc` (SVG map). The registry-coverage test iterates the enum.
-   A tool's icon is named by its row in the tool table (`ToolDescriptor.h`).
+3. Icons: add a `ToolbarIcon` value in `ToolbarIcon.h`, list it in
+   `kToolbarIcons` (and `kToolIcons` for a tool), and add cases in
+   `ToolbarIconSet.cc` (SVG map and texture key). The registry-coverage test
+   iterates the enum. A tool's icon is named by its row in the tool table
+   (`ToolDescriptor.h`).

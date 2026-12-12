@@ -40,7 +40,6 @@
 #include "donner/base/MemoryAttribution.h"
 #include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
-#include "donner/css/parser/ColorParser.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
@@ -1114,17 +1113,11 @@ std::string ColorToSvgAttribute(const css::RGBA& color) {
 }
 
 std::optional<css::RGBA> ParseColorAttribute(std::string_view value) {
-  auto parsed = css::parser::ColorParser::ParseString(value);
-  if (parsed.hasError() || !parsed.hasResult()) {
+  const std::optional<css::Color> color = ParseAuthoredColor(value);
+  if (!color.has_value()) {
     return std::nullopt;
   }
-
-  const css::Color color = parsed.result();
-  if (color.isCurrentColor()) {
-    return css::RGBA::RGB(0, 0, 0);
-  }
-
-  return color.asRGBA();
+  return color->isCurrentColor() ? css::RGBA::RGB(0, 0, 0) : color->asRGBA();
 }
 
 css::RGBA CurrentColorForElement(const svg::SVGElement& element) {
@@ -1738,6 +1731,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
       sampleThumbnailTextures_(UiGeodeDevice(window)),
       fontPreviewTextures_(UiGeodeDevice(window)),
       toolbarIconTextures_(UiGeodeDevice(window)),
+      gradientRampTextures_(UiGeodeDevice(window)),
       layerThumbnailRenderer_(CreateSerialRenderer(UiGeodeDevice(window))),
       fontCatalog_(),
 #ifdef __EMSCRIPTEN__
@@ -5238,6 +5232,7 @@ void EditorShell::handleToolShortcuts(bool sourcePaneFocused, bool anyPopupOpen,
   if (sourcePaneFocused || anyPopupOpen || commandDown || ImGui::GetIO().KeyAlt) {
     return;
   }
+  handlePaintShortcuts();
   for (const ToolDescriptor& descriptor : kToolDescriptors) {
     if (ImGui::IsKeyPressed(ToolShortcutKey(descriptor.shortcut), /*repeat=*/false)) {
       activateTool(descriptor.id);
@@ -5565,7 +5560,10 @@ void EditorShell::swapToolbarPaint(const ToolbarPaintState& paintState, bool can
 
 void EditorShell::setActivePaintNone() {
   const bool fillIsActive = activePaintTarget_ == PaintTarget::Fill;
-  const std::string_view attrName = fillIsActive ? "fill" : "stroke";
+  if (app_.hasSelection() && !clearSelectionPaint(fillIsActive)) {
+    window_.wakeEventLoop();
+    return;
+  }
   if (fillIsActive) {
     app_.setActiveFill("none");
   } else {
@@ -5576,17 +5574,31 @@ void EditorShell::setActivePaintNone() {
         fillIsActive ? toolbarPaintSnapshot_->fill : toolbarPaintSnapshot_->stroke;
     slot = ToolbarPaintSlotStateForActiveAttribute("none");
   }
-  if (app_.hasSelection()) {
-    const std::string sourceBefore(app_.document().document().source());
-    if (app_.setStylePropertyOnSelection(attrName, "none")) {
-      app_.recordDocumentSourceUndoOnNextFlush(
-          fillIsActive ? "Set fill to none" : "Set stroke to none", app_.selectedElements().front(),
-          sourceBefore, /*preserveSelection=*/true);
-      flushQueuedMutationAndRefreshOverlay();
-      return;
-    }
-  }
   window_.wakeEventLoop();
+}
+
+bool EditorShell::clearSelectionPaint(bool fill) {
+  std::string label = fill ? "Set fill to none" : "Set stroke to none";
+  if (app_.document().hasPendingMutations()) {
+    // Queued edits are not applied yet, so the paint cannot be classified; set the style directly.
+    std::string sourceBefore(app_.document().document().source());
+    if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
+      app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
+                                               std::move(sourceBefore),
+                                               /*preserveSelection=*/true);
+      flushQueuedMutationAndRefreshOverlay();
+    }
+    return true;
+  }
+  // Through the paint editing module, so a gradient that loses its last user is removed.
+  app_.beginUndoGesture(std::move(label));
+  const PaintEditResult result =
+      SetPaintType(app_, fill ? PaintProperty::Fill : PaintProperty::Stroke, PaintKind::None);
+  app_.endUndoGesture();
+  if (result == PaintEditResult::Applied) {
+    flushQueuedMutationAndRefreshOverlay();
+  }
+  return result == PaintEditResult::Applied || result == PaintEditResult::NoChange;
 }
 
 void EditorShell::revealToolbarPaintChipSource(const ToolbarPaintSlotState& slot) {
@@ -5655,9 +5667,9 @@ void EditorShell::showFillStrokeWidgetTooltip(FillStrokeWidgetRegion region,
     return;
   }
   switch (region) {
-    case FillStrokeWidgetRegion::Swap: ImGui::SetTooltip("Swap fill and stroke"); break;
+    case FillStrokeWidgetRegion::Swap: ImGui::SetTooltip("Swap fill and stroke (Shift+X)"); break;
     case FillStrokeWidgetRegion::SetNone:
-      ImGui::SetTooltip("Set active %s to none",
+      ImGui::SetTooltip("Set active %s to none (/)",
                         activePaintTarget_ == PaintTarget::Fill ? "fill" : "stroke");
       break;
     case FillStrokeWidgetRegion::FillChip:
@@ -5678,41 +5690,19 @@ void EditorShell::showFillStrokeWidgetTooltip(FillStrokeWidgetRegion region,
   }
 }
 
-void EditorShell::renderToolbarPaintPopup(const char* popupId, const char* pickerId,
-                                          std::string_view attrName,
-                                          const ToolbarPaintSlotState& slot) {
-  if (!ImGui::BeginPopup(popupId)) {
-    return;
-  }
-  float pickerColor[4] = {
-      ColorChannelToFloat(slot.color.r),
-      ColorChannelToFloat(slot.color.g),
-      ColorChannelToFloat(slot.color.b),
-      ColorChannelToFloat(slot.color.a),
-  };
-  constexpr ImGuiColorEditFlags kFlags = ImGuiColorEditFlags_AlphaBar |
-                                         ImGuiColorEditFlags_AlphaPreviewHalf |
-                                         ImGuiColorEditFlags_NoSidePreview;
-  if (ImGui::Button(attrName == "fill" ? "Pick from document##fill"
-                                       : "Pick from document##stroke")) {
-    ImGui::CloseCurrentPopup();
-    armEyedropper(attrName == "fill" ? PaintTarget::Fill : PaintTarget::Stroke);
-  }
-  if (ImGui::ColorPicker4(pickerId, pickerColor, kFlags)) {
-    applyPaintColor(attrName == "fill" ? PaintTarget::Fill : PaintTarget::Stroke,
-                    ColorFromPicker(pickerColor), /*recordUndo=*/false);
-  }
-  ImGui::EndPopup();
+bool EditorShell::paintAuthoringSuspended() const {
+  return canvasInteractionActive() || selectTool_.isMarqueeing() || animationPreview_;
+}
+
+ToolbarPaintState EditorShell::currentToolbarPaintState(bool* canEditPaint) {
+  return toolbarPaintStateForFrame(renderCoordinator_.renderWorker().isBusy(),
+                                   paintAuthoringSuspended(), canEditPaint);
 }
 
 void EditorShell::renderFillStrokeToolbarWidget() {
-  const bool rendererBusy = renderCoordinator_.renderWorker().isBusy();
-  const bool authoringSuspended =
-      canvasInteractionActive() || selectTool_.isMarqueeing() || animationPreview_;
   bool canEditPaint = false;
-  const ToolbarPaintState paintState =
-      toolbarPaintStateForFrame(rendererBusy, authoringSuspended, &canEditPaint);
-  const bool canSelectPaint = app_.hasDocument() && !authoringSuspended;
+  const ToolbarPaintState paintState = currentToolbarPaintState(&canEditPaint);
+  const bool canSelectPaint = app_.hasDocument() && !paintAuthoringSuspended();
   ImGui::BeginDisabled(!canSelectPaint);
   ImGui::InvisibleButton("##fill_stroke_widget",
                          ImVec2(kToolPalettePaintWidgetWidth, kToolPalettePaintWidgetHeight));
@@ -5736,8 +5726,21 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   }
   ImGui::EndDisabled();
 
-  renderToolbarPaintPopup("##fill_color_picker", "##fill_picker", "fill", paintState.fill);
-  renderToolbarPaintPopup("##stroke_color_picker", "##stroke_picker", "stroke", paintState.stroke);
+  paintPopupCanEdit_ = canEditPaint;
+  runDeferredPaintPopupEdits();
+  const bool fillPopupOpen = renderToolbarPaintPopup(PaintTarget::Fill, paintState.fill);
+  const bool strokePopupOpen = renderToolbarPaintPopup(PaintTarget::Stroke, paintState.stroke);
+  if (!fillPopupOpen && !strokePopupOpen) {
+    // A popup closed mid-gesture, for example by Escape, still records its single undo entry.
+    if (paintPopup_.continuousEditOpen() || paintPopup_.continuousEditDropped() ||
+        paintPopup_.draggingStop()) {
+      endPaintPopupGestures();
+    }
+    // Edits still waiting for the renderer were made in the closed popup, so they lapse with it.
+    deferredPaintPopupEdits_.clear();
+    paintPopupNotice_.clear();
+    paintPopupReadKey_.reset();
+  }
 }
 
 void EditorShell::renderSlotFlyout(const ToolbarSlotDescriptor& slot, bool pressed,
@@ -5850,6 +5853,21 @@ void EditorShell::renderToolbarSlot(const ToolbarSlotDescriptor& slot,
   }
 }
 
+ToolbarIconTextureProvider EditorShell::toolbarIconTextureProvider() {
+  // Toolbar icons are Donner-rendered two-tone SVGs (art/*_icon.svg), uploaded once to a
+  // persistent texture cache. Their black core and white halo match the OS cursors and stay
+  // legible on every button state.
+  return [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
+    const GlTextureCache::ThumbnailTextureView uploaded =
+        toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
+    registerSessionUiTexture(stableId, uploaded.texture);
+    return ToolbarIconTexture{
+        .texture = uploaded.texture,
+        .uvBottomRight = uploaded.uvBottomRight,
+    };
+  };
+}
+
 void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion) {
   const Box2d rect = toolPaletteScreenRect(paneOrigin, contentRegion);
   ImDrawList* drawList = ImGui::GetWindowDrawList();
@@ -5875,19 +5893,7 @@ void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& cont
   ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, theme.radiusControl);
   ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
 
-  // Tool icons are Donner-rendered two-tone SVGs (art/tool_*_icon.svg),
-  // uploaded once to a persistent texture cache. Their black core and white
-  // halo match the OS cursors and stay legible on every button state.
-  const ToolbarIconTextureProvider toolbarIconProvider =
-      [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
-    const GlTextureCache::ThumbnailTextureView uploaded =
-        toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
-    registerSessionUiTexture(stableId, uploaded.texture);
-    return ToolbarIconTexture{
-        .texture = uploaded.texture,
-        .uvBottomRight = uploaded.uvBottomRight,
-    };
-  };
+  const ToolbarIconTextureProvider toolbarIconProvider = toolbarIconTextureProvider();
 
   for (const ToolbarSlotDescriptor& slot : kToolbarSlots) {
     if (slot.slot != kToolbarSlots.front().slot) {
@@ -7315,7 +7321,9 @@ void EditorShell::handleAuxiliaryPreviewResult(SampleThumbnailRenderResult resul
   const bool rendered = result.outcome == SampleThumbnailRenderOutcome::Rendered &&
                         fontOutcome == SampleThumbnailRenderOutcome::Rendered &&
                         !result.bitmap.empty();
-  if (result.kind == AuxiliaryPreviewKind::FontFamily) {
+  if (result.kind == AuxiliaryPreviewKind::GradientRamp) {
+    handleGradientRampResult(std::move(result), rendered);
+  } else if (result.kind == AuxiliaryPreviewKind::FontFamily) {
     handleFontPreviewResult(std::move(result), pending, rendered);
   } else {
     handleSamplePreviewResult(std::move(result), pending, rendered);
@@ -7494,6 +7502,7 @@ void EditorShell::updateVisiblePreviewTasks() {
     renderCoordinator_.renderWorker().cancelSampleThumbnailWork();
     ++previewTaskGeneration_;
     fontPreviewInFlight_.reset();
+    gradientRampInFlight_.reset();
     sampleThumbnailInFlightIndex_.reset();
     sampleThumbnailRetryPending_ = false;
     // The stable waiting tasks have no worker result outstanding and remain current.
@@ -7515,6 +7524,7 @@ void EditorShell::suspendAuxiliaryPreviewGeneration() {
     std::erase(pendingFontPreviews_, family);
     pendingFontPreviews_.push_front(std::move(family));
   }
+  gradientRampInFlight_.reset();
   sampleThumbnailInFlightIndex_.reset();
   sampleThumbnailRetryPending_ = false;
   publishSampleThumbnailStats();
@@ -7600,6 +7610,7 @@ void EditorShell::cancelSampleThumbnailGeneration() {
   sampleThumbnailInFlightIndex_.reset();
   sampleThumbnailRetryPending_ = false;
   fontPreviewInFlight_.reset();
+  gradientRampInFlight_.reset();
   pendingFontPreviews_.clear();
   waitingFontPreviews_.clear();
   waitingSamplePreviews_.clear();
@@ -12307,6 +12318,7 @@ void EditorShell::runFrame() {
 #endif
   textures_.advancePresentationFrame();
   thumbnailTextures_.advancePresentationFrame();
+  gradientRampTextures_.advancePresentationFrame();
   compositorDebugPanel_.advancePresentationFrame();
   pollAuxiliaryPreviewResult();
 #ifndef __EMSCRIPTEN__

@@ -23,6 +23,7 @@
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #endif
 
 namespace donner::svg {
@@ -126,6 +127,39 @@ TEST_F(SharedGeodeTestDeviceTest, ReplacementsStopAtTheCapAndLaterRendersFail) {
   EXPECT_THAT(log.find(capMessage, first + 1), Eq(std::string::npos))
       << "the cap is reported once:\n"
       << log;
+}
+
+TEST_F(SharedGeodeTestDeviceTest, HelperConfiguresBudgetsAndReplacesLostDevice) {
+  geode::SharedGeodeTestDevice holder;
+  const std::shared_ptr<geode::GeodeDevice> first = holder.acquire();
+  ASSERT_THAT(first, Ne(nullptr));
+  EXPECT_GE(first->defaultQueueIdleStallBound(), geode::kDefaultGpuWaitTimeout);
+  EXPECT_GE(first->snapshotReadbackBudgetForTesting(), geode::kReadbackMapTimeout);
+  EXPECT_GE(first->snapshotReadbackBudgetForTesting(), first->defaultQueueIdleStallBound());
+  EXPECT_EQ(holder.acquire(), first);
+
+  first->markDeviceLost("test-injected loss 1");
+  const std::shared_ptr<geode::GeodeDevice> second = holder.acquire();
+  ASSERT_THAT(second, Ne(nullptr));
+  EXPECT_NE(second, first);
+  EXPECT_FALSE(second->isDeviceLost());
+  EXPECT_EQ(holder.replacementsForTesting(), 1);
+
+  second->markDeviceLost("test-injected loss 2");
+  const std::shared_ptr<geode::GeodeDevice> third = holder.acquire();
+  ASSERT_THAT(third, Ne(nullptr));
+  EXPECT_NE(third, second);
+  EXPECT_FALSE(third->isDeviceLost());
+  EXPECT_EQ(holder.replacementsForTesting(), geode::kMaxSharedGeodeTestDeviceReplacements);
+
+  // Past the cap: the lost device is kept rather than recreating again.
+  third->markDeviceLost("test-injected loss past cap");
+  const std::shared_ptr<geode::GeodeDevice> kept = holder.acquire();
+  EXPECT_EQ(kept, third);
+  EXPECT_TRUE(kept->isDeviceLost());
+  EXPECT_EQ(holder.replacementsForTesting(), geode::kMaxSharedGeodeTestDeviceReplacements);
+
+  holder.reset();
 }
 
 using std::chrono::milliseconds;

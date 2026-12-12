@@ -32,6 +32,7 @@
 #include "donner/svg/renderer/geode/GeodePipeline.h"
 #include "donner/svg/renderer/geode/GeodeRuntimeDeviceSource.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 #if defined(__APPLE__)
@@ -83,7 +84,7 @@ TEST(GeodeDevice, CreateHeadlessSucceeds) {
 }
 
 TEST(GeodeDevice, SecondLogicalContextUsesSelectedPhysicalOwnerWithoutEmbedHandles) {
-  auto first = GeodeDevice::CreateHeadless();
+  auto first = AcquireSharedGeodeTestDevice();
   ASSERT_THAT(first, NotNull());
   const std::shared_ptr<GeodePhysicalDeviceOwner> owner = first->physicalDeviceOwner();
   ASSERT_THAT(owner, NotNull());
@@ -112,7 +113,7 @@ TEST(GeodeDevice, SecondLogicalContextRejectsNullOrLostPhysicalOwner) {
 /// it was described with, and the readback buffer a snapshot readback allocates can be created and
 /// mapped, on the backend the process selects.
 TEST(GeodeDevice, ARenderTargetRoundTripsTheTexelsWrittenToIt) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   gpu::Device& runtime = device->runtimeDevice();
@@ -141,7 +142,7 @@ TEST(GeodeDevice, ARenderTargetRoundTripsTheTexelsWrittenToIt) {
 /// End-to-end: clear a texture to red and read back the first pixel.
 /// This proves that command submission and texture readback actually work.
 TEST(GeodeDevice, CanExecuteClearAndReadback) {
-  auto geodeDevice = GeodeDevice::CreateHeadless();
+  auto geodeDevice = AcquireSharedGeodeTestDevice();
   ASSERT_NE(geodeDevice, nullptr);
   gpu::Device& runtime = geodeDevice->runtimeDevice();
 
@@ -181,7 +182,7 @@ TEST(GeodeDevice, CanExecuteClearAndReadback) {
 /// exhausted Mesa lavapipe's allocation budget comes back. Asserting
 /// reference identity is a cheap way to pin the sharing contract.
 TEST(GeodeDevice, SharedPipelinesReturnSameInstance) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   // Every accessor must return the same reference each time.
@@ -198,18 +199,20 @@ TEST(GeodeDevice, SharedPipelinesReturnSameInstance) {
 /// once. The context here never reads back, so the call returning at all also shows that seeding
 /// the snapshot readback does not go through the readback-only accessor.
 TEST(GeodeDevice, OnDemandPipelinesBuiltAheadOfUseAreTheOnesFirstUseFinds) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   device->buildOnDemandPipelinesAheadOfUse();
   const gpu::RenderPipeline* batched = &device->pipeline().batchedPipeline();
   GeodeMaskPipeline* mask = &device->maskPipeline();
+  GeodeFilterEngine* filter = &device->filterEngine();
   GeodeCheckerboardPipeline* checkerboard = &device->checkerboardPipeline();
   EXPECT_TRUE(batched->isValid());
 
   device->buildOnDemandPipelinesAheadOfUse();
   EXPECT_EQ(&device->pipeline().batchedPipeline(), batched);
   EXPECT_EQ(&device->maskPipeline(), mask);
+  EXPECT_EQ(&device->filterEngine(), filter);
   EXPECT_EQ(&device->checkerboardPipeline(), checkerboard);
 }
 
@@ -223,7 +226,7 @@ TEST(GeodeDevice, OnDemandPipelinesBuiltAheadOfUseAreTheOnesFirstUseFinds) {
 ///
 /// Native backends return no valid runtime pipeline for a rejected descriptor.
 TEST(GeodeDevice, BatchedFillPipelineCompilesWithoutValidationErrors) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   const gpu::RenderPipeline& batched = device->pipeline().batchedPipeline();
@@ -243,7 +246,7 @@ TEST(GeodeDevice, BatchedFillPipelineCompilesWithoutValidationErrors) {
 /// - this locks the accessor contract so a leak-hunt regression
 /// test written against it can't lie to itself.
 TEST(GeodeDevice, LifetimeCountersReflectCountHelpers) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   const uint64_t beforeTex = device->lifetimeTextureCreates();
@@ -362,7 +365,7 @@ TEST(GeodeDeviceLost, WaitForQueueIdleFastFailsOnLostDevice) {
 
 /// On a healthy device the bounded drain completes.
 TEST(GeodeDeviceLost, WaitForQueueIdleCompletesOnHealthyDevice) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = AcquireSharedGeodeTestDevice();
   ASSERT_NE(device, nullptr);
 
   // Submit a trivial command buffer so the wait has real work to drain.
@@ -689,6 +692,48 @@ TEST(GeodeNativeMetalRoot, QueueIdleDeclaresTheLossOnceTheBacklogStopsProgressin
   ASSERT_THAT(context, NotNull()) << kNoMetalDevice;
   ExpectQueueIdleDeclaresTheLossOnceTheBacklogStopsProgressing(
       *context, static_cast<gpu::metal::MetalDevice&>(context->runtimeDevice()));
+}
+
+TEST(GeodeNativeMetalRoot, DefaultQueueIdleStallBoundOverrideAndExplicitPrecedence) {
+  {
+    std::unique_ptr<GeodeDevice> context = CreateNativeMetalContext();
+    ASSERT_THAT(context, NotNull()) << kNoMetalDevice;
+    constexpr std::chrono::milliseconds kOverride(150);
+    context->setDefaultQueueIdleStallBoundForTesting(kOverride);
+    auto& metal = static_cast<gpu::metal::MetalDevice&>(context->runtimeDevice());
+    ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
+    ASSERT_THAT(SubmitEmptyCommandBuffer(metal), testing::Gt(0u));
+
+    const auto start = std::chrono::steady_clock::now();
+    const GpuWaitResult result = context->waitForQueueIdle();
+    const int64_t elapsedMs = MillisecondsSince(start);
+
+    EXPECT_THAT(result, Eq(GpuWaitResult::TimedOut));
+    EXPECT_THAT(elapsedMs, Ge(kOverride.count()));
+    EXPECT_THAT(elapsedMs, Lt(kOverride.count() + 1000))
+        << "waitForQueueIdle() must use the per-device default stall bound";
+    metal.resumeSubmissionsForTest();
+  }
+
+  {
+    std::unique_ptr<GeodeDevice> context = CreateNativeMetalContext();
+    ASSERT_THAT(context, NotNull()) << kNoMetalDevice;
+    context->setDefaultQueueIdleStallBoundForTesting(std::chrono::seconds(30));
+    auto& metal = static_cast<gpu::metal::MetalDevice&>(context->runtimeDevice());
+    ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
+    ASSERT_THAT(SubmitEmptyCommandBuffer(metal), testing::Gt(0u));
+
+    constexpr std::chrono::milliseconds kExplicit(150);
+    const auto start = std::chrono::steady_clock::now();
+    const GpuWaitResult result = context->waitForQueueIdle(kExplicit);
+    const int64_t elapsedMs = MillisecondsSince(start);
+
+    EXPECT_THAT(result, Eq(GpuWaitResult::TimedOut));
+    EXPECT_THAT(elapsedMs, Ge(kExplicit.count()));
+    EXPECT_THAT(elapsedMs, Lt(kExplicit.count() + 1000))
+        << "explicit stallBound must take precedence over defaultQueueIdleStallBound";
+    metal.resumeSubmissionsForTest();
+  }
 }
 
 #endif  // defined(__APPLE__)
@@ -1143,6 +1188,8 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipeline
   EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, "GeodeImageBlit"),
               testing::ElementsAre(testing::HasSubstr("format=BGRA8Unorm ")))
       << "ordinary context construction must keep the headless image seed lazy";
+  EXPECT_THAT(recording.serialize(), testing::Not(testing::HasSubstr("createComputePipeline ")))
+      << "ordinary context construction must keep filter compute pipelines lazy";
 
   context->buildOnDemandPipelinesAheadOfUse();
 
@@ -1154,6 +1201,11 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipeline
         << "pipeline " << label;
   }
   const std::string afterWarmup = recording.serialize();
+  EXPECT_THAT(afterWarmup, testing::HasSubstr("createComputePipeline "))
+      << "editor warmup must precompile filter compute pipelines ahead of use";
+  (void)context->filterEngine();
+  EXPECT_THAT(recording.serialize(), Eq(afterWarmup))
+      << "first filterEngine() access after editor warmup must reuse the precompiled engine";
   context->buildOnDemandPipelinesAheadOfUse();
   EXPECT_THAT(recording.serialize(), Eq(afterWarmup))
       << "repeated warmup must reuse every registered pipeline and its owned handles";
@@ -1303,8 +1355,50 @@ TEST(GeodeAdoptedRuntimeDeviceSource, ContradictoryVulkanFlagNormalizesFailClose
   EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
 }
 
+TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIsBuiltLazilyOnFirstAccess) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto context = CreateRecordedWarmupContext(source, gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+  const auto& recording = static_cast<const gpu::RecordingDevice&>(context->runtimeDevice());
+
+  EXPECT_THAT(recording.serialize(), testing::Not(testing::HasSubstr("createComputePipeline ")))
+      << "context creation must not eagerly compile filter compute pipelines";
+
+  GeodeFilterEngine& first = context->filterEngine();
+  const std::string afterFirst = recording.serialize();
+  EXPECT_THAT(afterFirst, testing::HasSubstr("createComputePipeline "))
+      << "first filterEngine() call must compile filter compute pipelines";
+
+  GeodeFilterEngine& second = context->filterEngine();
+  EXPECT_EQ(&second, &first);
+  EXPECT_THAT(recording.serialize(), Eq(afterFirst))
+      << "subsequent filterEngine() calls must reuse the cached instance";
+}
+
+TEST(GeodeAdoptedRuntimeDeviceSource, QueueIdleStallBoundAndReadbackBudgetForTestingClampProperly) {
+  auto source = std::make_shared<RecordingDeviceSource>();
+  auto context = CreateRecordedWarmupContext(source, gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(context, NotNull());
+
+  EXPECT_EQ(context->defaultQueueIdleStallBound(), kDefaultGpuWaitTimeout);
+  context->setDefaultQueueIdleStallBoundForTesting(std::chrono::seconds(30));
+  EXPECT_EQ(context->defaultQueueIdleStallBound(), std::chrono::seconds(30));
+  context->setDefaultQueueIdleStallBoundForTesting(std::chrono::milliseconds(0));
+  EXPECT_EQ(context->defaultQueueIdleStallBound(), std::chrono::milliseconds(1));
+  context->setDefaultQueueIdleStallBoundForTesting(std::chrono::hours(2));
+  EXPECT_EQ(context->defaultQueueIdleStallBound(), std::chrono::hours(1));
+
+  EXPECT_EQ(context->snapshotReadbackBudgetForTesting(), kReadbackMapTimeout);
+  context->setSnapshotReadbackBudgetForTesting(std::chrono::seconds(45));
+  EXPECT_EQ(context->snapshotReadbackBudgetForTesting(), std::chrono::seconds(45));
+  context->setSnapshotReadbackBudgetForTesting(std::chrono::milliseconds(-5));
+  EXPECT_EQ(context->snapshotReadbackBudgetForTesting(), std::chrono::milliseconds(0));
+  context->setSnapshotReadbackBudgetForTesting(std::chrono::hours(2));
+  EXPECT_EQ(context->snapshotReadbackBudgetForTesting(), std::chrono::hours(1));
+}
+
 TEST(GeodeDevice, NativeBackendFilterSyncMatchesBackendIdentity) {
-  std::unique_ptr<GeodeDevice> device = GeodeDevice::CreateHeadless();
+  std::shared_ptr<GeodeDevice> device = AcquireSharedGeodeTestDevice();
   if (!device) {
     GTEST_SKIP() << "No GPU available";
   }

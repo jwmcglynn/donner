@@ -24,6 +24,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodePipeline.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::svg {
 
@@ -108,10 +109,7 @@ RendererGeodeTextureSnapshot createTestSnapshot(const std::shared_ptr<geode::Geo
 class GeodeSnapshotReadbackTest : public ::testing::Test {
 protected:
   static std::shared_ptr<geode::GeodeDevice> sharedDevice() {
-    static auto device = [] {
-      return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-    }();
-    return device;
+    return geode::AcquireSharedGeodeTestDevice();
   }
 };
 

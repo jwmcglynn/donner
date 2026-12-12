@@ -6073,11 +6073,17 @@ TEST(RenderWorkerE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCos
     renderWorker.requestRender(request);
   };
 
+  // Time the initial selection prewarm render on the exact same document in
+  // this process as a runner-speed calibration baseline.
+  double prewarmMs = 0.0;
   {
     const EditorRasterViewport rasterViewport = viewport.rasterViewport();
+    const auto tPrewarm = Clock::now();
     postSelectionPrewarm(/*version=*/1, rasterViewport);
     ASSERT_TRUE(waitForResult().has_value());
+    prewarmMs = elapsedMs(tPrewarm);
   }
+  ASSERT_GT(prewarmMs, 0.0);
 
   double totalMs = 0.0;
   double maxMs = 0.0;
@@ -6092,6 +6098,9 @@ TEST(RenderWorkerE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCos
   std::size_t payloadBytes = 0;
   int immediateTiles = 0;
   int cachedTiles = 0;
+  int maxImmediateTiles = 0;
+  int maxCachedTiles = 0;
+  int maxTotalTiles = 0;
   constexpr int kZoomFrames = 16;
   for (int i = 0; i < kZoomFrames; ++i) {
     const double zoom = 6.0 + static_cast<double>(i + 1) * 0.65;
@@ -6118,29 +6127,66 @@ TEST(RenderWorkerE2ETest, RawSelectedZoomRenderOnRealSplashBreaksDownPerFrameCos
     mainComposeCount += renderStats.mainComposeCount;
     immediateTiles = renderStats.immediateTileCount;
     cachedTiles = renderStats.cachedTileCount;
+    maxImmediateTiles = std::max(maxImmediateTiles, renderStats.immediateTileCount);
+    maxCachedTiles = std::max(maxCachedTiles, renderStats.cachedTileCount);
+    maxTotalTiles =
+        std::max(maxTotalTiles, renderStats.immediateTileCount + renderStats.cachedTileCount);
     if (result->compositedPreview.has_value()) {
       payloadBytes = CompositedPreviewPayloadBytes(*result->compositedPreview);
     }
   }
 
+  const double avgZoomFrameMs = totalMs / kZoomFrames;
+  const double avgToPrewarmRatio = avgZoomFrameMs / prewarmMs;
+
   std::cerr << "[PERF] RawSelectedZoomRenderOnRealSplash:\n"
-            << "  avg=" << (totalMs / kZoomFrames) << " ms, max=" << maxMs << " ms over "
-            << kZoomFrames << " frames\n"
+            << "  prewarm=" << prewarmMs << " ms, avg=" << avgZoomFrameMs << " ms, max=" << maxMs
+            << " ms, avg/prewarm=" << avgToPrewarmRatio << "x over " << kZoomFrames << " frames\n"
             << "  worker avg=" << (workerTotalMs / kZoomFrames)
             << " ms, renderFrame avg=" << (renderFrameTotalMs / kZoomFrames)
             << " ms, buildPreview avg=" << (buildPreviewTotalMs / kZoomFrames)
             << " ms, diagnostics avg=" << (diagnosticsTotalMs / kZoomFrames) << " ms\n"
             << "  immediate rasterize avg=" << (immediateTotalMs / kZoomFrames)
             << " ms, cached rasterize avg=" << (cachedTotalMs / kZoomFrames)
-            << " ms, immediate tiles=" << immediateTiles << ", cached tiles=" << cachedTiles << "\n"
+            << " ms, immediate tiles=" << immediateTiles << " (max=" << maxImmediateTiles
+            << "), cached tiles=" << cachedTiles << " (max=" << maxCachedTiles
+            << "), max total tiles=" << maxTotalTiles << "\n"
             << "  main compose avg=" << (mainComposeTotalMs / kZoomFrames)
             << " ms, passes=" << mainComposeCount << "\n"
             << "  payload bytes/frame=" << payloadBytes << " (~"
             << (payloadBytes / (1024.0 * 1024.0)) << " MB)\n";
 
-  EXPECT_LT(totalMs / kZoomFrames, 1000.0)
-      << "raw selected zoom render exploded beyond the diagnostic sanity gate; breakdown above "
-         "tells whether the regression is immediate raster, cached raster, or preview diagnostics.";
+  // Runner-speed-invariant structural work-count checks: every zoom frame
+  // landed above, total rasterized tiles (up to kMaxCompositorLayers promoted
+  // layers plus kMaxCompositorLayers + 1 interleaved static segments) stayed
+  // within the compositor structural cap, and main-compose ran at most once
+  // per zoom frame.
+  constexpr int kMaxTotalCompositorTiles = 2 * svg::compositor::kMaxCompositorLayers + 1;
+  EXPECT_GT(maxTotalTiles, 0) << "expected zoom frames to rasterize compositor tiles";
+  EXPECT_LE(maxTotalTiles, kMaxTotalCompositorTiles)
+      << "tile count per zoom frame exploded past compositor layer + static-segment cap";
+  EXPECT_LE(mainComposeCount, kZoomFrames) << "main-compose ran more than once per zoom frame";
+
+  // Recorded hosted macOS runs measured 484-1013 ms per zoom frame across 17
+  // runs, so a raw 1000 ms wall-clock threshold sat inside normal runner-speed
+  // noise. Gate instead on:
+  //   1. An in-process calibration ratio against the same-document prewarm
+  //      render (`prewarmMs`), which scales with host CPU speed and catches
+  //      per-zoom-frame algorithmic regressions regardless of runner tier.
+  //   2. A 1500 ms catastrophic sanity ceiling (~48% margin above the recorded
+  //      1013 ms hosted max) to catch runaway full-pipeline regressions even if
+  //      prewarm also slowed down.
+  const double calibratedAvgBudgetMs = std::max(prewarmMs * 2.5, 500.0);
+  EXPECT_LT(avgZoomFrameMs, calibratedAvgBudgetMs)
+      << "raw selected zoom render average (" << avgZoomFrameMs
+      << " ms) exceeded calibrated budget (" << calibratedAvgBudgetMs
+      << " ms, prewarm=" << prewarmMs << " ms, ratio=" << avgToPrewarmRatio
+      << "x); breakdown above tells whether the regression is immediate raster, cached raster, or "
+         "preview diagnostics.";
+  EXPECT_LT(avgZoomFrameMs, 1500.0)
+      << "raw selected zoom render exploded beyond the 1500 ms catastrophic sanity ceiling "
+         "(~48% margin above the 1013 ms recorded hosted max); breakdown above tells whether the "
+         "regression is immediate raster, cached raster, or preview diagnostics.";
 }
 
 // Repros the user-observed multi-second compositor renderFrame on

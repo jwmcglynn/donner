@@ -29,6 +29,7 @@
 #include "donner/svg/renderer/geode/GeodePipeline.h"
 #include "donner/svg/renderer/geode/GeodeResourceBudget.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ImageResource.h"
 
@@ -82,13 +83,8 @@ public:
 /// by accumulating many WebGPU device creations in a single process.
 class GeoEncoderTest : public ::testing::Test {
 protected:
-  /// Returns a process-wide shared GeodeDevice (created once, destroyed at exit).
-  static std::shared_ptr<GeodeDevice> sharedDevice() {
-    static auto device = [] {
-      return std::shared_ptr<GeodeDevice>(GeodeDevice::CreateHeadless());
-    }();
-    return device;
-  }
+  /// Returns a process-wide shared GeodeDevice (with lost-device replacement and test budgets).
+  static std::shared_ptr<GeodeDevice> sharedDevice() { return AcquireSharedGeodeTestDevice(); }
 
   void SetUp() override {
     device_ = sharedDevice();

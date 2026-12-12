@@ -12,6 +12,9 @@
 #include <unordered_map>
 
 #include "donner/base/tasks/AsyncTaskScope.h"
+#ifdef __EMSCRIPTEN__
+#include "donner/base/FatalAbort.h"
+#endif
 
 namespace donner::tasks {
 
@@ -873,6 +876,9 @@ std::optional<std::size_t> TaskScheduler::CurrentWorkerStackRemaining() {
 }
 
 void* TaskScheduler::WorkerEntry(void* worker) {
+#ifdef __EMSCRIPTEN__
+  SetFatalAbortThreadRole("task-worker");
+#endif
   Worker& self = *static_cast<Worker*>(worker);
   self.scheduler.hook(SchedulerStep::WorkerBeforeStartupBarrier, self.index);
   {

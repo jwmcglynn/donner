@@ -1,12 +1,11 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
-#
-# Parses SVG XML files into an SVGDocument.
-#
 donner_cc_library(
     name = "parser",
     srcs = ["SVGParser.cc"],
+    # INVARIANT: Only text builds see SheenBidi headers, so these objects cannot be shared.
+    variant_neutral = False,
     visibility = ["//visibility:public"],
     deps = [
         ":attribute_parser",
@@ -17,25 +16,20 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg:svg_core",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_library(
     name = "typed_attribute_reapplier_registration",
     srcs = ["TypedAttributeReapplierRegistration.cc"],
+    variant_neutral = False,
     deps = [
         ":attribute_parser",
         ":parser_details",
         "//donner/svg/components:svg_document_context",
     ],
     alwayslink = True,
-    variant_neutral = False,
 )
 
-#
-# Tool to parse XML files and output details about its structure.
-#
 donner_cc_binary(
     name = "svg_parser_tool",
     srcs = ["svg_parser_tool.cc"],
@@ -51,10 +45,6 @@ sh_test(
     srcs = ["tests/svg_parser_tool_tests.sh"],
     data = [":svg_parser_tool"],
 )
-
-##
-## Internal libraries
-##
 
 donner_cc_library(
     name = "parser_header",
@@ -81,6 +71,8 @@ donner_cc_library(
     name = "attribute_parser",
     srcs = ["AttributeParser.cc"],
     hdrs = ["AttributeParser.h"],
+    # INVARIANT: Only text builds see SheenBidi headers, so these objects cannot be shared.
+    variant_neutral = False,
     deps = [
         ":parser_core",
         ":parser_details",
@@ -88,8 +80,6 @@ donner_cc_library(
         "//donner/svg/components:components_core",
         "//donner/svg/components/filter:components",
     ],
-    # Its compile closure reaches the SheenBidi headers only in the text tiers.
-    variant_neutral = False,
 )
 
 donner_cc_library(
@@ -136,14 +126,11 @@ donner_cc_library(
     ],
 )
 
+# INVARIANT: Value parsing has no renderer or font dependencies. Run these cases once.
 donner_cc_test(
-    name = "parser_tests",
+    name = "parser_core_tests",
     srcs = [
         "tests/AngleParser_tests.cc",
-        "tests/AnimateElement_tests.cc",
-        "tests/AnimateMotionElement_tests.cc",
-        "tests/AnimateTransformElement_tests.cc",
-        "tests/AttributeParser_tests.cc",
         "tests/ClockValueParser_tests.cc",
         "tests/CssTransformParser_tests.cc",
         "tests/LengthPercentageParser_tests.cc",
@@ -152,15 +139,30 @@ donner_cc_test(
         "tests/PathParser_tests.cc",
         "tests/PointsListParser_tests.cc",
         "tests/PreserveAspectRatioParser_tests.cc",
-        "tests/SVGParserContext_tests.cc",
-        "tests/SVGParser_tests.cc",
-        "tests/SetElement_tests.cc",
         "tests/TransformParser_tests.cc",
         "tests/ViewBoxParser_tests.cc",
     ],
+    deps = [
+        ":parser_core",
+        "//donner/base:base_test_utils",
+        "//donner/css/parser",
+        "//donner/svg/core/tests:core_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "parser_tests",
+    srcs = [
+        "tests/AnimateElement_tests.cc",
+        "tests/AnimateMotionElement_tests.cc",
+        "tests/AnimateTransformElement_tests.cc",
+        "tests/AttributeParser_tests.cc",
+        "tests/SVGParserContext_tests.cc",
+        "tests/SVGParser_tests.cc",
+        "tests/SetElement_tests.cc",
+    ],
     data = ["//third_party/public-sans:public-sans_resource_files"],
-    # Variant lanes: the tiny / text_full / geode wrappers run automatically under
-    # `bazel test //...`.
     variants = [
         "tiny",
         "text_full",
@@ -171,11 +173,9 @@ donner_cc_test(
         ":parser_core",
         ":parser_details",
         "//donner/base:base_test_utils",
-        "//donner/css/parser",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/animation:components",
         "//donner/svg/components/animation:value_sampler",
-        "//donner/svg/core/tests:core_test_utils",
         "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -217,19 +217,19 @@ donner_cc_fuzzer(
 donner_cc_fuzzer(
     name = "svg_parser_structured_fuzzer",
     testonly = True,
-    data = ["//third_party/public-sans:public-sans_resource_files"],
     srcs = [
         "tests/SVGParser_structured_fuzzer.cc",
     ],
     corpus = "tests/svg_parser_structured_corpus",
+    data = ["//third_party/public-sans:public-sans_resource_files"],
     tags = [
         "fuzz_text_full",
         "fuzz_ubsan",
         "fuzz_ubsan_text_full",
     ],
     deps = [
-        "//donner/base:packaged_resource_test_fixture",
         ":parser",
+        "//donner/base:packaged_resource_test_fixture",
         "//donner/svg/components:components_core",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/renderer:renderer_utils",

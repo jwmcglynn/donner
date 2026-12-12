@@ -76,6 +76,7 @@ test("a pthread abort names the thread role and forwards its record to the page"
   assert.equal(page.context.__donnerAbortRecords.length, 1);
   assert.equal(page.context.__donnerAbortRecords[0], posted[0].args[0]);
   assert.equal(listeners.has("error"), true);
+  assert.equal(listeners.has("unhandledrejection"), true);
 });
 
 test("an uncaught worker trap is reported once and an abort is left to the abort hook", () => {
@@ -91,6 +92,30 @@ test("an uncaught worker trap is reported once and an abort is left to the abort
   assert.match(errors[0], / thread=pthread stack=RuntimeError: access to a null reference\n/);
   assert.equal(posted.length, 1);
   assert.equal(posted[0].args[0].what, "RuntimeError: access to a null reference");
+});
+
+test("an unhandled worker promise rejection is reported with thread role and stack", () => {
+  const { errors, posted, listeners } = loadHook({ pthread: true, role: "editor-main" });
+  const onRejection = listeners.get("unhandledrejection");
+  const failure = new Error("frame-driver promise rejected");
+  onRejection({ reason: failure });
+  onRejection({ reason: "plain string rejection" });
+  onRejection({ reason: new Error("Aborted(). Build with -sASSERTIONS") });
+  assert.equal(errors.length, 2);
+  assert.match(
+    errors[0],
+    /^\[donner-fatal\] Unhandled worker rejection\(Error: frame-driver promise rejected\) thread=editor-main stack=Error: frame-driver promise rejected\n/,
+  );
+  assert.match(
+    errors[1],
+    /^\[donner-fatal\] Unhandled worker rejection\(plain string rejection\) thread=editor-main stack=$/,
+  );
+  assert.equal(posted.length, 2);
+  assert.equal(posted[0].args[0].kind, "Unhandled worker rejection");
+  assert.equal(posted[0].args[0].thread, "editor-main");
+  assert.equal(posted[0].args[0].what, "Error: frame-driver promise rejected");
+  assert.match(posted[0].args[0].stack, /Error: frame-driver promise rejected/);
+  assert.equal(posted[1].args[0].what, "plain string rejection");
 });
 
 test("an error object passed as the abort reason is reported, not kept as a record", () => {
@@ -137,12 +162,14 @@ test("the hooks never throw and keep at most eight page records", () => {
   };
   assert.doesNotThrow(() => failing.context.Module.onAbort(""));
   assert.doesNotThrow(() => failing.listeners.get("error")(null));
-  assert.equal(failing.posted.length, 1);
+  assert.doesNotThrow(() => failing.listeners.get("unhandledrejection")(null));
+  assert.equal(failing.posted.length, 2);
   const failingPage = loadHook({ pthread: false });
   failingPage.context.err = failing.context.err;
   assert.doesNotThrow(() => failingPage.context.Module.onAbort("lost console"));
   assert.equal(failingPage.context.__donnerAbortRecords[0].what, "lost console");
   assert.equal(listeners.has("error"), false);
+  assert.equal(listeners.has("unhandledrejection"), false);
 
   // A pthread without a worker global scope, as Node hosts one, still loads and reports aborts.
   const nodeThread = loadHook({ pthread: true, workerScope: false });

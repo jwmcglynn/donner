@@ -8,10 +8,13 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/svg/DocumentState.h"
+#include "donner/svg/SVG.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGUseElement.h"
 
 namespace donner::editor {
@@ -32,6 +35,58 @@ auto BoxNear(const Box2d& expected, double tolerance) {
                          testing::DoubleNear(expected.topLeft.y, tolerance)),
                Vector2Eq(testing::DoubleNear(expected.bottomRight.x, tolerance),
                          testing::DoubleNear(expected.bottomRight.y, tolerance)));
+}
+
+TEST(SelectionAabbTest, CollectorsPreserveDocumentOrderAndPerKindLeafBoundaries) {
+  ParseWarningSink warnings;
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <image id="first-image"><rect id="shape-in-image"/><text id="text-in-image"/></image>
+      <g>
+        <text id="first-text">
+          <tspan><rect id="shape-in-text"/><text id="nested-text"/></tspan>
+          <image id="image-in-text"/>
+        </text>
+        <rect id="outer-shape">
+          <rect id="nested-shape"/><text id="text-in-shape"/><image id="image-in-shape"/>
+        </rect>
+        <defs><text id="defined-text"/><rect id="defined-shape"/><image id="defined-image"/></defs>
+        <symbol id="symbol"><text/><rect/><image/></symbol>
+      </g>
+      <text id="last-text"/>
+      <image id="last-image"/>
+      <rect id="last-shape"/>
+    </svg>)svg";
+  auto parsed = svg::parser::SVGParser::ParseSVG(kSvg, warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  svg::SVGDocument& document = parsed.result();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  const svg::SVGElement root = document.svgElement();
+
+  const auto hasId = [](const char* id) {
+    return testing::Property("id", &svg::SVGElement::id, id);
+  };
+  EXPECT_THAT(CollectRenderableGeometry(root),
+              testing::ElementsAre(hasId("shape-in-image"), hasId("shape-in-text"),
+                                   hasId("outer-shape"), hasId("last-shape")));
+  EXPECT_THAT(CollectRenderableTextRoots(root),
+              testing::ElementsAre(hasId("first-text"), hasId("last-text")));
+  EXPECT_THAT(CollectRenderableImages(root),
+              testing::ElementsAre(hasId("first-image"), hasId("last-image")));
+
+  const auto symbol = document.querySelector("#symbol");
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  EXPECT_THAT(CollectRenderableGeometry(*symbol), testing::IsEmpty());
+  EXPECT_THAT(CollectRenderableTextRoots(*symbol), testing::IsEmpty());
+  EXPECT_THAT(CollectRenderableImages(*symbol), testing::IsEmpty());
+}
+
+TEST(SelectionAabbTest, CollectorsRejectRootsWithoutXmlComponents) {
+  svg::SVGDocument document;
+  EXPECT_THAT(CollectRenderableGeometry(svg::SVGRectElement::Create(document)), testing::IsEmpty());
+  EXPECT_THAT(CollectRenderableTextRoots(svg::SVGTextElement::Create(document)),
+              testing::IsEmpty());
+  EXPECT_THAT(CollectRenderableImages(svg::SVGImageElement::Create(document)), testing::IsEmpty());
 }
 
 TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsSkipsNonGeometryWithoutBounds) {
@@ -465,8 +520,7 @@ TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsMovesWithDrag) {
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(app.selectedElements()));
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(20.0, 20.0, 40.0, 40.0)));
 
-  // Drag preview leaves DOM world-bounds unchanged (preview is applied
-  // on top, not as a DOM mutation in composited mode).
+  // INVARIANT: Composited drag previews leave the authored DOM bounds unchanged.
   tool.onMouseMove(app, Vector2d(70.0, 55.0), /*buttonHeld=*/true);
   ASSERT_TRUE(tool.activeDragPreview().has_value());
 
@@ -495,7 +549,6 @@ TEST(SelectionAabbTest, SnapshotUnionsGeometryDescendantsForGroupSelection) {
   const std::vector<Box2d> bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
-  // Union of (20,30,40,40) ∪ (140,150,20,30) → (20,30)-(160,180).
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(20.0, 30.0, 140.0, 150.0)));
 }
 
@@ -521,8 +574,6 @@ TEST(SelectionAabbTest, SnapshotSkipsNonRenderedContainerDescendants) {
   const std::vector<Box2d> bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
-  // Hidden rect inside <defs><clipPath> must not contribute; the
-  // bounds are just the visible child.
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(80.0, 80.0, 40.0, 40.0)));
 }
 
@@ -635,10 +686,6 @@ TEST(SelectionAabbTest, SnapshotIncludesGeometryStrokeExtents) {
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(15.0, 25.0, 50.0, 60.0)));
 }
 
-// `vector-effect: non-scaling-stroke` under an anisotropic CTM is stroked after the transform is
-// applied, so the selection frame has to bound a stroke that is 10px wide on both axes in document
-// space. Expanding in local space and scaling the outline would report 10 / sqrt(2) * 2 = 14.1px
-// along x and 7.1px along y instead.
 TEST(SelectionAabbTest, MiterClipSelectionBoundsIncludeTheClippedTip) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(
@@ -673,18 +720,12 @@ TEST(SelectionAabbTest, SnapshotBoundsNonScalingStrokeUnderAnisotropicScale) {
   const std::vector<Box2d> bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
-  // Document-space rect is x in [40, 120], y in [30, 80]; a 10px document-space stroke adds 5px on
-  // every side.
+  // INVARIANT: The host-space stroke adds the same 5px to both axes under anisotropic scale.
   EXPECT_THAT(bounds, testing::ElementsAre(
                           BoxNear(Box2d(Vector2d(35.0, 25.0), Vector2d(125.0, 85.0)), 1e-6)));
 }
 
-// A pattern-painted stroke is expanded in local space even under an anisotropic CTM, so its
-// document-space extent is the local width scaled per axis: 10 / sqrt(2) locally, doubled along x.
-//
-// The pattern id contains a dot on purpose. An author id is an arbitrary string, so resolving the
-// stroke's href through a `"#" + id` selector would read `pat.a` as id `pat` with class `a`, miss
-// the pattern, and fall through to the host-space bounds asserted by the test above.
+// INVARIANT: The dot in pat.a must resolve literally to keep the pattern stroke in local space.
 TEST(SelectionAabbTest, SnapshotBoundsPatternNonScalingStrokeUsesLocalExpansion) {
   constexpr std::string_view kSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 120">
@@ -809,8 +850,7 @@ TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsIncludesTextInkBounds) {
   const std::vector<Box2d> bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
-  // The text root contributes its laid-out ink bounds: glyphs start at the
-  // x="50" pen position and sit on the y="80" baseline (ascenders above it).
+  // INVARIANT: Text bounds cover the glyphs above the baseline even without an authored box.
   ASSERT_EQ(bounds.size(), 1u);
   EXPECT_GT(bounds[0].size().x, 0.0);
   EXPECT_GT(bounds[0].size().y, 0.0);
@@ -861,17 +901,12 @@ TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsIncludesTextInsideSelectedGr
   const std::vector<Box2d> bounds =
       SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>(selection));
 
-  // The group AABB unions the rect with the text ink bounds, so it must
-  // extend down to the text sitting on the y="180" baseline.
   ASSERT_EQ(bounds.size(), 1u);
   EXPECT_LE(bounds[0].topLeft.y, 20.0 + 1e-6);
   EXPECT_GT(bounds[0].bottomRight.y, 160.0);
 }
 
 TEST(SelectionAabbTest, SnapshotSelectionWorldBoundsUsesAuthoredBoxForBoxText) {
-  // Box text: the selection rect is the region the user dragged (recorded as
-  // data-donner-text-box-*), not the laid-out glyph ink. The box top edge
-  // sits one font-size above the first baseline.
   constexpr std::string_view kSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
               <text id="t" x="50" y="80" font-size="20" font-family="sans-serif"
@@ -1024,8 +1059,7 @@ TEST(SelectionAabbTest, ImageElementContributesSelectionAndPostTransformWorldBou
   EXPECT_THAT(SnapshotSelectionWorldBounds(grpSelection),
               testing::ElementsAre(BoxFromXYWHIs(10.0, 15.0, 30.0, 20.0)));
 
-  // Translating an <image> invalidates ComputedSizedElementComponent; selection bounds must still
-  // recompute lazily without waiting for a render pass.
+  // INVARIANT: Selection bounds must pick up image transforms before the next render pass.
   img->cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(12.0, -4.0));
   EXPECT_THAT(SnapshotSelectionWorldBounds(imgSelection),
               testing::ElementsAre(BoxFromXYWHIs(32.0, 20.0, 48.0, 48.0)));
@@ -1060,7 +1094,6 @@ TEST(SelectionAabbTest, UnitBearingStrokeWidthContributesToSelectionBounds) {
   ASSERT_TRUE(pxRect.has_value());
   const std::vector<svg::SVGElement> emRectSel = {*emRect};
   const std::vector<svg::SVGElement> pxRectSel = {*pxRect};
-  // 2em at font-size 10 = 20px stroke (10px half-width on each side of [30, 30, 40, 40]).
   EXPECT_THAT(SnapshotSelectionWorldBounds(emRectSel),
               testing::ElementsAre(BoxFromXYWHIs(20.0, 20.0, 60.0, 60.0)));
   EXPECT_THAT(SnapshotSelectionWorldBounds(emRectSel),

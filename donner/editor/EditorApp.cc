@@ -1943,6 +1943,7 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   pendingTransformWritebacks_.clear();
   pendingElementRemoveWritebacks_.clear();
   pendingDocumentSourceUndo_.reset();
+  undoGesture_.reset();
   pendingSelectionAfterFlush_.reset();
   pendingReplacementSelectionAfterFlush_.reset();
   pendingSelectionRestoreTargets_.reset();
@@ -2094,6 +2095,11 @@ void EditorApp::resolvePendingReplacementSelection(bool documentReplaced) {
 
 void EditorApp::consumePendingDocumentSourceUndo() {
   if (!pendingDocumentSourceUndo_.has_value()) {
+    return;
+  }
+  // An open gesture records one entry for all of its edits when it ends.
+  if (undoGesture_.has_value()) {
+    pendingDocumentSourceUndo_.reset();
     return;
   }
   if (document_.hasDocument() && document_.document().hasSourceStore()) {
@@ -3259,6 +3265,28 @@ void EditorApp::recordDocumentSourceUndoOnNextFlush(std::string label,
   }
 }
 
+void EditorApp::beginUndoGesture(std::string label) {
+  if (undoGesture_.has_value() || !document_.hasDocument() ||
+      !document_.document().hasSourceStore()) {
+    return;
+  }
+  svg::SVGDocument& document = document_.document();
+  ++undoGestureId_;
+  undoGesture_ = PendingDocumentSourceUndo{
+      .label = std::move(label),
+      .before = captureDocumentSourceSnapshot(document.svgElement(), document.source()),
+  };
+  undoGesture_->before.selectionTargets = CaptureSelectionTargets(selection_);
+}
+
+void EditorApp::endUndoGesture() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  pendingDocumentSourceUndo_ = std::move(undoGesture_);
+  undoGesture_.reset();
+}
+
 void EditorApp::refreshFirstSelectionCache() {
   if (selection_.empty()) {
     cachedFirstSelection_.reset();
@@ -3283,6 +3311,14 @@ void EditorApp::rememberSelectionPaint() {
     activePaintStyle_.stroke = AuthoringPaintValue(style.stroke.get().value(), currentColor);
     activePaintStyle_.strokeWidth = style.strokeWidth.get().value();
   });
+}
+
+void EditorApp::recordOpenUndoGesture() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  endUndoGesture();
+  consumePendingDocumentSourceUndo();
 }
 
 bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts) {
@@ -3314,6 +3350,7 @@ bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
 }
 
 void EditorApp::undo() {
+  recordOpenUndoGesture();
   auto snapshot = undoTimeline_.undo();
   if (!snapshot.has_value()) {
     return;
@@ -3327,6 +3364,7 @@ void EditorApp::undo() {
 }
 
 void EditorApp::redo() {
+  recordOpenUndoGesture();
   auto snapshot = undoTimeline_.redo();
   if (!snapshot.has_value()) {
     return;

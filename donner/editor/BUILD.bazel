@@ -1091,6 +1091,21 @@ donner_cc_library(
     ],
 )
 
+# Headless state and actions of the fill and stroke paint popup, shared by the shell and the
+# editor-control server.
+donner_cc_library(
+    name = "paint_popup_controller",
+    srcs = ["PaintPopupController.cc"],
+    hdrs = ["PaintPopupController.h"],
+    deps = [
+        ":editor_app",
+        ":paint_server_editing",
+        "//donner/base",
+        "//donner/css",
+        "//donner/svg",
+    ],
+)
+
 donner_cc_library(
     name = "sidebar_presenter",
     srcs = ["SidebarPresenter.cc"],
@@ -1393,6 +1408,7 @@ donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
+        "EditorShellPaintPopup.cc",
         "FillStrokeWidget.cc",
         "MotionRigging.cc",
         "MotionStage.cc",
@@ -1453,6 +1469,8 @@ donner_cc_library(
         ":menu_bar_presenter",
         ":native_dialog_coordinator",
         ":native_window_chrome",
+        ":paint_popup_controller",
+        ":paint_server_editing",
         ":pen_tool",
         ":pinch_zoom_policy",
         ":render_coordinator",
@@ -1801,6 +1819,10 @@ packaged_resources(
         "kToolRectangleIconSvg": "art/tool_rectangle_icon.svg",
         "kToolEllipseIconSvg": "art/tool_ellipse_icon.svg",
         "kToolLineIconSvg": "art/tool_line_icon.svg",
+        "kPaintNoneIconSvg": "art/paint_none_icon.svg",
+        "kPaintSolidIconSvg": "art/paint_solid_icon.svg",
+        "kPaintLinearIconSvg": "art/paint_linear_icon.svg",
+        "kPaintRadialIconSvg": "art/paint_radial_icon.svg",
     },
 )
 

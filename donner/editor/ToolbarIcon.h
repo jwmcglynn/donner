@@ -9,8 +9,8 @@
 
 namespace donner::editor {
 
-/// A tool that has a toolbar icon. Mirrors the palette buttons in display
-/// order; kept standalone so the registry-coverage test can iterate it without
+/// A toolbar icon: the palette's tool buttons, in display order, then the paint type buttons of
+/// the fill and stroke popup. Kept standalone so the registry-coverage test can iterate it without
 /// a live ImGui context.
 enum class ToolbarIcon : std::uint8_t {
   Select,        ///< Selection / black arrow tool.
@@ -19,17 +19,29 @@ enum class ToolbarIcon : std::uint8_t {
   Text,          ///< Type / text tool.
   Eyedropper,    ///< Document pixel picker.
   Bone,          ///< Bone rigging tool.
+  PaintNone,     ///< No paint.
+  PaintSolid,    ///< Solid color paint.
+  PaintLinear,   ///< Linear gradient paint.
+  PaintRadial,   ///< Radial gradient paint.
   Rectangle,     ///< Rectangle shape tool.
   Ellipse,       ///< Ellipse shape tool.
   Line,          ///< Line shape tool.
 };
 
-/// Every toolbar icon, in palette order. The single source of truth for the
-/// icon registry and its coverage test.
-inline constexpr std::array<ToolbarIcon, 9> kToolbarIcons = {
+/// Icons of the palette's tool buttons, in palette order. Each belongs to exactly one tool.
+inline constexpr std::array<ToolbarIcon, 9> kToolIcons = {
     ToolbarIcon::Select,    ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
     ToolbarIcon::Text,      ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
     ToolbarIcon::Rectangle, ToolbarIcon::Ellipse,      ToolbarIcon::Line,
+};
+
+/// Every toolbar icon. The single source of truth for the icon registry and its coverage test.
+inline constexpr std::array<ToolbarIcon, 13> kToolbarIcons = {
+    ToolbarIcon::Select,      ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
+    ToolbarIcon::Text,        ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
+    ToolbarIcon::PaintNone,   ToolbarIcon::PaintSolid,   ToolbarIcon::PaintLinear,
+    ToolbarIcon::PaintRadial, ToolbarIcon::Rectangle,    ToolbarIcon::Ellipse,
+    ToolbarIcon::Line,
 };
 
 }  // namespace donner::editor

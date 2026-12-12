@@ -41,10 +41,20 @@ test("Chromium receives a writable private crash directory and unchanged launch 
 });
 
 test("explicit environments retain filtering", (t) => {
+  const directory = temporary(t);
   const environment = { KEEP: "value" };
-  const actual = helpers.chromiumLaunchEnvironment(environment, temporary(t));
-  assert.equal(actual.KEEP, "value");
-  assert.equal(actual.HOME, undefined);
+  const linuxActual = helpers.chromiumLaunchEnvironment(environment, directory, "linux");
+  assert.equal(linuxActual.KEEP, "value");
+  assert.equal(linuxActual.HOME, undefined);
+  assert.equal(linuxActual.XDG_CACHE_HOME, undefined);
+
+  const darwinActual = helpers.chromiumLaunchEnvironment(environment, directory, "darwin");
+  assert.equal(darwinActual.KEEP, "value");
+  assert.equal(darwinActual.HOME, path.join(directory, "chromium-home"));
+  assert.equal(darwinActual.XDG_CACHE_HOME, path.join(directory, "chromium-cache"));
+  assert.ok(statSync(path.join(darwinActual.HOME, "Library/Application Support")).isDirectory());
+  assert.ok(statSync(path.join(darwinActual.HOME, "Library/Caches")).isDirectory());
+  assert.ok(statSync(darwinActual.XDG_CACHE_HOME).isDirectory());
   assert.deepEqual(environment, { KEEP: "value" });
 });
 
