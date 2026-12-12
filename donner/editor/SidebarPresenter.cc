@@ -1552,8 +1552,9 @@ bool SidebarPresenter::renderFillRulePanel(EditorApp* liveApp,
       RenderFillRuleButtons(current, theme, iconTextureProvider, fillRuleRects_);
   ImGui::EndDisabled();
 
-  const bool canMutate =
-      liveApp != nullptr && liveApp->hasSelection() && inspectorSnapshot_.transformEditable;
+  // A click applies only to the selection the buttons were drawn for.
+  const bool canMutate = liveApp != nullptr && inspectorSnapshot_.transformEditable &&
+                         liveApp->selectedElements() == inspectorSnapshot_.selection;
   if (!chosen.has_value() || *chosen == current || !canMutate) {
     return false;
   }
