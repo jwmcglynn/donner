@@ -262,8 +262,11 @@ which calls only the operations above.
   other edits are still queued, D and `/` set the style directly, since the paint cannot be
   classified until those edits apply.
 - **Renderer handoff.** The popup reads and edits the document only on frames where the toolbar
-  may edit paint. A click or drag made while the renderer owns the document is kept and applied
-  on the next frame that may.
+  may edit paint. Clicks and drags made while the renderer owns the document are kept in order
+  and applied on the next frame that may; a newer value of the same slider or drag replaces a
+  pending one, and a discrete edit is never replaced. Each kept edit applies only to the document,
+  selection and paint it was made on: if any of them changed, or the popup closed, it is dropped.
+  The popup re-reads the document before applying each one.
 - **Undo.** `EditorApp` undo gestures merge every edit applied while one is open into one entry.
   A marker drag, a picker or slider drag, a type switch, and each stop add or remove are one undo
   step; a drag that ends by removing its stop is one step. Undo or redo in the middle of a gesture
