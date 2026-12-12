@@ -9,6 +9,7 @@
 #include <functional>
 #include <future>
 #include <initializer_list>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -16,6 +17,7 @@
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -474,27 +476,38 @@ TEST_F(PaintServerEditingTest, OperationsReadTheDocumentUnderConcurrentDom) {
   EXPECT_THAT(source(), HasSubstr(R"svg(offset="0.5")svg"));
 }
 
-/// Run \p operation while another thread holds read access to \p document, as the render worker
-/// does. The reader keeps its access for an injected delay after the operation is ready to start,
-/// so the operation always meets it. Returns whether the reader had released its access when the
-/// operation returned.
+/// Run \p operation on its own thread while another thread holds read access to \p document, as
+/// the render worker does. The reader holds its access until this function releases it, which it
+/// does only after the operation is seen waiting for write access: a read probe that never waits
+/// is refused while a writer waits. Returns whether the operation had not returned before the
+/// release, so it met the reader and waited for it.
 bool RunWhileAnotherThreadReads(svg::SVGDocument& document,
                                 const std::function<void()>& operation) {
   std::promise<void> readerHoldsAccess;
-  std::atomic<bool> readerReleased = false;
+  std::promise<void> releaseReader;
   std::thread reader([&] {
-    {
-      const svg::DocumentReadAccess access = document.readAccess();
-      readerHoldsAccess.set_value();
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      readerReleased = true;
-    }
+    const svg::DocumentReadAccess access = document.readAccess();
+    readerHoldsAccess.set_value();
+    releaseReader.get_future().wait();
   });
   readerHoldsAccess.get_future().wait();
-  operation();
-  const bool released = readerReleased;
+
+  std::atomic<bool> operationReturned = false;
+  std::thread writer([&] {
+    operation();
+    operationReturned = true;
+  });
+  const std::optional<bool> writerWaits = tests::PollForResult([&]() -> std::optional<bool> {
+    if (operationReturned) {
+      return false;
+    }
+    return document.tryReadAccess().has_value() ? std::nullopt : std::optional<bool>(true);
+  });
+  const bool waitedForReader = writerWaits.value_or(false) && !operationReturned;
+  releaseReader.set_value();
   reader.join();
-  return released;
+  writer.join();
+  return waitedForReader;
 }
 
 // A paint edit that meets another reader waits for it instead of upgrading its own read access,
