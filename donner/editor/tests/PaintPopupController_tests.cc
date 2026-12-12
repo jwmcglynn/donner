@@ -744,5 +744,23 @@ TEST_F(PaintPopupControllerTest, SelectingOtherObjectsEndsAContinuousEdit) {
   popup_.endContinuousEdit(app_);
 }
 
+// Only the control whose edit a selection change ended is held back; other controls still edit.
+TEST_F(PaintPopupControllerTest, ADroppedContinuousEditBlocksOnlyItsOwnControl) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a"});
+  constexpr std::uint32_t kStopOpacity = 7;
+  constexpr std::uint32_t kAngle = 9;
+  EXPECT_TRUE(popup_.beginContinuousEdit(app_, "Change stop opacity", kStopOpacity));
+  select({"b"});
+  EXPECT_FALSE(popup_.beginContinuousEdit(app_, "Change stop opacity", kStopOpacity));
+  EXPECT_TRUE(popup_.beginContinuousEdit(app_, "Change gradient angle", kAngle));
+  EXPECT_TRUE(popup_.continuousEditOpen());
+  popup_.endContinuousEdit(app_);
+}
+
 }  // namespace
 }  // namespace donner::editor

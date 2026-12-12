@@ -13003,6 +13003,39 @@ TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy
   EXPECT_THAT(popup.gradient()->stops, testing::SizeIs(4u));
 }
 
+// An edit made while older ones still wait runs after them, even on a frame that can edit.
+TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  std::vector<std::string> ran;
+  EditorShellTestAccess::RunPaintPopupEdit(
+      shell,
+      [&] {
+        ran.push_back("first");
+        ASSERT_THAT(AddGradientStop(app, PaintProperty::Fill, 0.25),
+                    testing::Eq(PaintEditResult::Applied));
+        EditorShellTestAccess::BeginHeldRender(shell);
+        EditorShellTestAccess::FlushPaintPopupEdit(shell);
+      },
+      /*valueControl=*/0);
+  EditorShellTestAccess::RunPaintPopupEdit(shell, [&] { ran.push_back("second"); }, 0);
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  ASSERT_THAT(ran, testing::ElementsAre("first"));
+
+  // Later in the same frame, a new edit arrives behind the one still waiting.
+  EditorShellTestAccess::RunPaintPopupEdit(shell, [&] { ran.push_back("third"); }, 0);
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  EXPECT_THAT(ran, testing::ElementsAre("first", "second", "third"));
+}
+
 // A full queue makes room for a discrete edit by dropping a pending slider value.
 TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
   gui::EditorWindow window = MakeHiddenWindow();
