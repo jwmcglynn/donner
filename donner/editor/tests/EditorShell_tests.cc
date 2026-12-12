@@ -13036,6 +13036,62 @@ TEST(EditorShellTest, PaintPopupQueuesANewEditBehindWaitingOnes) {
   EXPECT_THAT(ran, testing::ElementsAre("first", "second", "third"));
 }
 
+// A ramp press that waited behind a switch to solid paint finds no ramp and does nothing.
+TEST(EditorShellTest, PaintPopupDeferredRampPressAfterASwitchToSolidDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  const std::optional<ImVec2> solid = PaintTypeButtonCenter(1);
+  ASSERT_THAT(solid, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kPaintWidgetCursor, *solid);
+  ClickToolbar(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.25, /*markerBand=*/false));
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  app.flushFrame();
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(), testing::Eq(PaintKind::Solid));
+  EXPECT_FALSE(EditorShellTestAccess::PaintPopup(shell).draggingStop());
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
+/// A rectangle filled with a solid color, alone in the document.
+constexpr std::string_view kSolidTargetSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<rect id="target" x="4" y="4" width="40" height="40" fill="orange"/>
+</svg>)svg";
+
+// A color picked after a switch to a gradient was queued does not turn the gradient back solid.
+TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNothing) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kSolidTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+  const std::optional<ImVec2> linear = PaintTypeButtonCenter(2);
+  ASSERT_THAT(linear, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kPaintWidgetCursor, *linear);
+  const std::optional<ImVec2> picker = SolidPaintPickerPoint(ImVec2(30.0f, 30.0f));
+  ASSERT_THAT(picker, testing::Ne(std::nullopt));
+  ClickToolbar(window, shell, kPaintWidgetCursor, *picker);
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  app.flushFrame();
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
+              testing::Eq(PaintKind::LinearGradient));
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::HasSubstr("fill: url(#target-fill)"));
+}
+
 // A full queue makes room for a discrete edit by dropping a pending slider value.
 TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
   gui::EditorWindow window = MakeHiddenWindow();

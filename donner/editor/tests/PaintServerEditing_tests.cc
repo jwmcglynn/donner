@@ -979,6 +979,26 @@ TEST_F(PaintServerEditingTest, SharingRuleImportedRulesKeepSolidPaintEditable) {
   EXPECT_FALSE(app_.flushFrame());
 }
 
+// A local copy needs a new id, and an imported rule the query cannot see may already name it.
+TEST_F(PaintServerEditingTest, SharingRuleImportedRulesRefuseALocalCopy) {
+  // The imported rule paints `b` with `a-fill`, the id a copy for `a` would take, or green.
+  load(Document(
+      R"svg(<style>@import url("data:text/css,.p%7Bfill:url(%23a-fill)%20green%7D");</style>)svg"
+      R"svg(<defs><linearGradient id="g">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs>)svg"
+      R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+      R"svg(<rect id="b" class="p" x="50" width="40" height="40"/>)svg"));
+  const svg::RendererBitmap before = render();
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::UsersUnknown));
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
+  app_.flushFrame();
+  EXPECT_THAT(find("a-fill"), Eq(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(50, 0), Vector2i(40, 40), "imported_rule_fallback");
+}
+
 TEST_F(PaintServerEditingTest, StylesheetSourceEditKeepsRulesVisibleToTheUsersQuery) {
   load(Document(R"svg(<style>.x { fill: url(#g) }</style><defs><linearGradient id="g">)svg" +
                 std::string(kTwoStops) +
