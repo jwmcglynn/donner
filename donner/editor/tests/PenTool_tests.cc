@@ -17,6 +17,8 @@
 #include <vector>
 
 #include "donner/base/BezierUtils.h"
+#include "donner/base/MathUtils.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditablePath.h"
 #include "donner/editor/EditorApp.h"
@@ -25,6 +27,7 @@
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1939,6 +1942,231 @@ TEST_F(PenToolTest, HoverIntentOnDraftAnchorsFollowsClickPrecedence) {
       << "hovering the draft's first anchor closes the contour, which outranks dragging it";
   EXPECT_EQ(tool.hoverIntentAt(app, Vector2d(90.0, 90.0), hover), PenHoverIntent::PlaceAnchor)
       << "hovering empty canvas extends the draft";
+}
+
+/// A path under rotation and non-uniform scale on its parent group and on the path itself.
+constexpr std::string_view kTransformedPathSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+         <g transform="translate(100 50) rotate(30) scale(2 1)">
+           <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 L 10 0 L 10 10"
+                 fill="none" stroke="black"/>
+         </g>
+       </svg>)";
+
+/// The same chain as \ref kTransformedPathSvg, applied to a curve whose first anchor has only an
+/// outgoing handle.
+constexpr std::string_view kTransformedCurveSvg =
+    R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+         <g transform="translate(100 50) rotate(30) scale(2 1)">
+           <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 C 0 10 10 10 10 0"
+                 fill="none" stroke="black"/>
+         </g>
+       </svg>)";
+
+/// Maps the transformed fixtures' path coordinates into document coordinates, composed from the
+/// fixture attributes independently of the editor.
+Transform2d TransformedPathDocumentFromLocal() {
+  constexpr double kRadiansPerDegree = MathConstants<double>::kPi / 180.0;
+  return Transform2d::Scale(1.0, 3.0) * Transform2d::Rotate(-20.0 * kRadiansPerDegree) *
+         Transform2d::Scale(2.0, 1.0) * Transform2d::Rotate(30.0 * kRadiansPerDegree) *
+         Transform2d::Translate(100.0, 50.0);
+}
+
+/// Pen tests on a path whose ancestors and own `transform` rotate and scale it unevenly. Pointer
+/// positions are given in path coordinates and mapped to the document, where the user sees them.
+class PenTransformedPathTest : public PenToolTest {
+protected:
+  /// Load \p svg and select its `#p` path.
+  void LoadAndSelect(std::string_view svg) {
+    ASSERT_THAT(app.loadFromString(svg), ::testing::IsTrue());
+    const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#p");
+    ASSERT_THAT(selected, ::testing::Optional(::testing::_));
+    ASSERT_THAT(selected->cast<svg::SVGGraphicsElement>().elementFromWorld(),
+                TransformEq(TransformedPathDocumentFromLocal()))
+        << "fixture transform does not match the document";
+    app.setSelection(*selected);
+  }
+
+  /// Document position of the path-coordinate point (\p x, \p y).
+  static Vector2d Doc(double x, double y) {
+    return TransformedPathDocumentFromLocal().transformPosition(Vector2d(x, y));
+  }
+
+  /// Press at \p from, drag to \p to and release, all in document coordinates.
+  void Drag(const Vector2d& from, const Vector2d& to,
+            const MouseModifiers& modifiers = MouseModifiers{}) {
+    tool.onMouseDown(app, from, modifiers);
+    tool.onMouseMove(app, to, /*buttonHeld=*/true, modifiers);
+    tool.onMouseUp(app, to);
+  }
+};
+
+TEST_F(PenTransformedPathTest, AnchorDragMovesTheAnchorUnderThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  Drag(Doc(10, 0), Doc(14, 2));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  const std::string d(path().d());
+  EXPECT_THAT(CubicPiecesOf(d), ::testing::SizeIs(2)) << d;
+  EXPECT_THAT(d, TracesSameCurveAs("M 0 0 L 14 2 L 10 10", 1e-9));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse());
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 10 0 L 10 10"));
+}
+
+TEST_F(PenTransformedPathTest, HandleDragFollowsThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCurveSvg));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  Drag(Doc(0, 10), Doc(4, 12));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(std::string(path().d()), TracesSameCurveAs("M 0 0 C 4 12 10 10 10 0", 1e-9));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+}
+
+TEST_F(PenTransformedPathTest, SegmentClickInsertsAnchorOnTheVisibleSegment) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  tool.onMouseDown(app, Doc(10, 5), MouseModifiers{});
+  tool.onMouseUp(app, Doc(10, 5));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  const std::string d(path().d());
+  EXPECT_THAT(CubicPiecesOf(d), ::testing::SizeIs(3)) << d;
+  EXPECT_THAT(d, TracesSameCurveAs("M 0 0 L 10 0 L 10 10", 1e-9));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+}
+
+TEST_F(PenTransformedPathTest, HoverIntentUsesScreenToleranceAroundTheVisibleAnchor) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+  MouseModifiers hover;
+  hover.pixelsPerDocUnit = 1.0;
+
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(10, 0), hover), ::testing::Eq(PenHoverIntent::DragAnchor))
+      << "on the anchor";
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(10, 0) + Vector2d(0, 5), hover),
+              ::testing::Eq(PenHoverIntent::DragAnchor))
+      << "5 screen pixels from the anchor";
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(10, 5), hover),
+              ::testing::Eq(PenHoverIntent::InsertAnchor))
+      << "on the middle of a segment";
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(30, 30), hover),
+              ::testing::Eq(PenHoverIntent::PlaceAnchor))
+      << "away from the path";
+
+  hover.pixelsPerDocUnit = 4.0;
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(10, 0) + Vector2d(0, 5), hover),
+              ::testing::Ne(PenHoverIntent::DragAnchor))
+      << "5 document units is 20 screen pixels at 4x zoom";
+}
+
+TEST_F(PenTransformedPathTest, ResumedPathAppendsAnchorsUnderThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+
+  tool.onMouseDown(app, Doc(10, 10), MouseModifiers{});
+  tool.onMouseUp(app, Doc(10, 10));
+  ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
+
+  const std::optional<Path> rubberBand = tool.previewSegmentPath(Doc(20, 10), MouseModifiers{});
+  ASSERT_THAT(rubberBand, ::testing::Optional(::testing::_));
+  EXPECT_THAT(rubberBand->points(),
+              ::testing::ElementsAre(Vector2Near(Doc(10, 10).x, Doc(10, 10).y),
+                                     Vector2Near(Doc(20, 10).x, Doc(20, 10).y)))
+      << "the rubber band is drawn in document coordinates";
+
+  tool.onMouseDown(app, Doc(20, 10), MouseModifiers{});
+  tool.onMouseUp(app, Doc(20, 10));
+  ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(std::string(path().d()), TracesSameCurveAs("M 0 0 L 10 0 L 10 10 L 20 10", 1e-9));
+}
+
+/// Pen tests on a selected path with several subpaths.
+class PenCompoundPathTest : public PenToolTest {
+protected:
+  /// Load a document holding one path with data \p pathData and select it.
+  void LoadAndSelect(std::string_view pathData) {
+    const std::string svg =
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path id="p" d=")" +
+        std::string(pathData) + R"(" fill="black"/></svg>)";
+    ASSERT_THAT(app.loadFromString(svg), ::testing::IsTrue());
+    const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#p");
+    ASSERT_THAT(selected, ::testing::Optional(::testing::_));
+    app.setSelection(*selected);
+  }
+};
+
+TEST_F(PenCompoundPathTest, AnchorDragEditsOnlyItsSubpathAndKeepsTheOthersByteStable) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M0,0 L10,0 10,10Z M 30 30 l 10 0 l 0 10 z"));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  tool.onMouseDown(app, Vector2d(40, 30), MouseModifiers{});
+  ASSERT_THAT(tool.isDraggingAnchor(), ::testing::IsTrue());
+  tool.onMouseMove(app, Vector2d(44, 30), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(44, 30));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(path().d(), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 L 44 30 L 40 40 Z"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(path().d(), ::testing::Eq("M0,0 L10,0 10,10Z M 30 30 l 10 0 l 0 10 z"));
+}
+
+TEST_F(PenCompoundPathTest, EditingAnEarlierSubpathKeepsARelativeLaterSubpathInPlace) {
+  // The second subpath starts with a relative moveto from the first subpath's end point.
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 10 0 m 20 0 l 5 0"));
+
+  tool.onMouseDown(app, Vector2d(10, 0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(12, 0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(12, 0));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 12 0 M 30 0 L 35 0"));
+}
+
+TEST_F(PenCompoundPathTest, SegmentClickInsertsIntoTheHitSubpath) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 40 0 M 0 50 L 40 50"));
+
+  tool.onMouseDown(app, Vector2d(20, 50), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(20, 50));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 40 0 M 0 50 L 20 50 L 40 50"));
+}
+
+TEST_F(PenCompoundPathTest, LivePreviewDrawsEverySubpathDuringADrag) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 40 Z"));
+
+  tool.onMouseDown(app, Vector2d(40, 30), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(44, 30), /*buttonHeld=*/true);
+  const std::shared_ptr<const Path> preview = tool.previewPath();
+  ASSERT_THAT(preview, ::testing::NotNull());
+  EXPECT_THAT(preview->toSVGPathData(),
+              ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 44 30 L 40 40 Z"));
+  tool.onMouseUp(app, Vector2d(44, 30));
+}
+
+TEST_F(PenCompoundPathTest, ClickingAnOpenSubpathEndResumesThatSubpath) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30"));
+
+  tool.onMouseDown(app, Vector2d(40, 30), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(40, 30));
+  ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
+  tool.onMouseDown(app, Vector2d(40, 60), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(40, 60));
+  ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(path().d(), ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
 }
 
 }  // namespace

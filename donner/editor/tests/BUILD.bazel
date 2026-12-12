@@ -1251,6 +1251,7 @@ donner_cc_test(
     data = ["//:donner_splash.svg"],
     deps = [
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editable_path",
         "//donner/editor:editor_app",
