@@ -981,6 +981,27 @@ bool TextBackendFull::isCursive(uint32_t codepoint) const {
   return isCursiveScript(codepoint);
 }
 
+uint32_t TextBackendFull::singleConcreteScript(std::string_view text) const {
+  hb_unicode_funcs_t* ufuncs = hb_unicode_funcs_get_default();
+  uint32_t detected = kNeutralScript;
+  for (size_t position = 0; position < text.size();) {
+    const auto [cp, length] = Utf8::NextCodepoint(text.substr(position));
+    position += static_cast<size_t>(std::max<std::ptrdiff_t>(length, 1));
+    const hb_script_t script = hb_unicode_script(ufuncs, cp);
+    if (script == HB_SCRIPT_COMMON || script == HB_SCRIPT_INHERITED ||
+        script == HB_SCRIPT_UNKNOWN || script == HB_SCRIPT_INVALID) {
+      continue;
+    }
+    const uint32_t tag = static_cast<uint32_t>(script);
+    if (detected == kNeutralScript) {
+      detected = tag;
+    } else if (detected != tag) {
+      return kMixedScripts;
+    }
+  }
+  return detected;
+}
+
 namespace {
 
 bool HasRunSmallCaps(hb_font_t* font, hb_script_t script, hb_language_t language) {
