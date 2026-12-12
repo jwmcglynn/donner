@@ -254,7 +254,8 @@ PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t ind
   return result;
 }
 
-bool PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label) {
+bool PaintPopupController::beginContinuousEdit(EditorApp& app, std::string label,
+                                               std::uint32_t control) {
   if (continuousEditDropped_) {
     return false;
   }

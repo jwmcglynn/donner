@@ -512,18 +512,19 @@ void EditorShell::renderReadOnlyPaint() {
 void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
                                       const std::function<void()>& apply) {
   const bool active = ImGui::IsItemActive() && app_.hasSelection();
+  const ImGuiID control = ImGui::GetItemID();
   if (changed) {
     // The gesture opens with the first change it applies, so a deferred change carries it.
     runPaintPopupEdit(
-        [this, label = std::string(label), apply, active] {
-          if (active && !paintPopup_.beginContinuousEdit(app_, label)) {
+        [this, label = std::string(label), apply, active, control] {
+          if (active && !paintPopup_.beginContinuousEdit(app_, label, control)) {
             return;
           }
           apply();
         },
-        ImGui::GetItemID());
+        control);
   } else if (active && paintPopupCanEdit_) {
-    (void)paintPopup_.beginContinuousEdit(app_, std::string(label));
+    (void)paintPopup_.beginContinuousEdit(app_, std::string(label), control);
   }
   if (ImGui::IsItemDeactivated()) {
     endPaintPopupGestures();

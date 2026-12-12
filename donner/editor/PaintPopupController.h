@@ -173,9 +173,10 @@ public:
    *
    * @param app Editor whose selection is edited.
    * @param label Undo label.
+   * @param control Id of the control, such as its ImGui id, or 0 when there is none.
    * @return False when the control's edit was ended by a selection change and it must not edit.
    */
-  bool beginContinuousEdit(EditorApp& app, std::string label);
+  bool beginContinuousEdit(EditorApp& app, std::string label, std::uint32_t control = 0);
 
   /// Close the gesture opened by \ref beginContinuousEdit, once its control is released.
   void endContinuousEdit(EditorApp& app);
