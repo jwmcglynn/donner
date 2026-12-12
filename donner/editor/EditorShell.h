@@ -1532,7 +1532,8 @@ private:
   bool paintPopupCanEdit_ = false;
   /// Latest popup edit made while the popup could not edit, run on the next frame that can.
   std::function<void()> deferredPaintPopupEdit_;
-  /// Whether a gesture ended while the popup could not edit, to be ended on the next frame that can.
+  /// Whether a gesture ended while the popup could not edit, to be ended on the next frame that
+  /// can.
   bool paintPopupGestureEndDeferred_ = false;
   /// Screen rectangle of the ramp preview, for mapping pointer positions to stop offsets.
   Box2d paintRampRect_;

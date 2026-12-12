@@ -762,10 +762,11 @@ TEST(EditorControlSessionTest, PaintCommandRejectsBadArguments) {
 TEST(EditorControlSessionTest, PaintCommandReportsStopOffsetsAsWritten) {
   EditorControlSession session;
   LoadLayerCommandScene(session, kPaintCommandScene);
-  ASSERT_TRUE(session
-                  .handleToolCall("paint_command",
-                                  json{{"action", "set_type"}, {"selector", "#C"}, {"type", "linear"}})
-                  .body.value("ok", false));
+  ASSERT_TRUE(
+      session
+          .handleToolCall("paint_command",
+                          json{{"action", "set_type"}, {"selector", "#C"}, {"type", "linear"}})
+          .body.value("ok", false));
   ToolCallResult move = session.handleToolCall(
       "paint_command",
       json{{"action", "move_stop"}, {"selector", "#C"}, {"index", 0}, {"offset", 0.3}});

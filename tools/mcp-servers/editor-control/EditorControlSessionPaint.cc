@@ -279,7 +279,8 @@ ToolCallResult EditorControlSession::paintCommand(const json& arguments) {
   }
   if (targets.size() > kMaxPaintSelectorMatches) {
     return MakeErrorResult("selector matched more than " +
-                           std::to_string(kMaxPaintSelectorMatches) + " elements: " + args.selector);
+                           std::to_string(kMaxPaintSelectorMatches) +
+                           " elements: " + args.selector);
   }
   app_.setSelection(std::move(targets));
 

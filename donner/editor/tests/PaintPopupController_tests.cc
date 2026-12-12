@@ -610,12 +610,13 @@ TEST_F(PaintPopupControllerTest, StopDragOnOneOfTwoUsersForksOnceInOneUndoStep) 
 // Objects that show different gradients share no stops or geometry: the ramp is mixed, stop and
 // geometry edits are refused, and a type switch still applies to all.
 TEST_F(PaintPopupControllerTest, DifferentGradientsSelectedRefuseStopAndGeometryEdits) {
-  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
-                R"svg(</linearGradient><linearGradient id="g2" x2="0" y2="1">)svg"
-                R"svg(<stop offset="0" stop-color="green"/><stop offset="0.3" stop-color="red"/>)svg"
-                R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
-                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
-                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  load(
+      Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+               R"svg(</linearGradient><linearGradient id="g2" x2="0" y2="1">)svg"
+               R"svg(<stop offset="0" stop-color="green"/><stop offset="0.3" stop-color="red"/>)svg"
+               R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
+               R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+               R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
   select({"a", "b"});
   const std::string before = source();
   EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
@@ -638,8 +639,9 @@ TEST_F(PaintPopupControllerTest, DifferentGradientsSelectedRefuseStopAndGeometry
 
 // A gradient keeps two stops, so pulling one of two stops off the ramp shows no removal.
 TEST_F(PaintPopupControllerTest, StopOfATwoStopGradientIsNeverShownAsLeaving) {
-  load(Document(R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
-                R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  load(Document(
+      R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
+      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
   select({"a"});
   ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
   EXPECT_EQ(popup_.dragStop(app_, 0.2, /*detached=*/true), PaintEditResult::NoChange);

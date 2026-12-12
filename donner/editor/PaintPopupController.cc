@@ -328,7 +328,7 @@ bool PaintPopupController::editDefinition(EditorApp& app) {
 }
 
 PaintEditResult PaintPopupController::applyDefaultPaint(EditorApp& app,
-                                                       const std::function<void()>& flush) {
+                                                        const std::function<void()>& flush) {
   const bool editsSelection = app.hasSelection() && app.hasDocument();
   // Queued edits are not applied yet, so the paint cannot be classified; the style is set directly.
   if (editsSelection && !app.document().hasPendingMutations() && SelectionPaintReadOnly(app)) {

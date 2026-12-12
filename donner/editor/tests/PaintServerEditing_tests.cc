@@ -1477,10 +1477,11 @@ TEST_F(PaintServerEditingTest, RequestsWithoutSelectionOrGradientAreRejected) {
 // Stop offsets are floats in the document; they are written and described as the short decimal
 // they read back as, not as the float's binary expansion.
 TEST_F(PaintServerEditingTest, StopOffsetsAreWrittenAndDescribedAsShortDecimals) {
-  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
-       R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
-       R"svg(<stop offset="0.8" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
-       R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
+  load(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
+      R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+      R"svg(<stop offset="0.8" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
+      R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
   select({"a"});
   ASSERT_EQ(ReverseGradient(app_, PaintProperty::Fill), PaintEditResult::Applied);
   app_.flushFrame();

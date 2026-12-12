@@ -235,8 +235,9 @@ void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintS
   const bool changed =
       ImGui::ColorPicker4(fill ? "##fill_picker" : "##stroke_picker", pickerColor, kFlags);
   const css::RGBA color = internal::ColorFromPicker(pickerColor);
-  continuousPaintEdit(fill ? "Change fill color" : "Change stroke color", changed,
-                      [this, target, color] { applyPaintColor(target, color, /*recordUndo=*/false); });
+  continuousPaintEdit(
+      fill ? "Change fill color" : "Change stroke color", changed,
+      [this, target, color] { applyPaintColor(target, color, /*recordUndo=*/false); });
 }
 
 void EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
@@ -298,9 +299,8 @@ void EditorShell::renderGradientRamp() {
     // Until the preview of the current stops lands, the last one stands in for it. Older textures
     // are released here, before this frame draws, never after a draw list refers to them.
     gradientRampTextures_.retainThumbnailsOnly({gradientRampPreview_->key});
-    const GlTextureCache::ThumbnailTextureView uploaded =
-        gradientRampTextures_.uploadThumbnail(gradientRampPreview_->key,
-                                              gradientRampPreview_->bitmap);
+    const GlTextureCache::ThumbnailTextureView uploaded = gradientRampTextures_.uploadThumbnail(
+        gradientRampPreview_->key, gradientRampPreview_->bitmap);
     drawList->AddImage(uploaded.texture, origin, rampMax, ImVec2(0.0f, 0.0f),
                        ImVec2(static_cast<float>(uploaded.uvBottomRight.x),
                               static_cast<float>(uploaded.uvBottomRight.y)));
