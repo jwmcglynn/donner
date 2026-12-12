@@ -331,8 +331,9 @@ private:
   /// \ref removeLastAnchor.
   void endShortDraft(EditorApp& editor);
 
-  /// Whether this session removed anchors from the existing subpath it is drafting.
-  [[nodiscard]] bool shortenedActiveSubpath() const;
+  /// Whether the active subpath can be committed as it is: it has a segment, or it is an existing
+  /// path's lone anchor that this session did not shorten.
+  [[nodiscard]] bool canCommitActiveSubpath() const;
 
   std::optional<svg::SVGPathElement> activePath_;
   /// Anchors of the path being drafted or point-edited, every subpath, in the path's coordinates.

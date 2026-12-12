@@ -915,10 +915,7 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
 
 bool PenTool::commitOpenPath(EditorApp& editor) {
   // Enter / double-click / tool-switch commit of an in-progress open path.
-  // A new path needs at least one real segment; a lone anchor is not a path. An existing path's
-  // lone anchor commits as it is, unless this session shortened that subpath to it.
-  if (!activePath_.has_value() ||
-      (contour().anchors.size() < 2u && (sessionCreatedPath_ || shortenedActiveSubpath()))) {
+  if (!activePath_.has_value() || !canCommitActiveSubpath()) {
     return false;
   }
 
@@ -1010,8 +1007,11 @@ bool PenTool::finishDraft(EditorApp& editor) {
   return true;
 }
 
-bool PenTool::shortenedActiveSubpath() const {
-  return sessionStartAnchorCount_ > contour().anchors.size();
+bool PenTool::canCommitActiveSubpath() const {
+  // A new path needs at least one real segment; a lone anchor is not a path. An existing path's
+  // lone anchor commits as it is, unless this session shortened that subpath to it.
+  const std::size_t anchorCount = contour().anchors.size();
+  return anchorCount >= 2u || (!sessionCreatedPath_ && sessionStartAnchorCount_ <= anchorCount);
 }
 
 void PenTool::endShortDraft(EditorApp& editor) {
