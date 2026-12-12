@@ -115,6 +115,22 @@ public:
   /// Returns whether the face has native small caps for a Latin probe in the default language.
   virtual bool hasSmallCapsFeature(FontHandle font) const = 0;
 
+  /// Returns true when the backend performs OpenType complex shaping (GSUB/GPOS) that can form
+  /// ligatures, conjuncts, or contextual marks across adjacent `<tspan>` boundaries.
+  virtual bool supportsComplexShaping() const { return false; }
+
+  /// Script classification returned by \ref singleConcreteScript.
+  static constexpr uint32_t kNeutralScript = 0;
+  static constexpr uint32_t kMixedScripts = 0xFFFFFFFFu;
+
+  /// Classifies a UTF-8 slice's concrete script for cross-span shaping compatibility:
+  /// returns \ref kNeutralScript when all codepoints are Common/Inherited/Unknown, a non-zero
+  /// script identifier when all concrete codepoints share one script, or \ref kMixedScripts when
+  /// multiple distinct concrete scripts appear in \p text.
+  virtual uint32_t singleConcreteScript([[maybe_unused]] std::string_view text) const {
+    return kNeutralScript;
+  }
+
   // ── Bitmap glyphs (optional) ──────────────────────────────────
 
   /// Bitmap glyph data from color fonts (CBDT/CBLC).

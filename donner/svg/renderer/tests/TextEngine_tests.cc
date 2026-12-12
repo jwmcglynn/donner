@@ -1615,6 +1615,402 @@ TEST(TextEngineTest, HorizontalBidiTextPathIgnoresInnerTspanYForParagraphAndShap
   EXPECT_THAT(splitGlyphs, testing::ContainerEq(wholeGlyphs));
 }
 
+MATCHER(GlyphSnapshotMatches,
+        "matches expected glyph index, fallback face, position, and advance") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(
+      testing::FieldsAre(testing::Eq(std::get<0>(expected)), testing::Eq(std::get<1>(expected)),
+                         DoubleNear(std::get<2>(expected), 1e-6),
+                         DoubleNear(std::get<3>(expected), 1e-6),
+                         DoubleNear(std::get<4>(expected), 1e-6)),
+      actual, result_listener);
+}
+
+TEST(TextEngineTest, DevanagariConjunctSplitAcrossTspansShapesIdenticallyToUnsplit) {
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle devanagariFace =
+      LoadResvgFont(fonts, "NotoSansDevanagari-Regular.ttf", "Noto Sans Devanagari");
+  ASSERT_THAT(static_cast<bool>(devanagariFace), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "NotoSans-Regular.ttf", "Noto Sans")),
+              testing::IsTrue());
+
+  // "नमस्ते" = U+0928 U+092E U+0938 U+094D U+0924 U+0947.
+  const std::string kNamaste = "\u0928\u092E\u0938\u094D\u0924\u0947";
+  const std::vector<std::pair<const char*, std::vector<std::string>>> kSplits = {
+      {"before-virama", {"\u0928\u092E\u0938", "\u094D\u0924\u0947"}},
+      {"after-virama", {"\u0928\u092E\u0938\u094D", "\u0924\u0947"}},
+      {"before-matra", {"\u0928\u092E\u0938\u094D\u0924", "\u0947"}},
+      {"every-codepoint", {"\u0928", "\u092E", "\u0938", "\u094D", "\u0924", "\u0947"}},
+      {"middle-consonant", {"\u0928\u092E", "\u0938", "\u094D\u0924\u0947"}},
+  };
+
+  using GlyphSnapshot = std::tuple<int, FontHandle, double, double, double>;
+  const auto collectGlyphs = [](const std::vector<TextRun>& runs) {
+    std::vector<GlyphSnapshot> result;
+    for (const auto& run : runs) {
+      for (const auto& glyph : run.glyphs) {
+        result.emplace_back(glyph.glyphIndex, glyph.font, glyph.xPosition, glyph.yPosition,
+                            glyph.xAdvance);
+      }
+    }
+    return result;
+  };
+
+  for (const auto& [families, expectFallbackFace] :
+       std::vector<std::pair<SmallVector<RcString, 1>, bool>>{
+           {{RcString("Noto Sans Devanagari")}, false},
+           {{RcString("Noto Sans"), RcString("Noto Sans Devanagari")}, true}}) {
+    SCOPED_TRACE(families.front().str());
+    auto params = MakeTextParams(32.0);
+    params.fontFamilies = families;
+
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent unsplit;
+    unsplit.spans.push_back(MakeSpan(kNamaste));
+    const auto expected = collectGlyphs(engine.layout(unsplit, params));
+    ASSERT_THAT(expected, testing::Not(IsEmpty()));
+    if (expectFallbackFace) {
+      EXPECT_THAT(expected,
+                  testing::Each(testing::FieldsAre(testing::_, testing::Eq(devanagariFace),
+                                                   testing::_, testing::_, testing::_)));
+    }
+
+    for (const auto& [label, parts] : kSplits) {
+      SCOPED_TRACE(label);
+      components::ComputedTextComponent split;
+      for (size_t i = 0; i < parts.size(); ++i) {
+        auto span = MakeSpan(parts[i]);
+        span.startsNewChunk = (i == 0);
+        split.spans.push_back(std::move(span));
+      }
+      const auto actual = collectGlyphs(engine.layout(split, params));
+      EXPECT_THAT(actual, testing::Pointwise(GlyphSnapshotMatches(), expected));
+    }
+  }
+}
+
+TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri")),
+              testing::IsTrue());
+
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Amiri")};
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+
+  // Verify Amiri forms an "fi" ligature both unsplit and across compatible tspans.
+  {
+    components::ComputedTextComponent unsplit;
+    unsplit.spans.push_back(MakeSpan("fi"));
+    const auto runs = engine.layout(unsplit, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+  }
+  {
+    components::ComputedTextComponent compatible;
+    compatible.spans.push_back(MakeSpan("f"));
+    auto second = MakeSpan("i");
+    second.startsNewChunk = false;
+    compatible.spans.push_back(std::move(second));
+    const auto runs = engine.layout(compatible, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(IsEmpty())));
+  }
+
+  const auto makePair = []() {
+    components::ComputedTextComponent text;
+    text.spans.push_back(MakeSpan("f"));
+    auto second = MakeSpan("i");
+    second.startsNewChunk = false;
+    text.spans.push_back(std::move(second));
+    return text;
+  };
+
+  // Differing baseline-shift must not ligate across spans and must raise the superscript.
+  {
+    SCOPED_TRACE("baseline-shift=super");
+    auto text = makePair();
+    text.spans[1].baselineShiftKeyword =
+        components::ComputedTextComponent::TextSpan::BaselineShiftKeyword::Super;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+    EXPECT_LT(runs[1].glyphs[0].yPosition, runs[0].glyphs[0].yPosition);
+  }
+
+  // Differing alignment-baseline must not ligate across spans.
+  {
+    SCOPED_TRACE("alignment-baseline=hanging");
+    auto text = makePair();
+    text.spans[1].alignmentBaseline = DominantBaseline::Hanging;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+
+  // Per-span textLength on either span must not ligate across spans.
+  {
+    SCOPED_TRACE("second-textLength");
+    auto text = makePair();
+    text.spans[1].textLength = Lengthd(50.0, Lengthd::Unit::None);
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+  {
+    SCOPED_TRACE("first-textLength");
+    auto text = makePair();
+    text.spans[0].textLength = Lengthd(50.0, Lengthd::Unit::None);
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+
+  // Explicit x on the second span must not ligate across spans.
+  {
+    SCOPED_TRACE("explicit-x");
+    auto text = makePair();
+    text.spans[1].xList = {Lengthd(40.0, Lengthd::Unit::None)};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[1].glyphs[0], GlyphXPositionIs(DoubleNear(40.0, 1e-6)));
+  }
+
+  // Visibility boundaries must not ligate across spans.
+  {
+    SCOPED_TRACE("second-visibility-hidden");
+    auto text = makePair();
+    text.spans[1].visibility = Visibility::Hidden;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+  {
+    SCOPED_TRACE("first-visibility-hidden");
+    auto text = makePair();
+    text.spans[0].visibility = Visibility::Hidden;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+
+  // Paint and opacity boundaries must not ligate across spans.
+  {
+    SCOPED_TRACE("second-opacity-zero");
+    auto text = makePair();
+    text.spans[1].opacity = 0.0;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+  {
+    SCOPED_TRACE("differing-fill");
+    auto text = makePair();
+    text.spans[0].resolvedFill = PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
+    text.spans[0].hasComputedPaint = true;
+    text.spans[1].resolvedFill = PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+    text.spans[1].hasComputedPaint = true;
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+
+  // Rotation and relative shift boundaries must not ligate across spans.
+  {
+    SCOPED_TRACE("second-rotate-90");
+    auto text = makePair();
+    text.spans[1].rotateList = {90.0};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[1].glyphs[0], GlyphRotateDegreesIs(DoubleNear(90.0, 1e-6)));
+  }
+  {
+    SCOPED_TRACE("second-dx");
+    auto text = makePair();
+    text.spans[1].dxList = {Lengthd(10.0, Lengthd::Unit::None)};
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+
+  // Differing text-decoration origins (e.g., thickness or style) must not ligate across spans.
+  {
+    SCOPED_TRACE("differing-decoration-thickness");
+    auto text = makePair();
+    text.spans[0].textDecoration = TextDecoration::Underline;
+    text.spans[1].textDecoration = TextDecoration::Underline;
+    const auto budget = std::make_shared<components::DocumentResourceFamilyBudget>();
+    components::TextDecorationOrigin originA;
+    originA.lines = TextDecoration::Underline;
+    originA.thickness = {TextDecorationThickness::Kind::Length, Lengthd(1.0, Lengthd::Unit::Px)};
+    components::TextDecorationOrigin originB = originA;
+    originB.thickness = {TextDecorationThickness::Kind::Length, Lengthd(4.0, Lengthd::Unit::Px)};
+    text.spans[0].decorations = components::TextDecorationData::Create(
+        budget, std::span<const components::TextDecorationOrigin>(&originA, 1));
+    text.spans[1].decorations = components::TextDecorationData::Create(
+        budget, std::span<const components::TextDecorationOrigin>(&originB, 1));
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+}
+
+TEST(TextEngineTest, DifferentScriptAdjacentTspansDoNotDegradeTrailingConjunct) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(
+                  LoadResvgFont(fonts, "NotoSansDevanagari-Regular.ttf", "Noto Sans Devanagari")),
+              testing::IsTrue());
+
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Noto Sans Devanagari")};
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+
+  // "नमस्ते" = U+0928 U+092E U+0938 U+094D U+0924 U+0947.
+  const std::string kNamaste = "\u0928\u092E\u0938\u094D\u0924\u0947";
+  components::ComputedTextComponent standalone;
+  standalone.spans.push_back(MakeSpan(kNamaste));
+  const auto standaloneRuns = engine.layout(standalone, params);
+  ASSERT_THAT(standaloneRuns, ElementsAre(RunGlyphsAre(testing::Not(IsEmpty()))));
+  std::vector<int> expectedGlyphs;
+  for (const auto& glyph : standaloneRuns[0].glyphs) {
+    expectedGlyphs.push_back(glyph.glyphIndex);
+  }
+
+  // Leading Latin "A" in span 0 must not force Latin script onto Devanagari span 1.
+  components::ComputedTextComponent mixed;
+  mixed.spans.push_back(MakeSpan("A"));
+  auto devanagari = MakeSpan(kNamaste);
+  devanagari.startsNewChunk = false;
+  mixed.spans.push_back(std::move(devanagari));
+  const auto mixedRuns = engine.layout(mixed, params);
+  ASSERT_THAT(mixedRuns,
+              ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(testing::Not(IsEmpty()))));
+  std::vector<int> actualGlyphs;
+  for (const auto& glyph : mixedRuns[1].glyphs) {
+    actualGlyphs.push_back(glyph.glyphIndex);
+  }
+  EXPECT_THAT(actualGlyphs, testing::ContainerEq(expectedGlyphs));
+}
+
+TEST(TextEngineTest, CrossSpanShapedTspanPreservesDomCharacterGeometryApis) {
+  const auto compareDomGeometry = [](const std::string& fontFile, const std::string& fontFamily,
+                                     std::string_view unsplitSvg, std::string_view splitSvg,
+                                     std::size_t expectedChars, std::string_view tspanSelector,
+                                     std::size_t tspanCharOffset) {
+    ParseWarningSink warnings;
+    auto parsedUnsplit = parser::SVGParser::ParseSVG(unsplitSvg, warnings);
+    ASSERT_THAT(parsedUnsplit, NoParseError());
+    auto docUnsplit = std::move(parsedUnsplit).result();
+    Registry& regUnsplit = docUnsplit.registry();
+    FontManager fontsUnsplit(regUnsplit);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fontsUnsplit, fontFile, fontFamily)),
+                testing::IsTrue());
+    TextEngine engineUnsplit(fontsUnsplit, regUnsplit,
+                             std::make_unique<TextBackendFull>(fontsUnsplit, regUnsplit));
+    const auto unsplitEl = docUnsplit.querySelector("#t");
+    ASSERT_THAT(unsplitEl, testing::Optional(_));
+    const EntityHandle unsplitHandle = unsplitEl->unsafeEntityHandle();
+    engineUnsplit.prepareForElement(unsplitHandle, warnings);
+
+    auto parsedSplit = parser::SVGParser::ParseSVG(splitSvg, warnings);
+    ASSERT_THAT(parsedSplit, NoParseError());
+    auto docSplit = std::move(parsedSplit).result();
+    Registry& regSplit = docSplit.registry();
+    FontManager fontsSplit(regSplit);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fontsSplit, fontFile, fontFamily)),
+                testing::IsTrue());
+    TextEngine engineSplit(fontsSplit, regSplit,
+                           std::make_unique<TextBackendFull>(fontsSplit, regSplit));
+    const auto splitEl = docSplit.querySelector("#t");
+    ASSERT_THAT(splitEl, testing::Optional(_));
+    const EntityHandle splitHandle = splitEl->unsafeEntityHandle();
+    engineSplit.prepareForElement(splitHandle, warnings);
+
+    ASSERT_THAT(engineUnsplit.getNumberOfChars(unsplitHandle), Eq(expectedChars));
+    ASSERT_THAT(engineSplit.getNumberOfChars(splitHandle), Eq(expectedChars));
+
+    for (std::size_t i = 0; i < expectedChars; ++i) {
+      SCOPED_TRACE(i);
+      const Vector2d expectedStart = engineUnsplit.getStartPositionOfChar(unsplitHandle, i);
+      const Vector2d expectedEnd = engineUnsplit.getEndPositionOfChar(unsplitHandle, i);
+      const Box2d expectedExtent = engineUnsplit.getExtentOfChar(unsplitHandle, i);
+      ASSERT_THAT(expectedExtent.isEmpty(), testing::IsFalse());
+
+      const Vector2d actualStart = engineSplit.getStartPositionOfChar(splitHandle, i);
+      const Vector2d actualEnd = engineSplit.getEndPositionOfChar(splitHandle, i);
+      const Box2d actualExtent = engineSplit.getExtentOfChar(splitHandle, i);
+      EXPECT_NEAR(actualStart.x, expectedStart.x, 1e-6);
+      EXPECT_NEAR(actualStart.y, expectedStart.y, 1e-6);
+      EXPECT_NEAR(actualEnd.x, expectedEnd.x, 1e-6);
+      EXPECT_NEAR(actualEnd.y, expectedEnd.y, 1e-6);
+      EXPECT_NEAR(actualExtent.topLeft.x, expectedExtent.topLeft.x, 1e-6);
+      EXPECT_NEAR(actualExtent.topLeft.y, expectedExtent.topLeft.y, 1e-6);
+      EXPECT_NEAR(actualExtent.bottomRight.x, expectedExtent.bottomRight.x, 1e-6);
+      EXPECT_NEAR(actualExtent.bottomRight.y, expectedExtent.bottomRight.y, 1e-6);
+    }
+
+    EXPECT_NEAR(engineSplit.getSubStringLength(splitHandle, 0, expectedChars),
+                engineUnsplit.getSubStringLength(unsplitHandle, 0, expectedChars), 1e-6);
+
+    const auto tspanEl = docSplit.querySelector(tspanSelector);
+    ASSERT_THAT(tspanEl, testing::Optional(_));
+    const EntityHandle tspanHandle = tspanEl->unsafeEntityHandle();
+    EXPECT_THAT(engineSplit.getStartPositionOfChar(tspanHandle, 0),
+                Eq(engineSplit.getStartPositionOfChar(splitHandle, tspanCharOffset)));
+    EXPECT_THAT(engineSplit.getExtentOfChar(tspanHandle, 0),
+                Eq(engineSplit.getExtentOfChar(splitHandle, tspanCharOffset)));
+    EXPECT_THAT(engineSplit.computedObjectBoundingBox(tspanHandle).isEmpty(), testing::IsFalse());
+  };
+
+  {
+    SCOPED_TRACE("amiri-fi-ligature");
+    compareDomGeometry(
+        "Amiri-Regular.ttf", "Amiri",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32">fi</text></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32">f<tspan id="s">i</tspan></text></svg>)svg",
+        2, "#s", 1);
+  }
+  {
+    SCOPED_TRACE("devanagari-namaste-multi-tspan");
+    compareDomGeometry(
+        "NotoSansDevanagari-Regular.ttf", "Noto Sans Devanagari",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Noto Sans Devanagari" font-size="32">&#x0928;&#x092E;&#x0938;&#x094D;&#x0924;&#x0947;</text></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Noto Sans Devanagari" font-size="32">&#x0928;&#x092E;&#x0938;<tspan id="s1">&#x094D;</tspan><tspan id="s2">&#x0924;&#x0947;</tspan></text></svg>)svg",
+        6, "#s2", 4);
+  }
+}
+
+TEST(TextEngineTest, ArabicTextPathWithPerCharacterDyListAppliesDyInLogicalOrder) {
+  Registry registry;
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri")),
+              testing::IsTrue());
+  const Path path = PathBuilder().moveTo({20.0, 100.0}).lineTo({180.0, 100.0}).build();
+  const Entity pathOwner = registry.create();
+
+  components::ComputedTextComponent text;
+  auto span = MakeSpan("مفتاح");
+  span.pathSpline = path;
+  span.textPathSourceEntity = pathOwner;
+  span.dyList = {Lengthd(0.0), Lengthd(10.0), Lengthd(20.0), Lengthd(30.0), Lengthd(40.0)};
+  text.spans.push_back(std::move(span));
+
+  auto params = MakeTextParams(32.0);
+  params.fontFamilies = {RcString("Amiri")};
+
+  for (const bool useFull : {false, true}) {
+    SCOPED_TRACE(useFull ? "full" : "simple");
+    std::unique_ptr<TextBackend> backend =
+        useFull
+            ? std::unique_ptr<TextBackend>(std::make_unique<TextBackendFull>(fonts, registry))
+            : std::unique_ptr<TextBackend>(std::make_unique<TextBackendSimple>(fonts, registry));
+    TextEngine engine(fonts, registry, std::move(backend));
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(5))));
+    // Sort glyphs left-to-right (visual order) along M 20 100 H 180:
+    // ح (logical 4, dy=100), ا (3, dy=60), ت (2, dy=30), ف (1, dy=10), م (0, dy=0).
+    std::vector<TextGlyph> visual = runs[0].glyphs;
+    std::sort(visual.begin(), visual.end(),
+              [](const TextGlyph& a, const TextGlyph& b) { return a.xPosition < b.xPosition; });
+    EXPECT_THAT(visual, ElementsAre(GlyphYPositionIs(DoubleNear(200.0, 1e-6)),
+                                    GlyphYPositionIs(DoubleNear(160.0, 1e-6)),
+                                    GlyphYPositionIs(DoubleNear(130.0, 1e-6)),
+                                    GlyphYPositionIs(DoubleNear(110.0, 1e-6)),
+                                    GlyphYPositionIs(DoubleNear(100.0, 1e-6))));
+  }
+}
+
 std::vector<TextGlyph> LayoutFullWidthControlFixture(TextEngine& engine, const std::string& value,
                                                      bool vertical) {
   components::ComputedTextComponent text;
