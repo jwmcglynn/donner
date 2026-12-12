@@ -497,7 +497,7 @@ bool RunWhileAnotherThreadReads(svg::SVGDocument& document,
     operation();
     operationReturned = true;
   });
-  const std::optional<bool> writerWaits = tests::PollForResult([&]() -> std::optional<bool> {
+  const std::optional<bool> writerWaits = donner::tests::PollForResult([&]() -> std::optional<bool> {
     if (operationReturned) {
       return false;
     }
