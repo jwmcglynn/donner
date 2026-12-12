@@ -156,12 +156,11 @@ private:
   void writeGeometry(EditorApp& editor);
   /// Remove the shape and restore the selection from before the drag.
   void removeShape(EditorApp& editor);
-  /// Bring \ref element_ up to date with the current document. Returns false when the drawn
-  /// element no longer exists.
+  /// Whether \ref element_ is still the drawn element in the current document. Returns false once
+  /// the element was removed or the document was replaced.
   bool refreshElement(EditorApp& editor);
-  /// Whether \p candidate is the drawn element: at its place in the tree, with its element type and
-  /// last written geometry.
-  [[nodiscard]] bool isDrawnElement(const svg::SVGElement& candidate) const;
+  /// End a drag that lost its element, keeping what it wrote with its undo step.
+  void keepLostShape(EditorApp& editor);
   /// The geometry for the current drag state.
   [[nodiscard]] Geometry currentGeometry() const;
   /// Forget the drag state.
@@ -186,8 +185,8 @@ private:
   /// swap uses these while the insertion is still queued, when the element has no parent yet.
   std::optional<svg::SVGElement> insertParent_;
   std::optional<svg::SVGElement> insertReference_;
-  /// The element's place in the tree, to find it again in a reparsed document.
-  std::optional<AttributeWritebackTarget> place_;
+  /// The undo history's revision when \ref sourceBefore_ was captured.
+  std::uint64_t historyRevision_ = 0;
   /// Document generation \ref element_ belongs to.
   std::uint64_t generation_ = 0;
   /// True once the element's insertion has been applied to the document.

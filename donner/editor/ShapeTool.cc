@@ -114,30 +114,6 @@ bool IsDrawable(const ShapeTool::Geometry& geometry) {
   }
 }
 
-/// The place an element named \p name takes when inserted into \p parent before \p reference (or
-/// last), for finding it again after a reparse before its own place can be read from the tree.
-std::optional<AttributeWritebackTarget> InsertedChildPlace(
-    const svg::SVGElement& parent, const std::optional<svg::SVGElement>& reference,
-    const xml::XMLQualifiedName& name) {
-  std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(parent);
-  if (!place.has_value()) {
-    return std::nullopt;
-  }
-  const std::size_t index =
-      parent.withReadAccess([&parent, &reference](svg::DocumentReadAccess&, EntityHandle) {
-        std::size_t count = 0;
-        for (std::optional<svg::SVGElement> child = parent.firstChild();
-             child.has_value() && child != reference; child = child->nextSibling()) {
-          ++count;
-        }
-        return count;
-      });
-  place->elementPath.push_back(
-      AttributeWritebackPathSegment{.elementChildIndex = index, .qualifiedName = name});
-  place->elementId.reset();
-  return place;
-}
-
 std::string_view UndoLabel(ShapeKind kind) {
   switch (kind) {
     case ShapeKind::Rectangle: return "Draw rectangle";
@@ -305,12 +281,9 @@ std::shared_ptr<const Path> ShapeTool::livePreviewGeometry(const EditorApp& edit
   if (!element_.has_value() || editor.selectedElements().size() != 1u) {
     return nullptr;
   }
-  // In the element's own document the handle identifies it; after a reparse, the selection must
-  // be the drawn element by place, type and geometry.
-  const svg::SVGElement& selected = editor.selectedElements().front();
-  const bool drawn = editor.document().documentGeneration() == generation_
-                         ? selected == *element_
-                         : isDrawnElement(selected);
+  // A replaced document no longer holds the drawn element, whatever the selection now is.
+  const bool drawn = editor.document().documentGeneration() == generation_ &&
+                     editor.selectedElements().front() == *element_;
   return drawn ? std::make_shared<const Path>(PathFor(currentGeometry())) : nullptr;
 }
 
@@ -338,9 +311,11 @@ void ShapeTool::completeRelease(EditorApp& editor, bool mayBlock) {
     return;
   }
   if (element_.has_value()) {
-    if (!IsDrawable(writtenGeometry_)) {
+    if (!refreshElement(editor)) {
+      keepLostShape(editor);
+    } else if (!IsDrawable(writtenGeometry_)) {
       removeShape(editor);
-    } else if (sourceBefore_.has_value() && refreshElement(editor)) {
+    } else if (sourceBefore_.has_value()) {
       editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)), *element_,
                                                  *sourceBefore_);
     }
@@ -362,6 +337,7 @@ bool ShapeTool::createElement(EditorApp& editor) {
   svg::SVGDocument& document = editor.document().document();
   if (document.hasSourceStore()) {
     sourceBefore_ = std::string(document.source());
+    historyRevision_ = editor.undoTimeline().revision();
   }
   editor.rememberSelectionPaint();
 
@@ -369,7 +345,6 @@ bool ShapeTool::createElement(EditorApp& editor) {
   SetGeometryAttributes(element, geometry);
   element.setAttribute("style", PaintStyle(editor.activePaintStyle(),
                                            /*withFill=*/geometry.type != svg::ElementType::Line));
-  place_ = InsertedChildPlace(target->parent, target->referenceElement, element.tagName());
   editor.applyMutation(
       EditorCommand::InsertElementCommand(target->parent, element, target->referenceElement));
   editor.setSelection(element);
@@ -388,8 +363,8 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
     return;
   }
   if (!refreshElement(editor)) {
-    // The shape is gone, so the drag has nothing left to draw.
-    reset();
+    // The drag lost its element, so it has nothing left to draw.
+    keepLostShape(editor);
     return;
   }
   if (geometry.type != writtenGeometry_.type) {
@@ -417,9 +392,6 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
     editor.setSelection(replacement);
     element_ = replacement;
     insertionFlushed_ = false;
-    if (place_.has_value()) {
-      place_->elementPath.back().qualifiedName = replacement.tagName();
-    }
   } else {
     for (const auto& [name, value] : geometry.attributes) {
       editor.applyMutation(EditorCommand::SetAttributeCommand(
@@ -431,6 +403,7 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
 
 void ShapeTool::removeShape(EditorApp& editor) {
   if (!refreshElement(editor)) {
+    keepLostShape(editor);
     return;
   }
   editor.clearSelection();
@@ -440,68 +413,35 @@ void ShapeTool::removeShape(EditorApp& editor) {
 }
 
 bool ShapeTool::refreshElement(EditorApp& editor) {
-  if (!element_.has_value()) {
+  // A replaced document holds none of the drawn element's handles. The tool never looks for the
+  // element again there: another element can take its place with the same geometry.
+  if (!element_.has_value() || editor.document().documentGeneration() != generation_) {
     return false;
   }
-  const std::uint64_t generation = editor.document().documentGeneration();
-  if (generation == generation_) {
-    const svg::SVGElement current = *element_;
-    const bool inTree = current.withReadAccess([&current](svg::DocumentReadAccess&, EntityHandle) {
-      return current.parentElement().has_value();
-    });
-    if (inTree) {
-      if (!insertionFlushed_) {
-        insertionFlushed_ = true;
-        if (std::optional<AttributeWritebackTarget> place =
-                captureAttributeWritebackTarget(current)) {
-          place_ = std::move(place);
-        }
-      }
-      return true;
-    }
-    // Out of the tree: still on its way in while the insertion is queued, otherwise removed.
-    return !insertionFlushed_ && editor.document().hasPendingMutations();
+  const svg::SVGElement current = *element_;
+  const bool inTree = current.withReadAccess([&current](svg::DocumentReadAccess&, EntityHandle) {
+    return current.parentElement().has_value();
+  });
+  if (inTree) {
+    insertionFlushed_ = true;
+    return true;
   }
-
-  // A reparse replaced the document, and the cached handle names an element of the previous one.
-  // Find the element again by its own place, never through the selection.
-  if (!place_.has_value()) {
-    return false;
-  }
-  const std::optional<svg::SVGElement> found =
-      resolveAttributeWritebackTarget(editor.document().document(), *place_);
-  if (!found.has_value() || !isDrawnElement(*found)) {
-    return false;
-  }
-  element_ = *found;
-  generation_ = generation;
-  insertionFlushed_ = true;
-  return true;
+  // Out of the tree: still on its way in while the insertion is queued, otherwise removed.
+  return !insertionFlushed_ && editor.document().hasPendingMutations();
 }
 
-bool ShapeTool::isDrawnElement(const svg::SVGElement& candidate) const {
-  if (!place_.has_value()) {
-    return false;
+void ShapeTool::keepLostShape(EditorApp& editor) {
+  // Whatever the drag wrote stays as the document now has it. It gets its undo step unless the
+  // history moved on meanwhile (an undo, a redo, another recorded edit or a new document), which
+  // already accounts for the document as it is.
+  if (sourceBefore_.has_value() && editor.undoTimeline().revision() == historyRevision_) {
+    svg::SVGDocument& document = editor.document().document();
+    if (document.source() != *sourceBefore_) {
+      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)),
+                                                 document.svgElement(), *sourceBefore_);
+    }
   }
-  const bool sameShape =
-      candidate.withReadAccess([&candidate, this](svg::DocumentReadAccess&, EntityHandle) {
-        if (candidate.tryType() != writtenGeometry_.type) {
-          return false;
-        }
-        return std::all_of(writtenGeometry_.attributes.begin(), writtenGeometry_.attributes.end(),
-                           [&candidate](const std::pair<std::string, double>& attribute) {
-                             const std::optional<RcString> value =
-                                 candidate.getAttribute(std::string_view(attribute.first));
-                             return value.has_value() &&
-                                    value->str() ==
-                                        donner::detail::FormatNumberForSVG(attribute.second);
-                           });
-      });
-  if (!sameShape) {
-    return false;
-  }
-  const std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(candidate);
-  return place.has_value() && place->elementPath == place_->elementPath;
+  reset();
 }
 
 ShapeTool::Geometry ShapeTool::currentGeometry() const {
@@ -526,7 +466,7 @@ void ShapeTool::reset() {
   sourceBefore_.reset();
   insertParent_.reset();
   insertReference_.reset();
-  place_.reset();
+  historyRevision_ = 0;
   generation_ = 0;
   insertionFlushed_ = false;
   selectionBefore_.clear();

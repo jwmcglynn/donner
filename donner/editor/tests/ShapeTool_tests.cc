@@ -396,6 +396,65 @@ TEST_F(ShapeToolTest, DocumentReplacementEndsTheLivePreview) {
   EXPECT_FALSE(rectangle.hasActiveDrag());
 }
 
+// A reparse that changes the drawn shape (here a source edit of its width) ends the drag: the shape
+// stays as the document now has it, with the undo step for the whole drag.
+TEST_F(ShapeToolTest, ReparseThatChangesTheShapeKeepsItWithItsUndoStep) {
+  const std::string before = source();
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  std::string edited = source();
+  const std::size_t width = edited.find(R"(width="30")");
+  ASSERT_NE(width, std::string::npos) << edited;
+  edited.replace(width, 10, R"(width="31")");
+  app.applyMutation(EditorCommand::ReplaceDocumentCommand(edited, /*preserveUndoOnReparse=*/true));
+  ASSERT_TRUE(app.flushFrame());
+
+  rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
+  rectangle.onMouseUp(app, Vector2d(60, 60));
+  app.flushFrame();
+
+  EXPECT_FALSE(rectangle.hasActiveDrag());
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=31 height=30"));
+  ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
+  app.undo();
+  app.flushFrame();
+  EXPECT_EQ(source(), before);
+}
+
+// After a document replacement removes the drawn shape, a pre-existing shape with the same
+// geometry that moves into its place is never taken for it: the rest of the drag and Escape leave
+// it alone.
+TEST_F(ShapeToolTest, ReplacementNeverAdoptsAnIdenticalExistingShape) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="a" x="0" y="0" width="5" height="5"/>
+      <rect id="b" x="10" y="10" width="30" height="30"/>
+    </svg>)svg"));
+  const std::string before = source();
+  app.setSelection(byId("a"));
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_THAT(shapes(),
+              ElementsAre("rect x=0 y=0 width=5 height=5", "rect x=10 y=10 width=30 height=30",
+                          "rect x=10 y=10 width=30 height=30"))
+      << "the drawn rect sits between #a and #b";
+
+  // A replacement the tool did not make (as an unfinished undo would) takes the drawn rect out,
+  // so #b moves into its place in the tree.
+  app.applyMutation(EditorCommand::ReplaceDocumentCommand(before, /*preserveUndoOnReparse=*/true));
+  ASSERT_TRUE(app.flushFrame());
+  rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
+  app.flushFrame();
+  EXPECT_EQ(rectangle.onKeyDown(app, ToolKey::Escape), ToolKeyResult::Ignored);
+  app.flushFrame();
+
+  EXPECT_EQ(source(), before);
+  EXPECT_FALSE(rectangle.hasActiveDrag());
+  EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
+}
+
 // A press while a drag is still in progress, as after a missed button release, finishes the first
 // shape with its undo step before starting the next one.
 TEST_F(ShapeToolTest, PressDuringADragFinishesTheFirstShape) {
