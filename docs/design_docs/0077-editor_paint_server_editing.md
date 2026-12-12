@@ -255,7 +255,9 @@ which calls only the operations above.
   gradients they share no stops, so the ramp reads Mixed and only the type row applies.
 - **Read-only.** The popup shows the reason and disables the type row. A paint inside a `<use>`
   definition offers Edit Definition, which enters the definition; a template chain the index
-  cannot follow or one that leaves the document offers Make Local Copy.
+  cannot follow or one that leaves the document offers Make Local Copy, unless the document has
+  rules the users query cannot see, such as an imported stylesheet, since one could name the
+  copy's new id.
 - **Keys.** X switches the active swatch between fill and stroke, Shift+X swaps the two paints, D
   restores a white fill and black stroke, and `/` sets the active paint to none. D and `/` change
   nothing, not even the active paint, when the selection's fill or stroke is read-only. While
