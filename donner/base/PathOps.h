@@ -35,6 +35,8 @@ struct PathBooleanOptions {
   std::size_t maxCurveCount = 100000;      ///< Maximum input segment count.
   std::size_t maxIntersections = 100000;   ///< Maximum segment intersections.
   std::size_t maxOutputCommands = 200000;  ///< Maximum emitted output commands.
+  std::size_t maxPairClassificationWork =
+      4000000;  ///< Maximum aggregate segment-pair and edge-classification work units.
 };
 
 /// Status for a path boolean result.

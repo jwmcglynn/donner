@@ -376,6 +376,58 @@ TEST_F(RendererDriverTest, EmitsClipPathsWhenPresent) {
   }
 }
 
+TEST_F(RendererDriverTest, NestedClipPathChainRendersNormallyAndOverBudgetFailsClosed) {
+  auto makeChainBody = [](std::size_t depth) {
+    std::string body =
+        R"svg(<defs><clipPath id="c0"><rect x="1" y="1" width="6" height="6"/></clipPath>)svg";
+    for (std::size_t i = 1; i < depth; ++i) {
+      body += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+              std::to_string(i - 1) +
+              ")\"><rect x=\"1\" y=\"1\" width=\"6\" height=\"6\"/></clipPath>";
+    }
+    body +=
+        "</defs><rect x=\"0\" y=\"0\" width=\"8\" height=\"8\" fill=\"green\" clip-path=\"url(#c" +
+        std::to_string(depth - 1) + ")\"/>";
+    return body;
+  };
+
+  {
+    SVGDocument document = makeDocument(makeChainBody(4), Vector2i(8, 8));
+    std::vector<ResolvedClip> pushedClips;
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, endFrame()).Times(1);
+    EXPECT_CALL(renderer, pushClip(_)).WillRepeatedly([&](const ResolvedClip& clip) {
+      if (!clip.clipPaths.empty()) {
+        pushedClips.push_back(clip);
+      }
+    });
+    EXPECT_CALL(renderer, popClip()).Times(::testing::AnyNumber());
+
+    driver.draw(document);
+    ASSERT_THAT(pushedClips, SizeIs(1));
+    EXPECT_GT(pushedClips.front().clipPaths.size(), 1u);
+    EXPECT_FALSE(pushedClips.front().clipPaths.front().path.empty());
+  }
+
+  {
+    SVGDocument document = makeDocument(makeChainBody(70), Vector2i(8, 8));
+    std::vector<ResolvedClip> pushedClips;
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, endFrame()).Times(1);
+    EXPECT_CALL(renderer, pushClip(_)).WillRepeatedly([&](const ResolvedClip& clip) {
+      if (!clip.clipPaths.empty()) {
+        pushedClips.push_back(clip);
+      }
+    });
+    EXPECT_CALL(renderer, popClip()).Times(::testing::AnyNumber());
+
+    driver.draw(document);
+    ASSERT_THAT(pushedClips, SizeIs(1));
+    ASSERT_THAT(pushedClips.front().clipPaths, SizeIs(1));
+    EXPECT_TRUE(pushedClips.front().clipPaths.front().path.empty());
+  }
+}
+
 TEST_F(RendererDriverTest, ClipGeometryAdmissionStopsBeforeCopyingTheFirstOverCapShape) {
   constexpr std::size_t kMaximumClipShapes = RendererDriver::kMaximumClipGeometryPaths;
   const auto makeManyShapeClipDocument = [&](std::size_t shapeCount) {

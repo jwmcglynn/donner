@@ -32,6 +32,9 @@ public:
   /// Default per-snapshot bound for retained text-decoration metadata.
   static constexpr std::size_t kMaximumCapturedDecorationBytes = 64 * 1024 * 1024;
 
+  /// Maximum distinct path payloads indexed for deduplication during snapshot capture.
+  static constexpr std::size_t kMaximumDeduplicatedPaths = 4096;
+
   /// Move constructor.
   RenderSnapshot(RenderSnapshot&& other) noexcept;
 
@@ -109,6 +112,9 @@ public:
       std::size_t maximumCapturedFontBytes = RenderSnapshot::kMaximumCapturedFontBytes,
       std::size_t maximumCapturedDecorationBytes = RenderSnapshot::kMaximumCapturedDecorationBytes);
 
+  /// Destructor.
+  ~RenderSnapshotRecorder() override;
+
   /**
    * The recorder is the backend a \ref RendererDriver records into; it never prepares or draws a
    * document itself, so neither draw overload records anything or produces warnings.
@@ -155,8 +161,11 @@ public:
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 
 private:
+  struct PathDeduplicator;
+
   RenderSnapshot& snapshot_;
   RendererInterface& offscreenFactory_;
+  std::unique_ptr<PathDeduplicator> pathDeduplicator_;
 };
 
 }  // namespace donner::svg
