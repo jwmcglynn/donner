@@ -338,9 +338,12 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   layer accept no new artwork. The Pen and shape tools both use it: a new pen path takes the
   container transform as its document-from-local mapping, the same mapping an existing path uses,
   and a press with no target flashes the refusing container like other refused edits.
-- **Drafts and history.** Undo, redo and cut first finish an active tool draft (a shape drag, or a
-  pen session through its normal finish), so they act on the finished element and the draft never
-  writes into a restored document.
+- **Drafts and history.** `EditorApp::applyHistoryAction` holds the one rule the shell and the
+  editor-control server both apply. Undo first finishes an active tool draft (a shape drag, or a
+  pen session through its normal finish), so it acts on the finished element and the draft never
+  writes into a restored document; when that finish only discards the draft (a one-anchor pen
+  path), the discard is the whole undo. Redo does nothing while a draft is live, since finishing it
+  would record an undo step and clear the redo history. Cut also finishes drafts first.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
@@ -359,12 +362,14 @@ to three `ToolDescriptor` rows that share the Shape palette slot.
 - A drag shorter than 3 screen pixels creates nothing, so a click does not leave a degenerate
   element; neither does a rectangle or ellipse without area, and a shape flattened by the end of
   its drag is removed on release.
-- The tool writes only to the element it created. After a reparse it finds the element again by
-  its place in the tree, type and last written geometry, never through the selection, and the drag
-  ends when the element is gone. A press during a drag (a missed release) finishes the first
+- The tool writes only to the element it created, never to the selection. When the document is
+  replaced or the element removed by anything else, the drag ends: what it wrote stays, with its
+  undo step unless the history moved on meanwhile, and it never looks for the element again in a
+  replaced document, where another element could take its place with the same geometry. A press during a drag (a missed release) finishes the first
   shape; a frame that finds the button up releases the drag. Non-finite pointer positions are
   ignored, and a drag frame skips its writes rather than wait while the renderer holds the
-  document.
+  document. The editor-control server has no later frame, so its release waits for the document
+  instead.
 - Output: `<rect x y width height>`, `<circle cx cy r>` when the two radii are equal (else
   `<ellipse cx cy rx ry>`, swapped in place mid-drag as Shift changes), and `<line x1 y1 x2 y2>`.
   Coordinates are in the insertion container's user space, so a shape drawn inside a transformed

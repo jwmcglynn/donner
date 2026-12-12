@@ -4951,6 +4951,25 @@ TEST(EditorAppTest, InsertionTargetInUseEditMapsThroughTheInstance) {
   EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(1, 2)), Vector2Near(36, 42));
 }
 
+// The instance's own transform applies after its x/y offset and the definition's transform, so a
+// rotated and scaled instance shows a reversed composition.
+TEST(EditorAppTest, InsertionTargetInUseEditMapsThroughARotatedScaledInstance) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg id="root" xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="definition" transform="translate(5 0)"><rect id="r" width="10" height="10"/></g></defs>
+      <use id="instance" href="#definition" x="30" y="40" transform="rotate(90) scale(2)"/>
+    </svg>)svg"));
+  const auto instance = app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+
+  const std::optional<InsertionTarget> target = app.insertionTarget();
+
+  ASSERT_TRUE(target.has_value());
+  // (1, 2) + (5, 0) + (30, 40) = (36, 42), scaled to (72, 84), rotated a quarter turn.
+  EXPECT_THAT(target->documentFromParent.transformPosition(Vector2d(1, 2)), Vector2Near(-84, 72));
+}
+
 // The definition of a `<use>` that names a single shape cannot take children.
 TEST(EditorAppTest, InsertionTargetRefusesAUseDefinitionThatIsNotAContainer) {
   EditorApp app;

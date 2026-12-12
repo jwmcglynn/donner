@@ -583,6 +583,35 @@ TEST_F(PenToolTest, NewPathGoesIntoTheInsertionTargetInItsUserSpace) {
       << "anchors under the pointer at (30, 40) and (50, 40) are written in the layer's space";
 }
 
+// Drawing, closing and undoing a path in a transformed layer is one undo step that restores the
+// document, and redo brings back the closed path in the layer's coordinates.
+TEST_F(PenToolTest, ClosedPathInATransformedLayerUndoesAndRedoesAsOneStep) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+  const std::string before(app.document().document().source());
+  for (const Vector2d& point : {Vector2d(30, 40), Vector2d(50, 40), Vector2d(50, 60)}) {
+    tool.onMouseDown(app, point, MouseModifiers{});
+    tool.onMouseUp(app, point);
+    (void)app.flushFrame();
+  }
+  tool.onMouseDown(app, Vector2d(30, 40), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(30, 40));
+  (void)app.flushFrame();
+  ASSERT_FALSE(tool.isDrafting()) << "clicking the visible start closes the path";
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20 Z");
+  ASSERT_EQ(app.undoTimeline().entryCount(), 1u);
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  app.redo();
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20 Z");
+  EXPECT_EQ(path().parentElement()->id().str(), "layer");
+}
+
 // A path drawn in a transformed layer stays editable where it is drawn: its visible endpoint
 // resumes it, a click at the position its layer coordinates would have in document space grabs
 // nothing, and an anchor drag moves the anchor under the pointer.
