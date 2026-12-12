@@ -115,13 +115,6 @@ std::string TileSignature(const json& tile) {
   return result;
 }
 
-std::string TileGenerationSignature(const json& tile) {
-  std::string result = TileSignature(tile);
-  result += "#gen";
-  result += std::to_string(tile.value("generation", 0));
-  return result;
-}
-
 std::vector<std::string> PreviewTileSignature(const json& preview) {
   std::vector<std::string> signature;
   if (preview.is_null()) {
@@ -132,20 +125,6 @@ std::vector<std::string> PreviewTileSignature(const json& preview) {
   signature.reserve(tiles.size());
   for (const json& tile : tiles) {
     signature.push_back(TileSignature(tile));
-  }
-  return signature;
-}
-
-std::vector<std::string> PreviewTileGenerationSignature(const json& preview) {
-  std::vector<std::string> signature;
-  if (preview.is_null()) {
-    return signature;
-  }
-
-  const json& tiles = preview["tiles"];
-  signature.reserve(tiles.size());
-  for (const json& tile : tiles) {
-    signature.push_back(TileGenerationSignature(tile));
   }
   return signature;
 }
@@ -175,15 +154,6 @@ MATCHER_P(HasPreviewTileSignature, expected, "") {
   const std::vector<std::string> actual = PreviewTileSignature(arg);
   if (actual != expected) {
     *result_listener << "actual signature=" << json(actual).dump();
-    return false;
-  }
-  return true;
-}
-
-MATCHER_P(HasPreviewTileGenerationSignature, expected, "") {
-  const std::vector<std::string> actual = PreviewTileGenerationSignature(arg);
-  if (actual != expected) {
-    *result_listener << "actual generation signature=" << json(actual).dump();
     return false;
   }
   return true;
@@ -1408,7 +1378,7 @@ TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) 
 TEST(EditorControlSessionTest, SourcePaneDispatchRejectsPathChangesBeforeEditingTheDraft) {
   constexpr std::string_view kScene =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>)";
-  for (const std::string replacementPath : {std::string("renamed.svg"), std::string()}) {
+  for (const std::string& replacementPath : {std::string("renamed.svg"), std::string()}) {
     EditorControlSession session;
     ASSERT_FALSE(session
                      .handleToolCall("load_svg", json{{"svg_source", std::string(kScene)},
