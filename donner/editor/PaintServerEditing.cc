@@ -612,7 +612,7 @@ public:
   PaintEditSession(EditorApp& app, PaintEditTarget target)
       : app_(app),
         document_(app.document().document()),
-        readAccess_(document_.readAccess()),
+        access_(document_.writeAccess()),
         before_(document_.source()),
         index_(document_),
         target_(std::move(target)),
@@ -1028,9 +1028,10 @@ private:
 
   EditorApp& app_;
   svg::SVGDocument& document_;
-  /// Held for the session: the live editor's ConcurrentDom document needs a scope for element
-  /// reads. Commands are only queued here, so no write access is needed while it is held.
-  svg::DocumentReadAccess readAccess_;
+  /// Held for the session. Analysis reads elements and computes stop styles, and copies create
+  /// elements, so under ConcurrentDom the session needs write access; taking it up front waits for
+  /// other threads instead of upgrading a read scope, which fails while another thread reads.
+  svg::DocumentWriteAccess access_;
   std::string before_;
   PaintServerUsageIndex index_;
   PaintEditTarget target_;
@@ -1416,7 +1417,9 @@ TargetPaint ClassifySelectionPaint(EditorApp& app, PaintProperty property) {
   if (!app.hasDocument()) {
     return TargetPaint{};
   }
-  const svg::DocumentReadAccess access = app.document().document().readAccess();
+  // Write access, not read: computing stop styles writes, and upgrading a read scope fails while
+  // another thread reads.
+  const svg::DocumentWriteAccess access = app.document().document().writeAccess();
   const PaintServerUsageIndex index(app.document().document());
   return ClassifyTargetPaint(index, SelectionTarget(app, property));
 }
@@ -1425,7 +1428,9 @@ SelectionPaintDescription DescribeSelectionPaint(EditorApp& app, PaintProperty p
   if (!app.hasDocument()) {
     return SelectionPaintDescription{};
   }
-  const svg::DocumentReadAccess access = app.document().document().readAccess();
+  // Write access, not read: computing stop styles writes, and upgrading a read scope fails while
+  // another thread reads.
+  const svg::DocumentWriteAccess access = app.document().document().writeAccess();
   const PaintServerUsageIndex index(app.document().document());
   SelectionPaintDescription description{
       .paint = ClassifyTargetPaint(index, SelectionTarget(app, property))};
