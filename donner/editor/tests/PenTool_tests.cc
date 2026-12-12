@@ -583,6 +583,50 @@ TEST_F(PenToolTest, NewPathGoesIntoTheInsertionTargetInItsUserSpace) {
       << "anchors under the pointer at (30, 40) and (50, 40) are written in the layer's space";
 }
 
+// A path drawn in a transformed layer stays editable where it is drawn: its visible endpoint
+// resumes it, a click at the position its layer coordinates would have in document space grabs
+// nothing, and an anchor drag moves the anchor under the pointer.
+TEST_F(PenToolTest, PathDrawnInATransformedLayerIsEditableWhereItIsDrawn) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <g id="layer" transform="translate(10 20) scale(2)"/>
+    </svg>)svg"));
+  const auto click = [this](const Vector2d& point, const MouseModifiers& modifiers) {
+    tool.onMouseDown(app, point, modifiers);
+    tool.onMouseUp(app, point);
+    (void)app.flushFrame();
+  };
+  click(Vector2d(30.0, 40.0), MouseModifiers{});
+  click(Vector2d(50.0, 40.0), MouseModifiers{});
+  ASSERT_TRUE(tool.commitOpenPath(app));
+  (void)app.flushFrame();
+  ASSERT_EQ(path().d(), "M 10 10 L 20 10");
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  // The end anchor is at layer (20, 10), drawn at document (50, 40); document (20, 10) is empty.
+  tool.onMouseDown(app, Vector2d(20.0, 10.0), MouseModifiers{.command = true});
+  EXPECT_FALSE(tool.isDraggingAnchor()) << "no anchor is drawn at the stale position";
+  tool.onMouseUp(app, Vector2d(20.0, 10.0));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10");
+
+  click(Vector2d(50.0, 40.0), MouseModifiers{});
+  EXPECT_TRUE(tool.isDrafting()) << "the visible endpoint resumes the path";
+  click(Vector2d(50.0, 60.0), MouseModifiers{});
+  ASSERT_TRUE(tool.commitOpenPath(app));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 10 10 L 20 10 L 20 20");
+
+  // Drag the first anchor, drawn at document (30, 40), to document (40, 60): layer (15, 20).
+  tool.onMouseDown(app, Vector2d(30.0, 40.0), MouseModifiers{.command = true});
+  ASSERT_TRUE(tool.isDraggingAnchor());
+  tool.onMouseMove(app, Vector2d(40.0, 60.0), /*buttonHeld=*/true, MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(40.0, 60.0));
+  (void)app.flushFrame();
+  EXPECT_EQ(path().d(), "M 15 20 L 20 10 L 20 20");
+  EXPECT_EQ(app.undoTimeline().entryCount(), history + 2) << "the resume and the drag";
+}
+
 TEST_F(PenToolTest, FirstClickInsertsInsideDonnerSplashRoot) {
   std::ifstream splashStream("donner_splash.svg");
   ASSERT_TRUE(splashStream.is_open());

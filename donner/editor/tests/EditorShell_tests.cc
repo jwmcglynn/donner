@@ -1882,6 +1882,8 @@ public:
 
   static bool ToolDragActive(const EditorShell& shell) { return shell.dragTool() != nullptr; }
 
+  static bool PenIsDrafting(const EditorShell& shell) { return shell.penTool_.isDrafting(); }
+
   static std::optional<svg::SVGElement> LockedRejectionFlashElement(const EditorShell& shell) {
     const std::optional<SelectTool::LockedRejectionFlash> flash =
         shell.selectTool_.lockedRejectionFlash();
@@ -12445,6 +12447,45 @@ TEST(EditorShellTest, CutDuringAShapeDragCutsTheFinishedShape) {
 
   EXPECT_EQ(WithoutWhitespace(app.document().document().source()), WithoutWhitespace(before));
   EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "the shape, then the cut";
+}
+
+// Undo while the pen is drafting a resumed path ends the pen session through its normal finish
+// first, so undo removes the whole session and redo brings it back, and the draft does not write
+// into the restored document.
+TEST(EditorShellTest, UndoWhileThePenDraftsAResumedPathUndoesTheWholeSession) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)"
+                        R"(<path id="p" d="M 10 20 L 50 20" fill="none" stroke="black"/></svg>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().document().source());
+  app.setSelection(*app.document().document().querySelector("#p"));
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  const auto click = [&shell](const Vector2d& point) {
+    ApplyReplayPointer(shell,
+                       {.documentPoint = point, .leftMouseDown = true, .leftMousePressed = true});
+    ApplyReplayPointer(shell, {.documentPoint = point, .leftMouseReleased = true});
+  };
+  click(Vector2d(50, 20));
+  ASSERT_TRUE(EditorShellTestAccess::PenIsDrafting(shell)) << "the endpoint resumes the path";
+  click(Vector2d(50, 60));
+  click(Vector2d(80, 60));
+
+  DriveGlobalShortcut(shell, {ImGuiKey_Z}, /*ctrl=*/true);
+  app.flushFrame();
+
+  EXPECT_FALSE(EditorShellTestAccess::PenIsDrafting(shell));
+  EXPECT_EQ(std::string(app.document().document().source()), before);
+  ASSERT_TRUE(app.canRedo()) << "the session is one undone step";
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().document().querySelector("#p")->getAttribute("d"),
+              testing::Optional(testing::Eq(RcString("M 10 20 L 50 20 L 50 60 L 80 60"))));
 }
 
 /// Render one canvas frame with the pointer at \p documentPoint and the left button \p down.
