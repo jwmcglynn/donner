@@ -520,6 +520,7 @@ void PenTool::cancel() {
   sessionBeforeSource_.reset();
   sessionUndoAnchor_.reset();
   sessionCreatedPath_ = false;
+  sessionWrotePath_ = false;
 }
 
 std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorApp& editor) const {
@@ -786,6 +787,7 @@ void PenTool::commitActivePathData(EditorApp& editor) {
   }
 
   editor.applyMutation(EditorCommand::SetAttributeCommand(*activePath_, "d", activePathData()));
+  sessionWrotePath_ = true;
   editor.setSelection(*activePath_);
 }
 
@@ -910,9 +912,7 @@ bool PenTool::removeLastAnchor(EditorApp& editor) {
 
   const std::size_t anchorCount = contour().anchors.size();
   if (anchorCount <= 1u) {
-    // Removing the only anchor leaves nothing to draft - discard the draft,
-    // restoring the pre-pen document and undo stack.
-    cancel(editor);
+    endShortDraft(editor);
     return true;
   }
 
@@ -947,8 +947,11 @@ bool PenTool::commitOpenPath(EditorApp& editor) {
     contour().closed = false;
   }
   pendingFinalizeOnRelease_ = false;
-  rebuildActivePathData();
-  commitActivePathData(editor);
+  // A resumed path that was never changed keeps its authored text and records no undo step.
+  if (sessionCreatedPath_ || sessionWrotePath_ || pendingDragCommit_) {
+    rebuildActivePathData();
+    commitActivePathData(editor);
+  }
   finalize(editor);
   return true;
 }
@@ -1009,8 +1012,24 @@ bool PenTool::finishDraft(EditorApp& editor) {
   if (!isDrafting()) {
     return false;
   }
-  cancel(editor);
+  endShortDraft(editor);
   return true;
+}
+
+void PenTool::endShortDraft(EditorApp& editor) {
+  if (sessionCreatedPath_) {
+    cancel(editor);
+    return;
+  }
+  // A one-anchor subpath draws nothing; drop it when the path has others to keep.
+  if (draft_.subpaths().size() > 1u) {
+    draft_.subpaths().erase(draft_.subpaths().begin() +
+                            static_cast<std::ptrdiff_t>(activeSubpath_));
+    activeSubpath_ = 0;
+    rebuildActivePathData();
+    commitActivePathData(editor);
+  }
+  finalize(editor);
 }
 
 std::optional<ToolPreview> PenTool::preview(const Vector2d& documentPoint,

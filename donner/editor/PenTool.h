@@ -156,9 +156,9 @@ public:
   /// @return true if an open path was committed.
   bool commitOpenPath(EditorApp& editor);
 
-  /// End the pen session: commit the open path, or discard a draft with fewer than two anchors
-  /// (which has no committable segment), restoring the document and undo stack to the pre-pen
-  /// baseline. Escape and every switch away from the pen, in the editor and in editor-control
+  /// End the pen session: commit the open path, or end a draft whose active subpath has fewer
+  /// than two anchors (which has no committable segment) as \ref removeLastAnchor does at its last
+  /// anchor. Escape and every switch away from the pen, in the editor and in editor-control
   /// replays, end the session through here so they leave the same document behind.
   ///
   /// @param editor Editor state and mutation queue.
@@ -166,10 +166,13 @@ public:
   ///   was not drafting.
   bool finishDraft(EditorApp& editor);
 
-  /// Remove the most recently placed anchor from the creation draft
-  /// (Backspace/Delete while drafting). Removing the only remaining anchor
-  /// discards the draft entirely. No-op during an active drag or a point-edit
-  /// session on a committed path.
+  /// Remove the most recently placed anchor from the draft (Backspace/Delete while drafting).
+  /// Removing the only remaining anchor ends the session: a path the session created is
+  /// discarded, restoring the pre-pen document and undo stack. A resumed existing path keeps the
+  /// session's edits as one undo step; its emptied subpath is dropped when the path has other
+  /// subpaths, and otherwise the path keeps its one remaining anchor, since the pen never deletes
+  /// an element it did not create. No-op during an active drag or a point-edit session on a
+  /// committed path.
   ///
   /// @param editor Editor state and mutation queue.
   /// @return true if an anchor was removed (or the draft was discarded).
@@ -323,6 +326,10 @@ private:
   /// tracking is unavailable or nothing changed.
   void finalize(EditorApp& editor);
 
+  /// End a session whose active subpath has fewer than two anchors, as described for
+  /// \ref removeLastAnchor.
+  void endShortDraft(EditorApp& editor);
+
   std::optional<svg::SVGPathElement> activePath_;
   /// Anchors of the path being drafted or point-edited, every subpath, in the path's coordinates.
   EditablePath draft_ = EmptyDraft();
@@ -396,6 +403,8 @@ private:
   /// True when this session created `activePath_` from scratch (vs. continuing
   /// a pre-existing selected path). Escape only deletes paths we created.
   bool sessionCreatedPath_ = false;
+  /// True once this session has written path data to the document.
+  bool sessionWrotePath_ = false;
 };
 
 }  // namespace donner::editor
