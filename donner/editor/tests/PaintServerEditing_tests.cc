@@ -521,7 +521,6 @@ TEST_F(PaintServerEditingTest, OperationsWaitForAReaderOnAnotherThread) {
   svg::SVGDocument& document = app_.document().document();
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
 
-  EXPECT_TRUE(RunWhileAnotherThreadReads(document, [] {})) << "PROBE: no-op operation";
   SelectionPaintDescription description;
   EXPECT_TRUE(RunWhileAnotherThreadReads(
       document, [&] { description = DescribeSelectionPaint(app_, PaintProperty::Fill); }));
