@@ -291,6 +291,88 @@ TEST_F(ShapeToolTest, ShapeInATransformedLayerLandsUnderThePointer) {
   EXPECT_THAT(second, Vector2Near(expectedBox.bottomRight.x, expectedBox.bottomRight.y));
 }
 
+/// Press at `from`, move to `to` in eight steps and release, queueing every write without a flush
+/// in between, as the editor-control session drives a drag; then flush once.
+void DragWithoutFlushes(EditorApp& app, ShapeTool& tool, const Vector2d& from, const Vector2d& to,
+                        const MouseModifiers& modifiers) {
+  tool.onMouseDown(app, from, modifiers);
+  for (int step = 1; step <= 8; ++step) {
+    tool.onMouseDrag(app, from + (to - from) * (step / 8.0), modifiers);
+  }
+  tool.onMouseUp(app, to);
+  app.flushFrame();
+}
+
+// In a rotated layer a Shift drag's two radii must stay exactly equal, so the drag keeps one
+// circle rather than swapping elements on rounding, and the circle survives a single flush.
+TEST_F(ShapeToolTest, ShiftEllipseInARotatedLayerIsOneCircle) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240">
+      <g id="layer" transform="translate(160 20) rotate(15)"/>
+    </svg>)svg"));
+
+  DragWithoutFlushes(app, ellipse, Vector2d(30, 130), Vector2d(110, 200),
+                     Modifiers(/*shift=*/true));
+
+  ASSERT_THAT(shapes(), ElementsAre(StartsWith("circle ")));
+  EXPECT_THAT(ChildLabels(byId("layer")), ElementsAre("<circle>"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// A circle and ellipse swap while the shape's insertion is still queued puts the replacement where
+// the insertion was headed.
+TEST_F(ShapeToolTest, SwapBeforeTheInsertionFlushesKeepsThePlace) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <path id="below" d="M 0 0 H 5"/><path id="above" d="M 0 0 H 5"/>
+    </svg>)svg"));
+  app.setSelection(byId("below"));
+
+  ellipse.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers(/*shift=*/true));
+  ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers());
+  ellipse.onMouseUp(app, Vector2d(40, 30));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10"));
+  EXPECT_THAT(ChildLabels(app.document().document().svgElement()),
+              ElementsAre("below", "<ellipse>", "above"));
+}
+
+TEST_F(ShapeToolTest, EscapeBeforeTheInsertionFlushesLeavesNoShape) {
+  const std::string before = source();
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
+  EXPECT_EQ(rectangle.onKeyDown(app, ToolKey::Escape), ToolKeyResult::HandledWithMutation);
+  app.flushFrame();
+
+  EXPECT_EQ(source(), before);
+  EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
+}
+
+// Shift constrains a line on screen: in a rotated layer the line is horizontal in document space,
+// not along the layer's rotated axis.
+TEST_F(ShapeToolTest, LineShiftConstrainsOnScreenInARotatedLayer) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <g id="layer" transform="rotate(30)"/>
+    </svg>)svg"));
+
+  Drag(line, Vector2d(10, 10), Vector2d(100, 14), Modifiers(/*shift=*/true));
+
+  const svg::SVGElement layer = byId("layer");
+  ASSERT_THAT(ChildLabels(layer), ElementsAre("<line>"));
+  const svg::SVGElement drawn = *layer.firstChild();
+  const auto number = [&drawn](std::string_view name) {
+    return std::stod(AttributeText(drawn, name));
+  };
+  const Transform2d documentFromLayer = layer.cast<svg::SVGGraphicsElement>().elementFromWorld();
+  const Vector2d first = documentFromLayer.transformPosition(Vector2d(number("x1"), number("y1")));
+  const Vector2d second = documentFromLayer.transformPosition(Vector2d(number("x2"), number("y2")));
+  EXPECT_THAT(first, Vector2Near(10, 10));
+  EXPECT_THAT(second, Vector2Near(100, 10));
+}
+
 TEST_F(ShapeToolTest, ShapeGoesDirectlyAboveTheSelectionInItsLayer) {
   ASSERT_TRUE(
       app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">

@@ -45,12 +45,20 @@ Vector2d DeltaAt45DegreeStep(const Vector2d& delta) {
   return Vector2d(std::copysign(mean, delta.x), std::copysign(mean, delta.y));
 }
 
-/// The box a Rectangle or Ellipse drag from `start` to `end` fills.
-Box2d DragBox(const Vector2d& start, const Vector2d& end, const MouseModifiers& modifiers) {
+/// The box a Rectangle or Ellipse drag fills, as a corner and a size so that a Shift drag's two
+/// sides stay exactly equal (a box's corner difference can differ between axes by rounding).
+struct DragBox {
+  Vector2d topLeft;
+  Vector2d size;
+};
+
+DragBox DragBoxFor(const Vector2d& start, const Vector2d& end, const MouseModifiers& modifiers) {
   const Vector2d delta = modifiers.shift ? SquareDelta(end - start) : end - start;
-  Box2d box = Box2d::CreateEmpty(modifiers.option ? start - delta : start);
-  box.addPoint(start + delta);
-  return box;
+  const Vector2d extent(std::abs(delta.x), std::abs(delta.y));
+  const Vector2d far = start + delta;
+  const Vector2d near = modifiers.option ? start - delta : start;
+  return DragBox{.topLeft = Vector2d(std::min(near.x, far.x), std::min(near.y, far.y)),
+                 .size = modifiers.option ? extent * 2.0 : extent};
 }
 
 svg::SVGElement CreateElement(svg::SVGDocument& document, svg::ElementType type) {
@@ -62,8 +70,6 @@ svg::SVGElement CreateElement(svg::SVGDocument& document, svg::ElementType type)
   }
 }
 
-/// Inline paint for a new element, in the form the pen writes: the active fill (unless the
-/// element has no interior to fill), stroke and stroke width.
 /// Write \p geometry's attributes on \p element, which must already have its element type.
 void SetGeometryAttributes(svg::SVGElement& element, const ShapeTool::Geometry& geometry) {
   for (const auto& [name, value] : geometry.attributes) {
@@ -71,6 +77,8 @@ void SetGeometryAttributes(svg::SVGElement& element, const ShapeTool::Geometry& 
   }
 }
 
+/// Inline paint for a new element, in the form the pen writes: the active fill (unless the
+/// element has no interior to fill), stroke and stroke width.
 std::string PaintStyle(const ActivePaintStyle& paint, bool withFill) {
   std::string style = withFill ? "fill: " + paint.fill + "; " : std::string();
   return style + "stroke: " + paint.stroke +
@@ -108,17 +116,17 @@ ShapeTool::Geometry ShapeTool::GeometryFor(ShapeKind kind, const Vector2d& start
         .attributes = {{"x1", start.x}, {"y1", start.y}, {"x2", lineEnd.x}, {"y2", lineEnd.y}}};
   }
 
-  const Box2d box = DragBox(start, end, modifiers);
+  const DragBox box = DragBoxFor(start, end, modifiers);
   if (kind == ShapeKind::Rectangle) {
     return Geometry{.type = svg::ElementType::Rect,
                     .attributes = {{"x", box.topLeft.x},
                                    {"y", box.topLeft.y},
-                                   {"width", box.width()},
-                                   {"height", box.height()}}};
+                                   {"width", box.size.x},
+                                   {"height", box.size.y}}};
   }
 
-  const Vector2d center = (box.topLeft + box.bottomRight) * 0.5;
-  const Vector2d radius = box.size() * 0.5;
+  const Vector2d radius = box.size * 0.5;
+  const Vector2d center = box.topLeft + radius;
   if (radius.x == radius.y) {
     return Geometry{.type = svg::ElementType::Circle,
                     .attributes = {{"cx", center.x}, {"cy", center.y}, {"r", radius.x}}};
@@ -269,6 +277,8 @@ bool ShapeTool::createElement(EditorApp& editor) {
       EditorCommand::InsertElementCommand(target->parent, element, target->referenceElement));
   editor.setSelection(element);
   element_ = element;
+  insertParent_ = target->parent;
+  insertReference_ = target->referenceElement;
   writtenGeometry_ = geometry;
   return true;
 }
@@ -283,11 +293,17 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
     // A circle and an ellipse are different elements: swap in the other one at the same place,
     // keeping its paint.
     const svg::SVGElement current = *element_;
-    const auto [parent, next, style] =
+    auto [parent, next, style] =
         current.withReadAccess([&current](svg::DocumentReadAccess&, EntityHandle) {
           return std::tuple(current.parentElement(), current.nextSibling(),
                             current.getAttribute("style"));
         });
+    if (!parent.has_value()) {
+      // The insertion is still queued, so the element has no place in the tree yet: put the
+      // replacement where the insertion was headed.
+      parent = insertParent_;
+      next = insertReference_;
+    }
     svg::SVGElement replacement = CreateElement(editor.document().document(), geometry.type);
     SetGeometryAttributes(replacement, geometry);
     if (style.has_value()) {
@@ -326,8 +342,16 @@ void ShapeTool::refreshElement(const EditorApp& editor) {
 }
 
 ShapeTool::Geometry ShapeTool::currentGeometry() const {
+  Vector2d pointer = pointerDocument_;
+  MouseModifiers modifiers = modifiers_;
+  if (kind_ == ShapeKind::Line && modifiers.shift) {
+    // Constrain the line on screen, in document space, before mapping it into a parent user space
+    // that may be rotated.
+    pointer = startDocument_ + DeltaAt45DegreeStep(pointerDocument_ - startDocument_);
+    modifiers.shift = false;
+  }
   return GeometryFor(kind_, parentFromDocument_.transformPosition(startDocument_),
-                     parentFromDocument_.transformPosition(pointerDocument_), modifiers_);
+                     parentFromDocument_.transformPosition(pointer), modifiers);
 }
 
 void ShapeTool::reset() {
@@ -336,6 +360,8 @@ void ShapeTool::reset() {
   writtenGeometry_ = Geometry{};
   parentFromDocument_ = Transform2d();
   sourceBefore_.reset();
+  insertParent_.reset();
+  insertReference_.reset();
 }
 
 }  // namespace donner::editor

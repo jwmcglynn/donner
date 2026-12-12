@@ -156,6 +156,10 @@ private:
   Transform2d parentFromDocument_;
   /// Document source before the shape was inserted, for the undo step.
   std::optional<std::string> sourceBefore_;
+  /// Where the element was inserted: its parent and the child it went before. A circle and ellipse
+  /// swap uses these while the insertion is still queued, when the element has no parent yet.
+  std::optional<svg::SVGElement> insertParent_;
+  std::optional<svg::SVGElement> insertReference_;
 };
 
 }  // namespace donner::editor
