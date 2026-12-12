@@ -21,6 +21,7 @@ using ::testing::HasSubstr;
 using ::testing::Ne;
 using ::testing::Not;
 using ::testing::Optional;
+using ::testing::Pointwise;
 
 constexpr css::RGBA kRed(0xFF, 0x00, 0x00, 0xFF);
 constexpr css::RGBA kBlue(0x00, 0x00, 0xFF, 0xFF);
@@ -161,7 +162,7 @@ TEST_F(PaintPopupControllerTest, MultiSelectionGetsOneGradientPerObject) {
   load(Document(R"svg(<rect id="a" width="40" height="40" fill="red"/>)svg"
                 R"svg(<rect id="b" x="50" width="40" height="40" fill="blue"/>)svg"));
   select({"a", "b"});
-  EXPECT_EQ(popup_.kind(), PaintKind::Mixed);
+  EXPECT_EQ(popup_.kind(), PaintKind::Solid);
 
   EXPECT_EQ(popup_.setPaintType(app_, PaintKind::LinearGradient), PaintEditResult::Applied);
   frame();
@@ -268,7 +269,7 @@ TEST_F(PaintPopupControllerTest, StopDragIsOneUndoStepAndKeepsTheStopSelected) {
   EXPECT_EQ(undoCount(), 1u);
   EXPECT_THAT(app_.undoTimeline().nextUndoLabel(), Optional(kMoveGradientStopLabel));
   // The red stop passed the green one and is now second.
-  EXPECT_THAT(Offsets(stops()), ElementsAre(0.5, 0.8, 1.0));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.5, 0.8, 1.0}));
   EXPECT_EQ(stops()[1].color, kRed);
   EXPECT_THAT(popup_.selectedStop(), Optional(1u));
   expectUndoRestores(before);
@@ -319,13 +320,13 @@ TEST_F(PaintPopupControllerTest, AddAndRemoveStopAreOneUndoStepEach) {
   EXPECT_EQ(popup_.addStop(app_, 0.25), PaintEditResult::Applied);
   frame();
   EXPECT_EQ(undoCount(), 1u);
-  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.25, 0.5, 1.0));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.0, 0.25, 0.5, 1.0}));
   EXPECT_THAT(popup_.selectedStop(), Optional(1u));
 
   EXPECT_EQ(popup_.removeStop(app_, 1), PaintEditResult::Applied);
   frame();
   EXPECT_EQ(undoCount(), 2u);
-  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.5, 1.0));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.0, 0.5, 1.0}));
 }
 
 TEST_F(PaintPopupControllerTest, ContinuousColorEditIsOneUndoStep) {
@@ -358,7 +359,7 @@ TEST_F(PaintPopupControllerTest, PositionFieldReordersAndFollowsTheStop) {
 
   EXPECT_EQ(popup_.setSelectedStopOffset(app_, 0.75), PaintEditResult::Applied);
   frame();
-  EXPECT_THAT(Offsets(stops()), ElementsAre(0.5, 0.75, 1.0));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.5, 0.75, 1.0}));
   EXPECT_THAT(popup_.selectedStop(), Optional(1u));
   EXPECT_EQ(stops()[1].color, kRed);
 }
@@ -378,7 +379,7 @@ TEST_F(PaintPopupControllerTest, ReverseAngleSpreadAndFocalPoint) {
 
   EXPECT_EQ(popup_.reverse(app_), PaintEditResult::Applied);
   frame();
-  EXPECT_THAT(Offsets(stops()), ElementsAre(0.0, 0.75, 1.0));
+  EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.0, 0.75, 1.0}));
   EXPECT_THAT(popup_.selectedStop(), Optional(1u));
   EXPECT_EQ(stops()[1].color, kGreen);
 

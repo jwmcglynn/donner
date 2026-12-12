@@ -154,9 +154,8 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
   PaintEditResult result = PaintEditResult::NoChange;
   if (drag.detached && description_.gradient.has_value() &&
       description_.gradient->stops.size() > 2u) {
-    app.endUndoGesture();
     // The removal belongs to the same undo step as the moves before it.
-    app.beginUndoGesture(std::string(kRemoveGradientStopLabel));
+    app.relabelUndoGesture(std::string(kRemoveGradientStopLabel));
     result = RemoveGradientStop(app, property_, drag.index);
     if (result == PaintEditResult::Applied) {
       selectedStop_.reset();

@@ -694,6 +694,18 @@ public:
   /// changed since \ref beginUndoGesture. No-op when no gesture is open.
   void endUndoGesture();
 
+  /**
+   * Rename the open undo gesture, for a gesture whose outcome changes before it ends, such as a
+   * drag that ends by removing what it moved. No-op when no gesture is open.
+   *
+   * @param label New undo label.
+   */
+  void relabelUndoGesture(std::string label) {
+    if (undoGesture_.has_value()) {
+      undoGesture_->label = std::move(label);
+    }
+  }
+
   /// Whether an undo gesture is open.
   [[nodiscard]] bool undoGestureOpen() const { return undoGesture_.has_value(); }
 
