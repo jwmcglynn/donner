@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 235 files listed in resvg-v0.50.0.sha256 (173 PNGs, each 300x300, and 62 SVGs) are
+The 237 files listed in resvg-v0.50.0.sha256 (174 PNGs, each 300x300, and 63 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -85,7 +85,7 @@ SVG and PNG of the 19 tests listed below, which upstream added after v0.49.0. Th
 takes each case's canvas from its reference image, so these cases render on the 300x300
 canvas of their references.
 
-52 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
+53 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
 resvg-v0.50.0-additions.txt. They have no results.csv row; the head-to-head report leaves them
 unscored, and fails for any other case without a row. These 19 of them are newer than resvg
 v0.49.0:
@@ -120,6 +120,18 @@ Font License 1.1.
   SHA256: 68cbfeac7177700d87671f2a3bdb3db70fa26016e41cdac24e20877bf3736485
   fonts/NotoSansMalayalam-LICENSE-OFL.txt
   SHA256: e2564e3c6bf166a5d01889c664ea9850422d9a3c58534b71b596c13ebf6bb638
+
+fonts/case-scoped/text/color-font/cbdt/NotoColorEmojiCBDT.subset.ttf and
+fonts/case-scoped/text/color-font/cbdt/NotoColorEmojiCBDT-LICENSE_APACHE.txt are byte-identical
+to crates/resvg/tests/fonts/ at the same v0.50.0 tag. The subset is noto-emoji 2.042 (whose
+fonts/LICENSE is SIL Open Font License 1.1; upstream ships the repository root Apache-2.0 file
+beside it). It is kept in a case-scoped subdirectory so its "Noto Color Emoji" family name does
+not collide with the full fonts/NotoColorEmoji.ttf used by the three text/text emoji rows.
+
+  fonts/case-scoped/text/color-font/cbdt/NotoColorEmojiCBDT.subset.ttf
+  SHA256: 4dd87408bcb72d8d8b9282a696abf02af9713296fc4327ee439d66f447965e36
+  fonts/case-scoped/text/color-font/cbdt/NotoColorEmojiCBDT-LICENSE_APACHE.txt
+  SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1
 
 Two more 300x300 PNGs are byte-identical to crates/resvg/tests/<path> at the resvg v0.49.0
 release tag (revision 66ee0dc7d787d7e0b0ab3085b7849f78838cf2ba), under the same license, and
@@ -651,8 +663,8 @@ filegroup(
     name = "fonts",
     srcs = glob(
         [
-            "fonts/*.ttf",
-            "fonts/*.otf",
+            "fonts/**/*.ttf",
+            "fonts/**/*.otf",
         ],
         allow_empty = True,
     ),

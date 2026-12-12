@@ -287,7 +287,8 @@ TEST_P(ImageComparisonTestFixture, ResvgTest) {
       loadSVG(testcase.svgFilename.string().c_str(), resourceRoot,
               CreateResvgResourceLoaderForTesting(
                   resourceRoot, testcase.svgFilename,
-                  Runfiles::instance().Rlocation("donner/svg/renderer/testdata/http_resources")));
+                  Runfiles::instance().Rlocation("donner/svg/renderer/testdata/http_resources")),
+              testcase.params.fontDirectory);
   renderAndCompare(document, testcase.svgFilename, goldenFilename.string().c_str());
 }
 
@@ -1359,6 +1360,20 @@ INSTANTIATE_TEST_SUITE_P(
                                          {"sub.svg", QuarterPixelEdgeReference()},
                                          {"super.svg", QuarterPixelEdgeReference()},
                                          {"with-rotate.svg", QuarterPixelEdgeReference()}})),
+            ValuesIn(ActiveComparisonModes())),
+    TestNameFromFilename);
+
+INSTANTIATE_TEST_SUITE_P(
+    TextColorFont, ImageComparisonTestFixture,
+    Combine(ValuesIn(getTestsInCategory(
+                "text/color-font",
+                {
+                    {"cbdt.svg",
+                     Params()
+                         .withFontDirectory("fonts/case-scoped/text/color-font/cbdt")
+                         .onlyTextFull()
+                         .withReason("CBDT color bitmap glyphs require FreeType (text-full)")},
+                })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);
 

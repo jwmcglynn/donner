@@ -310,6 +310,112 @@ TEST_F(ProcessRendererTest, SuccessfulRenderPreservesLiteralArguments) {
   EXPECT_THAT(result.image->data, testing::ElementsAre(255, 0, 0, 255));
 }
 
+TEST_F(ProcessRendererTest, CaseScopedFontDirectoryOverridesGlobalFontsWithoutCollision) {
+  const std::filesystem::path corpus = root_ / "corpus";
+  const std::filesystem::path globalFonts = corpus / "fonts";
+  const std::filesystem::path scopedFonts = corpus / "fonts/case-scoped/text/color-font/cbdt";
+  std::filesystem::create_directories(globalFonts);
+  std::filesystem::create_directories(scopedFonts);
+  std::filesystem::create_directories(corpus / "tests/text/color-font");
+  std::filesystem::create_directories(corpus / "tests/text/text");
+
+  const std::filesystem::path cbdtSvg = corpus / "tests/text/color-font/cbdt.svg";
+  const std::filesystem::path emojisSvg = corpus / "tests/text/text/emojis.svg";
+  std::ofstream(cbdtSvg) << "<svg/>";
+  std::ofstream(emojisSvg) << "<svg/>";
+
+  const auto renderer =
+      MakeProcessRenderer({executable,
+                           root_,
+                           {"--fixture", "write-png", "{output}", "{input}", "{fonts}"},
+                           std::chrono::seconds(2),
+                           true});
+
+  StaticCase cbdtCase{"cbdt", corpus, cbdtSvg, cbdtSvg};
+  const auto cbdtResult = renderer(cbdtCase, 1, 1);
+  ASSERT_THAT(cbdtResult.error, testing::IsEmpty());
+  {
+    std::ifstream recordFile(CaseOutputDirectory(root_, cbdtCase) / "process/process.json");
+    const std::string record((std::istreambuf_iterator<char>(recordFile)), {});
+    EXPECT_THAT(record, testing::HasSubstr(scopedFonts.string()));
+  }
+
+  StaticCase emojisCase{"emojis", corpus, emojisSvg, emojisSvg};
+  const auto emojisResult = renderer(emojisCase, 1, 1);
+  ASSERT_THAT(emojisResult.error, testing::IsEmpty());
+  {
+    std::ifstream recordFile(CaseOutputDirectory(root_, emojisCase) / "process/process.json");
+    const std::string record((std::istreambuf_iterator<char>(recordFile)), {});
+    EXPECT_THAT(record, testing::HasSubstr(globalFonts.string()));
+    EXPECT_THAT(record, testing::Not(testing::HasSubstr("case-scoped")));
+  }
+}
+
+TEST_F(ProcessRendererTest, CaseScopedFontDirectoryRejectsTraversalAndSymlinkEscape) {
+  const std::filesystem::path corpus = root_ / "corpus-escape";
+  const std::filesystem::path globalFonts = corpus / "fonts";
+  const std::filesystem::path otherDir = corpus / "other";
+  std::filesystem::create_directories(globalFonts / "case-scoped/text/color-font");
+  std::filesystem::create_directories(otherDir / "nested");
+  std::filesystem::create_directories(corpus / "tests/text/color-font");
+
+  const std::filesystem::path svgPath = corpus / "tests/text/color-font/escape.svg";
+  const std::filesystem::path nestedSvgPath = corpus / "tests/text/color-font/link/nested.svg";
+  std::filesystem::create_directories(nestedSvgPath.parent_path());
+  std::ofstream(svgPath) << "<svg/>";
+  std::ofstream(nestedSvgPath) << "<svg/>";
+
+  std::error_code error;
+  std::filesystem::create_directory_symlink(
+      otherDir, globalFonts / "case-scoped/text/color-font/escape", error);
+  ASSERT_FALSE(error) << error;
+  std::filesystem::create_directory_symlink(
+      otherDir, globalFonts / "case-scoped/text/color-font/link", error);
+  ASSERT_FALSE(error) << error;
+
+  const auto renderer =
+      MakeProcessRenderer({executable,
+                           root_,
+                           {"--fixture", "write-png", "{output}", "{input}", "{fonts}"},
+                           std::chrono::seconds(2),
+                           true});
+
+  // Relative traversal in svgPath must not resolve a case-scoped font directory.
+  const std::filesystem::path traversalSvg =
+      corpus / "tests/text/color-font/../color-font/escape.svg";
+  StaticCase traversalCase{"traversal", corpus, traversalSvg, traversalSvg};
+  ASSERT_THAT(renderer(traversalCase, 1, 1).error, testing::IsEmpty());
+  {
+    std::ifstream recordFile(CaseOutputDirectory(root_, traversalCase) / "process/process.json");
+    const std::string record((std::istreambuf_iterator<char>(recordFile)), {});
+    EXPECT_THAT(record, testing::HasSubstr(globalFonts.string()));
+    EXPECT_THAT(record, testing::Not(testing::HasSubstr("case-scoped")));
+  }
+
+  // Direct symlink escaping case-scoped root (even to another dir inside corpus) is rejected.
+  StaticCase directSymlinkCase{"direct_symlink", corpus, svgPath, svgPath};
+  ASSERT_THAT(renderer(directSymlinkCase, 1, 1).error, testing::IsEmpty());
+  {
+    std::ifstream recordFile(CaseOutputDirectory(root_, directSymlinkCase) /
+                             "process/process.json");
+    const std::string record((std::istreambuf_iterator<char>(recordFile)), {});
+    EXPECT_THAT(record, testing::HasSubstr(globalFonts.string()));
+    EXPECT_THAT(record, testing::Not(testing::HasSubstr("case-scoped")));
+  }
+
+  // Intermediate symlink under fonts/case-scoped/ escaping to another dir inside corpus is
+  // rejected.
+  StaticCase intermediateSymlinkCase{"intermediate_symlink", corpus, nestedSvgPath, nestedSvgPath};
+  ASSERT_THAT(renderer(intermediateSymlinkCase, 1, 1).error, testing::IsEmpty());
+  {
+    std::ifstream recordFile(CaseOutputDirectory(root_, intermediateSymlinkCase) /
+                             "process/process.json");
+    const std::string record((std::istreambuf_iterator<char>(recordFile)), {});
+    EXPECT_THAT(record, testing::HasSubstr(globalFonts.string()));
+    EXPECT_THAT(record, testing::Not(testing::HasSubstr("case-scoped")));
+  }
+}
+
 TEST_F(ProcessRendererTest, SuccessfulRendererDoesNotLeaveDescendantRunning) {
   DescendantProbe probe;
   ASSERT_TRUE(probe.open());
@@ -441,16 +547,7 @@ int descendantFixture(std::string_view mode, const char* output, const char* inp
   return writeFixtureImage(output, input);
 }
 
-int runFixture(std::string_view mode, const char* output, const char* input) {
-  if (mode == "identity") {
-    if (getpgrp() != getpid() || getsid(0) != getsid(getppid())) {
-      return 15;
-    }
-    return writeFixtureImage(output, input);
-  }
-  if (mode.starts_with("descendant-")) {
-    return descendantFixture(mode, output, input);
-  }
+std::optional<int> runFailureFixture(std::string_view mode, const char* output) {
   if (mode == "memory") {
     void* memory = std::malloc(static_cast<size_t>(2) * 1024u * 1024u * 1024u);
     if (memory != nullptr) {
@@ -481,8 +578,28 @@ int runFixture(std::string_view mode, const char* output, const char* input) {
     std::filesystem::create_symlink("/dev/null", output, error);
     return error ? 8 : 0;
   }
+  return std::nullopt;
+}
+
+int runFixture(std::string_view mode, const char* output, const char* input) {
+  if (mode == "identity") {
+    if (getpgrp() != getpid() || getsid(0) != getsid(getppid())) {
+      return 15;
+    }
+    return writeFixtureImage(output, input);
+  }
+  if (mode.starts_with("descendant-")) {
+    return descendantFixture(mode, output, input);
+  }
+  if (const auto status = runFailureFixture(mode, output)) {
+    return *status;
+  }
   if (mode == "success") {
     return writeFixtureImage(output, input);
+  }
+  if (mode == "write-png") {
+    const std::vector<uint8_t> pixels{255, 0, 0, 255};
+    return donner::svg_suite::WritePng(output, {1, 1, 1, pixels}).empty() ? 0 : 10;
   }
   return 11;
 }
@@ -494,7 +611,7 @@ int main(int argc, char** argv) {
   if (argc == 4 && std::string_view(argv[1]) == "--reaping-policy-fixture") {
     return donner::svg_suite::ReapingPolicyFixture(argv[2], argv[3]);
   }
-  if (argc == 5 && std::string_view(argv[1]) == "--fixture") {
+  if (argc >= 5 && std::string_view(argv[1]) == "--fixture") {
     return runFixture(argv[2], argv[3], argv[4]);
   }
   testing::InitGoogleTest(&argc, argv);

@@ -383,6 +383,7 @@ donner_cc_test(
         ":renderer_image_test_utils",
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/renderer:renderer_image_io",
         "@com_google_gtest//:gtest_main",
     ],

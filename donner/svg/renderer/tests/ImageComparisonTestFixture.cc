@@ -951,9 +951,68 @@ void RegisterFontsFromDirectoryForTesting(SVGDocument& document,
   registerFontsFromDirectory(document, fontsDir);
 }
 
+namespace {
+
+bool isSafeRelativeSubpath(const std::filesystem::path& relativePath) {
+  if (relativePath.empty() || relativePath.is_absolute() || relativePath.has_root_name() ||
+      relativePath.has_root_directory()) {
+    return false;
+  }
+  for (const auto& part : relativePath) {
+    if (part == ".." || part == ".") {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isCanonicalSubdirectoryWithin(const std::filesystem::path& root,
+                                   const std::filesystem::path& candidate) {
+  std::error_code error;
+  if (std::filesystem::is_symlink(candidate, error) || error) {
+    return false;
+  }
+  const std::filesystem::path canonicalRoot = std::filesystem::canonical(root, error);
+  if (error) {
+    return false;
+  }
+  const std::filesystem::path canonicalCandidate = std::filesystem::canonical(candidate, error);
+  return !error && isSafeRelativeSubpath(canonicalCandidate.lexically_relative(canonicalRoot));
+}
+
+std::optional<std::filesystem::path> resolveTestFontsDirectory(
+    const std::optional<std::filesystem::path>& resourceDir, std::string_view fontDirRelative) {
+  if (fontDirRelative.empty()) {
+    if (resourceDir && std::filesystem::is_directory(*resourceDir / "fonts")) {
+      return *resourceDir / "fonts";
+    }
+    return std::nullopt;
+  }
+
+  const std::filesystem::path relativePath(fontDirRelative);
+  if (!resourceDir.has_value() || !isSafeRelativeSubpath(relativePath)) {
+    ADD_FAILURE() << "Invalid case-scoped font directory: " << fontDirRelative;
+    return std::nullopt;
+  }
+
+  const std::filesystem::path candidate = *resourceDir / relativePath;
+  std::error_code dirError;
+  if (!std::filesystem::is_directory(candidate, dirError) || dirError) {
+    ADD_FAILURE() << "Missing case-scoped font directory: " << candidate;
+    return std::nullopt;
+  }
+  if (!isCanonicalSubdirectoryWithin(*resourceDir, candidate)) {
+    ADD_FAILURE() << "Escaping or symlinked case-scoped font directory: " << candidate;
+    return std::nullopt;
+  }
+  return candidate;
+}
+
+}  // namespace
+
 SVGDocument ImageComparisonTestFixture::loadSVG(
     const char* filename, const std::optional<std::filesystem::path>& resourceDir,
-    std::unique_ptr<ResourceLoaderInterface> resourceLoader) {
+    std::unique_ptr<ResourceLoaderInterface> resourceLoader, std::string_view fontDirRelative) {
   std::ifstream file(filename);
   EXPECT_TRUE(file) << "Failed to open file: " << filename;
   if (!file) {
@@ -979,9 +1038,9 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
         std::filesystem::path(filename));
   }
   // SVG images see the test fonts too, as they would see the fonts installed on a system.
-  std::optional<std::filesystem::path> fontsDir;
-  if (resourceDir && std::filesystem::is_directory(*resourceDir / "fonts")) {
-    fontsDir = *resourceDir / "fonts";
+  const std::optional<std::filesystem::path> fontsDir =
+      resolveTestFontsDirectory(resourceDir, fontDirRelative);
+  if (fontsDir) {
     settings.resourceFamilyBudget = std::make_shared<components::DocumentResourceFamilyBudget>(
         components::DocumentResourceFamilyBudget::Limits{
             .parsedPayloadBytes = options.maximumParsedPayloadSize,

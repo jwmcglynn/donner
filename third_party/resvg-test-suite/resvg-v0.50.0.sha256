@@ -155,6 +155,8 @@ e2e631c5bfe57874c637f17378445274a4cd4262dbc6bff3ca1cba085abad4eb  tests/structur
 397061b565d41592b9cc0321379076031823336a85c04de4afdef7939ef4f2cd  tests/text/alignment-baseline/two-textPath-with-middle-on-first.png
 e7d147d9cb2e413d2016a204f0e09e2bbd479f78ea6cf5728db7e44a3da17d68  tests/text/baseline-shift/nested-with-baseline-1.png
 e7d147d9cb2e413d2016a204f0e09e2bbd479f78ea6cf5728db7e44a3da17d68  tests/text/baseline-shift/nested-with-baseline-2.png
+0fb64b3c294429a2c9dd633a627918e08acba93bd1233754f14dfa22757ca5ed  tests/text/color-font/cbdt.png
+a7b14375f8623209510da1c8fa56fcd173efa89323d44d6e210be74d08e016df  tests/text/color-font/cbdt.svg
 fecf636e3c4906ba324f817c3a71a75545b0da8b263d0f4a8112748dc032cb40  tests/text/dominant-baseline/hanging.png
 7631732ac6eb1aa49e6f5b334c91e58ee96a9f6caffb929a26dc8a9798fbee53  tests/text/dominant-baseline/inherited-through-nested-tspan.png
 2b7c58c57598692118d03bc702a1fae41f9056d54e67eac6fd6363af7973c461  tests/text/dominant-baseline/inherited-through-nested-tspan.svg

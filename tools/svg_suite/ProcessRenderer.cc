@@ -372,22 +372,68 @@ ProcessPaths prepareProcessPaths(const ProcessRendererOptions& options, const St
   return {executable, directory, {}};
 }
 
+bool isRelativePathWithinRoot(const std::filesystem::path& relative) {
+  if (relative.empty() || relative.is_absolute() || relative.has_root_name() ||
+      relative.has_root_directory()) {
+    return false;
+  }
+  for (const auto& part : relative) {
+    if (part == ".." || part == ".") {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isContainedRegularDirectory(const std::filesystem::path& root,
+                                 const std::filesystem::path& candidate) {
+  std::error_code error;
+  if (!std::filesystem::is_directory(candidate, error) || error) {
+    return false;
+  }
+  if (std::filesystem::is_symlink(candidate, error) || error) {
+    return false;
+  }
+  const auto canonicalRoot = std::filesystem::canonical(root, error);
+  if (error) {
+    return false;
+  }
+  const auto canonicalCandidate = std::filesystem::canonical(candidate, error);
+  return !error && isRelativePathWithinRoot(canonicalCandidate.lexically_relative(canonicalRoot));
+}
+
+std::filesystem::path resolveCaseFontDirectory(const StaticCase& test) {
+  std::error_code error;
+  const auto testsRoot = test.root / "tests";
+  const bool hasTestsRoot = std::filesystem::is_directory(testsRoot, error) && !error;
+  std::filesystem::path relative =
+      test.svgPath.lexically_relative(hasTestsRoot ? testsRoot : test.root);
+  if (isRelativePathWithinRoot(relative)) {
+    relative.replace_extension();
+    const auto scopedRoot = test.root / "fonts" / "case-scoped";
+    const auto scoped = scopedRoot / relative;
+    if (isContainedRegularDirectory(test.root, scopedRoot) &&
+        isContainedRegularDirectory(scopedRoot, scoped)) {
+      return scoped;
+    }
+  }
+  error.clear();
+  const auto fonts = test.root / "fonts";
+  return std::filesystem::is_directory(fonts, error) && !error ? fonts : std::filesystem::path();
+}
+
 std::optional<std::vector<std::string>> processArguments(const ProcessRendererOptions& options,
                                                          const StaticCase& test,
                                                          const ProcessPaths& paths, int width,
                                                          int height) {
-  std::error_code error;
   const auto& directory = paths.directory;
   const auto& executable = paths.executable;
   const std::filesystem::path output = directory / "render.png";
-  const auto fonts = test.root / "fonts";
+  const auto fonts = resolveCaseFontDirectory(test);
   const std::map<std::string, std::string> tokens{
-      {"{input}", test.svgPath.string()},
-      {"{output}", output.string()},
-      {"{root}", test.root.string()},
-      {"{fonts}", std::filesystem::is_directory(fonts, error) ? fonts.string() : ""},
-      {"{width}", std::to_string(width)},
-      {"{height}", std::to_string(height)}};
+      {"{input}", test.svgPath.string()}, {"{output}", output.string()},
+      {"{root}", test.root.string()},     {"{fonts}", fonts.empty() ? "" : fonts.string()},
+      {"{width}", std::to_string(width)}, {"{height}", std::to_string(height)}};
   std::vector<std::string> arguments{executable.string()};
   size_t bytes = arguments.front().size();
   for (const auto& argument : options.arguments) {
