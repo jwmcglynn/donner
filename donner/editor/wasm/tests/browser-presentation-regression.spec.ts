@@ -3809,13 +3809,17 @@ async function openDonnerSplash(page: Page): Promise<{
   return { editorBounds };
 }
 
-const kToolbarButtonCount = 5;
+// One button per `ToolbarSlot` (donner/editor/ToolDescriptor.h): Selection, Pen, Text, Shape,
+// Eyedropper, Bone.
+const kToolbarButtonCount = 6;
+const kEyedropperSlotIndex = 4;
 const kToolPaletteWidth =
   kToolbarButtonCount * 32 + 120 + kToolbarButtonCount * 4 + 2 * 8;
 
 function eyedropperToolbarPoint(viewport: ViewportStats): { x: number; y: number } {
   return {
-    x: viewport.paneX + (viewport.paneWidth - kToolPaletteWidth) / 2 + 8 + 3 * (32 + 4) + 16,
+    x: viewport.paneX + (viewport.paneWidth - kToolPaletteWidth) / 2 + 8 +
+      kEyedropperSlotIndex * (32 + 4) + 16,
     y: viewport.paneY + 12 + 8 + 16,
   };
 }
