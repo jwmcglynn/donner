@@ -2520,7 +2520,8 @@ TEST_F(PenToolTest, UneditedResumeLeavesAnotherQueuedUndoInPlace) {
   tool.onKeyDown(app, ToolKey::Enter);
   (void)app.flushFrame();
 
-  EXPECT_THAT(app.undoTimeline().nextUndoLabel(), ::testing::Optional(std::string_view("Resize rect")))
+  EXPECT_THAT(app.undoTimeline().nextUndoLabel(),
+              ::testing::Optional(std::string_view("Resize rect")))
       << "a pen session that wrote nothing must not replace another queued undo";
 }
 
