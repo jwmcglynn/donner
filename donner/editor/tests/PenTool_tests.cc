@@ -2090,6 +2090,24 @@ TEST_F(PenTransformedPathTest, ResumedPathAppendsAnchorsUnderThePointer) {
   EXPECT_THAT(std::string(path().d()), TracesSameCurveAs("M 0 0 L 10 0 L 10 10 L 20 10", 1e-9));
 }
 
+TEST_F(PenTransformedPathTest, ShiftAnchorDragConstrainsTheMoveOnScreen) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+  const Vector2d start = Doc(10, 0);
+  MouseModifiers shift;
+  shift.shift = true;
+
+  // Nearly horizontal on screen: Shift snaps the move onto the screen's horizontal axis, which
+  // is neither local axis under this transform chain.
+  Drag(start, start + Vector2d(20, 3), shift);
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  const std::optional<EditablePath> edited = EditablePath::Parse(std::string_view(path().d()));
+  ASSERT_THAT(edited, ::testing::Optional(::testing::_));
+  const Vector2d moved = TransformedPathDocumentFromLocal().transformPosition(
+      edited->anchor(EditableAnchorRef{.subpath = 0, .anchor = 1}).point);
+  EXPECT_THAT(moved, Vector2Near(start.x + 20.0, start.y));
+}
+
 /// Pen tests on a selected path with several subpaths.
 class PenCompoundPathTest : public PenToolTest {
 protected:
@@ -2138,11 +2156,14 @@ TEST_F(PenCompoundPathTest, EditingAnEarlierSubpathKeepsARelativeLaterSubpathInP
 TEST_F(PenCompoundPathTest, SegmentClickInsertsIntoTheHitSubpath) {
   ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 40 0 M 0 50 L 40 50"));
 
+  const std::size_t history = app.undoTimeline().entryCount();
+
   tool.onMouseDown(app, Vector2d(20, 50), MouseModifiers{});
   tool.onMouseUp(app, Vector2d(20, 50));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
 
   EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 40 0 M 0 50 L 20 50 L 40 50"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
 }
 
 TEST_F(PenCompoundPathTest, LivePreviewDrawsEverySubpathDuringADrag) {
@@ -2170,6 +2191,31 @@ TEST_F(PenCompoundPathTest, ClickingAnOpenSubpathEndResumesThatSubpath) {
 
   EXPECT_THAT(std::string(path().d()),
               ::testing::Eq("M 0 0 L 10 0 L 10 10 Z M 30 30 L 40 30 L 40 60"));
+}
+
+TEST_F(PenCompoundPathTest, ResumedEarlierSubpathTakesRemovalsAndClosesAsOneUndoStep) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect("M 0 0 L 10 0 M 30 30 L 40 30"));
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  tool.onMouseDown(app, Vector2d(10, 0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(10, 0));
+  ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
+  tool.onMouseDown(app, Vector2d(10, 30), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(10, 30));
+  ASSERT_THAT(tool.removeLastAnchor(app), ::testing::IsTrue());
+  tool.onMouseDown(app, Vector2d(10, 20), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(10, 20));
+  tool.onMouseDown(app, Vector2d(0, 0), MouseModifiers{});
+  tool.onMouseUp(app, Vector2d(0, 0));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsFalse()) << "clicking the first anchor closes";
+  EXPECT_THAT(std::string(path().d()),
+              ::testing::Eq("M 0 0 L 10 0 L 10 20 Z M 30 30 L 40 30"));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 M 30 30 L 40 30"));
 }
 
 }  // namespace

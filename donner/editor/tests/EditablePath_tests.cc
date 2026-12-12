@@ -152,6 +152,19 @@ TEST(EditablePathTest, EditingOneSubpathKeepsTheOthersAsAuthored) {
               Eq("M 0 0 A 10 10 0 0 1 20 0 M 30 30 L 44 30 L 40 40 Z M50,50 H60"));
 }
 
+TEST(EditablePathTest, RelativeMoveToAfterAClosedSubpathFollowsItsStart) {
+  // After `Z` the current point is the subpath's start, so moving its last anchor leaves the
+  // relative moveto after it resolving to the same place.
+  EditablePath path;
+  ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 L 10 10 Z m 20 0 l 5 0", path));
+
+  path.anchor(Ref(0, 2)).point = Vector2d(12, 12);
+  EXPECT_THAT(path.toPathData(), Eq("M 0 0 L 10 0 L 12 12 Z m 20 0 l 5 0"));
+
+  path.anchor(Ref(0, 0)).point = Vector2d(1, 0);
+  EXPECT_THAT(path.toPathData(), Eq("M 1 0 L 10 0 L 12 12 Z M 20 0 L 25 0"));
+}
+
 TEST(EditablePathTest, MovedEndPointRewritesARelativeMoveToAfterIt) {
   EditablePath path;
   ASSERT_NO_FATAL_FAILURE(ParseInto("M 0 0 L 10 0 m 20 0 l 5 0 M 50 50 l 1 1", path));
