@@ -1266,6 +1266,19 @@ bool IsSettablePaintKind(PaintKind kind) {
          kind == PaintKind::RadialGradient;
 }
 
+/// Whether \p element shows a local gradient that is read-only only because its users are unknown
+/// or its template chain leaves the document, so a local copy of it can be made.
+bool IsLocallyCopyable(const ElementPaint& element) {
+  return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
+         (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
+          element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
+}
+
+/// Whether \p element blocks a local copy: it is read-only for a reason a copy cannot remove.
+bool BlocksLocalCopy(const ElementPaint& element) {
+  return element.kind == PaintKind::ReadOnly && !IsLocallyCopyable(element);
+}
+
 }  // namespace
 
 std::ostream& operator<<(std::ostream& os, PaintEditResult result) {
@@ -1497,6 +1510,39 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
               [value](PaintEditSession& session, const WritableGradient& writable) {
                 session.setAttribute(writable.gradient, "spreadMethod", value);
               }});
+}
+
+PaintEditResult MakeLocalGradientCopy(EditorApp& app, PaintProperty property) {
+  if (!CanStartEdit(app) || !app.hasSelection()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  PaintEditSession session(app, SelectionTarget(app, property));
+  const std::vector<ElementPaint>& elements = session.paint().elements;
+  if (std::any_of(elements.begin(), elements.end(), BlocksLocalCopy)) {
+    return PaintEditResult::ReadOnly;
+  }
+  std::unordered_set<Entity> copyable;
+  for (const ElementPaint& element : elements) {
+    if (IsLocallyCopyable(element)) {
+      copyable.insert(element.element.entity());
+    }
+  }
+  std::vector<GradientPlan> plans = session.planGradients();
+  std::erase_if(plans, [&copyable](const GradientPlan& plan) {
+    return !copyable.contains(plan.elements.front().entity());
+  });
+  if (plans.empty()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  if (std::any_of(plans.begin(), plans.end(),
+                  [](const GradientPlan& plan) { return plan.animated; })) {
+    return PaintEditResult::ReadOnly;
+  }
+  for (GradientPlan& plan : plans) {
+    plan.needsCopy = true;
+    (void)session.makeWritable(plan);
+  }
+  return session.finish("Make local copy");
 }
 
 PaintEditResult RemapGradientForElement(EditorApp& app, const svg::SVGElement& element,

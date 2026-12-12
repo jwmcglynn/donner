@@ -388,6 +388,66 @@ TEST_F(PaintServerEditingTest, SharingRuleReferenceCycleIsReadOnly) {
   EXPECT_EQ(source(), before);
 }
 
+TEST_F(PaintServerEditingTest, MakeLocalCopyForksACycleIntoAnEditableGradient) {
+  load(Document(R"svg(<defs><linearGradient id="g" href="#h">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="h" href="#g"/></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  const svg::RendererBitmap before = render();
+
+  const std::string after =
+      applyWithUndoRoundTrip([&] { return MakeLocalGradientCopy(app_, PaintProperty::Fill); });
+
+  // The copy is flat and self-contained; the cycle stays, since users are unknown.
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  EXPECT_EQ(CountOccurrences(after, "<stop"), 4u);
+  EXPECT_THAT(find("g"), Ne(std::nullopt));
+  EXPECT_THAT(find("h"), Ne(std::nullopt));
+  expectRegionUnchanged(before, Vector2i(0, 0), Vector2i(40, 40), "local_copy_of_cycle");
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::Applied);
+}
+
+TEST_F(PaintServerEditingTest, MakeLocalCopyFlattensTheLocalPartOfAnExternalChain) {
+  load(Document(R"svg(<defs><linearGradient id="g" href="other.svg#base">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"));
+  select({"a"});
+  EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
+              Optional(PaintReadOnlyReason::ExternalReference));
+
+  applyWithUndoRoundTrip([&] { return MakeLocalGradientCopy(app_, PaintProperty::Fill); });
+
+  EXPECT_EQ(attribute("a", "style"), "fill: url(#a-fill)");
+  EXPECT_EQ(attribute("a-fill", "href"), std::nullopt);
+  // The original lost its only user and is removed in the same undo entry.
+  EXPECT_THAT(find("g"), Eq(std::nullopt));
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+}
+
+TEST_F(PaintServerEditingTest, MakeLocalCopyRefusesOtherReadOnlyReasonsAndEditablePaint) {
+  load(Document(R"svg(<style>#important { fill: red !important }</style>)svg"
+                R"svg(<defs><linearGradient id="g">)svg" +
+                std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="important" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="plain" x="50" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="external" y="45" width="10" height="10" )svg"
+                R"svg(fill="url(other.svg#g)"/>)svg"));
+  const std::string before = source();
+  select({"important"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::ReadOnly);
+  select({"plain"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::InvalidRequest);
+  // A paint that names another document directly has no local gradient to copy.
+  select({"external"});
+  EXPECT_EQ(MakeLocalGradientCopy(app_, PaintProperty::Fill), PaintEditResult::InvalidRequest);
+  (void)app_.flushFrame();
+  EXPECT_EQ(source(), before);
+}
+
 TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   std::string body = R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
                      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" )svg"
