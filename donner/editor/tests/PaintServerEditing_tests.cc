@@ -1494,5 +1494,16 @@ TEST_F(PaintServerEditingTest, StopOffsetsAreWrittenAndDescribedAsShortDecimals)
   EXPECT_EQ(gradient->stops[1].offset, 0.3);
 }
 
+// A position that reads back as the stop's offset, such as a float control's 0.3, is no change.
+TEST_F(PaintServerEditingTest, MovingAStopToTheOffsetItHasIsNoChange) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>)svg"
+       R"svg(<linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+       R"svg(<stop offset="0.3" stop-color="green"/><stop offset="1" stop-color="blue"/>)svg"
+       R"svg(</linearGradient></defs><rect id="a" width="10" height="10" fill="url(#g)"/></svg>)svg");
+  select({"a"});
+  EXPECT_EQ(MoveGradientStop(app_, PaintProperty::Fill, 1, static_cast<double>(0.3f)),
+            PaintEditResult::NoChange);
+}
+
 }  // namespace
 }  // namespace donner::editor

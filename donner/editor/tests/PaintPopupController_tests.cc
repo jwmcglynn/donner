@@ -687,5 +687,37 @@ TEST_F(PaintPopupControllerTest, EndingAnUndoneGestureLeavesAnotherGestureOpen) 
   app_.endUndoGesture();
 }
 
+// A drag belongs to the objects it started on: selecting others ends it and its undo step.
+TEST_F(PaintPopupControllerTest, SelectingOtherObjectsEndsAStopDrag) {
+  load(Document(R"svg(<defs><linearGradient id="g1">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient><linearGradient id="g2">)svg" + std::string(kTwoStops) +
+                R"svg(</linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g1)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="url(#g2)"/>)svg"));
+  select({"a"});
+  ASSERT_TRUE(popup_.beginStopDrag(app_, 0));
+  select({"b"});
+  EXPECT_FALSE(popup_.draggingStop());
+  EXPECT_FALSE(app_.undoGestureOpen());
+  const std::string before = source();
+  EXPECT_EQ(popup_.dragStop(app_, 0.4, /*detached=*/false), PaintEditResult::InvalidRequest);
+  frame();
+  EXPECT_EQ(source(), before);
+}
+
+// A slider edit inside a gesture opened elsewhere leaves that gesture for its owner to end.
+TEST_F(PaintPopupControllerTest, ContinuousEditInsideAnotherGestureLeavesItOpen) {
+  load(SharedThreeStopDocument());
+  select({"a", "b"});
+  popup_.selectStop(0);
+  app_.beginUndoGesture("Other gesture");
+  popup_.beginContinuousEdit(app_, "Change stop opacity");
+  EXPECT_EQ(popup_.setSelectedStopOpacity(app_, 0.5), PaintEditResult::Applied);
+  frame();
+  popup_.endContinuousEdit(app_);
+  EXPECT_TRUE(app_.undoGestureOpen());
+  app_.endUndoGesture();
+}
+
 }  // namespace
 }  // namespace donner::editor
