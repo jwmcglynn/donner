@@ -57,21 +57,21 @@ std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stop
   const std::string width = std::format("{}", size.x);
   const std::string height = std::format("{}", size.y);
   std::string svg = std::format(
-      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {1}" width="{0}" height="{1}">)"
-      R"(<defs><pattern id="checker" width="8" height="8" patternUnits="userSpaceOnUse">)"
-      R"(<rect width="8" height="8" fill="#ffffff"/><rect width="4" height="4" fill="#c8c8c8"/>)"
-      R"(<rect x="4" y="4" width="4" height="4" fill="#c8c8c8"/></pattern>)"
-      R"(<linearGradient id="stops">)",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {1}" width="{0}" height="{1}">)svg"
+      R"svg(<defs><pattern id="checker" width="8" height="8" patternUnits="userSpaceOnUse">)svg"
+      R"svg(<rect width="8" height="8" fill="#ffffff"/><rect width="4" height="4" fill="#c8c8c8"/>)svg"
+      R"svg(<rect x="4" y="4" width="4" height="4" fill="#c8c8c8"/></pattern>)svg"
+      R"svg(<linearGradient id="stops">)svg",
       width, height);
   for (const GradientStopDescription& stop : stops) {
     const double opacity = stop.opacity * static_cast<double>(stop.color.a) / 255.0;
-    svg += std::format(R"(<stop offset="{}" stop-color="{}" stop-opacity="{}"/>)", stop.offset,
+    svg += std::format(R"svg(<stop offset="{}" stop-color="{}" stop-opacity="{}"/>)svg", stop.offset,
                        css::RGBA::RGB(stop.color.r, stop.color.g, stop.color.b).toHexString(),
                        opacity);
   }
   svg += std::format(
-      R"(</linearGradient></defs><rect width="{0}" height="{1}" fill="url(#checker)"/>)"
-      R"(<rect id="ramp" width="{0}" height="{1}" fill="url(#stops)"/></svg>)",
+      R"svg(</linearGradient></defs><rect width="{0}" height="{1}" fill="url(#checker)"/>)svg"
+      R"svg(<rect id="ramp" width="{0}" height="{1}" fill="url(#stops)"/></svg>)svg",
       width, height);
   return svg;
 }

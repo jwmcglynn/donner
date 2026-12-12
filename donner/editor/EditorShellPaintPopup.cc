@@ -22,6 +22,10 @@
 namespace donner::editor {
 namespace {
 
+using internal::kGradientRampHeight;
+using internal::kGradientRampWidth;
+using internal::kGradientStopBandHeight;
+using internal::kPaintTypeButtonSize;
 using internal::ToolbarPaintSlotState;
 using internal::ToolbarPaintState;
 
