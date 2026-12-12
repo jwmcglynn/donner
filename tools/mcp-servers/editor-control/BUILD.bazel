@@ -46,6 +46,7 @@ cc_library(
         "//donner/editor:select_tool",
         "//donner/editor:selection_aabb",
         "//donner/editor:selection_transform_handles",
+        "//donner/editor:shape_tool",
         "//donner/editor:sidebar_presenter",
         "//donner/editor:source_edit_intent",
         "//donner/editor:source_sync",

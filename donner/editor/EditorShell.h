@@ -60,6 +60,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SessionSvgRecording.h"
 #include "donner/editor/SessionUiShapes.h"
+#include "donner/editor/ShapeTool.h"
 #include "donner/editor/SidebarPresenter.h"
 #include "donner/editor/SourceDiagnosticsPanel.h"
 #include "donner/editor/SourceStructuralMove.h"
@@ -670,6 +671,28 @@ private:
   void movePenPointer(const Vector2d& documentPoint, MouseModifiers modifiers);
   void releasePenPointer(const Vector2d& documentPoint);
   void updateToolHoverPreview(bool spaceHeld, double pointerHitTestPixelsPerDocUnit);
+  /// Shift, Option and Command as the keyboard holds them now, with the given hit-test scale.
+  [[nodiscard]] static MouseModifiers currentPointerModifiers(
+      double pointerHitTestPixelsPerDocUnit);
+  /// The active tool's `Tool` object when the shell has no dedicated pointer handling for it (the
+  /// selection, pen and text tools have their own), or null.
+  [[nodiscard]] Tool* genericPointerTool() const;
+  /// The active tool's `Tool` object while it reports \ref Tool::hasActiveDrag, or null.
+  [[nodiscard]] Tool* dragTool() const;
+  /// Whether Space pans the canvas this frame; a tool drag that reports \ref Tool::hasActiveDrag
+  /// takes Space for itself.
+  [[nodiscard]] bool spacePansCanvas() const;
+  /// Deliver a buffered press to @p tool, and its release when the button is already up.
+  void dispatchGenericToolPress(Tool& tool, const PendingClick& click, bool leftMouseDown);
+  /// Deliver one drag frame to @p tool and flush what it queued.
+  void dragGenericTool(Tool& tool, const Vector2d& documentPoint, const MouseModifiers& modifiers);
+  /// Deliver the release to @p tool and flush, which also records its undo step.
+  void releaseGenericTool(Tool& tool, const Vector2d& documentPoint);
+  /// Live-pointer drag and release for \ref dragTool, every frame of its drag.
+  [[gnu::noinline]] void updateRenderPaneToolDrag(double pointerHitTestPixelsPerDocUnit);
+  /// The active tool's \ref Tool::hoverCursor over the canvas, when it names one.
+  void applyToolHoverCursor(bool rotateCursorLocked, bool toolEligible,
+                            double pointerHitTestPixelsPerDocUnit);
   struct FramePaneLayout {
     bool compact;
     float originY;
@@ -700,6 +723,8 @@ private:
   void completeBufferedSelectionRedrag(bool leftMouseDown);
   void dispatchBufferedToolPress(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  bool leftMouseDown);
+  /// Deliver a buffered press to the text tool, and its release when the button is already up.
+  void dispatchBufferedTextPress(const PendingClick& click, bool leftMouseDown);
   void dispatchIdleBufferedClick(bool selectToolActive, bool penToolActive, bool textToolActive,
                                  const BufferedClickIntent& intent);
   [[gnu::noinline]] void dispatchBufferedRenderPaneClick(bool selectToolActive, bool penToolActive,
@@ -820,9 +845,12 @@ private:
   /// now. Shortcut handling can end the session (Escape, or Delete on a pen draft), so the Layers
   /// panel, drawn later in the frame, still sees the key's owner.
   [[nodiscard]] bool toolSessionOwnedKeyboardThisFrame() const;
-  /// End a live pen draft or text session through the same finish and commit paths a tool switch
-  /// uses. The Layers panel calls this before it deletes.
+  /// End a live pen draft, shape drag or text session through the same finish and commit paths a
+  /// tool switch uses. The Layers panel calls this before it deletes.
   void endLiveToolSession();
+  /// Finish the creation session (\ref Tool::finishDraft) of every tool but @p keep, flushing
+  /// what they queue.
+  void finishToolDraftsExcept(std::optional<ToolId> keep);
   /// Abandon every tool's in-progress gesture, for document replacement.
   void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;
@@ -1196,11 +1224,11 @@ private:
   /// document extent relative to the viewport and pan the canvas when
   /// dragged. The pane window itself never scrolls.
   void renderCanvasScrollbars();
-  /// Point the render coordinator's pen live-geometry preview at the path the
-  /// Pen tool is actively editing (or keep it alive after a session ends
-  /// until the async raster of the final geometry lands), clearing it
-  /// otherwise. Called before every overlay capture.
-  void updatePenLivePreviewTarget();
+  /// Point the render coordinator's live-geometry preview at the element the active tool is
+  /// shaping (see \ref Tool::drawsLivePreview), or keep it alive after the session ends until the
+  /// async raster of the final geometry lands, clearing it otherwise. Called before every overlay
+  /// capture.
+  void updateToolLivePreviewTarget();
   void openRenderPaneContextMenu(const Vector2d& documentPoint);
   void renderRenderPaneContextMenu();
   [[nodiscard]] bool beginRenderPaneContextMenu();
@@ -1249,10 +1277,16 @@ private:
   SelectTool selectTool_;
   PenTool penTool_;
   TextTool textTool_;
+  ShapeTool rectangleTool_{ShapeKind::Rectangle};
+  ShapeTool ellipseTool_{ShapeKind::Ellipse};
+  ShapeTool lineTool_{ShapeKind::Line};
   /// `Tool` objects indexed by \ref ToolId; null for tools the shell implements itself.
-  std::array<Tool*, kToolCount> toolObjects_ = {&selectTool_, &selectTool_, &penTool_,
-                                                &textTool_,   nullptr,      nullptr};
+  std::array<Tool*, kToolCount> toolObjects_ = {&selectTool_,    &selectTool_,  &penTool_,
+                                                &textTool_,      nullptr,       nullptr,
+                                                &rectangleTool_, &ellipseTool_, &lineTool_};
   ToolId activeTool_ = ToolId::Select;
+  /// Tool whose session last drew the live preview, which keeps it until the raster catches up.
+  std::optional<ToolId> livePreviewTool_;
   /// Tool each palette slot shows, indexed by \ref ToolbarSlot: the slot's most recently active
   /// tool.
   std::array<ToolId, kToolbarSlotCount> slotTools_ = kToolbarTools;

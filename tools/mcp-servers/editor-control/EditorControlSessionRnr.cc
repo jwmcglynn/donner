@@ -1011,8 +1011,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
           }
         }
 
-        if ((selectTool_->isDragging() || penTool_.isDraggingAnchor()) && nowHeld &&
-            leftButtonHeld) {
+        if (replayPointerIsDragging() && nowHeld && leftButtonHeld) {
           MouseModifiers modifiers;
           modifiers.shift = (frame.modifiers & 2) != 0;
           modifiers.option = (frame.modifiers & 4) != 0;
@@ -1364,7 +1363,10 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     *error = "tool must be " + ReplayToolNameListText();
     return false;
   }
-  // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
+  // Leaving a tool finishes its session, as a toolbar tool switch does.
+  if (*next != activeReplayTool_) {
+    finishGenericToolDraft();
+  }
   if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen) {
     endPenDraft();
   }
@@ -1382,6 +1384,33 @@ void EditorControlSession::endPenDraft() {
   }
 }
 
+const Tool* EditorControlSession::genericReplayTool() const {
+  switch (activeReplayTool_) {
+    case ToolId::Rectangle: return &rectangleTool_;
+    case ToolId::Ellipse: return &ellipseTool_;
+    case ToolId::Line: return &lineTool_;
+    default: return nullptr;
+  }
+}
+
+Tool* EditorControlSession::genericReplayTool() {
+  return const_cast<Tool*>(std::as_const(*this).genericReplayTool());
+}
+
+bool EditorControlSession::replayPointerIsDragging() const {
+  const Tool* const tool = genericReplayTool();
+  return selectTool_->isDragging() || penTool_.isDraggingAnchor() ||
+         (tool != nullptr && tool->hasActiveDrag());
+}
+
+void EditorControlSession::finishGenericToolDraft() {
+  Tool* const tool = genericReplayTool();
+  if (tool != nullptr && tool->finishDraft(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+}
+
 void EditorControlSession::commitTextSession() {
   if (textTool_.commit(app_)) {
     (void)app_.flushFrame();
@@ -1390,10 +1419,13 @@ void EditorControlSession::commitTextSession() {
 }
 
 bool EditorControlSession::toolSessionIsLive() const {
-  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard();
+  const Tool* const tool = genericReplayTool();
+  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard() ||
+         (tool != nullptr && tool->ownsKeyboard());
 }
 
 void EditorControlSession::endLiveToolSession() {
+  finishGenericToolDraft();
   endPenDraft();
   commitTextSession();
 }
@@ -1428,7 +1460,9 @@ bool EditorControlSession::applyReproAction(const repro::ReproAction& action, st
 
 void EditorControlSession::replayMouseDown(const Vector2d& documentPoint,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    tool->onMouseDown(app_, documentPoint, modifiers);
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, documentPoint, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, documentPoint, modifiers);
@@ -1461,7 +1495,11 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
 
 void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool buttonHeld,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    if (buttonHeld && tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseMove(app_, documentPoint, buttonHeld, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseMove(app_, documentPoint, buttonHeld);
@@ -1471,7 +1509,9 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
 }
 
 void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    tool->onMouseUp(app_, documentPoint);
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseUp(app_, documentPoint);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseUp(app_, documentPoint);

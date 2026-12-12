@@ -19,13 +19,17 @@ enum class ToolbarIcon : std::uint8_t {
   Text,          ///< Type / text tool.
   Eyedropper,    ///< Document pixel picker.
   Bone,          ///< Bone rigging tool.
+  Rectangle,     ///< Rectangle shape tool.
+  Ellipse,       ///< Ellipse shape tool.
+  Line,          ///< Line shape tool.
 };
 
 /// Every toolbar icon, in palette order. The single source of truth for the
 /// icon registry and its coverage test.
-inline constexpr std::array<ToolbarIcon, 6> kToolbarIcons = {
-    ToolbarIcon::Select, ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
-    ToolbarIcon::Text,   ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
+inline constexpr std::array<ToolbarIcon, 9> kToolbarIcons = {
+    ToolbarIcon::Select,    ToolbarIcon::DirectSelect, ToolbarIcon::Pen,
+    ToolbarIcon::Text,      ToolbarIcon::Eyedropper,   ToolbarIcon::Bone,
+    ToolbarIcon::Rectangle, ToolbarIcon::Ellipse,      ToolbarIcon::Line,
 };
 
 }  // namespace donner::editor

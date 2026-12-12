@@ -1266,6 +1266,19 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "shape_tool_tests",
+    srcs = ["ShapeTool_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor:editor_app",
+        "//donner/editor:shape_tool",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "overlay_renderer_tests",
     srcs = ["OverlayRenderer_tests.cc"],
     # Two clip-guide cases take about 24 s and 12 s under ASan on the hosted nightly runner, and the

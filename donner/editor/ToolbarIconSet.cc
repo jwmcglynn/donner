@@ -1,5 +1,8 @@
 #include "donner/editor/ToolbarIconSet.h"
 
+#include <array>
+#include <cstddef>
+
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ToolIconsSvg.h"
 
@@ -23,6 +26,9 @@ ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
     case ToolbarIcon::Text: return embedded::kToolTextIconSvg;
     case ToolbarIcon::Eyedropper: return embedded::kToolEyedropperIconSvg;
     case ToolbarIcon::Bone: return embedded::kToolBoneIconSvg;
+    case ToolbarIcon::Rectangle: return embedded::kToolRectangleIconSvg;
+    case ToolbarIcon::Ellipse: return embedded::kToolEllipseIconSvg;
+    case ToolbarIcon::Line: return embedded::kToolLineIconSvg;
   }
   return embedded::kToolSelectIconSvg;
 }
@@ -36,54 +42,35 @@ std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
     case ToolbarIcon::Text: return kIconTextureKeyBase + 3u;
     case ToolbarIcon::Eyedropper: return kIconTextureKeyBase + 4u;
     case ToolbarIcon::Bone: return kIconTextureKeyBase + 6u;
+    case ToolbarIcon::Rectangle: return kIconTextureKeyBase + 7u;
+    case ToolbarIcon::Ellipse: return kIconTextureKeyBase + 8u;
+    case ToolbarIcon::Line: return kIconTextureKeyBase + 9u;
   }
   return kIconTextureKeyBase;
 }
 
 std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
-  return {
-      {ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Pen), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx,
-       /*tintableMask=*/false},
-      {ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx, /*tintableMask=*/false},
-  };
+  std::vector<EmbeddedSvgIconRequest> requests;
+  requests.reserve(kToolbarIcons.size());
+  for (ToolbarIcon icon : kToolbarIcons) {
+    requests.push_back({ToolbarIconSvg(icon), kToolbarIconRasterSizePx, /*tintableMask=*/false});
+  }
+  return requests;
 }
 
 const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon icon) {
-  switch (icon) {
-    case ToolbarIcon::Select: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Select), kToolbarIconRasterSizePx);
-      return bitmap;
+  // Indexed by enum value; every icon renders on the first draw of any of them.
+  static const auto bitmaps = [] {
+    std::array<std::optional<svg::RendererBitmap>, kToolbarIcons.size()> result;
+    for (ToolbarIcon each : kToolbarIcons) {
+      result[static_cast<std::size_t>(each)] =
+          RenderEmbeddedSvgArtwork(ToolbarIconSvg(each), kToolbarIconRasterSizePx);
     }
-    case ToolbarIcon::DirectSelect: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
-          ToolbarIconSvg(ToolbarIcon::DirectSelect), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Pen: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Pen), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Text: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Text), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Eyedropper: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgArtwork(
-          ToolbarIconSvg(ToolbarIcon::Eyedropper), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
-    case ToolbarIcon::Bone: {
-      static const std::optional<svg::RendererBitmap> bitmap =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(ToolbarIcon::Bone), kToolbarIconRasterSizePx);
-      return bitmap;
-    }
+    return result;
+  }();
+  const std::size_t index = static_cast<std::size_t>(icon);
+  if (index < bitmaps.size()) {
+    return bitmaps[index];
   }
 
   static const std::optional<svg::RendererBitmap> empty;

@@ -59,6 +59,7 @@ spec is what makes the two suites read as a set.
 | scale          | (16,16) | Centered double arrow; rotated per corner.          |
 | path modify    | (6, 6)  | Angle vertex at the top-left.                       |
 | pan open/close | (15,15) | Palm center.                                        |
+| crosshair      | (16,16) | Shape tools; open center keeps the hotspot visible. |
 
 ## Adding art
 

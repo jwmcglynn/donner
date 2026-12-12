@@ -13,12 +13,14 @@
 /// viewport / pan / zoom state.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ostream>
 
 #include "donner/base/Path.h"
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/EditorCursor.h"
 
 namespace donner::editor {
 
@@ -41,6 +43,10 @@ struct MouseModifiers {
   /// True when this mouse-down is the second click of a double-click - used
   /// by `TextTool` to start point text on empty canvas.
   bool doubleClick = false;
+  /// Space held during a drag that \ref Tool::hasActiveDrag reports, which moves what the tool
+  /// is drawing instead of resizing it. Outside such a drag Space pans the canvas and the editor
+  /// leaves this false.
+  bool space = false;
   /// Current viewport scale used for screen-pixel-stable hit testing.
   double pixelsPerDocUnit = 1.0;
 };
@@ -94,7 +100,11 @@ struct ToolPreview {
 /// since `Tool` instances are cheap), but may carry per-drag state.
 ///
 /// Beyond the pointer events, the editor queries the active tool through hooks whose default
-/// implementations do nothing: \ref onKeyDown, \ref ownsKeyboard, \ref cancel and \ref preview.
+/// implementations do nothing: \ref onKeyDown, \ref ownsKeyboard, \ref cancel, \ref preview,
+/// \ref hoverCursor, \ref finishDraft, \ref drawsLivePreview and \ref livePreviewGeometry.
+///
+/// A tool whose drag reports \ref hasActiveDrag receives the pointer through \ref onMouseDrag
+/// every frame, with the frame's modifiers, until \ref onMouseUp.
 class Tool {
 public:
   Tool() = default;
@@ -120,6 +130,25 @@ public:
 
   /// Mouse button was released at `documentPoint`.
   virtual void onMouseUp(EditorApp& editor, const Vector2d& documentPoint) = 0;
+
+  /// The pointer is at `documentPoint` during a drag that \ref hasActiveDrag reports, with the
+  /// modifier state of the current frame. The editor calls this every frame of the drag, so
+  /// pressing or releasing a modifier takes effect without moving the pointer. The default
+  /// forwards to \ref onMouseMove with the button held.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param modifiers Modifier-key state for this frame, including \ref MouseModifiers::space.
+  virtual void onMouseDrag(EditorApp& editor, const Vector2d& documentPoint,
+                           const MouseModifiers& modifiers) {
+    (void)modifiers;
+    onMouseMove(editor, documentPoint, /*buttonHeld=*/true);
+  }
+
+  /// Whether a drag that this tool's \ref onMouseDown started is in progress and wants the
+  /// pointer each frame through \ref onMouseDrag. While it is, Space reaches the tool as
+  /// \ref MouseModifiers::space instead of panning the canvas.
+  [[nodiscard]] virtual bool hasActiveDrag() const { return false; }
 
   /// A key was pressed while this tool is active, before the editor applies its own handling for
   /// that key.
@@ -152,6 +181,45 @@ public:
     (void)documentPoint;
     (void)modifiers;
     return std::nullopt;
+  }
+
+  /// Cursor to show over the canvas with the pointer at `documentPoint`, or nullopt to leave the
+  /// cursor to the editor.
+  ///
+  /// @param editor Editor state.
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param modifiers Modifier-key state for the hover.
+  [[nodiscard]] virtual std::optional<EditorCursor> hoverCursor(
+      const EditorApp& editor, const Vector2d& documentPoint,
+      const MouseModifiers& modifiers) const {
+    (void)editor;
+    (void)documentPoint;
+    (void)modifiers;
+    return std::nullopt;
+  }
+
+  /// End any unfinished creation session as the user left it, committing what can be committed.
+  /// The editor calls this on every tool that is not the one being switched to.
+  ///
+  /// @param editor Editor state and mutation queue.
+  /// @return true when a session ended and a document change may be queued.
+  virtual bool finishDraft(EditorApp& editor) {
+    (void)editor;
+    return false;
+  }
+
+  /// Whether the tool is shaping the selected element right now, so the editor presents that
+  /// element from \ref livePreviewGeometry and its live paint ahead of the document raster.
+  [[nodiscard]] virtual bool drawsLivePreview() const { return false; }
+
+  /// Element-space geometry of the selected element as the tool is shaping it, which may be ahead
+  /// of the document while the renderer is busy, or nullptr to present the document's geometry.
+  ///
+  /// @param editor Editor state, used to check that the tool's element is still the selection.
+  [[nodiscard]] virtual std::shared_ptr<const Path> livePreviewGeometry(
+      const EditorApp& editor) const {
+    (void)editor;
+    return nullptr;
   }
 };
 

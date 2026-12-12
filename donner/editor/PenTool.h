@@ -158,7 +158,7 @@ public:
   /// @param editor Editor state and mutation queue.
   /// @return true if the session ended and a document change may be queued; false when the pen
   ///   was not drafting.
-  bool finishDraft(EditorApp& editor);
+  bool finishDraft(EditorApp& editor) override;
 
   /// Remove the most recently placed anchor from the creation draft
   /// (Backspace/Delete while drafting). Removing the only remaining anchor
@@ -209,6 +209,15 @@ public:
 
   /// A pen draft owns the edit keys: Delete removes its last anchor, Enter and Escape finish it.
   [[nodiscard]] bool ownsKeyboard() const override { return isDrafting(); }
+
+  /// While drafting, the editor presents the draft from \ref previewPathForSelection.
+  [[nodiscard]] bool drawsLivePreview() const override { return isDrafting(); }
+
+  /// Same as \ref previewPathForSelection.
+  [[nodiscard]] std::shared_ptr<const Path> livePreviewGeometry(
+      const EditorApp& editor) const override {
+    return previewPathForSelection(editor);
+  }
 
   /// Whether a mouse drag is currently shaping a path point - the most
   /// recently placed anchor's handles, an existing anchor, or an existing

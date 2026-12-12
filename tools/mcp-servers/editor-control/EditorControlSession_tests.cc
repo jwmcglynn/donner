@@ -309,7 +309,7 @@ TEST(EditorControlSessionTest, SetActiveToolSchemaPinsReplayToolNames) {
       tools, [](const json& tool) { return tool.value("name", "") == "set_active_tool"; });
   ASSERT_NE(setTool, tools.end());
   EXPECT_EQ((*setTool)["inputSchema"]["properties"]["tool"]["enum"],
-            json::array({"select", "pen", "text"}));
+            json::array({"select", "pen", "text", "rectangle", "ellipse", "line"}));
 }
 
 TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
@@ -325,7 +325,8 @@ TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
   const ToolCallResult rejected =
       session.handleToolCall("set_active_tool", json{{"tool", "eyedropper"}});
   EXPECT_TRUE(rejected.isError) << rejected.body.dump(2);
-  EXPECT_EQ(rejected.body.value("error", ""), "tool must be 'select', 'pen', or 'text'");
+  EXPECT_EQ(rejected.body.value("error", ""),
+            "tool must be 'select', 'pen', 'text', 'rectangle', 'ellipse', or 'line'");
 
   const ToolCallResult accepted = session.handleToolCall("set_active_tool", json{{"tool", "pen"}});
   EXPECT_TRUE(accepted.body.value("ok", false)) << accepted.body.dump(2);
@@ -456,6 +457,56 @@ std::string SessionSource(EditorControlSession& session) {
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   EXPECT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
   return source.body.value("text", "");
+}
+
+/// One shape tool drag through `pointer_gesture`, and the element it must leave in the source.
+struct ShapeGestureCase {
+  std::string_view tool;
+  bool shift = false;
+  std::string_view expectedElement;
+};
+
+// The shape tools are selectable by their replay names and draw through `pointer_gesture`, one
+// undo step per shape.
+TEST(EditorControlSessionTest, PointerGestureDrawsShapesWithTheShapeTools) {
+  for (const ShapeGestureCase& testCase :
+       {ShapeGestureCase{.tool = "rectangle",
+                         .expectedElement = R"(<rect x="10" y="10" width="30" height="20")"},
+        ShapeGestureCase{.tool = "ellipse",
+                         .shift = true,
+                         .expectedElement = R"(<circle cx="25" cy="25" r="15")"},
+        ShapeGestureCase{.tool = "line",
+                         .shift = true,
+                         .expectedElement = R"(<line x1="10" y1="10" x2="35" y2="35")"}}) {
+    SCOPED_TRACE(testCase.tool);
+    EditorControlSession session;
+    const ToolCallResult load = session.handleToolCall(
+        "load_svg", json{{"svg_source",
+                          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"/>)svg"},
+                         {"canvas_width", 80},
+                         {"canvas_height", 80},
+                         {"render_after_load", false}});
+    ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
+    const std::string sourceBefore = SessionSource(session);
+
+    const ToolCallResult tool =
+        session.handleToolCall("set_active_tool", json{{"tool", testCase.tool}});
+    ASSERT_TRUE(tool.body.value("ok", false)) << tool.body.dump(2);
+    const ToolCallResult drag =
+        session.handleToolCall("pointer_gesture", json{{"start_x", 10.0},
+                                                       {"start_y", 10.0},
+                                                       {"end_x", 40.0},
+                                                       {"end_y", 30.0},
+                                                       {"frames", 4},
+                                                       {"shift", testCase.shift}});
+    ASSERT_TRUE(drag.body.value("ok", false)) << drag.body.dump(2);
+    EXPECT_EQ(drag.body.value("active_tool", ""), testCase.tool);
+    EXPECT_THAT(SessionSource(session), testing::HasSubstr(testCase.expectedElement));
+
+    ToolCallResult undo = session.handleToolCall("history", json{{"action", "undo"}});
+    ASSERT_TRUE(undo.body.value("ok", false)) << undo.body.dump(2);
+    EXPECT_EQ(SessionSource(session), sourceBefore) << "one undo step removes the whole shape";
+  }
 }
 
 TEST(EditorControlSessionTest, LayerCommandAddsALayerAboveTheSelectorsLayer) {
