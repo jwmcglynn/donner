@@ -2261,12 +2261,18 @@ TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsWriteTheRuleAsOneUndoStepEach) 
               testing::Optional(testing::Eq(RcString("fill-rule: nonzero"))));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(history + 2u));
 
+  // Undo restores the source, so re-query the element after each step.
   app.undo();
-  (void)app.flushFrame();
-  EXPECT_THAT(target->getComputedStyle().fillRule.get(), testing::Optional(FillRule::EvenOdd));
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  const auto afterFirstUndo = app.document().document().querySelector("#target");
+  ASSERT_THAT(afterFirstUndo, testing::Optional(testing::_));
+  EXPECT_THAT(afterFirstUndo->getComputedStyle().fillRule.get(),
+              testing::Optional(FillRule::EvenOdd));
   app.undo();
-  (void)app.flushFrame();
-  EXPECT_THAT(target->getAttribute("style"), testing::Eq(std::nullopt));
+  ASSERT_THAT(app.flushFrame(), testing::IsTrue());
+  const auto afterSecondUndo = app.document().document().querySelector("#target");
+  ASSERT_THAT(afterSecondUndo, testing::Optional(testing::_));
+  EXPECT_THAT(afterSecondUndo->getAttribute("style"), testing::Eq(std::nullopt));
 }
 
 TEST_F(SidebarPresenterImGuiTest, ClickingTheCurrentFillRuleQueuesNothing) {
