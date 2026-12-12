@@ -90,17 +90,18 @@ TEST_F(SelectorTests, LongChainBacktracksAcrossANearerMatchingAncestor) {
 
   auto parsed = SelectorParser::Parse("root > a b > c");
   ASSERT_THAT(parsed, NoParseError());
-  SelectorTraversalBudget budget(6);
+  // 6 candidate visits plus 1 compound-entry check per visit.
+  SelectorTraversalBudget budget(12);
   SelectorMatchOptions<FakeElement> options;
   options.traversalBudget = &budget;
   EXPECT_THAT(parsed.result().matches(leaf, options).matched, testing::IsTrue());
-  EXPECT_EQ(budget.steps(), 6u);
+  EXPECT_EQ(budget.steps(), 12u);
 
-  SelectorTraversalBudget limited(5);
+  SelectorTraversalBudget limited(11);
   options.traversalBudget = &limited;
   EXPECT_THAT(parsed.result().matches(leaf, options).matched, testing::IsFalse());
   EXPECT_THAT(limited.rejected(), testing::IsTrue());
-  EXPECT_EQ(limited.steps(), 5u);
+  EXPECT_EQ(limited.steps(), 11u);
 }
 
 TEST_F(SelectorTests, HasRelativeSiblingArguments) {
@@ -176,9 +177,9 @@ TEST_F(SelectorTests, HasSiblingTraversalSharesTheWorkBudget) {
 }
 
 TEST_F(SelectorTests, NthChildChargesTheElementAndEachPrecedingSiblingTwice) {
-  // Derived before running: one step for the compound, one for the element, then for each
-  // sibling walked one navigation step and one visit, and one navigation step that ends the walk,
-  // so the element at position p costs 2p + 1 steps.
+  // Derived before running: one step for the candidate, one for the compound entry, one for the
+  // element, then for each sibling walked one navigation step and one visit, and one navigation
+  // step that ends the walk, so the element at position p costs 2p + 2 steps.
   FakeElement parent("parent");
   FakeElement first("a");
   FakeElement second("a");
@@ -196,17 +197,16 @@ TEST_F(SelectorTests, NthChildChargesTheElementAndEachPrecedingSiblingTwice) {
     return std::make_tuple(matched, budget.steps(), budget.rejected());
   };
 
-  EXPECT_EQ(run(":nth-child(3)", 100), std::make_tuple(true, std::size_t{7}, false));
-  EXPECT_EQ(run(":nth-child(1)", 100), std::make_tuple(false, std::size_t{7}, false));
-  EXPECT_EQ(run(":nth-of-type(3)", 100), std::make_tuple(true, std::size_t{7}, false));
-  // From the end the third child is first: the compound, the element and the walk's end.
-  EXPECT_EQ(run(":nth-last-child(1)", 100), std::make_tuple(true, std::size_t{3}, false));
-  // Six steps are one short: the walk stops and the match is rejected, not counted as a match.
-  EXPECT_EQ(std::get<0>(run(":nth-child(3)", 6)), false);
-  EXPECT_EQ(std::get<2>(run(":nth-child(3)", 6)), true);
-  // An element outside the `of S` filter is not walked: the compound, the element, and the
-  // filter's own compound.
-  EXPECT_EQ(run(":nth-child(1 of .x)", 100), std::make_tuple(false, std::size_t{3}, false));
+  EXPECT_THAT(run(":nth-child(3)", 100), testing::FieldsAre(true, std::size_t{8}, false));
+  EXPECT_THAT(run(":nth-child(1)", 100), testing::FieldsAre(false, std::size_t{8}, false));
+  EXPECT_THAT(run(":nth-of-type(3)", 100), testing::FieldsAre(true, std::size_t{8}, false));
+  // From the end the third child is first: candidate, compound entry, element, and walk's end.
+  EXPECT_THAT(run(":nth-last-child(1)", 100), testing::FieldsAre(true, std::size_t{4}, false));
+  // Seven steps are one short: the walk stops and the match is rejected, not counted as a match.
+  EXPECT_THAT(run(":nth-child(3)", 7), testing::FieldsAre(false, std::size_t{7}, true));
+  // An element outside the `of S` filter is not walked: outer candidate + compound entry,
+  // element, and the filter's own candidate + compound entry.
+  EXPECT_THAT(run(":nth-child(1 of .x)", 100), testing::FieldsAre(false, std::size_t{5}, false));
 }
 
 TEST_F(SelectorTests, ClassAndIncludesUseCssWhitespace) {
@@ -1025,6 +1025,167 @@ TEST_F(SelectorTests, SelectorListMatchesReturnsHighestSpecificity) {
   const SelectorMatchResult match = parsed.result().matches(rect);
   EXPECT_TRUE(match.matched);
   EXPECT_THAT(match.specificity, SpecificityIs(Specificity::FromABC(1, 0, 0)));
+}
+
+TEST_F(SelectorTests, CompoundSelectorEntriesChargeSharedWorkBudget) {
+  FakeElement rect("rect");
+  rect.setId("target");
+  rect.setClassName("a b c d e");
+
+  auto parsed = SelectorParser::Parse("rect#target.a.b.c.d.e");
+  ASSERT_THAT(parsed, NoParseError());
+
+  // 1 candidate + 7 compound entries + 5 class scans (1 chunk each) = 13 steps.
+  SelectorTraversalBudget tight(6);
+  SelectorMatchOptions<FakeElement> options;
+  options.traversalBudget = &tight;
+  EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+  EXPECT_TRUE(tight.rejected());
+  EXPECT_EQ(tight.steps(), 6u);
+
+  SelectorTraversalBudget sufficient(32);
+  options.traversalBudget = &sufficient;
+  EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+  EXPECT_FALSE(sufficient.rejected());
+  EXPECT_EQ(sufficient.steps(), 13u);
+}
+
+TEST_F(SelectorTests, LongClassAndAttributeValuesChargeChunkedWorkBudget) {
+  FakeElement rect("rect");
+  const std::string longClasses = std::string(1024, 'x') + " target";
+  const std::string longAttr = std::string(1024, 'y') + "needle";
+  rect.setClassName(RcString(longClasses));
+  rect.setAttribute("data-payload", RcString(longAttr));
+
+  {
+    auto parsed = SelectorParser::Parse(".target");
+    ASSERT_THAT(parsed, NoParseError());
+
+    SelectorTraversalBudget tight(5);
+    SelectorMatchOptions<FakeElement> options;
+    options.traversalBudget = &tight;
+    EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+    EXPECT_TRUE(tight.rejected());
+    EXPECT_EQ(tight.steps(), 5u);
+
+    SelectorTraversalBudget sufficient(64);
+    options.traversalBudget = &sufficient;
+    EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+    EXPECT_FALSE(sufficient.rejected());
+    EXPECT_GT(sufficient.steps(), 16u);
+  }
+
+  {
+    auto parsed = SelectorParser::Parse("[data-payload*='needle']");
+    ASSERT_THAT(parsed, NoParseError());
+
+    SelectorTraversalBudget tight(5);
+    SelectorMatchOptions<FakeElement> options;
+    options.traversalBudget = &tight;
+    EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+    EXPECT_TRUE(tight.rejected());
+    EXPECT_EQ(tight.steps(), 5u);
+
+    SelectorTraversalBudget sufficient(64);
+    options.traversalBudget = &sufficient;
+    EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+    EXPECT_FALSE(sufficient.rejected());
+    EXPECT_GT(sufficient.steps(), 16u);
+  }
+}
+
+TEST_F(SelectorTests, WhitespaceTokenMatchStopsEarlyAndBoundsWhitespaceRuns) {
+  // Early match on a long tail only charges the matched prefix.
+  {
+    FakeElement rect("rect");
+    const std::string value = "hit " + std::string(1024, 'x');
+    rect.setClassName(RcString(value));
+    rect.setAttribute("data-tokens", RcString(value));
+
+    for (const char* selectorText : {".hit", "[data-tokens~='hit']"}) {
+      SCOPED_TRACE(selectorText);
+      auto parsed = SelectorParser::Parse(selectorText);
+      ASSERT_THAT(parsed, NoParseError());
+
+      // 1 candidate + 1 compound entry + 1 first-chunk step = 3 steps total.
+      SelectorTraversalBudget tight(3);
+      SelectorMatchOptions<FakeElement> options;
+      options.traversalBudget = &tight;
+      EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+      EXPECT_FALSE(tight.rejected());
+      EXPECT_EQ(tight.steps(), 3u);
+    }
+  }
+
+  // Long whitespace-only prefix exhausts a tight budget before reaching the trailing token.
+  {
+    FakeElement rect("rect");
+    const std::string spaces = std::string(1024, ' ') + "hit";
+    rect.setClassName(RcString(spaces));
+    rect.setAttribute("data-tokens", RcString(spaces));
+
+    for (const char* selectorText : {".hit", "[data-tokens~='hit']"}) {
+      SCOPED_TRACE(selectorText);
+      auto parsed = SelectorParser::Parse(selectorText);
+      ASSERT_THAT(parsed, NoParseError());
+
+      SelectorTraversalBudget tight(5);
+      SelectorMatchOptions<FakeElement> options;
+      options.traversalBudget = &tight;
+      EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+      EXPECT_TRUE(tight.rejected());
+      EXPECT_EQ(tight.steps(), 5u);
+    }
+  }
+}
+
+TEST_F(SelectorTests, WildcardAttributeAndCaseInsensitiveSubstringRespectBudget) {
+  // Wildcard namespace attribute selector charges per matched attribute.
+  {
+    FakeElement rect("rect");
+    for (int i = 0; i < 8; ++i) {
+      rect.setAttribute(XMLQualifiedNameRef(RcString("ns" + std::to_string(i)), "tag"), "miss");
+    }
+    rect.setAttribute(XMLQualifiedNameRef("ns8", "tag"), "hit");
+
+    auto parsed = SelectorParser::Parse("[*|tag='hit']");
+    ASSERT_THAT(parsed, NoParseError());
+
+    SelectorTraversalBudget tight(5);
+    SelectorMatchOptions<FakeElement> options;
+    options.traversalBudget = &tight;
+    EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+    EXPECT_TRUE(tight.rejected());
+    EXPECT_EQ(tight.steps(), 5u);
+
+    SelectorTraversalBudget sufficient(64);
+    options.traversalBudget = &sufficient;
+    EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+    EXPECT_FALSE(sufficient.rejected());
+  }
+
+  // Pathological case-insensitive substring match is rejected by a tight budget and runs in
+  // linear time when admitted.
+  {
+    FakeElement rect("rect");
+    rect.setAttribute("data-blob", RcString(std::string(16000, 'a')));
+    const std::string selectorText = "[data-blob*='" + std::string(8000, 'A') + "b' i]";
+    auto parsed = SelectorParser::Parse(selectorText);
+    ASSERT_THAT(parsed, NoParseError());
+
+    SelectorTraversalBudget tight(20);
+    SelectorMatchOptions<FakeElement> options;
+    options.traversalBudget = &tight;
+    EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+    EXPECT_TRUE(tight.rejected());
+    EXPECT_EQ(tight.steps(), 20u);
+
+    SelectorTraversalBudget sufficient(1024);
+    options.traversalBudget = &sufficient;
+    EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+    EXPECT_FALSE(sufficient.rejected());
+    EXPECT_GT(sufficient.steps(), 300u);
+  }
 }
 
 }  // namespace donner::css::parser

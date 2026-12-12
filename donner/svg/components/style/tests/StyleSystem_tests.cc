@@ -4501,4 +4501,34 @@ TEST_F(StyleSystemTest, NegativeStrokeDasharrayIsIgnoredInCascade) {
   }
 }
 
+TEST_F(StyleSystemTest, SharedSelectorBudgetBoundsCompoundSelectorMatchingAcrossElements) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><style>
+    rect.a.b.c.d.e.f.g.h[data-payload*="needle"] { fill: red; }
+  </style>)svg";
+  const std::string payload = std::string(512, 'x') + "needle";
+  for (int i = 0; i < 8; ++i) {
+    svg += "<rect id=\"r" + std::to_string(i) + "\" class=\"a b c d e f g h\" data-payload=\"" +
+           payload + "\" width=\"10\" height=\"10\"/>";
+  }
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  StyleResourceBudget::Limits limits;
+  limits.selectorTraversalSteps = 40;
+  auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(limits);
+
+  ParseWarningSink warnings;
+  styleSystem.computeAllStyles(document.registry(), warnings);
+
+  EXPECT_TRUE(budget.selectorTraversal().rejected());
+  EXPECT_LE(budget.selectorTraversal().steps(), limits.selectorTraversalSteps);
+
+  // Earlier elements can still match before the shared budget runs out, while later elements stop
+  // matching once the aggregate compound-selector budget is exhausted.
+  const auto last = document.querySelector("#r7");
+  ASSERT_THAT(last, testing::Optional(testing::_));
+  EXPECT_THAT(last->getComputedStyle().fill.get(),
+              testing::Optional(PaintServer(Solid(css::RGBA::RGB(0, 0, 0)))));
+}
+
 }  // namespace donner::svg::components

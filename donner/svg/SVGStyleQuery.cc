@@ -141,22 +141,46 @@ std::optional<bool> HasPreparedCustomPropertyValue(const SVGElement& element,
   });
 }
 
-std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& element,
-                                                          bool includeDeclarations) {
-  return element.withReadAccess([includeDeclarations](DocumentReadAccess&, EntityHandle handle) {
-    if (!handle) {
-      return std::vector<SVGMatchedStyleRule>();
-    }
+static_assert(SVGStyleQueryBudget::kDefaultMaximumSteps ==
+              css::SelectorTraversalBudget::kMaximumSteps);
 
-    std::vector<components::MatchedStyleRule> internalRules =
-        components::StyleSystem().collectMatchedStyleRules(handle, includeDeclarations);
-    std::vector<SVGMatchedStyleRule> rules;
-    rules.reserve(internalRules.size());
-    for (const components::MatchedStyleRule& rule : internalRules) {
-      rules.push_back(ToPublicMatchedRule(*handle.registry(), rule));
-    }
-    return rules;
-  });
+std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& element,
+                                                          bool includeDeclarations,
+                                                          SVGStyleQueryBudget* budget) {
+  if (budget != nullptr && budget->rejected) {
+    return {};
+  }
+
+  return element.withReadAccess(
+      [includeDeclarations, budget](DocumentReadAccess&, EntityHandle handle) {
+        if (!handle) {
+          return std::vector<SVGMatchedStyleRule>();
+        }
+
+        std::optional<css::SelectorTraversalBudget> sharedTraversal;
+        if (budget != nullptr) {
+          sharedTraversal.emplace(budget->remainingSteps);
+        }
+
+        std::vector<components::MatchedStyleRule> internalRules =
+            components::StyleSystem().collectMatchedStyleRules(
+                handle, includeDeclarations, sharedTraversal ? &*sharedTraversal : nullptr);
+        if (budget != nullptr) {
+          const std::size_t consumed = sharedTraversal->steps();
+          budget->remainingSteps =
+              consumed >= budget->remainingSteps ? 0 : budget->remainingSteps - consumed;
+          if (sharedTraversal->rejected()) {
+            budget->rejected = true;
+          }
+        }
+
+        std::vector<SVGMatchedStyleRule> rules;
+        rules.reserve(internalRules.size());
+        for (const components::MatchedStyleRule& rule : internalRules) {
+          rules.push_back(ToPublicMatchedRule(*handle.registry(), rule));
+        }
+        return rules;
+      });
 }
 
 std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& document,

@@ -3607,54 +3607,76 @@ MatchedStyleRule BuildMatchedStyleRule(Registry& registry, const StylesheetCompo
 
 }  // namespace
 
+namespace {
+
+bool CollectMatchedRulesForStylesheet(
+    Registry& registry, const StylesheetComponent& stylesheet, Entity stylesheetEntity,
+    Entity dataEntity, const DocumentLayerOrder* layers, const ShadowedElementAdapter& adapter,
+    const RuleIndexElementView& elementKeys, bool unindexed, bool includeDeclarations,
+    StyleResourceBudget& styleBudget, css::SelectorTraversalBudget* traversalBudget,
+    std::vector<std::uint32_t>& candidates, std::vector<MatchedStyleRule>& result) {
+  if (!IsApplicableStylesheet(registry, stylesheet, stylesheetEntity, dataEntity)) {
+    return true;
+  }
+  const RuleLayerRanks ranks(layers, stylesheet.isUserAgentStylesheet, stylesheet.stylesheet);
+  const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
+  CollectCandidateRules(rules, stylesheet.ruleIndex, elementKeys, unindexed, candidates);
+
+  for (const std::uint32_t ruleIndex : candidates) {
+    const css::SelectorRule& rule = rules[ruleIndex];
+    const auto rank = ranks.rank(rule.layer);
+    if (!rank) {
+      continue;
+    }
+    if (!styleBudget.reserveRuleElementMatch() || traversalBudget->rejected()) {
+      return false;
+    }
+    std::optional<MatchedSelectorEntry> match = MatchSelectorRule(rule, adapter, traversalBudget);
+    if (traversalBudget->rejected()) {
+      return false;
+    }
+    if (!match.has_value()) {
+      continue;
+    }
+
+    const auto specificity = CascadeSpecificity(match->specificity.withLayerRank(*rank),
+                                                stylesheet.isUserAgentStylesheet);
+    result.push_back(BuildMatchedStyleRule(registry, stylesheet, stylesheetEntity, rule, ruleIndex,
+                                           match->selectorEntryIndex, specificity,
+                                           includeDeclarations));
+  }
+  return true;
+}
+
+}  // namespace
+
 std::vector<MatchedStyleRule> StyleSystem::collectMatchedStyleRules(
-    EntityHandle handle, bool includeDeclarations) const {
+    EntityHandle handle, bool includeDeclarations,
+    css::SelectorTraversalBudget* traversalBudget) const {
   Registry& registry = *handle.registry();
 
   const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
   const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
 
   std::vector<MatchedStyleRule> result;
+  if (traversalBudget != nullptr && traversalBudget->rejected()) {
+    return result;
+  }
+
   StyleResourceBudget styleBudget;
+  css::SelectorTraversalBudget* const activeTraversalBudget =
+      traversalBudget != nullptr ? traversalBudget : &styleBudget.selectorTraversal();
   const ShadowedElementAdapter adapter(registry, handle.entity(), dataEntity);
   const RuleIndexElementView elementKeys(registry, handle.entity(), dataEntity);
   const bool unindexed = registry.ctx().contains<UnindexedCascadeForTesting>();
   std::vector<std::uint32_t> candidates;
   const auto layers = DocumentLayerOrder::Build(registry);
-  const auto collect = [&](const StylesheetComponent& stylesheet, Entity stylesheetEntity) {
-    if (!IsApplicableStylesheet(registry, stylesheet, stylesheetEntity, dataEntity)) {
-      return true;
-    }
-    const RuleLayerRanks ranks(layers.get(), stylesheet.isUserAgentStylesheet,
-                               stylesheet.stylesheet);
-    const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
-    CollectCandidateRules(rules, stylesheet.ruleIndex, elementKeys, unindexed, candidates);
-
-    for (const std::uint32_t ruleIndex : candidates) {
-      const css::SelectorRule& rule = rules[ruleIndex];
-      const auto rank = ranks.rank(rule.layer);
-      if (!rank) {
-        continue;
-      }
-      if (!styleBudget.reserveRuleElementMatch()) {
-        return false;
-      }
-      std::optional<MatchedSelectorEntry> match =
-          MatchSelectorRule(rule, adapter, &styleBudget.selectorTraversal());
-      if (!match.has_value()) {
-        continue;
-      }
-
-      const auto specificity = CascadeSpecificity(match->specificity.withLayerRank(*rank),
-                                                  stylesheet.isUserAgentStylesheet);
-
-      result.push_back(BuildMatchedStyleRule(registry, stylesheet, stylesheetEntity, rule,
-                                             ruleIndex, match->selectorEntryIndex, specificity,
-                                             includeDeclarations));
-    }
-    return true;
-  };
-  VisitCascadeStylesheets(registry, layers.get(), collect);
+  VisitCascadeStylesheets(
+      registry, layers.get(), [&](const StylesheetComponent& stylesheet, Entity stylesheetEntity) {
+        return CollectMatchedRulesForStylesheet(
+            registry, stylesheet, stylesheetEntity, dataEntity, layers.get(), adapter, elementKeys,
+            unindexed, includeDeclarations, styleBudget, activeTraversalBudget, candidates, result);
+      });
 
   return result;
 }

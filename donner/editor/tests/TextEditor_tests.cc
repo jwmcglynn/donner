@@ -6978,4 +6978,99 @@ TEST_F(TextEditorTests, PublicAutocompleteSuppressesSourceNavigationWhilePopupIs
   EXPECT_EQ(editor.getCursorPosition(), Coordinates(0, 5));
 }
 
+TEST_F(TextEditorTests, FocusPartitionIndexedLookupsHandleThousandsOfDisjointRanges) {
+  constexpr int kRangeCount = 2000;
+  constexpr int kTotalLines = kRangeCount * 4;
+  std::string text;
+  text.reserve(static_cast<std::size_t>(kTotalLines) * 8);
+  for (int line = 0; line < kTotalLines; ++line) {
+    text += "line\n";
+  }
+  editor.setText(text);
+
+  FocusPartition partition;
+  partition.fullColor.reserve(kRangeCount);
+  partition.referenceColor.reserve(kRangeCount);
+  partition.dimmed.reserve(kRangeCount);
+  partition.hidden.reserve(kRangeCount);
+  for (int i = 0; i < kRangeCount; ++i) {
+    const int base = i * 4;
+    partition.fullColor.push_back(LineRange{.startLine = base, .endLine = base + 1});
+    partition.referenceColor.push_back(LineRange{.startLine = base + 1, .endLine = base + 2});
+    partition.dimmed.push_back(LineRange{.startLine = base + 2, .endLine = base + 3});
+    partition.hidden.push_back(LineRange{.startLine = base + 3, .endLine = base + 4});
+  }
+  editor.setFocusPartition(partition);
+
+  // Expand several ranges out of order to verify sorted disjoint insertion.
+  ExpandFocusHiddenRangeDirect(LineRange{.startLine = 1500 * 4 + 3, .endLine = 1500 * 4 + 4});
+  ExpandFocusHiddenRangeDirect(LineRange{.startLine = 500 * 4 + 3, .endLine = 500 * 4 + 4});
+  ExpandFocusHiddenRangeDirect(LineRange{.startLine = 1000 * 4 + 3, .endLine = 1000 * 4 + 4});
+
+  EXPECT_THAT(ExpandedFocusHiddenRanges(), ElementsAre(LineRangeIs(500 * 4 + 3, 500 * 4 + 4),
+                                                       LineRangeIs(1000 * 4 + 3, 1000 * 4 + 4),
+                                                       LineRangeIs(1500 * 4 + 3, 1500 * 4 + 4)));
+
+  for (int i = 0; i < kRangeCount; ++i) {
+    const int base = i * 4;
+    EXPECT_FALSE(IsLineHiddenByFocusDirect(base));
+    EXPECT_FALSE(IsLineReferenceColoredByFocusDirect(base));
+    EXPECT_FALSE(IsLineDimmedByFocusDirect(base));
+
+    EXPECT_TRUE(IsLineReferenceColoredByFocusDirect(base + 1));
+    EXPECT_FALSE(IsLineDimmedByFocusDirect(base + 1));
+
+    EXPECT_TRUE(IsLineDimmedByFocusDirect(base + 2));
+    EXPECT_FALSE(IsLineHiddenByFocusDirect(base + 2));
+
+    const bool expanded = (i == 500 || i == 1000 || i == 1500);
+    EXPECT_EQ(IsLineHiddenByFocusDirect(base + 3), !expanded);
+    EXPECT_EQ(IsLineExpandedHiddenByFocusDirect(base + 3), expanded);
+    EXPECT_EQ(IsLineDimmedByFocusDirect(base + 3), expanded);
+    EXPECT_THAT(FocusHiddenRangeForLineDirect(base + 3),
+                testing::Optional(LineRangeIs(base + 3, base + 4)));
+  }
+
+  RenderEditorFrame(ImVec2(400.0f, 300.0f));
+  EXPECT_TRUE(VisualLineIsFocusHiddenPlaceholder(3));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(500 * 4 + 3));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(1000 * 4 + 3));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(1500 * 4 + 3));
+  EXPECT_TRUE(VisualLineIsFocusHiddenPlaceholder(1999 * 4 + 3));
+}
+
+TEST_F(TextEditorTests, DeletingLineBetweenExpandedAndCollapsedHiddenRangesPreservesExpandedLines) {
+  const std::string initial = "line0\nline1\nline2\nline3\nline4\nline5\nline6";
+  editor.setText(initial);
+  editor.setFocusPartition(FocusPartition{
+      .fullColor = {LineRange{.startLine = 0, .endLine = 1},
+                    LineRange{.startLine = 3, .endLine = 4},
+                    LineRange{.startLine = 6, .endLine = 7}},
+      .hidden = {LineRange{.startLine = 1, .endLine = 3}, LineRange{.startLine = 4, .endLine = 6}},
+  });
+
+  ExpandFocusHiddenRangeDirect(LineRange{.startLine = 1, .endLine = 3});
+  ASSERT_TRUE(IsFocusHiddenRangeExpandedDirect(LineRange{.startLine = 1, .endLine = 3}));
+
+  // Delete "line3\n", merging the remapped hidden ranges [1, 3) and [3, 5) into [1, 5) while
+  // expandedFocusHiddenRanges_ remains [1, 3).
+  const std::size_t line3Offset = initial.find("line3\n");
+  ASSERT_NE(line3Offset, std::string::npos);
+  editor.applyExternalSourceEdit(line3Offset, 6, "");
+
+  EXPECT_FALSE(IsLineHiddenByFocusDirect(1));
+  EXPECT_FALSE(IsLineHiddenByFocusDirect(2));
+  EXPECT_TRUE(IsLineHiddenByFocusDirect(3));
+  EXPECT_TRUE(IsLineHiddenByFocusDirect(4));
+  EXPECT_THAT(FocusHiddenRangeForLineDirect(3), testing::Optional(LineRangeIs(1, 5)));
+  EXPECT_THAT(FocusHiddenRangeForLineDirect(5), testing::Eq(std::nullopt));
+
+  RenderEditorFrame(ImVec2(400.0f, 300.0f));
+  EXPECT_THAT(VisualLineLogicalLines(), ElementsAre(0, 1, 2, 3, 5));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(1));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(2));
+  EXPECT_TRUE(VisualLineIsFocusHiddenPlaceholder(3));
+  EXPECT_FALSE(VisualLineIsFocusHiddenPlaceholder(4));
+}
+
 }  // namespace donner::editor

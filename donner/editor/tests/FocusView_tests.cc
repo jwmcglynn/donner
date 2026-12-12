@@ -2158,4 +2158,94 @@ TEST(FocusViewTest, EncodedInlineReferencesPreserveAuthoredRopeEndpoints) {
   }
 }
 
+TEST(FocusViewTest, HiddenLineRangesEmitExactGapsAcrossThousandsOfDisjointSelections) {
+  constexpr int kSelectedCount = 1000;
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n";
+  for (int i = 0; i < kSelectedCount; ++i) {
+    source += "  <rect id=\"sel" + std::to_string(i) + "\" width=\"1\" height=\"1\"/>\n";
+    source += "  <rect id=\"hid" + std::to_string(i) + "\" width=\"1\" height=\"1\"/>\n";
+  }
+  source += "</svg>";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(source));
+  auto& document = app.document().document();
+
+  std::vector<svg::SVGElement> selected;
+  selected.reserve(kSelectedCount);
+  for (int i = 0; i < kSelectedCount; ++i) {
+    const auto elem = document.querySelector("#sel" + std::to_string(i));
+    ASSERT_THAT(elem, testing::Optional(testing::_));
+    selected.push_back(*elem);
+  }
+
+  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  EXPECT_FALSE(partition.resourceLimitExceeded);
+  EXPECT_EQ(partition.fullColor.size(), static_cast<std::size_t>(kSelectedCount));
+  EXPECT_EQ(partition.hidden.size(), static_cast<std::size_t>(kSelectedCount));
+  for (int i = 0; i < kSelectedCount; ++i) {
+    const int expectedSelectedLine = 1 + i * 2;
+    const int expectedHiddenLine = 2 + i * 2;
+    EXPECT_THAT(partition.fullColor[i],
+                LineRangeIs(expectedSelectedLine, expectedSelectedLine + 1));
+    EXPECT_THAT(partition.hidden[i], LineRangeIs(expectedHiddenLine, expectedHiddenLine + 1));
+  }
+}
+
+TEST(FocusViewTest, StyleFocusSharesQueryBudgetAcrossElementsAndSetsResourceLimitExceeded) {
+  // Each individual element's style query stays well below the 4M-step per-query ceiling,
+  // while the aggregate across all elements in one ComputeStyleFocusAtSourceOffset call exceeds
+  // the shared SVGStyleQueryBudget and stops cleanly.
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<style>\n";
+  const std::string longPrefix = "b" + std::string(16383, 'a');
+  for (int r = 0; r < 100; ++r) {
+    source += "rect[data-p^=\"" + longPrefix + "\"] { fill: red; }\n";
+  }
+  source += "#target { fill: blue; }\n</style>\n";
+
+  const std::string attrValue = "c" + std::string(16383, 'a');
+  for (int i = 0; i < 200; ++i) {
+    source += "<rect data-p=\"" + attrValue + "\" width=\"1\" height=\"1\"/>\n";
+  }
+  source += "<rect id=\"target\" width=\"1\" height=\"1\"/>\n</svg>";
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(source));
+  auto& document = app.document().document();
+
+  const std::optional<StyleFocus> focus =
+      ComputeStyleFocusAtSourceOffset(document, OffsetForNeedle(source, "#target"));
+  ASSERT_THAT(focus, testing::Optional(testing::_));
+  EXPECT_THAT(focus->partition.resourceLimitExceeded, testing::IsTrue());
+  EXPECT_THAT(focus->reverseReferenceExpansionSuppressed, testing::IsTrue());
+  EXPECT_THAT(focus->impactedElements, IsEmpty());
+}
+
+TEST(FocusViewTest, StyleFocusRespectsTraversalDepthLimitWhenScanningImpactedElements) {
+  std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<style>\nrect { fill: green; }\n</style>\n";
+  for (std::size_t i = 0; i <= kMaximumFocusTraversalDepth; ++i) {
+    source += "<g>";
+  }
+  source += "<rect width=\"1\" height=\"1\"/>";
+  for (std::size_t i = 0; i <= kMaximumFocusTraversalDepth; ++i) {
+    source += "</g>";
+  }
+  source += "\n</svg>";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  svg::parser::SVGParser::Options options;
+  options.maximumTreeDepth = kMaximumFocusTraversalDepth + 8u;
+  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings, options);
+  ASSERT_FALSE(parsed.hasError());
+  svg::SVGDocument document = std::move(parsed.result());
+
+  const std::optional<StyleFocus> focus =
+      ComputeStyleFocusAtSourceOffset(document, OffsetForNeedle(source, "rect {"));
+  ASSERT_THAT(focus, testing::Optional(testing::_));
+  EXPECT_THAT(focus->partition.resourceLimitExceeded, testing::IsTrue());
+  EXPECT_THAT(focus->reverseReferenceExpansionSuppressed, testing::IsTrue());
+  EXPECT_THAT(focus->impactedElements, IsEmpty());
+}
+
 }  // namespace donner::editor
