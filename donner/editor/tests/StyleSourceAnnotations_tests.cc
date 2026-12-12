@@ -1,5 +1,6 @@
 #include "donner/editor/StyleSourceAnnotations.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -679,6 +680,102 @@ TEST(StyleSourceAnnotations, LooseUrlAndHrefReferencesContributeResourceCounts) 
   ASSERT_NE(shape, nullptr);
   EXPECT_TRUE(shape->effective);
   EXPECT_EQ(shape->matchedElementCount, 1);
+}
+
+TEST(StyleSourceAnnotations, OverflowContributionsDoNotRetainUnboundedMatchedElements) {
+  std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n"
+      "  <style>.hit { fill: url(#paint); stroke: blue; }</style>\n"
+      "  <defs><linearGradient id=\"paint\"><stop offset=\"1\"/></linearGradient></defs>\n";
+  for (int i = 0; i < 20; ++i) {
+    source += "  <rect id=\"r" + std::to_string(i) + "\" class=\"hit\" fill=\"url(#paint)\"/>\n";
+  }
+  source += "</svg>";
+
+  svg::SVGDocument document = ParseSvg(source);
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
+
+  const StyleSourceContribution* fill =
+      FindContribution(annotations, StyleContributionKind::StylesheetDeclaration, "fill",
+                       "fill: url(#paint)", source);
+  ASSERT_NE(fill, nullptr);
+  EXPECT_TRUE(fill->showChip);
+  EXPECT_EQ(fill->matchedElementCount, 20);
+  EXPECT_TRUE(fill->showOverflowMarker);
+  EXPECT_THAT(fill->matchedElements, testing::SizeIs(testing::Le(5u)));
+
+  const StyleSourceContribution* paint =
+      FindContribution(annotations, StyleContributionKind::ReferenceResourceElement,
+                       "linearGradient", R"(id="paint")", source);
+  ASSERT_NE(paint, nullptr);
+  EXPECT_TRUE(paint->showChip);
+  EXPECT_GE(paint->matchedElementCount, 20);
+  EXPECT_TRUE(paint->showOverflowMarker);
+  EXPECT_THAT(paint->matchedElements, testing::SizeIs(testing::Le(5u)));
+
+  const DetachedStyleSourceAnnotations detached = ComputeDetachedStyleSourceAnnotations(source);
+  ASSERT_TRUE(detached.valid);
+  for (const DetachedStyleSourceContribution& item : detached.contributions) {
+    EXPECT_THAT(item.matchedElementTargetIndices, testing::SizeIs(testing::Le(5u)));
+  }
+}
+
+TEST(StyleSourceAnnotations, BoundsAggregateFanoutForPathologicalStylesheet) {
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <style>\n";
+  for (int r = 0; r < 200; ++r) {
+    source +=
+        "    .hit { fill: red; stroke: blue; opacity: 0.5; stroke-width: 2; "
+        "fill-opacity: 0.8; }\n";
+  }
+  source += "  </style>\n";
+  for (int e = 0; e < 200; ++e) {
+    source += "  <rect id=\"r" + std::to_string(e) + "\" class=\"hit\"/>\n";
+  }
+  source += "</svg>";
+
+  svg::SVGDocument document = ParseSvg(source);
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
+
+  EXPECT_TRUE(annotations.truncated);
+  EXPECT_THAT(annotations.contributions, testing::IsEmpty());
+
+  const DetachedStyleSourceAnnotations detached = ComputeDetachedStyleSourceAnnotations(source);
+  ASSERT_TRUE(detached.valid);
+  EXPECT_TRUE(detached.truncated);
+  EXPECT_THAT(detached.contributions, testing::IsEmpty());
+  EXPECT_THAT(detached.elementTargets, testing::IsEmpty());
+}
+
+TEST(StyleSourceAnnotations, BoundsAggregateFanoutForEmptyStylesheetRules) {
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <style>\n";
+  for (int r = 0; r < 400; ++r) {
+    source += "    .hit {}\n";
+  }
+  source += "  </style>\n";
+  for (int e = 0; e < 200; ++e) {
+    source += "  <rect id=\"r" + std::to_string(e) + "\" class=\"hit\"/>\n";
+  }
+  source += "</svg>";
+
+  svg::SVGDocument document = ParseSvg(source);
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
+  EXPECT_TRUE(annotations.truncated);
+  EXPECT_THAT(annotations.contributions, testing::IsEmpty());
+}
+
+TEST(StyleSourceAnnotations, ElementLimitTruncationSuppressesUnverifiedContributions) {
+  std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n"
+      "  <style>.hit { fill: red; }</style>\n";
+  for (std::size_t i = 0; i < kMaximumStyleSourceElements + 1u; ++i) {
+    source += "  <rect class=\"hit\"/>\n";
+  }
+  source += "</svg>";
+
+  svg::SVGDocument document = ParseSvg(source);
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
+  EXPECT_TRUE(annotations.truncated);
+  EXPECT_THAT(annotations.contributions, testing::IsEmpty());
 }
 
 }  // namespace

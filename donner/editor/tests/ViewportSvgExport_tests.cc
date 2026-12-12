@@ -1889,5 +1889,37 @@ TEST(ViewportSvgExportTest, UnboundRootPrefixIsNotCarriedIntoInjectedMarkup) {
   EXPECT_TRUE(ReparsesCleanly(result.value));
 }
 
+TEST(ViewportSvgExportTest, ManyCollidingClipAndOverlayIdsChooseNextAvailableSuffix) {
+  std::string svg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" id=\"donner-viewport-clip\" "
+      "width=\"100\" height=\"100\" viewBox=\"0 0 100 100\">\n";
+  for (int i = 2; i <= 500; ++i) {
+    svg += "  <rect id=\"donner-viewport-clip-" + std::to_string(i) +
+           "\" width=\"1\" height=\"1\"/>\n";
+  }
+  svg += "  <rect id=\"donner-viewport-clip&#x2d;501\" width=\"1\" height=\"1\"/>\n";
+  svg += "  <rect id=\"donner-editor-overlay\" width=\"1\" height=\"1\"/>\n";
+  for (int i = 2; i <= 200; ++i) {
+    svg += "  <rect id=\"donner-editor-overlay-" + std::to_string(i) +
+           "\" width=\"1\" height=\"1\"/>\n";
+  }
+  svg += "</svg>";
+
+  const SVGDocument doc = ParseOrDie(svg);
+  ViewportExportOptions options;
+  options.includeSelectionOverlay = true;
+  const SelectionChromeSnapshot snapshot = MakeAabbSnapshot();
+
+  const Result<std::string, std::string> result = ExportViewportAsSvg(
+      doc, IdentityViewport(), Recti(Vector2i(0, 0), Vector2i(100, 100)), options, &snapshot);
+  ASSERT_TRUE(result.ok()) << result.error;
+
+  EXPECT_THAT(result.value, HasSubstr("<defs><clipPath id=\"donner-viewport-clip-502\">"));
+  EXPECT_THAT(result.value, HasSubstr("<g clip-path=\"url(#donner-viewport-clip-502)\">"));
+  EXPECT_THAT(result.value, HasSubstr("<g id=\"donner-editor-overlay-201\""));
+  EXPECT_THAT(result.value, HasSubstr("#donner-editor-overlay-201 .donner-editor-overlay-line"));
+  EXPECT_TRUE(ReparsesCleanly(result.value));
+}
+
 }  // namespace
 }  // namespace donner::editor
