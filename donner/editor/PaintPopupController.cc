@@ -150,7 +150,7 @@ PaintReadOnlyAction PaintPopupController::readOnlyAction() const {
       paint.elements.size() == 1u) {
     return PaintReadOnlyAction::EditDefinition;
   }
-  if (LocalCopyResolvesReadOnly(paint)) {
+  if (description_.canAllocateIds && LocalCopyResolvesReadOnly(paint)) {
     return PaintReadOnlyAction::MakeLocalCopy;
   }
   return PaintReadOnlyAction::None;

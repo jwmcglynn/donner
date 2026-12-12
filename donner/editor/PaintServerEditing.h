@@ -112,6 +112,8 @@ struct SelectionPaintDescription {
   /// The gradient the first selected element shows, including a read-only one that a local copy
   /// can be made of.
   std::optional<GradientDescription> gradient;
+  /// Whether every reference in the document is known, so an edit may allocate a new gradient id.
+  bool canAllocateIds = true;
 };
 
 /**
@@ -267,13 +269,14 @@ PaintEditResult SetGradientSpreadMethod(EditorApp& app, PaintProperty property,
  *
  * Elements with editable paint are left unchanged. Returns \ref PaintEditResult::ReadOnly when a
  * selected element is read-only for another reason or names a paint server in another document
- * directly, or when the gradient is animated, which a copy cannot reproduce, and
- * \ref PaintEditResult::InvalidRequest when no selected element has such a gradient.
+ * directly, when the gradient is animated, which a copy cannot reproduce, or when the document has
+ * rules the users query cannot see, such as an imported stylesheet, since one could already name
+ * the copy's new id. Returns \ref PaintEditResult::InvalidRequest when no selected element has
+ * such a gradient.
  *
- * The copy's id avoids every id in the document and every id a known reference names. While users
- * are unknown, an unseen reference could still name it, so this is an explicit request, never part
- * of another edit. The original gradient is removed only when the users query is complete and the
- * copy took its last user.
+ * The copy's id avoids every id in the document and every id a reference names, so a gradient
+ * whose users are unknown only because of a template cycle can still be copied. The original
+ * gradient is removed only when the users query is complete and the copy took its last user.
  *
  * @param app Editor whose selection is the edit target.
  * @param property Active paint property.

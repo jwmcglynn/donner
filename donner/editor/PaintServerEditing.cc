@@ -1461,7 +1461,8 @@ SelectionPaintDescription DescribeSelectionPaint(EditorApp& app, PaintProperty p
   const svg::DocumentWriteAccess access = app.document().document().writeAccess();
   const PaintServerUsageIndex index(app.document().document());
   SelectionPaintDescription description{
-      .paint = ClassifyTargetPaint(index, SelectionTarget(app, property))};
+      .paint = ClassifyTargetPaint(index, SelectionTarget(app, property)),
+      .canAllocateIds = index.complete()};
   if (!description.paint.elements.empty() &&
       description.paint.elements.front().gradient.has_value()) {
     description.gradient =
@@ -1691,7 +1692,8 @@ PaintEditResult MakeLocalGradientCopy(EditorApp& app, PaintProperty property) {
   }
   PaintEditSession session(app, SelectionTarget(app, property));
   const std::vector<ElementPaint>& elements = session.paint().elements;
-  if (std::any_of(elements.begin(), elements.end(), BlocksLocalCopy)) {
+  // A copy needs a new id, which a rule the users query cannot see may already name.
+  if (!session.usersKnown() || std::any_of(elements.begin(), elements.end(), BlocksLocalCopy)) {
     return PaintEditResult::ReadOnly;
   }
   std::unordered_set<Entity> copyable;
