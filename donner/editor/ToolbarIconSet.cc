@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ToolIconsSvg.h"
@@ -35,34 +36,30 @@ struct ToolbarIconEntry {
 };
 
 /// Every icon's entry, indexed by enum value. A new icon takes the next unused key offset.
-constexpr std::array<ToolbarIconEntry, kToolbarIcons.size()> kIconEntries = {{
-    {&embedded::kToolSelectIconSvg, 1u},
-    {&embedded::kToolDirectSelectIconSvg, 5u},
-    {&embedded::kToolPenIconSvg, 2u},
-    {&embedded::kToolTextIconSvg, 3u},
-    {&embedded::kToolEyedropperIconSvg, 4u},
-    {&embedded::kToolBoneIconSvg, 6u},
-    {&embedded::kPaintNoneIconSvg, 7u},
-    {&embedded::kPaintSolidIconSvg, 8u},
-    {&embedded::kPaintLinearIconSvg, 9u},
-    {&embedded::kPaintRadialIconSvg, 10u},
-    {&embedded::kToolRectangleIconSvg, 11u},
-    {&embedded::kToolEllipseIconSvg, 12u},
+constexpr ToolbarIconEntry kIconEntries[] = {
+    {&embedded::kToolSelectIconSvg, 1u},     {&embedded::kToolDirectSelectIconSvg, 5u},
+    {&embedded::kToolPenIconSvg, 2u},        {&embedded::kToolTextIconSvg, 3u},
+    {&embedded::kToolEyedropperIconSvg, 4u}, {&embedded::kToolBoneIconSvg, 6u},
+    {&embedded::kPaintNoneIconSvg, 7u},      {&embedded::kPaintSolidIconSvg, 8u},
+    {&embedded::kPaintLinearIconSvg, 9u},    {&embedded::kPaintRadialIconSvg, 10u},
+    {&embedded::kToolRectangleIconSvg, 11u}, {&embedded::kToolEllipseIconSvg, 12u},
     {&embedded::kToolLineIconSvg, 13u},
-}};
+};
+static_assert(std::size(kIconEntries) == kToolbarIcons.size(),
+              "every toolbar icon needs a row in kIconEntries");
 
 }  // namespace
 
 ResourceLease ToolbarIconSvg(ToolbarIcon icon) {
   const std::size_t index = static_cast<std::size_t>(icon);
-  return index < kIconEntries.size() ? *kIconEntries[index].svg : embedded::kToolSelectIconSvg;
+  return index < std::size(kIconEntries) ? *kIconEntries[index].svg : embedded::kToolSelectIconSvg;
 }
 
 std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon) {
   constexpr std::uint64_t kIconTextureKeyBase = 0xf700000000000000ull;
   const std::size_t index = static_cast<std::size_t>(icon);
   return kIconTextureKeyBase +
-         (index < kIconEntries.size() ? kIconEntries[index].textureKeyOffset : 0u);
+         (index < std::size(kIconEntries) ? kIconEntries[index].textureKeyOffset : 0u);
 }
 
 std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
