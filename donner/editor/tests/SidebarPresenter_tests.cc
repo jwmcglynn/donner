@@ -2275,6 +2275,61 @@ TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsWriteTheRuleAsOneUndoStepEach) 
   EXPECT_THAT(afterSecondUndo->getAttribute("style"), testing::Eq(std::nullopt));
 }
 
+TEST_F(SidebarPresenterImGuiTest, FillRuleButtonsShowAndOverrideAnInheritedRule) {
+  constexpr std::string_view kInheritedSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+           <g fill-rule="evenodd">
+             <path id="target" d="M 10 10 H 70 V 70 H 10 Z M 25 25 H 55 V 55 H 25 Z"/>
+           </g>
+         </svg>)";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kInheritedSvg));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  constexpr char kWindowName[] = "##fill_rule_inherited";
+
+  const auto click = [&](std::size_t index) {
+    const auto button = presenter.fillRuleRectForTesting(index);
+    EXPECT_THAT(button, testing::Optional(testing::_));
+    if (!button.has_value()) {
+      return false;
+    }
+    RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button), /*mouseDown=*/true);
+    return RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*button),
+                                /*mouseDown=*/false);
+  };
+
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  EXPECT_FALSE(click(1)) << "the inherited even-odd rule is already the current one";
+  EXPECT_FALSE(app.canUndo());
+
+  EXPECT_TRUE(click(0));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("fill-rule: nonzero"))))
+      << "the click overrides the inherited rule on the path itself";
+}
+
+TEST_F(SidebarPresenterImGuiTest, FillRuleClickIgnoresAChangedSelection) {
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, kFillRuleSvg));
+  constexpr char kWindowName[] = "##fill_rule_stale_selection";
+  ASSERT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName));
+  const auto evenodd = presenter.fillRuleRectForTesting(1);
+  ASSERT_THAT(evenodd, testing::Optional(testing::_));
+
+  const auto single = app.document().document().querySelector("#single");
+  ASSERT_THAT(single, testing::Optional(testing::_));
+  app.setSelection(*single);
+  RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*evenodd), /*mouseDown=*/true);
+  EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindowName, RectCenter(*evenodd),
+                                    /*mouseDown=*/false));
+  EXPECT_THAT(app.document().queue().size(), testing::Eq(0u));
+  EXPECT_THAT(single->getAttribute("style"), testing::Eq(std::nullopt));
+}
+
 TEST_F(SidebarPresenterImGuiTest, ClickingTheCurrentFillRuleQueuesNothing) {
   EditorApp app;
   SidebarPresenter presenter;
