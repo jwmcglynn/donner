@@ -96,7 +96,7 @@ void PaintPopupController::dropStaleGestures(EditorApp& app, std::size_t stopCou
     return;
   }
   // Undo, redo and document loads end the gesture this popup opened.
-  if (app.undoGestureId() != gestureId_) {
+  if (!ownsGesture(app)) {
     drag_.reset();
     continuousEdit_ = false;
     return;
@@ -106,6 +106,10 @@ void PaintPopupController::dropStaleGestures(EditorApp& app, std::size_t stopCou
     drag_.reset();
     app.endUndoGesture();
   }
+}
+
+bool PaintPopupController::ownsGesture(const EditorApp& app) const {
+  return app.undoGestureId() == gestureId_;
 }
 
 bool PaintPopupController::gradientEditable() const {
@@ -203,6 +207,10 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
   }
   const StopDrag drag = *drag_;
   drag_.reset();
+  if (!ownsGesture(app)) {
+    // Undo, redo or a document load already ended the drag's gesture.
+    return PaintEditResult::InvalidRequest;
+  }
   PaintEditResult result = PaintEditResult::NoChange;
   if (drag.detached) {
     // The removal belongs to the same undo step as the moves before it.
@@ -239,7 +247,9 @@ void PaintPopupController::endContinuousEdit(EditorApp& app) {
     return;
   }
   continuousEdit_ = false;
-  app.endUndoGesture();
+  if (ownsGesture(app)) {
+    app.endUndoGesture();
+  }
 }
 
 PaintEditResult PaintPopupController::setSelectedStopColor(EditorApp& app, css::RGBA color) {

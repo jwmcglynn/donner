@@ -273,6 +273,9 @@ private:
   /// is gone. \p stopCount is the number of shown stops.
   void dropStaleGestures(EditorApp& app, std::size_t stopCount);
 
+  /// Whether the editor's open undo gesture, if any, is the one this popup opened.
+  [[nodiscard]] bool ownsGesture(const EditorApp& app) const;
+
   /// Run \p edit when the shown gradient is editable, else refuse it.
   PaintEditResult editGradient(const std::function<PaintEditResult()>& edit);
 
