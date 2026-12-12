@@ -9,9 +9,11 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
+#include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/editor/PaintServerEditing.h"
 
@@ -34,6 +36,16 @@ inline constexpr std::string_view kRemoveGradientStopLabel = "Remove gradient st
  * @param reason Read-only reason.
  */
 [[nodiscard]] std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason);
+
+/**
+ * SVG source of the popup's gradient ramp preview: \p stops as a left-to-right linear gradient
+ * over a transparency checkerboard. The ramp element has the id `ramp`.
+ *
+ * @param stops Stops to show, in order.
+ * @param size Size of the preview in logical pixels.
+ */
+[[nodiscard]] std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stops,
+                                                 Vector2d size);
 
 /// Action the popup offers for a read-only paint.
 enum class PaintReadOnlyAction : std::uint8_t {

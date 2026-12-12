@@ -607,6 +607,7 @@ SampleThumbnailRenderOutcome ClassifyTemporaryFontResources(
 enum class AuxiliaryPreviewKind : std::uint8_t {
   Sample,
   FontFamily,
+  GradientRamp,  ///< The gradient ramp of the fill and stroke popup.
 };
 
 /// One SVG source queued for bounded, low-priority rendering on the existing render worker.

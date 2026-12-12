@@ -13,6 +13,7 @@
 namespace donner::editor {
 namespace {
 
+using ::testing::AllOf;
 using ::testing::DoubleNear;
 using ::testing::ElementsAre;
 using ::testing::Eq;
@@ -456,6 +457,34 @@ TEST_F(PaintPopupControllerTest, ExternalTemplateOffersALocalCopy) {
   EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::MakeLocalCopy);
   select({"direct"});
   EXPECT_EQ(popup_.readOnlyAction(), PaintReadOnlyAction::None);
+}
+
+// ---------------------------------------------------------------------------
+// Ramp preview.
+// ---------------------------------------------------------------------------
+
+TEST_F(PaintPopupControllerTest, RampPreviewShowsTheStopsAsTheyRender) {
+  const std::vector<GradientStopDescription> input = {
+      {.offset = 0.0, .color = kRed, .opacity = 0.5},
+      {.offset = 0.4, .color = css::RGBA(0x00, 0x00, 0xFF, 0x80), .opacity = 1.0},
+      {.offset = 1.0, .color = kGreen, .opacity = 1.0},
+  };
+  load(GradientRampPreviewSvg(input, Vector2d(240.0, 22.0)));
+  select({"ramp"});
+
+  EXPECT_EQ(popup_.kind(), PaintKind::LinearGradient);
+  // Color alpha folds into the stop opacity.
+  EXPECT_THAT(stops(),
+              ElementsAre(AllOf(Field(&GradientStopDescription::offset, 0.0),
+                                Field(&GradientStopDescription::color, kRed),
+                                Field(&GradientStopDescription::opacity, 0.5)),
+                          AllOf(Field(&GradientStopDescription::offset, DoubleNear(0.4, 1e-6)),
+                                Field(&GradientStopDescription::color, kBlue),
+                                Field(&GradientStopDescription::opacity,
+                                      DoubleNear(128.0 / 255.0, 1e-6))),
+                          AllOf(Field(&GradientStopDescription::offset, 1.0),
+                                Field(&GradientStopDescription::color, kGreen),
+                                Field(&GradientStopDescription::opacity, 1.0))));
 }
 
 // ---------------------------------------------------------------------------

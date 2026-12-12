@@ -12443,7 +12443,7 @@ TEST(EditorShellTest, SingleNoneControlClearsActiveSelectedStrokeWithOneUndo) {
 }
 
 /// A point \p offset into the saturation and value square of the solid color picker of the open
-/// paint popup, below the Pick from document button.
+/// paint popup, below the paint type row and the Pick from document button.
 std::optional<ImVec2> SolidPaintPickerPoint(const ImVec2& offset) {
   ImGuiContext* context = ImGui::GetCurrentContext();
   if (context == nullptr || context->OpenPopupStack.empty() ||
@@ -12451,7 +12451,8 @@ std::optional<ImVec2> SolidPaintPickerPoint(const ImVec2& offset) {
     return std::nullopt;
   }
   const ImGuiWindow* popup = context->OpenPopupStack.back().Window;
-  const float rowsAbove = ImGui::GetFrameHeightWithSpacing();
+  const float rowsAbove = internal::kPaintTypeButtonSize + ImGui::GetStyle().ItemSpacing.y +
+                          ImGui::GetFrameHeightWithSpacing();
   return ImVec2(popup->DC.CursorStartPos.x + offset.x,
                 popup->DC.CursorStartPos.y + rowsAbove + offset.y);
 }

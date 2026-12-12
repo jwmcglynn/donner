@@ -1,0 +1,504 @@
+/// @file
+/// The fill and stroke popup of the toolbar paint widget: the paint type row, the solid color
+/// picker, the gradient ramp with its stops and options, and read-only paint. Edits go through
+/// `PaintPopupController`, which drives the paint editing operations.
+
+#define IMGUI_DEFINE_MATH_OPERATORS
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+
+#include "donner/editor/EditorShell.h"
+#include "donner/editor/EditorShellInternal.h"
+#include "donner/editor/EditorTheme.h"
+#include "donner/editor/ImGuiIncludes.h"
+#include "donner/editor/ToolbarIconSet.h"
+
+namespace donner::editor {
+namespace {
+
+using internal::ToolbarPaintSlotState;
+using internal::ToolbarPaintState;
+
+/// One button of the paint type row.
+struct PaintTypeButton {
+  ToolbarIcon icon;     ///< Button icon.
+  PaintKind kind;       ///< Paint type it selects.
+  const char* id;       ///< ImGui id.
+  const char* tooltip;  ///< Hover text.
+};
+
+constexpr std::array<PaintTypeButton, 4> kPaintTypeButtons = {{
+    {ToolbarIcon::PaintNone, PaintKind::None, "##paint_type_none", "None (/)"},
+    {ToolbarIcon::PaintSolid, PaintKind::Solid, "##paint_type_solid", "Solid color"},
+    {ToolbarIcon::PaintLinear, PaintKind::LinearGradient, "##paint_type_linear",
+     "Linear gradient"},
+    {ToolbarIcon::PaintRadial, PaintKind::RadialGradient, "##paint_type_radial",
+     "Radial gradient"},
+}};
+
+constexpr std::array<const char*, 3> kSpreadMethodNames = {"Pad", "Reflect", "Repeat"};
+
+/// Half width of a stop marker, in logical pixels; a press this close to a marker grabs it.
+constexpr float kStopMarkerHalfWidth = 5.0f;
+
+PaintProperty PropertyFor(bool fill) {
+  return fill ? PaintProperty::Fill : PaintProperty::Stroke;
+}
+
+ImU32 OpaqueColor(const css::RGBA& color) {
+  return IM_COL32(color.r, color.g, color.b, 255);
+}
+
+/// The stop whose marker is nearest to @p x, if one is within grabbing distance.
+std::optional<std::size_t> StopMarkerAt(std::span<const GradientStopDescription> stops,
+                                        float rampLeft, float x) {
+  std::optional<std::size_t> nearest;
+  float nearestDistance = kStopMarkerHalfWidth + 1.0f;
+  for (std::size_t index = 0; index < stops.size(); ++index) {
+    const float markerX =
+        rampLeft + static_cast<float>(stops[index].offset) * kGradientRampWidth;
+    const float distance = std::abs(markerX - x);
+    // Ties go to the later stop, which is drawn on top.
+    if (distance <= nearestDistance) {
+      nearest = index;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+/// Key of a ramp preview: its SVG source at its raster size.
+std::uint64_t RampPreviewKey(std::string_view source, const Vector2i& dimensions) {
+  const std::uint64_t sourceHash = std::hash<std::string_view>{}(source);
+  return sourceHash ^ (static_cast<std::uint64_t>(dimensions.x) << 40) ^
+         (static_cast<std::uint64_t>(dimensions.y) << 20);
+}
+
+}  // namespace
+
+bool EditorShell::renderToolbarPaintPopup(PaintTarget target, const ToolbarPaintSlotState& slot) {
+  if (!ImGui::BeginPopup(target == PaintTarget::Fill ? "##fill_color_picker"
+                                                     : "##stroke_color_picker")) {
+    return false;
+  }
+  refreshPaintPopup(target);
+  renderPaintTypeRow(target, slot);
+  const PaintKind kind =
+      app_.hasSelection() ? paintPopup_.kind() : (slot.isNone ? PaintKind::None : PaintKind::Solid);
+  switch (kind) {
+    case PaintKind::None:
+    case PaintKind::Solid: renderSolidPaintPicker(target, slot); break;
+    case PaintKind::LinearGradient:
+    case PaintKind::RadialGradient:
+      renderGradientRamp();
+      renderGradientStopControls();
+      renderGradientOptions();
+      break;
+    case PaintKind::Mixed: ImGui::TextDisabled("Mixed"); break;
+    case PaintKind::ReadOnly: renderReadOnlyPaint(); break;
+  }
+  ImGui::EndPopup();
+  return true;
+}
+
+void EditorShell::refreshPaintPopup(PaintTarget target) {
+  PaintPopupReadKey key{.selection = app_.selectedElements(), .target = target};
+  if (app_.hasDocument()) {
+    key.documentGeneration = app_.document().documentGeneration();
+    key.frameVersion = app_.document().currentFrameVersion();
+  }
+  if (paintPopupReadKey_ == key) {
+    return;
+  }
+  paintPopup_.refresh(app_, PropertyFor(target == PaintTarget::Fill));
+  paintPopupReadKey_ = std::move(key);
+}
+
+void EditorShell::renderPaintTypeRow(PaintTarget target, const ToolbarPaintSlotState& slot) {
+  const EditorTheme& theme = EditorTheme::Active();
+  const bool hasSelection = app_.hasSelection();
+  const PaintKind shown =
+      hasSelection ? paintPopup_.kind() : (slot.isNone ? PaintKind::None : PaintKind::Solid);
+  const ToolbarIconTextureProvider icons = toolbarIconTextureProvider();
+  ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(0.0f, 0.0f));
+  for (const PaintTypeButton& button : kPaintTypeButtons) {
+    if (&button != &kPaintTypeButtons.front()) {
+      ImGui::SameLine();
+    }
+    // Gradients need an object to span; new elements take only solid paint.
+    const bool gradient = button.kind == PaintKind::LinearGradient ||
+                          button.kind == PaintKind::RadialGradient;
+    const bool enabled = shown != PaintKind::ReadOnly && (hasSelection || !gradient);
+    const bool lit = shown == button.kind;
+    ImGui::BeginDisabled(!enabled);
+    if (lit) {
+      ImVec4 fill = ImGui::ColorConvertU32ToFloat4(theme.accentDefault);
+      fill.w = theme.selectionFillAlpha;
+      ImGui::PushStyleColor(ImGuiCol_Button, fill);
+    }
+    const bool pressed =
+        ImGui::Button(button.id, ImVec2(kPaintTypeButtonSize, kPaintTypeButtonSize));
+    DrawToolbarIcon(button.icon, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                    enabled ? theme.textPrimary : theme.textDisabled, icons);
+    if (lit) {
+      ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                          theme.accentDefault, theme.radiusControl, 0, 1.5f);
+      ImGui::PopStyleColor();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("%s", enabled || !gradient ? button.tooltip
+                                                   : "Select an object to use a gradient");
+    }
+    ImGui::EndDisabled();
+    if (pressed && !lit) {
+      applyPaintType(target, button.kind);
+    }
+  }
+  ImGui::PopStyleVar();
+}
+
+void EditorShell::applyPaintType(PaintTarget target, PaintKind kind) {
+  if (kind == PaintKind::None) {
+    setActivePaintNone();
+    paintPopupReadKey_.reset();
+    return;
+  }
+  if (!app_.hasSelection()) {
+    // New elements take the swatch color, or black when the paint was none.
+    const css::RGBA color =
+        toolbarPaintSnapshot_ != nullptr
+            ? (target == PaintTarget::Fill ? toolbarPaintSnapshot_->fill
+                                           : toolbarPaintSnapshot_->stroke)
+                  .color
+            : css::RGBA::RGB(0, 0, 0);
+    applyPaintColor(target, color, /*recordUndo=*/false);
+    return;
+  }
+  if (paintPopup_.setPaintType(app_, kind) == PaintEditResult::Applied) {
+    flushPaintPopupEdit();
+  }
+}
+
+void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintSlotState& slot) {
+  const bool fill = target == PaintTarget::Fill;
+  if (ImGui::Button(fill ? "Pick from document##fill" : "Pick from document##stroke")) {
+    ImGui::CloseCurrentPopup();
+    armEyedropper(target);
+  }
+  float pickerColor[4] = {
+      internal::ColorChannelToFloat(slot.color.r),
+      internal::ColorChannelToFloat(slot.color.g),
+      internal::ColorChannelToFloat(slot.color.b),
+      internal::ColorChannelToFloat(slot.color.a),
+  };
+  constexpr ImGuiColorEditFlags kFlags = ImGuiColorEditFlags_AlphaBar |
+                                         ImGuiColorEditFlags_AlphaPreviewHalf |
+                                         ImGuiColorEditFlags_NoSidePreview;
+  const bool changed = ImGui::ColorPicker4(fill ? "##fill_picker" : "##stroke_picker",
+                                           pickerColor, kFlags);
+  continuousPaintEdit(fill ? "Change fill color" : "Change stroke color", changed, [&] {
+    applyPaintColor(target, internal::ColorFromPicker(pickerColor), /*recordUndo=*/false);
+  });
+}
+
+std::uint64_t EditorShell::requestGradientRampPreview(const GradientDescription& gradient) {
+  const double scale = window_.displayScale();
+  const Vector2i dimensions(
+      std::max(1, static_cast<int>(std::ceil(kGradientRampWidth * scale))),
+      std::max(1, static_cast<int>(std::ceil(kGradientRampHeight * scale))));
+  std::string source = GradientRampPreviewSvg(
+      gradient.stops, Vector2d(kGradientRampWidth, kGradientRampHeight));
+  const std::uint64_t key = RampPreviewKey(source, dimensions);
+  const bool current = gradientRampPreview_.has_value() && gradientRampPreview_->key == key;
+  if (current || gradientRampInFlight_.has_value()) {
+    return key;
+  }
+  auto& renderWorker = renderCoordinator_.renderWorker();
+  SampleThumbnailRenderRequest request{
+      .kind = AuxiliaryPreviewKind::GradientRamp,
+      .key = key,
+      .taskGeneration = previewTaskGeneration_,
+      .source = std::move(source),
+      .dimensions = dimensions,
+  };
+#ifndef __EMSCRIPTEN__
+  request.nativeRenderer = &renderCoordinator_.renderer();
+#endif
+  if (!renderWorker.isBusy() && renderWorker.requestSampleThumbnail(std::move(request))) {
+    gradientRampInFlight_ = key;
+  }
+  // Wake until the preview lands, or to retry while the lane is occupied.
+  window_.wakeEventLoop();
+  return key;
+}
+
+void EditorShell::handleGradientRampResult(SampleThumbnailRenderResult result, bool rendered) {
+  if (gradientRampInFlight_ != result.key) {
+    return;
+  }
+  gradientRampInFlight_.reset();
+  if (rendered) {
+    gradientRampTextures_.retainThumbnailsOnly({result.key});
+    gradientRampPreview_ = GradientRampPreview{.key = result.key, .bitmap = std::move(result.bitmap)};
+  }
+  window_.wakeEventLoop();
+}
+
+void EditorShell::renderGradientRamp() {
+  const EditorTheme& theme = EditorTheme::Active();
+  const GradientDescription& gradient = *paintPopup_.gradient();
+  const std::uint64_t previewKey = requestGradientRampPreview(gradient);
+  const ImVec2 origin = ImGui::GetCursorScreenPos();
+  const ImVec2 rampMax(origin.x + kGradientRampWidth, origin.y + kGradientRampHeight);
+  const ImVec2 bandMax(rampMax.x, rampMax.y + kGradientStopBandHeight);
+  ImGui::InvisibleButton("##gradient_ramp", ImVec2(kGradientRampWidth,
+                                                  kGradientRampHeight + kGradientStopBandHeight));
+  paintRampRect_ = Box2d(Vector2d(origin.x, origin.y), Vector2d(bandMax.x, bandMax.y));
+  ImDrawList* drawList = ImGui::GetWindowDrawList();
+  if (gradientRampPreview_.has_value() && gradientRampPreview_->key == previewKey) {
+    const GlTextureCache::ThumbnailTextureView uploaded =
+        gradientRampTextures_.uploadThumbnail(previewKey, gradientRampPreview_->bitmap);
+    drawList->AddImage(uploaded.texture, origin, rampMax, ImVec2(0.0f, 0.0f),
+                       ImVec2(static_cast<float>(uploaded.uvBottomRight.x),
+                              static_cast<float>(uploaded.uvBottomRight.y)));
+  } else {
+    drawList->AddRectFilled(origin, rampMax, theme.surfaceSunken);
+  }
+  drawList->AddRect(origin, rampMax, theme.borderStrong);
+  const std::optional<std::size_t> selected = paintPopup_.selectedStop();
+  for (std::size_t index = 0; index < gradient.stops.size(); ++index) {
+    const float x = origin.x + static_cast<float>(gradient.stops[index].offset) * kGradientRampWidth;
+    const ImVec2 markerMin(x - kStopMarkerHalfWidth, rampMax.y + 2.0f);
+    const ImVec2 markerMax(x + kStopMarkerHalfWidth, bandMax.y);
+    const bool isSelected = selected == index;
+    const bool leaving = isSelected && paintPopup_.dragDetached();
+    drawList->AddRectFilled(markerMin, markerMax, OpaqueColor(gradient.stops[index].color));
+    drawList->AddRect(markerMin, markerMax,
+                      leaving      ? theme.textDisabled
+                      : isSelected ? theme.accentDefault
+                                   : theme.textPrimary,
+                      0.0f, 0, isSelected ? 2.0f : 1.0f);
+  }
+  handleGradientRampPointer(paintPopup_.gradientEditable());
+}
+
+void EditorShell::handleGradientRampPointer(bool editable) {
+  if (!editable) {
+    return;
+  }
+  const ImVec2 mouse = ImGui::GetMousePos();
+  const float left = static_cast<float>(paintRampRect_.topLeft.x);
+  const double offset = std::clamp((mouse.x - left) / kGradientRampWidth, 0.0f, 1.0f);
+  if (ImGui::IsItemActivated()) {
+    const std::optional<std::size_t> marker =
+        StopMarkerAt(paintPopup_.gradient()->stops, left, mouse.x);
+    if (marker.has_value()) {
+      paintPopup_.beginStopDrag(app_, *marker);
+    } else if (paintPopup_.addStop(app_, offset) == PaintEditResult::Applied) {
+      flushPaintPopupEdit();
+    }
+    return;
+  }
+  const ImVec2 delta = ImGui::GetIO().MouseDelta;
+  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && (delta.x != 0.0f || delta.y != 0.0f)) {
+    const bool detached =
+        mouse.y > paintRampRect_.bottomRight.y + kGradientStopDetachDistance ||
+        mouse.y < paintRampRect_.topLeft.y - kGradientStopDetachDistance;
+    if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
+      flushPaintPopupEdit();
+    }
+  }
+  if (ImGui::IsItemDeactivated() && paintPopup_.draggingStop()) {
+    endPaintPopupGestures();
+  }
+}
+
+void EditorShell::renderGradientStopControls() {
+  const std::optional<std::size_t> selected = paintPopup_.selectedStop();
+  if (!paintPopup_.gradientEditable() || !selected.has_value()) {
+    ImGui::TextDisabled("Click the ramp to add a stop; drag a stop off to remove it.");
+    return;
+  }
+  const GradientStopDescription stop = paintPopup_.gradient()->stops[*selected];
+  float color[3] = {internal::ColorChannelToFloat(stop.color.r),
+                    internal::ColorChannelToFloat(stop.color.g),
+                    internal::ColorChannelToFloat(stop.color.b)};
+  const bool colorChanged = ImGui::ColorPicker3(
+      "##stop_color", color, ImGuiColorEditFlags_NoSidePreview | ImGuiColorEditFlags_NoAlpha);
+  continuousPaintEdit("Change stop color", colorChanged, [&] {
+    const float rgba[4] = {color[0], color[1], color[2], 1.0f};
+    (void)paintPopup_.setSelectedStopColor(app_, internal::ColorFromPicker(rgba));
+    flushPaintPopupEdit();
+  });
+  float opacity = static_cast<float>(stop.opacity * 100.0);
+  ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
+  const bool opacityChanged = ImGui::SliderFloat("Opacity##stop", &opacity, 0.0f, 100.0f, "%.0f%%");
+  continuousPaintEdit("Change stop opacity", opacityChanged, [&] {
+    (void)paintPopup_.setSelectedStopOpacity(app_, opacity / 100.0);
+    flushPaintPopupEdit();
+  });
+  float position = static_cast<float>(stop.offset * 100.0);
+  ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
+  const bool positionChanged =
+      ImGui::DragFloat("Position##stop", &position, 0.5f, 0.0f, 100.0f, "%.1f%%");
+  continuousPaintEdit(kMoveGradientStopLabel, positionChanged, [&] {
+    (void)paintPopup_.setSelectedStopOffset(app_, position / 100.0);
+    flushPaintPopupEdit();
+  });
+}
+
+void EditorShell::renderGradientOptions() {
+  if (ImGui::Button("Reverse##gradient") &&
+      paintPopup_.reverse(app_) == PaintEditResult::Applied) {
+    flushPaintPopupEdit();
+  }
+  if (const std::optional<double> angle = paintPopup_.linearAngleDegrees()) {
+    ImGui::SameLine();
+    float degrees = static_cast<float>(*angle);
+    ImGui::SetNextItemWidth(kGradientRampWidth * 0.4f);
+    const bool changed =
+        ImGui::DragFloat("Angle##gradient", &degrees, 1.0f, -180.0f, 180.0f, "%.0f deg");
+    continuousPaintEdit("Change gradient angle", changed, [&] {
+      (void)paintPopup_.setLinearAngle(app_, degrees);
+      flushPaintPopupEdit();
+    });
+  }
+  if (!ImGui::TreeNode("Options##gradient")) {
+    return;
+  }
+  const GradientDescription& gradient = *paintPopup_.gradient();
+  int spread = static_cast<int>(gradient.spreadMethod);
+  ImGui::SetNextItemWidth(kGradientRampWidth * 0.5f);
+  if (ImGui::Combo("Spread##gradient", &spread, kSpreadMethodNames.data(),
+                   static_cast<int>(kSpreadMethodNames.size())) &&
+      paintPopup_.setSpreadMethod(app_, static_cast<svg::GradientSpreadMethod>(spread)) ==
+          PaintEditResult::Applied) {
+    flushPaintPopupEdit();
+  }
+  if (gradient.radialGeometry.has_value()) {
+    const RadialGradientGeometry geometry = *gradient.radialGeometry;
+    bool hasFocal = geometry.focal.has_value();
+    if (ImGui::Checkbox("Focal point##gradient", &hasFocal) &&
+        paintPopup_.setRadialFocalPoint(
+            app_, hasFocal ? std::optional<Vector2d>(geometry.center) : std::nullopt) ==
+            PaintEditResult::Applied) {
+      flushPaintPopupEdit();
+    }
+    if (geometry.focal.has_value()) {
+      float focal[2] = {static_cast<float>(geometry.focal->x),
+                        static_cast<float>(geometry.focal->y)};
+      ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
+      const bool changed = ImGui::DragFloat2("Focus##gradient", focal, 0.01f);
+      continuousPaintEdit("Move focal point", changed, [&] {
+        (void)paintPopup_.setRadialFocalPoint(app_, Vector2d(focal[0], focal[1]));
+        flushPaintPopupEdit();
+      });
+    }
+  }
+  ImGui::TreePop();
+}
+
+void EditorShell::renderReadOnlyPaint() {
+  const TargetPaint& paint = paintPopup_.description().paint;
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kGradientRampWidth);
+  ImGui::TextUnformatted(
+      std::string(PaintReadOnlyReasonText(paint.readOnlyReason.value_or(
+                      PaintReadOnlyReason::UnsupportedPaint)))
+          .c_str());
+  ImGui::PopTextWrapPos();
+  if (paintPopup_.gradient().has_value()) {
+    renderGradientRamp();
+  }
+  switch (paintPopup_.readOnlyAction()) {
+    case PaintReadOnlyAction::EditDefinition:
+      if (ImGui::Button("Edit Definition##paint") && paintPopup_.editDefinition(app_)) {
+        ImGui::CloseCurrentPopup();
+        window_.wakeEventLoop();
+      }
+      break;
+    case PaintReadOnlyAction::MakeLocalCopy:
+      if (ImGui::Button("Make Local Copy##paint") &&
+          paintPopup_.makeLocalCopy(app_) == PaintEditResult::Applied) {
+        flushPaintPopupEdit();
+      }
+      break;
+    case PaintReadOnlyAction::None: break;
+  }
+}
+
+void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
+                                      const std::function<void()>& apply) {
+  if (ImGui::IsItemActive() && app_.hasSelection()) {
+    paintPopup_.beginContinuousEdit(app_, std::string(label));
+  }
+  if (changed) {
+    apply();
+  }
+  if (ImGui::IsItemDeactivated()) {
+    endPaintPopupGestures();
+  }
+}
+
+void EditorShell::endPaintPopupGestures() {
+  if (paintPopup_.draggingStop()) {
+    (void)paintPopup_.endStopDrag(app_);
+  }
+  paintPopup_.endContinuousEdit(app_);
+  flushPaintPopupEdit();
+}
+
+void EditorShell::flushPaintPopupEdit() {
+  flushQueuedMutationAndRefreshOverlay();
+  if (paintPopupReadKey_.has_value()) {
+    const PaintTarget target = paintPopupReadKey_->target;
+    paintPopupReadKey_.reset();
+    refreshPaintPopup(target);
+  }
+}
+
+void EditorShell::handlePaintShortcuts() {
+  if (!app_.hasDocument()) {
+    return;
+  }
+  if (ImGui::IsKeyPressed(ImGuiKey_X, /*repeat=*/false)) {
+    if (!ImGui::GetIO().KeyShift) {
+      setActivePaintTarget(activePaintTarget_ == PaintTarget::Fill ? PaintTarget::Stroke
+                                                                   : PaintTarget::Fill);
+      return;
+    }
+    bool canEditPaint = false;
+    const ToolbarPaintState paintState = currentToolbarPaintState(&canEditPaint);
+    swapToolbarPaint(paintState, canEditPaint);
+    return;
+  }
+  const bool pressedDefault = ImGui::IsKeyPressed(ImGuiKey_D, /*repeat=*/false);
+  const bool pressedNone = ImGui::IsKeyPressed(ImGuiKey_Slash, /*repeat=*/false);
+  if (!pressedDefault && !pressedNone) {
+    return;
+  }
+  bool canEditPaint = false;
+  (void)currentToolbarPaintState(&canEditPaint);
+  if (!canEditPaint) {
+    return;
+  }
+  if (pressedNone) {
+    setActivePaintNone();
+    return;
+  }
+  if (toolbarPaintSnapshot_ != nullptr) {
+    toolbarPaintSnapshot_->fill = internal::ToolbarPaintSlotStateForActiveAttribute("#ffffff");
+    toolbarPaintSnapshot_->stroke = internal::ToolbarPaintSlotStateForActiveAttribute("#000000");
+  }
+  if (!paintPopup_.applyDefaultPaint(app_, [this] { flushQueuedMutationAndRefreshOverlay(); })) {
+    window_.wakeEventLoop();
+  }
+  flushQueuedMutationAndRefreshOverlay();
+}
+
+}  // namespace donner::editor

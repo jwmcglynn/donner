@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <numbers>
 #include <utility>
 
@@ -22,12 +23,14 @@ std::optional<svg::SVGElement> FirstElementReadOnlyFor(const TargetPaint& paint,
   return std::nullopt;
 }
 
-/// Whether some selected element shows a read-only gradient that a local copy can replace.
-bool HasLocallyCopyableGradient(const TargetPaint& paint) {
-  return std::any_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
-    return element.kind == PaintKind::ReadOnly && element.gradient.has_value() &&
-           (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
-            element.readOnlyReason == PaintReadOnlyReason::ExternalReference);
+/// Whether a local copy can make every read-only element of \p paint editable: each shows a
+/// gradient that is read-only only because its users are unknown or a template is external.
+bool LocalCopyResolvesReadOnly(const TargetPaint& paint) {
+  return std::all_of(paint.elements.begin(), paint.elements.end(), [](const ElementPaint& element) {
+    return element.kind != PaintKind::ReadOnly ||
+           (element.gradient.has_value() &&
+            (element.readOnlyReason == PaintReadOnlyReason::UsersUnknown ||
+             element.readOnlyReason == PaintReadOnlyReason::ExternalReference));
   });
 }
 
@@ -47,6 +50,30 @@ std::string_view PaintReadOnlyReasonText(PaintReadOnlyReason reason) {
       return "This paint is not a gradient the editor can change.";
   }
   return "This paint cannot be edited.";
+}
+
+std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stops,
+                                   Vector2d size) {
+  const std::string width = std::format("{}", size.x);
+  const std::string height = std::format("{}", size.y);
+  std::string svg = std::format(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {0} {1}" width="{0}" height="{1}">)"
+      R"(<defs><pattern id="checker" width="8" height="8" patternUnits="userSpaceOnUse">)"
+      R"(<rect width="8" height="8" fill="#ffffff"/><rect width="4" height="4" fill="#c8c8c8"/>)"
+      R"(<rect x="4" y="4" width="4" height="4" fill="#c8c8c8"/></pattern>)"
+      R"(<linearGradient id="stops">)",
+      width, height);
+  for (const GradientStopDescription& stop : stops) {
+    const double opacity = stop.opacity * static_cast<double>(stop.color.a) / 255.0;
+    svg += std::format(R"(<stop offset="{}" stop-color="{}" stop-opacity="{}"/>)", stop.offset,
+                       css::RGBA::RGB(stop.color.r, stop.color.g, stop.color.b).toHexString(),
+                       opacity);
+  }
+  svg += std::format(
+      R"(</linearGradient></defs><rect width="{0}" height="{1}" fill="url(#checker)"/>)"
+      R"(<rect id="ramp" width="{0}" height="{1}" fill="url(#stops)"/></svg>)",
+      width, height);
+  return svg;
 }
 
 void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
@@ -76,7 +103,7 @@ PaintReadOnlyAction PaintPopupController::readOnlyAction() const {
       paint.elements.size() == 1u) {
     return PaintReadOnlyAction::EditDefinition;
   }
-  if (HasLocallyCopyableGradient(paint)) {
+  if (LocalCopyResolvesReadOnly(paint)) {
     return PaintReadOnlyAction::MakeLocalCopy;
   }
   return PaintReadOnlyAction::None;

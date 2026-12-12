@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -246,6 +247,23 @@ struct DocumentLoadFailureNotice {
 /// the hint only shows when the next click/drag would act on empty canvas.
 [[nodiscard]] std::string_view TextToolHintLabel(bool isEditing, bool isDraggingBox,
                                                  bool touchPreferred = false);
+
+/// Convert a color channel to the [0, 1] float an ImGui color widget edits.
+[[nodiscard]] float ColorChannelToFloat(std::uint8_t value);
+
+/// Convert the RGBA floats of an ImGui color widget to a color, rounding each channel.
+/// @param color Red, green, blue and alpha in [0, 1].
+[[nodiscard]] css::RGBA ColorFromPicker(const float color[4]);
+
+/// Side of the square paint type buttons in the fill and stroke popup, in logical pixels.
+inline constexpr float kPaintTypeButtonSize = 28.0f;
+
+/// Size of the gradient ramp preview in the fill and stroke popup, in logical pixels.
+inline constexpr float kGradientRampWidth = 240.0f;
+/// Height of the gradient ramp preview; stop markers sit in a band below it.
+inline constexpr float kGradientRampHeight = 22.0f;
+/// Height of the stop marker band below the gradient ramp, in logical pixels.
+inline constexpr float kGradientStopBandHeight = 14.0f;
 
 /// Return the neutral toolbar color used for paint that lacks a solid-color preview.
 [[nodiscard]] css::RGBA PaintServerFallbackColor();

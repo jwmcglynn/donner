@@ -1405,6 +1405,7 @@ donner_cc_library(
     name = "editor_shell",
     srcs = [
         "EditorShell.cc",
+        "EditorShellPaintPopup.cc",
         "FillStrokeWidget.cc",
         "MotionRigging.cc",
         "MotionStage.cc",
@@ -1465,6 +1466,8 @@ donner_cc_library(
         ":menu_bar_presenter",
         ":native_dialog_coordinator",
         ":native_window_chrome",
+        ":paint_popup_controller",
+        ":paint_server_editing",
         ":pen_tool",
         ":pinch_zoom_policy",
         ":render_coordinator",

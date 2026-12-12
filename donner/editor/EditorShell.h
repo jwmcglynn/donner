@@ -51,6 +51,7 @@
 #include "donner/editor/MenuBarPresenter.h"
 #include "donner/editor/MotionTrack.h"
 #include "donner/editor/NativeDialogCoordinator.h"
+#include "donner/editor/PaintPopupController.h"
 #include "donner/editor/PenTool.h"
 #include "donner/editor/RenderCoordinator.h"
 #include "donner/editor/RenderPanePresenter.h"
@@ -748,6 +749,8 @@ private:
                          const ToolbarIconTextureProvider& icons);
   bool renderToolButton(ToolId tool, const ToolbarSlotDescriptor& slot,
                         const ToolbarIconTextureProvider& icons);
+  /// Provider that uploads toolbar icon bitmaps to the persistent icon texture cache.
+  [[nodiscard]] ToolbarIconTextureProvider toolbarIconTextureProvider();
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
@@ -777,6 +780,10 @@ private:
   [[nodiscard]] std::optional<Entity> toolbarPaintSelectionIdentity(
       bool rendererBusy, const svg::SVGDocumentHandle& currentPaintDocument);
   void renderFillStrokeToolbarWidget();
+  /// Whether a canvas gesture or animation preview suspends paint authoring.
+  [[nodiscard]] bool paintAuthoringSuspended() const;
+  /// The toolbar paint state for this frame; sets @p canEditPaint when paint edits are allowed.
+  [[nodiscard]] internal::ToolbarPaintState currentToolbarPaintState(bool* canEditPaint);
   [[nodiscard]] internal::ToolbarPaintState toolbarPaintStateForFrame(bool rendererBusy,
                                                                       bool authoringSuspended,
                                                                       bool* canEditPaint);
@@ -790,9 +797,40 @@ private:
                                    const internal::ToolbarPaintState& paintState,
                                    bool canSelectPaint, bool canEditPaint);
   void showToolbarPaintChipTooltip(bool isFill, const internal::ToolbarPaintSlotState& slot);
-  void renderToolbarPaintPopup(const char* popupId, const char* pickerId, std::string_view attrName,
-                               const internal::ToolbarPaintSlotState& slot);
   enum class PaintTarget : std::uint8_t { Fill, Stroke };
+  /// Draw the fill or stroke popup: the paint type row, then the solid color picker, the gradient
+  /// ramp and its controls, or the reason a read-only paint cannot be edited.
+  /// @return True when the popup is open.
+  bool renderToolbarPaintPopup(PaintTarget target, const internal::ToolbarPaintSlotState& slot);
+  /// Re-read the selection's paint for the popup when the document, selection or target changed.
+  void refreshPaintPopup(PaintTarget target);
+  /// Draw the None, Solid, Linear and Radial buttons for the popup's paint.
+  void renderPaintTypeRow(PaintTarget target, const internal::ToolbarPaintSlotState& slot);
+  /// Set the active paint of @p target to @p kind, for the selection and for new elements.
+  void applyPaintType(PaintTarget target, PaintKind kind);
+  void renderSolidPaintPicker(PaintTarget target, const internal::ToolbarPaintSlotState& slot);
+  /// Draw the Donner-rendered ramp preview with its stop markers and handle stop add, drag and
+  /// remove.
+  void renderGradientRamp();
+  void handleGradientRampPointer(bool editable);
+  void renderGradientStopControls();
+  void renderGradientOptions();
+  void renderReadOnlyPaint();
+  /// Keep an undo gesture open while the last ImGui item is active, apply @p apply when it changed
+  /// the value, and close the gesture when the item is released.
+  void continuousPaintEdit(std::string_view label, bool changed,
+                           const std::function<void()>& apply);
+  /// Close the popup's open undo gesture and stop drag, recording their single undo entry.
+  void endPaintPopupGestures();
+  /// Apply the popup's queued edit and re-read its paint.
+  void flushPaintPopupEdit();
+  /// Queue the ramp preview of @p gradient on the auxiliary preview lane unless it is current.
+  /// @return Key of the preview for @p gradient.
+  std::uint64_t requestGradientRampPreview(const GradientDescription& gradient);
+  void handleGradientRampResult(SampleThumbnailRenderResult result, bool rendered);
+  /// Handle X, Shift+X, D and `/`: switch the active paint target, swap fill and stroke, restore
+  /// the default paint, and set the active paint to none.
+  void handlePaintShortcuts();
   void showPaintSwatchTooltip(PaintTarget target, bool canSelectPaint, bool canEditPaint);
   [[nodiscard]] bool canArmEyedropper() const;
   void setActivePaintTarget(PaintTarget target);
@@ -1312,6 +1350,8 @@ private:
   /// retention-swept (unlike `thumbnailTextures_`), so the four icons upload
   /// once and persist for the process lifetime.
   GlTextureCache toolbarIconTextures_;
+  /// Texture of the paint popup's ramp preview.
+  GlTextureCache gradientRampTextures_;
   /// Clean offscreen renderer used only for Layers-panel thumbnails. This
   /// shares the editor's Geode device but is never bound to the live framebuffer,
   /// so row previews cannot inherit presentation state from the main renderer.
@@ -1460,6 +1500,27 @@ private:
   /// fields prevent a drag that changes selection from replaying the previous
   /// element's paint.
   std::unique_ptr<internal::ToolbarPaintState> toolbarPaintSnapshot_;
+  /// State and actions of the fill and stroke popup.
+  PaintPopupController paintPopup_;
+  /// Identity of the document, selection and target the popup last read, to skip unchanged reads.
+  struct PaintPopupReadKey {
+    std::uint64_t documentGeneration = 0;         ///< Loaded document.
+    std::uint64_t frameVersion = 0;               ///< Document frame version.
+    std::vector<svg::SVGElement> selection;       ///< Selected elements.
+    PaintTarget target = PaintTarget::Fill;       ///< Popup target.
+    bool operator==(const PaintPopupReadKey&) const = default;
+  };
+  std::optional<PaintPopupReadKey> paintPopupReadKey_;
+  /// Screen rectangle of the ramp preview, for mapping pointer positions to stop offsets.
+  Box2d paintRampRect_;
+  /// Latest Donner-rendered ramp preview and the key of the SVG it shows.
+  struct GradientRampPreview {
+    std::uint64_t key = 0;        ///< Hash of the preview SVG source.
+    svg::RendererBitmap bitmap;   ///< Rendered preview.
+  };
+  std::optional<GradientRampPreview> gradientRampPreview_;
+  /// Key of the ramp preview on the auxiliary lane.
+  std::optional<std::uint64_t> gradientRampInFlight_;
   svg::SVGDocumentHandle toolbarPaintSnapshotDocument_;
   std::optional<Entity> toolbarPaintSnapshotSelection_;
   /// Number of live selection-identity reads performed by the paint toolbar. Test-only
