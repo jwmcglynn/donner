@@ -1786,6 +1786,10 @@ packaged_resources(
         "kToolTextIconSvg": "art/tool_text_icon.svg",
         "kToolEyedropperIconSvg": "art/tool_eyedropper_icon.svg",
         "kToolBoneIconSvg": "art/tool_bone_icon.svg",
+        "kPaintNoneIconSvg": "art/paint_none_icon.svg",
+        "kPaintSolidIconSvg": "art/paint_solid_icon.svg",
+        "kPaintLinearIconSvg": "art/paint_linear_icon.svg",
+        "kPaintRadialIconSvg": "art/paint_radial_icon.svg",
     },
 )
 
