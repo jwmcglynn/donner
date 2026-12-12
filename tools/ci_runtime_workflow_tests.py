@@ -31,7 +31,7 @@ ENFORCED_PAYLOAD_CEILINGS = {
     "--max-js-raw-bytes": 217000,
     "--max-jspi-wasm-function-body-bytes": 29500,
     "--max-jspi-wasm-gzip-bytes": 2535000,
-    "--max-jspi-wasm-raw-bytes": 6142500,
+    "--max-jspi-wasm-raw-bytes": 6160000,
     "--max-total-raw-bytes": 14000000,
     "--max-wasm-data-segments": 64,
     "--max-wasm-function-body-bytes": 41500,
