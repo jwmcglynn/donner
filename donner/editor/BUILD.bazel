@@ -1645,6 +1645,7 @@ donner_cc_library(
     srcs = ["ShapeTool.cc"],
     hdrs = ["ShapeTool.h"],
     deps = [
+        ":attribute_writeback",
         ":command_queue",
         ":editor_app",
         ":tool",

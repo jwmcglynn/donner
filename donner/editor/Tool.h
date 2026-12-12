@@ -49,6 +49,9 @@ struct MouseModifiers {
   bool space = false;
   /// Current viewport scale used for screen-pixel-stable hit testing.
   double pixelsPerDocUnit = 1.0;
+
+  /// Field-wise equality, so a frame can tell whether the input changed.
+  bool operator==(const MouseModifiers&) const = default;
 };
 
 /// Keys the editor offers to the active tool before applying its own shortcut for the key.

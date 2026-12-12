@@ -9,6 +9,8 @@
 #include "donner/base/Box.h"
 #include "donner/base/FormatNumber.h"
 #include "donner/base/Utils.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/svg/SVGCircleElement.h"
@@ -83,6 +85,57 @@ std::string PaintStyle(const ActivePaintStyle& paint, bool withFill) {
   std::string style = withFill ? "fill: " + paint.fill + "; " : std::string();
   return style + "stroke: " + paint.stroke +
          "; stroke-width: " + std::string(paint.strokeWidth.toRcString());
+}
+
+bool IsFinite(const Vector2d& point) {
+  return std::isfinite(point.x) && std::isfinite(point.y);
+}
+
+bool IsFinite(const ShapeTool::Geometry& geometry) {
+  return std::all_of(geometry.attributes.begin(), geometry.attributes.end(),
+                     [](const std::pair<std::string, double>& attribute) {
+                       return std::isfinite(attribute.second);
+                     });
+}
+
+/// Whether \p geometry is finite and has extent: a rectangle or ellipse with area, a circle with a
+/// radius, or a line with length.
+bool IsDrawable(const ShapeTool::Geometry& geometry) {
+  const auto& values = geometry.attributes;
+  if (values.size() < 3 || !IsFinite(geometry)) {
+    return false;
+  }
+  switch (geometry.type) {
+    case svg::ElementType::Circle: return values[2].second > 0.0;
+    case svg::ElementType::Line:
+      return values.size() == 4 &&
+             (values[0].second != values[2].second || values[1].second != values[3].second);
+    default: return values.size() == 4 && values[2].second > 0.0 && values[3].second > 0.0;
+  }
+}
+
+/// The place an element named \p name takes when inserted into \p parent before \p reference (or
+/// last), for finding it again after a reparse before its own place can be read from the tree.
+std::optional<AttributeWritebackTarget> InsertedChildPlace(
+    const svg::SVGElement& parent, const std::optional<svg::SVGElement>& reference,
+    const xml::XMLQualifiedName& name) {
+  std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(parent);
+  if (!place.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t index =
+      parent.withReadAccess([&parent, &reference](svg::DocumentReadAccess&, EntityHandle) {
+        std::size_t count = 0;
+        for (std::optional<svg::SVGElement> child = parent.firstChild();
+             child.has_value() && child != reference; child = child->nextSibling()) {
+          ++count;
+        }
+        return count;
+      });
+  place->elementPath.push_back(
+      AttributeWritebackPathSegment{.elementChildIndex = index, .qualifiedName = name});
+  place->elementId.reset();
+  return place;
 }
 
 std::string_view UndoLabel(ShapeKind kind) {
@@ -160,14 +213,21 @@ Path ShapeTool::PathFor(const Geometry& geometry) {
 
 void ShapeTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
                             MouseModifiers modifiers) {
+  // A press while a drag is still in progress (its release was missed) finishes that shape first.
+  std::ignore = finishDraft(editor);
   reset();
-  if (!editor.hasDocument()) {
+  if (!editor.hasDocument() || !IsFinite(documentPoint) || !editor.insertionTarget().has_value()) {
     return;
   }
   pressed_ = true;
   startDocument_ = documentPoint;
   pointerDocument_ = documentPoint;
   modifiers_ = modifiers;
+  for (const svg::SVGElement& selected : editor.selectedElements()) {
+    if (std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(selected)) {
+      selectionBefore_.push_back(std::move(*place));
+    }
+  }
 }
 
 void ShapeTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, bool buttonHeld) {
@@ -178,7 +238,7 @@ void ShapeTool::onMouseMove(EditorApp& editor, const Vector2d& documentPoint, bo
 
 void ShapeTool::onMouseDrag(EditorApp& editor, const Vector2d& documentPoint,
                             const MouseModifiers& modifiers) {
-  if (!pressed_) {
+  if (!pressed_ || releasePending_ || !IsFinite(documentPoint)) {
     return;
   }
   if (modifiers.space) {
@@ -189,26 +249,21 @@ void ShapeTool::onMouseDrag(EditorApp& editor, const Vector2d& documentPoint,
   const double pixelsPerDocUnit = modifiers_.pixelsPerDocUnit;
   modifiers_ = modifiers;
   modifiers_.pixelsPerDocUnit = pixelsPerDocUnit;
-
-  if (!element_.has_value()) {
-    const double dragPixels = (pointerDocument_ - startDocument_).length() * pixelsPerDocUnit;
-    if (dragPixels < kMinimumDragPixels || !createElement(editor)) {
-      return;
-    }
-  }
-  writeGeometry(editor);
+  std::ignore = applyDrag(editor, /*mayBlock=*/false);
 }
 
 void ShapeTool::onMouseUp(EditorApp& editor, const Vector2d& documentPoint) {
   if (!pressed_) {
     return;
   }
-  onMouseDrag(editor, documentPoint, modifiers_);
-  if (element_.has_value() && sourceBefore_.has_value()) {
-    editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)), *element_,
-                                               *sourceBefore_);
+  if (!releasePending_ && IsFinite(documentPoint)) {
+    if (modifiers_.space) {
+      startDocument_ += documentPoint - pointerDocument_;
+    }
+    pointerDocument_ = documentPoint;
   }
-  reset();
+  releasePending_ = true;
+  completeRelease(editor, /*mayBlock=*/false);
 }
 
 bool ShapeTool::finishDraft(EditorApp& editor) {
@@ -216,7 +271,8 @@ bool ShapeTool::finishDraft(EditorApp& editor) {
     return false;
   }
   const bool created = element_.has_value();
-  onMouseUp(editor, pointerDocument_);
+  releasePending_ = true;
+  completeRelease(editor, /*mayBlock=*/true);
   return created;
 }
 
@@ -224,15 +280,12 @@ ToolKeyResult ShapeTool::onKeyDown(EditorApp& editor, ToolKey key) {
   if (!pressed_ || key != ToolKey::Escape) {
     return pressed_ ? ToolKeyResult::Handled : ToolKeyResult::Ignored;
   }
-  if (!element_.has_value()) {
-    reset();
-    return ToolKeyResult::Handled;
+  const bool created = element_.has_value();
+  if (created) {
+    removeShape(editor);
   }
-  refreshElement(editor);
-  editor.clearSelection();
-  editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
   reset();
-  return ToolKeyResult::HandledWithMutation;
+  return created ? ToolKeyResult::HandledWithMutation : ToolKeyResult::Handled;
 }
 
 void ShapeTool::cancel() {
@@ -249,11 +302,50 @@ std::optional<EditorCursor> ShapeTool::hoverCursor(const EditorApp& editor,
 }
 
 std::shared_ptr<const Path> ShapeTool::livePreviewGeometry(const EditorApp& editor) const {
-  if (!element_.has_value() || editor.selectedElements().size() != 1u ||
-      editor.selectedElements().front().entity() != element_->entity()) {
+  if (!element_.has_value() || editor.selectedElements().size() != 1u) {
     return nullptr;
   }
-  return std::make_shared<const Path>(PathFor(currentGeometry()));
+  // In the element's own document the handle identifies it; after a reparse, the selection must
+  // be the drawn element by place, type and geometry.
+  const svg::SVGElement& selected = editor.selectedElements().front();
+  const bool drawn = editor.document().documentGeneration() == generation_
+                         ? selected == *element_
+                         : isDrawnElement(selected);
+  return drawn ? std::make_shared<const Path>(PathFor(currentGeometry())) : nullptr;
+}
+
+bool ShapeTool::applyDrag(EditorApp& editor, bool mayBlock) {
+  // Hold write access for the whole frame, or skip the frame while the renderer holds the
+  // document. A blocking caller takes access per call instead.
+  const std::optional<svg::DocumentWriteAccess> access =
+      mayBlock ? std::nullopt : editor.document().document().tryWriteAccess();
+  if (!mayBlock && !access.has_value()) {
+    return false;
+  }
+  if (!element_.has_value()) {
+    const double dragPixels =
+        (pointerDocument_ - startDocument_).length() * modifiers_.pixelsPerDocUnit;
+    if (!(dragPixels >= kMinimumDragPixels) || !createElement(editor)) {
+      return true;
+    }
+  }
+  writeGeometry(editor);
+  return true;
+}
+
+void ShapeTool::completeRelease(EditorApp& editor, bool mayBlock) {
+  if (!applyDrag(editor, mayBlock)) {
+    return;
+  }
+  if (element_.has_value()) {
+    if (!IsDrawable(writtenGeometry_)) {
+      removeShape(editor);
+    } else if (sourceBefore_.has_value() && refreshElement(editor)) {
+      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)), *element_,
+                                                 *sourceBefore_);
+    }
+  }
+  reset();
 }
 
 bool ShapeTool::createElement(EditorApp& editor) {
@@ -261,22 +353,29 @@ bool ShapeTool::createElement(EditorApp& editor) {
   if (!target.has_value()) {
     return false;
   }
+  parentFromDocument_ = target->documentFromParent.inverse();
+  const Geometry geometry = currentGeometry();
+  if (!IsDrawable(geometry)) {
+    parentFromDocument_ = Transform2d();
+    return false;
+  }
   svg::SVGDocument& document = editor.document().document();
   if (document.hasSourceStore()) {
     sourceBefore_ = std::string(document.source());
   }
   editor.rememberSelectionPaint();
-  parentFromDocument_ = target->documentFromParent.inverse();
 
-  const Geometry geometry = currentGeometry();
   svg::SVGElement element = CreateElement(document, geometry.type);
   SetGeometryAttributes(element, geometry);
   element.setAttribute("style", PaintStyle(editor.activePaintStyle(),
                                            /*withFill=*/geometry.type != svg::ElementType::Line));
+  place_ = InsertedChildPlace(target->parent, target->referenceElement, element.tagName());
   editor.applyMutation(
       EditorCommand::InsertElementCommand(target->parent, element, target->referenceElement));
   editor.setSelection(element);
   element_ = element;
+  generation_ = editor.document().documentGeneration();
+  insertionFlushed_ = false;
   insertParent_ = target->parent;
   insertReference_ = target->referenceElement;
   writtenGeometry_ = geometry;
@@ -285,10 +384,14 @@ bool ShapeTool::createElement(EditorApp& editor) {
 
 void ShapeTool::writeGeometry(EditorApp& editor) {
   const Geometry geometry = currentGeometry();
-  if (geometry == writtenGeometry_) {
+  if (geometry == writtenGeometry_ || !IsFinite(geometry)) {
     return;
   }
-  refreshElement(editor);
+  if (!refreshElement(editor)) {
+    // The shape is gone, so the drag has nothing left to draw.
+    reset();
+    return;
+  }
   if (geometry.type != writtenGeometry_.type) {
     // A circle and an ellipse are different elements: swap in the other one at the same place,
     // keeping its paint.
@@ -299,8 +402,8 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
                             current.getAttribute("style"));
         });
     if (!parent.has_value()) {
-      // The insertion is still queued, so the element has no place in the tree yet: put the
-      // replacement where the insertion was headed.
+      // The insertion is still queued (refreshElement found it so), so the element has no place in
+      // the tree yet: put the replacement where the insertion was headed.
       parent = insertParent_;
       next = insertReference_;
     }
@@ -310,11 +413,13 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
       replacement.setAttribute("style", *style);
     }
     editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
-    if (parent.has_value()) {
-      editor.applyMutation(EditorCommand::InsertElementCommand(*parent, replacement, next));
-    }
+    editor.applyMutation(EditorCommand::InsertElementCommand(*parent, replacement, next));
     editor.setSelection(replacement);
     element_ = replacement;
+    insertionFlushed_ = false;
+    if (place_.has_value()) {
+      place_->elementPath.back().qualifiedName = replacement.tagName();
+    }
   } else {
     for (const auto& [name, value] : geometry.attributes) {
       editor.applyMutation(EditorCommand::SetAttributeCommand(
@@ -324,21 +429,79 @@ void ShapeTool::writeGeometry(EditorApp& editor) {
   writtenGeometry_ = geometry;
 }
 
-void ShapeTool::refreshElement(const EditorApp& editor) {
-  // A source writeback reparse replaces the document after each flush, leaving the cached handle
-  // naming an element of the previous document. The editor re-resolves the selection, which the
-  // drag keeps on the shape.
-  if (editor.selectedElements().size() != 1u) {
+void ShapeTool::removeShape(EditorApp& editor) {
+  if (!refreshElement(editor)) {
     return;
   }
-  const svg::SVGElement& selected = editor.selectedElements().front();
-  const bool sameType =
-      selected.withReadAccess([&selected, this](svg::DocumentReadAccess&, EntityHandle) {
-        return selected.tryType() == writtenGeometry_.type;
-      });
-  if (sameType) {
-    element_ = selected;
+  editor.clearSelection();
+  editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
+  // Resolved after the removal applies, when the tree is back to its shape before the drag.
+  editor.restoreSelectionAfterNextDocumentReplace(selectionBefore_);
+}
+
+bool ShapeTool::refreshElement(EditorApp& editor) {
+  if (!element_.has_value()) {
+    return false;
   }
+  const std::uint64_t generation = editor.document().documentGeneration();
+  if (generation == generation_) {
+    const svg::SVGElement current = *element_;
+    const bool inTree = current.withReadAccess([&current](svg::DocumentReadAccess&, EntityHandle) {
+      return current.parentElement().has_value();
+    });
+    if (inTree) {
+      if (!insertionFlushed_) {
+        insertionFlushed_ = true;
+        if (std::optional<AttributeWritebackTarget> place =
+                captureAttributeWritebackTarget(current)) {
+          place_ = std::move(place);
+        }
+      }
+      return true;
+    }
+    // Out of the tree: still on its way in while the insertion is queued, otherwise removed.
+    return !insertionFlushed_ && editor.document().hasPendingMutations();
+  }
+
+  // A reparse replaced the document, and the cached handle names an element of the previous one.
+  // Find the element again by its own place, never through the selection.
+  if (!place_.has_value()) {
+    return false;
+  }
+  const std::optional<svg::SVGElement> found =
+      resolveAttributeWritebackTarget(editor.document().document(), *place_);
+  if (!found.has_value() || !isDrawnElement(*found)) {
+    return false;
+  }
+  element_ = *found;
+  generation_ = generation;
+  insertionFlushed_ = true;
+  return true;
+}
+
+bool ShapeTool::isDrawnElement(const svg::SVGElement& candidate) const {
+  if (!place_.has_value()) {
+    return false;
+  }
+  const bool sameShape =
+      candidate.withReadAccess([&candidate, this](svg::DocumentReadAccess&, EntityHandle) {
+        if (candidate.tryType() != writtenGeometry_.type) {
+          return false;
+        }
+        return std::all_of(writtenGeometry_.attributes.begin(), writtenGeometry_.attributes.end(),
+                           [&candidate](const std::pair<std::string, double>& attribute) {
+                             const std::optional<RcString> value =
+                                 candidate.getAttribute(std::string_view(attribute.first));
+                             return value.has_value() &&
+                                    value->str() ==
+                                        donner::detail::FormatNumberForSVG(attribute.second);
+                           });
+      });
+  if (!sameShape) {
+    return false;
+  }
+  const std::optional<AttributeWritebackTarget> place = captureAttributeWritebackTarget(candidate);
+  return place.has_value() && place->elementPath == place_->elementPath;
 }
 
 ShapeTool::Geometry ShapeTool::currentGeometry() const {
@@ -356,12 +519,17 @@ ShapeTool::Geometry ShapeTool::currentGeometry() const {
 
 void ShapeTool::reset() {
   pressed_ = false;
+  releasePending_ = false;
   element_.reset();
   writtenGeometry_ = Geometry{};
   parentFromDocument_ = Transform2d();
   sourceBefore_.reset();
   insertParent_.reset();
   insertReference_.reset();
+  place_.reset();
+  generation_ = 0;
+  insertionFlushed_ = false;
+  selectionBefore_.clear();
 }
 
 }  // namespace donner::editor

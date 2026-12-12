@@ -1,10 +1,14 @@
 #include "donner/editor/ShapeTool.h"
 
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -255,9 +259,214 @@ TEST_F(ShapeToolTest, DragUnderThreeScreenPixelsCreatesNothing) {
   EXPECT_EQ(source(), before);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
 
-  Drag(rectangle, Vector2d(10, 10), Vector2d(11, 10), Modifiers(false, false, false, 4.0));
-  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=1 height=0"))
+  Drag(rectangle, Vector2d(10, 10), Vector2d(11, 11), Modifiers(false, false, false, 4.0));
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=1 height=1"))
       << "one document unit is four screen pixels at 4x zoom";
+}
+
+// A drag along one axis has no area for a rectangle or an ellipse, so it creates nothing; a shape
+// flattened onto one axis by the end of its drag is removed on release and leaves no undo step.
+TEST_F(ShapeToolTest, ShapesWithoutExtentAreNotCreated) {
+  const std::string before = source();
+
+  Drag(rectangle, Vector2d(10, 10), Vector2d(60, 10));
+  Drag(ellipse, Vector2d(10, 10), Vector2d(10, 60));
+  Drag(ellipse, Vector2d(10, 10), Vector2d(60, 10), Modifiers(false, /*option=*/true));
+  EXPECT_EQ(source(), before);
+  EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
+
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=30 height=30"));
+  rectangle.onMouseDrag(app, Vector2d(40, 10), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  rectangle.onMouseUp(app, Vector2d(40, 10));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), IsEmpty());
+  EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
+  EXPECT_FALSE(rectangle.hasActiveDrag());
+}
+
+// A pointer position that is not a finite number never reaches the document.
+TEST_F(ShapeToolTest, NonFinitePointerPositionsAreIgnored) {
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  const double huge = std::numeric_limits<double>::max();
+
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(nan, nan), Modifiers());
+  app.flushFrame();
+  EXPECT_THAT(shapes(), IsEmpty()) << "a NaN drag distance is not past the drag threshold";
+
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(nan, 40), Modifiers());
+  // Drawing from the center doubles the extent past the largest finite number.
+  rectangle.onMouseDrag(app, Vector2d(huge, huge), Modifiers(false, /*option=*/true));
+  rectangle.onMouseUp(app, Vector2d(nan, nan));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=30 height=30"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// Shift, Option and Space combine: the square from the center moves with the pointer while Space
+// is held, then resizes again from the moved center.
+TEST_F(ShapeToolTest, ShiftOptionAndSpaceCombine) {
+  const MouseModifiers square = Modifiers(/*shift=*/true, /*option=*/true);
+  const MouseModifiers squareMoving = Modifiers(true, true, /*space=*/true);
+  rectangle.onMouseDown(app, Vector2d(10, 10), square);
+  rectangle.onMouseDrag(app, Vector2d(30, 20), square);
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(shapes(), ElementsAre("rect x=-10 y=-10 width=40 height=40"));
+
+  rectangle.onMouseDrag(app, Vector2d(40, 30), squareMoving);
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(shapes(), ElementsAre("rect x=0 y=0 width=40 height=40"));
+
+  rectangle.onMouseDrag(app, Vector2d(50, 30), square);
+  rectangle.onMouseUp(app, Vector2d(50, 30));
+  app.flushFrame();
+  EXPECT_THAT(shapes(), ElementsAre("rect x=-10 y=-10 width=60 height=60"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// The drag keeps writing to the shape it created even when the selection moves to another element
+// of the same type.
+TEST_F(ShapeToolTest, SelectionChangeMidDragNeverRetargetsTheShape) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="existing" x="0" y="0" width="5" height="5"/>
+    </svg>)svg"));
+
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  app.setSelection(byId("existing"));
+  EXPECT_EQ(rectangle.livePreviewGeometry(app), nullptr)
+      << "the live preview belongs to the drawn shape, not to the selection";
+  rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
+  app.flushFrame();
+  rectangle.onMouseUp(app, Vector2d(60, 60));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(),
+              ElementsAre("rect x=0 y=0 width=5 height=5", "rect x=10 y=10 width=50 height=50"));
+}
+
+// A shape removed mid-drag, as a cut does, stays removed: a later circle and ellipse swap does not
+// put it back.
+TEST_F(ShapeToolTest, ShapeRemovedMidDragIsNotReinserted) {
+  ellipse.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10"));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
+  ASSERT_TRUE(app.flushFrame());
+
+  ellipse.onMouseDrag(app, Vector2d(40, 30), Modifiers(/*shift=*/true));
+  app.flushFrame();
+  ellipse.onMouseUp(app, Vector2d(40, 30));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), IsEmpty());
+  EXPECT_FALSE(ellipse.hasActiveDrag());
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u) << "only the removal is undoable";
+}
+
+// After the document is replaced the tool does not take an element of the new document for its
+// shape, even one at the same place with the same element type.
+TEST_F(ShapeToolTest, DocumentReplacementEndsTheLivePreview) {
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_NE(rectangle.livePreviewGeometry(app), nullptr);
+
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="other" x="0" y="0" width="5" height="5"/>
+    </svg>)svg"));
+  app.setSelection(byId("other"));
+  EXPECT_EQ(rectangle.livePreviewGeometry(app), nullptr);
+  rectangle.onMouseDrag(app, Vector2d(60, 60), Modifiers());
+  rectangle.onMouseUp(app, Vector2d(60, 60));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), ElementsAre("rect x=0 y=0 width=5 height=5"));
+  EXPECT_FALSE(rectangle.hasActiveDrag());
+}
+
+// A press while a drag is still in progress, as after a missed button release, finishes the first
+// shape with its undo step before starting the next one.
+TEST_F(ShapeToolTest, PressDuringADragFinishesTheFirstShape) {
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+
+  rectangle.onMouseDown(app, Vector2d(100, 100), Modifiers());
+  app.flushFrame();
+  rectangle.onMouseDrag(app, Vector2d(130, 120), Modifiers());
+  rectangle.onMouseUp(app, Vector2d(130, 120));
+  app.flushFrame();
+
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=30 height=30",
+                                    "rect x=100 y=100 width=30 height=20"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u);
+}
+
+// Escape restores the selection the drag started from.
+TEST_F(ShapeToolTest, EscapeRestoresTheSelectionFromBeforeTheDrag) {
+  ASSERT_TRUE(
+      app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <path id="first" d="M 0 0 H 5"/><path id="second" d="M 0 5 H 5"/>
+    </svg>)svg"));
+  app.setSelection(byId("first"));
+
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+  ASSERT_TRUE(app.flushFrame());
+  ASSERT_EQ(rectangle.onKeyDown(app, ToolKey::Escape), ToolKeyResult::HandledWithMutation);
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(shapes(), IsEmpty());
+  ASSERT_EQ(app.selectedElements().size(), 1u);
+  EXPECT_EQ(app.selectedElements().front().id(), "first");
+}
+
+// While another thread (the renderer) holds the document, a drag frame does not wait for write
+// access: the shape is created once the document is free, and a release made in the meantime
+// completes then, at the position it was made.
+TEST_F(ShapeToolTest, DragFramesWaitForTheDocumentInsteadOfBlocking) {
+  svg::SVGDocument& document = app.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
+
+  std::promise<void> held;
+  std::promise<void> release;
+  std::thread renderer([&document, &held, releaseSignal = release.get_future()] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    held.set_value();
+    releaseSignal.wait();
+  });
+  held.get_future().wait();
+  std::future<void> drag = std::async(std::launch::async, [this] {
+    rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
+    rectangle.onMouseUp(app, Vector2d(50, 60));
+  });
+  const bool returned = drag.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  const bool releaseDeferred = returned && rectangle.hasActiveDrag();
+  release.set_value();
+  renderer.join();
+  drag.wait();
+  ASSERT_TRUE(returned) << "a drag frame waited for the renderer to release the document";
+  EXPECT_TRUE(releaseDeferred) << "the release waits for the document";
+
+  rectangle.onMouseUp(app, Vector2d(80, 80));
+  app.flushFrame();
+  EXPECT_FALSE(rectangle.hasActiveDrag());
+  const svg::DocumentReadAccess access = document.readAccess();
+  EXPECT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=40 height=50"));
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 }
 
 // A shape drawn inside a transformed layer is written in the layer's user space, so its corners
@@ -392,6 +601,8 @@ TEST_F(ShapeToolTest, NoShapeWhenEveryContainerIsLocked) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" data-donner-locked="true"/>)svg"));
   const std::string before = source();
 
+  ellipse.onMouseDown(app, Vector2d(10, 10), Modifiers());
+  EXPECT_FALSE(ellipse.hasActiveDrag()) << "the press is refused, so the editor can say so";
   Drag(ellipse, Vector2d(10, 10), Vector2d(50, 50));
 
   EXPECT_EQ(source(), before);
