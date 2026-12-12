@@ -1431,9 +1431,25 @@ TEST_F(XMLDocumentTests, SubtreeReparseUsesRaisedDocumentNodeLimit) {
   const std::size_t firstLeafOffset = doc.source().find("<leaf/>");
   std::size_t count = 0;
   for (std::optional<XMLNode> child = group.firstChild(); child; child = child->nextSibling()) {
-    ASSERT_THAT(child->getNodeLocation(), testing::Ne(std::nullopt));
-    ExpectSourceRangeOffsets(*child->getNodeLocation(), firstLeafOffset + 7 * count,
-                             firstLeafOffset + 7 * (count + 1));
+    const std::optional<SourceRange> location = child->getNodeLocation();
+    const std::size_t expectedStart = firstLeafOffset + 7 * count;
+    const std::size_t expectedEnd = firstLeafOffset + 7 * (count + 1);
+    if (!location.has_value() || !location->start.offset.has_value() ||
+        !location->end.offset.has_value() || *location->start.offset != expectedStart ||
+        *location->end.offset != expectedEnd) {
+      if (!location.has_value()) {
+        ADD_FAILURE() << "Missing leaf location at index " << count << ": expected ["
+                      << expectedStart << ", " << expectedEnd << ")";
+      } else if (!location->start.offset.has_value() || !location->end.offset.has_value()) {
+        ADD_FAILURE() << "Incomplete leaf location offsets at index " << count << ": expected ["
+                      << expectedStart << ", " << expectedEnd << ")";
+      } else {
+        ADD_FAILURE() << "Unexpected leaf location at index " << count << ": got ["
+                      << *location->start.offset << ", " << *location->end.offset << "), expected ["
+                      << expectedStart << ", " << expectedEnd << ")";
+      }
+      break;
+    }
     ++count;
   }
   EXPECT_EQ(count, XMLParser::Options::kDefaultMaximumElements);

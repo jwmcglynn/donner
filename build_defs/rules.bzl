@@ -285,7 +285,7 @@ if [[ -n "$runfiles_dir" && -e "$runfiles_dir/$logical_impl" ]]; then
       append_library_dir "$candidate"
     else
       case "$candidate" in
-        *.dylib|*.so)
+        *.dylib|*.so|*.so.*)
           # Flat _solib layouts place libraries directly in _solib_*; append
           # the file's parent, as the manifest branch does.
           append_library_dir "${{candidate%/*}}"
@@ -302,7 +302,7 @@ elif [[ -n "$manifest" && -f "$manifest" ]]; then
       symbolizer="$physical"
     fi
     case "$logical" in
-      */_solib_*/*.dylib|*/_solib_*/*.so)
+      */_solib_*/*.dylib|*/_solib_*/*.so|*/_solib_*/*.so.*)
         append_library_dir "${{physical%/*}}"
         ;;
     esac
@@ -336,7 +336,92 @@ fi
 if [[ -n "$manifest" ]]; then
   export RUNFILES_MANIFEST_FILE="$manifest"
 fi
-exec "$impl" {fixed_args} "$@"
+
+emit_exit_127_diagnostics() {{
+  local diag_file=""
+  if [[ -n "${{TEST_UNDECLARED_OUTPUTS_DIR:-}}" ]]; then
+    mkdir -p "$TEST_UNDECLARED_OUTPUTS_DIR" 2>/dev/null || true
+    diag_file="$TEST_UNDECLARED_OUTPUTS_DIR/exit-127-diagnostics.txt"
+  fi
+  (
+    set +euo pipefail
+    echo "=== donner_transitioned_executable exit-127 diagnostics ==="
+    echo "logical_impl=$logical_impl"
+    echo "impl=$impl"
+    if [[ -L "$impl" ]]; then
+      echo "impl_link=$(readlink "$impl" 2>/dev/null || true)"
+    fi
+    echo "runfiles_dir=$runfiles_dir"
+    echo "manifest=$manifest"
+    echo "LD_LIBRARY_PATH=${{LD_LIBRARY_PATH:-}}"
+    echo "DYLD_LIBRARY_PATH=${{DYLD_LIBRARY_PATH:-}}"
+    echo "--- _solib_* entries ---"
+    if [[ -n "$runfiles_dir" && -d "$runfiles_dir" ]]; then
+      found_solib=0
+      for solib_dir in "$runfiles_dir"/*/_solib_*; do
+        [[ -e "$solib_dir" || -L "$solib_dir" ]] || continue
+        found_solib=1
+        while IFS= read -r f; do
+          [[ -n "$f" ]] || continue
+          if [[ -L "$f" && ! -e "$f" ]]; then
+            echo "BROKEN_SYMLINK $f -> $(readlink "$f" 2>/dev/null || true)"
+          elif [[ -L "$f" ]]; then
+            echo "SYMLINK $f -> $(readlink "$f" 2>/dev/null || true)"
+          else
+            echo "FILE $f"
+          fi
+        done < <(find "$solib_dir" -maxdepth 3 \\( -type f -o -type l \\) 2>/dev/null | sort | head -n 64)
+      done
+      if [[ "$found_solib" -eq 0 ]]; then
+        echo "(none)"
+      fi
+    elif [[ -n "$manifest" && -f "$manifest" ]]; then
+      found_solib=0
+      while IFS=' ' read -r logical physical; do
+        case "$logical" in
+          */_solib_*/*)
+            found_solib=1
+            if [[ -L "$physical" && ! -e "$physical" ]]; then
+              echo "BROKEN_SYMLINK $logical -> $physical -> $(readlink "$physical" 2>/dev/null || true)"
+            elif [[ ! -e "$physical" ]]; then
+              echo "MISSING $logical -> $physical"
+            else
+              echo "FILE $logical -> $physical"
+            fi
+            ;;
+        esac
+      done < "$manifest"
+      if [[ "$found_solib" -eq 0 ]]; then
+        echo "(none)"
+      fi
+    else
+      echo "(no runfiles_dir or manifest)"
+    fi
+    echo "--- loader inspection ---"
+    if command -v readelf >/dev/null 2>&1; then
+      echo "[readelf -d]"
+      readelf -d "$impl" 2>&1 | grep -E 'NEEDED|RPATH|RUNPATH' | head -n 40 || true
+    fi
+    if command -v ldd >/dev/null 2>&1; then
+      echo "[ldd]"
+      ldd "$impl" 2>&1 | head -n 64 || true
+    elif command -v otool >/dev/null 2>&1; then
+      echo "[otool -L]"
+      otool -L "$impl" 2>&1 | head -n 64 || true
+    fi
+    echo "=== end exit-127 diagnostics ==="
+  ) | if [[ -n "$diag_file" ]]; then tee "$diag_file" >&2; else cat >&2; fi
+}}
+
+set +e
+"$impl" {fixed_args} "$@"
+status=$?
+set -e
+if [[ "$status" -eq 127 ]]; then
+  emit_exit_127_diagnostics || true
+  exit 127
+fi
+exit "$status"
 """.format(
         logical_impl = launcher_target,
         logical_symbolizer = symbolizer_runfile,
