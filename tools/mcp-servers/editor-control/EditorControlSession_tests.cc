@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -546,20 +547,42 @@ TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   EditorControlSessionTestAccess::replayMouseDown(session, Vector2d(10, 10));
 
+  // The reader holds the document until a writer has been waiting for it (the release call
+  // blocking on it), or until the call returns without waiting. The lock prefers writers, so a
+  // waiting writer shows as a probe that cannot take read access; it must keep failing for a while,
+  // since the release's non-blocking attempt sets the same state for an instant.
   std::promise<void> held;
-  std::thread reader([&document, &held] {
+  std::atomic<bool> callReturned = false;
+  std::atomic<bool> writerWaited = false;
+  std::thread reader([&] {
     const svg::DocumentReadAccess access = document.readAccess();
     held.set_value();
-    // The release must wait for this reader, which lets go on its own.
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    std::optional<std::chrono::steady_clock::time_point> blockedSince;
+    while (!callReturned.load()) {
+      const bool readable = std::async(std::launch::async, [&document] {
+                              return document.tryReadAccess().has_value();
+                            }).get();
+      const auto now = std::chrono::steady_clock::now();
+      if (readable) {
+        blockedSince.reset();
+      } else if (!blockedSince.has_value()) {
+        blockedSince = now;
+      } else if (now - *blockedSince >= std::chrono::milliseconds(20)) {
+        writerWaited = true;
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
   });
   held.get_future().wait();
   EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30));
+  callReturned = true;
   const bool releasedInCall =
       !EditorControlSessionTestAccess::rectangleTool(session).hasActiveDrag();
   reader.join();
   (void)app.flushFrame();
 
+  EXPECT_TRUE(writerWaited) << "the release waited for the reader";
   EXPECT_TRUE(releasedInCall) << "nothing would retry a release left pending";
   EXPECT_THAT(
       std::string(document.source()),
