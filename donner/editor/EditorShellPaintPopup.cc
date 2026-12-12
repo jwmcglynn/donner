@@ -255,8 +255,7 @@ void EditorShell::renderSolidPaintPicker(PaintTarget target, const ToolbarPaintS
       ImGui::ColorPicker4(fill ? "##fill_picker" : "##stroke_picker", pickerColor, kFlags);
   const css::RGBA color = internal::ColorFromPicker(pickerColor);
   continuousPaintEdit(
-      fill ? "Change fill color" : "Change stroke color", changed,
-      [this, target, color] {
+      fill ? "Change fill color" : "Change stroke color", changed, [this, target, color] {
         // An edit queued before this one may have given the selection a gradient.
         const PaintKind kind = paintPopup_.kind();
         if (!app_.hasSelection() || kind == PaintKind::Solid || kind == PaintKind::None) {
