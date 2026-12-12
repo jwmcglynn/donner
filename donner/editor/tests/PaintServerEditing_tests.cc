@@ -3,10 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <functional>
+#include <future>
 #include <initializer_list>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "donner/base/FileOffset.h"
@@ -467,6 +472,67 @@ TEST_F(PaintServerEditingTest, OperationsReadTheDocumentUnderConcurrentDom) {
   EXPECT_EQ(AddGradientStop(app_, PaintProperty::Fill, 0.5), PaintEditResult::Applied);
   EXPECT_TRUE(app_.flushFrame());
   EXPECT_THAT(source(), HasSubstr(R"svg(offset="0.5")svg"));
+}
+
+/// Run \p operation while another thread holds read access to \p document, as the render worker
+/// does. The reader keeps its access for an injected delay after the operation is ready to start,
+/// so the operation always meets it. Returns whether the reader had released its access when the
+/// operation returned.
+bool RunWhileAnotherThreadReads(svg::SVGDocument& document,
+                                const std::function<void()>& operation) {
+  std::promise<void> readerHoldsAccess;
+  std::atomic<bool> readerReleased = false;
+  std::thread reader([&] {
+    {
+      const svg::DocumentReadAccess access = document.readAccess();
+      readerHoldsAccess.set_value();
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      readerReleased = true;
+    }
+  });
+  readerHoldsAccess.get_future().wait();
+  operation();
+  const bool released = readerReleased;
+  reader.join();
+  return released;
+}
+
+// A paint edit that meets another reader waits for it instead of upgrading its own read access,
+// which a second reader makes impossible.
+TEST_F(PaintServerEditingTest, OperationsWaitForAReaderOnAnotherThread) {
+  load(Document(R"svg(<defs><linearGradient id="g"><stop offset="0" stop-color="red"/>)svg"
+                R"svg(<stop offset="1" stop-color="blue"/></linearGradient></defs>)svg"
+                R"svg(<rect id="a" width="40" height="40" fill="url(#g)"/>)svg"
+                R"svg(<rect id="b" x="50" width="40" height="40" fill="green"/>)svg"));
+  select({"a"});
+  svg::SVGDocument& document = app_.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  SelectionPaintDescription description;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { description = DescribeSelectionPaint(app_, PaintProperty::Fill); }));
+  ASSERT_THAT(description.gradient, Ne(std::nullopt));
+  EXPECT_EQ(description.gradient->stops.size(), 2u);
+
+  TargetPaint paint;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { paint = ClassifySelectionPaint(app_, PaintProperty::Fill); }));
+  EXPECT_EQ(paint.kind, PaintKind::LinearGradient);
+
+  PaintEditResult added = PaintEditResult::InvalidRequest;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(
+      document, [&] { added = AddGradientStop(app_, PaintProperty::Fill, 0.5); }));
+  EXPECT_EQ(added, PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+
+  select({"b"});
+  PaintEditResult created = PaintEditResult::InvalidRequest;
+  EXPECT_TRUE(RunWhileAnotherThreadReads(document, [&] {
+    created = SetPaintType(app_, PaintProperty::Fill, PaintKind::LinearGradient);
+  }));
+  EXPECT_EQ(created, PaintEditResult::Applied);
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_THAT(source(), HasSubstr(R"svg(id="b-fill")svg"));
 }
 
 TEST_F(PaintServerEditingTest, DescribeSelectionPaintResolvesTemplatesAndUnits) {
