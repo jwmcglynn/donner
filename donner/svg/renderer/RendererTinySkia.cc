@@ -1312,6 +1312,9 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
 tiny_skia::Paint makeBasePaint(bool antialias) {
   tiny_skia::Paint paint;
   paint.antiAlias = antialias;
+  // Quantize opaque SourceOver partial-coverage edges to 8-bit before blending so flat renders
+  // match 8-bit premultiplied compositor tile composition at 0-LSB identity.
+  paint.quantizeSourceOverCoverage = true;
   return paint;
 }
 
