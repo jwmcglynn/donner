@@ -13,17 +13,64 @@ const { kBrowserLaunchTimeoutMs, kStallGuardMs } = require("./test-timing.cjs");
 function fakeBrowserTypes(outcomes = {}) {
   const launches = [];
   const closed = [];
+  const events = [];
   const browserType = (name) => ({
     launch: async (options) => {
       launches.push([name, options]);
-      if (outcomes[name] instanceof Error) throw outcomes[name];
-      if (outcomes[name] === "hangs on close") return { close: () => new Promise(() => {}) };
-      return { close: async () => closed.push(name) };
+      events.push([name, "launch"]);
+      const outcome = outcomes[name];
+      if (outcome instanceof Error) throw outcome;
+      const spec = typeof outcome === "object" && outcome !== null ? outcome : {};
+      const hangsOnClose = outcome === "hangs on close" || spec.close === "hang";
+      return {
+        newPage: async () => {
+          events.push([name, "newPage"]);
+          if (spec.newPage instanceof Error) throw spec.newPage;
+          if (spec.newPage === "hang") return new Promise(() => {});
+          return {
+            setViewportSize: async (size) => {
+              events.push([name, "setViewportSize", size]);
+              if (spec.setViewportSize instanceof Error) throw spec.setViewportSize;
+              if (spec.setViewportSize === "hang") {
+                return new Promise((_resolve, reject) => {
+                  if (spec.rejectPendingOnClose) {
+                    spec.onClose = () => reject(new Error("Target page, context or browser has been closed"));
+                  }
+                });
+              }
+            },
+            goto: async (url) => {
+              events.push([name, "goto", url]);
+              if (spec.goto instanceof Error) throw spec.goto;
+              if (spec.goto === "hang") return new Promise(() => {});
+            },
+            close: async () => {
+              events.push([name, "page.close"]);
+              if (spec.pageClose instanceof Error) throw spec.pageClose;
+              if (spec.pageClose === "hang") {
+                return new Promise((_resolve, reject) => {
+                  if (spec.rejectPendingOnClose) {
+                    spec.onClose = () => reject(new Error("Target page, context or browser has been closed"));
+                  }
+                });
+              }
+            },
+          };
+        },
+        close: async () => {
+          events.push([name, "close"]);
+          if (spec.onClose) spec.onClose();
+          if (spec.close instanceof Error) throw spec.close;
+          if (hangsOnClose) return new Promise(() => {});
+          closed.push(name);
+        },
+      };
     },
   });
   return {
     launches,
     closed,
+    events,
     types: { chromium: browserType("chromium"), firefox: browserType("firefox") },
   };
 }
@@ -51,7 +98,7 @@ test("the launch allowance is a stall guard, not a latency budget", () => {
 });
 
 test("each project's browser is launched once with that project's launch options", async () => {
-  const { launches, closed, types } = fakeBrowserTypes();
+  const { launches, closed, events, types } = fakeBrowserTypes();
   await probeBrowserLaunch(kConfig, types);
   assert.deepEqual(launches, [
     ["chromium", {
@@ -61,6 +108,20 @@ test("each project's browser is launched once with that project's launch options
       headless: true,
     }],
     ["firefox", { timeout: kBrowserLaunchTimeoutMs, headless: false }],
+  ]);
+  assert.deepEqual(events, [
+    ["chromium", "launch"],
+    ["chromium", "newPage"],
+    ["chromium", "setViewportSize", { width: 64, height: 64 }],
+    ["chromium", "goto", "about:blank"],
+    ["chromium", "page.close"],
+    ["chromium", "close"],
+    ["firefox", "launch"],
+    ["firefox", "newPage"],
+    ["firefox", "setViewportSize", { width: 64, height: 64 }],
+    ["firefox", "goto", "about:blank"],
+    ["firefox", "page.close"],
+    ["firefox", "close"],
   ]);
   assert.deepEqual(closed, ["chromium", "firefox"], "a healthy probe browser is closed again");
 });
@@ -110,6 +171,154 @@ test("a probed browser that does not close fails setup within its own bound", as
     probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, { closeTimeoutMs: 10 }),
     { message: "chromium launched for project p but did not close within 10 ms, so no case ran" },
   );
+});
+
+test("a newPage stall names newPage and still closes the browser cleanly", async () => {
+  const { closed, events, types } = fakeBrowserTypes({ chromium: { newPage: "hang" } });
+  await assert.rejects(
+    probeBrowserLaunch(
+      { projects: [{ name: "p", use: {} }] },
+      types,
+      { phaseTimeoutMs: 15, closeTimeoutMs: 50 },
+    ),
+    {
+      message: "chromium stalled during newPage (within 15 ms probe budget) for project p, "
+        + "so no case ran",
+    },
+  );
+  assert.deepEqual(closed, ["chromium"], "browser is closed after newPage stall");
+  assert.deepEqual(events, [
+    ["chromium", "launch"],
+    ["chromium", "newPage"],
+    ["chromium", "close"],
+  ]);
+});
+
+test("a newPage error names newPage, keeps cause, and still closes the browser cleanly", async () => {
+  const newPageError = new Error("browser.newPage: Renderer helper failed to start");
+  const { closed, types } = fakeBrowserTypes({ chromium: { newPage: newPageError } });
+  const failure = await probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types).then(
+    () => assert.fail("setup should have failed"),
+    (error) => error,
+  );
+  assert.equal(
+    failure.message,
+    "chromium failed during newPage for project p, so no case ran: "
+      + "browser.newPage: Renderer helper failed to start",
+  );
+  assert.equal(failure.cause, newPageError);
+  assert.deepEqual(closed, ["chromium"]);
+});
+
+test("a setViewportSize stall names setViewportSize and still closes the browser cleanly", async () => {
+  const { closed, events, types } = fakeBrowserTypes({
+    chromium: { setViewportSize: "hang", rejectPendingOnClose: true },
+  });
+  await assert.rejects(
+    probeBrowserLaunch(
+      { projects: [{ name: "p", use: {} }] },
+      types,
+      { phaseTimeoutMs: 15, closeTimeoutMs: 50 },
+    ),
+    {
+      message: "chromium stalled during setViewportSize (within 15 ms probe budget) for project p, "
+        + "so no case ran",
+    },
+  );
+  assert.deepEqual(closed, ["chromium"], "browser is closed after setViewportSize stall");
+  assert.deepEqual(events, [
+    ["chromium", "launch"],
+    ["chromium", "newPage"],
+    ["chromium", "setViewportSize", { width: 64, height: 64 }],
+    ["chromium", "close"],
+  ]);
+});
+
+test("a setViewportSize error names setViewportSize, keeps cause, and closes the browser", async () => {
+  const viewportError = new Error("page.setViewportSize: Target closed");
+  const { closed, types } = fakeBrowserTypes({
+    chromium: { setViewportSize: viewportError },
+  });
+  const failure = await probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types).then(
+    () => assert.fail("setup should have failed"),
+    (error) => error,
+  );
+  assert.equal(
+    failure.message,
+    "chromium failed during setViewportSize for project p, so no case ran: "
+      + "page.setViewportSize: Target closed",
+  );
+  assert.equal(failure.cause, viewportError);
+  assert.deepEqual(closed, ["chromium"]);
+});
+
+test("a goto stall names goto and still closes the browser cleanly", async () => {
+  const { closed, types } = fakeBrowserTypes({ chromium: { goto: "hang" } });
+  await assert.rejects(
+    probeBrowserLaunch(
+      { projects: [{ name: "p", use: {} }] },
+      types,
+      { phaseTimeoutMs: 15, closeTimeoutMs: 50 },
+    ),
+    {
+      message: "chromium stalled during goto (within 15 ms probe budget) for project p, "
+        + "so no case ran",
+    },
+  );
+  assert.deepEqual(closed, ["chromium"]);
+});
+
+test("cleanup close after a warm-up stall is bounded and preserves the primary phase error", async () => {
+  const { types } = fakeBrowserTypes({
+    chromium: { setViewportSize: "hang", close: "hang" },
+  });
+  await assert.rejects(
+    probeBrowserLaunch(
+      { projects: [{ name: "p", use: {} }] },
+      types,
+      { phaseTimeoutMs: 15, closeTimeoutMs: 10 },
+    ),
+    {
+      message: "chromium stalled during setViewportSize (within 15 ms probe budget) for project p, "
+        + "so no case ran (cleanup close also timed out after 10 ms)",
+    },
+  );
+});
+
+test("a close error after warm-up names close and keeps cause", async () => {
+  const closeError = new Error("browser.close: EPIPE");
+  const { types } = fakeBrowserTypes({ chromium: { close: closeError } });
+  const failure = await probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types).then(
+    () => assert.fail("setup should have failed"),
+    (error) => error,
+  );
+  assert.equal(
+    failure.message,
+    "chromium failed during close for project p, so no case ran: browser.close: EPIPE",
+  );
+  assert.equal(failure.cause, closeError);
+});
+
+test("a stalled page.close after warm-up still closes the browser and reports the close stall", async () => {
+  const { closed, events, types } = fakeBrowserTypes({
+    chromium: { pageClose: "hang", rejectPendingOnClose: true },
+  });
+  await assert.rejects(
+    probeBrowserLaunch({ projects: [{ name: "p", use: {} }] }, types, { closeTimeoutMs: 10 }),
+    {
+      message: "chromium launched for project p but did not close page within 10 ms, "
+        + "so no case ran",
+    },
+  );
+  assert.deepEqual(closed, ["chromium"], "browser.close() still runs after page.close() stalls");
+  assert.deepEqual(events, [
+    ["chromium", "launch"],
+    ["chromium", "newPage"],
+    ["chromium", "setViewportSize", { width: 64, height: 64 }],
+    ["chromium", "goto", "about:blank"],
+    ["chromium", "page.close"],
+    ["chromium", "close"],
+  ]);
 });
 
 test("a browser that cannot launch fails the lane once, naming the browser and its error", async () => {

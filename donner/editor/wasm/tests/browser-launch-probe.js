@@ -1,13 +1,23 @@
-// Global setup for the Bazel browser lanes: launch each project's browser once before any case.
+// Global setup for the Bazel browser lanes: launch and warm each project's browser once before
+// any case.
 //
 // Playwright launches a browser per worker and relaunches it after a failed case, each launch with
 // its own timeout. A browser that cannot start at all (a broken archive, a host that refuses the
 // GPU process, a sandbox that blocks the binary) therefore failed every case of a lane one launch
 // timeout at a time, and a lane with enough cases ran into the Bazel test timeout before it said
-// why. One probe launch here turns that into a single failure, before the first case, that names
-// the browser and the launch error. A healthy browser is closed again at once; the cases still
-// launch their own, with their own options.
+// why. On macOS, browser helper `.app` bundles (Renderer, GPU, Network) are also not `execve`'d
+// and validated by `syspolicyd`/Gatekeeper until the first page and command execute, which would
+// otherwise charge cold helper startup to the first test case's per-test timeout.
+//
+// One probe here launches the browser, opens a blank page, runs a minimal first-command round-trip
+// (`setViewportSize` and `goto("about:blank")`), and closes it cleanly with distinct phase
+// attribution (`launch`, `newPage`, `setViewportSize`, `goto`, `close`) on any error or timeout.
+// The cases still launch their own browsers with their own options.
 const { kBrowserLaunchTimeoutMs } = require("./test-timing.cjs");
+
+const kTimedOut = Symbol("timeout");
+const kWarmupViewport = { width: 64, height: 64 };
+const kWarmupUrl = "about:blank";
 
 /**
  * The launch timeout a probe uses: never shorter than the launch a case gets. A project that sets
@@ -70,14 +80,20 @@ function describeTimeout(timeout) {
   return `launch timeout ${timeout} ms`;
 }
 
-/** Resolves to "timeout" when `work` has not settled within `timeoutMs`. */
+/** Resolves to `kTimedOut` when `work` has not settled within `timeoutMs`. */
 async function bounded(work, timeoutMs) {
+  // Attach a noop rejection handler so a rejection arriving after the timeout wins Promise.race
+  // (for example, closing a browser after a warm-up step timed out) does not surface as an
+  // unhandled rejection.
+  const settled = Promise.resolve(work);
+  settled.catch(() => {});
+  if (timeoutMs <= 0) return kTimedOut;
   let timer;
   try {
     return await Promise.race([
-      work,
+      settled,
       new Promise((resolve) => {
-        timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        timer = setTimeout(() => resolve(kTimedOut), timeoutMs);
       }),
     ]);
   } finally {
@@ -85,18 +101,53 @@ async function bounded(work, timeoutMs) {
   }
 }
 
+async function runWarmupPhase(phase, action, { browserName, project, deadlineMs, budgetMs }) {
+  const remainingMs = Math.max(0, deadlineMs - Date.now());
+  if (remainingMs === 0) {
+    throw new Error(
+      `${browserName} stalled during ${phase} (within ${budgetMs} ms probe budget) `
+        + `for ${project}, so no case ran`,
+    );
+  }
+  let result;
+  try {
+    result = await bounded(action(), remainingMs);
+  } catch (error) {
+    throw new Error(
+      `${browserName} failed during ${phase} for ${project}, so no case ran: `
+        + launchErrorText(error),
+      { cause: error },
+    );
+  }
+  if (result === kTimedOut) {
+    throw new Error(
+      `${browserName} stalled during ${phase} (within ${budgetMs} ms probe budget) `
+        + `for ${project}, so no case ran`,
+    );
+  }
+  return result;
+}
+
 /**
- * Launch and close each probed browser, or throw one error that names what failed.
+ * Launch, warm with a minimal page round-trip, and close each probed browser, or throw one error
+ * that names the failing phase (`launch`, `newPage`, `setViewportSize`, `goto`, or `close`).
  *
  * @param {object} config The resolved Playwright config.
- * @param {Record<string, { launch: (options: object) => Promise<{ close: () => Promise<void> }> }>}
- *     browserTypes Playwright's browser types, by browser name.
- * @param {{ closeTimeoutMs?: number }} bounds How long closing a probed browser may take.
+ * @param {Record<string, { launch: (options: object) => Promise<{
+ *     newPage: () => Promise<{
+ *       setViewportSize: (size: { width: number, height: number }) => Promise<void>,
+ *       goto: (url: string) => Promise<unknown>,
+ *       close?: () => Promise<void>,
+ *     }>,
+ *     close: () => Promise<void>,
+ *   }> }>} browserTypes Playwright's browser types, by browser name.
+ * @param {{ closeTimeoutMs?: number, phaseTimeoutMs?: number }} bounds Timeout bounds for warm-up
+ *     and closing a probed browser.
  */
 async function probeBrowserLaunch(
   config,
   browserTypes = require("@playwright/test"),
-  { closeTimeoutMs = kBrowserLaunchTimeoutMs } = {},
+  { closeTimeoutMs = kBrowserLaunchTimeoutMs, phaseTimeoutMs } = {},
 ) {
   for (const { browserName, projects, options } of launchProbes(config)) {
     const browserType = browserTypes[browserName];
@@ -114,13 +165,88 @@ async function probeBrowserLaunch(
         { cause: error },
       );
     }
-    // A browser that launched but cannot close would hold global setup with no bound of its own.
-    if (await bounded(browser.close(), closeTimeoutMs) === "timeout") {
-      throw new Error(
-        `${browserName} launched for ${project} but did not close within ${closeTimeoutMs} ms, `
-          + "so no case ran",
+
+    const budgetMs = phaseTimeoutMs ?? (
+      typeof options.timeout === "number" && options.timeout > 0
+        ? options.timeout
+        : kBrowserLaunchTimeoutMs
+    );
+    const deadlineMs = Date.now() + budgetMs;
+    const phaseContext = { browserName, project, deadlineMs, budgetMs };
+    let page;
+    let probeError;
+    try {
+      page = await runWarmupPhase("newPage", () => browser.newPage(), phaseContext);
+      await runWarmupPhase(
+        "setViewportSize",
+        () => page.setViewportSize(kWarmupViewport),
+        phaseContext,
       );
+      await runWarmupPhase("goto", () => page.goto(kWarmupUrl), phaseContext);
+    } catch (error) {
+      probeError = error;
+    } finally {
+      // Bound page.close() separately so a stalled page close never prevents browser.close().
+      let pageCloseResult;
+      let pageCloseError;
+      if (!probeError && page && typeof page.close === "function") {
+        try {
+          pageCloseResult = await bounded(page.close(), closeTimeoutMs);
+        } catch (error) {
+          pageCloseError = error;
+        }
+      }
+
+      // A browser that launched but cannot close would hold global setup with no bound of its own.
+      let closeResult;
+      let closeError;
+      try {
+        closeResult = await bounded(browser.close(), closeTimeoutMs);
+      } catch (error) {
+        closeError = error;
+      }
+
+      if (probeError) {
+        if (closeResult === kTimedOut) {
+          probeError.message += ` (cleanup close also timed out after ${closeTimeoutMs} ms)`;
+        } else if (closeError) {
+          probeError.message += ` (cleanup close also failed: ${launchErrorText(closeError)})`;
+        }
+      } else if (pageCloseResult === kTimedOut) {
+        probeError = new Error(
+          `${browserName} launched for ${project} but did not close page within `
+            + `${closeTimeoutMs} ms, so no case ran`,
+        );
+        if (closeResult === kTimedOut) {
+          probeError.message += ` (browser close also timed out after ${closeTimeoutMs} ms)`;
+        } else if (closeError) {
+          probeError.message += ` (browser close also failed: ${launchErrorText(closeError)})`;
+        }
+      } else if (pageCloseError) {
+        probeError = new Error(
+          `${browserName} failed during close for ${project}, so no case ran: `
+            + launchErrorText(pageCloseError),
+          { cause: pageCloseError },
+        );
+        if (closeResult === kTimedOut) {
+          probeError.message += ` (browser close also timed out after ${closeTimeoutMs} ms)`;
+        } else if (closeError) {
+          probeError.message += ` (browser close also failed: ${launchErrorText(closeError)})`;
+        }
+      } else if (closeResult === kTimedOut) {
+        probeError = new Error(
+          `${browserName} launched for ${project} but did not close within ${closeTimeoutMs} ms, `
+            + "so no case ran",
+        );
+      } else if (closeError) {
+        probeError = new Error(
+          `${browserName} failed during close for ${project}, so no case ran: `
+            + launchErrorText(closeError),
+          { cause: closeError },
+        );
+      }
     }
+    if (probeError) throw probeError;
   }
 }
 
