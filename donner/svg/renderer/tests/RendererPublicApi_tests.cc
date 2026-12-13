@@ -9542,8 +9542,11 @@ TEST(RendererPublicApiTest, NestedClipPathLongChainFailsClosedWithoutQuadraticCo
   Renderer renderer;
   renderer.draw(document);
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
-  EXPECT_EQ(stats.stats().addCount, kDepth);
-  EXPECT_EQ(stats.stats().removeCount, kDepth - 1);
+  // Acyclic <clipPath> collection stops at kMaxClipPathDepth (64) and fails closed instead of
+  // recursing through all 1000 levels.
+  constexpr std::size_t kExpectedClipPathDepthCap = 64;
+  EXPECT_EQ(stats.stats().addCount, kExpectedClipPathDepthCap);
+  EXPECT_EQ(stats.stats().removeCount, kExpectedClipPathDepthCap - 1);
 
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   editor::tests::CompareBitmapToBitmap(actual, RenderNestedClipEmptyReference(),

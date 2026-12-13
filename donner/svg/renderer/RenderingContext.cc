@@ -1054,11 +1054,27 @@ public:
     return bestChild;
   }
 
+  /// Maximum nesting depth for acyclic `<clipPath>` reference chains (`clip-path="url(#...)"` on a
+  /// `<clipPath>` element or its children). Matches `kMaximumOffscreenReferenceDepth` so deep
+  /// chains fail closed before risking native stack exhaustion.
+  static constexpr int kMaxClipPathDepth = 64;
+
+  /// Maximum cumulative `<clipPath>` reference visits allowed while collecting a single element's
+  /// clip path, preventing exponential fan-out across DAGs within `kMaxClipPathDepth`.
+  static constexpr std::size_t kMaxClipPathVisits = 4096;
+
+  struct ClipPathTraversalState {
+    RecursionGuard& guard;
+    std::size_t visitedReferences = 0;
+    bool budgetExceeded = false;
+  };
+
   struct ClipPathCollection {
     std::vector<ComputedClipPathsComponent::ClipPath>& paths;
-    RecursionGuard& guard;
+    ClipPathTraversalState& state;
     Transform2d rootClipFromReference;
     int layer;
+    int depth;
     bool hasAnyChildren = false;
     bool valid = true;
   };
@@ -1135,8 +1151,13 @@ public:
       return true;
     }
     const ResolvedClipPath resolved = resolveClipPath(entity, *clip);
-    if (!resolved.valid() || collection.guard.hasRecursion(resolved.reference.handle)) {
+    if (!resolved.valid() || collection.state.guard.hasRecursion(resolved.reference.handle)) {
       return true;
+    }
+    if (collection.depth + 1 >= kMaxClipPathDepth ||
+        collection.state.visitedReferences >= kMaxClipPathVisits) {
+      collection.state.budgetExceeded = true;
+      return false;
     }
 
     const Transform2d referenceFromEntity =
@@ -1147,9 +1168,9 @@ public:
     if (!rootClipFromNestedReference) {
       return false;
     }
-    const auto guardEntry = collection.guard.scoped(resolved.reference.handle);
+    const auto guardEntry = collection.state.guard.scoped(resolved.reference.handle);
     return collectClipPathsInReference(resolved.reference.handle, collection.paths,
-                                       collection.guard, collection.layer + 1,
+                                       collection.state, collection.layer + 1, collection.depth + 1,
                                        *rootClipFromNestedReference);
   }
 
@@ -1257,16 +1278,23 @@ public:
     if (!collection.valid) {
       collection.paths.erase(collection.paths.begin() + pathCount, collection.paths.end());
       collection.hasAnyChildren = hadChildren;
-      collection.valid = true;
+      if (!collection.state.budgetExceeded) {
+        collection.valid = true;
+      }
     }
   }
 
   bool collectClipPathsInReference(EntityHandle clipPathHandle,
                                    std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
-                                   RecursionGuard& guard, int layer,
+                                   ClipPathTraversalState& state, int layer, int depth,
                                    const Transform2d& rootClipFromReference) {
+    if (depth >= kMaxClipPathDepth || state.visitedReferences >= kMaxClipPathVisits) {
+      state.budgetExceeded = true;
+      return false;
+    }
+    ++state.visitedReferences;
     const std::size_t pathCount = clipPaths.size();
-    ClipPathCollection collection{clipPaths, guard, rootClipFromReference, layer};
+    ClipPathCollection collection{clipPaths, state, rootClipFromReference, layer, depth};
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
     const std::size_t childBegin = clipPaths.size();
     const bool hasGroupClip = childBegin != pathCount;
@@ -1275,7 +1303,7 @@ public:
     }
     donner::components::ForAllChildren(
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
-    const bool valid = collection.valid && collection.hasAnyChildren;
+    const bool valid = collection.valid && !state.budgetExceeded && collection.hasAnyChildren;
     if (!valid) {
       clipPaths.erase(clipPaths.begin() + pathCount, clipPaths.end());
     } else if (hasGroupClip) {
@@ -1288,7 +1316,8 @@ public:
   bool collectClipPaths(EntityHandle clipPathHandle,
                         std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
                         RecursionGuard& guard, int layer = 0) {
-    return collectClipPathsInReference(clipPathHandle, clipPaths, guard, layer, Transform2d());
+    ClipPathTraversalState state{guard};
+    return collectClipPathsInReference(clipPathHandle, clipPaths, state, layer, 0, Transform2d());
   }
 
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,

@@ -1,9 +1,11 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 
+#include <bit>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -94,10 +96,11 @@ struct SetPaintCommand {
 };
 
 /// Recorded `drawPath`. A snapshot outlives the document it was captured from, so unlike the
-/// borrowed `PathShape` handed to the renderer this owns its geometry; replay hands a
+/// borrowed `PathShape` handed to the renderer this holds shared ownership of an immutable
+/// snapshot-owned `Path`; repeated instances share the same payload and replay hands a
 /// `PathShape` pointing back at that owned copy.
 struct DrawPathCommand {
-  Path path;
+  std::shared_ptr<const Path> path;
   FillRule fillRule = FillRule::NonZero;
   StrokeParams stroke;
 };
@@ -633,7 +636,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const SetPaintCommand& value) { renderer.setPaint(value.paint); },
           [&](const DrawPathCommand& value) {
-            renderer.drawPath(PathShape{&value.path, value.fillRule}, value.stroke);
+            renderer.drawPath(PathShape{value.path.get(), value.fillRule}, value.stroke);
           },
           [&](const DrawRectCommand& value) { renderer.drawRect(value.rect, value.stroke); },
           [&](const DrawEllipseCommand& value) {
@@ -753,14 +756,154 @@ void RenderSnapshot::setSourceRevision(std::uint64_t revision) {
   impl_->sourceRevision = revision;
 }
 
+struct RenderSnapshotRecorder::PathDeduplicator {
+  struct EntityPathKey {
+    const Registry* registry = nullptr;
+    Entity entity = entt::null;
+    const Path* sourcePath = nullptr;
+
+    bool operator==(const EntityPathKey& other) const = default;
+  };
+
+  struct EntityPathKeyHash {
+    std::size_t operator()(const EntityPathKey& key) const noexcept {
+      std::uint64_t hash = 14695981039346656037ULL;
+      const auto mix = [&](std::uint64_t value) {
+        hash ^= value;
+        hash *= 1099511628211ULL;
+      };
+      mix(reinterpret_cast<std::uintptr_t>(key.registry));
+      mix(static_cast<std::uint64_t>(entt::to_integral(key.entity)));
+      mix(reinterpret_cast<std::uintptr_t>(key.sourcePath));
+      return static_cast<std::size_t>(hash ^ (hash >> 32));
+    }
+  };
+
+  static bool PathsBitwiseEqual(const Path& lhs, const Path& rhs) {
+    const std::span<const Path::Command> lhsCommands = lhs.commands();
+    const std::span<const Path::Command> rhsCommands = rhs.commands();
+    if (lhsCommands.size() != rhsCommands.size()) {
+      return false;
+    }
+    const std::span<const Vector2d> lhsPoints = lhs.points();
+    const std::span<const Vector2d> rhsPoints = rhs.points();
+    if (lhsPoints.size() != rhsPoints.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < lhsCommands.size(); ++i) {
+      if (lhsCommands[i].verb != rhsCommands[i].verb ||
+          lhsCommands[i].pointIndex != rhsCommands[i].pointIndex ||
+          lhsCommands[i].isInternal != rhsCommands[i].isInternal) {
+        return false;
+      }
+    }
+    for (std::size_t i = 0; i < lhsPoints.size(); ++i) {
+      if (std::bit_cast<std::uint64_t>(lhsPoints[i].x) !=
+              std::bit_cast<std::uint64_t>(rhsPoints[i].x) ||
+          std::bit_cast<std::uint64_t>(lhsPoints[i].y) !=
+              std::bit_cast<std::uint64_t>(rhsPoints[i].y)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static std::uint64_t HashPathContent(const Path& path) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    const auto mix = [&](std::uint64_t value) {
+      hash ^= value;
+      hash *= 1099511628211ULL;
+    };
+    const std::span<const Path::Command> commands = path.commands();
+    const std::span<const Vector2d> points = path.points();
+    mix(commands.size());
+    mix(points.size());
+    for (const Path::Command& command : commands) {
+      mix((static_cast<std::uint64_t>(command.verb) << 33) |
+          (static_cast<std::uint64_t>(command.isInternal ? 1u : 0u) << 32) | command.pointIndex);
+    }
+    for (const Vector2d& point : points) {
+      mix(std::bit_cast<std::uint64_t>(point.x));
+      mix(std::bit_cast<std::uint64_t>(point.y));
+    }
+    return hash;
+  }
+
+  static bool CanCacheByEntity(const PathShape& shape) {
+    return shape.sourceEntity.registry() != nullptr && shape.sourceEntity.entity() != entt::null &&
+           !shape.hostFromLocal.has_value() && shape.allowDeferredGeometry;
+  }
+
+  std::shared_ptr<const Path> findByContent(std::uint64_t contentHash, const Path& path) const {
+    const auto it = contentPaths.find(contentHash);
+    if (it == contentPaths.end()) {
+      return nullptr;
+    }
+    for (const std::shared_ptr<const Path>& existing : it->second) {
+      if (PathsBitwiseEqual(*existing, path)) {
+        return existing;
+      }
+    }
+    return nullptr;
+  }
+
+  void cacheEntityPath(const EntityPathKey& key, const std::shared_ptr<const Path>& path) {
+    if (entityPaths.size() < RenderSnapshot::kMaximumDeduplicatedPaths) {
+      entityPaths.emplace(key, path);
+    }
+  }
+
+  std::shared_ptr<const Path> intern(const PathShape& shape) {
+    if (shape.path == nullptr || shape.path->empty()) {
+      return emptyPath;
+    }
+
+    const bool canCacheByEntity = CanCacheByEntity(shape);
+    const EntityPathKey entityKey{shape.sourceEntity.registry(), shape.sourceEntity.entity(),
+                                  shape.path};
+    if (canCacheByEntity) {
+      if (const auto it = entityPaths.find(entityKey); it != entityPaths.end()) {
+        return it->second;
+      }
+    }
+
+    const std::uint64_t contentHash = HashPathContent(*shape.path);
+    if (std::shared_ptr<const Path> existing = findByContent(contentHash, *shape.path)) {
+      if (canCacheByEntity) {
+        cacheEntityPath(entityKey, existing);
+      }
+      return existing;
+    }
+
+    auto owned = std::make_shared<const Path>(*shape.path);
+    if (contentPathEntries < RenderSnapshot::kMaximumDeduplicatedPaths) {
+      contentPaths[contentHash].push_back(owned);
+      ++contentPathEntries;
+    }
+    if (canCacheByEntity) {
+      cacheEntityPath(entityKey, owned);
+    }
+    return owned;
+  }
+
+  std::shared_ptr<const Path> emptyPath = std::make_shared<const Path>();
+  std::unordered_map<EntityPathKey, std::shared_ptr<const Path>, EntityPathKeyHash> entityPaths;
+  std::unordered_map<std::uint64_t, std::vector<std::shared_ptr<const Path>>> contentPaths;
+  std::size_t contentPathEntries = 0;
+};
+
 RenderSnapshotRecorder::RenderSnapshotRecorder(RenderSnapshot& snapshot,
                                                RendererInterface& offscreenFactory,
                                                std::size_t maximumCapturedFontBytes,
                                                std::size_t maximumCapturedDecorationBytes)
-    : snapshot_(snapshot), offscreenFactory_(offscreenFactory) {
+    : snapshot_(snapshot),
+      offscreenFactory_(offscreenFactory),
+      pathDeduplicator_(std::make_unique<PathDeduplicator>()) {
   snapshot_.impl_->resourceMapper.setMaximumCapturedFontBytes(maximumCapturedFontBytes);
   snapshot_.impl_->resourceMapper.setMaximumCapturedDecorationBytes(maximumCapturedDecorationBytes);
 }
+
+RenderSnapshotRecorder::~RenderSnapshotRecorder() = default;
 
 void RenderSnapshotRecorder::draw(SVGDocument&) {}
 
@@ -858,9 +1001,11 @@ void RenderSnapshotRecorder::setPaint(const PaintParams& paint) {
 }
 
 void RenderSnapshotRecorder::drawPath(const PathShape& path, const StrokeParams& stroke) {
-  // Deliberate copy: the recorded command has to own geometry that stays valid after the
-  // source registry is gone. The source entity is dropped for the same reason.
-  snapshot_.impl_->commands.push_back(DrawPathCommand{path.pathOrEmpty(), path.fillRule, stroke});
+  // Share immutable snapshot-owned path payloads across repeated draws so instanced geometry does
+  // not duplicate full path buffers per command while staying valid after the source registry is
+  // gone. The source entity is dropped for the same reason.
+  snapshot_.impl_->commands.push_back(
+      DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
 }
 
 void RenderSnapshotRecorder::drawRect(const Box2d& rect, const StrokeParams& stroke) {
