@@ -18,6 +18,7 @@
 /// belongs). It is just enough surface for `SelectTool` to do its job.
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -77,6 +78,17 @@ struct ActivePaintStyle {
   std::string fill = "white";    ///< SVG fill attribute for new geometry.
   std::string stroke = "black";  ///< SVG stroke attribute for new geometry.
   Lengthd strokeWidth{1.0};      ///< SVG stroke-width, retaining the selected shape's units.
+};
+
+/// Where authoring tools insert a newly created element: a container, the child to insert before,
+/// and the mapping from that container's user space to document space.
+struct InsertionTarget {
+  svg::SVGElement parent;  //!< Container that receives the new element.
+  /// Child of \ref parent to insert before, or \c std::nullopt to append on top in paint order.
+  std::optional<svg::SVGElement> referenceElement;
+  /// Maps the parent's user space, where the new element's coordinates are written, to document
+  /// space.
+  Transform2d documentFromParent;
 };
 
 /// Top-level editor shell.
@@ -540,6 +552,29 @@ public:
   [[nodiscard]] const ActivePaintStyle& activePaintStyle() const { return activePaintStyle_; }
 
   /**
+   * Where a newly created element goes. The container is the group being edited in isolation, or
+   * the shared definition (or a group inside it) being edited through a `<use>` instance;
+   * otherwise the layer (a `<g>` child of the root) that holds the first selected element, or the
+   * root when that element sits directly in the root; otherwise the topmost layer that is neither
+   * locked nor hidden; otherwise the root. Within the container, the element goes directly above,
+   * in paint order, the container child holding the first selected element, or on top of the
+   * container when the selection is not inside it.
+   *
+   * A layer is skipped when it, or the root, is locked, or when it is not painted (`display: none`,
+   * a hidden `visibility` or zero `opacity`), so new artwork always appears where it was drawn.
+   * Inside a shared definition the target's transform includes the focused instance's placement.
+   *
+   * @return The target, or \c std::nullopt when there is no document; when the chosen container
+   *   is locked, is an isolated group that is not painted, or is a shared definition that cannot
+   *   hold children; or when its user space collapses to a line or point in document space.
+   */
+  [[nodiscard]] std::optional<InsertionTarget> insertionTarget() const;
+
+  /// The container \ref insertionTarget considers, whether or not it accepts new artwork, so a
+  /// refusal can point at it. Requires a document.
+  [[nodiscard]] svg::SVGElement insertionContainer() const;
+
+  /**
    * Set the active fill attribute for newly-created elements.
    *
    * @param fill SVG fill attribute value.
@@ -694,6 +729,12 @@ public:
   /// changed since \ref beginUndoGesture. No-op when no gesture is open.
   void endUndoGesture();
 
+  /// Record the open undo gesture's single entry now, or the entry of one that ended and waits
+  /// for the next flush, applying queued edits first and waiting for the document if the renderer
+  /// holds it. A drawing tool calls this before its press, so a gesture whose end is still
+  /// deferred never takes the drawing's edits. No-op when no entry is waiting.
+  void recordOpenUndoGestureBeforeDrawing();
+
   /**
    * Rename the open undo gesture, for a gesture whose outcome changes before it ends, such as a
    * drag that ends by removing what it moved. No-op when no gesture is open.
@@ -736,6 +777,22 @@ public:
   /// queue so the mutation seam is preserved. No-op unless the most recent
   /// timeline action was an undo.
   void redo();
+
+  /**
+   * Undo or redo as the user asked, with a tool draft (a shape drag or a pen path) possibly in
+   * progress. The one rule for every caller that applies history actions:
+   * - Redo does nothing while a draft is live: finishing it would record an undo step, which
+   *   clears the redo history the press asked for.
+   * - Undo first ends the draft through its normal finish, so it undoes the finished element. When
+   *   that finish only discards the draft (it changes the document but records nothing), the
+   *   discard is the whole undo and nothing else is undone.
+   *
+   * @param undo True for undo, false for redo.
+   * @param draftLive Whether a tool draft is in progress.
+   * @param finishDrafts Ends every live draft through its normal finish and flushes it.
+   * @return Whether an undo or redo was applied.
+   */
+  bool applyHistoryAction(bool undo, bool draftLive, const std::function<void()>& finishDrafts);
 
   // ---------------------------------------------------------------------------
   // Structured editing
@@ -818,6 +875,10 @@ private:
   bool reconcileDocumentReplacement(const std::optional<svg::SVGDocument>& documentBeforeFlush,
                                     const std::vector<AttributeWritebackTarget>& selectionTargets,
                                     const AsyncSVGDocument::FlushResult& documentFlush);
+
+  /// The undo part of \ref applyHistoryAction while a draft is live: finish the drafts, and return
+  /// false when that only discarded a draft, which consumes the undo.
+  bool finishDraftsBeforeUndo(const std::function<void()>& finishDrafts);
 
   /// Restore an explicitly deferred selection after a document reparse.
   void restorePendingSelectionTargets();

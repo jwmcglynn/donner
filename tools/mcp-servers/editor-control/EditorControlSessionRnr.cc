@@ -59,6 +59,15 @@ bool NearlyEqual(double a, double b) {
   return std::abs(a - b) <= 1e-9;
 }
 
+/// Pointer modifiers a recorded frame holds, with the hit-test scale of \p viewport.
+MouseModifiers FrameMouseModifiers(const repro::ReproFrame& frame, const ViewportState& viewport) {
+  return MouseModifiers{
+      .shift = (frame.modifiers & 2) != 0,
+      .option = (frame.modifiers & 4) != 0,
+      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
+  };
+}
+
 void ApplyReproViewport(ViewportState* viewport, const repro::ReproViewport& reproViewport) {
   viewport->paneOrigin = Vector2d(reproViewport.paneOriginX, reproViewport.paneOriginY);
   viewport->paneSize = Vector2d(reproViewport.paneSizeW, reproViewport.paneSizeH);
@@ -983,12 +992,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
           frameHadLeftMouseDown = true;
           pendingClick = PendingClick{
               .documentPoint = mouseDoc,
-              .modifiers =
-                  MouseModifiers{
-                      .shift = (frame.modifiers & 2) != 0,
-                      .option = (frame.modifiers & 4) != 0,
-                      .pixelsPerDocUnit = viewport.pixelsPerDocUnit(),
-                  },
+              .modifiers = FrameMouseModifiers(frame, viewport),
               .leftMouseDownOrdinal = leftMouseDownCount,
           };
         }
@@ -1006,18 +1010,13 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
         for (const repro::ReproEvent& event : frame.events) {
           if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-            replayMouseUp(mouseDoc);
+            replayMouseUp(mouseDoc, FrameMouseModifiers(frame, viewport));
             ++mouseUpCount;
           }
         }
 
-        if ((selectTool_->isDragging() || penTool_.isDraggingAnchor()) && nowHeld &&
-            leftButtonHeld) {
-          MouseModifiers modifiers;
-          modifiers.shift = (frame.modifiers & 2) != 0;
-          modifiers.option = (frame.modifiers & 4) != 0;
-          modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
-          replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
+        if (replayPointerIsDragging() && nowHeld && leftButtonHeld) {
+          replayMouseMove(mouseDoc, /*buttonHeld=*/true, FrameMouseModifiers(frame, viewport));
         }
         (void)app_.flushFrame();
       } else {
@@ -1140,16 +1139,13 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       return MakeErrorResult(error);
     }
 
-    MouseModifiers modifiers;
-    modifiers.shift = (frame.modifiers & 2) != 0;
-    modifiers.option = (frame.modifiers & 4) != 0;
-    modifiers.pixelsPerDocUnit = viewport.pixelsPerDocUnit();
+    const MouseModifiers modifiers = FrameMouseModifiers(frame, viewport);
     for (const repro::ReproEvent& event : frame.events) {
       if (event.kind == repro::ReproEvent::Kind::MouseDown && event.mouseButton == 0) {
         replayMouseDown(mouseDoc, modifiers);
         frameNeedsRender = true;
       } else if (event.kind == repro::ReproEvent::Kind::MouseUp && event.mouseButton == 0) {
-        replayMouseUp(mouseDoc);
+        replayMouseUp(mouseDoc, modifiers);
         ++mouseUpCount;
         frameNeedsRender = true;
       }
@@ -1364,7 +1360,10 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     *error = "tool must be " + ReplayToolNameListText();
     return false;
   }
-  // Leaving the pen or text tool finishes its session, as a toolbar tool switch does.
+  // Leaving a tool finishes its session, as a toolbar tool switch does.
+  if (*next != activeReplayTool_) {
+    finishGenericToolDraft();
+  }
   if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen) {
     endPenDraft();
   }
@@ -1382,6 +1381,33 @@ void EditorControlSession::endPenDraft() {
   }
 }
 
+const Tool* EditorControlSession::genericReplayTool() const {
+  switch (activeReplayTool_) {
+    case ToolId::Rectangle: return &rectangleTool_;
+    case ToolId::Ellipse: return &ellipseTool_;
+    case ToolId::Line: return &lineTool_;
+    default: return nullptr;
+  }
+}
+
+Tool* EditorControlSession::genericReplayTool() {
+  return const_cast<Tool*>(std::as_const(*this).genericReplayTool());
+}
+
+bool EditorControlSession::replayPointerIsDragging() const {
+  const Tool* const tool = genericReplayTool();
+  return selectTool_->isDragging() || penTool_.isDraggingAnchor() ||
+         (tool != nullptr && tool->hasActiveDrag());
+}
+
+void EditorControlSession::finishGenericToolDraft() {
+  Tool* const tool = genericReplayTool();
+  if (tool != nullptr && tool->finishDraft(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+}
+
 void EditorControlSession::commitTextSession() {
   if (textTool_.commit(app_)) {
     (void)app_.flushFrame();
@@ -1390,10 +1416,13 @@ void EditorControlSession::commitTextSession() {
 }
 
 bool EditorControlSession::toolSessionIsLive() const {
-  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard();
+  const Tool* const tool = genericReplayTool();
+  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard() ||
+         (tool != nullptr && tool->ownsKeyboard());
 }
 
 void EditorControlSession::endLiveToolSession() {
+  finishGenericToolDraft();
   endPenDraft();
   commitTextSession();
 }
@@ -1428,7 +1457,9 @@ bool EditorControlSession::applyReproAction(const repro::ReproAction& action, st
 
 void EditorControlSession::replayMouseDown(const Vector2d& documentPoint,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    tool->onMouseDown(app_, documentPoint, modifiers);
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, documentPoint, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, documentPoint, modifiers);
@@ -1461,7 +1492,11 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
 
 void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool buttonHeld,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    if (buttonHeld && tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseMove(app_, documentPoint, buttonHeld, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseMove(app_, documentPoint, buttonHeld);
@@ -1470,8 +1505,20 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
   }
 }
 
-void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
-  if (activeReplayTool_ == ToolId::Pen) {
+void EditorControlSession::replayMouseUp(const Vector2d& documentPoint, MouseModifiers modifiers) {
+  if (Tool* tool = genericReplayTool()) {
+    // The release frame's modifiers apply to the drag's end, as a live release does.
+    if (tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
+    tool->onMouseUp(app_, documentPoint);
+    // A release that found the document held stays pending for a later frame, and automation
+    // has none, so finish it here. That waits for the reader, which holds the document for at
+    // most one render; retrying instead could still give up with the shape half drawn.
+    if (tool->hasActiveDrag() && tool->finishDraft(app_)) {
+      (void)app_.flushFrame();
+    }
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseUp(app_, documentPoint);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseUp(app_, documentPoint);

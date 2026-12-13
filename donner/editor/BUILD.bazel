@@ -201,6 +201,7 @@ donner_cc_library(
     srcs = ["RotateCursorSet.cc"],
     hdrs = ["RotateCursorSet.h"],
     deps = [
+        ":crosshair_cursor_svg",
         ":pan_closed_cursor_svg",
         ":pan_cursor_svg",
         ":path_modify_cursor_svg",
@@ -1484,6 +1485,7 @@ donner_cc_library(
         ":session_svg_recording",
         ":shape_clipboard_commands",
         ":shape_clipboard_payload",
+        ":shape_tool",
         ":sidebar_presenter",
         ":source_diagnostics_panel",
         ":source_selection",
@@ -1599,6 +1601,7 @@ donner_cc_library(
     name = "tool",
     hdrs = ["Tool.h"],
     deps = [
+        ":editor_cursor",
         "//donner/base",
     ],
 )
@@ -1650,6 +1653,20 @@ donner_cc_library(
     deps = [
         ":command_queue",
         ":editable_path",
+        ":editor_app",
+        ":tool",
+        "//donner/base",
+        "//donner/svg",
+    ],
+)
+
+donner_cc_library(
+    name = "shape_tool",
+    srcs = ["ShapeTool.cc"],
+    hdrs = ["ShapeTool.h"],
+    deps = [
+        ":attribute_writeback",
+        ":command_queue",
         ":editor_app",
         ":tool",
         "//donner/base",
@@ -1722,6 +1739,14 @@ filegroup(
 # `std::span<const unsigned char>`.The editor's Help → About dialog
 #displays this.
 packaged_resources(
+    name = "crosshair_cursor_svg",
+    header_output = "donner/editor/CrosshairCursorSvg.h",
+    resources = {
+        "kCrosshairCursorSvg": "art/crosshair_cursor.svg",
+    },
+)
+
+packaged_resources(
     name = "pan_closed_cursor_svg",
     header_output = "donner/editor/PanClosedCursorSvg.h",
     resources = {
@@ -1791,6 +1816,9 @@ packaged_resources(
         "kToolTextIconSvg": "art/tool_text_icon.svg",
         "kToolEyedropperIconSvg": "art/tool_eyedropper_icon.svg",
         "kToolBoneIconSvg": "art/tool_bone_icon.svg",
+        "kToolRectangleIconSvg": "art/tool_rectangle_icon.svg",
+        "kToolEllipseIconSvg": "art/tool_ellipse_icon.svg",
+        "kToolLineIconSvg": "art/tool_line_icon.svg",
         "kPaintNoneIconSvg": "art/paint_none_icon.svg",
         "kPaintSolidIconSvg": "art/paint_solid_icon.svg",
         "kPaintLinearIconSvg": "art/paint_linear_icon.svg",
@@ -2194,6 +2222,7 @@ exports_files(
 packaged_resource_bundle(
     name = "editor_web_resource_bundle",
     resources = [
+        ":crosshair_cursor_svg_resource_files",
         ":editor_icons_resource_files",
         ":editor_samples_resource_files",
         ":editor_splash_resource_files",

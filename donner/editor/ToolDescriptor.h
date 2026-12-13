@@ -29,10 +29,13 @@ enum class ToolId : std::uint8_t {
   Text,          ///< Type / Text tool.
   Eyedropper,    ///< Document pixel picker.
   Bone,          ///< Bone rigging tool.
+  Rectangle,     ///< Rectangle shape tool.
+  Ellipse,       ///< Ellipse and circle shape tool.
+  Line,          ///< Line shape tool.
 };
 
 /// Number of \ref ToolId values.
-inline constexpr std::size_t kToolCount = 6;
+inline constexpr std::size_t kToolCount = 9;
 
 /// Ostream output operator for \ref ToolId, for test diagnostics.
 inline std::ostream& operator<<(std::ostream& os, ToolId tool) {
@@ -43,6 +46,9 @@ inline std::ostream& operator<<(std::ostream& os, ToolId tool) {
     case ToolId::Text: return os << "ToolId::Text";
     case ToolId::Eyedropper: return os << "ToolId::Eyedropper";
     case ToolId::Bone: return os << "ToolId::Bone";
+    case ToolId::Rectangle: return os << "ToolId::Rectangle";
+    case ToolId::Ellipse: return os << "ToolId::Ellipse";
+    case ToolId::Line: return os << "ToolId::Line";
   }
   UTILS_UNREACHABLE();
 }
@@ -53,12 +59,13 @@ enum class ToolbarSlot : std::uint8_t {
   Selection,   ///< Selection and X-ray Selection.
   Pen,         ///< Pen.
   Text,        ///< Type.
+  Shape,       ///< Rectangle, Ellipse and Line.
   Eyedropper,  ///< Eyedropper.
   Bone,        ///< Bone.
 };
 
 /// Number of \ref ToolbarSlot values.
-inline constexpr std::size_t kToolbarSlotCount = 5;
+inline constexpr std::size_t kToolbarSlotCount = 6;
 
 /// Ostream output operator for \ref ToolbarSlot, for test diagnostics.
 inline std::ostream& operator<<(std::ostream& os, ToolbarSlot slot) {
@@ -66,6 +73,7 @@ inline std::ostream& operator<<(std::ostream& os, ToolbarSlot slot) {
     case ToolbarSlot::Selection: return os << "ToolbarSlot::Selection";
     case ToolbarSlot::Pen: return os << "ToolbarSlot::Pen";
     case ToolbarSlot::Text: return os << "ToolbarSlot::Text";
+    case ToolbarSlot::Shape: return os << "ToolbarSlot::Shape";
     case ToolbarSlot::Eyedropper: return os << "ToolbarSlot::Eyedropper";
     case ToolbarSlot::Bone: return os << "ToolbarSlot::Bone";
   }
@@ -85,7 +93,8 @@ struct ToolbarSlotDescriptor {
 struct ToolDescriptor {
   ToolId id;                     //!< Tool identity; equals its index in \ref kToolDescriptors.
   std::string_view displayName;  //!< User-visible name, used by tooltips and flyout rows.
-  /// Single-key shortcut, an uppercase letter from A to Z (the shell maps it to a key code).
+  /// Single-key shortcut: an uppercase letter from A to Z, or one of the punctuation keys in
+  /// \ref kToolShortcutPunctuation (the shell maps it to a key code).
   char shortcut;
   /// Stable name in session replays and the editor-control MCP surface, or empty when the tool
   /// is not exposed there. Saved replays store this string, so it never changes.
@@ -113,6 +122,11 @@ inline constexpr std::array<ToolDescriptor, kToolCount> kToolDescriptors = {{
     {ToolId::Eyedropper, "Eyedropper", 'I', "", ToolbarIcon::Eyedropper, std::nullopt,
      ToolbarSlot::Eyedropper, ""},
     {ToolId::Bone, "Bone", 'B', "", ToolbarIcon::Bone, std::nullopt, ToolbarSlot::Bone, ""},
+    {ToolId::Rectangle, "Rectangle", 'M', "rectangle", ToolbarIcon::Rectangle, std::nullopt,
+     ToolbarSlot::Shape, ""},
+    {ToolId::Ellipse, "Ellipse", 'L', "ellipse", ToolbarIcon::Ellipse, std::nullopt,
+     ToolbarSlot::Shape, ""},
+    {ToolId::Line, "Line", '\\', "line", ToolbarIcon::Line, std::nullopt, ToolbarSlot::Shape, ""},
 }};
 
 /// Every palette slot, indexed by \ref ToolbarSlot, in left-to-right order.
@@ -120,6 +134,7 @@ inline constexpr std::array<ToolbarSlotDescriptor, kToolbarSlotCount> kToolbarSl
     {ToolbarSlot::Selection, "##select_tool", "Selection tools"},
     {ToolbarSlot::Pen, "##pen_tool", ""},
     {ToolbarSlot::Text, "##text_tool", ""},
+    {ToolbarSlot::Shape, "##shape_tool", "Shape tools"},
     {ToolbarSlot::Eyedropper, "##eyedropper_tool", ""},
     {ToolbarSlot::Bone, "##bone_tool", ""},
 }};
@@ -141,11 +156,21 @@ inline constexpr std::array<ToolbarSlotDescriptor, kToolbarSlotCount> kToolbarSl
 }
 static_assert(ToolTablesAreIndexedByIdentity(), "tool table rows must be in identity order");
 
-/// Whether every shortcut is an uppercase letter and no two tools share one.
-[[nodiscard]] constexpr bool ToolShortcutsAreUniqueLetters() {
+/// Punctuation keys a tool may use as its shortcut, besides the letters A to Z.
+inline constexpr std::string_view kToolShortcutPunctuation = "\\";
+
+/// Whether @p shortcut is a key the shell can map: an uppercase letter or a key in
+/// \ref kToolShortcutPunctuation.
+[[nodiscard]] constexpr bool IsSupportedToolShortcut(char shortcut) {
+  return (shortcut >= 'A' && shortcut <= 'Z') ||
+         kToolShortcutPunctuation.find(shortcut) != std::string_view::npos;
+}
+
+/// Whether every shortcut is a supported key and no two tools share one.
+[[nodiscard]] constexpr bool ToolShortcutsAreUniqueKeys() {
   for (std::size_t i = 0; i < kToolDescriptors.size(); ++i) {
     const char shortcut = kToolDescriptors[i].shortcut;
-    if (shortcut < 'A' || shortcut > 'Z') {
+    if (!IsSupportedToolShortcut(shortcut)) {
       return false;
     }
     for (std::size_t j = i + 1; j < kToolDescriptors.size(); ++j) {
@@ -156,7 +181,8 @@ static_assert(ToolTablesAreIndexedByIdentity(), "tool table rows must be in iden
   }
   return true;
 }
-static_assert(ToolShortcutsAreUniqueLetters(), "tool shortcuts must be unique letters A to Z");
+static_assert(ToolShortcutsAreUniqueKeys(),
+              "tool shortcuts must be unique letters A to Z or supported punctuation keys");
 
 /// The descriptor for @p id.
 [[nodiscard]] constexpr const ToolDescriptor& DescriptorForTool(ToolId id) {

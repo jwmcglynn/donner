@@ -1,9 +1,11 @@
 #include "donner/editor/RotateCursorSet.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <optional>
 
+#include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
@@ -245,6 +247,29 @@ TEST(RotateCursorSetTest, ContextualPenHintsProduceDistinctBitmaps) {
   EXPECT_GE(CountNonTransparentPixels(*add), CountNonTransparentPixels(*base));
 }
 
+// The shape tools' crosshair centers on its hotspot and leaves the hotspot pixel open, so the
+// point a drag starts from stays visible over the artwork.
+TEST(RotateCursorSetTest, CrosshairCursorIsCenteredOnAnOpenHotspot) {
+  const std::optional<RotateCursorImage> image =
+      RenderEditorCursorImage(EditorCursor::Crosshair, SelectionTransformCorner::TopLeft, nullptr);
+  ASSERT_THAT(image, testing::Ne(std::nullopt));
+
+  const CursorHotspot hotspot = HotspotForCursor(EditorCursor::Crosshair);
+  EXPECT_THAT(hotspot, testing::AllOf(testing::Field("x", &CursorHotspot::x, 16),
+                                      testing::Field("y", &CursorHotspot::y, 16)));
+  const PixelBounds bounds = NonTransparentPixelBounds(*image);
+  // Centered: each axis's first and last opaque pixels sit symmetrically about the hotspot.
+  const std::array<int, 2> boundSums = {bounds.minX + bounds.maxX, bounds.minY + bounds.maxY};
+  EXPECT_THAT(boundSums, testing::ElementsAre(2 * hotspot.x - 1, 2 * hotspot.y - 1))
+      << "glyph bounds x " << bounds.minX << ".." << bounds.maxX << ", y " << bounds.minY << ".."
+      << bounds.maxY;
+  const std::size_t hotspotAlpha =
+      (static_cast<std::size_t>(hotspot.y) * image->width + static_cast<std::size_t>(hotspot.x)) *
+          4u +
+      3u;
+  EXPECT_EQ(image->rgba[hotspotAlpha], 0) << "the hotspot pixel is left open";
+}
+
 TEST(RotateCursorSetTest, UninitializedCursorSetRejectsCursorChanges) {
   RotateCursorSet cursorSet;
 
@@ -260,6 +285,8 @@ TEST(RotateCursorSetTest, UninitializedCursorSetRejectsCursorChanges) {
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Add));
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Remove));
   EXPECT_FALSE(cursorSet.setPenCursor(PenCursorHint::Close));
+  EXPECT_FALSE(cursorSet.setTextCursor());
+  EXPECT_FALSE(cursorSet.setCrosshairCursor());
 
   cursorSet.clearIfActive();
   EXPECT_FALSE(cursorSet.valid());

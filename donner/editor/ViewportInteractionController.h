@@ -162,7 +162,9 @@ struct FrameHistory {
 struct PendingClick {
   Vector2d documentPoint;                     //!< Buffered click position in document coordinates.
   std::optional<Vector2d> releasedDragPoint;  //!< Deferred release position of a completed drag.
-  MouseModifiers modifiers;                   //!< Keyboard modifiers captured with the click.
+  /// Modifiers held at that release, for drawing tools that read them at the end of a drag.
+  std::optional<MouseModifiers> releasedModifiers;
+  MouseModifiers modifiers;  //!< Keyboard modifiers captured with the click.
 };
 
 /// Result of consuming render-pane scroll events for one UI frame.
@@ -262,7 +264,10 @@ public:
   [[nodiscard]] const std::optional<PendingClick>& pendingClick() const { return pendingClick_; }
 
   /// Preserve the end of a drag released before the renderer grants document access.
-  void finishPendingDrag(const Vector2d& documentPoint);
+  /// @param documentPoint Release position in document coordinates.
+  /// @param modifiers Modifiers held at the release, when the tool reads them.
+  void finishPendingDrag(const Vector2d& documentPoint,
+                         std::optional<MouseModifiers> modifiers = std::nullopt);
 
   /// Discard the buffered click.
   void clearPendingClick() { pendingClick_.reset(); }

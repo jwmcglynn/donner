@@ -46,6 +46,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/editor:editor_shell",
         "//donner/editor:frame_cost_breakdown",
+        "//donner/editor:imgui_headers",
         "//donner/editor:layer_inspector_diagnostics",
         "//donner/editor:viewport_state",
         "//donner/editor/gui:editor_window",
