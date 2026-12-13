@@ -387,10 +387,11 @@ PARAMS_FACTORIES = {"Skip", "UndefinedBehavior", "DeprecatedInSVG2", "WithThresh
                     "WithGoldenOverride", "RenderOnly"}
 PARAMS_FREE_HELPERS = {"Params", "WithMaxPixels"}
 PARAMS_BUILDER_METHODS = {
-    "withReason", "withGeodeGoldenOverride", "includeAntiAliasingDifferences",
-    "enableGoldenUpdateFromEnv", "setCanvasSize", "disableBackend", "requireFeature",
-    "withSimpleTextMaxPixels", "withMaxPixelsDifferent", "withGeodeMaxPixelsDifferent",
-    "onlyTextFull", "withGeodeQuarterPixelEdgeCoverage", "disableGeodeForSimpleText",
+    "withReason", "withGeodeGoldenOverride", "withFontDirectory",
+    "includeAntiAliasingDifferences", "enableGoldenUpdateFromEnv", "setCanvasSize",
+    "disableBackend", "requireFeature", "withSimpleTextMaxPixels", "withMaxPixelsDifferent",
+    "withGeodeMaxPixelsDifferent", "onlyTextFull", "withGeodeQuarterPixelEdgeCoverage",
+    "disableGeodeForSimpleText",
 }
 _PARAMS_TOKEN_RE = re.compile(r"(\.\s*)?(?<![\w:])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)(\s*[({])?")
 _STATE_FIELD_RE = re.compile(r"\b(renderOnly\w*|skip\w*)\b")

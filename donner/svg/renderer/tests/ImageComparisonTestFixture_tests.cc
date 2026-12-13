@@ -16,6 +16,7 @@
 #include "donner/base/tests/EnvironmentCapabilityGate.h"
 #include "donner/base/tests/ScopedEnvironmentVariable.h"
 #include "donner/base/tests/TestTempDir.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 
@@ -497,6 +498,165 @@ TEST(ImageComparisonTestFixtureTests, OnePixelOfDifferencePassesTheDifferCheck) 
   oneBluePixel.pixels[2] = 255;
 
   ExpectBitmapsDiffer(oneBluePixel, OpaqueRedBitmap(), "one_blue_pixel");
+}
+
+/// Builds a minimal SFNT byte buffer with a single Windows Unicode BMP `name` table naming
+/// \p familyName at weight 400 (ParseFontMetadata default when OS/2 is absent).
+std::vector<uint8_t> MakeMinimalNamedTtf(std::string_view familyName) {
+  auto appendBE16 = [](std::vector<uint8_t>& out, uint16_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(v & 0xFF));
+  };
+  auto appendBE32 = [](std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    out.push_back(static_cast<uint8_t>(v & 0xFF));
+  };
+
+  std::vector<uint8_t> nameTable;
+  appendBE16(nameTable, 0);       // format
+  appendBE16(nameTable, 1);       // count
+  appendBE16(nameTable, 18);      // stringOffset (6 + 12)
+  appendBE16(nameTable, 3);       // platformID (Windows)
+  appendBE16(nameTable, 1);       // encodingID (Unicode BMP)
+  appendBE16(nameTable, 0x0409);  // languageID (en-US)
+  appendBE16(nameTable, 1);       // nameID (Font Family)
+  appendBE16(nameTable, static_cast<uint16_t>(familyName.size() * 2));
+  appendBE16(nameTable, 0);  // offset
+  for (char ch : familyName) {
+    appendBE16(nameTable, static_cast<uint8_t>(ch));
+  }
+
+  std::vector<uint8_t> sfnt;
+  appendBE32(sfnt, 0x00010000);  // sfntVersion
+  appendBE16(sfnt, 1);           // numTables
+  appendBE16(sfnt, 0);
+  appendBE16(sfnt, 0);
+  appendBE16(sfnt, 0);
+  sfnt.insert(sfnt.end(), {'n', 'a', 'm', 'e'});
+  appendBE32(sfnt, 0);                                        // checksum
+  appendBE32(sfnt, 28);                                       // offset (12 + 16)
+  appendBE32(sfnt, static_cast<uint32_t>(nameTable.size()));  // length
+  sfnt.insert(sfnt.end(), nameTable.begin(), nameTable.end());
+  return sfnt;
+}
+
+TEST_F(GoldenArtifactTest, CaseScopedFontDirectoryIsolatesFontsFromGlobalSet) {
+  const std::filesystem::path root = TestTempDir() / "case-scoped-fonts";
+  const std::filesystem::path globalFonts = root / "fonts";
+  const std::filesystem::path scopedFonts = root / "fonts/case-scoped/text/color-font/cbdt";
+  std::filesystem::create_directories(globalFonts);
+  std::filesystem::create_directories(scopedFonts);
+
+  const std::vector<uint8_t> globalTtf = MakeMinimalNamedTtf("GlobalOnlyFamily");
+  const std::vector<uint8_t> scopedTtf = MakeMinimalNamedTtf("ScopedOnlyFamily");
+  ASSERT_TRUE(WriteBytes(
+      globalFonts / "global.ttf",
+      std::string_view(reinterpret_cast<const char*>(globalTtf.data()), globalTtf.size())));
+  ASSERT_TRUE(WriteBytes(
+      scopedFonts / "scoped.ttf",
+      std::string_view(reinterpret_cast<const char*>(scopedTtf.data()), scopedTtf.size())));
+
+  const std::filesystem::path svgPath = root / "case.svg";
+  ASSERT_TRUE(WriteWideBlueSvg(svgPath));
+
+  // Unscoped case loads only the global fonts directory and never sees the case-scoped subdir.
+  SVGDocument globalDoc = loadSVG(svgPath.string().c_str(), root);
+  const auto& globalFaces =
+      globalDoc.registry().ctx().get<components::ResourceManagerContext>().fontFaces();
+  ASSERT_EQ(globalFaces.size(), 1u);
+  EXPECT_EQ(globalFaces[0].familyName, "GlobalOnlyFamily");
+
+  // Scoped case loads only its case-scoped directory and does not collide with global fonts.
+  // Verify ImageComparisonParams::withFontDirectory owns a copy of a temporary string.
+  ImageComparisonParams scopedParams;
+  scopedParams.withFontDirectory(
+      (std::filesystem::path("fonts") / "case-scoped" / "text" / "color-font" / "cbdt")
+          .generic_string());
+  EXPECT_EQ(scopedParams.fontDirectory, "fonts/case-scoped/text/color-font/cbdt");
+  SVGDocument scopedDoc =
+      loadSVG(svgPath.string().c_str(), root, nullptr, scopedParams.fontDirectory);
+  const auto& scopedFaces =
+      scopedDoc.registry().ctx().get<components::ResourceManagerContext>().fontFaces();
+  ASSERT_EQ(scopedFaces.size(), 1u);
+  EXPECT_EQ(scopedFaces[0].familyName, "ScopedOnlyFamily");
+}
+
+TEST_F(GoldenArtifactTest, MissingOrEscapingCaseScopedFontDirectoryFailsClosed) {
+  const std::filesystem::path root = TestTempDir() / "case-scoped-fonts-invalid";
+  std::filesystem::create_directories(root / "fonts");
+  const std::filesystem::path svgPath = root / "case.svg";
+  ASSERT_TRUE(WriteWideBlueSvg(svgPath));
+
+  EXPECT_NONFATAL_FAILURE(
+      {
+        SVGDocument doc = loadSVG(svgPath.string().c_str(), root, nullptr, "fonts/does-not-exist");
+        EXPECT_THAT(doc.registry().ctx().get<components::ResourceManagerContext>().fontFaces(),
+                    testing::IsEmpty());
+      },
+      "Missing case-scoped font directory");
+
+  EXPECT_NONFATAL_FAILURE(
+      {
+        SVGDocument doc = loadSVG(svgPath.string().c_str(), root, nullptr, "../escape");
+        EXPECT_THAT(doc.registry().ctx().get<components::ResourceManagerContext>().fontFaces(),
+                    testing::IsEmpty());
+      },
+      "Invalid case-scoped font directory");
+
+  EXPECT_NONFATAL_FAILURE(
+      {
+        SVGDocument doc = loadSVG(svgPath.string().c_str(), root, nullptr, ".");
+        EXPECT_THAT(doc.registry().ctx().get<components::ResourceManagerContext>().fontFaces(),
+                    testing::IsEmpty());
+      },
+      "Invalid case-scoped font directory");
+}
+
+TEST_F(GoldenArtifactTest, CaseScopedFontDirectoryRejectsSymlinkEscape) {
+  const std::filesystem::path testRoot = TestTempDir() / "case-scoped-fonts-symlink";
+  const std::filesystem::path resourceRoot = testRoot / "resource";
+  const std::filesystem::path outsideFonts = testRoot / "outside";
+  std::filesystem::create_directories(resourceRoot / "fonts/case-scoped");
+  std::filesystem::create_directories(outsideFonts / "nested");
+
+  const std::vector<uint8_t> outsideTtf = MakeMinimalNamedTtf("OutsideFamily");
+  ASSERT_TRUE(WriteBytes(
+      outsideFonts / "outside.ttf",
+      std::string_view(reinterpret_cast<const char*>(outsideTtf.data()), outsideTtf.size())));
+  ASSERT_TRUE(WriteBytes(
+      outsideFonts / "nested/outside.ttf",
+      std::string_view(reinterpret_cast<const char*>(outsideTtf.data()), outsideTtf.size())));
+
+  std::error_code error;
+  std::filesystem::create_directory_symlink(outsideFonts, resourceRoot / "fonts/case-scoped/escape",
+                                            error);
+  DONNER_REQUIRE_ENVIRONMENT_CAPABILITY(error ? error.message() : std::string(),
+                                        "the ability to create filesystem symlinks");
+
+  const std::filesystem::path svgPath = resourceRoot / "case.svg";
+  ASSERT_TRUE(WriteWideBlueSvg(svgPath));
+
+  // Direct symlink pointing outside resourceRoot is rejected.
+  EXPECT_NONFATAL_FAILURE(
+      {
+        SVGDocument doc =
+            loadSVG(svgPath.string().c_str(), resourceRoot, nullptr, "fonts/case-scoped/escape");
+        EXPECT_THAT(doc.registry().ctx().get<components::ResourceManagerContext>().fontFaces(),
+                    testing::IsEmpty());
+      },
+      "Escaping or symlinked case-scoped font directory");
+
+  // Intermediate symlink escaping resourceRoot is also rejected.
+  EXPECT_NONFATAL_FAILURE(
+      {
+        SVGDocument doc = loadSVG(svgPath.string().c_str(), resourceRoot, nullptr,
+                                  "fonts/case-scoped/escape/nested");
+        EXPECT_THAT(doc.registry().ctx().get<components::ResourceManagerContext>().fontFaces(),
+                    testing::IsEmpty());
+      },
+      "Escaping or symlinked case-scoped font directory");
 }
 
 }  // namespace

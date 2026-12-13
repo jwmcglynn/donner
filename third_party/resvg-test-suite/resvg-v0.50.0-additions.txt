@@ -42,6 +42,7 @@ tests/structure/style/empty-type.svg
 tests/structure/style/uppercase-type.svg
 tests/structure/svg/nested-svg-with-transform-and-opacity.svg
 tests/structure/use/href-precedence-over-xlink.svg
+tests/text/color-font/cbdt.svg
 tests/text/dominant-baseline/inherited-through-nested-tspan.svg
 tests/text/font-family/noto-sans-malayalam-1.svg
 tests/text/text-anchor/arabic-with-dx.svg

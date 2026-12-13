@@ -130,6 +130,10 @@ struct ImageComparisonParams {
   /// filter-intermediate precision, or GPU bilinear resampling of a feImage
   /// raster). The TinyGolden mode still compares against the shared golden.
   std::string_view geodeOverrideGoldenFilename;
+  /// Optional font directory relative to the resource root, replacing the default `fonts/`
+  /// directory for this test case (for example, a case-scoped font subset that would collide with
+  /// a global font of the same family name).
+  std::string fontDirectory;
   /// If false, skip the test when the active backend is TinySkia.
   bool allowTinySkia = true;
   /// If false, skip the test when the active backend is Geode.
@@ -273,6 +277,21 @@ struct ImageComparisonParams {
     if (!text.empty()) {
       reason = text;
     }
+    return *this;
+  }
+
+  /**
+   * @brief Overrides the test font directory for this case, relative to the resource root.
+   *
+   * Replaces the default `fonts/` directory so a case-scoped font (such as a subset claiming the
+   * same family name as a global font) is loaded only for this test case.
+   *
+   * @param dir Relative path under the resource root (e.g.
+   * `"fonts/case-scoped/text/color-font/cbdt"`).
+   * @return Reference to this ImageComparisonParams object.
+   */
+  ImageComparisonParams& withFontDirectory(std::string_view dir) {
+    fontDirectory = std::string(dir);
     return *this;
   }
 
@@ -706,11 +725,14 @@ protected:
    * @param resourceDir Optional path to a directory containing resources (e.g., external images)
    *                    referenced by the SVG.
    * @param resourceLoader Optional explicit test loader; otherwise files use the sandboxed loader.
+   * @param fontDirRelative Optional font directory relative to @p resourceDir, replacing the
+   *                        default `fonts/` directory for this document and its SVG sub-documents.
    * @return The loaded \ref SVGDocument.
    */
   SVGDocument loadSVG(const char* filename,
                       const std::optional<std::filesystem::path>& resourceDir = std::nullopt,
-                      std::unique_ptr<ResourceLoaderInterface> resourceLoader = nullptr);
+                      std::unique_ptr<ResourceLoaderInterface> resourceLoader = nullptr,
+                      std::string_view fontDirRelative = {});
 
   /**
    * @brief Renders the given SVG document and compares it against a golden image.
