@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
@@ -33,6 +34,7 @@ namespace donner::editor::mcp {
 struct EditorControlSessionTestAccess {
   static EditorApp& app(EditorControlSession& session) { return session.app_; }
   static PenTool& penTool(EditorControlSession& session) { return session.penTool_; }
+  static RenderWorker& renderWorker(EditorControlSession& session) { return session.renderWorker_; }
   static void setLayerScanLimits(EditorControlSession& session, const DependentScanLimits& limits) {
     session.layerScanLimits_ = limits;
   }
@@ -67,10 +69,7 @@ TEST(EditorControlSessionTest, MetadataOnlyTileKeepsMovableLayerOwnership) {
 }
 namespace {
 
-// Writable scratch directory for tests that round-trip a file. Prefer bazel's
-// `TEST_TMPDIR` (always writable, including under sandboxed / remote execution)
-// over `std::filesystem::temp_directory_path()`, which resolves to a read-only
-// `/tmp` on remote-execution workers and fails the file rename.
+// INVARIANT: Prefer Bazel's TEST_TMPDIR so file renames work in the execution sandbox.
 std::filesystem::path TestScratchDir() {
   if (const char* testTmpDir = std::getenv("TEST_TMPDIR");
       testTmpDir != nullptr && testTmpDir[0] != '\0') {
@@ -116,13 +115,6 @@ std::string TileSignature(const json& tile) {
   return result;
 }
 
-std::string TileGenerationSignature(const json& tile) {
-  std::string result = TileSignature(tile);
-  result += "#gen";
-  result += std::to_string(tile.value("generation", 0));
-  return result;
-}
-
 std::vector<std::string> PreviewTileSignature(const json& preview) {
   std::vector<std::string> signature;
   if (preview.is_null()) {
@@ -133,20 +125,6 @@ std::vector<std::string> PreviewTileSignature(const json& preview) {
   signature.reserve(tiles.size());
   for (const json& tile : tiles) {
     signature.push_back(TileSignature(tile));
-  }
-  return signature;
-}
-
-std::vector<std::string> PreviewTileGenerationSignature(const json& preview) {
-  std::vector<std::string> signature;
-  if (preview.is_null()) {
-    return signature;
-  }
-
-  const json& tiles = preview["tiles"];
-  signature.reserve(tiles.size());
-  for (const json& tile : tiles) {
-    signature.push_back(TileGenerationSignature(tile));
   }
   return signature;
 }
@@ -176,15 +154,6 @@ MATCHER_P(HasPreviewTileSignature, expected, "") {
   const std::vector<std::string> actual = PreviewTileSignature(arg);
   if (actual != expected) {
     *result_listener << "actual signature=" << json(actual).dump();
-    return false;
-  }
-  return true;
-}
-
-MATCHER_P(HasPreviewTileGenerationSignature, expected, "") {
-  const std::vector<std::string> actual = PreviewTileGenerationSignature(arg);
-  if (actual != expected) {
-    *result_listener << "actual generation signature=" << json(actual).dump();
     return false;
   }
   return true;
@@ -303,7 +272,7 @@ TEST(EditorControlSessionTest, ToolListExposesSelectorDragAndRenderTools) {
   EXPECT_TRUE((*editTool)["inputSchema"]["properties"].contains("dispatch"));
 }
 
-// MCP clients and saved .rnr sessions name tools by these strings, so they never change.
+// INVARIANT: Keep replay tool names stable for clients and saved recordings.
 TEST(EditorControlSessionTest, SetActiveToolSchemaPinsReplayToolNames) {
   const json tools = EditorControlSession::toolList();
   const auto setTool = std::ranges::find_if(
@@ -333,8 +302,6 @@ TEST(EditorControlSessionTest, SetActiveToolRejectsToolsWithoutAReplayName) {
   EXPECT_EQ(accepted.body.value("tool", ""), "pen");
 }
 
-// Leaving the pen with a single placed anchor discards the draft, as the editor does, so no
-// one-point path stays in the document.
 TEST(EditorControlSessionTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
   EditorControlSession session;
   const ToolCallResult load = session.handleToolCall(
@@ -365,8 +332,6 @@ TEST(EditorControlSessionTest, SwitchingAwayFromPenDiscardsSingleAnchorDraft) {
       << source.body.value("text", "");
 }
 
-// The tool's value reaches the active stroke width as typed, so whitespace before the number must
-// not leave the width unchanged.
 TEST(EditorControlSessionTest, SetStylePropertyStrokeWidthSkipsLeadingWhitespace) {
   EditorControlSession session;
   const ToolCallResult load = session.handleToolCall(
@@ -442,7 +407,6 @@ constexpr std::string_view kLayerCommandScene =
   <rect id="Free" x="30" width="5" height="5" fill="blue"/>
 </svg>)svg";
 
-/// Load @p scene into @p session without rendering.
 void LoadLayerCommandScene(EditorControlSession& session,
                            std::string_view scene = kLayerCommandScene) {
   ToolCallResult load = session.handleToolCall("load_svg", json{{"svg_source", std::string(scene)},
@@ -452,7 +416,6 @@ void LoadLayerCommandScene(EditorControlSession& session,
   ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
 }
 
-/// The current SVG source text of @p session.
 std::string SessionSource(EditorControlSession& session) {
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   EXPECT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
@@ -601,8 +564,7 @@ TEST(EditorControlSessionTest, LayerCommandDeleteEndsAnOpenPenDraftBeforeDeletin
   ASSERT_TRUE(pen.body.value("ok", false)) << pen.body.dump(2);
   ASSERT_TRUE(EditorControlSessionTestAccess::penTool(session).isDrafting());
 
-  // Like the editor's Layers panel, the delete ends the draft first (two anchors commit an open
-  // path), then deletes the selection only if ending the draft left it unchanged.
+  // INVARIANT: End the draft before deleting and recheck the selection after the draft commits.
   ToolCallResult del = session.handleToolCall(
       "layer_command", json{{"action", "delete"}, {"selector", "path"}, {"render", false}});
   ASSERT_TRUE(del.body.value("ok", false)) << del.body.dump(2);
@@ -658,7 +620,6 @@ constexpr std::string_view kPaintCommandScene =
   <rect id="C" x="24" width="10" height="10" fill="green"/>
 </svg>)svg";
 
-/// Offsets of the stops `paint_command` reports.
 std::vector<double> ReportedOffsets(const ToolCallResult& result) {
   std::vector<double> offsets;
   for (const json& stop : result.body["paint"]["stops"]) {
@@ -738,7 +699,7 @@ TEST(EditorControlSessionTest, PaintCommandForksASharedGradientForOneOfItsUsers)
       "paint_command", json{{"action", "add_stop"}, {"selector", "#B"}, {"offset", 0.5}});
   EXPECT_EQ(both.body["paint"].value("gradient_id", ""), "shared") << both.body.dump(2);
 
-  // #A and #B now show different gradients, which share no stops to edit together.
+  // INVARIANT: A shared stop edit requires both shapes to reference the same gradient.
   const std::string before = SessionSource(session);
   ToolCallResult different = session.handleToolCall(
       "paint_command", json{{"action", "add_stop"}, {"selector", "#A, #B"}, {"offset", 0.25}});
@@ -858,10 +819,7 @@ TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCapturesImmediateAndSet
   EXPECT_NE(source.body.value("text", "").find(R"(display="none")"), std::string::npos);
 }
 
-// The user-visible report behind the eye-state fix, driven through the same
-// Layers-panel handler the editor UI calls. `#Hidden` is hidden by
-// `visibility`, which the eye toggle cannot write: the click asks for Show and
-// writes `display="inline"`, and the row must still read hidden afterwards.
+// INVARIANT: The eye toggle edits display. The row still reflects authored visibility.
 TEST(EditorControlSessionTest, ClickLayerVisibilityButtonCannotRevealVisibilityHiddenElement) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
@@ -957,8 +915,7 @@ TEST(EditorControlSessionTest, DraggingSplashBackgroundDropsGhostPixelsFromPrese
                                                                 {"render_after_load", true}});
   ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
 
-  // The splash Background is locked by default (data-donner-locked), so unlock
-  // it through the same Layers-panel handler the UI uses before dragging it.
+  // INVARIANT: A locked layer cannot be dragged, so unlock the splash background first.
   ToolCallResult unlock =
       session.handleToolCall("click_layer_button", json{{"selector", "#Background"},
                                                         {"button", "lock"},
@@ -1001,8 +958,7 @@ TEST(EditorControlSessionTest, DraggingSplashBackgroundDropsGhostPixelsFromPrese
   EXPECT_GT(afterAlpha.value("transparent_pixels", 0u), 0u) << afterBitmap.dump(2);
 }
 
-// `history` drives the same EditorApp undo/redo the Edit menu uses, so an MCP client can check
-// which edit a Cmd+Z actually reverses.
+// INVARIANT: The tool and Edit menu share the same undo stack.
 TEST(EditorControlSessionTest, HistoryUndoesAndRedoesDragThroughEditorTimeline) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">
@@ -1033,7 +989,6 @@ TEST(EditorControlSessionTest, HistoryUndoesAndRedoesDragThroughEditorTimeline) 
                                                    {"render_mouse_down", false},
                                                    {"include_final_frame", false}});
   ASSERT_FALSE(drag.isError) << drag.body.dump(2);
-  // A completed drag reaches the source when the next mutating tool drains its writeback.
   ASSERT_FALSE(
       session.handleToolCall("select_by_selector", json{{"selector", "#target"}, {"render", false}})
           .isError);
@@ -1056,8 +1011,7 @@ TEST(EditorControlSessionTest, HistoryUndoesAndRedoesDragThroughEditorTimeline) 
   EXPECT_TRUE(session.handleToolCall("history", json{{"action", "sideways"}}).isError);
 }
 
-// The reported sequence: drag one shape, hide another from the Layers panel, then Cmd+Z. The
-// undo must restore the hidden layer and leave the drag applied.
+// INVARIANT: Undoing a visibility edit must preserve the preceding drag.
 TEST(EditorControlSessionTest, UndoAfterLayerVisibilityClickRestoresOnlyTheToggle) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="260" height="180">
@@ -1233,8 +1187,7 @@ TEST(EditorControlSessionTest, EditsSvgSourceRangeAndRendersPreview) {
   EXPECT_NE(editedSource.body.value("text", "").find("fill=\"blue\""), std::string::npos);
 }
 
-// `dispatch: source_pane` applies each edit as a source-pane keystroke through the editor's
-// incremental source sync, so the edited element keeps its identity instead of being reparsed.
+// INVARIANT: Source-pane keystrokes use incremental sync to preserve element identity.
 TEST(EditorControlSessionTest, SourcePaneDispatchEditsDocumentIncrementally) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
@@ -1298,8 +1251,7 @@ TEST(EditorControlSessionTest, SourcePaneDispatchEditsDocumentIncrementally) {
             revisionBefore);
 }
 
-// The reported source-pane sequence: type into `<ellipse`, then undo the keystroke. The ellipse
-// must come back, with no stale diagnostic, and the sibling must keep its identity.
+// INVARIANT: Undo repairs the source diagnostic without replacing unaffected siblings.
 TEST(EditorControlSessionTest, SourcePaneTagRenameUndoRestoresElement) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="260" height="180">
@@ -1354,8 +1306,7 @@ TEST(EditorControlSessionTest, SourcePaneTagRenameUndoRestoresElement) {
       << "the edits must not reparse the document";
 }
 
-// A source-pane keystroke that leaves the source malformed keeps the last valid DOM, so the
-// session must report its preview as stale until a later keystroke repairs the source.
+// INVARIANT: Retain the last valid DOM and mark the preview stale until the source is repaired.
 TEST(EditorControlSessionTest, SourcePaneMalformedEditKeepsPreviewStale) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><g id="group"><rect width="40" height="20"/></g></svg>)svg";
@@ -1427,7 +1378,7 @@ TEST(EditorControlSessionTest, SourcePaneSvgProjectionFailureKeepsPreviewStale) 
 TEST(EditorControlSessionTest, SourcePaneDispatchRejectsPathChangesBeforeEditingTheDraft) {
   constexpr std::string_view kScene =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="red"/></svg>)";
-  for (const std::string replacementPath : {std::string("renamed.svg"), std::string()}) {
+  for (const std::string& replacementPath : {std::string("renamed.svg"), std::string()}) {
     EditorControlSession session;
     ASSERT_FALSE(session
                      .handleToolCall("load_svg", json{{"svg_source", std::string(kScene)},
@@ -1478,7 +1429,6 @@ TEST(EditorControlSessionTest, SourcePaneDispatchRejectsPathChangesBeforeEditing
   }
 }
 
-// Source-pane dispatch honors canvas overrides the same way the reload dispatch does.
 TEST(EditorControlSessionTest, SourcePaneDispatchAppliesCanvasOverrides) {
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><rect width="40" height="20" fill="red"/></svg>)svg";
@@ -1675,8 +1625,7 @@ TEST(EditorControlSessionTest, DocumentDragMovesWorldBoundsByTheRequestedDelta) 
 
     const json& initial = before.body["selection_bounds_doc"]["center"];
     const json& final = after.body["selection_bounds_doc"]["center"];
-    // The drag writes its transform back at six decimals; a scaled ancestor can magnify that
-    // rounding to about 1e-6 in world space.
+    // INVARIANT: An ancestor scale can magnify six-decimal transform writeback rounding.
     constexpr double kWritebackTolerance = 1e-5;
     EXPECT_NEAR(final["x"].get<double>() - initial["x"].get<double>(), 50.0, kWritebackTolerance)
         << before.body.dump(2) << after.body.dump(2);
@@ -1686,9 +1635,7 @@ TEST(EditorControlSessionTest, DocumentDragMovesWorldBoundsByTheRequestedDelta) 
 }
 
 TEST(EditorControlSessionTest, DragWritebackSerializesTransformLikeTheEditor) {
-  // The session writes a finished drag back through the editor's writeback serializer, so the
-  // source it reports is what the editor would write: an authored translate/rotate list keeps its
-  // form instead of collapsing to matrix().
+  // INVARIANT: The session serializer preserves the authored translate/rotate list.
   constexpr std::string_view kScene =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200">
 <rect id="target" width="20" height="20" fill="red"
@@ -2255,7 +2202,6 @@ TEST(EditorControlSessionTest, RecordsAndReplaysRnrFromSelectorDrag) {
             TransformJsonPoint(tile["effective_document_from_cached_document"], cachedCenter);
         const Vector2d pointer(frame["mouse_doc"].value("x", 0.0),
                                frame["mouse_doc"].value("y", 0.0));
-        // The fixture's 20x20 rectangle starts at (20,25); input determines its painted center.
         const Vector2d expectedCenter = Vector2d(30.0, 35.0) + pointer - initialPointer;
         EXPECT_NEAR(paintedCenter.x, expectedCenter.x, 1e-6) << beforeRender.dump(2);
         EXPECT_NEAR(paintedCenter.y, expectedCenter.y, 1e-6) << beforeRender.dump(2);
@@ -2375,9 +2321,7 @@ TEST(EditorControlSessionTest, SelectBySelectorMatchesTheDocumentRootFirst) {
   EXPECT_THAT(SelectBySelector(session, "#c").value("id", ""), testing::Eq("c"));
 }
 
-// The editor shell re-drags the selection for a plain press inside its bounds before hit testing,
-// so a press in the selected circle's bounding-box corner keeps the circle rather than selecting
-// the background painted beneath it.
+// INVARIANT: A press in the selected circle's bounds can re-drag it before a background hit.
 TEST(EditorControlSessionTest, PointerGesturePressInsideSelectedBoundsKeepsSelection) {
   EditorControlSession session;
   LoadShapesScene(session);
@@ -2390,8 +2334,7 @@ TEST(EditorControlSessionTest, PointerGesturePressInsideSelectedBoundsKeepsSelec
   EXPECT_THAT(gesture.body["selection"].value("id", ""), testing::Eq("c")) << gesture.body.dump(2);
 }
 
-// Selecting the root and then clicking a shape must select the shape: the root's bounds cover the
-// whole canvas, so the shell's selected-bounds re-drag would otherwise keep the root selected.
+// INVARIANT: The selected root's canvas-wide bounds must not intercept a click on a shape.
 TEST(EditorControlSessionTest, ClickOnShapeWhileRootIsSelectedSelectsTheShape) {
   EditorControlSession session;
   LoadShapesScene(session);
@@ -2672,14 +2615,19 @@ TEST(EditorControlSessionTest, ReplayUsesBoundedFrameResultDefault) {
   replay.frames.push_back(repro::ReproFrame{});
   ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
 
-  EditorControlSession session;
-  const ToolCallResult result =
-      session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
-                                                {"render_each_frame", false},
-                                                {"include_frame_results", false}});
+  for (const bool simulateShellLoop : {false, true}) {
+    EditorControlSession session;
+    const ToolCallResult result = session.handleToolCall(
+        "replay_rnr", json{{"rnr_path", rnrPath.string()},
+                           {"render_each_frame", false},
+                           {"simulate_editor_shell_frame_loop", simulateShellLoop},
+                           {"include_frame_results", false}});
 
-  EXPECT_FALSE(result.isError) << result.body.dump(2);
-  EXPECT_TRUE(result.body.value("ok", false)) << result.body.dump(2);
+    ASSERT_FALSE(result.isError) << result.body.dump(2);
+    EXPECT_TRUE(result.body.value("ok", false)) << result.body.dump(2);
+    EXPECT_TRUE(result.body.at("frames").empty());
+    EXPECT_EQ(result.body.at("stored_frame_result_count"), 0);
+  }
 }
 
 TEST(EditorControlSessionTest, BoundsGlReplayHelperOutputBeforeRetention) {
@@ -2800,7 +2748,6 @@ constexpr std::string_view kGestureWritebackScene =
   <rect id="free" x="250" y="180" width="100" height="80" fill="#35a16b"/>
 </svg>)svg";
 
-/// Returns the start tag of the element whose `id` attribute is \p id, or an empty string.
 std::string ElementStartTag(std::string_view source, std::string_view id) {
   const std::string idAttribute = "id=\"" + std::string(id) + "\"";
   const std::size_t idPos = source.find(idAttribute);
@@ -2830,9 +2777,7 @@ void LoadGestureWritebackScene(EditorControlSession* session) {
   ASSERT_FALSE(load.isError) << load.body.dump(2);
 }
 
-/// Asserts that the first source read after a gesture already carries its writeback: the element
-/// gained a `transform`, the revision advanced exactly once, and later reads that drain writebacks
-/// (`render_frame`) observe the same revision and hash rather than a newer one.
+// INVARIANT: The gesture publishes its writeback once, before the first source read.
 void ExpectFirstReadReflectsGesture(EditorControlSession* session, const json& sourceBefore,
                                     std::string_view elementId) {
   const json afterGesture = ReadSourceText(session);
@@ -2978,7 +2923,6 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
                                               {"render_after_load", false}});
   ASSERT_FALSE(load.isError) << load.body.dump(2);
 
-  // Select all three elements, then drag them together in one grouped gesture.
   EditorApp& app = EditorControlSessionTestAccess::app(session);
   auto r1 = app.document().document().querySelector("#r1");
   auto r2 = app.document().document().querySelector("#r2");
@@ -2988,7 +2932,6 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
   ASSERT_THAT(r3, ::testing::Optional(::testing::_));
   app.setSelection({*r1, *r2, *r3});
 
-  // Start inside r1's world bounds [10..30, 20..40] and drag by (+15, +5).
   const ToolCallResult drag = session.handleToolCall(
       "pointer_gesture",
       json{{"start_x", 20.0}, {"start_y", 30.0}, {"end_x", 35.0}, {"end_y", 35.0}});
@@ -3005,8 +2948,7 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
               ::testing::HasSubstr(R"svg(transform="translate(15, 5)")svg"))
       << afterDrag.dump(2);
 
-  // One grouped undo queues three transform writebacks; the single history call must drain all
-  // three and restore each element's original authored transform syntax.
+  // INVARIANT: One grouped undo drains writebacks for every participant.
   const ToolCallResult undo =
       session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
   ASSERT_FALSE(undo.isError) << undo.body.dump(2);
@@ -3025,7 +2967,6 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
               ::testing::Not(::testing::HasSubstr("transform=")))
       << afterUndo.dump(2);
 
-  // One grouped redo must likewise drain all three writebacks in a single tool call.
   const ToolCallResult redo =
       session.handleToolCall("history", json{{"action", "redo"}, {"render_after", false}});
   ASSERT_FALSE(redo.isError) << redo.body.dump(2);
@@ -3045,6 +2986,35 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       << afterRedo.dump(2);
 }
 
+TEST(EditorControlSessionTest, CollapsedPaneReportsSelectionWithoutRequestingARender) {
+  const auto path = TestTempDir() / "collapsed_pane.rnr";
+  repro::ReproFile replay;
+  replay.metadata.svgPath = "collapsed.svg";
+  replay.metadata.svgSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect id="target" width="100" height="100"/>
+      </svg>)svg";
+  auto& frame = replay.frames.emplace_back();
+  frame.viewport = repro::ReproViewport{.viewBoxW = 100.0, .viewBoxH = 100.0};
+  frame.mouseDocX = 50.0;
+  frame.mouseDocY = 50.0;
+  frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+  ASSERT_TRUE(repro::WriteReproFile(path, replay));
+
+  EditorControlSession session;
+  const auto result = session.handleToolCall(
+      "replay_rnr", json{{"rnr_path", path.string()}, {"simulate_editor_shell_frame_loop", true}});
+  ASSERT_FALSE(result.isError) << result.body.dump(2);
+  ASSERT_THAT(result.body.at("frames"), ::testing::SizeIs(1)) << result.body.dump(2);
+  const auto& reported = result.body.at("frames").at(0);
+  EXPECT_EQ(reported.at("pre_input_render_requested"), false);
+  EXPECT_EQ(reported.at("post_input_render_requested"), false);
+  ASSERT_TRUE(reported.at("selection").is_object()) << reported.dump(2);
+  EXPECT_EQ(reported.at("selection").at("id"), "target");
+  EXPECT_EQ(result.body.at("final_selection"), reported.at("selection"));
+}
+
 TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragWriteback) {
   const std::filesystem::path rnrPath = TestTempDir() / "shell_loop_style_and_drag.rnr";
   repro::ReproFile replay;
@@ -3058,60 +3028,68 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   replay.metadata.windowHeight = 200;
   replay.metadata.displayScale = 1.0;
 
-  auto makeFrame = [](std::uint64_t index, double docX, double docY, int buttons) {
-    repro::ReproFrame frame;
-    frame.index = index;
-    frame.timestampSeconds = static_cast<double>(index) / 60.0;
+  const auto addFrame = [&](double docX, double docY, bool leftHeld) -> repro::ReproFrame& {
+    repro::ReproFrame& frame = replay.frames.emplace_back();
+    frame.index = replay.frames.size() - 1;
+    frame.timestampSeconds = static_cast<double>(frame.index) / 60.0;
     frame.deltaMs = 1000.0 / 60.0;
     frame.mouseDocX = docX;
     frame.mouseDocY = docY;
-    frame.mouseButtonMask = buttons;
+    frame.mouseButtonMask = leftHeld ? 1 : 0;
     return frame;
   };
 
-  // Click to select #target, apply a semantic style edit, then drag #target and settle at 60 Hz
-  // so the background render worker finishes cleanly between phases under sanitizers.
-  for (std::uint64_t i = 0; i <= 26; ++i) {
-    double docX = 50.0;
-    double docY = 50.0;
-    int buttons = 0;
-    if (i == 6) {
-      buttons = 1;
-    } else if (i >= 18 && i <= 21) {
-      buttons = 1;
-      if (i >= 20) {
-        docX = 80.0;
-        docY = 65.0;
-      }
-    } else if (i >= 22) {
-      docX = 80.0;
-      docY = 65.0;
-    }
-
-    repro::ReproFrame frame = makeFrame(i, docX, docY, buttons);
-    if (i == 6 || i == 18) {
-      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
-    } else if (i == 7 || i == 22) {
-      frame.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
-    } else if (i == 12) {
-      frame.actions.push_back({.kind = repro::ReproAction::Kind::SetStyleProperty,
-                               .propertyName = "fill",
-                               .propertyValue = "#00ff00"});
-    }
-    replay.frames.push_back(std::move(frame));
-  }
+  // INVARIANT: The idle frame starts a render before the press. The short timeline lets the
+  // worker-delay seam force a cancellation handoff without waiting for idle padding frames.
+  addFrame(50.0, 50.0, /*leftHeld=*/false);
+  addFrame(50.0, 50.0, /*leftHeld=*/true)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  addFrame(50.0, 50.0, /*leftHeld=*/false)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+  addFrame(50.0, 50.0, /*leftHeld=*/false)
+      .actions.push_back({.kind = repro::ReproAction::Kind::SetStyleProperty,
+                          .propertyName = "fill",
+                          .propertyValue = "#00ff00"});
+  addFrame(50.0, 50.0, /*leftHeld=*/true)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+  addFrame(80.0, 65.0, /*leftHeld=*/true);
+  addFrame(80.0, 65.0, /*leftHeld=*/false)
+      .events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+  addFrame(80.0, 65.0, /*leftHeld=*/false);
   ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
 
   EditorControlSession session;
+  RenderWorker& worker = EditorControlSessionTestAccess::renderWorker(session);
+  // INVARIANT: Keep even a completed result pending through the first 60 Hz input interval
+  // so a descheduled test thread cannot miss the cancellation path.
+  if (worker.mode() == RenderThreadMode::Dedicated) {
+    worker.setReplayResultHoldFramesForTesting(32);
+  }
+  worker.setReplayRenderDelayForTesting(std::chrono::milliseconds(100));
+  worker.setReplayRenderDelayIgnoresCancellationForTesting(true);
   const ToolCallResult result =
       session.handleToolCall("replay_rnr", json{{"rnr_path", rnrPath.string()},
                                                 {"simulate_editor_shell_frame_loop", true},
-                                                {"include_frame_results", false}});
+                                                {"max_frame_results", 7},
+                                                {"stop_after_mouse_ups", 2}});
   ASSERT_FALSE(result.isError) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("left_mouse_down_count"), 2) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("mouse_up_count"), 2) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("stopped_early"), true) << result.body.dump(2);
+  EXPECT_EQ(result.body.at("processed_frame_count"), 7) << result.body.dump(2);
+  const json& frames = result.body.at("frames");
+  ASSERT_THAT(frames, ::testing::SizeIs(7)) << result.body.dump(2);
+  EXPECT_EQ(frames.at(0).at("pre_input_render_requested"), true);
+  ASSERT_TRUE(frames.at(1).at("pending_click").is_object()) << frames.at(1).dump(2);
+  EXPECT_EQ(frames.at(1).at("pending_click").at("dispatched"), true);
+  EXPECT_EQ(frames.at(1).at("cancelled_render_for_pending_click"),
+            worker.mode() == RenderThreadMode::Dedicated)
+      << result.body.dump(2);
+  EXPECT_EQ(frames.at(3).at("had_action"), true) << result.body.dump(2);
   ASSERT_TRUE(result.body.at("final_selection").is_object()) << result.body.dump(2);
   EXPECT_EQ(result.body.at("final_selection").value("id", ""), "target") << result.body.dump(2);
 
-  // replay_rnr must have already waited for the worker and drained all writebacks before returning.
+  // INVARIANT: A successful replay leaves no drag writebacks for the next tool call.
   EditorApp& app = EditorControlSessionTestAccess::app(session);
   EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
 
@@ -3121,7 +3099,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   EXPECT_THAT(targetTag, ::testing::HasSubstr(R"svg(transform="translate(30, 15)")svg"))
       << afterReplay.dump(2);
 
-  // Undoing the drag writeback must remove transform while preserving the earlier style edit.
+  // INVARIANT: Drag undo must preserve the preceding style edit.
   const ToolCallResult undo =
       session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
   ASSERT_FALSE(undo.isError) << undo.body.dump(2);
@@ -3133,8 +3111,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
       << afterUndo.dump(2);
 }
 
-// Content hashes are plain hex digits whatever the global C++ locale is; a grouping locale would
-// otherwise put separators between them.
+// INVARIANT: Locale digit grouping must never change a recorded content hash.
 TEST(EditorControlSessionInternalTest, ContentHashesIgnoreTheGlobalLocale) {
   svg::RendererBitmap bitmap;
   bitmap.dimensions = Vector2i(1, 1);
@@ -3144,7 +3121,7 @@ TEST(EditorControlSessionInternalTest, ContentHashesIgnoreTheGlobalLocale) {
   ASSERT_THAT(expectedBitmapHash, ::testing::Optional(::testing::MatchesRegex("0x[0-9a-f]{16}")));
 
   const ScopedCommaDecimalGlobalLocale locale;
-  // FNV-1a 64 of the empty string is its offset basis.
+  // INVARIANT: FNV-1a's empty-input hash is its offset basis.
   EXPECT_EQ(ReproContentHash(""), "fnv1a64:cbf29ce484222325");
   EXPECT_THAT(BitmapContentHash(bitmap), ::testing::Optional(::testing::Eq(*expectedBitmapHash)));
 }
@@ -3154,7 +3131,6 @@ TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLi
   opts.allowFilesystemIo = false;
   EditorControlSession session(opts);
 
-  // 1. JSON-lines framing (MCP stdio spec).
   const std::string jsonLinesIn =
       R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})"
       "\n"
@@ -3177,7 +3153,7 @@ TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLi
   EXPECT_EQ(initResp.at("result").at("serverInfo").at("version"), "0.9.0");
   ASSERT_EQ(listResp.at("result").at("tools").size(), 5u);
 
-  // 2. Content-Length framing (legacy LSP-style).
+  // INVARIANT: Preserve Content-Length framing for existing clients.
   const std::string pingBody = R"({"jsonrpc":"2.0","id":3,"method":"ping"})";
   const std::string clIn =
       "Content-Length: " + std::to_string(pingBody.size()) + "\r\n\r\n" + pingBody;
@@ -3187,7 +3163,6 @@ TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLi
   EXPECT_THAT(outCl.str(), ::testing::StartsWith("Content-Length: "));
   EXPECT_THAT(outCl.str(), ::testing::HasSubstr(R"("id":3)"));
 
-  // 3. Excessive JSON nesting depth rejected safely.
   std::string deep(80, '[');
   deep += std::string(80, ']');
   std::istringstream inDeep(deep + "\n");
@@ -3197,7 +3172,7 @@ TEST(EditorControlMcpProtocolTest, SupportsJsonLinesAndContentLengthFramingAndLi
 TEST(EditorControlMcpProtocolTest, DefersSessionConstructionUntilToolCall) {
   std::optional<EditorControlSession> session;
 
-  // Immediate EOF, initialize, ping, and tools/list must not construct an EditorControlSession.
+  // INVARIANT: Metadata-only traffic must not start a renderer session.
   const std::string metadataIn =
       R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}})"
       "\n"
@@ -3210,7 +3185,6 @@ TEST(EditorControlMcpProtocolTest, DefersSessionConstructionUntilToolCall) {
   ProcessMcpStream(inMeta, outMeta, session, McpServerConfig{.profile = ToolProfile::Agent});
   EXPECT_FALSE(session.has_value());
 
-  // A tools/call request lazily constructs the session and serves the call.
   const std::string toolCallIn =
       R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"inspect","arguments":{"op":"cleanliness"}}})"
       "\n";
@@ -3241,7 +3215,6 @@ TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
   EXPECT_EQ(clean.body.value("named_group_count", 0), 1);
   EXPECT_EQ(clean.body.value("embedded_raster_count", 1), 0);
 
-  // Revision conflict must fail closed.
   const ToolCallResult conflict = session.handleToolCall(
       "mutate", json{{"expected_source_revision", rev0 + 99},
                      {"ops", json::array({{{"op", "set_attrs"},
@@ -3249,14 +3222,13 @@ TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
                                            {"attrs", {{"fill", "#000000"}}}}})}});
   EXPECT_TRUE(conflict.isError);
 
-  // Unsafe onclick attribute must fail closed and roll back cleanly.
+  // INVARIANT: Reject an event handler without partially modifying the document.
   const ToolCallResult unsafe = session.handleToolCall(
       "mutate", json{{"ops", json::array({{{"op", "set_attrs"},
                                            {"selector", "#plate"},
                                            {"attrs", {{"onclick", "alert(1)"}}}}})}});
   EXPECT_TRUE(unsafe.isError);
 
-  // Pathfinder subtract_front (bore punched out of plate) + id assignment.
   const ToolCallResult punched = session.handleToolCall(
       "mutate", json{{"expected_source_revision", rev0},
                      {"label", "Punch center bore"},
@@ -3271,7 +3243,6 @@ TEST(EditorControlAgentToolsTest, DocumentInspectMutatePathfinderAndUndo) {
   ASSERT_FALSE(foundFlange.isError) << foundFlange.body.dump(2);
   EXPECT_EQ(foundFlange.body.value("match_count", 0), 1);
 
-  // Single undo restores the original unpunched plate + bore.
   const ToolCallResult undone =
       session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}});
   ASSERT_FALSE(undone.isError) << undone.body.dump(2);
@@ -3334,7 +3305,6 @@ TEST(EditorControlAgentToolsTest, AnimateRigBoneSolveIkKeyframesAndMultiFrameRen
   ASSERT_FALSE(bone2.isError) << bone2.body.dump(2);
   const std::string bone2Id = bone2.body.at("bone_id").get<std::string>();
 
-  // Solve 2-bone IK at frame 24 (t = 1.0s) to raise the arm upward.
   const ToolCallResult ik = session.handleToolCall("animate", json{{"op", "pose_ik"},
                                                                    {"bone_selector", "#" + bone2Id},
                                                                    {"frame", 24},
@@ -3343,7 +3313,6 @@ TEST(EditorControlAgentToolsTest, AnimateRigBoneSolveIkKeyframesAndMultiFrameRen
   ASSERT_FALSE(ik.isError) << ik.body.dump(2);
   EXPECT_EQ(ik.body.at("bone_angles_deg").size(), 2u);
 
-  // Render two timestamps (t=0s rest, t=1s waved) and verify distinct pixel hashes.
   const ToolCallResult strip = session.handleToolCall(
       "render", json{{"times_seconds", json::array({0.0, 1.0})}, {"include_image", false}});
   ASSERT_FALSE(strip.isError) << strip.body.dump(2);
@@ -3378,7 +3347,6 @@ TEST(EditorControlAgentToolsTest, RenderPixelmatchDiffAttributesWorstTileContrib
                                                   {"include_image", false}})
                    .isError);
 
-  // Now mutate #badge to the wrong color and compare against ref.png.
   ASSERT_FALSE(session
                    .handleToolCall("mutate",
                                    json{{"ops", json::array({{{"op", "set_attrs"},
@@ -3406,7 +3374,6 @@ TEST(EditorControlAgentToolsTest, RenderPixelmatchDiffAttributesWorstTileContrib
   }
   EXPECT_TRUE(foundBadge) << worst.dump(2);
 
-  // Verify allowFilesystemIo=false refuses file writes/reads.
   EditorControlSessionOptions restrictedOpts;
   restrictedOpts.allowFilesystemIo = false;
   EditorControlSession restricted(restrictedOpts);
