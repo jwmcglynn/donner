@@ -8886,4 +8886,79 @@ TEST(CompositorGoldenTestStandalone, AffineDragWritebackAcrossHitTestRerasterize
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(CompositorGoldenTest, CpuCompositorTextRedrawnIntoTileOverContentMatchesFullRender) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="128" height="96" viewBox="0 0 128 96">
+      <defs>
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
+          <rect width="128" height="96" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="128" height="96" fill="#d8c8b8"/>
+      <g mask="url(#m)">
+        <path id="target" d="M 8 60 L 120 40" fill="none" stroke="#664422" stroke-width="2"/>
+      </g>
+      <text id="label" font-size="14" fill="#184888">
+        <textPath href="#target">Along the line</textPath>
+      </text>
+    </svg>
+  )svg";
+
+  SVGDocument document = parseDocument(kSvg);
+  document.setCanvasSize(128, 96);
+  const RenderViewport viewport{Vector2d(128, 96)};
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport);
+
+  // Edit the path so the text's tile is redrawn over the background and stroked path.
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  target->setAttribute("d", "M 8 44 L 120 64");
+  compositor.renderFrame(viewport);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+  editor::tests::CompareBitmapToBitmap(composited, reference,
+                                       "cpu_compositor_text_tile_over_content",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(CompositorGoldenTest, CpuCompositorTranslucentMarkerPathMatchesFullRender) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+      <defs>
+        <marker id="mk" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12"
+                refY="12" overflow="visible">
+          <circle cx="12" cy="12" r="10" fill="#c60"/>
+        </marker>
+      </defs>
+      <rect width="96" height="96" fill="#d8c8b8"/>
+      <path id="marked" d="M 20 60 L 76 60" stroke="#333" stroke-width="2" fill="none"
+            marker-start="url(#mk)" marker-end="url(#mk)" opacity="0.5"/>
+      <rect x="8" y="8" width="20" height="20" fill="#06c"/>
+    </svg>
+  )svg";
+
+  SVGDocument document = parseDocument(kSvg);
+  document.setCanvasSize(96, 96);
+  const RenderViewport viewport{Vector2d(96, 96)};
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport);
+  compositor.renderFrame(viewport);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport, Transform2d());
+  const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+  editor::tests::CompareBitmapToBitmap(composited, reference,
+                                       "cpu_compositor_translucent_marker_path",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace donner::svg::compositor

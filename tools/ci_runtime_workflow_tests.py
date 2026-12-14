@@ -93,7 +93,6 @@ EDITOR_WASM_SCRIPT_STEPS = (
     ("Prove the package's resolved module graph",
      'tools/ci/editor_wasm_lane.sh prove-lockfile "$RUNNER_TEMP/editor-wasm-module.lock"'),
     ("Stage package for handoff", "python3 tools/ci/editor_wasm_stage.py package"),
-    ("Run quarantined Firefox cases", "tools/ci/editor_wasm_lane.sh quarantine"),
     ("Stage immutable Geode deployment candidate",
      "python3 tools/ci/editor_wasm_stage.py candidate"),
     ("Record deployment candidate digest", "python3 tools/ci/editor_wasm_stage.py record-digest"),
@@ -691,30 +690,26 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
         for rule_file in ("build_defs/rules.bzl", "build_defs/ci_darwin.bzl"):
             self.assertNotIn("DONNER_BROWSER_STALL_DIAGNOSTICS", _repository_text(rule_file))
 
-    def test_quarantine_report_lane_is_enabled_only_by_the_scheduled_editor_wasm_run(self):
-        # The report-only lane lifts the Firefox quarantine of #1634 and never fails its job.
-        # Only the nightly Editor WASM run may enable it: pull request and push runs keep the
-        # quarantine, so a quarantined case can neither block a merge nor turn main red.
+    def test_no_quarantine_report_lane_remains_in_editor_wasm_workflow(self):
         resolver = runfiles.Create()
         workflows = Path(resolver.Rlocation("donner/.github/workflows/main.yml")).parent
         editor = self.editor_wasm
-        gate = self._step_body(editor, "Run quarantined Firefox cases")
-        self.assertIn("github.event_name == 'schedule'", gate)
-        self.assertIn("steps.wasm_graph.outcome == 'success' || steps.wasm_graph.outcome == 'failure'", gate)
-        self.assertIn("continue-on-error: true", gate)
-        self.assertIn("run: tools/ci/editor_wasm_lane.sh quarantine", gate)
-        for name in ("Collect quarantine evidence", "Summarize quarantined cases", "Upload quarantined case evidence"):
-            self.assertIn("github.event_name == 'schedule'", self._step_body(editor, name))
-        summary = self._step_body(editor, "Summarize quarantined cases")
-        self.assertIn('|| echo "::warning::Could not summarize the quarantined cases"', summary)
-        self.assertIn("if-no-files-found: warn",
-                      self._step_body(editor, "Upload quarantined case evidence"))
-        others = [path for path in sorted(workflows.glob("*.y*ml"))
-                  if path.name != "editor_wasm.yml"]
-        self.assertGreater(len(others), 5)
+        for retired in (
+            "Run quarantined Firefox cases",
+            "Collect quarantine evidence",
+            "Summarize quarantined cases",
+            "Upload quarantined case evidence",
+            "editor_wasm_lane.sh quarantine",
+            "firefox-quarantine-report",
+            "quarantine-report-summary.mjs",
+            "DONNER_BROWSER_QUARANTINE_REPORT",
+        ):
+            self.assertNotIn(retired, editor)
+        all_workflows = sorted(workflows.glob("*.y*ml"))
+        self.assertGreater(len(all_workflows), 5)
         actions = sorted((workflows.parent / "actions").glob("*/action.y*ml"))
         self.assertGreater(len(actions), 3)
-        for path in others + actions:
+        for path in all_workflows + actions:
             self.assertNotIn("DONNER_BROWSER_QUARANTINE_REPORT", path.read_text(encoding="utf-8"),
                              path.name)
         self.assertNotIn("DONNER_BROWSER_QUARANTINE_REPORT", self.bazelrc)
@@ -2087,8 +2082,8 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
                 "run: tools/ci/editor_wasm_lane.sh build",
                 "run: bazelisk test //tools/ci:editor_wasm_audits", 1),
             "second command": workflow.replace(
-                "        run: tools/ci/editor_wasm_lane.sh quarantine\n",
-                "        run: tools/ci/editor_wasm_lane.sh quarantine\n"
+                "        run: tools/ci/editor_wasm_lane.sh build\n",
+                "        run: tools/ci/editor_wasm_lane.sh build\n"
                 "        run: tools/ci/editor_wasm_lane.sh prefetch\n", 1),
             "proof and staging swapped": workflow.replace(
                 "run: " + prove, "run: python3 tools/ci/editor_wasm_stage.py package", 1).replace(

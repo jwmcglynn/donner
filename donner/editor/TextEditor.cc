@@ -794,10 +794,38 @@ void TextEditor::handleMouseInputs() {
 
 namespace {
 
-bool LineRangeContains(const std::vector<LineRange>& ranges, int lineNo) {
-  return std::ranges::any_of(ranges, [lineNo](const LineRange& range) {
-    return lineNo >= range.startLine && lineNo < range.endLine;
+void NormalizeLineRanges(std::vector<LineRange>* ranges) {
+  std::erase_if(*ranges, [](const LineRange& range) { return range.endLine <= range.startLine; });
+  donner::CompactSort(ranges->begin(), ranges->end(), [](const LineRange& a, const LineRange& b) {
+    return a.startLine != b.startLine ? a.startLine < b.startLine : a.endLine < b.endLine;
   });
+
+  std::vector<LineRange> merged;
+  merged.reserve(ranges->size());
+  for (const LineRange& range : *ranges) {
+    if (merged.empty() || range.startLine > merged.back().endLine) {
+      merged.push_back(range);
+    } else {
+      merged.back().endLine = std::max(merged.back().endLine, range.endLine);
+    }
+  }
+  *ranges = std::move(merged);
+}
+
+const LineRange* FindLineRangeContaining(const std::vector<LineRange>& ranges, int lineNo) {
+  const auto it =
+      std::upper_bound(ranges.begin(), ranges.end(), lineNo,
+                       [](int line, const LineRange& range) { return line < range.startLine; });
+  if (it == ranges.begin()) {
+    return nullptr;
+  }
+
+  const LineRange& candidate = *std::prev(it);
+  return lineNo < candidate.endLine ? &candidate : nullptr;
+}
+
+bool LineRangeContains(const std::vector<LineRange>& ranges, int lineNo) {
+  return FindLineRangeContaining(ranges, lineNo) != nullptr;
 }
 
 bool FocusPartitionsEqual(const FocusPartition& lhs, const FocusPartition& rhs) {
@@ -845,18 +873,19 @@ std::optional<LineRange> TextEditor::focusHiddenRangeForLine(int lineNo) const {
     return std::nullopt;
   }
 
-  const auto it = std::ranges::find_if(focusPartition_.hidden, [lineNo](const LineRange& range) {
-    return lineNo >= range.startLine && lineNo < range.endLine;
-  });
-  if (it == focusPartition_.hidden.end()) {
-    return std::nullopt;
+  if (const LineRange* range = FindLineRangeContaining(focusPartition_.hidden, lineNo)) {
+    return *range;
   }
-
-  return *it;
+  return std::nullopt;
 }
 
 bool TextEditor::isFocusHiddenRangeExpanded(LineRange range) const {
-  return std::ranges::find(expandedFocusHiddenRanges_, range) != expandedFocusHiddenRanges_.end();
+  if (range.endLine <= range.startLine) {
+    return false;
+  }
+
+  const LineRange* covering = FindLineRangeContaining(expandedFocusHiddenRanges_, range.startLine);
+  return covering != nullptr && range.endLine <= covering->endLine;
 }
 
 void TextEditor::expandFocusHiddenRange(LineRange range) {
@@ -864,7 +893,25 @@ void TextEditor::expandFocusHiddenRange(LineRange range) {
     return;
   }
 
-  expandedFocusHiddenRanges_.push_back(range);
+  auto it = std::lower_bound(expandedFocusHiddenRanges_.begin(), expandedFocusHiddenRanges_.end(),
+                             range, [](const LineRange& lhs, const LineRange& rhs) {
+                               return lhs.startLine != rhs.startLine ? lhs.startLine < rhs.startLine
+                                                                     : lhs.endLine < rhs.endLine;
+                             });
+  it = expandedFocusHiddenRanges_.insert(it, range);
+  if (it != expandedFocusHiddenRanges_.begin()) {
+    auto prev = std::prev(it);
+    if (prev->endLine >= it->startLine) {
+      prev->endLine = std::max(prev->endLine, it->endLine);
+      it = expandedFocusHiddenRanges_.erase(it);
+      it = prev;
+    }
+  }
+  auto next = std::next(it);
+  while (next != expandedFocusHiddenRanges_.end() && it->endLine >= next->startLine) {
+    it->endLine = std::max(it->endLine, next->endLine);
+    next = expandedFocusHiddenRanges_.erase(next);
+  }
   visualLayoutMaxColumns_ = 0;
 }
 
@@ -973,6 +1020,38 @@ void TextEditor::updateSourceGutterDragInput() {
   io.WantCaptureMouse = true;
 }
 
+namespace {
+
+std::optional<LineRange> AdvanceUnexpandedHiddenRange(const std::vector<LineRange>& hiddenRanges,
+                                                      const std::vector<LineRange>& expandedRanges,
+                                                      int lineNo, std::size_t& hiddenCursor,
+                                                      std::size_t& expandedCursor) {
+  while (hiddenCursor < hiddenRanges.size() && hiddenRanges[hiddenCursor].endLine <= lineNo) {
+    ++hiddenCursor;
+  }
+  if (hiddenCursor >= hiddenRanges.size() || lineNo < hiddenRanges[hiddenCursor].startLine) {
+    return std::nullopt;
+  }
+
+  const LineRange hiddenRange = hiddenRanges[hiddenCursor];
+  while (expandedCursor < expandedRanges.size() &&
+         expandedRanges[expandedCursor].endLine <= lineNo) {
+    ++expandedCursor;
+  }
+  if (expandedCursor < expandedRanges.size() &&
+      expandedRanges[expandedCursor].startLine <= lineNo) {
+    return std::nullopt;
+  }
+
+  const int unexpandedEnd =
+      expandedCursor < expandedRanges.size()
+          ? std::min(hiddenRange.endLine, expandedRanges[expandedCursor].startLine)
+          : hiddenRange.endLine;
+  return LineRange{.startLine = lineNo, .endLine = unexpandedEnd};
+}
+
+}  // namespace
+
 void TextEditor::rebuildVisualLines(const ImVec2& contentSize) {
   const int maxColumns =
       std::max(12, static_cast<int>((contentSize.x - textStart_ - 12.0f) / charAdvance_.x));
@@ -983,9 +1062,13 @@ void TextEditor::rebuildVisualLines(const ImVec2& contentSize) {
   ++visualLayoutBuildCount_;
   visualLayoutMaxColumns_ = maxColumns;
   visualLines_.clear();
+  std::size_t hiddenCursor = 0;
+  std::size_t expandedCursor = 0;
   for (int lineNo = 0; lineNo < text_.getTotalLines(); ++lineNo) {
-    if (std::optional<LineRange> hiddenRange = focusHiddenRangeForLine(lineNo)) {
-      if (!isFocusHiddenRangeExpanded(*hiddenRange)) {
+    if (focusPartitionActive_) {
+      if (const std::optional<LineRange> hiddenRange =
+              AdvanceUnexpandedHiddenRange(focusPartition_.hidden, expandedFocusHiddenRanges_,
+                                           lineNo, hiddenCursor, expandedCursor)) {
         visualLines_.push_back(VisualLine{
             .lineNo = hiddenRange->startLine,
             .focusHiddenPlaceholder = true,
@@ -994,10 +1077,6 @@ void TextEditor::rebuildVisualLines(const ImVec2& contentSize) {
         lineNo = hiddenRange->endLine - 1;
         continue;
       }
-    }
-
-    if (isLineHiddenByFocus(lineNo)) {
-      continue;
     }
 
     const Line& line = text_.getLineGlyphs(lineNo);
@@ -2078,7 +2157,7 @@ void TextEditor::remapFocusMetadataForSourceEdit(const SourceEditIntent& intent)
     for (LineRange& range : *ranges) {
       range = MapLineRangeForEdit(range, intent, totalLines);
     }
-    std::erase_if(*ranges, [](const LineRange& range) { return range.endLine <= range.startLine; });
+    NormalizeLineRanges(ranges);
   };
 
   remapRanges(&focusPartition_.fullColor);
@@ -2863,14 +2942,20 @@ void TextEditor::setSourceFocusPartition(FocusPartition partition) {
 }
 
 void TextEditor::setFocusPartition(const FocusPartition& partition) {
-  if (!FocusPartitionsEqual(focusPartition_, partition)) {
+  FocusPartition normalized = partition;
+  NormalizeLineRanges(&normalized.fullColor);
+  NormalizeLineRanges(&normalized.referenceColor);
+  NormalizeLineRanges(&normalized.dimmed);
+  NormalizeLineRanges(&normalized.hidden);
+
+  if (!FocusPartitionsEqual(focusPartition_, normalized)) {
     visualLayoutMaxColumns_ = 0;
     expandedFocusHiddenRanges_.clear();
-    resetReferenceRopesForPartition(partition);
+    resetReferenceRopesForPartition(normalized);
   }
 
-  focusPartition_ = partition;
-  focusPartitionActive_ = !partition.empty();
+  focusPartition_ = std::move(normalized);
+  focusPartitionActive_ = !focusPartition_.empty();
 }
 
 bool TextEditor::setHoverSourceRanges(std::vector<SourceByteRange> ranges) {

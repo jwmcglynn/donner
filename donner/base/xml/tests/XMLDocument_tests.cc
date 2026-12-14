@@ -5761,4 +5761,47 @@ TEST_F(XMLDocumentTests, OpeningTagLocalAttributeOverflowRejectsBeforeSourceComm
   EXPECT_THAT(doc.root().firstChild()->getAttribute("b"), Optional(Eq("2")));
 }
 
+TEST_F(XMLDocumentTests, RemoveNodesBatchesRemovalsAndDeduplicatesAncestors) {
+  XMLDocument doc = ParseDocument("<svg><a/><g><child/></g><b/><c/></svg>");
+  const XMLNode svg = *doc.root().firstChild();
+  const XMLNode a = *svg.firstChild();
+  const XMLNode g = *a.nextSibling();
+  const XMLNode child = *g.firstChild();
+  const XMLNode b = *g.nextSibling();
+  const XMLNode c = *b.nextSibling();
+
+  const std::uint64_t versionBefore = doc.sourceVersion();
+  const std::size_t anchorsBefore = doc.sourceStore()->resourceStats().liveAnchorCount;
+
+  // Include root (filtered), duplicate `b` (filtered), and `child` covered by `g` (filtered).
+  const std::vector<XMLNode> toRemove = {doc.root(), b, child, g, b};
+  const ApplySourceEditResult result = doc.removeNodes(toRemove);
+
+  ASSERT_TRUE(result.applied);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_EQ(doc.source(), "<svg><a/><c/></svg>");
+  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
+  EXPECT_EQ(doc.sourceStore()->resourceStats().lastAnchorUpdateWork, anchorsBefore);
+  EXPECT_EQ(result.sourceDeltas.size(), 2u);
+  EXPECT_EQ(result.mutations.size(), 2u);
+
+  EXPECT_THAT(g.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(b.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(g.getNodeLocation(), Eq(std::nullopt));
+  EXPECT_THAT(child.getNodeLocation(), Eq(std::nullopt));
+  EXPECT_THAT(b.getNodeLocation(), Eq(std::nullopt));
+  EXPECT_THAT(svg.firstChild(), Optional(Eq(a)));
+  EXPECT_THAT(a.nextSibling(), Optional(Eq(c)));
+  EXPECT_THAT(c.nextSibling(), Eq(std::nullopt));
+
+  // Passing an already-detached node or a descendant of a detached subtree alongside an attached
+  // node skips the detached entries and still removes the attached node cleanly.
+  const ApplySourceEditResult detachedBatch = doc.removeNodes(std::vector<XMLNode>{b, child, a});
+  ASSERT_TRUE(detachedBatch.applied);
+  EXPECT_THAT(detachedBatch.diagnostic, Eq(std::nullopt));
+  EXPECT_EQ(doc.source(), "<svg><c/></svg>");
+  EXPECT_THAT(a.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(svg.firstChild(), Optional(Eq(c)));
+}
+
 }  // namespace donner::xml

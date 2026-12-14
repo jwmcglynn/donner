@@ -1,11 +1,15 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <optional>
+#include <string_view>
+#include <vector>
 
 #include "donner/base/Utils.h"
 #include "donner/base/element/ElementLike.h"
 #include "donner/css/WqName.h"
+#include "donner/css/selectors/SelectorMatchOptions.h"
 
 namespace donner::css {
 
@@ -105,34 +109,21 @@ struct AttributeSelector {
    * Returns true if the provided element matches this selector.
    *
    * @param element The element to check.
+   * @param traversalBudget Optional shared selector-work budget for bounded text inspection.
    */
   template <ElementLike T>
-  bool matches(const T& element) const {
-    if (name.name.namespacePrefix != "*") {
-      const std::optional<RcString> maybeValue = element.getAttribute(name.name);
-      if (!maybeValue) {
-        return false;
-      }
+  bool matches(const T& element, SelectorTraversalBudget* traversalBudget = nullptr) const {
+    if (name.name.namespacePrefix == "*") {
+      return matchesWildcardAttribute(element, traversalBudget);
+    }
 
-      // If there's no additional condition, the attribute existing constitutes a match.
-      return !matcher || valueMatches(matcher.value(), maybeValue.value());
-    } else {
-      // Wildcard may return multiple matches.
-      const SmallVector<xml::XMLQualifiedNameRef, 1> attributes =
-          element.findMatchingAttributes(name.name);
-
-      for (const auto& attributeName : attributes) {
-        const std::optional<RcString> maybeValue = element.getAttribute(attributeName);
-        assert(maybeValue.has_value() && "Element should exist from findMatchingAttributes");
-
-        // If there's no additional condition, the attribute existing constitutes a match.
-        if (!matcher || valueMatches(matcher.value(), maybeValue.value())) {
-          return true;
-        }
-      }
-
+    const std::optional<RcString> maybeValue = element.getAttribute(name.name);
+    if (!maybeValue) {
       return false;
     }
+
+    // If there's no additional condition, the attribute existing constitutes a match.
+    return !matcher || valueMatches(matcher.value(), maybeValue.value(), traversalBudget);
   }
 
   /// Ostream output operator, which outputs a debug string, e.g.
@@ -150,66 +141,157 @@ struct AttributeSelector {
   }
 
 private:
+  template <ElementLike T>
+  bool matchesWildcardAttribute(const T& element, SelectorTraversalBudget* traversalBudget) const {
+    const SmallVector<xml::XMLQualifiedNameRef, 1> attributes =
+        element.findMatchingAttributes(name.name);
+
+    for (const auto& attributeName : attributes) {
+      if (traversalBudget != nullptr && !traversalBudget->consume()) {
+        return false;
+      }
+      const std::optional<RcString> maybeValue = element.getAttribute(attributeName);
+      assert(maybeValue.has_value() && "Element should exist from findMatchingAttributes");
+
+      // If there's no additional condition, the attribute existing constitutes a match.
+      if (!matcher || valueMatches(matcher.value(), maybeValue.value(), traversalBudget)) {
+        return true;
+      }
+      if (traversalBudget != nullptr && traversalBudget->rejected()) {
+        return false;
+      }
+    }
+
+    return false;
+  }
+
+  static bool tokenEquals(std::string_view token, const Matcher& m) {
+    return m.caseInsensitive ? StringUtils::Equals<StringComparison::IgnoreCase>(token, m.value)
+                             : token == m.value;
+  }
+
+  static bool includesMatches(const Matcher& m, const RcString& value,
+                              SelectorTraversalBudget* traversalBudget) {
+    return details::MatchesWhitespaceTokenBudgeted(
+        std::string_view(value), traversalBudget,
+        [&m](std::string_view token) { return tokenEquals(token, m); });
+  }
+
+  static bool dashMatches(const Matcher& m, const RcString& value,
+                          SelectorTraversalBudget* traversalBudget) {
+    if (value.size() < m.value.size()) {
+      return false;
+    }
+    if (traversalBudget != nullptr &&
+        !traversalBudget->consumeTextBytes(std::min(value.size(), m.value.size() + 1))) {
+      return false;
+    }
+    if (m.caseInsensitive) {
+      return value.equalsIgnoreCase(m.value) ||
+             StringUtils::StartsWith<StringComparison::IgnoreCase>(value, m.value + "-");
+    }
+    return value == m.value || StringUtils::StartsWith(value, m.value + "-");
+  }
+
+  static bool prefixMatches(const Matcher& m, const RcString& value,
+                            SelectorTraversalBudget* traversalBudget) {
+    if (value.size() < m.value.size() ||
+        (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
+      return false;
+    }
+    return m.caseInsensitive ? StringUtils::StartsWith<StringComparison::IgnoreCase>(value, m.value)
+                             : StringUtils::StartsWith(value, m.value);
+  }
+
+  static bool suffixMatches(const Matcher& m, const RcString& value,
+                            SelectorTraversalBudget* traversalBudget) {
+    if (value.size() < m.value.size() ||
+        (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
+      return false;
+    }
+    return m.caseInsensitive ? StringUtils::EndsWith<StringComparison::IgnoreCase>(value, m.value)
+                             : StringUtils::EndsWith(value, m.value);
+  }
+
+  static char toLowerAscii(char ch) {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+  }
+
+  static std::vector<std::size_t> buildCaseInsensitivePrefixTable(std::string_view needle) {
+    std::vector<std::size_t> lps(needle.size(), 0);
+    std::size_t matched = 0;
+    for (std::size_t i = 1; i < needle.size(); ++i) {
+      const char ch = toLowerAscii(needle[i]);
+      while (matched > 0 && toLowerAscii(needle[matched]) != ch) {
+        matched = lps[matched - 1];
+      }
+      if (toLowerAscii(needle[matched]) == ch) {
+        ++matched;
+      }
+      lps[i] = matched;
+    }
+    return lps;
+  }
+
+  static bool containsIgnoreCaseLinear(std::string_view haystack, std::string_view needle) {
+    if (needle.empty()) {
+      return true;
+    }
+    const std::vector<std::size_t> lps = buildCaseInsensitivePrefixTable(needle);
+    std::size_t matched = 0;
+    for (const char raw : haystack) {
+      const char ch = toLowerAscii(raw);
+      while (matched > 0 && toLowerAscii(needle[matched]) != ch) {
+        matched = lps[matched - 1];
+      }
+      if (toLowerAscii(needle[matched]) == ch) {
+        ++matched;
+        if (matched == needle.size()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static bool substringMatches(const Matcher& m, const RcString& value,
+                               SelectorTraversalBudget* traversalBudget) {
+    if (m.value.size() > value.size() ||
+        (traversalBudget != nullptr &&
+         !traversalBudget->consumeTextBytes(value.size() + m.value.size()))) {
+      return false;
+    }
+    if (m.caseInsensitive) {
+      return containsIgnoreCaseLinear(value, m.value);
+    }
+    return StringUtils::Contains(value, m.value);
+  }
+
+  static bool eqMatches(const Matcher& m, const RcString& value,
+                        SelectorTraversalBudget* traversalBudget) {
+    if (value.size() != m.value.size() ||
+        (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(value.size()))) {
+      return false;
+    }
+    return m.caseInsensitive ? value.equalsIgnoreCase(m.value) : value == m.value;
+  }
+
   /**
    * Returns true if the provided attribute value matches the given matcher.
    *
    * @param m The attribute matcher, which includes the operator and value to match against.
-   * @param value Curent attribute value to check.
+   * @param value Current attribute value to check.
+   * @param traversalBudget Optional shared selector-work budget for bounded text inspection.
    */
-  static bool valueMatches(const Matcher& m, const RcString& value) {
+  static bool valueMatches(const Matcher& m, const RcString& value,
+                           SelectorTraversalBudget* traversalBudget = nullptr) {
     switch (m.op) {
-      case AttrMatcher::Includes:
-        // Returns true if attribute value is a whitespace-separated list of values, and one of
-        // them exactly matches the matcher value.
-        for (auto&& str : StringUtils::SplitAsciiWhitespace(value)) {
-          if (m.caseInsensitive) {
-            if (StringUtils::Equals<StringComparison::IgnoreCase>(str, m.value)) {
-              return true;
-            }
-          } else {
-            if (str == m.value) {
-              return true;
-            }
-          }
-        }
-        break;
-      case AttrMatcher::DashMatch:
-        // Matches if the attribute exactly matches, or matches the start of the value plus a
-        // hyphen. For example, "foo" matches "foo" and "foo-bar", but not "foobar".
-        if (m.caseInsensitive) {
-          return value.equalsIgnoreCase(m.value) ||
-                 StringUtils::StartsWith<StringComparison::IgnoreCase>(value, m.value + "-");
-        } else {
-          return value == m.value || StringUtils::StartsWith(value, m.value + "-");
-        }
-        break;
-      case AttrMatcher::PrefixMatch:
-        if (m.caseInsensitive) {
-          return StringUtils::StartsWith<StringComparison::IgnoreCase>(value, m.value);
-        } else {
-          return StringUtils::StartsWith(value, m.value);
-        }
-        break;
-      case AttrMatcher::SuffixMatch:
-        if (m.caseInsensitive) {
-          return StringUtils::EndsWith<StringComparison::IgnoreCase>(value, m.value);
-        } else {
-          return StringUtils::EndsWith(value, m.value);
-        }
-        break;
-      case AttrMatcher::SubstringMatch:
-        if (m.caseInsensitive) {
-          return StringUtils::Contains<StringComparison::IgnoreCase>(value, m.value);
-        } else {
-          return StringUtils::Contains(value, m.value);
-        }
-        break;
-      case AttrMatcher::Eq:
-        if (m.caseInsensitive) {
-          return value.equalsIgnoreCase(m.value);
-        } else {
-          return value == m.value;
-        }
+      case AttrMatcher::Includes: return includesMatches(m, value, traversalBudget);
+      case AttrMatcher::DashMatch: return dashMatches(m, value, traversalBudget);
+      case AttrMatcher::PrefixMatch: return prefixMatches(m, value, traversalBudget);
+      case AttrMatcher::SuffixMatch: return suffixMatches(m, value, traversalBudget);
+      case AttrMatcher::SubstringMatch: return substringMatches(m, value, traversalBudget);
+      case AttrMatcher::Eq: return eqMatches(m, value, traversalBudget);
     }
 
     return false;

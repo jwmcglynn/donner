@@ -317,6 +317,19 @@ public:
    */
   ApplySourceEditResult removeNode(XMLNode node);
 
+  /**
+   * Remove multiple source-backed XML nodes in a single batched source-store pass.
+   *
+   * Foreign, invalid, document-root, duplicate, and descendant nodes already covered by a selected
+   * ancestor are filtered out. All surviving nodes are removed from \ref XMLSourceStore in one
+   * \ref XMLSourceStore::removeRanges call, their source locations are cleared recursively, each
+   * surviving node is detached from the live XML tree, and an \ref XMLMutation::Kind::NodeRemoved
+   * mutation is emitted per surviving node.
+   *
+   * @param nodes Nodes to remove.
+   */
+  ApplySourceEditResult removeNodes(std::span<const XMLNode> nodes);
+
   /// One completed source-less node insertion and the source delta \ref insertNode returned.
   struct NodeInsertion {
     XMLNode node;              //!< Node that was inserted.

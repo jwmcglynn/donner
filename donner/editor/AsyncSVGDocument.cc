@@ -380,8 +380,15 @@ bool AsyncSVGDocument::flushFrame() {
       .preserveUndoOnReparse = queueFlush.preserveUndoOnReparse,
   };
   std::unordered_map<Entity, Entity> activeStructuralRemap;
-  for (EditorCommand& cmd : queueFlush.effectiveCommands) {
-    if (applyQueuedCommand(cmd, activeStructuralRemap)) {
+  const std::span<EditorCommand> commands(queueFlush.effectiveCommands);
+  for (std::size_t i = 0; i < commands.size(); ++i) {
+    if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i));
+        batchCount >= 2) {
+      applyDeleteBatch(commands.subspan(i, batchCount), activeStructuralRemap);
+      i += batchCount - 1;
+      continue;
+    }
+    if (applyQueuedCommand(commands[i], activeStructuralRemap)) {
       break;
     }
   }
@@ -420,6 +427,46 @@ bool AsyncSVGDocument::applyQueuedCommand(
     activeStructuralRemap = pendingStructuralRemap_;
   }
   return false;
+}
+
+std::size_t AsyncSVGDocument::countContiguousDeleteBatch(
+    std::span<const EditorCommand> remaining) const {
+  if (!document_.has_value() || !document_->hasSourceStore()) {
+    return 0;
+  }
+  std::size_t count = 0;
+  while (count < remaining.size() && remaining[count].kind == EditorCommand::Kind::DeleteElement) {
+    ++count;
+  }
+  return count;
+}
+
+void AsyncSVGDocument::applyDeleteBatch(
+    std::span<EditorCommand> run, const std::unordered_map<Entity, Entity>& activeStructuralRemap) {
+  std::vector<svg::SVGElement> elements;
+  elements.reserve(run.size());
+  for (EditorCommand& command : run) {
+    if (!activeStructuralRemap.empty()) {
+      remapCommandTargets(&command, activeStructuralRemap);
+    }
+    if (DeferredCommandIsLocked(command)) {
+      continue;
+    }
+    recordAppliedCommand(command);
+    if (command.element.has_value()) {
+      elements.push_back(*command.element);
+    }
+  }
+
+  if (elements.empty()) {
+    return;
+  }
+
+  xml::ApplySourceEditResult result = elements.size() == 1
+                                          ? document_->removeElement(elements.front())
+                                          : document_->removeElements(elements);
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
+                                       result.sourceDeltas.begin(), result.sourceDeltas.end());
 }
 
 void AsyncSVGDocument::recordAppliedCommand(const EditorCommand& cmd) {

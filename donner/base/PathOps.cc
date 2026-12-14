@@ -88,6 +88,31 @@ struct IntersectionSearchBudget {
   std::size_t steps = 0;
 };
 
+struct ClassificationWorkBudget {
+  std::size_t maxWork = 0;
+  std::size_t work = 0;
+
+  bool consume(std::size_t units = 1) {
+    if (units > maxWork || work > maxWork - units) {
+      work = maxWork;
+      return false;
+    }
+    work += units;
+    return true;
+  }
+};
+
+enum class EdgeClassificationStatus : std::uint8_t {
+  Keep,
+  Drop,
+  TooComplex,
+};
+
+struct EdgeClassificationResult {
+  EdgeClassificationStatus status = EdgeClassificationStatus::Drop;
+  Edge edge;
+};
+
 struct CubicIntersectionSearch {
   std::vector<Intersection> intersections;
   IntersectionSearchBudget* budget = nullptr;
@@ -171,8 +196,11 @@ int WindingNumberContributionCurve(const Vector2d& p0, const Vector2d& p1, const
          WindingNumberContributionCurve(p0123, p123, p23, p3, point, tolerance, depth + 1);
 }
 
-bool StrictPathContains(const Path& path, const Vector2d& point, FillRule fillRule,
-                        double tolerance) {
+std::optional<bool> StrictPathContains(const Path& path, const Vector2d& point, FillRule fillRule,
+                                       double tolerance, ClassificationWorkBudget* budget) {
+  if (budget != nullptr && !budget->consume(std::max<std::size_t>(1u, path.commands().size()))) {
+    return std::nullopt;
+  }
   int windingNumber = 0;
   Vector2d currentPoint;
   Vector2d subpathStart;
@@ -1278,16 +1306,21 @@ bool AppendSegmentsForPath(const Path& path, std::size_t inputIndex, double tole
   return true;
 }
 
-bool BooleanValue(PathBooleanOp op, std::span<const InputPath> inputs, const Vector2d& point,
-                  double tolerance) {
+std::optional<bool> BooleanValue(PathBooleanOp op, std::span<const InputPath> inputs,
+                                 const Vector2d& point, double tolerance,
+                                 ClassificationWorkBudget* budget) {
   std::size_t insideCount = 0;
   bool firstInside = false;
   for (std::size_t i = 0; i < inputs.size(); ++i) {
-    const bool inside = StrictPathContains(inputs[i].path, point, inputs[i].fillRule, tolerance);
-    if (i == 0) {
-      firstInside = inside;
+    const std::optional<bool> inside =
+        StrictPathContains(inputs[i].path, point, inputs[i].fillRule, tolerance, budget);
+    if (!inside.has_value()) {
+      return std::nullopt;
     }
-    if (inside) {
+    if (i == 0) {
+      firstInside = *inside;
+    }
+    if (*inside) {
       ++insideCount;
     }
   }
@@ -1301,11 +1334,12 @@ bool BooleanValue(PathBooleanOp op, std::span<const InputPath> inputs, const Vec
   return false;
 }
 
-std::optional<Edge> ClassifyEdge(const Edge& edge, PathBooleanOp op,
-                                 std::span<const InputPath> inputs, double tolerance) {
+EdgeClassificationResult ClassifyEdge(const Edge& edge, PathBooleanOp op,
+                                      std::span<const InputPath> inputs, double tolerance,
+                                      ClassificationWorkBudget* budget) {
   const Vector2d tangent = EdgeTangentAt(edge, 0.5).normalize();
   if (NearZero(tangent.lengthSquared())) {
-    return std::nullopt;
+    return {.status = EdgeClassificationStatus::Drop};
   }
 
   const Vector2d normal(-tangent.y, tangent.x);
@@ -1317,19 +1351,26 @@ std::optional<Edge> ClassifyEdge(const Edge& edge, PathBooleanOp op,
       std::max(0.25, tolerance * 128.0),
   };
   for (double sampleDistance : sampleDistances) {
-    const bool leftInside = BooleanValue(op, inputs, midpoint + normal * sampleDistance, tolerance);
-    const bool rightInside =
-        BooleanValue(op, inputs, midpoint - normal * sampleDistance, tolerance);
+    const std::optional<bool> leftInside =
+        BooleanValue(op, inputs, midpoint + normal * sampleDistance, tolerance, budget);
+    if (!leftInside.has_value()) {
+      return {.status = EdgeClassificationStatus::TooComplex};
+    }
+    const std::optional<bool> rightInside =
+        BooleanValue(op, inputs, midpoint - normal * sampleDistance, tolerance, budget);
+    if (!rightInside.has_value()) {
+      return {.status = EdgeClassificationStatus::TooComplex};
+    }
 
-    if (leftInside == rightInside) {
+    if (*leftInside == *rightInside) {
       continue;
     }
-    if (leftInside) {
-      return edge;
+    if (*leftInside) {
+      return {.status = EdgeClassificationStatus::Keep, .edge = edge};
     }
-    return ReverseEdge(edge);
+    return {.status = EdgeClassificationStatus::Keep, .edge = ReverseEdge(edge)};
   }
-  return std::nullopt;
+  return {.status = EdgeClassificationStatus::Drop};
 }
 
 PointKey QuantizePoint(const Vector2d& point, double tolerance) {
@@ -1563,6 +1604,147 @@ PathBooleanResult TraceOutput(std::vector<Edge> classifiedEdges, double toleranc
   return {.status = PathBooleanStatus::Ok, .paths = {std::move(path)}};
 }
 
+std::size_t TotalSegmentPairs(std::size_t segmentCount) {
+  if (segmentCount < 2u) {
+    return 0u;
+  }
+  if (segmentCount % 2u == 0u) {
+    return SaturatingMultiply(segmentCount / 2u, segmentCount - 1u);
+  }
+  return SaturatingMultiply(segmentCount, (segmentCount - 1u) / 2u);
+}
+
+std::optional<PathBooleanResult> CollectTransformedSegments(
+    std::span<const PathBooleanInput> inputs, const PathBooleanOptions& options, double tolerance,
+    std::vector<InputPath>* transformedInputs, std::vector<Segment>* segments) {
+  transformedInputs->reserve(inputs.size());
+  for (std::size_t i = 0; i < inputs.size(); ++i) {
+    Path transformedPath = TransformPath(inputs[i].path, inputs[i].outputFromPath);
+    transformedInputs->push_back(InputPath{
+        .path = transformedPath,
+        .fillRule = inputs[i].fillRule,
+    });
+    const std::size_t previousSegmentCount = segments->size();
+    if (!AppendSegmentsForPath(transformedPath, i, tolerance, segments)) {
+      return PathBooleanResult{
+          .status = PathBooleanStatus::InvalidInput,
+          .diagnostics = {"Path boolean input contains non-finite coordinates"},
+      };
+    }
+    if (segments->size() == previousSegmentCount) {
+      return PathBooleanResult{
+          .status = PathBooleanStatus::InvalidInput,
+          .diagnostics = {"Path boolean input contains no filled contours"},
+      };
+    }
+    if (segments->size() > options.maxCurveCount) {
+      return PathBooleanResult{
+          .status = PathBooleanStatus::TooComplex,
+          .diagnostics = {"Path boolean input exceeded maxCurveCount"},
+      };
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<PathBooleanResult> RecordSegmentPairIntersections(
+    Segment* lhs, Segment* rhs, const PathBooleanOptions& options, double tolerance,
+    IntersectionSearchBudget* intersectionSearchBudget, std::size_t* intersectionCount) {
+  const std::size_t remainingIntersections = options.maxIntersections > *intersectionCount
+                                                 ? options.maxIntersections - *intersectionCount
+                                                 : 0;
+  const SegmentIntersectionResult intersectionResult =
+      IntersectSegments(*lhs, *rhs, tolerance, remainingIntersections, intersectionSearchBudget);
+  if (intersectionResult.tooComplex) {
+    return PathBooleanResult{
+        .status = PathBooleanStatus::TooComplex,
+        .diagnostics = {"Path boolean intersection search exceeded complexity budget"},
+    };
+  }
+
+  *intersectionCount += intersectionResult.intersections.size();
+  if (*intersectionCount > options.maxIntersections) {
+    return PathBooleanResult{
+        .status = PathBooleanStatus::TooComplex,
+        .diagnostics = {"Path boolean input exceeded maxIntersections"},
+    };
+  }
+  for (const Intersection& intersection : intersectionResult.intersections) {
+    const Vector2d lhsPoint = SegmentPointAt(*lhs, intersection.t0);
+    const Vector2d rhsPoint = SegmentPointAt(*rhs, intersection.t1);
+    const Vector2d snapPoint = (lhsPoint + rhsPoint) * 0.5;
+    AddSplit(lhs, intersection.t0, snapPoint, tolerance);
+    AddSplit(rhs, intersection.t1, snapPoint, tolerance);
+  }
+  return std::nullopt;
+}
+
+std::optional<PathBooleanResult> ComputeSegmentIntersections(
+    std::vector<Segment>* segments, const PathBooleanOptions& options, double tolerance,
+    ClassificationWorkBudget* classificationBudget, std::size_t* intersectionCount) {
+  if (!classificationBudget->consume(TotalSegmentPairs(segments->size()))) {
+    return PathBooleanResult{
+        .status = PathBooleanStatus::TooComplex,
+        .diagnostics = {"Path boolean pair classification exceeded maxPairClassificationWork"},
+    };
+  }
+
+  std::vector<Box2d> segmentBounds;
+  segmentBounds.reserve(segments->size());
+  for (const Segment& segment : *segments) {
+    segmentBounds.push_back(SegmentBounds(segment));
+  }
+
+  IntersectionSearchBudget intersectionSearchBudget{
+      .maxSteps = MaxIntersectionSearchSteps(options, segments->size()),
+  };
+  for (std::size_t i = 0; i < segments->size(); ++i) {
+    for (std::size_t j = i + 1; j < segments->size(); ++j) {
+      if (!BoxesOverlap(segmentBounds[i], segmentBounds[j], tolerance)) {
+        continue;
+      }
+      if (std::optional<PathBooleanResult> error =
+              RecordSegmentPairIntersections(&(*segments)[i], &(*segments)[j], options, tolerance,
+                                             &intersectionSearchBudget, intersectionCount)) {
+        return error;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<PathBooleanResult> ClassifySplitEdges(std::vector<Segment>* segments,
+                                                    PathBooleanOp op,
+                                                    std::span<const InputPath> transformedInputs,
+                                                    double tolerance,
+                                                    ClassificationWorkBudget* classificationBudget,
+                                                    std::vector<Edge>* classifiedEdges) {
+  for (Segment& segment : *segments) {
+    donner::CompactSort(
+        segment.splits.begin(), segment.splits.end(),
+        [](const SegmentSplit& lhs, const SegmentSplit& rhs) { return lhs.t < rhs.t; });
+    for (std::size_t i = 1; i < segment.splits.size(); ++i) {
+      std::optional<Edge> edge =
+          SplitSegmentSpan(segment, segment.splits[i - 1], segment.splits[i], tolerance);
+      if (!edge.has_value()) {
+        continue;
+      }
+      const EdgeClassificationResult classified =
+          ClassifyEdge(*edge, op, transformedInputs, tolerance, classificationBudget);
+      if (classified.status == EdgeClassificationStatus::TooComplex) {
+        return PathBooleanResult{
+            .status = PathBooleanStatus::TooComplex,
+            .diagnostics = {"Path boolean pair classification exceeded maxPairClassificationWork"},
+        };
+      }
+      if (classified.status == EdgeClassificationStatus::Keep) {
+        classifiedEdges->push_back(classified.edge);
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBooleanInput> inputs,
@@ -1576,34 +1758,10 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
   }
 
   std::vector<InputPath> transformedInputs;
-  transformedInputs.reserve(inputs.size());
   std::vector<Segment> segments;
-
-  for (std::size_t i = 0; i < inputs.size(); ++i) {
-    Path transformedPath = TransformPath(inputs[i].path, inputs[i].outputFromPath);
-    transformedInputs.push_back(InputPath{
-        .path = transformedPath,
-        .fillRule = inputs[i].fillRule,
-    });
-    const std::size_t previousSegmentCount = segments.size();
-    if (!AppendSegmentsForPath(transformedPath, i, tolerance, &segments)) {
-      return {
-          .status = PathBooleanStatus::InvalidInput,
-          .diagnostics = {"Path boolean input contains non-finite coordinates"},
-      };
-    }
-    if (segments.size() == previousSegmentCount) {
-      return {
-          .status = PathBooleanStatus::InvalidInput,
-          .diagnostics = {"Path boolean input contains no filled contours"},
-      };
-    }
-    if (segments.size() > options.maxCurveCount) {
-      return {
-          .status = PathBooleanStatus::TooComplex,
-          .diagnostics = {"Path boolean input exceeded maxCurveCount"},
-      };
-    }
+  if (std::optional<PathBooleanResult> error =
+          CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments)) {
+    return *error;
   }
 
   if (std::optional<PathBooleanResult> duplicateResult =
@@ -1611,62 +1769,20 @@ PathBooleanResult ApplyPathBoolean(PathBooleanOp op, std::span<const PathBoolean
     return *duplicateResult;
   }
 
-  std::size_t intersectionCount = 0;
-  IntersectionSearchBudget intersectionSearchBudget{
-      .maxSteps = MaxIntersectionSearchSteps(options, segments.size()),
+  ClassificationWorkBudget classificationBudget{
+      .maxWork = options.maxPairClassificationWork,
   };
-  for (std::size_t i = 0; i < segments.size(); ++i) {
-    for (std::size_t j = i + 1; j < segments.size(); ++j) {
-      if (!BoxesOverlap(SegmentBounds(segments[i]), SegmentBounds(segments[j]), tolerance)) {
-        continue;
-      }
-
-      const std::size_t remainingIntersections = options.maxIntersections > intersectionCount
-                                                     ? options.maxIntersections - intersectionCount
-                                                     : 0;
-      const SegmentIntersectionResult intersectionResult = IntersectSegments(
-          segments[i], segments[j], tolerance, remainingIntersections, &intersectionSearchBudget);
-      if (intersectionResult.tooComplex) {
-        return {
-            .status = PathBooleanStatus::TooComplex,
-            .diagnostics = {"Path boolean intersection search exceeded complexity budget"},
-        };
-      }
-
-      intersectionCount += intersectionResult.intersections.size();
-      if (intersectionCount > options.maxIntersections) {
-        return {
-            .status = PathBooleanStatus::TooComplex,
-            .diagnostics = {"Path boolean input exceeded maxIntersections"},
-        };
-      }
-      for (const Intersection& intersection : intersectionResult.intersections) {
-        const Vector2d lhsPoint = SegmentPointAt(segments[i], intersection.t0);
-        const Vector2d rhsPoint = SegmentPointAt(segments[j], intersection.t1);
-        const Vector2d snapPoint = (lhsPoint + rhsPoint) * 0.5;
-        AddSplit(&segments[i], intersection.t0, snapPoint, tolerance);
-        AddSplit(&segments[j], intersection.t1, snapPoint, tolerance);
-      }
-    }
+  std::size_t intersectionCount = 0;
+  if (std::optional<PathBooleanResult> error = ComputeSegmentIntersections(
+          &segments, options, tolerance, &classificationBudget, &intersectionCount)) {
+    return *error;
   }
 
   std::vector<Edge> classifiedEdges;
-  for (Segment& segment : segments) {
-    donner::CompactSort(
-        segment.splits.begin(), segment.splits.end(),
-        [](const SegmentSplit& lhs, const SegmentSplit& rhs) { return lhs.t < rhs.t; });
-    for (std::size_t i = 1; i < segment.splits.size(); ++i) {
-      std::optional<Edge> edge =
-          SplitSegmentSpan(segment, segment.splits[i - 1], segment.splits[i], tolerance);
-      if (!edge.has_value()) {
-        continue;
-      }
-      std::optional<Edge> classified =
-          ClassifyEdge(*edge, op, std::span<const InputPath>(transformedInputs), tolerance);
-      if (classified.has_value()) {
-        classifiedEdges.push_back(*classified);
-      }
-    }
+  if (std::optional<PathBooleanResult> error =
+          ClassifySplitEdges(&segments, op, std::span<const InputPath>(transformedInputs),
+                             tolerance, &classificationBudget, &classifiedEdges)) {
+    return *error;
   }
 
   if (classifiedEdges.empty()) {
@@ -1719,10 +1835,125 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
   return insideCount;
 }
 
+struct ContourCommand {
+  Path::Verb verb = Path::Verb::LineTo;
+  std::array<Vector2d, 3> points{};
+};
+
+void FlushContourIfOverlapping(const Vector2d& start, const std::vector<ContourCommand>& commands,
+                               const Box2d& contourBounds, const Box2d& documentRect,
+                               double tolerance, PathBuilder* out) {
+  if (commands.empty() || !BoxesOverlap(contourBounds, documentRect, tolerance)) {
+    return;
+  }
+  out->moveTo(start);
+  for (const ContourCommand& cmd : commands) {
+    switch (cmd.verb) {
+      case Path::Verb::LineTo: out->lineTo(cmd.points[0]); break;
+      case Path::Verb::QuadTo: out->quadTo(cmd.points[0], cmd.points[1]); break;
+      case Path::Verb::CurveTo: out->curveTo(cmd.points[0], cmd.points[1], cmd.points[2]); break;
+      case Path::Verb::MoveTo:
+      case Path::Verb::ClosePath: break;
+    }
+  }
+  out->closePath();
+}
+
+Path FilterContoursOverlappingRect(const Path& transformedPath, const Box2d& documentRect,
+                                   double tolerance) {
+  PathBuilder out;
+  bool hasContour = false;
+  Vector2d start;
+  Vector2d current;
+  Box2d bounds;
+  std::vector<ContourCommand> commands;
+
+  transformedPath.forEach([&](Path::Verb verb, std::span<const Vector2d> points) {
+    switch (verb) {
+      case Path::Verb::MoveTo:
+        if (hasContour) {
+          FlushContourIfOverlapping(start, commands, bounds, documentRect, tolerance, &out);
+          commands.clear();
+        }
+        start = points[0];
+        current = points[0];
+        bounds = Box2d::CreateEmpty(points[0]);
+        hasContour = true;
+        break;
+      case Path::Verb::LineTo:
+        bounds.addPoint(points[0]);
+        commands.push_back(ContourCommand{.verb = verb, .points = {points[0]}});
+        current = points[0];
+        break;
+      case Path::Verb::QuadTo:
+        bounds.addBox(QuadraticBounds(current, points[0], points[1]));
+        commands.push_back(ContourCommand{.verb = verb, .points = {points[0], points[1]}});
+        current = points[1];
+        break;
+      case Path::Verb::CurveTo:
+        bounds.addBox(CubicBounds(current, points[0], points[1], points[2]));
+        commands.push_back(
+            ContourCommand{.verb = verb, .points = {points[0], points[1], points[2]}});
+        current = points[2];
+        break;
+      case Path::Verb::ClosePath:
+        if (hasContour) {
+          FlushContourIfOverlapping(start, commands, bounds, documentRect, tolerance, &out);
+          commands.clear();
+          hasContour = false;
+        }
+        current = start;
+        break;
+    }
+  });
+
+  if (hasContour) {
+    FlushContourIfOverlapping(start, commands, bounds, documentRect, tolerance, &out);
+  }
+  return out.build();
+}
+
+bool OverlappingContoursIntersectRect(const Path& path, FillRule fillRule,
+                                      const Transform2d& documentFromPath,
+                                      const Box2d& documentRect) {
+  if (!IsFinite(documentRect.topLeft) || !IsFinite(documentRect.bottomRight)) {
+    return false;
+  }
+
+  constexpr double kTolerance = 1e-6;
+  const Path transformedPath = TransformPath(path, documentFromPath);
+  const Path overlappingContours =
+      FilterContoursOverlappingRect(transformedPath, documentRect, kTolerance);
+  if (overlappingContours.empty()) {
+    return false;
+  }
+
+  const std::array<PathBooleanInput, 2> inputs = {
+      PathBooleanInput{
+          .path = overlappingContours,
+          .fillRule = fillRule,
+          .outputFromPath = Transform2d(),
+      },
+      PathBooleanInput{
+          .path = PathBuilder().addRect(documentRect).build(),
+          .fillRule = FillRule::NonZero,
+          .outputFromPath = Transform2d(),
+      },
+  };
+  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
+  return result.status == PathBooleanStatus::Ok;
+}
+
 }  // namespace
 
 bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
                               const Transform2d& documentFromPath, const Box2d& documentRect) {
+  if (path.empty()) {
+    return false;
+  }
+  if (!BoxesOverlap(documentFromPath.transformBox(path.bounds()), documentRect, 1e-6)) {
+    return false;
+  }
   if (PathEndpointIntersectsRect(path, documentFromPath, documentRect)) {
     return true;
   }
@@ -1738,20 +1969,7 @@ bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
     return true;
   }
 
-  const std::array<PathBooleanInput, 2> inputs = {
-      PathBooleanInput{
-          .path = path,
-          .fillRule = fillRule,
-          .outputFromPath = documentFromPath,
-      },
-      PathBooleanInput{
-          .path = PathBuilder().addRect(documentRect).build(),
-          .fillRule = FillRule::NonZero,
-          .outputFromPath = Transform2d(),
-      },
-  };
-  const PathBooleanResult result = ApplyPathBoolean(PathBooleanOp::Intersect, inputs);
-  return result.status == PathBooleanStatus::Ok;
+  return OverlappingContoursIntersectRect(path, fillRule, documentFromPath, documentRect);
 }
 
 }  // namespace donner

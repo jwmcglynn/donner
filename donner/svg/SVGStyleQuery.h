@@ -91,17 +91,42 @@ bool VisitAuthoredStylesheetDeclarations(
 std::optional<bool> HasPreparedCustomPropertyValue(const SVGElement& element,
                                                    std::string_view name);
 
+/**
+ * Aggregate selector-matching work budget shared across multiple \ref CollectMatchedStyleRules
+ * calls in one higher-level query (such as an editor focus-partition update).
+ */
+struct SVGStyleQueryBudget {
+  /// Default aggregate selector-matching step ceiling, matching
+  /// \c css::SelectorTraversalBudget::kMaximumSteps.
+  static constexpr std::size_t kDefaultMaximumSteps = 4 * 1024 * 1024;
+
+  /// Remaining selector-matching work steps available to subsequent queries.
+  std::size_t remainingSteps = kDefaultMaximumSteps;
+  /// True once a query exhausts \ref remainingSteps and stops early.
+  bool rejected = false;
+
+  /// Construct a budget with the default step ceiling.
+  SVGStyleQueryBudget() = default;
+
+  /// Construct a budget with a caller-selected step ceiling.
+  /// @param maximumSteps Aggregate selector-matching steps to allow.
+  explicit SVGStyleQueryBudget(std::size_t maximumSteps) : remainingSteps(maximumSteps) {}
+};
+
 /// Collect stylesheet rules that match \p element.
 ///
-/// Match collection is complete, while optional document source ranges are projected through a
-/// bounded annotation cache and may be absent after that cache declines a stylesheet index. Use
-/// \ref MapStylesheetSourceRange for an exact individual source mapping.
+/// Match collection is complete unless \p budget is exhausted, while optional document source
+/// ranges are projected through a bounded annotation cache and may be absent after that cache
+/// declines a stylesheet index. Use \ref MapStylesheetSourceRange for an exact individual source
+/// mapping.
 ///
 /// @param element Element to inspect.
 /// @param includeDeclarations Project declaration ranges as well as the rule and selector.
+/// @param budget Optional shared selector-work budget across multiple element queries.
 /// @return Matched stylesheet rules in cascade scan order.
 std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& element,
-                                                          bool includeDeclarations = true);
+                                                          bool includeDeclarations = true,
+                                                          SVGStyleQueryBudget* budget = nullptr);
 
 /// Collect source-backed author stylesheet rules in \p document, optionally with the built-in user
 /// agent stylesheet rules.

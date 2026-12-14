@@ -737,5 +737,77 @@ TEST(RendererSnapshotTests, TextPaintReferencesAreSnapshotOwned) {
   EXPECT_NE(ref.reference.handle.try_get<components::ComputedGradientComponent>(), nullptr);
 }
 
+TEST(RendererSnapshotTests, RepeatedUseInstancesShareSnapshotPathPayload) {
+  SVGDocument document = MakeDocument(R"svg(
+    <defs>
+      <path id="shape" d="M 1 2 L 9 2 L 9 8 L 1 8 Z" />
+    </defs>
+    <use href="#shape" x="0" y="0" fill="red" />
+    <use href="#shape" x="2" y="0" fill="green" />
+    <use href="#shape" x="4" y="0" fill="blue" />
+    <use href="#shape" x="6" y="0" fill="yellow" />
+  )svg");
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+
+  RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+  EXPECT_EQ(snapshot.liveRegistryReferenceCountForTesting(document.registry()), 0u);
+
+  std::optional<SVGElement> maybeShape = document.querySelector("#shape");
+  ASSERT_TRUE(maybeShape.has_value());
+  maybeShape->remove();
+
+  std::vector<const Path*> replayedPathPointers;
+  std::vector<std::string> replayedPathData;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, drawPath(_, _))
+      .WillRepeatedly([&](const PathShape& shape, const StrokeParams&) {
+        ASSERT_NE(shape.path, nullptr);
+        replayedPathPointers.push_back(shape.path);
+        replayedPathData.push_back(std::string(shape.path->toSVGPathData()));
+      });
+
+  driver.draw(snapshot);
+
+  ASSERT_EQ(replayedPathPointers.size(), 4u);
+  for (std::size_t i = 1; i < replayedPathPointers.size(); ++i) {
+    EXPECT_EQ(replayedPathPointers[i], replayedPathPointers.front());
+    EXPECT_EQ(replayedPathData[i], replayedPathData.front());
+  }
+  EXPECT_EQ(replayedPathData.front(), "M 1 2 L 9 2 L 9 8 L 1 8 Z");
+}
+
+TEST(RendererSnapshotTests, DistinctPathsAtReusedAddressDoNotAlias) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    Path localPath =
+        PathBuilder().moveTo({0, 0}).lineTo({10, 0}).lineTo({10, 10}).closePath().build();
+    recorder.drawPath(PathShape{&localPath, FillRule::NonZero}, StrokeParams{});
+
+    localPath = PathBuilder().moveTo({0, 0}).lineTo({20, 0}).lineTo({20, 20}).closePath().build();
+    recorder.drawPath(PathShape{&localPath, FillRule::NonZero}, StrokeParams{});
+  }
+
+  std::vector<const Path*> replayedPathPointers;
+  std::vector<std::string> replayedPathData;
+  EXPECT_CALL(renderer, drawPath(_, _))
+      .WillRepeatedly([&](const PathShape& shape, const StrokeParams&) {
+        ASSERT_NE(shape.path, nullptr);
+        replayedPathPointers.push_back(shape.path);
+        replayedPathData.push_back(std::string(shape.path->toSVGPathData()));
+      });
+
+  snapshot.replay(renderer);
+
+  ASSERT_EQ(replayedPathPointers.size(), 2u);
+  EXPECT_NE(replayedPathPointers[0], replayedPathPointers[1]);
+  EXPECT_EQ(replayedPathData[0], "M 0 0 L 10 0 L 10 10 Z");
+  EXPECT_EQ(replayedPathData[1], "M 0 0 L 20 0 L 20 20 Z");
+}
+
 }  // namespace
 }  // namespace donner::svg

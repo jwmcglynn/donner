@@ -12,5 +12,27 @@ third_party/patches/emsdk_link_wrapper_symbol_map.patch -text -whitespace
 # The docs site unpacks the coverage report from the checkout; Bazel consumers never read it.
 /docs/reports/coverage.zip export-ignore
 
+# Exclude repository-maintenance, CI, editor, and agent configuration from source releases.
+/.bcr export-ignore
+/.clang-tidy export-ignore
+/.claude export-ignore
+/.codefactor.yml export-ignore
+/.codex export-ignore
+/.git-blame-ignore-revs export-ignore
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/.lldbinit export-ignore
+/.vscode export-ignore
+/CLAUDE.md export-ignore
+/CODEOWNERS export-ignore
+/codecov.yml export-ignore
+/dprint.json export-ignore
+/jest.config.cjs export-ignore
+/package.json export-ignore
+/renovate.json export-ignore
+/skills export-ignore
+AGENTS.md export-ignore
+
 # Preserve the official harness patch context; git apply checks its payload whitespace.
 tools/svg_suite/vdiff/donner-registration.patch -text -whitespace

@@ -3733,4 +3733,69 @@ TEST(SVGDocument, SettledTransformReplacedWithCssVariableInvalidatesHitTestAndDr
   EXPECT_THAT(document.hasPendingRenderInvalidation(), testing::IsFalse());
 }
 
+TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSupportsProgrammatic) {
+  auto document = ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="grp"><rect id="nested" width="4" height="4"/></g><rect id="r1" width="4" height="4"/><rect id="keep" width="4" height="4"/></svg>)svg");
+
+  // Foreign element from a ConcurrentDom document must be filtered before touching its handle.
+  SVGDocument foreignDoc;
+  foreignDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  SVGElement foreignRect = [&]() {
+    auto writeAccess = foreignDoc.writeAccess();
+    SVGRectElement rect = SVGRectElement::Create(foreignDoc);
+    foreignDoc.svgElement().appendChild(rect);
+    return SVGElement(rect);
+  }();
+
+  const SVGElement grp = document.querySelector("#grp").value();
+  const SVGElement nested = document.querySelector("#nested").value();
+  const SVGElement r1 = document.querySelector("#r1").value();
+  const SVGElement root = document.svgElement();
+  const auto store = document.xmlDocument().sharedSourceStore();
+  ASSERT_NE(store, nullptr);
+
+  document.registry().clear<components::DirtyFlagsComponent>();
+  const std::uint64_t versionBefore = document.sourceVersion();
+  const std::size_t anchorsBefore = store->resourceStats().liveAnchorCount;
+
+  const std::vector<SVGElement> batch = {foreignRect, root, r1, nested, grp, r1};
+  const xml::ApplySourceEditResult result = document.removeElements(batch);
+
+  ASSERT_TRUE(result.applied);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_EQ(document.sourceVersion(), versionBefore + 1);
+  EXPECT_EQ(store->resourceStats().lastAnchorUpdateWork, anchorsBefore);
+  EXPECT_EQ(result.sourceDeltas.size(), 2u);
+  EXPECT_EQ(
+      document.source(),
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="keep" width="4" height="4"/></svg>)svg");
+  EXPECT_THAT(document.querySelector("#grp"), Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#nested"), Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#r1"), Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#keep"), Optional(ElementIdEq("keep")));
+  EXPECT_TRUE(root.entityHandle().all_of<components::DirtyFlagsComponent>());
+
+  // Programmatic (non-source-backed) fallback removes surviving elements and marks parent dirty.
+  SVGDocument programmatic;
+  SVGRectElement p1 = SVGRectElement::Create(programmatic);
+  p1.setId("p1");
+  SVGRectElement p2 = SVGRectElement::Create(programmatic);
+  p2.setId("p2");
+  SVGRectElement pKeep = SVGRectElement::Create(programmatic);
+  pKeep.setId("pKeep");
+  programmatic.svgElement().appendChild(p1);
+  programmatic.svgElement().appendChild(p2);
+  programmatic.svgElement().appendChild(pKeep);
+  programmatic.registry().clear<components::DirtyFlagsComponent>();
+
+  const std::vector<SVGElement> progBatch = {programmatic.svgElement(), p1, p2, p1};
+  const xml::ApplySourceEditResult progResult = programmatic.removeElements(progBatch);
+  EXPECT_FALSE(progResult.applied);
+  EXPECT_THAT(progResult.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(programmatic.querySelector("#p1"), Eq(std::nullopt));
+  EXPECT_THAT(programmatic.querySelector("#p2"), Eq(std::nullopt));
+  EXPECT_THAT(programmatic.querySelector("#pKeep"), Optional(ElementIdEq("pKeep")));
+  EXPECT_TRUE(programmatic.svgElement().entityHandle().all_of<components::DirtyFlagsComponent>());
+}
+
 }  // namespace donner::svg

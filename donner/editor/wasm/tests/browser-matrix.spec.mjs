@@ -263,7 +263,7 @@ test("graph browser targets declare each project and all imports used by its spe
   }]);
   assert.ok(require("./playwright.config.js").testIgnore.includes("jspi-capability.spec.ts"));
   assert.deepEqual([...projects.keys()].sort(), [
-    "chromium-default", "composited-chromium", "firefox-composited-invariants", "firefox-geode-resize", "firefox-quarantine-report", "webkit-geode-carousel",
+    "chromium-default", "composited-chromium", "firefox-composited-invariants", "firefox-geode-resize", "webkit-geode-carousel",
   ]);
   for (const browser of ["composited-chromium", "firefox-composited-invariants"]) {
     assert.deepEqual(projects.get(browser).sort(), ["composited-drag-invariants.spec.ts", "composited-invariants.spec.ts"]);
@@ -1817,14 +1817,9 @@ test("completion checks enforce by default and report only tracked misses", asyn
       Object.entries(gates.kCompletionChecks).map(([check, { report }]) => [check, report]),
     ),
     {
-      coldZoomPresents: { browsers: ["chromium"], issue: "#1675", restoreWhen: "#1675 is fixed" },
-      dragInputsComplete: { browsers: ["firefox"], issue: "#1676", restoreWhen: "#1676 is fixed" },
-      heldDragPositions: {
-        browsers: ["chromium", "firefox"],
-        phases: ["geode-crown"],
-        issue: "#2106",
-        restoreWhen: "#2106 is fixed",
-      },
+      coldZoomPresents: undefined,
+      dragInputsComplete: undefined,
+      heldDragPositions: undefined,
       heldDragFastPathResults: undefined,
       heldMaskedDragDamagePatch: undefined,
     },
@@ -1843,20 +1838,13 @@ test("completion checks enforce by default and report only tracked misses", asyn
     }).then((result) => ({ result }), (error) => ({ error }));
     return { ...outcome, lines };
   };
-  const reported = await run("report", "firefox", () => Promise.reject(miss));
-  assert.deepEqual(reported.result, {
-    check: "dragInputsComplete",
-    browser: "firefox-dpr1",
-    phase: "first-drag-193",
-    detail: "58 of 60 inputs completed",
-    met: false,
-    mode: "report",
-    error: "every dispatched input must complete",
-  });
-  assert.deepEqual(reported.lines, [
-    `${gates.kCompletionCheckRecordPrefix}${JSON.stringify(reported.result)}`,
-  ]);
-  for (const [mode, browserName] of [["enforce", "firefox"], ["report", "chromium"]]) {
+  for (
+    const [mode, browserName] of [
+      ["enforce", "firefox"],
+      ["report", "firefox"],
+      ["report", "chromium"],
+    ]
+  ) {
     const enforced = await run(mode, browserName, () => {
       throw miss;
     });
@@ -1866,53 +1854,49 @@ test("completion checks enforce by default and report only tracked misses", asyn
   }
   assert.equal((await run("enforce", "firefox", () => {})).result.met, true);
   const heldMiss = new Error("held drag must complete multiple represented positions");
-  const runHeld = (browserName, phase) =>
+  const runHeld = (browserName, phase, mode = "report") =>
     gates.runCompletionCheck("heldDragPositions", () => Promise.reject(heldMiss), {
       browserName,
       project: browserName,
       phase,
       detail: "1 held positions completed",
-      mode: "report",
+      mode,
       log: () => {},
     }).then((result) => ({ result }), (error) => ({ error }));
-  assert.equal((await runHeld("chromium", "geode-crown")).result?.mode, "report");
-  assert.equal((await runHeld("firefox", "geode-crown")).result?.mode, "report");
-  for (const browserName of ["chromium", "firefox"]) {
-    const enforcedHeld = await gates.runCompletionCheck(
-      "heldDragPositions",
-      () => Promise.reject(heldMiss),
-      {
-        browserName,
-        project: browserName,
-        phase: "geode-crown",
-        detail: "1 held positions completed",
-        mode: "enforce",
-        log: () => {},
-      },
-    ).then((result) => ({ result }), (error) => ({ error }));
-    assert.equal(enforcedHeld.error, heldMiss, `an enforcing run rethrows a tracked miss in ${browserName}`);
-  }
   const enforcedPhases = [
+    ["chromium", "geode-crown"],
+    ["firefox", "geode-crown"],
     ["chromium", "first-drag-193"],
     ["chromium", "second-drag-193"],
     ["firefox", "first-drag-193"],
     ["firefox", "second-drag-193"],
   ];
   for (const [browserName, phase] of enforcedPhases) {
-    assert.equal(
-      (await runHeld(browserName, phase)).error,
-      heldMiss,
-      `a held-position miss in ${browserName} ${phase} stays enforced in report mode`,
-    );
+    for (const mode of ["enforce", "report"]) {
+      assert.equal(
+        (await runHeld(browserName, phase, mode)).error,
+        heldMiss,
+        `a held-position miss in ${browserName} ${phase} stays enforced in ${mode} mode`,
+      );
+    }
   }
-  assert.equal(gates.completionCheckTracks("dragInputsComplete", "firefox", "any-phase"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "chromium", "geode-crown"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "geode-crown"), true);
-  assert.equal(gates.completionCheckTracks("heldDragPositions", "firefox", "first-drag-193"), false);
   for (const browserName of ["chromium", "firefox"]) {
-    for (const check of ["heldDragFastPathResults", "heldMaskedDragDamagePatch"]) {
+    for (
+      const check of [
+        "coldZoomPresents",
+        "dragInputsComplete",
+        "heldDragPositions",
+        "heldDragFastPathResults",
+        "heldMaskedDragDamagePatch",
+      ]
+    ) {
       assert.equal(
         gates.completionCheckTracks(check, browserName, "geode-crown"),
+        false,
+        `${check} stays enforced in ${browserName}`,
+      );
+      assert.equal(
+        gates.completionCheckTracks(check, browserName, "first-drag-193"),
         false,
         `${check} stays enforced in ${browserName}`,
       );
@@ -1938,10 +1922,6 @@ test("completion checks enforce by default and report only tracked misses", asyn
       `a damage patch miss in the ${project} project stays enforced in report mode`,
     );
   }
-  assert.equal(
-    gates.completionCheckTracks("heldDragPositions", "chromium", "first-drag-193"),
-    false,
-  );
   await assert.rejects(
     gates.runCompletionCheck("anyOtherCheck", () => {}, {
       browserName: "firefox",
@@ -1953,8 +1933,17 @@ test("completion checks enforce by default and report only tracked misses", asyn
     }),
     /unknown completion check/,
   );
+  const reportedRecord = `${gates.kCompletionCheckRecordPrefix}${JSON.stringify({
+    check: "dragInputsComplete",
+    browser: "firefox-dpr1",
+    phase: "first-drag-193",
+    detail: "58 of 60 inputs completed",
+    met: false,
+    mode: "report",
+    error: "every dispatched input must complete",
+  })}`;
   assert.ok(
-    gates.latencyGateSummary(reported.lines.join("\n")).includes(
+    gates.latencyGateSummary(reportedRecord).includes(
       "| first-drag-193 | dragInputsComplete | 58 of 60 inputs completed | missed (reported) |",
     ),
   );
@@ -3050,258 +3039,41 @@ test("the editor-opening specs echo the GPU acquisition trace into the test log"
   }
 });
 
-test("quarantine mode defaults to skipping and accepts only skip or report", async () => {
-  const quarantine = await import("./quarantine-report.mjs");
-  const variable = quarantine.kQuarantineReportEnv;
-  assert.equal(variable, "DONNER_BROWSER_QUARANTINE_REPORT");
-  assert.equal(quarantine.quarantineMode({}), "skip");
-  assert.equal(quarantine.quarantineMode({ [variable]: "" }), "skip");
-  assert.equal(quarantine.quarantineMode({ [variable]: "skip" }), "skip");
-  assert.equal(quarantine.quarantineMode({ [variable]: "report" }), "report");
-  assert.equal(quarantine.quarantineStillSkips({}), true);
-  assert.equal(quarantine.quarantineStillSkips({ [variable]: "report" }), false);
-  assert.throws(() => quarantine.quarantineMode({ [variable]: "1" }), /"skip" or "report"/);
-});
-
-test("the quarantine report summary records a forced failure with its evidence", async () => {
-  const { quarantineReportSummary } = await import("./quarantine-report.mjs");
-  const report = {
-    suites: [{
-      file: "smoke.spec.ts",
-      specs: [{
-        title: "Firefox keeps Basic Shapes resize pixels and outline synchronized",
-        file: "smoke.spec.ts",
-        tests: [{ results: [{ status: "passed", errors: [], attachments: [] }] }],
-      }],
-      suites: [{
-        file: "browser-presentation-regression.spec.ts",
-        specs: [{
-          title: "Firefox keeps the dragged shape and its selection outline in every drag frame",
-          file: "browser-presentation-regression.spec.ts",
-          tests: [{
-            results: [{
-              status: "failed",
-              errors: [{ message: "\nError: forced | failure\n    at frame 3" }],
-              attachments: [
-                { name: "failure-page-screenshot" },
-                { name: "failure-canvas-readback" },
-                { name: "failure-canvas-evidence" },
-              ],
-            }],
-          }],
-        }, {
-          title: "Geode Wasm View overlays render tile metadata and sparse Slug triangle edges",
-          file: "browser-presentation-regression.spec.ts",
-          tests: [{ results: [{ status: "timedOut", errors: [{ message: "Test timeout" }] }] }],
-        }],
-      }],
-    }],
-  };
-  const summary = quarantineReportSummary(report);
-  assert.match(summary, /^### Quarantined cases \(report only\)\n/);
-  const row = (title) => summary.split("\n").find((line) => line.startsWith(`| ${title} |`));
-  assert.equal(
-    row("Firefox keeps Basic Shapes resize pixels and outline synchronized"),
-    "| Firefox keeps Basic Shapes resize pixels and outline synchronized | smoke.spec.ts"
-      + " | passed |  |",
-  );
-  assert.equal(
-    row("Firefox keeps the dragged shape and its selection outline in every drag frame"),
-    "| Firefox keeps the dragged shape and its selection outline in every drag frame"
-      + " | browser-presentation-regression.spec.ts | failed (reported)"
-      + " | Error: forced \\| failure; evidence: failure-page-screenshot,"
-      + " failure-canvas-readback, failure-canvas-evidence |",
-  );
-  assert.match(
-    row("Geode Wasm View overlays render tile metadata and sparse Slug triangle edges"),
-    /\| timedOut \(reported\) \| Test timeout \|$/,
-  );
-  assert.match(quarantineReportSummary(null), /wrote no results/);
-  assert.match(quarantineReportSummary({ suites: [] }), /ran no cases/);
-
-  const unfinished = quarantineReportSummary({
-    errors: [{ message: "Timed out waiting 360s for the test suite to run" }],
-    suites: [{
-      file: "smoke.spec.ts",
-      specs: [
-        { title: "a <case>", file: "smoke.spec.ts", tests: [{ results: [] }] },
-        {
-          title: "still quarantined",
-          file: "smoke.spec.ts",
-          tests: [{ results: [{ status: "skipped" }] }],
-        },
-      ],
-    }],
-  });
-  assert.match(unfinished, /\| a &lt;case&gt; \| smoke\.spec\.ts \| not run \| {2}\|/);
-  assert.match(
-    unfinished,
-    /\| still quarantined \| smoke\.spec\.ts \| skipped \| unexpected in report mode/,
-  );
-  assert.match(unfinished, /\nRun error: Timed out waiting 360s for the test suite to run\n$/);
-});
-
-test("the quarantine summary command tolerates a missing or unreadable report", () => {
-  const scratch = mkdtempSync(path.join(tmpdir(), "quarantine-summary-"));
-  try {
-    const command = path.join(testDirectory, "quarantine-report-summary.mjs");
-    const missing = execFileSync(process.execPath, [command, path.join(scratch, "absent.json")], {
-      encoding: "utf8",
-    });
-    assert.match(missing, /wrote no results/);
-    const unreadable = path.join(scratch, "bad.json");
-    writeFileSync(unreadable, "{ not json");
-    assert.match(
-      execFileSync(process.execPath, [command, unreadable], { encoding: "utf8" }),
-      /Unreadable report/,
-    );
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
-
-test("only a report-only lane lifts the Firefox quarantine, and it never fails the job", () => {
-  const config = require("./playwright.quarantine-report.config.js");
-  assert.equal(config.projects.length, 1);
-  const [project] = config.projects;
-  // The overlays case resolves its golden by project name, so the report project must keep the
-  // compatibility Firefox project's name and settings.
-  const compatibility = require("./playwright.compatibility.config.js");
-  const firefox = compatibility.projects.find((entry) => entry.name === "firefox-geode-resize");
-  assert.equal(project.name, firefox.name);
-  assert.deepEqual(project.use, firefox.use);
-  assert.equal(project.snapshotPathTemplate, firefox.snapshotPathTemplate);
-  assert.equal(config.snapshotPathTemplate, compatibility.snapshotPathTemplate);
-  assert.equal(project.use.browserName, "firefox");
-  const titles = [
-    "Geode Wasm View overlays render tile metadata and sparse Slug triangle edges",
-    "Firefox keeps Basic Shapes resize pixels and outline synchronized",
-    "Firefox keeps the dragged shape and its selection outline in every drag frame",
+test("the three #1634 Firefox cases are unquarantined and the temporary report lane is retired", () => {
+  const cases = [
+    ["smoke.spec.ts", "Firefox keeps Basic Shapes resize pixels and outline synchronized"],
+    ["browser-presentation-regression.spec.ts", "Geode Wasm View overlays render tile metadata and sparse Slug triangle edges"],
+    ["browser-presentation-regression.spec.ts", "Firefox keeps the dragged shape and its selection outline in every drag frame"],
   ];
-  assert.equal(project.grep.length, titles.length);
-  const specTitles = config.testMatch.flatMap((spec) =>
-    [...readFileSync(path.join(testDirectory, spec), "utf8").matchAll(/\n\s*test\(\s*"([^"]+)"/g)]
-      .map(([, title]) => title)
-  );
-  assert.deepEqual(
-    specTitles.filter((title) => project.grep.some((pattern) => pattern.test(title))).sort(),
-    [...titles].sort(),
-    "the report lane must run exactly the quarantined cases",
-  );
-  assert.ok(
-    config.globalTimeout > 0 && config.globalTimeout <= 6 * 60_000,
-    "the report lane must stay within a few minutes of the nightly job",
-  );
-  assert.deepEqual(config.reporter.map(([name]) => name), ["list", "json"]);
-
-  const browserCi = readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8");
-  const normalized = browserCi.replace(/\\\s*\n\s*/g, " ").replace(/\s+/g, " ");
-  assert.equal(
-    browserCi.split("DONNER_BROWSER_QUARANTINE_REPORT=report").length - 1,
-    1,
-    "only the report lane may lift the quarantine",
-  );
-  const gate = normalized.indexOf(
-    "if [[ \"${DONNER_BROWSER_QUARANTINE_REPORT_LANE:-}\" == \"1\" ]]; then",
-  );
-  assert.notEqual(gate, -1, "the report lane must be gated on the workflow's schedule-only flag");
-  const lane = normalized.slice(gate, normalized.indexOf(" fi ", gate));
-  assert.ok(
-    lane.includes(
-      "DONNER_BROWSER_QUARANTINE_REPORT=report"
-        + " DONNER_QUARANTINE_REPORT_JSON=\"${kQuarantineReportDir}/quarantine-report.json\""
-        + " guarded \"${kQuarantineReportLane}\" bash donner/editor/wasm/tests/run_tests.sh"
-        + " --headed --config=playwright.quarantine-report.config.js || report_lane_code=$?",
-    ),
-    "the report lane must lift the quarantine for its own command only",
-  );
-  assert.doesNotMatch(lane, /overall_status|run_lane /, "the report lane must not fail the job");
-  assert.match(lane, /archive_lane_results "\$\{kQuarantineReportLane\}" \|\| echo/);
-  // The lane's code is only ever printed: it never reaches overall_status or the exit.
-  for (const line of browserCi.split("\n").filter((text) => text.includes("report_lane_code"))) {
-    assert.doesNotMatch(line, /overall_status|^\s*exit\b/, line);
+  for (const [spec, title] of cases) {
+    const source = readFileSync(path.join(testDirectory, spec), "utf8");
+    assert.doesNotMatch(source, /quarantineStillSkips|Quarantined:.*#1634/);
+    assert.match(source, /\ninstallFailureCanvasEvidence\(test\);\n/);
+    const start = source.indexOf(`\ntest("${title}"`);
+    assert.notEqual(start, -1, title);
+    const body = source.slice(start, source.indexOf("\ntest(", start + 1));
+    assert.doesNotMatch(body, /#1634/, title);
+    assert.ok(body.includes("armFailureCanvasEvidence(page, test.info());"), title);
   }
-  assert.match(browserCi, /\nexit "\$\{overall_status\}"\n$/);
-  assert.ok(
-    normalized.indexOf("unset DONNER_BROWSER_QUARANTINE_REPORT")
-      < normalized.indexOf("run_lane \"chromium-default\""),
-    "an inherited quarantine mode must not reach the regular lanes",
+  const browserCi = readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8");
+  assert.doesNotMatch(
+    browserCi,
+    /DONNER_BROWSER_QUARANTINE_REPORT|firefox-quarantine-report|playwright\.quarantine-report\.config\.js/,
   );
-
   const workflow = readFileSync(
     path.join(repositoryRoot, ".github/workflows/editor_wasm.yml"),
     "utf8",
   );
-  assert.ok(
-    workflow.includes(
-      "node donner/editor/wasm/tests/quarantine-report-summary.mjs"
-        + ' "$RUNNER_TEMP/editor-wasm-browser-evidence/firefox-quarantine-report/quarantine-report.json" >> "$GITHUB_STEP_SUMMARY"',
-    ),
-    "the scheduled run must summarize the report lane",
-  );
-  assert.match(
+  assert.doesNotMatch(
     workflow,
-    /path: \$\{\{ runner\.temp \}\}\/editor-wasm-browser-evidence\/firefox-quarantine-report\n/,
+    /quarantine-report|firefox-quarantine-report|editor_wasm_lane\.sh quarantine/,
   );
-
-  const specs = [["smoke.spec.ts", 1], ["browser-presentation-regression.spec.ts", 2]];
-  for (const [spec, count] of specs) {
-    const source = readFileSync(path.join(testDirectory, spec), "utf8");
-    const quarantines = source.split(
-      "browserName === \"firefox\" && quarantineStillSkips(),\n"
-        + "    \"Quarantined: Firefox can capture a blank editor page (#1634)\",",
-    ).length - 1;
-    assert.equal(quarantines, count, `${spec} must lift its #1634 quarantine only in report mode`);
-    assert.match(source, /\ninstallFailureCanvasEvidence\(test\);\n/);
-  }
-  // Each quarantined case arms the failure evidence right after its quarantine.
-  for (const title of titles) {
-    const spec = title.startsWith("Firefox keeps Basic Shapes")
-      ? "smoke.spec.ts"
-      : "browser-presentation-regression.spec.ts";
-    const source = readFileSync(path.join(testDirectory, spec), "utf8");
-    const start = source.indexOf(`\ntest("${title}"`);
-    assert.notEqual(start, -1, title);
-    const body = source.slice(start, source.indexOf("\ntest(", start + 1));
-    const quarantine = body.indexOf("(#1634)");
-    const armed = body.indexOf("armFailureCanvasEvidence(page, test.info());");
-    assert.ok(quarantine !== -1 && armed > quarantine && armed - quarantine < 80, title);
-  }
-});
-
-test("a report-lane archive that cannot copy warns instead of passing silently", () => {
-  const script = readFileSync(path.join(repositoryRoot, "tools/run-browser-ci.sh"), "utf8");
-  const archive = /\narchive_lane_results\(\) \{\n[\s\S]*?\n\}\n/.exec(script)?.[0];
-  assert.ok(archive, "the browser CI script must define archive_lane_results");
-  const callPattern =
-    /\n {2}archive_lane_results "\$\{kQuarantineReportLane\}" \\\n {4}\|\| echo "[^"\n]*"\n/;
-  const call = callPattern.exec(script)?.[0];
-  assert.ok(call, "the report lane must warn when its archive fails");
-  const scratch = mkdtempSync(path.join(tmpdir(), "archive-lane-"));
-  try {
-    const results = path.join(scratch, "test-results");
-    mkdirSync(results);
-    writeFileSync(path.join(results, "failure-canvas-readback.png"), "evidence");
-    // A file where the archive directory belongs makes both mkdir and cp fail.
-    const archiveRoot = path.join(scratch, "playwright-failures");
-    writeFileSync(archiveRoot, "not a directory");
-    const output = execFileSync("bash", [
-      "-c",
-      [
-        "set -euo pipefail",
-        `kResultsDir=${JSON.stringify(results)}`,
-        `kFailureArchiveDir=${JSON.stringify(archiveRoot)}`,
-        "kQuarantineReportLane=firefox-quarantine-report",
-        archive,
-        call,
-        "echo lane-finished",
-      ].join("\n"),
-    ], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-    assert.match(output, /warning: could not archive the firefox-quarantine-report results/);
-    assert.doesNotMatch(output, /Archived firefox-quarantine-report/);
-    assert.match(output, /lane-finished/, "a failed archive must not stop the script");
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
+  for (const retired of [
+    "quarantine-report.mjs",
+    "quarantine-report-summary.mjs",
+    "playwright.quarantine-report.config.js",
+  ]) {
+    assert.equal(existsSync(path.join(testDirectory, retired)), false, retired);
   }
 });
 
@@ -3486,4 +3258,323 @@ test("uncensoredDragInputLatencies penalizes dropped inputs instead of omitting 
   assert.match(spec, /inputToGpuCompletedFrameMs:\s*distribution\(uncensoredLatencies\)/);
   assert.match(spec, /else\s*\{\s*latencies\.push\(10000\);\s*\}/);
   assert.match(spec, /"cold-press-and-drag"/);
+});
+
+test("zoomStepPresented handles cross-thread clock skew without accepting stale presentation", async () => {
+  const { zoomStepPresented } = await import("./drag-input-stream.mjs");
+  const prior = {
+    viewport: { zoom: 1.0 },
+    frameLoop: { renderedFrames: 10 },
+    presentation: { submittedSerial: 5 },
+  };
+  // Cross-thread clock skew: worker/app lastFrameAtMs is earlier than main-DOM input.atMs,
+  // yet zoom changed, a new frame rendered, and presentation completed strictly after prior submission.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 995 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.25005 },
+    }),
+    true,
+    "presented zoom must pass even when lastFrameAtMs < input.atMs",
+  );
+  // Stale presentation zoom: viewport updated, but presented frame still shows old zoom.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.0 },
+    }),
+    false,
+    "must fail when presented frame has not yet reached the new zoom",
+  );
+  // Pre-zoom serial (equal to or behind priorSubmittedSerial) must be rejected.
+  for (const completedSerial of [4, 5]) {
+    assert.equal(
+      zoomStepPresented(prior, {
+        viewport: { zoom: 1.25 },
+        frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+        input: { atMs: 1000 },
+        presentation: { completedSerial, viewportZoom: 1.25 },
+      }),
+      false,
+      `must fail when completedSerial (${completedSerial}) is not strictly after priorSubmittedSerial`,
+    );
+  }
+  // No new rendered frame yet.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.25 },
+      frameLoop: { renderedFrames: 10, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.25 },
+    }),
+    false,
+  );
+  // Zoom did not change.
+  assert.equal(
+    zoomStepPresented(prior, {
+      viewport: { zoom: 1.0 },
+      frameLoop: { renderedFrames: 11, lastFrameAtMs: 1020 },
+      input: { atMs: 1000 },
+      presentation: { completedSerial: 6, viewportZoom: 1.0 },
+    }),
+    false,
+  );
+});
+
+test("settledClickPresented accepts idle follow-up frames and rejects pre-click or unselected state", async () => {
+  const { settledClickPresented } = await import("./drag-input-stream.mjs");
+  const point = { x: 320, y: 240 };
+  const beforeClick = {
+    presentation: { frameId: 20, submittedSerial: 15, completedSerial: 14 },
+  };
+  // Direct paired frame with inputRepresented === true.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 21,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    true,
+  );
+  // Idle follow-up frame cleared inputRepresented after click landed and presented.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: false,
+        },
+      },
+      point,
+    ),
+    true,
+    "idle follow-up frame with selection intact and serial past prior submission must pass",
+  );
+  // Pre-click in-flight frame (e.g., aiming mousemove) must be rejected even with inputRepresented === true.
+  for (const inputRepresented of [false, true]) {
+    assert.equal(
+      settledClickPresented(
+        beforeClick,
+        {
+          interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+          presentation: {
+            frameId: 21,
+            completedSerial: 15,
+            pointerX: 320,
+            pointerY: 240,
+            mouseDown: false,
+            inputRepresented,
+          },
+        },
+        point,
+      ),
+      false,
+      `pre-click frame submitted before click must fail (inputRepresented=${inputRepresented})`,
+    );
+  }
+  // Intermediate mousedown frame must be rejected even with inputRepresented === true.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 21,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: true,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+    "mousedown frame must not satisfy settled click",
+  );
+  // Unselected state must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 0, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+  // Pending click must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: true, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 22,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: false,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+  // Stale frameId must be rejected.
+  assert.equal(
+    settledClickPresented(
+      beforeClick,
+      {
+        interaction: { selectedCount: 1, pendingClick: false, pointerX: 320, pointerY: 240 },
+        presentation: {
+          frameId: 20,
+          completedSerial: 16,
+          pointerX: 320,
+          pointerY: 240,
+          mouseDown: false,
+          inputRepresented: true,
+        },
+      },
+      point,
+    ),
+    false,
+  );
+});
+
+test("evaluateDragContract handles PromotedLayer, OwningTilesRequired, and refused promotions", async () => {
+  const { evaluateDragContract, summarizeDragPromotion } = await import("./drag-input-stream.mjs");
+  const promotedSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "PromotedLayer" },
+      fastPathFrames: 2,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+    {
+      interactionPromotion: null,
+      fastPathFrames: 3,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(promotedSummary.admittedPromotions.length, 1);
+  assert.equal(promotedSummary.owningTilesPromotions.length, 0);
+  assert.equal(promotedSummary.refusedPromotions.length, 0);
+  assert.equal(promotedSummary.fastPathFrames, 5);
+  assert.equal(promotedSummary.slowPathFramesWithDirty, 0);
+  assert.equal(promotedSummary.nothingToPresentCount, 0);
+  assert.deepEqual(
+    evaluateDragContract({
+      promotionSummary: promotedSummary,
+      enteredDragMode: true,
+      nothingToPresentCount: 0,
+      releaseFramePresent: true,
+      settledAtRelease: true,
+    }),
+    { mode: "fast-path", checkHeldPositions: true, failures: [] },
+  );
+
+  // Masked-child drag (e.g., geode-crown) validly uses OwningTilesRequired when permitted,
+  // while keeping heldDragPositions enforced.
+  const owningTilesSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "OwningTilesRequired" },
+      fastPathFrames: 2,
+      slowPathFramesWithDirty: 0,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(owningTilesSummary.owningTilesPromotions.length, 1);
+  assert.equal(owningTilesSummary.refusedPromotions.length, 0);
+  assert.deepEqual(
+    evaluateDragContract({
+      allowOwningTiles: true,
+      promotionSummary: owningTilesSummary,
+      enteredDragMode: true,
+      nothingToPresentCount: 0,
+      releaseFramePresent: true,
+      settledAtRelease: true,
+    }),
+    { mode: "owning-tiles-fast-path", checkHeldPositions: true, failures: [] },
+  );
+  const unexpectedOwningTiles = evaluateDragContract({
+    allowOwningTiles: false,
+    promotionSummary: owningTilesSummary,
+    enteredDragMode: true,
+    nothingToPresentCount: 0,
+    releaseFramePresent: true,
+    settledAtRelease: true,
+  });
+  assert.equal(unexpectedOwningTiles.mode, "fast-path");
+  assert.equal(unexpectedOwningTiles.checkHeldPositions, true);
+  assert.equal(unexpectedOwningTiles.failures.length, 1);
+  assert.match(unexpectedOwningTiles.failures[0], /OwningTilesRequired/);
+
+  // Refused promotions (MemoryLimit / LayerLimit) fail with their refusal reasons and skip
+  // host-speed-dependent heldDragPositions checks, even when allowOwningTiles is true.
+  const refusedSummary = summarizeDragPromotion([
+    {
+      interactionPromotion: { requested: true, result: "MemoryLimit" },
+      fastPathFrames: 0,
+      slowPathFramesWithDirty: 2,
+      nothingToPresent: false,
+    },
+  ]);
+  assert.equal(refusedSummary.refusedPromotions.length, 1);
+  const refusedContract = evaluateDragContract({
+    allowOwningTiles: true,
+    promotionSummary: refusedSummary,
+    enteredDragMode: true,
+    nothingToPresentCount: 0,
+    releaseFramePresent: true,
+    settledAtRelease: true,
+  });
+  assert.equal(refusedContract.mode, "refused-slow-path");
+  assert.equal(refusedContract.checkHeldPositions, false);
+  assert.equal(refusedContract.failures.length, 1);
+  assert.match(refusedContract.failures[0], /MemoryLimit/);
+
+  // Slow-path invariant failures (drag mode, nothingToPresent, release, settled) are also reported.
+  const brokenSlowPath = evaluateDragContract({
+    promotionSummary: refusedSummary,
+    enteredDragMode: false,
+    nothingToPresentCount: 2,
+    releaseFramePresent: false,
+    settledAtRelease: false,
+  });
+  assert.equal(brokenSlowPath.mode, "refused-slow-path");
+  assert.equal(brokenSlowPath.checkHeldPositions, false);
+  assert.equal(brokenSlowPath.failures.length, 5);
+  assert.match(brokenSlowPath.failures[1], /nothingToPresent.*2/);
+  assert.match(brokenSlowPath.failures[4], /MemoryLimit/);
 });

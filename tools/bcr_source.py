@@ -22,8 +22,40 @@ VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+
 COMMIT = re.compile(r"[0-9a-f]{40}")
 MAX_FILES = 100000
 MAX_BYTES = 2 * 1024 * 1024 * 1024
-# Generated reports that `.gitattributes` keeps out of the source archive.
+# Generated reports and developer-only files that `.gitattributes` keeps out of the source archive.
 EXCLUDED_FILES = ("docs/reports/coverage.zip",)
+EXCLUDED_BASENAMES = frozenset({"AGENTS.md", "CLAUDE.md"})
+# Intended top-level release source-archive inventory. Any top-level file or directory outside
+# these sets fails archive creation/verification closed so repository-maintenance and developer
+# config cannot silently leak into published source tarballs.
+ALLOWED_ROOT_FILES = frozenset({
+    ".bazelignore",
+    ".bazelrc",
+    ".bazelversion",
+    ".clang-format",
+    "BUILD.bazel",
+    "CMakePresets.json",
+    "Doxyfile",
+    "LICENSE",
+    "MODULE.bazel",
+    "NOTICE",
+    "README.md",
+    "RELEASE_NOTES.md",
+    "SECURITY.md",
+    "donner_icon.svg",
+    "donner_splash.svg",
+    "geode_splash.svg",
+})
+ALLOWED_ROOT_DIRS = frozenset({
+    "benchmarks",
+    "build_defs",
+    "config",
+    "docs",
+    "donner",
+    "examples",
+    "third_party",
+    "tools",
+})
 
 
 def git(*args: str) -> str:
@@ -54,6 +86,22 @@ def digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def _require_allowed_archive_path(name: str) -> None:
+    parts = PurePosixPath(name).parts
+    if parts[-1] in EXCLUDED_BASENAMES:
+        raise ValueError(f"source archive contains excluded developer file: {name}")
+    if len(parts) == 1:
+        if parts[0] not in ALLOWED_ROOT_FILES:
+            raise ValueError(f"source archive contains unexpected root file: {name}")
+    elif parts[0] not in ALLOWED_ROOT_DIRS:
+        raise ValueError(f"source archive contains unexpected root directory: {parts[0]}")
+
+
+def _require_allowed_archive_dir(path: PurePosixPath) -> None:
+    if len(path.parts) > 1 and path.parts[1] not in ALLOWED_ROOT_DIRS:
+        raise ValueError(f"source archive contains unexpected root directory: {path.parts[1]}")
+
+
 def require_source_root_files(files: dict[str, tuple[str, int]]) -> None:
     if "MODULE.bazel" not in files:
         raise ValueError("source archive is missing MODULE.bazel")
@@ -61,6 +109,8 @@ def require_source_root_files(files: dict[str, tuple[str, int]]) -> None:
         raise ValueError("source archive is missing LICENSE or NOTICE")
     if any(name in files for name in EXCLUDED_FILES):
         raise ValueError("source archive contains a generated report excluded from releases")
+    for name in sorted(files):
+        _require_allowed_archive_path(name)
 
 
 def archive_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tuple[str, int]]:
@@ -76,6 +126,7 @@ def archive_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tuple[st
             raise ValueError("source archive contains duplicate or excessive entries")
         seen.add(str(path))
         if member.isdir():
+            _require_allowed_archive_dir(path)
             continue
         if not member.isfile() or member.name != str(path):
             raise ValueError("source archive contains a link or special file")
@@ -91,8 +142,8 @@ def archive_members(archive: tarfile.TarFile, prefix: str) -> dict[str, tuple[st
 
 def git_archive_manifest(commit: str, prefix: str) -> dict[str, tuple[str, int]]:
     with tempfile.TemporaryFile() as stream:
-        subprocess.run(["git", "archive", "--format=tar", f"--prefix={prefix}/", commit],
-                       stdout=stream, check=True)
+        subprocess.run(["git", "-c", "core.ignorecase=false", "archive", "--format=tar",
+                        f"--prefix={prefix}/", commit], stdout=stream, check=True)
         stream.seek(0)
         with tarfile.open(fileobj=stream) as archive:
             return archive_members(archive, prefix)
@@ -142,8 +193,8 @@ def create_archive(output: Path) -> dict[str, object]:
     prefix = f"donner-{version}"
     path = output / f"{prefix}.tar.gz"
     with tempfile.TemporaryFile() as raw:
-        subprocess.run(["git", "archive", "--format=tar", f"--prefix={prefix}/", commit],
-                       stdout=raw, check=True)
+        subprocess.run(["git", "-c", "core.ignorecase=false", "archive", "--format=tar",
+                        f"--prefix={prefix}/", commit], stdout=raw, check=True)
         raw.seek(0)
         with path.open("wb") as target, gzip.GzipFile(filename="", fileobj=target, mode="wb", mtime=0) as packed:
             shutil.copyfileobj(raw, packed)

@@ -24,12 +24,16 @@ import { stopCompositedProbe } from "./composited-probe-evidence.mjs";
 import {
   completedDragFrames,
   dragInputLatencies,
+  evaluateDragContract,
   heldDragPositionCount,
   physicallyHeldDragPositionCount,
   kPresentationSamplePollMs,
   kReleaseFrameTimeoutMs,
+  settledClickPresented,
   streamDragInputs,
+  summarizeDragPromotion,
   uncensoredDragInputLatencies,
+  zoomStepPresented,
 } from "./drag-input-stream.mjs";
 import { firstClickBreakdown } from "./first-click-breakdown.mjs";
 import { inspectGpuImageTransfer } from "./gpu-image-transfer-canary";
@@ -201,6 +205,7 @@ interface Diagnostics extends Window {
   __donnerPresentationRepairStats?: unknown;
   __donnerLastDragStream?: unknown;
   __donnerWorkerResultCounters?: WorkerResultCounters[];
+  __donnerWorkerResultCounterListeners?: WorkerResultCounters[][];
 }
 
 /**
@@ -230,6 +235,7 @@ interface WorkerResultCounters {
   renderFrameMs: number;
   /** The result's most recent interaction-layer promotion request, as published, or null. */
   interactionPromotion: InteractionPromotion | null;
+  nothingToPresent: boolean;
 }
 
 /** One worker result's interaction-layer promotion request and its admission inputs. */
@@ -517,10 +523,21 @@ async function continuousDrag(
   start: { x: number; y: number },
   direction: number,
   phase: string,
-  options: { scorePhysicalHold?: boolean; record?: (drag: Record<string, unknown>) => void } = {},
+  options: {
+    scorePhysicalHold?: boolean;
+    allowOwningTiles?: boolean;
+    record?: (drag: Record<string, unknown>) => void;
+  } = {},
 ) {
   const before = await snapshot(page);
-  const stream = await streamDragToIdle(page, start, direction);
+  await startWorkerResultCounters(page);
+  let stream: Awaited<ReturnType<typeof streamDragToIdle>>;
+  let workerResultCounters: WorkerResultCounters[] = [];
+  try {
+    stream = await streamDragToIdle(page, start, direction);
+  } finally {
+    workerResultCounters = await stopWorkerResultCounters(page);
+  }
   const after = await snapshot(page);
   const gaps = (times: number[]) => times.slice(1).map((time, index) => time - times[index]);
   const baselineSerial = before.presentation?.completedSerial ?? 0;
@@ -530,6 +547,12 @@ async function continuousDrag(
   const stampedHeldPositions = heldDragPositionCount(completedFrames);
   const physicalHeldPositions = physicallyHeldDragPositionCount(stream, completedFrames);
   const cadence = gaps(completedFrames.map((frame) => frame.presentation!.completedAtMs));
+  const promotionSummary = summarizeDragPromotion(workerResultCounters);
+  const nothingToPresentCount = Math.max(
+    promotionSummary.nothingToPresentCount,
+    Number(after.worker?.nothingToPresentTotal ?? 0)
+      - Number(before.worker?.nothingToPresentTotal ?? 0),
+  );
   const evidence = {
     ...phaseReport(before, after, []),
     // These are observed frame gaps, not a latched input-to-presentation latency measurement.
@@ -543,12 +566,14 @@ async function continuousDrag(
     physicalHeldPositions,
     stampedHeldPositions,
     stream,
+    promotion: { ...promotionSummary, nothingToPresentCount },
   };
   options.record?.(evidence);
   const baselineOnly = process.env.DONNER_BROWSER_BASELINE === "1";
   if (!baselineOnly) {
     expect(after.presentation, "candidate completion telemetry is required").toBeTruthy();
   }
+  let settledAtRelease = false;
   if (!baselineOnly && after.presentation) {
     // The release has one stall guard, measured from the mouse up, and the sampler observed the
     // drag until it. A release frame later than that fails here, before the checks below read
@@ -566,32 +591,45 @@ async function continuousDrag(
       message: "every frame submitted by idle must complete",
     }).toBeGreaterThanOrEqual(after.presentation.submittedSerial);
     const settled = (await snapshot(page)).presentation!;
-    expect(
+    settledAtRelease = Boolean(
       settled.inputRepresented && !settled.mouseDown && settled.pointerX === stream.end.x
         && settled.pointerY === stream.end.y
         && Math.abs(settled.viewportZoom - after.viewport!.zoom) < 0.001,
+    );
+    expect(
+      settledAtRelease,
       "the presented frame after idle must still be the release at the requested camera",
     ).toBe(true);
   }
+  const enteredDragMode = stream.frames.some((frame) => frame.dragging);
   expect(after.interaction?.selectedCount, "the D drag must leave one shape selected").toBe(1);
-  expect(stream.frames.some((frame) => frame.dragging), "the stream must enter drag mode").toBe(
-    true,
-  );
+  expect(enteredDragMode, "the stream must enter drag mode").toBe(true);
   if (!baselineOnly) {
-    const heldPositions = options.scorePhysicalHold ? physicalHeldPositions : stampedHeldPositions;
-    const heldDetail = options.scorePhysicalHold
-      ? `${heldPositions} represented positions completed before release (${stampedHeldPositions} stamped held)`
-      : `${heldPositions} held positions completed`;
-    // The hosted macOS Perf job reports, rather than fails, a miss in the masked crown drag
-    // (#2106); it enforces every other phase, as does every run that does not set report mode.
-    await completionCheck(
-      "heldDragPositions",
-      phase,
-      heldDetail,
-      () =>
-        expect(heldPositions, "held drag must complete multiple represented positions")
-          .toBeGreaterThan(1),
-    );
+    const contract = evaluateDragContract({
+      allowOwningTiles: options.allowOwningTiles ?? false,
+      promotionSummary,
+      enteredDragMode,
+      nothingToPresentCount,
+      releaseFramePresent: Boolean(stream.releaseFrame),
+      settledAtRelease,
+    });
+    expect(contract.failures, `${phase} drag contract must hold`).toEqual([]);
+    if (contract.checkHeldPositions) {
+      const heldPositions = options.scorePhysicalHold
+        ? physicalHeldPositions
+        : stampedHeldPositions;
+      const heldDetail = options.scorePhysicalHold
+        ? `${heldPositions} represented positions completed before release (${stampedHeldPositions} stamped held)`
+        : `${heldPositions} held positions completed`;
+      await completionCheck(
+        "heldDragPositions",
+        phase,
+        heldDetail,
+        () =>
+          expect(heldPositions, "held drag must complete multiple represented positions")
+            .toBeGreaterThan(1),
+      );
+    }
     await completionCheck(
       "dragInputsComplete",
       phase,
@@ -792,14 +830,13 @@ test(
           const stepPresents = () =>
             expect.poll(async () => {
               const current = await snapshot(page);
-              const changed = kind === "pointer"
-                ? current.interaction?.pointerX === point.x
+              const ready = kind === "zoom"
+                ? zoomStepPresented(prior, current)
+                : current.interaction?.pointerX === point.x
                   && current.interaction?.pointerY === point.y
-                : current.viewport?.zoom !== prior.viewport?.zoom;
-              const ready = changed
-                && (current.frameLoop?.renderedFrames ?? 0)
-                  > (prior.frameLoop?.renderedFrames ?? 0)
-                && (current.frameLoop?.lastFrameAtMs ?? 0) >= (current.input?.atMs ?? Infinity);
+                  && (current.frameLoop?.renderedFrames ?? 0)
+                    > (prior.frameLoop?.renderedFrames ?? 0)
+                  && (current.frameLoop?.lastFrameAtMs ?? 0) >= (current.input?.atMs ?? Infinity);
               if (ready) presented = current;
               return ready;
             }, {
@@ -815,7 +852,10 @@ test(
           }
           // Record a timed-out step at its full wait duration instead of omitting it from percentiles.
           if (presented) {
-            latencies.push(presented.frameLoop!.lastFrameAtMs - presented.input!.atMs);
+            const completedAtMs = kind === "zoom" && presented.presentation
+              ? presented.presentation.completedAtMs
+              : presented.frameLoop!.lastFrameAtMs;
+            latencies.push(Math.max(0, completedAtMs - presented.input!.atMs));
           } else {
             latencies.push(10000);
           }
@@ -833,13 +873,9 @@ test(
       await expect.poll(async () => {
         const current = await snapshot(page);
         const candidate = process.env.DONNER_BROWSER_BASELINE !== "1";
-        const completion = current.presentation;
-        const ready = current.interaction?.selectedCount === 1
-          && (!candidate || (completion?.inputRepresented
-            && completion.frameId > (beforeClick.presentation?.frameId ?? 0)
-            && completion.pointerX === dragStart.x && completion.pointerY === dragStart.y));
+        const ready = settledClickPresented(beforeClick, current, dragStart, { candidate });
         if (ready) clicked = current;
-        return Boolean(ready);
+        return ready;
       }, { timeout: 5000, message: "settled D click must reach a paired presented selection" })
         .toBe(true);
       if (clicked?.presentation && process.env.DONNER_BROWSER_BASELINE !== "1") {
@@ -1041,9 +1077,7 @@ test(
       await dispatchCanvasPointer(page, point, true);
       await expect.poll(async () => {
         const state = await snapshot(page);
-        return state.interaction?.selectedCount === 1 && state.presentation?.inputRepresented
-          && state.presentation.frameId > (beforeSelection.presentation?.frameId ?? 0)
-          && state.presentation.pointerX === point.x && state.presentation.pointerY === point.y;
+        return settledClickPresented(beforeSelection, state, point);
       }, { timeout: 5000, message: "select D before the warmed drag-zoom-drag sequence" }).toBe(
         true,
       );
@@ -1895,6 +1929,12 @@ async function startWorkerResultCounters(page: Page) {
   await page.evaluate(() => {
     const state = window as Diagnostics;
     const records: WorkerResultCounters[] = [];
+    if (state.__donnerWorkerResultCounterListeners) {
+      state.__donnerWorkerResultCounterListeners.push(records);
+      return;
+    }
+    const listeners: WorkerResultCounters[][] = [records];
+    state.__donnerWorkerResultCounterListeners = listeners;
     let current = state.__donnerWorkerStats;
     Object.defineProperty(window, "__donnerWorkerStats", {
       configurable: true,
@@ -1905,7 +1945,7 @@ async function startWorkerResultCounters(page: Page) {
         if (stats?.publishReason !== "render-result") return;
         const countersPublished = Object.hasOwn(stats, "activeDragResult");
         const count = (name: string) => (countersPublished ? Number(stats[name]) : null) as number;
-        records.push({
+        const entry: WorkerResultCounters = {
           completedResults: stats.completedResults,
           countersPublished,
           activeDragResult: countersPublished ? stats.activeDragResult === true : null,
@@ -1926,7 +1966,9 @@ async function startWorkerResultCounters(page: Page) {
           workerMs: stats.workerMs,
           renderFrameMs: count("renderFrameMs"),
           interactionPromotion: (stats.interactionPromotion ?? null) as InteractionPromotion | null,
-        });
+          nothingToPresent: stats.nothingToPresent === true,
+        };
+        for (const listener of listeners) listener.push(entry);
       },
     });
     state.__donnerWorkerResultCounters = records;
@@ -1937,11 +1979,15 @@ async function startWorkerResultCounters(page: Page) {
 async function stopWorkerResultCounters(page: Page) {
   return page.evaluate(() => {
     const state = window as Diagnostics;
-    const current = state.__donnerWorkerStats;
-    delete (window as { __donnerWorkerStats?: unknown }).__donnerWorkerStats;
-    state.__donnerWorkerStats = current;
-    const records = state.__donnerWorkerResultCounters ?? [];
-    delete state.__donnerWorkerResultCounters;
+    const listeners = state.__donnerWorkerResultCounterListeners;
+    const records = listeners?.pop() ?? state.__donnerWorkerResultCounters ?? [];
+    if (!listeners || listeners.length === 0) {
+      const current = state.__donnerWorkerStats;
+      delete (window as { __donnerWorkerStats?: unknown }).__donnerWorkerStats;
+      state.__donnerWorkerStats = current;
+      delete state.__donnerWorkerResultCounterListeners;
+      delete state.__donnerWorkerResultCounters;
+    }
     return records;
   });
 }
@@ -1986,6 +2032,7 @@ async function maskedCrownDragWithCounters(
   try {
     await continuousDrag(page, point, 0.25, phase, {
       scorePhysicalHold: true,
+      allowOwningTiles: true,
       record: (drag) => { report.drag = drag; },
     });
   } catch (error) {

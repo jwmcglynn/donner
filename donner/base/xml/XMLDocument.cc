@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -30,11 +31,6 @@ static_assert(XMLDocumentContext::kDefaultMaximumSourceEditTreeDepth ==
               XMLParser::Options::kDefaultMaximumNestingDepth);
 static_assert(XMLDocumentContext::kDefaultMaximumSourceEditTotalAttributes ==
               XMLParser::Options::kDefaultMaximumTotalAttributes);
-
-struct SourceEditRange {
-  std::size_t start = 0;
-  std::size_t end = 0;
-};
 
 struct AttributeValueEdit {
   XMLNode node;
@@ -3782,6 +3778,134 @@ ApplySourceEditResult XMLDocument::removeNode(XMLNode node) {
       .scope = ReparseScope::ElementSubtree,
   });
   NoteConstructedSourceChange(*this, result, node);
+  return result;
+}
+
+namespace internal {
+
+bool IsAttachedWithoutSelectedAncestor(const Registry& registry, Entity entity, Entity rootEntity,
+                                       const std::unordered_set<Entity>& entities) {
+  Entity current = registry.get<donner::components::TreeComponent>(entity).parent();
+  while (current != entt::null) {
+    if (entities.contains(current)) {
+      return false;
+    }
+    if (current == rootEntity) {
+      return true;
+    }
+    current = registry.get<donner::components::TreeComponent>(current).parent();
+  }
+  return false;
+}
+
+struct PendingNodeRemoval {
+  XMLNode node;
+  SourceEditRange range;
+};
+
+std::pair<std::vector<XMLNode>, std::unordered_set<Entity>> FilterRemovableNodes(
+    const XMLDocument& document, std::span<const XMLNode> nodes) {
+  std::vector<XMLNode> candidates;
+  candidates.reserve(nodes.size());
+  std::unordered_set<Entity> candidateEntities;
+  candidateEntities.reserve(nodes.size());
+  for (const XMLNode& node : nodes) {
+    if (!IsDocumentNode(document, node) || !node.entityHandle().valid() ||
+        node.type() == XMLNode::Type::Document ||
+        node.entityHandle().get<donner::components::TreeComponent>().parent() == entt::null) {
+      continue;
+    }
+    if (candidateEntities.insert(node.entityHandle().entity()).second) {
+      candidates.push_back(node);
+    }
+  }
+  return {std::move(candidates), std::move(candidateEntities)};
+}
+
+std::optional<std::vector<PendingNodeRemoval>> ResolveTopLevelRemovals(
+    const XMLDocument& document, const Registry& registry, std::span<const XMLNode> candidates,
+    const std::unordered_set<Entity>& candidateEntities, std::optional<ParseDiagnostic>& error) {
+  std::vector<PendingNodeRemoval> surviving;
+  surviving.reserve(candidates.size());
+  const Entity rootEntity = document.rootEntityHandle().entity();
+  for (const XMLNode& node : candidates) {
+    if (!IsAttachedWithoutSelectedAncestor(registry, node.entityHandle().entity(), rootEntity,
+                                           candidateEntities)) {
+      continue;
+    }
+    std::optional<SourceRange> nodeLocation = node.getNodeLocation();
+    std::optional<SourceEditRange> removalRange =
+        nodeLocation.has_value() ? ResolveEditRange(*nodeLocation, document.source())
+                                 : std::nullopt;
+    if (!removalRange.has_value()) {
+      error = MakeEditDiagnostic("Cannot remove node without a source range",
+                                 MakeNodeDiagnosticRange(node));
+      return std::nullopt;
+    }
+    surviving.push_back(PendingNodeRemoval{.node = node, .range = *removalRange});
+  }
+  std::sort(surviving.begin(), surviving.end(),
+            [](const PendingNodeRemoval& lhs, const PendingNodeRemoval& rhs) {
+              return lhs.range.start < rhs.range.start;
+            });
+  return surviving;
+}
+
+}  // namespace internal
+
+ApplySourceEditResult XMLDocument::removeNodes(std::span<const XMLNode> nodes) {
+  ApplySourceEditResult result;
+  result.scope = ReparseScope::ElementSubtree;
+  if (nodes.empty()) {
+    return result;
+  }
+
+  XMLSourceStore* store = sourceStore();
+  if (store == nullptr) {
+    result.diagnostic = MakeEditDiagnostic("Cannot remove source-backed nodes without source text",
+                                           MakeNodeDiagnosticRange(nodes.front()));
+    return result;
+  }
+
+  auto [candidates, candidateEntities] = internal::FilterRemovableNodes(*this, nodes);
+  if (candidates.empty()) {
+    return result;
+  }
+
+  auto surviving = internal::ResolveTopLevelRemovals(*this, *registry_, candidates,
+                                                     candidateEntities, result.diagnostic);
+  if (!surviving.has_value() || surviving->empty()) {
+    return result;
+  }
+
+  std::vector<SourceEditRange> ranges;
+  ranges.reserve(surviving->size());
+  for (const internal::PendingNodeRemoval& entry : *surviving) {
+    ranges.push_back(entry.range);
+  }
+
+  std::optional<std::vector<XMLSourceDelta>> deltas = store->removeRanges(ranges);
+  if (!deltas.has_value()) {
+    result.diagnostic = MakeEditDiagnostic("Invalid source replacement for node removal",
+                                           MakeNodeDiagnosticRange(surviving->front().node));
+    return result;
+  }
+
+  result.applied = true;
+  result.sourceDeltas = std::move(*deltas);
+  result.mutations.reserve(surviving->size());
+  for (internal::PendingNodeRemoval& entry : *surviving) {
+    ClearSourceLocationsRecursive(entry.node);
+    entry.node.remove();
+    result.mutations.push_back(XMLMutation{
+        .kind = XMLMutation::Kind::NodeRemoved,
+        .node = entry.node,
+        .attributeName = XMLQualifiedName(""),
+        .value = std::nullopt,
+        .scope = ReparseScope::ElementSubtree,
+    });
+  }
+  NoteConstructedSourceChange(*this, result, surviving->front().node);
   return result;
 }
 

@@ -882,7 +882,7 @@ void EditorControlSession::syncSourceTextFromDocumentIfChanged() {
 
 std::optional<svg::SVGElement> EditorControlSession::querySelector(std::string_view selector) {
   svg::SVGDocument& document = app_.document().document();
-  // SVGDocument::querySelector searches below the root, which comes first in document order.
+  // INVARIANT: Test the root first because the document query searches only its descendants.
   if (const std::optional<css::Selector> parsed = css::CSS::ParseSelector(selector);
       parsed.has_value()) {
     const svg::SVGElement root = document.svgElement();
@@ -962,7 +962,11 @@ bool EditorControlSession::ensureDocumentLoaded(std::string* error) const {
 }
 
 bool EditorControlSession::waitUntilIdle(std::string* error) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+  return waitUntilIdle(error, std::chrono::steady_clock::now() + kWorkerWaitLimit);
+}
+
+bool EditorControlSession::waitUntilIdle(std::string* error,
+                                         std::chrono::steady_clock::time_point deadline) {
   while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < deadline) {
     (void)renderWorker_.pollResult();
     std::this_thread::sleep_for(std::chrono::milliseconds(1));

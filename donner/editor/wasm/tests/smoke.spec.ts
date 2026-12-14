@@ -21,6 +21,7 @@ import {
 import {
   awaitBefore,
   captureReadyBasicShapesFrame,
+  captureSettledCanvas,
   hasPresentedBasicShapesHostFrame,
 } from "./basic-shapes-capture-gate";
 import { boundBrowserDiagnostic, hasSuccessfulDiagnosticRequest, readGpuOwnerDispatchStats, wgpuDiagnosticOutcome } from "./browser-runtime-diagnostics";
@@ -49,7 +50,6 @@ import {
 import { retakeFlatCapture } from "./flat-capture-retake.mjs";
 import { waitForAppliedPointer } from "./gesture-streams";
 import { echoGpuSessionConsole } from "./gpu-session-console";
-import { quarantineStillSkips } from "./quarantine-report.mjs";
 import { sampleThumbnailLaneQuiescent } from "./sample-thumbnail-quiescence.mjs";
 import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
 import {
@@ -3221,10 +3221,6 @@ test(
 
 test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async ({ browserName, page }) => {
   test.skip(browserName !== "firefox" || kBackend !== "geode", "Firefox Geode regression");
-  test.skip(
-    browserName === "firefox" && quarantineStillSkips(),
-    "Quarantined: Firefox can capture a blank editor page (#1634)",
-  );
   armFailureCanvasEvidence(page, test.info());
   const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
   await expectSurfaceFrameProbeReady(page);
@@ -3270,6 +3266,7 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
   type ProbeRegion = { x: number; y: number; width: number; height: number };
   let probeRegion: ProbeRegion | null = null;
   let blueCss: PixelBounds | null = null;
+  let canvasOwner: Worker | null = null;
   let screenshotTimeouts = 0;
   // The blue capture and its retries share one stall guard; none of them is a latency budget.
   const stallGuardEndsAtMs = performance.now() + kStallGuardMs;
@@ -3321,7 +3318,13 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
         state,
         beforeSample,
         (timeoutMs) => captureEditorPage(page, timeoutMs),
-        { timedOut: (result) => result.timedOutCaptures > 0, untilMs: stallGuardEndsAtMs },
+        {
+          onOwner: (owner) => {
+            canvasOwner = owner;
+          },
+          timedOut: (result) => result.timedOutCaptures > 0,
+          untilMs: stallGuardEndsAtMs,
+        },
       );
       if (capture === null) return 0;
       screenshotTimeouts += capture.timedOutCaptures;
@@ -3421,8 +3424,18 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
       maxY: pixels.maxY - artboardInCapture.minY,
       pixels: pixels.pixels,
     };
-  const readResizePixels = async () => {
-    const shot = await page.screenshot();
+  const resizeCanvasOwner = canvasOwner ?? await findCanvasOwnerWorker(page);
+  expect(resizeCanvasOwner, "the probe did not find the editor canvas queue").not.toBeNull();
+  if (resizeCanvasOwner === null) {
+    return;
+  }
+  const readResizePixels = async (options: { buttonDown?: boolean; untilMs?: number } = {}) => {
+    const shot = await captureSettledCanvas(
+      page,
+      resizeCanvasOwner,
+      (timeoutMs) => page.screenshot({ timeout: timeoutMs }),
+      options,
+    );
     const blue = readEditorPixelBoundsFromPng(
       shot,
       "basic-blue",
@@ -3503,7 +3516,7 @@ test("Firefox keeps Basic Shapes resize pixels and outline synchronized", async 
 
   await expect
     .poll(async () => {
-      const { blue, teal } = await readResizePixels();
+      const { blue, teal } = await readResizePixels({ buttonDown: true });
       if (blue === null || teal === null) {
         return false;
       }

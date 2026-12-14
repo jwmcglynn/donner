@@ -718,7 +718,7 @@ TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
   };
 
   for (const bool clipOnElement : {true, false}) {
-    for (const std::size_t depth : {std::size_t{500}, std::size_t{1000}, std::size_t{2000}}) {
+    for (const std::size_t depth : {std::size_t{8}, std::size_t{32}, std::size_t{64}}) {
       SCOPED_TRACE(testing::Message() << "clipOnElement=" << clipOnElement << " depth=" << depth);
       auto document = ParseSVG(makeChainSvg(depth, clipOnElement));
       RecursionGuard::ScopedStatsForTesting stats;
@@ -734,6 +734,43 @@ TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
       EXPECT_EQ(stats.stats().copiedEntries, 0u);
       EXPECT_EQ(stats.stats().addCount, depth);
       EXPECT_EQ(stats.stats().removeCount, depth - 1);
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, OverBudgetAcyclicClipPathChainFailsClosedWithoutCrashing) {
+  auto makeChainSvg = [](std::size_t depth, bool clipOnElement) {
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+    svg += R"svg(<clipPath id="c0"><rect width="64" height="64"/></clipPath>)svg";
+    for (std::size_t i = 1; i < depth; ++i) {
+      if (clipOnElement) {
+        svg += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+               std::to_string(i - 1) + ")\"><rect width=\"64\" height=\"64\"/></clipPath>";
+      } else {
+        svg += "<clipPath id=\"c" + std::to_string(i) +
+               "\"><rect width=\"64\" height=\"64\" clip-path=\"url(#c" + std::to_string(i - 1) +
+               ")\"/></clipPath>";
+      }
+    }
+    svg +=
+        "</defs><rect id=\"target\" width=\"64\" height=\"64\" fill=\"green\" clip-path=\"url(#c" +
+        std::to_string(depth - 1) + ")\"/></svg>";
+    return svg;
+  };
+
+  for (const bool clipOnElement : {true, false}) {
+    for (const std::size_t depth : {std::size_t{65}, std::size_t{256}}) {
+      SCOPED_TRACE(testing::Message() << "clipOnElement=" << clipOnElement << " depth=" << depth);
+      auto document = ParseSVG(makeChainSvg(depth, clipOnElement));
+      RenderingContext context(document.registry());
+      context.instantiateRenderTree(false, warningSink_);
+
+      const auto target = document.querySelector("#target");
+      ASSERT_THAT(target, testing::Optional(testing::_));
+      const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
+      ASSERT_THAT(clips, NotNull());
+      EXPECT_THAT(clips->clipPaths, testing::IsEmpty());
     }
   }
 }
