@@ -530,8 +530,13 @@ std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorA
   // Scope the whole inspection off the selected element itself, with the write
   // scope the transform query needs (the OverlayRenderer idiom).
   const svg::SVGElement element = selection.front();
+  // Selection stays inside the editing scope, so while a shared definition is edited through a
+  // `<use>` instance the path is part of that definition, drawn on the canvas through the
+  // instance's placement (identity otherwise), as new artwork is in `EditorApp::insertionTarget`.
+  const Transform2d instanceFromSource = editor.focusedInstanceFromSource();
   std::optional<SelectedPath> selected = element.withWriteAccess(
-      [&element](svg::DocumentWriteAccess&, EntityHandle) -> std::optional<SelectedPath> {
+      [&element, &instanceFromSource](svg::DocumentWriteAccess&,
+                                      EntityHandle) -> std::optional<SelectedPath> {
         if (!element.isa<svg::SVGPathElement>()) {
           return std::nullopt;
         }
@@ -540,9 +545,10 @@ std::optional<PenTool::SelectedPath> PenTool::stateForSelectedPath(const EditorA
         if (!path.has_value()) {
           return std::nullopt;
         }
-        return SelectedPath{.element = pathElement,
-                            .path = std::move(*path),
-                            .documentFromLocal = pathElement.elementFromWorld()};
+        return SelectedPath{
+            .element = pathElement,
+            .path = std::move(*path),
+            .documentFromLocal = pathElement.elementFromWorld() * instanceFromSource};
       });
   if (!selected.has_value() || !IsInvertible(selected->documentFromLocal)) {
     return std::nullopt;

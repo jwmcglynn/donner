@@ -2037,24 +2037,33 @@ TEST_F(PenToolTest, HoverIntentOnDraftAnchorsFollowsClickPrecedence) {
       << "hovering empty canvas extends the draft";
 }
 
-/// A path under rotation and non-uniform scale on its parent group and on the path itself.
-constexpr std::string_view kTransformedPathSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-         <g transform="translate(100 50) rotate(30) scale(2 1)">
-           <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 L 10 0 L 10 10"
-                 fill="none" stroke="black"/>
-         </g>
-       </svg>)svg";
+/// Data of the transformed fixtures' open polyline path.
+constexpr std::string_view kTransformedPathData = "M 0 0 L 10 0 L 10 10";
+/// Data of the transformed fixtures' curve, whose first anchor has only an outgoing handle.
+constexpr std::string_view kTransformedCurveData = "M 0 0 C 0 10 10 10 10 0";
+/// Data of the transformed fixtures' compound path.
+constexpr std::string_view kTransformedCompoundData = "M 0 0 L 10 0 M 0 20 L 10 20";
 
-/// The same chain as \ref kTransformedPathSvg, applied to a curve whose first anchor has only an
-/// outgoing handle.
-constexpr std::string_view kTransformedCurveSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-         <g transform="translate(100 50) rotate(30) scale(2 1)">
-           <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 C 0 10 10 10 10 0"
-                 fill="none" stroke="black"/>
-         </g>
-       </svg>)svg";
+/// Where the transformed fixtures put the outer translate, rotate and uneven scale: on the path's
+/// parent group, or on a `<use>` instance of a shared definition holding the path, which is edited
+/// in place through that instance.
+enum class ChainPlacement { ParentGroup, FocusedInstance };
+
+/// A document whose `#p` path, with data \p d, rotates and scales unevenly itself and sits under
+/// a translate, rotate and uneven scale placed by \p placement.
+std::string TransformedPathSvg(std::string_view d, ChainPlacement placement) {
+  const std::string path = R"svg(<path id="p" transform="rotate(-20) scale(1 3)" d=")svg" +
+                           std::string(d) + R"svg(" fill="none" stroke="black"/>)svg";
+  const std::string outerChain = "translate(100 50) rotate(30) scale(2 1)";
+  const std::string placed =
+      placement == ChainPlacement::ParentGroup
+          ? R"svg(<g transform=")svg" + outerChain + R"svg(">)svg" + path + "</g>"
+          : R"svg(<defs><g id="tile">)svg" + path +
+                R"svg(</g></defs><use id="instance" href="#tile" transform=")svg" + outerChain +
+                R"svg("/>)svg";
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)svg" + placed +
+         "</svg>";
+}
 
 /// Maps the transformed fixtures' path coordinates into document coordinates, composed from the
 /// fixture attributes independently of the editor.
@@ -2065,19 +2074,29 @@ Transform2d TransformedPathDocumentFromLocal() {
          Transform2d::Translate(100.0, 50.0);
 }
 
-/// Pen tests on a path whose ancestors and own `transform` rotate and scale it unevenly. Pointer
+/// Pen tests on a path whose ancestors and own `transform` rotate and scale it unevenly, or whose
+/// shared definition is placed that way by the `<use>` instance it is edited through. Pointer
 /// positions are given in path coordinates and mapped to the document, where the user sees them.
-class PenTransformedPathTest : public PenToolTest {
+class PenTransformedPathTest : public PenToolTest,
+                               public ::testing::WithParamInterface<ChainPlacement> {
 protected:
-  /// Load \p svg and select its `#p` path.
-  void LoadAndSelect(std::string_view svg) {
-    ASSERT_THAT(app.loadFromString(svg), ::testing::IsTrue());
-    const std::optional<svg::SVGElement> selected = app.document().document().querySelector("#p");
+  /// Load the fixture with path data \p d, focus its instance if it has one, and select `#p`.
+  void LoadAndSelect(std::string_view d) {
+    ASSERT_THAT(app.loadFromString(TransformedPathSvg(d, GetParam())), ::testing::IsTrue());
+    svg::SVGDocument& document = app.document().document();
+    if (GetParam() == ChainPlacement::FocusedInstance) {
+      const std::optional<svg::SVGElement> instance = document.querySelector("#instance");
+      ASSERT_THAT(instance, ::testing::Optional(::testing::_));
+      ASSERT_THAT(app.enterUseEdit(*instance), ::testing::IsTrue());
+    }
+    const std::optional<svg::SVGElement> selected = document.querySelector("#p");
     ASSERT_THAT(selected, ::testing::Optional(::testing::_));
-    ASSERT_THAT(selected->cast<svg::SVGGraphicsElement>().elementFromWorld(),
+    ASSERT_THAT(selected->cast<svg::SVGGraphicsElement>().elementFromWorld() *
+                    app.focusedInstanceFromSource(),
                 TransformEq(TransformedPathDocumentFromLocal()))
         << "fixture transform does not match the document";
     app.setSelection(*selected);
+    ASSERT_THAT(app.selectedElements(), ::testing::SizeIs(1));
   }
 
   /// Document position of the path-coordinate point (\p x, \p y).
@@ -2094,8 +2113,8 @@ protected:
   }
 };
 
-TEST_F(PenTransformedPathTest, AnchorDragMovesTheAnchorUnderThePointer) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, AnchorDragMovesTheAnchorUnderThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   const std::size_t history = app.undoTimeline().entryCount();
 
   Drag(Doc(10, 0), Doc(14, 2));
@@ -2112,8 +2131,8 @@ TEST_F(PenTransformedPathTest, AnchorDragMovesTheAnchorUnderThePointer) {
   EXPECT_THAT(std::string(path().d()), ::testing::Eq("M 0 0 L 10 0 L 10 10"));
 }
 
-TEST_F(PenTransformedPathTest, HandleDragFollowsThePointer) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCurveSvg));
+TEST_P(PenTransformedPathTest, HandleDragFollowsThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCurveData));
   const std::size_t history = app.undoTimeline().entryCount();
 
   Drag(Doc(0, 10), Doc(4, 12));
@@ -2123,8 +2142,8 @@ TEST_F(PenTransformedPathTest, HandleDragFollowsThePointer) {
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
 }
 
-TEST_F(PenTransformedPathTest, SegmentClickInsertsAnchorOnTheVisibleSegment) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, SegmentClickInsertsAnchorOnTheVisibleSegment) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   const std::size_t history = app.undoTimeline().entryCount();
 
   tool.onMouseDown(app, Doc(10, 5), MouseModifiers{});
@@ -2138,8 +2157,8 @@ TEST_F(PenTransformedPathTest, SegmentClickInsertsAnchorOnTheVisibleSegment) {
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
 }
 
-TEST_F(PenTransformedPathTest, HoverIntentUsesScreenToleranceAroundTheVisibleAnchor) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, HoverIntentUsesScreenToleranceAroundTheVisibleAnchor) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   MouseModifiers hover;
   hover.pixelsPerDocUnit = 1.0;
 
@@ -2161,8 +2180,8 @@ TEST_F(PenTransformedPathTest, HoverIntentUsesScreenToleranceAroundTheVisibleAnc
       << "5 document units is 20 screen pixels at 4x zoom";
 }
 
-TEST_F(PenTransformedPathTest, ResumedPathAppendsAnchorsUnderThePointer) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, ResumedPathAppendsAnchorsUnderThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
 
   tool.onMouseDown(app, Doc(10, 10), MouseModifiers{});
   tool.onMouseUp(app, Doc(10, 10));
@@ -2183,8 +2202,8 @@ TEST_F(PenTransformedPathTest, ResumedPathAppendsAnchorsUnderThePointer) {
   EXPECT_THAT(std::string(path().d()), TracesSameCurveAs("M 0 0 L 10 0 L 10 10 L 20 10", 1e-9));
 }
 
-TEST_F(PenTransformedPathTest, ShiftAnchorDragConstrainsTheMoveOnScreen) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, ShiftAnchorDragConstrainsTheMoveOnScreen) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   const Vector2d start = Doc(10, 0);
   MouseModifiers shift;
   shift.shift = true;
@@ -2201,15 +2220,6 @@ TEST_F(PenTransformedPathTest, ShiftAnchorDragConstrainsTheMoveOnScreen) {
   EXPECT_THAT(moved, Vector2Near(start.x + 20.0, start.y));
 }
 
-/// A compound path under the same chain as \ref kTransformedPathSvg.
-constexpr std::string_view kTransformedCompoundSvg =
-    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-         <g transform="translate(100 50) rotate(30) scale(2 1)">
-           <path id="p" transform="rotate(-20) scale(1 3)" d="M 0 0 L 10 0 M 0 20 L 10 20"
-                 fill="none" stroke="black"/>
-         </g>
-       </svg>)svg";
-
 /// The anchor at \p ref of the path data \p d, mapped into document space.
 Vector2d DocumentAnchor(std::string_view d, const EditableAnchorRef& ref) {
   const std::optional<EditablePath> parsed = EditablePath::Parse(d);
@@ -2219,8 +2229,8 @@ Vector2d DocumentAnchor(std::string_view d, const EditableAnchorRef& ref) {
              : Vector2d::Zero();
 }
 
-TEST_F(PenTransformedPathTest, ShiftHandleDragConstrainsTheHandleOnScreen) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCurveSvg));
+TEST_P(PenTransformedPathTest, ShiftHandleDragConstrainsTheHandleOnScreen) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCurveData));
   const Vector2d anchor = Doc(0, 0);
   MouseModifiers shift;
   shift.shift = true;
@@ -2238,8 +2248,8 @@ TEST_F(PenTransformedPathTest, ShiftHandleDragConstrainsTheHandleOnScreen) {
       << "Shift snaps the handle onto the screen's horizontal axis through its anchor";
 }
 
-TEST_F(PenTransformedPathTest, NewAnchorHandlesFollowThePointer) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, NewAnchorHandlesFollowThePointer) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   tool.onMouseDown(app, Doc(10, 10), MouseModifiers{});
   tool.onMouseUp(app, Doc(10, 10));
   ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
@@ -2260,8 +2270,8 @@ TEST_F(PenTransformedPathTest, NewAnchorHandlesFollowThePointer) {
       << "the incoming handle mirrors the dragged outgoing handle on screen";
 }
 
-TEST_F(PenTransformedPathTest, ClickingTheStartClosesAResumedPath) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathSvg));
+TEST_P(PenTransformedPathTest, ClickingTheStartClosesAResumedPath) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedPathData));
   const std::size_t history = app.undoTimeline().entryCount();
   tool.onMouseDown(app, Doc(10, 10), MouseModifiers{});
   tool.onMouseUp(app, Doc(10, 10));
@@ -2276,8 +2286,8 @@ TEST_F(PenTransformedPathTest, ClickingTheStartClosesAResumedPath) {
   EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 1));
 }
 
-TEST_F(PenTransformedPathTest, CompoundPathEditsOnlyTheHitSubpath) {
-  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCompoundSvg));
+TEST_P(PenTransformedPathTest, CompoundPathEditsOnlyTheHitSubpath) {
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelect(kTransformedCompoundData));
 
   Drag(Doc(10, 20), Doc(14, 22));
   ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
@@ -2288,6 +2298,135 @@ TEST_F(PenTransformedPathTest, CompoundPathEditsOnlyTheHitSubpath) {
   EXPECT_THAT(DocumentAnchor(d, EditableAnchorRef{.subpath = 1, .anchor = 1}),
               Vector2Near(Doc(14, 22).x, Doc(14, 22).y));
 }
+
+INSTANTIATE_TEST_SUITE_P(ChainPlacements, PenTransformedPathTest,
+                         ::testing::Values(ChainPlacement::ParentGroup,
+                                           ChainPlacement::FocusedInstance),
+                         [](const ::testing::TestParamInfo<ChainPlacement>& info) {
+                           return info.param == ChainPlacement::ParentGroup ? "ParentGroup"
+                                                                            : "FocusedInstance";
+                         });
+
+/// A `<use>` placement for the focused-instance drawing tests.
+struct InstancePlacement {
+  std::string_view name;           //!< Test name suffix.
+  std::string_view transform;      //!< The instance's `transform` attribute.
+  Transform2d instanceFromSource;  //!< The same placement, composed independently of the editor.
+};
+
+/// Pen tests that draw into a shared definition through a focused `<use>` instance.
+class PenFocusedInstanceTest : public PenToolTest,
+                               public ::testing::WithParamInterface<InstancePlacement> {
+protected:
+  void SetUp() override {
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">)svg"
+        R"svg(<defs><g id="tile"><rect width="5" height="5"/></g></defs>)svg"
+        R"svg(<use id="instance" href="#tile" transform=")svg" +
+        std::string(GetParam().transform) + R"svg("/></svg>)svg";
+    ASSERT_THAT(app.loadFromString(svg), ::testing::IsTrue());
+    ASSERT_THAT(app.enterUseEdit(element("#instance")), ::testing::IsTrue());
+  }
+
+  svg::SVGElement element(std::string_view selector) {
+    const std::optional<svg::SVGElement> found = app.document().document().querySelector(selector);
+    EXPECT_THAT(found, ::testing::Optional(::testing::_)) << selector;
+    return *found;
+  }
+
+  /// Canvas position of the definition point (\p x, \p y), drawn through the instance.
+  static Vector2d Doc(double x, double y) {
+    return GetParam().instanceFromSource.transformPosition(Vector2d(x, y));
+  }
+
+  void Click(const Vector2d& point, const MouseModifiers& modifiers = MouseModifiers{}) {
+    tool.onMouseDown(app, point, modifiers);
+    tool.onMouseUp(app, point);
+    (void)app.flushFrame();
+  }
+
+  /// The `d` of every path in the shared definition, in document order.
+  std::vector<std::string> DefinitionPathData() {
+    std::vector<std::string> result;
+    for (std::optional<svg::SVGElement> child = element("#tile").firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (child->isa<svg::SVGPathElement>()) {
+        result.emplace_back(child->cast<svg::SVGPathElement>().d());
+      }
+    }
+    return result;
+  }
+};
+
+// A path drawn through the instance, committed and then reopened is edited where it is drawn:
+// clicking its visible endpoint resumes it rather than starting a second path, and an anchor drag
+// moves the anchor under the pointer.
+TEST_P(PenFocusedInstanceTest, ReopenedPathIsEditedWhereTheInstanceDrawsIt) {
+  Click(Doc(20, 20));
+  Click(Doc(40, 20));
+  ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  ASSERT_THAT(DefinitionPathData(),
+              ::testing::ElementsAre(TracesSameCurveAs("M 20 20 L 40 20", 1e-9)))
+      << "the new path is written in the definition's coordinates";
+  const std::size_t history = app.undoTimeline().entryCount();
+
+  Click(Doc(40, 20));
+  EXPECT_THAT(tool.isDrafting(), ::testing::IsTrue());
+  Click(Doc(40, 40));
+  ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(DefinitionPathData(),
+              ::testing::ElementsAre(TracesSameCurveAs("M 20 20 L 40 20 L 40 40", 1e-9)))
+      << "the visible endpoint resumes the drawn path";
+
+  tool.onMouseDown(app, Doc(20, 20), MouseModifiers{.command = true});
+  ASSERT_THAT(tool.isDraggingAnchor(), ::testing::IsTrue());
+  tool.onMouseMove(app, Doc(25, 30), /*buttonHeld=*/true, MouseModifiers{});
+  tool.onMouseUp(app, Doc(25, 30));
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  EXPECT_THAT(DefinitionPathData(),
+              ::testing::ElementsAre(TracesSameCurveAs("M 25 30 L 40 20 L 40 40", 1e-9)));
+  EXPECT_THAT(app.undoTimeline().entryCount(), ::testing::Eq(history + 2))
+      << "the resume and the drag";
+}
+
+// Leaving the instance drops its placement: selected outside the instance, the definition's path
+// is hit at its own document coordinates, not where the instance drew it.
+TEST_P(PenFocusedInstanceTest, LeavingTheInstanceDropsItsPlacement) {
+  Click(Doc(20, 20));
+  Click(Doc(40, 20));
+  ASSERT_THAT(tool.commitOpenPath(app), ::testing::IsTrue());
+  ASSERT_THAT(app.flushFrame(), ::testing::IsTrue());
+  MouseModifiers hover;
+  hover.pixelsPerDocUnit = 1.0;
+  ASSERT_THAT(tool.hoverIntentAt(app, Doc(40, 20), hover),
+              ::testing::Eq(PenHoverIntent::DragAnchor));
+
+  ASSERT_THAT(app.exitGroupEdit(), ::testing::IsTrue());
+  app.setSelection(element("#tile > path"));
+  ASSERT_THAT(app.selectedElements(), ::testing::SizeIs(1));
+  EXPECT_THAT(tool.hoverIntentAt(app, Doc(40, 20), hover),
+              ::testing::Ne(PenHoverIntent::DragAnchor));
+  EXPECT_THAT(tool.hoverIntentAt(app, Vector2d(40, 20), hover),
+              ::testing::Eq(PenHoverIntent::DragAnchor));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Placements, PenFocusedInstanceTest,
+    ::testing::Values(
+        InstancePlacement{.name = "Translated",
+                          .transform = "translate(60 30)",
+                          .instanceFromSource = Transform2d::Translate(60.0, 30.0)},
+        InstancePlacement{
+            .name = "RotatedAndScaled",
+            .transform = "translate(100 50) rotate(30) scale(2 1)",
+            .instanceFromSource = Transform2d::Scale(2.0, 1.0) *
+                                  Transform2d::Rotate(30.0 * MathConstants<double>::kPi / 180.0) *
+                                  Transform2d::Translate(100.0, 50.0)}),
+    [](const ::testing::TestParamInfo<InstancePlacement>& info) {
+      return std::string(info.param.name);
+    });
 
 /// Pen tests on a path under an arbitrary chain read back from the document.
 class PenTransformChainTest : public PenToolTest {
