@@ -432,6 +432,19 @@ void LoadLayerCommandScene(EditorControlSession& session,
   ASSERT_TRUE(load.body.value("ok", false)) << load.body.dump(2);
 }
 
+/// Append a 60 Hz frame with the pointer at document point (\p docX, \p docY) to \p replay.
+repro::ReproFrame& AppendReplayFrame(repro::ReproFile& replay, double docX, double docY,
+                                     bool leftHeld) {
+  repro::ReproFrame& frame = replay.frames.emplace_back();
+  frame.index = replay.frames.size() - 1;
+  frame.timestampSeconds = static_cast<double>(frame.index) / 60.0;
+  frame.deltaMs = 1000.0 / 60.0;
+  frame.mouseDocX = docX;
+  frame.mouseDocY = docY;
+  frame.mouseButtonMask = leftHeld ? 1 : 0;
+  return frame;
+}
+
 std::string SessionSource(EditorControlSession& session) {
   ToolCallResult source = session.handleToolCall("get_svg_source", json::object());
   EXPECT_TRUE(source.body.value("ok", false)) << source.body.dump(2);
@@ -3227,14 +3240,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   replay.metadata.displayScale = 1.0;
 
   const auto addFrame = [&](double docX, double docY, bool leftHeld) -> repro::ReproFrame& {
-    repro::ReproFrame& frame = replay.frames.emplace_back();
-    frame.index = replay.frames.size() - 1;
-    frame.timestampSeconds = static_cast<double>(frame.index) / 60.0;
-    frame.deltaMs = 1000.0 / 60.0;
-    frame.mouseDocX = docX;
-    frame.mouseDocY = docY;
-    frame.mouseButtonMask = leftHeld ? 1 : 0;
-    return frame;
+    return AppendReplayFrame(replay, docX, docY, leftHeld);
   };
 
   // INVARIANT: The idle frame starts a render before the press. The short timeline lets the
@@ -3307,6 +3313,74 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
   EXPECT_THAT(targetTagAfterUndo, ::testing::HasSubstr("#00ff00")) << afterUndo.dump(2);
   EXPECT_THAT(targetTagAfterUndo, ::testing::Not(::testing::HasSubstr("transform=")))
       << afterUndo.dump(2);
+}
+
+// A recorded rectangle drag ends with the modifiers of its release frame, in both replay loops:
+// held frames drive the shape tool's drag, and the release frame's keys reach it. Shift held while
+// dragging and let go at the release gives a rectangle; Shift pressed only at the release gives a
+// square.
+TEST(EditorControlSessionTest, ReplayedRectangleDragUsesTheReleaseFrameModifiers) {
+  struct ReleaseCase {
+    bool shiftWhileDragging;
+    bool shiftAtRelease;
+    std::string_view height;
+  };
+  for (const ReleaseCase& testCase :
+       {ReleaseCase{true, false, R"( height="20")"}, ReleaseCase{false, true, R"( height="30")"}}) {
+    const std::filesystem::path rnrPath = TestTempDir() / "replayed_rectangle_release.rnr";
+    repro::ReproFile replay;
+    replay.metadata.svgPath = "empty.svg";
+    replay.metadata.svgSource = std::string(kEmptyShapeScene);
+    replay.metadata.windowWidth = 80;
+    replay.metadata.windowHeight = 80;
+    replay.metadata.displayScale = 1.0;
+    constexpr int kShift = 2;
+    AppendReplayFrame(replay, 10.0, 10.0, /*leftHeld=*/false)
+        .actions.push_back({.kind = repro::ReproAction::Kind::SetActiveTool, .tool = "rectangle"});
+    AppendReplayFrame(replay, 10.0, 10.0, /*leftHeld=*/true)
+        .events.push_back({.kind = repro::ReproEvent::Kind::MouseDown, .mouseButton = 0});
+    AppendReplayFrame(replay, 30.0, 25.0, /*leftHeld=*/true).modifiers =
+        testCase.shiftWhileDragging ? kShift : 0;
+    AppendReplayFrame(replay, 40.0, 30.0, /*leftHeld=*/true).modifiers =
+        testCase.shiftWhileDragging ? kShift : 0;
+    repro::ReproFrame& release = AppendReplayFrame(replay, 40.0, 30.0, /*leftHeld=*/false);
+    release.events.push_back({.kind = repro::ReproEvent::Kind::MouseUp, .mouseButton = 0});
+    release.modifiers = testCase.shiftAtRelease ? kShift : 0;
+    AppendReplayFrame(replay, 40.0, 30.0, /*leftHeld=*/false);
+    ASSERT_TRUE(repro::WriteReproFile(rnrPath, replay));
+
+    for (const bool simulateShellLoop : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << (simulateShellLoop ? "editor shell frame loop" : "direct loop")
+                   << ", Shift at release " << testCase.shiftAtRelease);
+      EditorControlSession session;
+      const ToolCallResult result = session.handleToolCall(
+          "replay_rnr", json{{"rnr_path", rnrPath.string()},
+                             {"simulate_editor_shell_frame_loop", simulateShellLoop},
+                             {"include_frame_results", true},
+                             {"max_frame_results", 6}});
+      ASSERT_FALSE(result.isError) << result.body.dump(2);
+      EXPECT_THAT(result.body.value("mouse_up_count", 0), testing::Eq(1)) << result.body.dump(2);
+      if (simulateShellLoop) {
+        // Each held frame moves the drag, so it is input that renders the new geometry.
+        const json& frames = result.body.at("frames");
+        ASSERT_THAT(frames, testing::SizeIs(6)) << result.body.dump(2);
+        for (const std::size_t held : {std::size_t{2}, std::size_t{3}}) {
+          EXPECT_THAT(frames.at(held).value("post_input_render_requested", false),
+                      testing::IsTrue())
+              << "held frame " << held << ": " << frames.at(held).dump(2);
+        }
+      }
+
+      EXPECT_THAT(SessionSource(session),
+                  testing::AllOf(testing::HasSubstr(R"( x="10")"), testing::HasSubstr(R"( y="10")"),
+                                 testing::HasSubstr(R"( width="30")"),
+                                 testing::HasSubstr(std::string(testCase.height))))
+          << "the release frame's Shift decides between the rectangle and the square";
+      EXPECT_THAT(EditorControlSessionTestAccess::app(session).undoTimeline().entryCount(),
+                  testing::Eq(1u));
+    }
+  }
 }
 
 // INVARIANT: Locale digit grouping must never change a recorded content hash.

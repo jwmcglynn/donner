@@ -1099,6 +1099,9 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     }
     (void)drainPendingWritebacks();
     (void)app_.flushFrame();
+    // A drawing tool edits the document without a writeback, so read its source back here, as the
+    // direct loop does each frame; otherwise `get_svg_source` returns the text from before replay.
+    syncSourceTextFromDocumentIfChanged();
 
     out.body["processed_frame_count"] = processedFrameCount;
     out.body["skipped_idle_frame_count"] = skippedIdleFrameCount;
