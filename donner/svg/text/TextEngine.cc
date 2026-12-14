@@ -9238,14 +9238,13 @@ private:
         !state.vertical || nextSpan.pathSpline ? TextOrientation::Mixed : nextSpan.textOrientation;
     const bool nextKerning =
         nextSpan.fontKerning.value_or(params_.fontKerning) != FontKerning::None;
-    const auto styleTuple = [](TextOrientation orientation, bool kerning, const TextSpan& s) {
-      return std::tie(orientation, kerning, s.fontVariant, s.fontSynthesisSmallCaps,
-                      s.fontSynthesisStyle, s.openTypeLanguageTags, s.fontWeight, s.fontStyle,
-                      s.fontStretch, s.visibility, s.effectOwner);
+    const auto styleTuple = [](const TextSpan& s) {
+      return std::tie(s.fontVariant, s.fontSynthesisSmallCaps, s.fontSynthesisStyle,
+                      s.openTypeLanguageTags, s.fontWeight, s.fontStyle, s.fontStretch,
+                      s.visibility, s.effectOwner);
     };
-    if (styleTuple(nextOrientation, nextKerning, nextSpan) !=
-            styleTuple(state.orientation, state.fontKerning, span) ||
-        !sameDeclaredFamilies(span, nextSpan)) {
+    if (nextOrientation != state.orientation || nextKerning != state.fontKerning ||
+        styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
       return false;
     }
     FontHandle nextFont = ResolveSpanFace(fontManager_, nextSpan, params_.fontFamilies, baseFont_);
