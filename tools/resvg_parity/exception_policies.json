@@ -1,6 +1,28 @@
 {
   "rules": [
     {
+      "id": "marker-polygon-glyph-coverage",
+      "paths": [
+        "painting/marker/with-a-text-child.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare the five text markers at their measured polygon area coverage.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "third_party/tiny-skia-cpp/src/tiny_skia/scan/tests/ScanPathTest.cpp"
+      ],
+      "removal_criteria": "Return to the upstream image when marker stem coverage agrees at the default precision.",
+      "reference_provenance": "Donner simple text on TinySkia, checked against independent bar and stem area calculations.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-marker-text-coverage.png"
+      }
+    },
+    {
       "id": "filters/filter-functions:one-invalid-url-in-list",
       "paths": [
         "filters/filter-functions/one-invalid-url-in-list.svg"

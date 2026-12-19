@@ -115,10 +115,9 @@ ImageComparisonParams QuarterPixelEdgeReference() {
 ImageComparisonParams GeodeUnresolvedEdgeCoverageGate(ImageComparisonParams params) {
   return params.disableBackend(
       RendererBackend::Geode,
-      "Unresolved: with the edge coverage rule Geode counts 117 px (marker text child), 162 "
-      "(tspan-decoration) and 136 (underline-with-dy-list-2), mostly composite pixels on stroke "
-      "and decoration edges; 16, 80 and 1 of them differ by more than quarter-pixel "
-      "quantization allows");
+      "Unresolved: with the edge coverage rule Geode counts 162 px (tspan-decoration) and "
+      "136 (underline-with-dy-list-2), mostly composite pixels on stroke and decoration edges. "
+      "80 and 1 of them differ by more than quarter-pixel quantization allows.");
 }
 
 /// \p params, with the Geode comparison disabled: the row compares against a custom golden that is
@@ -944,8 +943,18 @@ INSTANTIATE_TEST_SUITE_P(
                 {"target-with-subpaths-2.svg",
                  UbMarker("SVG 2 section 13.7.2 defines vertex markers on a path with several "
                           "subpaths (ResvgUbMarkerOracleTests.MarkerTargetWithSubpaths2)")},
-                {"with-a-text-child.svg", GeodeUnresolvedEdgeCoverageGate(Params().requireFeature(
-                                              RendererBackendFeature::Text, "text rendering"))},
+                {"with-a-text-child.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-marker-text-coverage.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: quarter-pixel sampling quantizes the stems of "
+                     "the five T glyphs. The golden README gives the area calculation.")
+                     .requireFeature(RendererBackendFeature::Text, "text rendering")
+                     .setCanvasSize(500, 500)
+                     .disableBackend(
+                         RendererBackend::Geode,
+                         "Unresolved: Geode and the CPU reference differ by 115 and 114 pixels "
+                         "on marker text, including curved and composite edges.")},
                 // Geode-rendered golden; see donner/svg/renderer/testdata/golden/README.md.
                 {"with-an-image-child.svg",
                  Params().withGeodeGoldenOverride(

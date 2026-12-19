@@ -2276,22 +2276,25 @@ TEST_F(RendererRegressionTests, TransformedDropShadowKeepsBlurTailUntilOffset) {
                          std::string_view content) {
     return RenderTransformedFilterScene(region, primitives, "skewX(30)", content, Vector2i(96, 64));
   };
-  const RendererBitmap expected = RenderDeviceCaptureBlurControl(
+  constexpr std::string_view kBlurThenOffset =
+      R"svg(<feGaussianBlur in="SourceAlpha" stdDeviation="3 2"/>
+          <feOffset dx="10" dy="0" result="shadow"/>
+          <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>)svg";
+  const std::string content = std::string(kSource) + R"svg( filter="url(#f)"/>)svg";
+  const RendererBitmap drop =
+      render(kRegion, R"svg(<feDropShadow dx="10" dy="0" stdDeviation="3 2"/>)svg", content);
+  const RendererBitmap authored = render(kRegion, kBlurThenOffset, content);
+  // A wider blur region preserves the left tail independently of feDropShadow's internal padding.
+  // Use the same linear-light merge on both sides. At (34, 32) the foreground reaches
+  // 15 + 33 * tan(30 degrees) = 34.053, so the bottom corner includes a fraction of the source.
+  const RendererBitmap expected = render("0 10 60 40", kBlurThenOffset, content);
+  const RendererBitmap shadowOnly = RenderDeviceCaptureBlurControl(
       Transform2d::SkewX(30 * MathConstants<double>::kDegToRad), Vector2d(96, 64),
       Box2d::FromXYWH(0, 10, 60, 40), Box2d::FromXYWH(12, 20, 3, 20),
       components::filter_primitive::Offset{10, 0});
-  const RendererBitmap drop =
-      render(kRegion, R"svg(<feDropShadow dx="10" dy="0" stdDeviation="3 2"/>)svg",
-             std::string(kSource) + R"svg( filter="url(#f)"/>)svg");
-  const RendererBitmap authored =
-      render(kRegion, R"svg(<feGaussianBlur in="SourceAlpha" stdDeviation="3 2"/>
-          <feOffset dx="10" dy="0" result="shadow"/>
-          <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>)svg",
-             std::string(kSource) + R"svg( filter="url(#f)"/>)svg");
-  // The source is inset so both regions admit the same resampled input. The crop holds only
-  // shadow pixels moved in from beyond the original left edge. The authored multi-primitive
-  // form clips its Gaussian result before applying the offset, so the sample remains clear.
+  // At (34, 30) only the shadow contributes. The narrow authored blur clips it before offset.
   EXPECT_THAT(PixelAt(expected, 34, 30), testing::ElementsAre(0, 0, 0, testing::Gt(0)));
+  EXPECT_EQ(PixelAt(expected, 34, 30), PixelAt(shadowOnly, 34, 30));
   EXPECT_THAT(PixelAt(authored, 34, 30), testing::ElementsAre(0, 0, 0, 0));
   editor::tests::CompareBitmapToBitmap(
       editor::tests::CropBitmap(drop, Vector2i(34, 28), Vector2i(6, 5)),

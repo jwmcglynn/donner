@@ -102,7 +102,7 @@ one lane is not counted among that lane's comparisons.
 | --- | ---: |
 | Total | 1,732 |
 | Pixel comparisons | 1,643 |
-| Comparisons with a numeric setting or custom golden | 87 |
+| Comparisons with a numeric setting or custom golden | 88 |
 | Render-only, undefined-behavior registration | 55 |
 | Render-only, legacy feature | 33 |
 | Explicit skips | 1 |

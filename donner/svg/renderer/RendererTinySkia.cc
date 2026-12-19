@@ -577,8 +577,7 @@ void StrokeTinyTextRun(tiny_skia::MutablePixmapView& pixmap,
       return;
     }
     if (const std::optional<tiny_skia::Path> joined = expansion.join()) {
-      tiny_skia::Painter::fillPath(pixmap, *joined, paint, tiny_skia::FillRule::Winding, transform,
-                                   mask);
+      tiny_skia::Painter::fillStrokeOutline(pixmap, *joined, paint, transform, mask);
     }
   }
 }

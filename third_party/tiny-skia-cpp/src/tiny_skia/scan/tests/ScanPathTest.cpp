@@ -8,11 +8,13 @@
 
 #include "tiny_skia/Geom.h"
 #include "tiny_skia/Path.h"
+#include "tiny_skia/PathBuilder.h"
 #include "tiny_skia/scan/Hairline.h"
 #include "tiny_skia/scan/HairlineAa.h"
-#include "tiny_skia/scan/Scan.h"
+#include "tiny_skia/scan/LinearPathAa.h"
 #include "tiny_skia/scan/Path.h"
 #include "tiny_skia/scan/PathAa.h"
+#include "tiny_skia/scan/Scan.h"
 #include "tiny_skia/tests/test_utils/GeomMatchers.h"
 #include "tiny_skia/tests/test_utils/ScanMatchers.h"
 
@@ -465,4 +467,91 @@ TEST(ScanPathTest, StrokePathOutsideClipCullsWithoutSpans) {
   tiny_skia::scan::strokePath(path, tiny_skia::LineCap::Butt, clip, blitter);
 
   EXPECT_THAT(blitter.spans(), ::testing::IsEmpty());
+}
+
+TEST(ScanPathTest, WideSparsePolygonChargesRowsBeforeAnyBlit) {
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(0.25f, 0);
+  builder.lineTo(3071.75f, 1024);
+  builder.lineTo(0.25f, 2048);
+  builder.close();
+  const auto path = builder.finish();
+  ASSERT_TRUE(path);
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
+  ASSERT_TRUE(clip);
+  RecordingAntialiasBlitter recorder;
+  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
+      *path, tiny_skia::FillRule::Winding, *clip, 0, 2048, recorder));
+  EXPECT_TRUE(recorder.spans().empty());
+  EXPECT_TRUE(recorder.antiSpans().empty());
+
+  // Only the clipped width needs storage and a coverage pass.
+  const auto narrow = tiny_skia::Rect::fromXYWH(0, 0, 8, 2048);
+  ASSERT_TRUE(narrow);
+  EXPECT_TRUE(tiny_skia::scan::path_aa::tryFillLinearPath(
+      *path, tiny_skia::FillRule::Winding, *narrow, 0, 2048, recorder));
+  EXPECT_FALSE(recorder.spans().empty());
+}
+
+TEST(ScanPathTest, TallVerticalInteriorRemainsBatched) {
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(1, 0.25f);
+  builder.lineTo(3071, 0.25f);
+  builder.lineTo(3071, 2047.75f);
+  builder.lineTo(1, 2047.75f);
+  builder.close();
+  const auto path = builder.finish();
+  ASSERT_TRUE(path);
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
+  ASSERT_TRUE(clip);
+  RecordingAntialiasBlitter recorder;
+  EXPECT_TRUE(tiny_skia::scan::path_aa::tryFillLinearPath(
+      *path, tiny_skia::FillRule::Winding, *clip, 0, 2048, recorder));
+  EXPECT_FALSE(recorder.spans().empty());
+  EXPECT_FALSE(recorder.antiSpans().empty());
+}
+
+TEST(ScanPathTest, SeparatedBandsChargeBoundarySortingBeforeAnyBlit) {
+  // No crossing events, but every strip still sorts all the active boundaries.
+  tiny_skia::PathBuilder builder;
+  for (int i = 0; i < 1024; ++i) {
+    const float x = static_cast<float>(2 * i);
+    builder.moveTo(x, 0);
+    builder.lineTo(x + 1, 0);
+    builder.lineTo(x + 1, 768);
+    builder.lineTo(x, 768);
+    builder.close();
+  }
+  const auto path = builder.finish();
+  ASSERT_TRUE(path);
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 2048, 768);
+  ASSERT_TRUE(clip);
+  RecordingAntialiasBlitter recorder;
+  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
+      *path, tiny_skia::FillRule::Winding, *clip, 0, 768, recorder));
+  EXPECT_TRUE(recorder.spans().empty());
+  EXPECT_TRUE(recorder.antiSpans().empty());
+}
+
+TEST(ScanPathTest, TallDensePolygonFallsBackBeforeAnyBlit) {
+  // The vertical edge visits alone exceed the analytical converter's work bound. No work
+  // proportional to height times a fixed number of subrows may run before declining the path.
+  tiny_skia::PathBuilder builder;
+  for (int i = 0; i < 512; ++i) {
+    const float x = static_cast<float>(i) / 512.0f;
+    builder.moveTo(x, 0);
+    builder.lineTo(x + 0.125f, 32760);
+    builder.lineTo(x + 2.0f, 32760);
+    builder.lineTo(x + 1.875f, 0);
+    builder.close();
+  }
+  const auto path = builder.finish();
+  ASSERT_TRUE(path);
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 4, 32760);
+  ASSERT_TRUE(clip);
+  RecordingAntialiasBlitter recorder;
+  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
+      *path, tiny_skia::FillRule::Winding, *clip, 0, 32760, recorder));
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
 }
