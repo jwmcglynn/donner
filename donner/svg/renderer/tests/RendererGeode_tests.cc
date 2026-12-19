@@ -15563,9 +15563,14 @@ TEST_F(RendererGeodeTest, NestedSvgImageEditReplacesThePreparedOuterRaster) {
   RendererGeode afterReference(sharedDevice());
   afterReference.draw(*host);
   const RendererBitmap afterExpected = afterReference.takeSnapshot();
-  ASSERT_THAT(DifferingPixels(afterExpected, beforeExpected, "nested_svg_image_edit_signal"),
-              testing::Gt(0))
-      << "the nested edit must change the oracle";
+  // Measure the premise on the two independent renders. The cached images must each
+  // match their corresponding render exactly.
+  auto signal = editor::tests::PixelmatchIdentityParams();
+  signal.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int changedPixels = -1;
+  editor::tests::CompareBitmapToBitmap(afterExpected, beforeExpected,
+                                       "nested_svg_image_edit_signal", signal, &changedPixels);
+  ASSERT_THAT(changedPixels, testing::Gt(0)) << "the nested edit must change the oracle";
   editor::tests::CompareBitmapToBitmap(afterEdit, afterExpected,
                                        "nested_svg_image_cache_after_edit",
                                        editor::tests::PixelmatchIdentityParams());
