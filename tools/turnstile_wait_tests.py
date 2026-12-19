@@ -62,14 +62,18 @@ class FakeActions:
         self.refuse_until = None  # Clock time before which every request is refused.
         self.on_request = None
         self.own_jobs = None
+        self.own_job_pages = {}
 
     def _own_run_response(self, path):
         if path == f"actions/runs/{_ME}":
             return {"workflow_id": _MAIN}
-        if path == f"actions/runs/{_ME}/jobs?filter=all&per_page=100":
-            if isinstance(self.own_jobs, Exception):
-                raise self.own_jobs
-            return self.own_jobs
+        listing = f"actions/runs/{_ME}/jobs?filter=all&per_page=100"
+        if path == listing or path.startswith(listing + "&page="):
+            page = int(path.split("&page=")[1]) if "&page=" in path else 1
+            response = self.own_job_pages.get(page, self.own_jobs)
+            if isinstance(response, Exception):
+                raise response
+            return response
         if path == f"actions/runs/{_ME}/jobs?per_page=100":
             _, status = self.runs[_ME]
             return {"jobs": [{"name": "gatekeeper", "status": "completed"}] +
@@ -813,7 +817,7 @@ class RerunVerificationTests(unittest.TestCase):
 
     @staticmethod
     def _turnstile_job(attempt, cls="light"):
-        return {"name": _LANE + "-turnstile", "status": "completed",
+        return {"id": 901, "name": _LANE + "-turnstile", "status": "completed",
                 "conclusion": "success", "run_attempt": attempt,
                 "steps": [{"name": "Wait for Linux self-hosted lane (RE admission class: %s)" % cls,
                            "status": "completed", "conclusion": "success"}]}
@@ -821,7 +825,7 @@ class RerunVerificationTests(unittest.TestCase):
     def _verify(self, api, *, attempt=2, cls="light"):
         api.own_jobs = {"total_count": 2,
                         "jobs": [self._turnstile_job(1),
-                                 {"name": _LANE, "status": "in_progress",
+                                 {"id": 902, "name": _LANE, "status": "in_progress",
                                   "run_attempt": attempt}]}
         waiter = turnstile.Turnstile(
             _environ(GITHUB_RUN_ATTEMPT=str(attempt), TURNSTILE_HEAVY_CAPACITY="2",
@@ -852,7 +856,7 @@ class RerunVerificationTests(unittest.TestCase):
         api = FakeActions(self.clock, {_ME: (2, "in_progress")})
         api.own_jobs = {"total_count": 2,
                         "jobs": [self._turnstile_job(2),
-                                 {"name": _LANE, "status": "in_progress", "run_attempt": 2}]}
+                                 {"id": 902, "name": _LANE, "status": "in_progress", "run_attempt": 2}]}
         waiter = turnstile.Turnstile(
             _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
                      TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
@@ -860,6 +864,49 @@ class RerunVerificationTests(unittest.TestCase):
             log=self.logged.append, rerun_trust=lambda: True)
         self.assertEqual(waiter.verify_rerun(), 0)
         self.assertEqual(self.clock.slept, [])
+
+    def _paged_jobs(self, admitted_attempt, count=102):
+        api = FakeActions(self.clock, {_ME: (3, "in_progress")})
+        jobs = [{"id": i, "name": "lint", "status": "completed", "run_attempt": 1}
+                for i in range(1, count - 1)]
+        jobs.extend([self._turnstile_job(admitted_attempt),
+                     {"id": 902, "name": _LANE, "status": "in_progress", "run_attempt": 3}])
+        api.own_job_pages = {
+            offset // 100 + 1: {"total_count": count, "jobs": jobs[offset:offset + 100]}
+            for offset in range(0, count, 100)
+        }
+        return api
+
+    def test_admission_and_current_pool_job_can_appear_on_later_pages(self):
+        for count in (100, 101, 200, 302):
+            with self.subTest(count=count):
+                api = self._paged_jobs(3, count)
+                self.assertEqual(self._verify(api, attempt=3), 0)
+                self.assertEqual(len(api.jobs_requests()), (count + 99) // 100)
+                self.assertEqual(self.clock.slept, [])
+
+    def test_paged_inherited_admission_still_rechecks_capacity(self):
+        api = self._paged_jobs(2)
+        self.assertEqual(self._verify(api, attempt=3), 0)
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_incomplete_or_overlapping_history_refuses_without_waiting(self):
+        for problem in ("short", "duplicate", "changed_total", "missing_id", "unavailable"):
+            with self.subTest(problem=problem):
+                api = self._paged_jobs(3)
+                page = api.own_job_pages[2]
+                if problem == "short":
+                    page["jobs"].pop()
+                elif problem == "duplicate":
+                    page["jobs"][0]["id"] = 1
+                elif problem == "changed_total":
+                    page["total_count"] += 1
+                elif problem == "missing_id":
+                    del page["jobs"][0]["id"]
+                else:
+                    api.own_job_pages[2] = rate.ApiError("jobs", 502, "unavailable")
+                self.assertEqual(self._verify(api, attempt=3), 1)
+                self.assertEqual(self.clock.slept, [])
 
     def test_targeted_rerun_requires_two_clear_snapshots(self):
         api = FakeActions(self.clock, {_ME: (2, "in_progress")})

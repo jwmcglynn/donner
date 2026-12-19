@@ -439,13 +439,35 @@ class Turnstile:
                             "turnstile_job": self.turnstile_job})
         return request
 
+    def _attempt_page(self, url: str, offset: int, expected: int | None) -> tuple[int, list]:
+        """Require one full page or the exact final remainder from the same job history."""
+        body = self.client.get_json(url)
+        count = body.get("total_count") if isinstance(body, dict) else None
+        if type(count) is not int or count < 0 or (expected is not None and count != expected):
+            raise rate.ApiError(url, 200, "invalid or changing rerun job count")
+        rows = body.get("jobs")
+        if not isinstance(rows, list) or len(rows) != min(PAGE_SIZE, count - offset):
+            raise rate.ApiError(url, 200, "incomplete rerun job page")
+        return count, rows
+
     def _all_own_jobs(self) -> dict:
-        """Complete all-attempt job metadata for deciding whether our prerequisite is current."""
+        """Collect current and previous attempts before deriving the admitted class."""
         url = self._url(f"actions/runs/{self.me}/jobs?filter=all&per_page={PAGE_SIZE}")
-        jobs = self.client.get_json(url)
-        if not admission.complete_attempt_jobs(jobs):
-            raise rate.ApiError(url, 200, "incomplete rerun job metadata")
-        return jobs
+        total, rows = self._attempt_page(url, 0, None)
+        jobs = list(rows)
+        for offset in range(PAGE_SIZE, total, PAGE_SIZE):
+            page_url = f"{url}&page={offset // PAGE_SIZE + 1}"
+            _, rows = self._attempt_page(page_url, offset, total)
+            jobs.extend(rows)
+
+        # A repeated job across page boundaries would hide an omitted row even if the
+        # advertised count still matched. Require distinct job IDs before trusting the list.
+        ids = {job["id"] for job in jobs if isinstance(job, dict)
+               and type(job.get("id")) is int and job["id"] > 0}
+        history = {"total_count": total, "jobs": jobs}
+        if len(ids) != total or not admission.complete_attempt_jobs(history):
+            raise rate.ApiError(url, 200, "incomplete or duplicate rerun job metadata")
+        return history
 
     def _current_pool_job_listed(self, jobs_payload: dict) -> bool:
         """Whether this running attempt is itself represented in the all-attempt listing."""
