@@ -4254,7 +4254,7 @@ void EditorShell::handleGlobalShortcuts() {
   }
 
   if (!anyPopupOpen && ImGui::IsKeyPressed(ImGuiKey_Escape, /*repeat=*/false)) {
-    if (app_.editingScope().has_value() && app_.exitGroupEdit()) {
+    if (app_.editingScope().has_value() && exitEditingScope()) {
       window_.wakeEventLoop();
     } else if (app_.hasSelection()) {
       app_.clearSelection();
@@ -5040,6 +5040,12 @@ void EditorShell::finishToolDraftsExcept(std::optional<ToolId> keep) {
     if (descriptor.id != keep && tool != nullptr && tool->finishDraft(app_)) {
       flushQueuedMutationAndRefreshOverlay();
     }
+  }
+}
+
+void EditorShell::finishPenDraftBeforeEditingFocusChange() {
+  if (penTool_.finishDraft(app_)) {
+    flushQueuedMutationAndRefreshOverlay();
   }
 }
 
@@ -8291,9 +8297,17 @@ void EditorShell::renderEditingScopeBreadcrumb() {
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Back one isolation level (Esc)");
   }
-  if (back && app_.exitGroupEdit()) {
+  if (back && exitEditingScope()) {
     window_.wakeEventLoop();
   }
+}
+
+bool EditorShell::exitEditingScope() {
+  if (!app_.editingScope().has_value()) {
+    return false;
+  }
+  finishPenDraftBeforeEditingFocusChange();
+  return app_.exitGroupEdit();
 }
 
 bool EditorShell::renderCanvasZoomMenu(const Box2d& controlRect) {
