@@ -381,8 +381,9 @@ public:
    */
   ~VulkanDevice() override;
 
-  /// Serial of the most recent submission whose fence has signaled (0 if none). Polls pending
-  /// fences with vkGetFenceStatus and advances a monotonic counter.
+  /// Serial through which native objects are safe to retire (0 if none). Polls pending fences and
+  /// advances monotonically on success or device loss; loss proves work cannot execute again, not
+  /// that its commands finished. Successful-work diagnostics must also require !isLost().
   uint64_t completedSerial() const override;
 
   /**
@@ -605,6 +606,10 @@ public:
   /// (e.g. VK_ERROR_DEVICE_LOST), or an empty string if none occurred.
   /// Test/diagnostic accessor.
   std::string lastErrorForTest() const;
+
+  /// Bounded shared-queue evidence at the time of this call. Observes completed progress events
+  /// but does not wait, retire submissions, or expose resource labels. Test/diagnostic accessor.
+  std::string queueProgressDiagnosticForTest() const;
 
   /// Whether this build checks that one thread at a time is inside a device, aborting at the entry
   /// point a second thread uses. True in debug and sanitizer builds. Test accessor.

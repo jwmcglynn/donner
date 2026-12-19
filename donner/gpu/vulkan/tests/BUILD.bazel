@@ -428,6 +428,17 @@ donner_cc_test(
 # Progress of the queue shared by every device over a root, and the waits that judge a stall by
 # it rather than by a budget for the whole backlog.
 donner_cc_test(
+    name = "vulkan_queue_progress_marker_tests",
+    srcs = ["VulkanQueueProgressMarker_tests.cc"],
+    deps = [
+        "//donner/gpu:gpu_test_utils",
+        "//donner/gpu/vulkan:vulkan_device",
+        "@com_google_gtest//:gtest_main",
+        "@vulkan_headers",
+    ],
+)
+
+donner_cc_test(
     name = "vulkan_queue_progress_tests",
     srcs = ["VulkanQueueProgress_tests.cc"],
     env = {

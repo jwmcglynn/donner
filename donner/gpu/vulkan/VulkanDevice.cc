@@ -85,6 +85,21 @@ GpuError VkError(std::string_view what, VkResult result) {
                   std::format("{} failed with {}", what, VkResultToString(result))};
 }
 
+std::string DescribeMarker(const std::optional<VulkanQueueProgressMarker>& marker) {
+  return marker
+             ? std::format("queue#{} device={} serial={} command_buffer={}", marker->queueOrdinal,
+                           marker->deviceId, marker->submissionSerial, marker->commandBufferIndex)
+             : "none";
+}
+
+std::string DescribeQueueProgress(const VulkanQueueProgressSnapshot& progress) {
+  return std::format(
+      "last_completed=[{}] first_pending=[{}] last_loss_retired=[{}] pending={} "
+      "loss_retired={}",
+      DescribeMarker(progress.lastCompleted), DescribeMarker(progress.firstPending),
+      DescribeMarker(progress.lastLossRetired), progress.pendingCount, progress.lossRetiredCount);
+}
+
 /// Ensures \p table covers \p slotIndex and stores \p value there. Slots are value-initialized
 /// (empty optionals) until written.
 template <typename T>
@@ -1674,8 +1689,11 @@ struct VulkanDevice::Impl {
   std::function<void()> beforeQueueSubmitHookForTest;  //!< One-shot encode/submit test gate.
 
   /// Releases one completed upload and its optional retired destination.
-  void releaseUpload(PendingUpload& upload) {
-    releaseUploadProgressEvent(upload.progressEvent, /*submitted=*/true);
+  void releaseUpload(PendingUpload& upload, VulkanQueueRetirement retirement) {
+    if (queueProgress != nullptr && upload.progressEvent != VK_NULL_HANDLE) {
+      queueProgress->retire(std::span(&upload.progressEvent, 1), retirement);
+      upload.progressEvent = VK_NULL_HANDLE;
+    }
     destroyUploadObjects(upload.fence, upload.commandBuffer, upload.staging);
     if (upload.retiredTexture) {
       destroyTextureRecord(*upload.retiredTexture);
@@ -1700,13 +1718,14 @@ struct VulkanDevice::Impl {
       if (status == VK_ERROR_DEVICE_LOST) {
         recordDeviceLoss("upload fence reported device loss");
       }
-      releaseUpload(*it);
+      releaseUpload(*it, status == VK_SUCCESS ? VulkanQueueRetirement::Completed
+                                              : VulkanQueueRetirement::DeviceLost);
       it = pendingUploads.erase(it);
     }
   }
 
   std::vector<InFlightSubmission> inFlight;  //!< Pending submissions, ascending serial.
-  uint64_t completedSerialValue = 0;         //!< Highest fence-confirmed completed serial.
+  uint64_t completedSerialValue = 0;         //!< Highest serial safe for native object retirement.
 
   /// Latched first failure (fence wait/poll errors, validation ERROR messages). Held by
   /// unique_ptr so the messenger callback's userData pointer stays stable.
@@ -1782,7 +1801,8 @@ struct VulkanDevice::Impl {
   ///   \ref queueProgress once the queue accepts them.
   VkResult submitToQueue(std::span<const VkCommandBuffer> commandBuffers, VkFence fence,
                          const SurfaceWaitSync& wait = {},
-                         std::span<const VkEvent> progressEvents = {}) {
+                         std::span<const VkEvent> progressEvents = {}, uint64_t deviceId = 0,
+                         uint64_t submissionSerial = 0) {
     // One queue submission for the whole span: the buffers execute in the order given, and the
     // fence signals once, when all of them have finished.
     VkSubmitInfo submitInfo = {};
@@ -1806,7 +1826,7 @@ struct VulkanDevice::Impl {
                                 : api->vkQueueSubmit(queue, 1, &submitInfo, fence);
     if (result == VK_SUCCESS && queueProgress != nullptr) {
       // Recorded under the queue lock, so tracked work is noted in the order the queue runs it.
-      queueProgress->noteSubmitted(progressEvents);
+      queueProgress->noteSubmitted(progressEvents, deviceId, submissionSerial);
     }
     return result;
   }
@@ -1925,9 +1945,9 @@ struct VulkanDevice::Impl {
   }
 
   /// Destroys the transient objects and command buffer of a completed submission.
-  void releaseSubmission(InFlightSubmission& submission) {
+  void releaseSubmission(InFlightSubmission& submission, VulkanQueueRetirement retirement) {
     if (queueProgress != nullptr) {
-      queueProgress->retire(submission.progressEvents);
+      queueProgress->retire(submission.progressEvents, retirement);
     }
     inFlightBufferWriteBytes -= submission.bufferWriteStaging.byteSize;
     destroyBufferRecord(submission.bufferWriteStaging);
@@ -1965,7 +1985,8 @@ struct VulkanDevice::Impl {
         if (status == VK_ERROR_DEVICE_LOST) {
           recordDeviceLoss("submission fence reported device loss");
         }
-        releaseSubmission(submission);
+        releaseSubmission(submission, status == VK_SUCCESS ? VulkanQueueRetirement::Completed
+                                                           : VulkanQueueRetirement::DeviceLost);
         completedSerialValue = submission.serial;
         ++releasedCount;
       } else {
@@ -2016,8 +2037,14 @@ struct VulkanDevice::Impl {
   }
 
   /// Records a fence wait that failed with \p result. @param result Native result of the wait.
-  void recordFenceWaitFailure(VkResult result) {
-    std::string message = std::format("vkWaitForFences failed with {}", VkResultToString(result));
+  void recordFenceWaitFailure(VkResult result, uint64_t requestedSerial,
+                              const InFlightSubmission* target) {
+    const VulkanQueueProgressSnapshot progress =
+        queueProgress != nullptr ? queueProgress->snapshot() : VulkanQueueProgressSnapshot{};
+    std::string message =
+        std::format("vkWaitForFences failed with {}; requested_serial={} covering_serial={} {}",
+                    VkResultToString(result), requestedSerial,
+                    target != nullptr ? target->serial : 0, DescribeQueueProgress(progress));
     if (result == VK_ERROR_DEVICE_LOST) {
       recordDeviceLoss(message);
     } else {
@@ -2209,11 +2236,15 @@ struct VulkanDevice::Impl {
 
   void destroySubmissionAndUploadRecords() {
     for (InFlightSubmission& submission : inFlight) {
-      releaseSubmission(submission);
+      releaseSubmission(submission, rootLoss->lost.load(std::memory_order_acquire)
+                                        ? VulkanQueueRetirement::DeviceLost
+                                        : VulkanQueueRetirement::Completed);
     }
     inFlight.clear();
     for (PendingUpload& upload : pendingUploads) {
-      releaseUpload(upload);
+      releaseUpload(upload, rootLoss->lost.load(std::memory_order_acquire)
+                                ? VulkanQueueRetirement::DeviceLost
+                                : VulkanQueueRetirement::Completed);
     }
     pendingUploads.clear();
   }
@@ -2503,7 +2534,8 @@ struct VulkanDevice::Impl {
                                       bool encodeQueuedWrites);
 
   /// Transfers encoded objects to queue ownership or frees a proven rejected submission.
-  Status finishSubmission(uint64_t submissionSerial, EncodingState& state, VkFence fence);
+  Status finishSubmission(uint64_t runtimeDeviceId, uint64_t submissionSerial, EncodingState& state,
+                          VkFence fence);
 
   /// Transitions the textures in one bind group to their descriptor layouts.
   /// @param state Encoding state.
@@ -2677,7 +2709,9 @@ struct VulkanDevice::Impl {
   /// releasing it unsubmitted otherwise.
   /// @param progressEvent Event handle to release; cleared to `VK_NULL_HANDLE`.
   /// @param submitted Whether the queue accepted the upload submission.
-  void releaseUploadProgressEvent(VkEvent& progressEvent, bool submitted);
+  void releaseUploadProgressEvent(
+      VkEvent& progressEvent, bool submitted,
+      VulkanQueueRetirement retirement = VulkanQueueRetirement::Completed);
 
   /// Retains accepted upload objects on an unproven wait, otherwise releases them.
   /// @param slotIndex Destination texture slot. @param commandBuffer Recorded upload.
@@ -3228,7 +3262,7 @@ bool VulkanDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
   }
   const FenceProgressWait waited = impl.waitForFenceUnlessLost(target->fence, timeoutSeconds);
   if (waited.end == FenceProgressWaitEnd::Failed) {
-    impl.recordFenceWaitFailure(waited.result);
+    impl.recordFenceWaitFailure(waited.result, serial, target);
   }
   if (waited.end != FenceProgressWaitEnd::Signalled) {
     return false;
@@ -3266,7 +3300,7 @@ SerialWaitResult VulkanDevice::onWaitForSerialUnlessStalled(uint64_t serial,
     case FenceProgressWaitEnd::Signalled: break;
     case FenceProgressWaitEnd::Stalled: return ended(SerialWaitEnd::Stalled);
     case FenceProgressWaitEnd::Failed:
-      impl.recordFenceWaitFailure(waited.result);
+      impl.recordFenceWaitFailure(waited.result, serial, target);
       return ended(SerialWaitEnd::Failed);
     case FenceProgressWaitEnd::RootLost: return ended(SerialWaitEnd::Failed);
   }
@@ -3462,6 +3496,14 @@ bool VulkanDevice::ChecksExclusiveUseForTest() {
 
 std::string VulkanDevice::lastErrorForTest() const {
   return impl_->errorMessage();
+}
+
+std::string VulkanDevice::queueProgressDiagnosticForTest() const {
+  DONNER_VULKAN_DEVICE_ENTRY();
+  if (impl_->queueProgress == nullptr) {
+    return "queue_progress=unavailable";
+  }
+  return DescribeQueueProgress(impl_->queueProgress->snapshot());
 }
 
 Status VulkanDevice::onCreateBuffer(uint32_t slotIndex, const BufferDescriptor& descriptor) {
@@ -4395,12 +4437,13 @@ void VulkanDevice::Impl::recordTextureUploadCopy(VkCommandBuffer commandBuffer,
   }
 }
 
-void VulkanDevice::Impl::releaseUploadProgressEvent(VkEvent& progressEvent, bool submitted) {
+void VulkanDevice::Impl::releaseUploadProgressEvent(VkEvent& progressEvent, bool submitted,
+                                                    VulkanQueueRetirement retirement) {
   if (queueProgress == nullptr || progressEvent == VK_NULL_HANDLE) {
     return;
   }
   if (submitted) {
-    queueProgress->retire(std::span(&progressEvent, 1));
+    queueProgress->retire(std::span(&progressEvent, 1), retirement);
   } else {
     queueProgress->releaseUnsubmitted(std::span(&progressEvent, 1));
   }
@@ -4503,8 +4546,8 @@ Status VulkanDevice::Impl::waitForTextureUpload(VkFence fence, bool& objectsStil
 Status VulkanDevice::Impl::finishTextureUpload(uint32_t slotIndex, VkCommandBuffer commandBuffer,
                                                VkFence& fence, BufferRecord& staging,
                                                VkEvent progressEvent, bool& reachedQueue) {
-  const auto cleanup = [&] {
-    releaseUploadProgressEvent(progressEvent, reachedQueue);
+  const auto cleanup = [&](VulkanQueueRetirement retirement) {
+    releaseUploadProgressEvent(progressEvent, reachedQueue, retirement);
     destroyUploadObjects(fence, commandBuffer, staging);
   };
   bool objectsStillInUse = false;
@@ -4515,12 +4558,13 @@ Status VulkanDevice::Impl::finishTextureUpload(uint32_t slotIndex, VkCommandBuff
       pendingUploads.push_back(
           {fence, commandBuffer, staging, slotIndex, std::nullopt, progressEvent});
     } else {
-      cleanup();
+      cleanup(rootLoss->lost.load(std::memory_order_acquire) ? VulkanQueueRetirement::DeviceLost
+                                                             : VulkanQueueRetirement::Completed);
     }
     return submitStatus;
   }
 
-  cleanup();
+  cleanup(VulkanQueueRetirement::Completed);
   return OkStatus();
 }
 
@@ -5211,8 +5255,8 @@ Status VulkanDevice::Impl::encodeCommands(EncodingState& state, std::span<const 
   return OkStatus();
 }
 
-Status VulkanDevice::Impl::finishSubmission(uint64_t submissionSerial, EncodingState& state,
-                                            VkFence fence) {
+Status VulkanDevice::Impl::finishSubmission(uint64_t runtimeDeviceId, uint64_t submissionSerial,
+                                            EncodingState& state, VkFence fence) {
   const auto failEncoding = [&](Status error) -> Status {
     discardEncoding(state);
     return error;
@@ -5221,7 +5265,8 @@ Status VulkanDevice::Impl::finishSubmission(uint64_t submissionSerial, EncodingS
   // reading it, so the first submission that writes that frame carries its wait.
   const ClaimedSurfaceWaits claimed = claimSurfaceWaits(encodedTextureSlots);
   const VkResult submitResult =
-      submitToQueue(state.commandBuffers, fence, claimed.sync, state.progressEvents);
+      submitToQueue(state.commandBuffers, fence, claimed.sync, state.progressEvents,
+                    runtimeDeviceId, submissionSerial);
   if (SubmissionWasRejected(submitResult)) {
     returnSurfaceWaits(claimed);
     api->vkDestroyFence(device, fence, nullptr);
@@ -5350,7 +5395,7 @@ Status VulkanDevice::onSubmit(uint64_t submissionSerial,
     std::function<void()> hook = std::exchange(impl.beforeQueueSubmitHookForTest, {});
     hook();
   }
-  return impl.finishSubmission(submissionSerial, state, fence);
+  return impl.finishSubmission(deviceId(), submissionSerial, state, fence);
 }
 
 // ---------------------------------------------------------------------------

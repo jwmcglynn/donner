@@ -942,8 +942,11 @@ public:
   /// while other threads submit can include their refusals.
   [[nodiscard]] static uint64_t submissionDiagnosticsFormattedForTest();
 
-  /// Serial of the most recent submission the backend has finished executing (0 if none). The
-  /// recording backend completes instantly, so this equals \ref lastSubmittedSerial there.
+  /// Serial through which backend object retirement is safe (0 if none). Ordinarily this is the
+  /// most recent submission that finished executing. After device loss a backend may advance it
+  /// through work the driver proves cannot execute again; successful-work diagnostics must also
+  /// require that the device is not lost and that the applicable wait succeeded. The recording
+  /// backend completes instantly, so this equals \ref lastSubmittedSerial there.
   virtual uint64_t completedSerial() const = 0;
 
   /// Longest a single \ref waitForSerial may block, in seconds. A budget above this is clamped to
