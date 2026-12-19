@@ -392,6 +392,78 @@ class RunClassTests(unittest.TestCase):
                                  admission.run_class(payload, _TURNSTILE_JOB))
 
 
+class AttemptAdmissionTests(unittest.TestCase):
+    """A rerun inherits only admission proved by its own workflow attempt."""
+
+    @staticmethod
+    def _payload(attempt, cls="light", *, total_count=1):
+        turnstile = _turnstile("completed", cls, "completed")
+        turnstile.update({"conclusion": "success", "run_attempt": attempt})
+        turnstile["steps"][-1]["conclusion"] = "success"
+        return {"total_count": total_count, "jobs": [turnstile]}
+
+    def test_same_attempt_success_with_matching_class_is_admitted(self):
+        self.assertTrue(admission.attempt_admitted(
+            self._payload(2), _TURNSTILE_JOB, 2, admission.LIGHT))
+
+    def test_inherited_or_mismatched_admission_is_not_current(self):
+        cases = (
+            (self._payload(1), 2, admission.LIGHT),
+            (self._payload(2, "heavy"), 2, admission.LIGHT),
+            (self._payload(2), 3, admission.LIGHT),
+        )
+        for payload, attempt, cls in cases:
+            with self.subTest(payload=payload, attempt=attempt, cls=cls):
+                self.assertFalse(admission.attempt_admitted(
+                    payload, _TURNSTILE_JOB, attempt, cls))
+
+    def test_missing_duplicate_or_incomplete_metadata_fails_closed(self):
+        duplicate = self._payload(2)
+        duplicate["jobs"].append(dict(duplicate["jobs"][0]))
+        cases = (
+            None,
+            {"jobs": []},
+            {"jobs": self._payload(2)["jobs"]},
+            self._payload(2, total_count=2),
+            {"jobs": [{"name": _TURNSTILE_JOB, "status": "completed",
+                        "conclusion": "success"}]},
+            duplicate,
+        )
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assertFalse(admission.attempt_admitted(
+                    payload, _TURNSTILE_JOB, 2, admission.LIGHT))
+
+    def test_skipped_or_failed_wait_step_cannot_authorize_the_attempt(self):
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                payload = self._payload(2)
+                payload["jobs"][0]["steps"][-1]["conclusion"] = conclusion
+                self.assertIsNone(admission.attempt_admission_class(
+                    payload, _TURNSTILE_JOB, 2))
+
+        for name in ("Wait (RE admission class: medium)",
+                     "Wait (RE admission class: ${{ steps.classify.outputs.class }})"):
+            with self.subTest(name=name):
+                payload = self._payload(2)
+                payload["jobs"][0]["steps"][-1]["name"] = name
+                self.assertIsNone(admission.attempt_admission_class(
+                    payload, _TURNSTILE_JOB, 2))
+
+    def test_targeted_rerun_inherits_only_the_latest_exact_successful_wait(self):
+        first = self._payload(1, "heavy")["jobs"][0]
+        skipped = self._payload(2, "light")["jobs"][0]
+        skipped["steps"][-1]["conclusion"] = "skipped"
+        payload = {"total_count": 2, "jobs": [first, skipped]}
+        self.assertIsNone(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3))
+        payload["jobs"].pop()
+        payload["total_count"] = 1
+        self.assertEqual(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3),
+                         admission.HEAVY)
+        payload["jobs"][0]["steps"][-1]["conclusion"] = "failure"
+        self.assertIsNone(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3))
+
+
 class ClassAdmissionTests(unittest.TestCase):
     """Admission by class: four slots, at most two of them heavy."""
 

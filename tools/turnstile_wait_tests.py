@@ -7,6 +7,9 @@ requests per poll and the spacing between polls are part of its contract.
 """
 
 import importlib.util
+import json
+import os
+from pathlib import Path
 import re
 import tempfile
 import time
@@ -58,6 +61,20 @@ class FakeActions:
         self.limit, self.remaining = limit, remaining
         self.refuse_until = None  # Clock time before which every request is refused.
         self.on_request = None
+        self.own_jobs = None
+
+    def _own_run_response(self, path):
+        if path == f"actions/runs/{_ME}":
+            return {"workflow_id": _MAIN}
+        if path == f"actions/runs/{_ME}/jobs?filter=all&per_page=100":
+            if isinstance(self.own_jobs, Exception):
+                raise self.own_jobs
+            return self.own_jobs
+        if path == f"actions/runs/{_ME}/jobs?per_page=100":
+            _, status = self.runs[_ME]
+            return {"jobs": [{"name": "gatekeeper", "status": "completed"}] +
+                    ([{"name": _LANE, "status": status}] if status else [])}
+        raise AssertionError("unexpected own-run request " + path)
 
     def get_json(self, url):
         self.requests += 1
@@ -71,8 +88,8 @@ class FakeActions:
         self.remaining -= 1
         self.window = rate.RateLimit(limit=self.limit, remaining=self.remaining, reset=reset)
         path = url.split("/repos/owner/repo/", 1)[1]
-        if path == f"actions/runs/{_ME}":
-            return {"workflow_id": _MAIN}
+        if path.startswith(f"actions/runs/{_ME}"):
+            return self._own_run_response(path)
         if path.startswith("actions/workflows?"):
             return {"workflows": [{"id": _MAIN, "path": ".github/workflows/main.yml"},
                                   {"id": _BASE_CHANGE, "path": ".github/workflows/pr_base_change.yml"},
@@ -216,6 +233,7 @@ class WaitLoopTests(unittest.TestCase):
                             api, sleep=self.clock.sleep, clock=self.clock,
                             jitter=lambda: 4, log=self.logged.append).run()
         self.assertEqual(self.clock.slept[:2], [64, 64])
+
 
     def test_zero_base_interval_retains_jitter_and_admits(self):
         api = FakeActions(self.clock, {_ME: (1, "queued")})
@@ -786,6 +804,135 @@ class PriorityWaitTests(unittest.TestCase):
         api = _PriorityFakeActions(self.clock, runs)
         self.assertEqual(self._turnstile(api, TURNSTILE_CAPACITY="2").run(), 0)
         self.assertFalse(any("/pulls" in u for u in api.urls))
+
+
+class RerunVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.logged = []
+
+    @staticmethod
+    def _turnstile_job(attempt, cls="light"):
+        return {"name": _LANE + "-turnstile", "status": "completed",
+                "conclusion": "success", "run_attempt": attempt,
+                "steps": [{"name": "Wait for Linux self-hosted lane (RE admission class: %s)" % cls,
+                           "status": "completed", "conclusion": "success"}]}
+
+    def _verify(self, api, *, attempt=2, cls="light"):
+        api.own_jobs = {"total_count": 2,
+                        "jobs": [self._turnstile_job(1),
+                                 {"name": _LANE, "status": "in_progress",
+                                  "run_attempt": attempt}]}
+        waiter = turnstile.Turnstile(
+            _environ(GITHUB_RUN_ATTEMPT=str(attempt), TURNSTILE_HEAVY_CAPACITY="2",
+                     TURNSTILE_CLASS=cls, TURNSTILE_JOB=_LANE + "-turnstile"),
+            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+            log=self.logged.append, rerun_trust=lambda: True)
+        return waiter.verify_rerun()
+
+    def test_missing_or_nonpositive_attempt_does_not_count_as_initial_admission(self):
+        for value in (None, "0", "-1"):
+            with self.subTest(value=value):
+                env = _environ()
+                if value is None:
+                    env.pop("GITHUB_RUN_ATTEMPT", None)
+                else:
+                    env["GITHUB_RUN_ATTEMPT"] = value
+                waiter = turnstile.Turnstile(env, None, log=self.logged.append)
+                self.assertEqual(waiter.verify_rerun(), 1)
+
+    def test_inherited_admission_is_blocked_at_capacity_without_waiting_on_pool(self):
+        runs = {100 + index: (1, "in_progress") for index in range(4)}
+        runs[_ME] = (2, "in_progress")
+        api = FakeActions(self.clock, runs)
+        self.assertEqual(self._verify(api), 1)
+        self.assertEqual(self.clock.slept, [])
+
+    def test_whole_workflow_rerun_accepts_same_attempt_admission(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        api.own_jobs = {"total_count": 2,
+                        "jobs": [self._turnstile_job(2),
+                                 {"name": _LANE, "status": "in_progress", "run_attempt": 2}]}
+        waiter = turnstile.Turnstile(
+            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
+                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
+            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+            log=self.logged.append, rerun_trust=lambda: True)
+        self.assertEqual(waiter.verify_rerun(), 0)
+        self.assertEqual(self.clock.slept, [])
+
+    def test_targeted_rerun_requires_two_clear_snapshots(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        self.assertEqual(self._verify(api), 0)
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_holder_appearing_during_confirmation_blocks_the_rerun(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        polls = []
+
+        def add_holders(fake):
+            if f"/{_MAIN}/runs?status=in_progress" in fake.urls[-1]:
+                polls.append(1)
+                if len(polls) > 1:
+                    for index in range(4):
+                        fake.runs[100 + index] = (1, "in_progress")
+
+        api.on_request = add_holders
+        self.assertEqual(self._verify(api), 1)
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_unreadable_own_attempt_metadata_fails_closed(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        api.own_jobs = rate.ApiError("jobs", 502, "unavailable")
+        waiter = turnstile.Turnstile(
+            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
+                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
+            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+            log=self.logged.append, rerun_trust=lambda: True)
+        self.assertEqual(waiter.verify_rerun(), 1)
+        self.assertEqual(self.clock.slept, [])
+
+    def test_missing_current_pool_job_metadata_fails_closed(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        api.own_jobs = {"total_count": 1, "jobs": [self._turnstile_job(1)]}
+        waiter = turnstile.Turnstile(
+            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
+                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
+            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+            log=self.logged.append, rerun_trust=lambda: True)
+        self.assertEqual(waiter.verify_rerun(), 1)
+        self.assertEqual(self.clock.slept, [])
+
+    def test_untrusted_targeted_rerun_refuses_before_api_access(self):
+        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+        waiter = turnstile.Turnstile(
+            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
+                     TURNSTILE_JOB=_LANE + "-turnstile"),
+            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+            log=self.logged.append, rerun_trust=lambda: False)
+        self.assertEqual(waiter.verify_rerun(), 1)
+        self.assertEqual(api.requests, 0)
+
+    def test_rerun_trust_uses_the_canonical_operator_pr_classifier(self):
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "event.json"
+            event = {"sender": {"login": "jwmcglynn"}, "pull_request": {
+                "user": {"login": "jwmcglynn"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+            }}
+            event_path.write_text(json.dumps(event), encoding="utf-8")
+            trusted = dict(os.environ, GITHUB_ACTOR="jwmcglynn",
+                           GITHUB_TRIGGERING_ACTOR="jwmcglynn",
+                           GITHUB_EVENT_NAME="pull_request",
+                           GITHUB_REPOSITORY="jwmcglynn/donner",
+                           GITHUB_EVENT_PATH=str(event_path))
+            self.assertTrue(turnstile.rerun_trusted(trusted))
+            for change in ({"GITHUB_TRIGGERING_ACTOR": "other"},
+                           {"GITHUB_EVENT_NAME": "push"},
+                           {"GITHUB_REPOSITORY": "other/donner"}):
+                with self.subTest(change=change):
+                    self.assertFalse(turnstile.rerun_trusted({**trusted, **change}))
 
 
 if __name__ == "__main__":
