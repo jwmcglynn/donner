@@ -10023,7 +10023,8 @@ bool CacheBitmapGlyphGeometry(
     const TextGlyph& glyph, float scale, TextGeometryWork& work,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
     components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
-  const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, scale);
+  const float glyphScale = scale * glyph.fontSizeScale;
+  const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, glyphScale);
   if (!metrics) {
     return false;
   }

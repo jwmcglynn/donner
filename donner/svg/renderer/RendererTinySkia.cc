@@ -325,7 +325,8 @@ TinyBitmapGlyphResult PrepareTinyBitmapGlyph(
   if (run.stretchedTextPath) {
     return TinyBitmapGlyphResult::NoResource;
   }
-  result = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, face.scale,
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  result = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale,
                                 materializationBudget, drawBudget);
   if (drawBudget.rejected()) {
     return TinyBitmapGlyphResult::Aborted;

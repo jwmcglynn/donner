@@ -6896,8 +6896,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
       bool rejected = false;
+      const float glyphScale = face.scale * glyph.fontSizeScale;
       std::optional<TextBackend::BitmapGlyph> bitmap =
-          AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, face.scale,
+          AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale,
                            *textMaterializationBudget, rejected);
       if (rejected) {
         return false;

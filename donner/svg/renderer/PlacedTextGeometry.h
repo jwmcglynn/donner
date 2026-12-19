@@ -161,7 +161,7 @@ bool CanRenderTextRun(bool isBitmapFont, float scale);
  * @param textEngine Engine providing bitmap glyph metadata and pixels.
  * @param font Face that draws the glyph.
  * @param glyphIndex Glyph within \p font.
- * @param scale `scaleForPixelHeight` of \p font at the run's used size.
+ * @param scale Pixel scale of \p font including any per-glyph small-cap adjustment.
  * @param budget Frame text budget charged before decode.
  * @param[out] rejected Set when the resource charge fails, after which the caller stops drawing.
  *   A decoder that cannot produce pixels leaves the conservative reservation charged and returns

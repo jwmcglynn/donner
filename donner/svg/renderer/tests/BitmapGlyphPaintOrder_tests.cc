@@ -181,7 +181,8 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
         !result.scalableOutlineAvailable) {
       const TextGlyph& glyph = run.glyphs.front();
       const FontHandle font = GlyphFont(run, glyph);
-      const float scale = engine.scaleForPixelHeight(font, run.usedFontSizePx);
+      const float scale =
+          engine.scaleForPixelHeight(font, run.usedFontSizePx) * glyph.fontSizeScale;
       const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, scale);
       result.bitmapMetricsAvailable = metrics.has_value();
       result.bitmapDecoded = metrics && engine.bitmapGlyphDecodeResult(*metrics) ==
@@ -203,6 +204,24 @@ TEST(BitmapGlyphPaintOrderTest, ScalableSbixGeometryIsStableAcrossFirstDraw) {
   EXPECT_THAT(actual.preAdmissionExtent, testing::Eq(actual.finalExtent));
   EXPECT_THAT(actual.preAdmissionGlyphPathBounds, testing::IsEmpty());
   EXPECT_THAT(actual.glyphPathBounds, testing::IsEmpty());
+}
+
+TEST(BitmapGlyphPaintOrderTest, SyntheticSmallCapsUseTheReducedBitmapStrikeAndExtent) {
+  // The font has no native small caps. Its synthesized "a" should paint like a 50 px capital
+  // (80% of 62.5 px) and occupy the same ink box before and after renderer admission.
+  const SceneRender small = RenderScene(
+      R"(<text id="probe" x="16" y="80" font-variant="small-caps">a</text>)", true, "#probe");
+  const SceneRender reference =
+      RenderScene(R"(<text id="probe" x="16" y="80" font-size="50">A</text>)", true, "#probe");
+  ASSERT_THAT(reference.bitmapDecoded, testing::IsTrue());
+  EXPECT_THAT(small.bitmapDecoded, testing::IsTrue());
+  EXPECT_THAT(small.preAdmissionInkBounds, testing::Eq(reference.preAdmissionInkBounds));
+  EXPECT_THAT(small.preAdmissionExtent, testing::Eq(reference.preAdmissionExtent));
+  EXPECT_THAT(small.finalExtent, testing::Eq(reference.finalExtent));
+  EXPECT_THAT(small.inkBounds, testing::Eq(reference.inkBounds));
+  editor::tests::CompareBitmapToBitmap(small.bitmap, reference.bitmap,
+                                       "synthetic_small_cap_sbix_scale",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(BitmapGlyphPaintOrderTest, UnrenderableSbixPngFallsBackToScalableOutline) {
