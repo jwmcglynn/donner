@@ -2,14 +2,17 @@
 
 #include <array>
 #include <span>
+#include <tuple>
 
 #include "donner/base/xml/XMLNode.h"
+#include "donner/css/Token.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg {
 namespace {
@@ -35,6 +38,56 @@ SVGMatchedStyleRule ToPublicMatchedRule(Registry& registry,
       .selectorSourceRange = rule.selectorSourceRange,
       .declarationSourceRanges = rule.declarationSourceRanges,
   };
+}
+
+std::vector<RcString> AffectedProperties(const css::Declaration& declaration,
+                                         css::Specificity specificity) {
+  PropertyRegistry validation;
+  if (validation.parseProperty(declaration, specificity)) {
+    return {};
+  }
+
+  std::vector<css::ComponentValue> inheritValue;
+  inheritValue.emplace_back(css::Token(css::Token::Ident(RcString("inherit")), 0));
+  PropertyRegistry written;
+  if (written.parseProperty(css::Declaration(declaration.name, std::move(inheritValue)),
+                            specificity)) {
+    return {};
+  }
+
+  std::vector<RcString> names;
+  const auto properties = written.allProperties();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+    const auto& property = std::get<index.value>(properties);
+    if (property.isSpecified()) {
+      names.emplace_back(property.name);
+    }
+  });
+  for (const auto& [name, unused] : written.unparsedProperties) {
+    (void)unused;
+    names.push_back(name);
+  }
+  return names;
+}
+
+SVGMatchedStyleSelector ToPublicMatchedSelector(Registry& registry,
+                                                const components::MatchedStyleSelector& selector) {
+  SVGMatchedStyleSelector result{
+      .selector = selector.selector,
+      .specificity = selector.specificity,
+      .isUserAgentStylesheet = selector.isUserAgentStylesheet,
+      .stylesheetElement = selector.stylesheetEntity != entt::null
+                               ? EmbeddedStylesheet(registry, selector.stylesheetEntity)
+                               : std::nullopt,
+  };
+  result.declarations.reserve(selector.declarations.size());
+  for (const css::Declaration& declaration : selector.declarations) {
+    result.declarations.push_back(SVGMatchedStyleDeclaration{
+        .declaration = declaration,
+        .affectedProperties = AffectedProperties(declaration, selector.specificity),
+    });
+  }
+  return result;
 }
 
 SVGStylesheetRule ToPublicStylesheetRule(Registry& registry, Entity stylesheetEntity,
@@ -181,6 +234,39 @@ std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& elem
         }
         return rules;
       });
+}
+
+std::vector<SVGMatchedStyleSelector> CollectMatchedStyleSelectors(const SVGElement& element,
+                                                                  SVGStyleQueryBudget* budget) {
+  if (budget != nullptr && budget->rejected) {
+    return {};
+  }
+  return element.withReadAccess([budget](DocumentReadAccess&, EntityHandle handle) {
+    if (!handle) {
+      return std::vector<SVGMatchedStyleSelector>();
+    }
+    SVGStyleQueryBudget local;
+    SVGStyleQueryBudget& work = budget ? *budget : local;
+    css::SelectorTraversalBudget traversal(work.remainingSteps);
+    components::MatchedStyleDeclarationBudget declarations{
+        std::min(work.remainingDeclarations, SVGStyleQueryBudget::kMaximumDeclarations),
+        std::min(work.remainingDeclarationBytes, SVGStyleQueryBudget::kMaximumDeclarationBytes)};
+    components::MatchedStyleSelectorResult internal =
+        components::StyleSystem().collectMatchedStyleSelectors(handle, traversal, declarations);
+    work.remainingSteps -= std::min(work.remainingSteps, traversal.steps());
+    work.remainingDeclarations = declarations.count;
+    work.remainingDeclarationBytes = declarations.bytes;
+    work.rejected = traversal.rejected() || internal.rejected;
+    if (work.rejected) {
+      return std::vector<SVGMatchedStyleSelector>();
+    }
+    std::vector<SVGMatchedStyleSelector> result;
+    result.reserve(internal.selectors.size());
+    for (const components::MatchedStyleSelector& selector : internal.selectors) {
+      result.push_back(ToPublicMatchedSelector(*handle.registry(), selector));
+    }
+    return result;
+  });
 }
 
 std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& document,

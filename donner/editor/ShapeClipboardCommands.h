@@ -8,10 +8,9 @@
 /// These functions implement the structural core of Cut/Copy/Paste/Paste-in-Front:
 ///
 /// - `copySelectionToPayload` serializes the selected element subtrees to a
-///   `ShapeClipboardPayload`. Each subtree's SVG text comes from the document's
-///   own source store substring (`SVGDocument::source()` + the element's XML
-///   node source range), which keeps the copied bytes byte-for-byte identical to
-///   what the user authored.
+///   `ShapeClipboardPayload`. Unaffected subtrees use the document's source bytes.
+///   When an id rename would break a matched author selector, only the affected
+///   properties are materialized on the copied elements before serialization.
 /// - `pasteShapes` parses a payload into a scratch document, inspects its parsed
 ///   XML/CSS DOM for `id` definitions and internal references (`href`,
 ///   `xlink:href`, animation timing sources, CSS `url(#id)` / `url("#id")`, and
@@ -54,12 +53,14 @@ xml::XMLNode InlineRecordingArtwork(xml::XMLDocument& destination, std::string_v
 
 /// Build a clipboard payload from the given selection (in paint order).
 ///
-/// Serializes each selected element subtree from the document source store. For
-/// in-editor elements with no source mapping, the element is skipped; if no
-/// element can be serialized, returns std::nullopt.
+/// Serializes each selected element subtree from the document source store, preserving the
+/// creation-time cascade for properties whose matching selectors name ids in the copied subtree.
+/// Class/type-only properties remain stylesheet-driven. For in-editor elements with no source
+/// mapping, the element is skipped; if no element can be serialized, returns std::nullopt.
 ///
 /// @param document Source document (provides `source()` and bounds).
-/// @param selection Selected elements, in the order they should be serialized.
+/// @param selection Elements owned by the source document, in serialization order.
+/// A selection containing a foreign element is rejected before reading its contents.
 /// @returns Payload, or std::nullopt if the selection is empty / unserializable.
 [[nodiscard]] std::optional<ShapeClipboardPayload> copySelectionToPayload(
     const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection);
@@ -124,10 +125,11 @@ struct PasteShapesResult {
 /// A new id is never one that an element defines, a reference names (even a dangling one), or a
 /// stylesheet selector names, so a copy never captures a reference meant for something else.
 ///
-/// Stylesheet rules keyed on a renamed id (`#r`, `#r rect`) do not match the copy, as with Paste's
-/// renames, so a copy styled only through such rules renders differently from its original.
-/// Animation timing references (`begin="r.click"`) inside a copy follow ids defined in the copy;
-/// references to ids outside the copy keep their authored target.
+/// Properties supplied through stylesheet rules keyed on a renamed id (`#r`, `#r rect`) are
+/// materialized on the affected copied elements. Parsed selector matching includes loaded imports
+/// and nested selector functions. Unrelated class/type-only properties remain live.
+/// Animation timing references (`begin="r.click"`) inside a copy follow ids defined in the copy.
+/// References to ids outside the copy keep their authored target.
 ///
 /// @param document Document that owns \p originals; the copies are created in it.
 /// @param originals Elements to copy.

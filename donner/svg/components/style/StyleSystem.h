@@ -14,7 +14,9 @@
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/VectorSet.h"
+#include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
+#include "donner/css/selectors/ComplexSelector.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -23,7 +25,6 @@
 #include "donner/svg/components/style/StylePassScheduler.h"
 
 namespace donner::css {
-struct Declaration;
 struct SelectorRule;
 }  // namespace donner::css
 
@@ -551,6 +552,27 @@ struct MatchedStyleRule {
   bool operator==(const MatchedStyleRule& other) const = default;
 };
 
+/// Parsed cascade input for one selector branch that matched an element.
+struct MatchedStyleSelector {
+  Entity stylesheetEntity = entt::null;        ///< Owning component, or null for an import.
+  css::ComplexSelector selector;               ///< Exact selector-list branch that matched.
+  css::Specificity specificity;                ///< Specificity used for cascading this rule.
+  bool isUserAgentStylesheet = false;          ///< Whether this is a built-in UA rule.
+  std::vector<css::Declaration> declarations;  ///< Parsed declarations in authored order.
+};
+
+/// Remaining declaration projection work shared across parsed selector queries.
+struct MatchedStyleDeclarationBudget {
+  std::size_t count;
+  std::size_t bytes;
+};
+
+/// Bounded result of collecting parsed selector matches across the complete cascade.
+struct MatchedStyleSelectorResult {
+  std::vector<MatchedStyleSelector> selectors;  ///< Matches in cascade scan order.
+  bool rejected = false;  ///< True when an output or imported-sheet limit stopped the query.
+};
+
 /// Stylesheet rule found at a document source offset.
 struct StyleRuleAtSourceOffset {
   Entity stylesheetEntity = entt::null;           ///< Entity carrying the stylesheet.
@@ -787,6 +809,15 @@ public:
   std::vector<MatchedStyleRule> collectMatchedStyleRules(
       EntityHandle handle, bool includeDeclarations = true,
       css::SelectorTraversalBudget* traversalBudget = nullptr) const;
+
+  /**
+   * Collect parsed selector branches and declarations from the complete cascade, including loaded
+   * `@import` sheets. Output is bounded independently of selector traversal so callers can safely
+   * retain the returned syntax trees.
+   */
+  MatchedStyleSelectorResult collectMatchedStyleSelectors(
+      EntityHandle handle, css::SelectorTraversalBudget& traversalBudget,
+      MatchedStyleDeclarationBudget& declarations) const;
 
   /// Number of stylesheet source indices constructed on this thread.
   static std::size_t StylesheetSourceIndexBuildsForTesting();

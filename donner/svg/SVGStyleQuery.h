@@ -12,6 +12,7 @@
 #include "donner/base/FileOffset.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
+#include "donner/css/selectors/ComplexSelector.h"
 #include "donner/svg/SVGStyleElement.h"
 
 namespace donner::svg {
@@ -35,6 +36,21 @@ struct SVGMatchedStyleRule {
 
   /// Equality operator.
   bool operator==(const SVGMatchedStyleRule& other) const = default;
+};
+
+/// Parsed declaration from a matched rule and the property slots it can write.
+struct SVGMatchedStyleDeclaration {
+  css::Declaration declaration;              ///< Parsed declaration as authored.
+  std::vector<RcString> affectedProperties;  ///< Longhands/custom properties written by it.
+};
+
+/// One exact parsed selector-list branch that matched an element.
+struct SVGMatchedStyleSelector {
+  css::ComplexSelector selector;       ///< Exact branch, including nested selector pseudos.
+  css::Specificity specificity;        ///< Specificity and cascade layer rank used by the engine.
+  bool isUserAgentStylesheet = false;  ///< True for a built-in UA rule.
+  std::optional<SVGStyleElement> stylesheetElement;  ///< Owner, absent for imports and UA rules.
+  std::vector<SVGMatchedStyleDeclaration> declarations;  ///< Parsed declarations in rule order.
 };
 
 /// Parsed declaration within a stylesheet rule, with an optional document source range.
@@ -92,8 +108,9 @@ std::optional<bool> HasPreparedCustomPropertyValue(const SVGElement& element,
                                                    std::string_view name);
 
 /**
- * Aggregate selector-matching work budget shared across multiple \ref CollectMatchedStyleRules
- * calls in one higher-level query (such as an editor focus-partition update).
+ * Aggregate work budget shared across \ref CollectMatchedStyleRules and
+ * \ref CollectMatchedStyleSelectors calls in one higher-level query (such as an editor
+ * focus-partition update).
  */
 struct SVGStyleQueryBudget {
   /// Default aggregate selector-matching step ceiling, matching
@@ -102,7 +119,13 @@ struct SVGStyleQueryBudget {
 
   /// Remaining selector-matching work steps available to subsequent queries.
   std::size_t remainingSteps = kDefaultMaximumSteps;
-  /// True once a query exhausts \ref remainingSteps and stops early.
+  /// Declaration limits apply across all parsed selector queries sharing this budget, including
+  /// matches whose properties the caller ultimately discards.
+  static constexpr std::size_t kMaximumDeclarations = 64 * 1024;
+  static constexpr std::size_t kMaximumDeclarationBytes = 4 * 1024 * 1024;
+  std::size_t remainingDeclarations = kMaximumDeclarations;
+  std::size_t remainingDeclarationBytes = kMaximumDeclarationBytes;
+  /// True once a query exhausts any limit and stops early.
   bool rejected = false;
 
   /// Construct a budget with the default step ceiling.
@@ -127,6 +150,20 @@ struct SVGStyleQueryBudget {
 std::vector<SVGMatchedStyleRule> CollectMatchedStyleRules(const SVGElement& element,
                                                           bool includeDeclarations = true,
                                                           SVGStyleQueryBudget* budget = nullptr);
+
+/// Collect parsed selector branches that match \p element across the complete cascade.
+///
+/// Unlike the source-provenance query above, this includes loaded `@import` sheets and source-less
+/// rules. It returns only public CSS syntax and property names. Imported-sheet count, retained
+/// declarations, selector compounds (including nested functional pseudo-classes), and selector
+/// traversal are all bounded. Any refusal is atomic: the result is empty and \p budget is marked
+/// rejected when supplied.
+///
+/// @param element Element whose applicable cascade is queried.
+/// @param budget Optional shared selector-work budget across several element queries.
+/// @return Matching selector branches in cascade scan order, or empty on refusal.
+std::vector<SVGMatchedStyleSelector> CollectMatchedStyleSelectors(
+    const SVGElement& element, SVGStyleQueryBudget* budget = nullptr);
 
 /// Collect source-backed author stylesheet rules in \p document, optionally with the built-in user
 /// agent stylesheet rules.
