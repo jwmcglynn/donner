@@ -1,7 +1,8 @@
-import { describe, test } from "node:test";
+import { expect, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page } from "@playwright/test";
+import { describe, test } from "node:test";
+import { capturePinchEndpoint } from "./composited-pinch-measurement.mjs";
 import {
   attachCompositedReadbacks,
   type CompositedSample,
@@ -10,7 +11,96 @@ import {
   installCompositedProbe,
   startCompositedProbe,
 } from "./composited-probe";
-import { confirmBlueBodyRegressions, kOldOrderingCssPerSample, kOrderingDrag, orderingTrajectoryRegion } from "./drag-ordering";
+import {
+  confirmBlueBodyRegressions,
+  kOldOrderingCssPerSample,
+  kOrderingDrag,
+  orderingTrajectoryRegion,
+} from "./drag-ordering";
+
+test("pinch endpoint pixels wait for the matching completed presentation", async (t) => {
+  async function capture(
+    state: {
+      viewportZoom: number;
+      captureId: number;
+      completedSerial: number;
+      presentedZoom: number;
+    },
+    expectedZoom: number,
+    priorCompletedSerial: number,
+    capturedState = state,
+  ): Promise<{ result: Awaited<ReturnType<typeof capturePinchEndpoint>>; pixelReads: number }> {
+    let pixelReads = 0;
+    const result = await capturePinchEndpoint({
+      priorCompletedSerial,
+      expectedZoom,
+      readState: async () => state,
+      readPixels: async () => {
+        ++pixelReads;
+        return { width: 136, ...capturedState };
+      },
+    });
+    return { result, pixelReads };
+  }
+
+  await t.test("accepts an exact zoom-in completion", async () => {
+    const measured = await capture(
+      { viewportZoom: 1.25, captureId: 4, completedSerial: 11, presentedZoom: 1.25 },
+      1.25,
+      10,
+    );
+    expect(measured.result).toEqual({
+      width: 136,
+      captureId: 4,
+      completedSerial: 11,
+      presentedZoom: 1.25,
+      viewportZoom: 1.25,
+    });
+    expect(measured.pixelReads).toBe(1);
+  });
+
+  await t.test("accepts an exact zoom-out completion", async () => {
+    const measured = await capture(
+      { viewportZoom: 0.8, captureId: 5, completedSerial: 21, presentedZoom: 0.8 },
+      0.8,
+      20,
+    );
+    expect(measured.result?.width).toBe(136);
+    expect(measured.pixelReads).toBe(1);
+  });
+
+  await t.test("does not read pixels from a stale completed frame", async () => {
+    const measured = await capture(
+      { viewportZoom: 1.25, captureId: 4, completedSerial: 11, presentedZoom: 1.0 },
+      1.25,
+      10,
+    );
+    expect(measured.result).toBeNull();
+    expect(measured.pixelReads).toBe(0);
+  });
+
+  await t.test("does not read pixels when no later completion exists", async () => {
+    const measured = await capture(
+      { viewportZoom: 1.25, captureId: 4, completedSerial: 10, presentedZoom: 1.25 },
+      1.25,
+      10,
+    );
+    expect(measured.result).toBeNull();
+    expect(measured.pixelReads).toBe(0);
+  });
+
+  await t.test("rejects pixels captured from a different completion", async () => {
+    const state = {
+      viewportZoom: 1.25,
+      captureId: 4,
+      completedSerial: 11,
+      presentedZoom: 1.25,
+    };
+    const measured = await capture(state, 1.25, 10, { ...state, completedSerial: 12 });
+    expect(measured.result).toBeNull();
+    expect(measured.pixelReads).toBe(1);
+  });
+});
 
 // Pure-function coverage for the regression classifier itself. No page, no
 // browser state: these pin the measurement physics that test (g) stands on,
@@ -532,7 +622,9 @@ test("composited readback capture keeps exact slots and bounds retained memory",
   const attached: string[] = [];
   const output = {
     outputPath: (file: string) => path.join(process.env.TEST_TMPDIR!, file),
-    attach: async (name: string) => { attached.push(name); },
+    attach: async (name: string) => {
+      attached.push(name);
+    },
   };
   const pending: Array<() => void> = [];
   let drawable = true;

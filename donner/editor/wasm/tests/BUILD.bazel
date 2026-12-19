@@ -311,9 +311,11 @@ filegroup(
 filegroup(
     name = "editor_browser_composited_sources",
     srcs = [
+        "canvas-quiescent-capture.mjs",
         "canvas-color-stats.ts",
         "composited-drag-invariants.spec.ts",
         "composited-invariants.spec.ts",
+        "composited-pinch-measurement.mjs",
         "composited-pixel-classifier.mjs",
         "composited-probe-evidence.mjs",
         "composited-probe.ts",
@@ -321,6 +323,8 @@ filegroup(
         "drag-ordering.ts",
         "gesture-streams.ts",
         "sample-thumbnail-settle.ts",
+        "surface-frame-probe.ts",
+        "surface-probe-requests.mjs",
         "test-timing.cjs",
         "test-timing.ts",
     ],
@@ -467,6 +471,7 @@ js_run_binary(
     testonly = True,
     srcs = [
         "composited-drag-controls_tests.ts",
+        "composited-pinch-measurement.mjs",
         "composited-pixel-classifier.mjs",
         "composited-probe-evidence.mjs",
         "composited-probe.ts",

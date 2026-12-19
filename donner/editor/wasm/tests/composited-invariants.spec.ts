@@ -1,4 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
+import { readEditorPixelBoundsFromPng } from "./canvas-color-stats";
+import { capturePinchEndpoint } from "./composited-pinch-measurement.mjs";
 import {
   backingSizeTransitions,
   blackFrameStats,
@@ -14,6 +16,11 @@ import {
 } from "./composited-probe";
 import { burstZoomStorm, panStream, pinchStream } from "./gesture-streams";
 import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
+import {
+  captureQuiescentCanvasFrame,
+  expectSurfaceFrameProbeReady,
+  findProbedCanvasApplicationWorker,
+} from "./surface-frame-probe";
 import { scaledMs } from "./test-timing";
 
 /**
@@ -185,19 +192,6 @@ function documentCenterWindow(stats: ViewportStats, sizeCss: number): {
   };
 }
 
-/**
- * Extent of the presented document's art, in read-back pixels of the canvas.
- *
- * The geometry is re-read on every call rather than captured once, because a
- * zoom moves the document inside the pane: the scan window has to follow it or
- * a gesture that pushes the art past the old window's edge measures as a
- * smaller one. Only the SCAN moves; the read-back stays in canvas pixels, so
- * the ratio of two calls is the scale the gesture applied.
- */
-async function splashArtWidth(page: Page): Promise<number> {
-  return readDocumentArtWidth(page, visibleDocumentRegion(await readSettledViewportStats(page)));
-}
-
 /** The published pane and document geometry, once the editor has published it. */
 async function readSettledViewportStats(page: Page): Promise<ViewportStats> {
   await expect
@@ -225,6 +219,97 @@ async function parkPointerOverPane(
   const point = { x: editorBounds.x + 480, y: editorBounds.y + 320 };
   await page.mouse.move(point.x, point.y);
   return point;
+}
+
+interface PinchPresentationState {
+  viewport: ViewportStats | null;
+  viewportZoom?: number;
+  captureId?: number;
+  completedSerial?: number;
+  presentedZoom?: number;
+}
+
+async function readPinchPresentationState(page: Page): Promise<PinchPresentationState> {
+  return page.evaluate(() => {
+    const scope = window as unknown as {
+      __donnerViewportStats?: ViewportStats;
+      __donnerPresentationQueueStats?: {
+        captureId?: number;
+        completedSerial?: number;
+        viewportZoom?: number;
+      };
+    };
+    const viewport = scope.__donnerViewportStats ?? null;
+    const presentation = scope.__donnerPresentationQueueStats;
+    return {
+      viewport,
+      viewportZoom: viewport?.zoom,
+      captureId: presentation?.captureId,
+      completedSerial: presentation?.completedSerial,
+      presentedZoom: presentation?.viewportZoom,
+    };
+  });
+}
+
+async function captureConfirmedSplashArtWidth(
+  page: Page,
+  owner: Awaited<ReturnType<typeof findProbedCanvasApplicationWorker>>,
+  expectedZoom: number,
+  priorCompletedSerial: number,
+): Promise<NonNullable<Awaited<ReturnType<typeof capturePinchEndpoint>>>> {
+  if (owner === null) {
+    throw new Error("the pinch parity case found no application canvas owner");
+  }
+  const viewport = page.viewportSize();
+  if (viewport === null) {
+    throw new Error("the pinch parity case has no browser viewport");
+  }
+  const timeout = scaledMs(5_000);
+  const untilMs = performance.now() + timeout;
+  let endpoint: Awaited<ReturnType<typeof capturePinchEndpoint>> = null;
+  await expect.poll(async () => {
+    endpoint = await capturePinchEndpoint({
+      priorCompletedSerial,
+      expectedZoom,
+      readState: () => readPinchPresentationState(page),
+      readPixels: async () => {
+        const { result: png } = await captureQuiescentCanvasFrame(
+          owner,
+          (timeoutMs) => page.screenshot({ timeout: timeoutMs }),
+          { untilMs },
+        );
+        const after = await readPinchPresentationState(page);
+        const region = after.viewport === null ? null : visibleDocumentRegion(after.viewport);
+        const bounds = region === null ? null : readEditorPixelBoundsFromPng(
+          png,
+          "splash-yellow",
+          viewport,
+          {
+            minX: region.x,
+            minY: region.y,
+            maxX: region.x + region.width,
+            maxY: region.y + region.height,
+          },
+        );
+        return {
+          width: bounds === null ? 0 : bounds.maxX - bounds.minX + 1,
+          viewportZoom: after.viewportZoom,
+          captureId: after.captureId,
+          completedSerial: after.completedSerial,
+          presentedZoom: after.presentedZoom,
+        };
+      },
+    });
+    return endpoint !== null;
+  }, {
+    message: `no ${expectedZoom}x completed presentation produced confirmed Splash pixels`,
+    timeout,
+    intervals: [250, 400, 600],
+  }).toBe(true);
+  if (endpoint === null) {
+    throw new Error(`no ${expectedZoom}x confirmed Splash capture`);
+  }
+  return endpoint;
 }
 
 /**
@@ -518,8 +603,12 @@ test.describe("composited output invariants", () => {
     const { editorBounds } = await openDonnerSplash(page);
     const at = await parkPointerOverPane(page, editorBounds);
 
-    const beforeWidth = await splashArtWidth(page);
-    expect(beforeWidth, "the presented document has no measurable width").toBeGreaterThan(0);
+    await expectSurfaceFrameProbeReady(page);
+    const owner = await findProbedCanvasApplicationWorker(page);
+    expect(owner, "the pinch parity case must find the application canvas owner").not.toBeNull();
+    const baselineZoom = (await readSettledViewportStats(page)).zoom;
+    const before = await captureConfirmedSplashArtWidth(page, owner, baselineZoom, 0);
+    expect(before.width, "the presented document has no measurable width").toBeGreaterThan(0);
 
     const kTargetScale = 1.25;
     // One event: `durationMs` of a single 90 Hz tick, no momentum tail, no
@@ -538,25 +627,25 @@ test.describe("composited output invariants", () => {
     ).toBe(1);
     expect(stream.encodedScale).toBeCloseTo(kTargetScale, 3);
 
-    await expect
-      .poll(async () => (await splashArtWidth(page)) / beforeWidth, {
-        message: "the pinch never scaled the presented document",
-        timeout: scaledMs(5_000),
-        intervals: [16, 25, 50, 100],
-      })
+    const after = await captureConfirmedSplashArtWidth(
+      page,
+      owner,
+      baselineZoom * kTargetScale,
+      before.completedSerial,
+    );
+    const ratio = after.width / before.width;
+    expect(ratio, "the pinch never scaled the presented document")
       .toBeGreaterThan(kTargetScale * 0.91);
-    const ratio = (await splashArtWidth(page)) / beforeWidth;
     console.log(
       `composited-pinch-parity engine=${browserName} encoded=${stream.encodedScale.toFixed(4)}`
         + ` applied=${ratio.toFixed(4)} target=${kTargetScale}`,
     );
-    // The band is the instrument's precision, not gesture tolerance: the art's
-    // extent is measured on a 320-pixel-wide read-back of the canvas, so each
-    // edge quantizes to about 1% of the extent and the before/after RATIO
-    // stacks up to four edge errors. Measured on a correct pinch: 1.2556 on
-    // both engines, byte-identical, 0.4% off target. 9% keeps every defect
-    // this test exists for out of reach: the weak-gain regression read 10.49x
-    // and the double-gain regression 2x.
+    // The band is the instrument's precision, not gesture tolerance. Both
+    // endpoints come from a quiescent full-page capture whose completed serial,
+    // capture identity and sealed zoom remain unchanged through the screenshot.
+    // The 9% band is retained from the lower-resolution read-back oracle and
+    // keeps every defect this test exists for out of reach: the weak-gain
+    // regression read 10.49x and the double-gain regression 2x.
     expect(
       ratio,
       `a ${kTargetScale}x pinch applied ${ratio.toFixed(3)}x to the presented content`,
