@@ -15563,7 +15563,8 @@ TEST_F(RendererGeodeTest, NestedSvgImageEditReplacesThePreparedOuterRaster) {
   RendererGeode afterReference(sharedDevice());
   afterReference.draw(*host);
   const RendererBitmap afterExpected = afterReference.takeSnapshot();
-  ASSERT_NE(afterExpected.pixels, beforeExpected.pixels)
+  ASSERT_THAT(DifferingPixels(afterExpected, beforeExpected, "nested_svg_image_edit_signal"),
+              testing::Gt(0))
       << "the nested edit must change the oracle";
   editor::tests::CompareBitmapToBitmap(afterEdit, afterExpected,
                                        "nested_svg_image_cache_after_edit",

@@ -1930,7 +1930,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
   int offscreenRenders = 0;
   ON_CALL(renderer, requiresTextureSnapshotPresentation()).WillByDefault([&]() {
     if (editAtLookup) {
-      EXPECT_FALSE(referenced.handle()->currentThreadHasWriteAccess());
+      EXPECT_THAT(referenced.handle()->currentThreadHasWriteAccess(), testing::IsFalse());
       editAtLookup = false;
       source->setAttribute("fill", "blue");
     }
@@ -1939,7 +1939,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
   ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
     ++offscreenRenders;
     if (editAtAllocation) {
-      EXPECT_FALSE(referenced.handle()->currentThreadHasWriteAccess());
+      EXPECT_THAT(referenced.handle()->currentThreadHasWriteAccess(), testing::IsFalse());
       editAtAllocation = false;
       source->setAttribute("fill", "orange");
     }
@@ -1955,13 +1955,13 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
 
   editAtLookup = true;
   cachedDriver.draw(document);
-  EXPECT_FALSE(editAtLookup);
+  EXPECT_THAT(editAtLookup, testing::IsFalse());
   EXPECT_EQ(offscreenRenders, 2) << "an edit before lookup must invalidate the warm raster";
 
   source->setAttribute("fill", "green");
   editAtAllocation = true;
   cachedDriver.draw(document);
-  ASSERT_FALSE(editAtAllocation);
+  ASSERT_THAT(editAtAllocation, testing::IsFalse());
   const int afterEdit = offscreenRenders;
   cachedDriver.draw(document);
   EXPECT_EQ(offscreenRenders, afterEdit)
@@ -1980,8 +1980,11 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) 
       <rect width="100%" height="100%" filter="url(#f)"/>
     )svg",
                                         Vector2i(extent, extent));
-    document.querySelector("#image")->entityHandle().emplace<components::LoadedSVGImageComponent>(
-        referenced.handle());
+    auto image = document.querySelector("#image");
+    EXPECT_THAT(image, testing::Optional(testing::_));
+    if (image) {
+      image->entityHandle().emplace<components::LoadedSVGImageComponent>(referenced.handle());
+    }
     return document;
   };
   SVGDocument small = host(1);
@@ -2012,7 +2015,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) 
   EXPECT_THAT(widths, testing::ElementsAre(1, 2))
       << "renderer-driven viewport changes must not invalidate the other occurrence";
   auto source = referenced.querySelector("#source");
-  ASSERT_TRUE(source);
+  ASSERT_THAT(source, testing::Optional(testing::_));
   source->setAttribute("fill", "red");
   cachedDriver.draw(small);
   cachedDriver.draw(large);
@@ -2193,10 +2196,10 @@ TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureA
   const RendererFilterImageCacheKey second = makeKey(secondDocument, 2);
 
   Access::store(budget, first, prepared());
-  ASSERT_TRUE(Access::contains(budget, first));
+  ASSERT_THAT(Access::contains(budget, first), testing::IsTrue());
   Access::store(budget, second, prepared());
-  EXPECT_FALSE(Access::contains(budget, first));
-  ASSERT_TRUE(Access::contains(budget, second));
+  EXPECT_THAT(Access::contains(budget, first), testing::IsFalse());
+  ASSERT_THAT(Access::contains(budget, second), testing::IsTrue());
   EXPECT_THAT(budget.cachedImageBytes(), Eq(4u));
 
   std::thread destroyDocument(
