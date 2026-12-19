@@ -26,15 +26,17 @@ enum class EditorCursor : std::uint8_t {
   PanOpen,
   PanClosed,
   Text,
+  Crosshair,
 };
 
 /// Every editor cursor, in a stable order. Single source of truth for the
 /// cursor-set completeness test.
-inline constexpr std::array<EditorCursor, 12> kEditorCursors = {
+inline constexpr std::array<EditorCursor, 13> kEditorCursors = {
     EditorCursor::DirectSelect, EditorCursor::Select,    EditorCursor::Pen,
     EditorCursor::PenAdd,       EditorCursor::PenRemove, EditorCursor::PenClose,
     EditorCursor::Rotate,       EditorCursor::Scale,     EditorCursor::PathModify,
     EditorCursor::PanOpen,      EditorCursor::PanClosed, EditorCursor::Text,
+    EditorCursor::Crosshair,
 };
 
 }  // namespace donner::editor

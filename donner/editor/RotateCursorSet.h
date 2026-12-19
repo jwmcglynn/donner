@@ -177,8 +177,14 @@ public:
   /// Set the editor's text cursor.
   [[nodiscard]] bool setTextCursor();
 
-  /// Set a tool's fixed canvas cursor by identity (see `ToolDescriptor::defaultCursor`): the
-  /// select arrow, the X-ray select arrow, or the text cursor.
+  /// Set the crosshair the shape tools show over the canvas.
+  ///
+  /// @return true if a custom cursor was available and applied.
+  [[nodiscard]] bool setCrosshairCursor();
+
+  /// Set a tool's fixed canvas cursor by identity (see `ToolDescriptor::defaultCursor` and
+  /// `Tool::hoverCursor`): the select arrow, the X-ray select arrow, the text cursor, or the
+  /// crosshair.
   ///
   /// @param cursor Cursor to apply.
   /// @return true if a custom cursor was available and applied; false for an unavailable cursor
@@ -197,6 +203,12 @@ public:
 private:
   void destroy();
 
+  /// Apply a cursor that has one fixed orientation: the browser cursor registered for \p cursor,
+  /// or \p nativeCursor in a native window.
+  ///
+  /// @return true if the cursor was available and applied.
+  [[nodiscard]] bool setFixedCursor(EditorCursor cursor, GLFWcursor* nativeCursor);
+
   GLFWwindow* window_ = nullptr;
 #ifndef __EMSCRIPTEN__
   std::array<GLFWcursor*, 4> rotateCursors_ = {};
@@ -207,6 +219,7 @@ private:
   GLFWcursor* directSelectCursor_ = nullptr;
   GLFWcursor* pathModifyCursor_ = nullptr;
   GLFWcursor* textCursor_ = nullptr;
+  GLFWcursor* crosshairCursor_ = nullptr;
 #endif
   std::optional<EditorCursorVariant> activeCursor_;
   bool valid_ = false;
