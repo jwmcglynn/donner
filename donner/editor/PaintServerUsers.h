@@ -128,13 +128,13 @@ public:
   [[nodiscard]] bool complete() const { return complete_; }
 
   /**
-   * Whether some same-document reference names \p id although no element has that id, for
-   * example `fill="url(#missing) green"` or a gradient `href` to a deleted template. A new element
-   * given that id would start receiving the reference, so new ids must avoid these.
+   * Whether a same-document reference or visible stylesheet selector names \p id. A new element
+   * given that id would start receiving the reference or matching the selector, so generated ids
+   * must avoid it.
    *
    * @param id Element id, without `#`.
    */
-  [[nodiscard]] bool namesMissingId(std::string_view id) const;
+  [[nodiscard]] bool namesUnavailableId(std::string_view id) const;
 
   /**
    * References that name \p gradient directly.
@@ -231,6 +231,8 @@ private:
   std::unordered_multimap<Entity, std::size_t> referencesByGradient_;
   std::unordered_multimap<Entity, std::size_t> referencesByElement_;
   std::set<std::string, std::less<>> missingIds_;
+  std::set<std::string, std::less<>> selectorIds_;
+  std::set<std::string, std::less<>> caseInsensitiveSelectorIds_;
   std::unordered_set<Entity> pinned_;
   std::unordered_map<Entity, svg::SVGElement> elementsByEntity_;
   std::map<RuleKey, std::vector<RuleDeclaration>> rules_;

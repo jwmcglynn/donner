@@ -865,7 +865,7 @@ private:
     for (std::size_t suffix = 1;; ++suffix) {
       const std::string id = suffix == 1 ? base : base + "-" + std::to_string(suffix);
       if (!allocatedIds_.contains(id) && !documentIds_->contains(id) &&
-          !index_.namesMissingId(id)) {
+          !index_.namesUnavailableId(id)) {
         allocatedIds_.insert(id);
         return id;
       }
@@ -1393,9 +1393,11 @@ GradientDescription DescribeGradient(const PaintServerUsageIndex::TemplateChain&
                                            /*requireSameType=*/false)) {
     description.spreadMethod = source->cast<svg::SVGGradientElement>().spreadMethod();
   }
-  for (const StopValues& values : snapshot.stopValues) {
+  for (std::size_t i = 0; i < snapshot.stopValues.size(); ++i) {
+    const StopValues& values = snapshot.stopValues[i];
     description.stops.push_back(
-        {.offset = values.offset,
+        {.element = snapshot.stops[i],
+         .offset = values.offset,
          .color = css::RGBA(values.color.r, values.color.g, values.color.b, values.colorAlpha),
          .opacity = values.opacity});
   }

@@ -13359,6 +13359,13 @@ constexpr std::string_view kGradientTargetSvg =
 <rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)"/>
 </svg>)svg";
 
+/// A rectangle filled with a gradient that has no stop markers.
+constexpr std::string_view kEmptyGradientTargetSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+<defs><linearGradient id="g"/></defs>
+<rect id="target" x="4" y="4" width="40" height="40" fill="url(#g)"/>
+</svg>)svg";
+
 constexpr ImVec2 kPaintWidgetCursor(20.0f, 40.0f);
 constexpr ImVec2 kPaintFillSwatch(28.0f, 48.0f);
 
@@ -13415,6 +13422,56 @@ TEST(EditorShellTest, PaintPopupDefersEditsWhileTheRendererOwnsTheDocument) {
   EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).kind(),
               testing::Eq(PaintKind::RadialGradient));
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+}
+
+TEST(EditorShellTest, PaintPopupEmptyRampAddAndMoveDoesNotReportAChangedPaint) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kEmptyGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  OpenFillPopupOnTarget(window, shell);
+
+  const ImVec2 press = RampPoint(shell, 0.25, /*markerBand=*/false);
+  const ImVec2 move = RampPoint(shell, 0.75, /*markerBand=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, press, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, press, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, move, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, move, /*mouseDown=*/false);
+  app.flushFrame();
+
+  EXPECT_THAT(PopupStopOffsets(shell), testing::Pointwise(testing::DoubleNear(1e-6), {0.25}));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::IsEmpty());
+}
+
+TEST(EditorShellTest, PaintPopupDeferredEmptyRampAddAndMoveDoesNotReportAChangedPaint) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kEmptyGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+
+  const ImVec2 press = RampPoint(shell, 0.25, /*markerBand=*/false);
+  const ImVec2 move = RampPoint(shell, 0.75, /*markerBand=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, press, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, press, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, move, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, move, /*mouseDown=*/false);
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  app.flushFrame();
+
+  EXPECT_THAT(PopupStopOffsets(shell), testing::Pointwise(testing::DoubleNear(1e-6), {0.25}));
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::IsEmpty());
 }
 
 /// Two rectangles: #target filled with a three-stop gradient, #other with a solid color.
@@ -13526,6 +13583,36 @@ TEST(EditorShellTest, PaintPopupDeferredStopDragReadsTheCurrentStops) {
   const std::string source(app.document().document().source());
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.3[0-9]*" stop-color=)"));
   EXPECT_THAT(source, testing::ContainsRegex(R"(offset="0\.9[0-9]*" stop-color="red")"));
+}
+
+TEST(EditorShellTest, PaintPopupQueuesStopMovesBehindADeferredRampPress) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "Hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kGradientTargetSvg));
+  ASSERT_THAT(shell.valid(), testing::Eq(true));
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  RenderWorker& renderer = OpenFillPopupBehindAHeldRender(window, shell);
+
+  const ImVec2 grab = RampPoint(shell, 0.01, /*markerBand=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/false);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, grab, /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.8, /*markerBand=*/true),
+                     /*mouseDown=*/true);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, RampPoint(shell, 0.8, /*markerBand=*/true),
+                     /*mouseDown=*/false);
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).draggingStop(), testing::IsFalse());
+
+  ReleaseHeldRender(renderer);
+  RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
+  app.flushFrame();
+
+  EXPECT_THAT(std::string(app.document().document().source()),
+              testing::ContainsRegex(R"(offset="0\.8[0-9]*" stop-color="red")"));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopup(shell).draggingStop(), testing::IsFalse());
+  EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
 }
 
 TEST(EditorShellTest, PaintPopupKeepsDeferredEditsQueuedWhenTheRendererTurnsBusy) {
@@ -13785,7 +13872,7 @@ TEST(EditorShellTest, PaintPopupDeferredPickerColorAfterASwitchToAGradientDoesNo
               testing::HasSubstr("fill: url(#target-fill)"));
 }
 
-TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
+TEST(EditorShellTest, PaintPopupFullQueuePreservesValuesAndRefusesOverflow) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
@@ -13803,9 +13890,8 @@ TEST(EditorShellTest, PaintPopupFullQueueDropsASliderValueBeforeADiscreteEdit) {
   ReleaseHeldRender(renderer);
   RenderToolbarFrame(window, shell, kPaintWidgetCursor, kPaintFillSwatch, /*mouseDown=*/false);
   EXPECT_THAT(ran, testing::SizeIs(16u));
-  EXPECT_THAT(ran, testing::Contains(0));
-  EXPECT_THAT(ran.back(), testing::Eq(0));
-  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::IsEmpty());
+  EXPECT_THAT(ran, testing::ElementsAre(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16));
+  EXPECT_THAT(EditorShellTestAccess::PaintPopupNotice(shell), testing::Not(testing::IsEmpty()));
 }
 
 TEST(EditorShellTest, PaintPopupFullQueueRefusesADiscreteEditWithANotice) {

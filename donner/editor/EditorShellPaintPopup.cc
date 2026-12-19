@@ -54,8 +54,8 @@ constexpr std::array<const char*, 3> kSpreadMethodNames = {"Pad", "Reflect", "Re
 /// Half width of a stop marker, in logical pixels; a press this close to a marker grabs it.
 constexpr float kStopMarkerHalfWidth = 5.0f;
 
-/// Most popup edits kept while the renderer owns the document; more are dropped. A busy period
-/// lasts a few frames, so this only bounds a stream of clicks.
+/// Most popup edits kept while the renderer owns the document. A busy period lasts a few frames,
+/// so overflow is refused instead of silently discarding a distinct value.
 constexpr std::size_t kMaxDeferredPaintPopupEdits = 16;
 /// Popup notice for edits the popup could not apply.
 constexpr const char* kPaintEditsNotAppliedNotice =
@@ -361,13 +361,18 @@ void EditorShell::handleGradientRampPointer(bool editable) {
   const float left = static_cast<float>(paintRampRect_.topLeft.x);
   const double offset = std::clamp((mouse.x - left) / kGradientRampWidth, 0.0f, 1.0f);
   if (ImGui::IsItemActivated()) {
+    paintRampStopDragIntended_ =
+        paintPopup_.gradient().has_value() &&
+        StopMarkerAt(paintPopup_.gradient()->stops, left, mouse.x).has_value();
     runPaintPopupEdit([this, offset, x = mouse.x] { pressGradientRamp(offset, x); });
     return;
   }
-  if (paintPopup_.draggingStop() && ImGui::IsItemActive() && PointerMoved()) {
+  if (paintRampStopDragIntended_ && ImGui::IsItemActive() && PointerMoved()) {
     runPaintPopupEdit(
         [this, offset, detached = DetachedFromRamp(mouse.y, paintRampRect_)] {
-          if (paintPopup_.dragStop(app_, offset, detached) == PaintEditResult::Applied) {
+          const PaintEditResult result = paintPopup_.dragStop(app_, offset, detached);
+          notePaintPopupEditRefusal(result);
+          if (result == PaintEditResult::Applied) {
             flushPaintPopupEdit();
           }
         },
@@ -376,6 +381,7 @@ void EditorShell::handleGradientRampPointer(bool editable) {
   // A press deferred while the renderer was busy may not have started the drag yet; ending
   // after it still closes the drag it starts.
   if (ImGui::IsItemDeactivated()) {
+    paintRampStopDragIntended_ = false;
     endPaintPopupGestures();
   }
 }
@@ -411,23 +417,23 @@ void EditorShell::renderGradientStopControls() {
                               ImGuiColorEditFlags_DisplayHex);
   const float rgba[4] = {color[0], color[1], color[2], 1.0f};
   continuousPaintEdit("Change stop color", colorChanged,
-                      [this, stopColor = internal::ColorFromPicker(rgba)] {
-                        (void)paintPopup_.setSelectedStopColor(app_, stopColor);
+                      [this, stop, stopColor = internal::ColorFromPicker(rgba)] {
+                        notePaintPopupEditRefusal(paintPopup_.setStopColor(app_, stop, stopColor));
                         flushPaintPopupEdit();
                       });
   float opacity = static_cast<float>(stop.opacity * 100.0);
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
   const bool opacityChanged = ImGui::SliderFloat("Opacity##stop", &opacity, 0.0f, 100.0f, "%.0f%%");
-  continuousPaintEdit("Change stop opacity", opacityChanged, [this, opacity] {
-    (void)paintPopup_.setSelectedStopOpacity(app_, opacity / 100.0);
+  continuousPaintEdit("Change stop opacity", opacityChanged, [this, stop, opacity] {
+    notePaintPopupEditRefusal(paintPopup_.setStopOpacity(app_, stop, opacity / 100.0));
     flushPaintPopupEdit();
   });
   float position = static_cast<float>(stop.offset * 100.0);
   ImGui::SetNextItemWidth(kGradientRampWidth * 0.6f);
   const bool positionChanged =
       ImGui::DragFloat("Position##stop", &position, 0.5f, 0.0f, 100.0f, "%.1f%%");
-  continuousPaintEdit(kMoveGradientStopLabel, positionChanged, [this, position] {
-    (void)paintPopup_.setSelectedStopOffset(app_, position / 100.0);
+  continuousPaintEdit(kMoveGradientStopLabel, positionChanged, [this, stop, position] {
+    notePaintPopupEditRefusal(paintPopup_.setStopOffset(app_, stop, position / 100.0));
     flushPaintPopupEdit();
   });
 }
@@ -574,32 +580,7 @@ void EditorShell::runPaintPopupEdit(std::function<void()> edit, ImGuiID valueCon
 }
 
 bool EditorShell::makeRoomForDeferredPaintPopupEdit() {
-  if (deferredPaintPopupEdits_.size() < kMaxDeferredPaintPopupEdits) {
-    return true;
-  }
-  // Drop a slider value a later value of the same control supersedes, else the oldest one.
-  std::vector<DeferredPaintPopupEdit>& edits = deferredPaintPopupEdits_;
-  auto drop = edits.end();
-  for (auto edit = edits.begin(); edit != edits.end(); ++edit) {
-    if (edit->valueControl == 0) {
-      continue;
-    }
-    if (drop == edits.end()) {
-      drop = edit;
-    }
-    const auto sameControl = [&](const DeferredPaintPopupEdit& later) {
-      return later.valueControl == edit->valueControl;
-    };
-    if (std::any_of(std::next(edit), edits.end(), sameControl)) {
-      drop = edit;
-      break;
-    }
-  }
-  if (drop == edits.end()) {
-    return false;
-  }
-  edits.erase(drop);
-  return true;
+  return deferredPaintPopupEdits_.size() < kMaxDeferredPaintPopupEdits;
 }
 
 void EditorShell::finishPaintPopupGesturesBeforeDrawing() {
@@ -698,6 +679,12 @@ void EditorShell::flushPaintPopupEdit() {
     const PaintTarget target = paintPopupReadKey_->target;
     paintPopupReadKey_.reset();
     refreshPaintPopup(target);
+  }
+}
+
+void EditorShell::notePaintPopupEditRefusal(PaintEditResult result) {
+  if (result == PaintEditResult::InvalidRequest || result == PaintEditResult::ReadOnly) {
+    paintPopupNotice_ = "Some edits were not applied because the paint changed. Try again.";
   }
 }
 
