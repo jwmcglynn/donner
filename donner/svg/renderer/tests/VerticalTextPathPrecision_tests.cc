@@ -236,15 +236,15 @@ protected:
         auto path = element->cast<SVGPathElement>();
         // Keep both placements independent of the text engine. Match the point at which the
         // renderer rounds each coordinate to float, or an edge can cross a coverage boundary.
-        const auto rotation = Transform2d::Rotate(independent_[i].rotationRadians);
-        const auto translation = Transform2d::Translate(independent_[i].origin);
+        const auto localFromGlyph = Transform2d::Rotate(independent_[i].rotationRadians);
+        const auto documentFromLocal = Transform2d::Translate(independent_[i].origin);
         if (ActiveRendererBackend() == RendererBackend::Geode) {
           // Resident glyphs keep a rotated outline and translate it at draw time.
-          path.setSpline(independent_[i].outline.transformed(rotation));
-          path.setTransform(translation);
+          path.setSpline(independent_[i].outline.transformed(localFromGlyph));
+          path.setTransform(documentFromLocal);
         } else {
           // TinySkia materializes document-space control points before narrowing them.
-          path.setSpline(independent_[i].outline.transformed(rotation * translation));
+          path.setSpline(independent_[i].outline.transformed(localFromGlyph * documentFromLocal));
         }
       }
     }
