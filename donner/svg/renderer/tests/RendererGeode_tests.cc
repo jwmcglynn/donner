@@ -7264,6 +7264,47 @@ void ExpectGeodeMatchesTinySkia(std::string_view source, std::string_view refere
                                        RenderWithTinySkia(*referenceDocument), label, params);
 }
 
+/// A translucent linear gradient whose vector covers the complete painted object. Every sampled
+/// offset is inside the vector, so changing the spread method cannot change the rendered pixels.
+std::string TranslucentGradientSpreadDocument(std::string_view spread) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="48" height="24"><defs>
+    <linearGradient id="g" spreadMethod=")svg" +
+         std::string(spread) + R"svg(">
+      <stop offset="0" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="1" stop-color="#0040ff" stop-opacity="0.25"/>
+    </linearGradient></defs><rect width="48" height="24" fill="url(#g)"/></svg>)svg";
+}
+
+/// Pad and reflect use the same straight-alpha interpolation and premultiplication when no sample
+/// reaches outside the gradient vector, on both renderer backends.
+TEST_F(RendererGeodeTest, TranslucentGradientSpreadInsideVectorIsInvariant) {
+  const std::string padSource = TranslucentGradientSpreadDocument("pad");
+  std::optional<SVGDocument> padDocument;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(padSource, padDocument));
+
+  for (const std::string_view spread : {"reflect", "repeat"}) {
+    SCOPED_TRACE(spread);
+    const std::string spreadSource = TranslucentGradientSpreadDocument(spread);
+    std::optional<SVGDocument> spreadDocument;
+    ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(spreadSource, spreadDocument));
+
+    editor::tests::CompareBitmapToBitmap(RenderWithTinySkia(*spreadDocument),
+                                         RenderWithTinySkia(*padDocument),
+                                         "translucent_gradient_spread_cpu_" + std::string(spread),
+                                         editor::tests::PixelmatchIdentityParams());
+
+    RendererGeode padRenderer;
+    RendererGeode spreadRenderer;
+    padRenderer.draw(*padDocument);
+    spreadRenderer.draw(*spreadDocument);
+    EXPECT_THAT(padRenderer.deviceLost(), testing::IsFalse());
+    EXPECT_THAT(spreadRenderer.deviceLost(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(spreadRenderer.takeSnapshot(), padRenderer.takeSnapshot(),
+                                         "translucent_gradient_spread_geode_" + std::string(spread),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A clip-path on an element inside an feOffset filter whose region starts above and left of the
 /// surface. The filter captures into a layer larger than the surface by that overhang, so the
 /// clip's coverage mask has to take the layer's extent: a mask pass scissored to the layer over a

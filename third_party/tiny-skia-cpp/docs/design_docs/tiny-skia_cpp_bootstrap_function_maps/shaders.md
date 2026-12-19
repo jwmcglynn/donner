@@ -25,7 +25,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | Rust function/item | C++ function/item | Status | Evidence / Notes |
 | --- | --- | --- | --- |
 | `LinearGradient::new` | `LinearGradient::create()` | 🟢 | Line-by-line audited: Factory with empty/single/degenerate/non-invertible/infinite handling matches Rust. Validated in audit 2026-03-02. |
-| `LinearGradient::push_stages` | `LinearGradient::pushStages()` | 🟢 | Line-by-line audited: Delegates to base Gradient::pushStages with no pre/post callbacks matches Rust. Validated in audit 2026-03-02. |
+| `LinearGradient::push_stages` | `LinearGradient::pushStages()` | 🟢 | Delegates to base Gradient::pushStages with no pre/post callbacks like Rust. C++ additionally keeps translucent two-stop non-pad gradients high precision through premultiplication, matching the Pad fast path before quantization. Validated in audit 2026-03-02 and by native/scalar pipeline controls plus spread-mode pixel identity. |
 | `points_to_unit_ts` | `pointsToUnitTs()` (anonymous namespace) | 🟢 | Line-by-line audited: Gradient start/end to unit-space transform matches Rust. Validated in audit 2026-03-02. |
 | `average_gradient_color` | `averageGradientColor()` (anonymous namespace) | 🟢 | Line-by-line audited: Weighted color average for degenerate gradients matches Rust. Validated in audit 2026-03-02. |
 
