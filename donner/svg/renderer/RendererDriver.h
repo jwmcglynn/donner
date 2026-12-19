@@ -247,6 +247,26 @@ public:
                                        const Transform2d& surfaceFromCanvas);
 
   /**
+   * Render a prepared entity range into the active frame while polling for cancellation.
+   *
+   * This is the interruptible form of \ref drawEntityRangeIntoCurrentFrame. The caller still owns
+   * the renderer frame and may discard its partial output when this returns false.
+   *
+   * @param registry The registry containing the prepared render tree.
+   * @param firstEntity First entity in the range to render (inclusive).
+   * @param lastEntity Last entity in the range to render (inclusive).
+   * @param viewport Viewport for the active render pass.
+   * @param surfaceFromCanvas Transform from canvas coordinates to the active surface.
+   * @param cullingBounds Surface-space bounds that can receive new pixels.
+   * @param shouldCancel Called between prepared entities; true stops traversal.
+   * @return True when the complete range was rendered.
+   */
+  [[nodiscard]] bool drawEntityRangeIntoCurrentFrameInterruptibly(
+      Registry& registry, Entity firstEntity, Entity lastEntity, const RenderViewport& viewport,
+      const Transform2d& surfaceFromCanvas, const Box2d& cullingBounds,
+      const std::function<bool()>& shouldCancel);
+
+  /**
    * Draw caller-supplied content under one entity's mask, into the renderer's already-active
    * frame.
    *
@@ -776,6 +796,12 @@ private:
   [[nodiscard]] Vector2i cullingSurfaceSize() const {
     return drawSurfaceSize_.value_or(renderingSize_);
   }
+  /// Surface-space bounds used for early leaf culling and damage-mask proofs.
+  [[nodiscard]] Box2d cullingSurfaceBounds() const {
+    const Vector2i size = cullingSurfaceSize();
+    return cullingBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
+  }
+  std::optional<Box2d> cullingBounds_;
   bool earlyLeafViewportCulling_ = false;
   bool damageMaskElisionEnabled_ = false;
   bool allowDamageMaskElisionInRange_ = false;

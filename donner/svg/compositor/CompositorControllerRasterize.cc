@@ -239,12 +239,9 @@ std::optional<DamagePatchRect> ComputeDamagePatchRect(const Box2d& damageBoundsC
   return rect;
 }
 
-bool ComposeDamagePatch(RendererInterface& offscreen, const RendererTextureSnapshot& previous,
-                        const RendererTextureSnapshot& patch, const RenderViewport& viewport,
-                        const Vector2i& ownerSize, const DamagePatchRect& rect) {
-  offscreen.beginFrame(viewport);
-  offscreen.setPaint(PaintParams{});
-  offscreen.setTransform(Transform2d());
+bool DrawPreviousOutsideDamage(RendererInterface& offscreen,
+                               const RendererTextureSnapshot& previous, const Vector2i& ownerSize,
+                               const DamagePatchRect& rect) {
   const Box2d fullRect(Vector2d::Zero(), Vector2d(ownerSize.x, ownerSize.y));
   const auto copyOldOutside = [&](const Box2d& clipRect) {
     if (clipRect.width() <= 0.0 || clipRect.height() <= 0.0) {
@@ -263,13 +260,6 @@ bool ComposeDamagePatch(RendererInterface& offscreen, const RendererTextureSnaps
   composed &= copyOldOutside(Box2d(Vector2d(0, rect.top), Vector2d(rect.left, rect.bottom)));
   composed &=
       copyOldOutside(Box2d(Vector2d(rect.right, rect.top), Vector2d(ownerSize.x, rect.bottom)));
-  const Box2d patchRect(Vector2d(rect.left, rect.top), Vector2d(rect.right, rect.bottom));
-  ResolvedClip clip;
-  clip.clipRect = patchRect;
-  offscreen.pushClip(clip);
-  composed &= offscreen.drawTextureSnapshot(patch, patchRect, 1.0, true);
-  offscreen.popClip();
-  offscreen.endFrame();
   return composed;
 }
 
@@ -980,29 +970,39 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
   const std::shared_ptr<const RendererTextureSnapshot> previous = layer.textureSnapshot();
   std::unique_ptr<RendererInterface> offscreen = acquireOffscreen();
   UTILS_RELEASE_ASSERT(offscreen != nullptr);
-  const RendererResourceStats beforePatchStats = offscreen->resourceStats();
-  RenderViewport patchViewport = geometry.viewport;
-  patchViewport.size = Vector2d(rect->right - rect->left, rect->bottom - rect->top);
-  const Transform2d patchSurfaceFromCanvas =
-      geometry.surfaceFromCanvas * Transform2d::Translate(Vector2d(-rect->left, -rect->top));
+  offscreen->beginFrame(geometry.viewport);
+  offscreen->setPaint(PaintParams{});
+  offscreen->setTransform(Transform2d());
+  const bool previousComposed = DrawPreviousOutsideDamage(*offscreen, *previous, ownerSize, *rect);
+
+  const Box2d patchRect(Vector2d(rect->left, rect->top), Vector2d(rect->right, rect->bottom));
+  ResolvedClip patchClip;
+  patchClip.clipRect = patchRect;
+  offscreen->pushClip(patchClip);
   RendererDriver patchDriver(*offscreen, false, nullptr, styleWork_);
   patchDriver.setConservativeEarlyLeafCulling(true);
   patchDriver.setDamageMaskElisionEnabled(true);
   patchDriver.setDeferredRootOpacityEntity(layer.entity());
-  if (!patchDriver.drawEntityRangeInterruptibly(registry, layer.firstEntity(), layer.lastEntity(),
-                                                patchViewport, patchSurfaceFromCanvas,
-                                                [this]() { return isCancelled(); })) {
-    return false;
-  }
+  const RendererResourceStats beforePatchStats = offscreen->resourceStats();
+  const auto shouldCancelPatch = [this, &offscreen, &beforePatchStats]() {
+    if (config_.damageCancellationHookForTesting) {
+      const std::size_t currentDraws = offscreen->resourceStats().geometryDraws;
+      config_.damageCancellationHookForTesting(
+          currentDraws - std::min(currentDraws, beforePatchStats.geometryDraws));
+    }
+    return isCancelled();
+  };
+  const bool patchRendered = patchDriver.drawEntityRangeIntoCurrentFrameInterruptibly(
+      registry, layer.firstEntity(), layer.lastEntity(), geometry.viewport,
+      geometry.surfaceFromCanvas, patchRect, shouldCancelPatch);
   const double deferredOpacity = patchDriver.deferredRootOpacity();
   const RendererResourceStats patchStats = offscreen->resourceStats();
-  std::shared_ptr<const RendererTextureSnapshot> patch = offscreen->takeTextureSnapshot();
-  if (patch == nullptr) {
-    discardFailedOffscreen(std::move(offscreen));
+  offscreen->popClip();
+  offscreen->endFrame();
+  if (!patchRendered) {
     return false;
   }
-
-  if (!ComposeDamagePatch(*offscreen, *previous, *patch, geometry.viewport, ownerSize, *rect)) {
+  if (!previousComposed) {
     discardFailedOffscreen(std::move(offscreen));
     return false;
   }

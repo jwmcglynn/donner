@@ -368,6 +368,10 @@ struct CompositorConfig {
   /// may deliver a cancellation (observed at the next `isCancelled()` poll)
   /// but must not call back into this controller. Empty means no yield.
   std::function<void()> yieldBetweenTiles;
+
+  /// Test-only observation made at damage traversal cancellation polls.
+  /// @param geometryDraws Draws recorded in the current damage frame so far.
+  std::function<void(std::uint64_t geometryDraws)> damageCancellationHookForTesting;
 };
 
 /**
@@ -1567,6 +1571,11 @@ private:
     /// owner layer. Used only for a bounded damage patch; absent means full owner rasterization.
     std::optional<Box2d> damageBoundsCanvas;
   };
+  /// Patch a dirty owner or rerasterize it in full. Return false if the frame must
+  /// stop before recording a completed tile.
+  bool rasterizeDirtyLayer(CompositorLayer& layer, const RenderViewport& viewport,
+                           const Transform2d& surfaceFromCanvas,
+                           const std::vector<DirtyEntityInvalidation>& dirtyInvalidations);
   bool tryPatchDirtyLayer(CompositorLayer& layer, const RenderViewport& viewport,
                           const Transform2d& surfaceFromCanvas,
                           const std::vector<DirtyEntityInvalidation>& dirtyInvalidations);
