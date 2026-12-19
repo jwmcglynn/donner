@@ -439,70 +439,69 @@ test("a failed collection prints only a fixed code", async () => {
   );
 });
 
-test("collection ends at its budget even when a command never finishes", async () => {
+test("the recorder returns at its real deadline when collection never finishes", async () => {
   const outputRoot = await scratch("stall-budget");
   const printed = [];
-  const never = () => ({ pid: undefined, done: new Promise(() => {}) });
   const started = Date.now();
   await recordBrowserStall(deadlineTestInfo(outputRoot), {
     platform: "darwin",
     env: { [kEnableVariable]: "1", TEST_TMPDIR: outputRoot },
     log: (line) => printed.push(line),
-    collect: (options) => collectBrowserStallDiagnostics({ ...options, run: never }),
+    collect: () => new Promise(() => {}),
     budgetMs: 200,
   });
-  const elapsedMs = Date.now() - started;
-  // The marker selects the CI comparison reruns and the window drives the system log slice,
-  // so both must survive a collection that overruns its budget.
   assert.deepEqual(printed, [
     "browser-stall-diagnostics deadline status=failed durationMs=30000",
     "browser-stall-diagnostics failed: collection-timeout",
   ]);
+  const elapsedMs = Date.now() - started;
   assert.ok(elapsedMs < 5_000, `collection took ${elapsedMs} ms`);
-  const outputDirectory = path.join(outputRoot, "browser-stall");
-  assert.deepEqual(await readdir(outputDirectory), ["system-log-window.txt"]);
-  const window = await readFile(path.join(outputDirectory, "system-log-window.txt"), "utf8");
-  assert.match(window, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\n$/);
-  const [start, end] = window.trim().split(" ").map(Date.parse);
-  // Covers the test, an assumed launch before it, and the whole collection budget.
-  assert.ok(start <= started - 30_000 - 60_000, window);
-  assert.ok(end >= started + 200 - 1_000, window);
 });
 
-test("a collection that outlives its budget writes nothing more", async () => {
+test("a collection that outlives its budget writes nothing more", async (context) => {
   const outputRoot = await scratch("stall-late");
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   const printed = [];
-  let releaseTable;
-  const tableReleased = new Promise((resolve) => {
-    releaseTable = resolve;
-  });
+  const tableStarted = Promise.withResolvers();
+  const tableReleased = Promise.withResolvers();
   const sampled = [];
   const late = (file) => {
     if (file === "/bin/ps") {
+      tableStarted.resolve();
       return {
         pid: 700,
-        done: tableReleased.then(() => ({ ok: true, stdout: kProcessTable, error: "" })),
+        done: tableReleased.promise.then(() => ({ ok: true, stdout: kProcessTable, error: "" })),
       };
     }
     sampled.push(file);
     return { pid: 701, done: Promise.resolve({ ok: true, stdout: "", error: "" }) };
   };
   let finished;
-  await recordBrowserStall(deadlineTestInfo(outputRoot), {
+  let signal;
+  const collectedAt = Date.parse("2026-10-04T03:25:30.950Z");
+  const budgetMs = 100;
+  const recording = recordBrowserStall(deadlineTestInfo(outputRoot), {
     platform: "darwin",
     env: { [kEnableVariable]: "1", TEST_TMPDIR: outputRoot },
     log: (line) => printed.push(line),
     collect: (options) => {
-      finished = collectBrowserStallDiagnostics({ ...options, run: late }).catch((error) =>
-        error.code
-      );
+      signal = options.signal;
+      finished = collectBrowserStallDiagnostics({ ...options, run: late, now: () => collectedAt })
+        .catch((error) => error.code);
       return finished;
     },
-    budgetMs: 100,
+    budgetMs,
   });
+  // Expire the budget while ps is pending, after the initial window has reached disk.
+  await tableStarted.promise;
+  context.mock.timers.tick(budgetMs - 1);
+  assert.equal(signal.aborted, false);
+  context.mock.timers.tick(1);
+  await recording;
   const outputDirectory = path.join(outputRoot, "browser-stall");
   const windowAtDeadline = await readFile(path.join(outputDirectory, "system-log-window.txt"));
-  releaseTable();
+  assert.equal(windowAtDeadline.toString(), "2026-10-04T03:23:50Z 2026-10-04T03:25:32Z\n");
+  tableReleased.resolve();
   assert.equal(await finished, "collection-timeout");
   assert.deepEqual(
     [printed.at(-1), sampled, await readdir(outputDirectory)],
