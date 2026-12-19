@@ -798,6 +798,9 @@ private:
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
+  /// Finish a live pen draft before leaving the current isolation scope.
+  /// @return Whether the editing scope changed.
+  bool exitEditingScope();
   std::optional<Box2d> renderCanvasEditingFocus(const FramePresentation* frame);
   void renderUseSelectionBadge(const FramePresentation& frame);
   std::optional<Box2d> projectFocusedGroupBounds(const FramePresentation& frame) const;
@@ -874,6 +877,9 @@ private:
   /// Draw the focal point toggle and position for a radial gradient with @p geometry.
   void renderRadialFocalControls(const RadialGradientGeometry& geometry);
   void renderReadOnlyPaint();
+  /// Finish a live pen draft before entering the definition named by the paint popup.
+  /// @return Whether the editing focus changed.
+  bool editPaintDefinition();
   /// Keep an undo gesture open while the last ImGui item is active, apply @p apply when it changed
   /// the value, and close the gesture when the item is released.
   void continuousPaintEdit(std::string_view label, bool changed,
@@ -950,6 +956,8 @@ private:
   /// Finish the creation session (\ref Tool::finishDraft) of every tool but @p keep, flushing
   /// what they queue.
   void finishToolDraftsExcept(std::optional<ToolId> keep);
+  /// Finish a pen draft while its original editing-focus transform is still active.
+  void finishPenDraftBeforeEditingFocusChange();
   /// Abandon every tool's in-progress gesture, for document replacement.
   void cancelToolGestures();
   [[nodiscard]] bool isSelectionToolActive() const;

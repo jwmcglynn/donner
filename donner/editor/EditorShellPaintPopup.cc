@@ -517,7 +517,7 @@ void EditorShell::renderReadOnlyPaint() {
   }
   switch (paintPopup_.readOnlyAction()) {
     case PaintReadOnlyAction::EditDefinition:
-      if (ImGui::Button("Edit Definition##paint") && paintPopup_.editDefinition(app_)) {
+      if (ImGui::Button("Edit Definition##paint") && editPaintDefinition()) {
         ImGui::CloseCurrentPopup();
         window_.wakeEventLoop();
       }
@@ -533,6 +533,14 @@ void EditorShell::renderReadOnlyPaint() {
       break;
     case PaintReadOnlyAction::None: break;
   }
+}
+
+bool EditorShell::editPaintDefinition() {
+  if (paintPopup_.readOnlyAction() != PaintReadOnlyAction::EditDefinition || app_.focusedUse()) {
+    return false;
+  }
+  finishPenDraftBeforeEditingFocusChange();
+  return paintPopup_.editDefinition(app_);
 }
 
 void EditorShell::continuousPaintEdit(std::string_view label, bool changed,
