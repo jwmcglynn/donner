@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <string>
@@ -23,11 +24,20 @@ struct AnimationTimeSpecifier {
   unsigned repeat = 0;       ///< One-based repeat index.
 };
 
+/// One parsed source id and its byte range in the timing-list value.
+struct AnimationTimeSourceReference {
+  std::string sourceId;   ///< Decoded source element id.
+  std::size_t start = 0;  ///< First source-id byte in the timing-list value.
+  std::size_t end = 0;    ///< One past the last source-id byte.
+};
+
 /** Parse a bounded timing list. Unsupported entries remain unresolved.
  * @param value Authored timing list.
+ * @param references Optional parsed source-id output, cleared before parsing.
  * @return Parsed sources, or nullopt when a list exceeds its resource budget.
  */
-std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(std::string_view value);
+std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(
+    std::string_view value, std::vector<AnimationTimeSourceReference>* references = nullptr);
 
 /** Resolve animation intervals and select their state at an arbitrary document time.
  * @param registry Document storage.

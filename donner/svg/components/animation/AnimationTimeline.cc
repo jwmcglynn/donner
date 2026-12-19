@@ -6,6 +6,7 @@
 #include <deque>
 #include <limits>
 #include <unordered_map>
+#include <utility>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
@@ -24,6 +25,7 @@ constexpr std::size_t kMaximumInstances = 1024;
 constexpr std::size_t kMaximumTimelineIntervals = 16384;
 constexpr std::size_t kMaximumDependencyUpdates = 65536;
 constexpr std::size_t kMaximumDependencySteps = 262144;
+using ByteRange = std::pair<std::size_t, std::size_t>;
 
 std::size_t TimeOffsetSign(std::string_view item) {
   std::size_t sign = item.find_last_of("+-");
@@ -76,7 +78,9 @@ bool AssignTimeSpecifierKind(std::string_view item, AnimationTimeSpecifier& resu
   return true;
 }
 
-std::optional<AnimationTimeSpecifier> ParseTimeSpecifier(std::string_view item) {
+std::optional<AnimationTimeSpecifier> ParseTimeSpecifier(std::string_view item,
+                                                         std::size_t itemOffset,
+                                                         ByteRange& sourceIdRange) {
   auto clock = parser::ClockValueParser::Parse(item);
   if (clock.hasResult()) {
     if (std::isfinite(clock.result().seconds())) {
@@ -97,6 +101,7 @@ std::optional<AnimationTimeSpecifier> ParseTimeSpecifier(std::string_view item) 
   if (!ExtractTimeSource(item, result) || !AssignTimeSpecifierKind(item, result)) {
     return std::nullopt;
   }
+  sourceIdRange = {itemOffset, itemOffset + result.sourceId.size()};
   return result;
 }
 
@@ -287,23 +292,40 @@ void SelectInterval(AnimationStateComponent& state, const TimelineNode& node, do
 
 }  // namespace
 
-std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(std::string_view value) {
+std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(
+    std::string_view value, std::vector<AnimationTimeSourceReference>* references) {
+  if (references != nullptr) {
+    references->clear();
+  }
   if (value.size() > AnimationResourceBudget::kMaximumSourceBytes) {
     return std::nullopt;
   }
   std::vector<AnimationTimeSpecifier> result;
   std::size_t count = 0;
+  std::size_t valueOffset = 0;
   while (!value.empty()) {
     if (++count > kMaximumInstances) {
+      if (references != nullptr) {
+        references->clear();
+      }
       return std::nullopt;
     }
     const auto separator = value.find(';');
-    if (auto spec = ParseTimeSpecifier(StringUtils::TrimWhitespace(value.substr(0, separator)))) {
+    const std::string_view item = value.substr(0, separator);
+    const std::string_view trimmed = StringUtils::TrimWhitespace(item);
+    const std::size_t itemOffset =
+        valueOffset + static_cast<std::size_t>(trimmed.data() - item.data());
+    ByteRange sourceIdRange;
+    if (auto spec = ParseTimeSpecifier(trimmed, itemOffset, sourceIdRange)) {
+      if (references != nullptr && !spec->sourceId.empty()) {
+        references->push_back({spec->sourceId, sourceIdRange.first, sourceIdRange.second});
+      }
       result.push_back(std::move(*spec));
     }
     if (separator == std::string_view::npos) {
       break;
     }
+    valueOffset += separator + 1;
     value.remove_prefix(separator + 1);
   }
   return result;

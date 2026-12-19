@@ -21,6 +21,7 @@
 #include "donner/css/parser/details/Tokenizer.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGUnknownElement.h"
@@ -287,6 +288,39 @@ std::string rewriteCssReferences(std::string_view cssText,
   return applyCssTextReplacements(cssText, replacements);
 }
 
+bool isAnimationElement(const xml::XMLNode& node) {
+  const xml::XMLQualifiedNameRef tag = node.tagName();
+  const bool animation = tag.name == "animate" || tag.name == "animateMotion" ||
+                         tag.name == "animateTransform" || tag.name == "set";
+  if (!animation) {
+    return false;
+  }
+  return node.getNamespaceUri(tag.namespacePrefix) == "http://www.w3.org/2000/svg";
+}
+
+bool isAnimationTimingAttribute(const xml::XMLQualifiedNameRef& attrName) {
+  return attrName.namespacePrefix.empty() && (attrName.name == "begin" || attrName.name == "end");
+}
+
+std::string rewriteAnimationTimingReferences(std::string_view value,
+                                             const VectorMap<std::string, std::string>& renames) {
+  const std::vector<svg::SVGAnimationTimingReference> references =
+      svg::AnimationTimingSourceReferences(value);
+  std::vector<CssTextReplacement> replacements;
+  replacements.reserve(references.size());
+  for (const svg::SVGAnimationTimingReference& reference : references) {
+    const auto rename = renames.find(reference.sourceId);
+    const std::optional<std::size_t>& start = reference.sourceIdRange.start.offset;
+    const std::optional<std::size_t>& end = reference.sourceIdRange.end.offset;
+    if (rename == renames.end() || !start.has_value() || !end.has_value() || *end < *start ||
+        *end > value.size()) {
+      continue;
+    }
+    replacements.push_back({.start = *start, .end = *end, .bytes = rename->second});
+  }
+  return applyCssTextReplacements(value, replacements);
+}
+
 bool isHrefAttribute(const xml::XMLQualifiedNameRef& attrName) {
   return attrName.name == "href" &&
          (attrName.namespacePrefix.empty() || attrName.namespacePrefix == "xlink");
@@ -298,6 +332,21 @@ bool isStyleElement(const xml::XMLNode& node) {
 
 bool isTextOrCDataNode(const xml::XMLNode& node) {
   return node.type() == xml::XMLNode::Type::Data || node.type() == xml::XMLNode::Type::CData;
+}
+
+void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& attrName,
+                                std::string_view value, VectorSet<std::string>& referencedIds) {
+  if (isHrefAttribute(attrName)) {
+    if (value.size() > 1 && value[0] == '#') {
+      referencedIds.insert(std::string(value.substr(1)));
+    }
+  } else if (isAnimationTimingAttribute(attrName) && isAnimationElement(node)) {
+    for (const std::string& id : svg::AnimationTimingSourceIds(value)) {
+      referencedIds.insert(id);
+    }
+  } else {
+    scanCssUrlReferences(value, referencedIds);
+  }
 }
 
 void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
@@ -313,12 +362,8 @@ void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
       if (!sv.empty()) {
         definedIds.emplace_back(sv);
       }
-    } else if (isHrefAttribute(attrName)) {
-      if (sv.size() > 1 && sv[0] == '#') {
-        referencedIds.insert(std::string(sv.substr(1)));
-      }
     } else {
-      scanCssUrlReferences(sv, referencedIds);
+      collectAttributeReferences(node, attrName, sv, referencedIds);
     }
   }
 }
@@ -373,7 +418,11 @@ void copyElementAttributesWithRenames(const xml::XMLNode& srcNode, xml::XMLNode&
                                       const VectorMap<std::string, std::string>& renames) {
   for (const xml::XMLQualifiedNameRef& attrName : srcNode.attributes()) {
     if (const std::optional<RcString> value = srcNode.getAttribute(attrName)) {
-      copySingleAttributeWithRenames(cloned, attrName, *value, renames);
+      if (isAnimationTimingAttribute(attrName) && isAnimationElement(srcNode)) {
+        cloned.setAttribute(attrName, rewriteAnimationTimingReferences(*value, renames));
+      } else {
+        copySingleAttributeWithRenames(cloned, attrName, *value, renames);
+      }
     }
   }
 }
@@ -416,7 +465,7 @@ xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNo
 }
 
 /// Recursively clone \p srcNode from the scratch fragment document into \p destXml while applying
-/// \p renames to element `id`, `href`/`xlink:href`, CSS `url(#...)`, and `<style>` `#id` selectors.
+/// \p renames to element ids and their parsed href, animation-timing, and CSS references.
 std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
     xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
     const VectorMap<std::string, std::string>& renames) {
