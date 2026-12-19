@@ -16,6 +16,12 @@ from python.runfiles import runfiles
 from tools import bcr_source as source
 
 
+class RootModuleTest(unittest.TestCase):
+    def test_first_bcr_version_omits_the_explicit_default_compatibility_level(self):
+        module = Path(runfiles.Create().Rlocation("donner/MODULE.bazel"))
+        self.assertNotIn("compatibility_level", source.module_values(module.read_text()))
+
+
 class ArchiveSafetyTest(unittest.TestCase):
     def archive(self, entries):
         stream = io.BytesIO()
