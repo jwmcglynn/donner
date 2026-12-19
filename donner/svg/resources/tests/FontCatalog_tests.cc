@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <limits>
 #include <memory>
 #include <ranges>
 #include <string>
@@ -319,6 +320,61 @@ TEST(FontCatalogTest, IntrinsicGenericItalicIsNotSlantedTwiceInSimpleBackend) {
   const Path rawOutline = outlineFor(rawItalic);
   ASSERT_FALSE(catalogOutline.empty());
   EXPECT_THAT(catalogOutline.points(), ::testing::ElementsAreArray(rawOutline.points()));
+}
+
+// --- SystemFontProvider (platform-independent SFNT materialization bounds) --------------------
+
+TEST(SystemFontProviderSfntBoundsTest, ComputesAlignedSizeForNormalTables) {
+  const std::vector<size_t> tables = {1, 4, 5, 0};
+  const std::optional<size_t> totalSize = SystemFontProvider::ComputeBoundedSfntSize(tables);
+  ASSERT_TRUE(totalSize.has_value());
+  // 12-byte header + 4 * 16-byte directory + 4 + 4 + 8 + 0 = 92 bytes.
+  EXPECT_EQ(*totalSize, 92u);
+}
+
+TEST(SystemFontProviderSfntBoundsTest, RejectsEmptyAndExcessiveTableCounts) {
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize({}), std::nullopt);
+
+  const std::vector<size_t> atLimit(4096, 0);
+  const std::optional<size_t> atLimitSize = SystemFontProvider::ComputeBoundedSfntSize(atLimit);
+  ASSERT_TRUE(atLimitSize.has_value());
+  EXPECT_EQ(*atLimitSize, 12u + 4096u * 16u);
+
+  const std::vector<size_t> overLimit(4097, 0);
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(overLimit), std::nullopt);
+}
+
+TEST(SystemFontProviderSfntBoundsTest, RejectsOverBudgetAndOverflowingTableSizes) {
+  const size_t maxBytes = SystemFontProvider::kMaximumMaterializedSfntBytes;
+
+  // Header alone exceeds a tiny budget.
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(std::vector<size_t>{4}, 20u), std::nullopt);
+
+  // Single table exceeding the budget.
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(std::vector<size_t>{maxBytes}),
+            std::nullopt);
+
+  // Two tables individually within budget whose padded aggregate exceeds the budget.
+  const size_t half = maxBytes / 2u;
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(std::vector<size_t>{half, half}),
+            std::nullopt);
+
+  // Padding-induced size_t overflow.
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(
+                std::vector<size_t>{std::numeric_limits<size_t>::max() - 2u}),
+            std::nullopt);
+
+  // Aggregate size_t overflow.
+  const size_t halfSizeMax = std::numeric_limits<size_t>::max() / 2u;
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(
+                std::vector<size_t>{halfSizeMax, halfSizeMax}, std::numeric_limits<size_t>::max()),
+            std::nullopt);
+
+  // uint32_t sfnt offset/length overflow even with an unlimited byte cap.
+  EXPECT_EQ(SystemFontProvider::ComputeBoundedSfntSize(
+                std::vector<size_t>{std::numeric_limits<uint32_t>::max(), 4u},
+                std::numeric_limits<size_t>::max()),
+            std::nullopt);
 }
 
 // --- SystemFontProvider (macOS only) ----------------------------------------------------------

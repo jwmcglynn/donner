@@ -258,6 +258,84 @@ TEST(WoffParser, RejectsOversizedAggregateSfnt) {
   EXPECT_THAT(result.error().reason, testing::HasSubstr("total sfnt size"));
 }
 
+TEST(WoffParser, RejectsExcessiveTableCount) {
+  std::vector<TableSpec> tables(4097);
+  for (TableSpec& table : tables) {
+    table.tag = Tag("test");
+  }
+  const std::vector<uint8_t> woff = MakeWoff(std::move(tables));
+
+  auto result = WoffParser::Parse(woff);
+  ASSERT_TRUE(result.hasError());
+  EXPECT_THAT(result.error().reason, testing::HasSubstr("table count"));
+
+  const std::vector<uint8_t> threeTables = MakeWoff({
+      TableSpec{.tag = Tag("aaaa")},
+      TableSpec{.tag = Tag("bbbb")},
+      TableSpec{.tag = Tag("cccc")},
+  });
+  WoffParser::Options options;
+  options.maximumTableCount = 2;
+  auto customLimitResult = WoffParser::Parse(threeTables, options);
+  ASSERT_TRUE(customLimitResult.hasError());
+  EXPECT_THAT(customLimitResult.error().reason, testing::HasSubstr("table count"));
+}
+
+TEST(WoffParser, RejectsOversizedDirectoryBeforeDecompressingEarlierTables) {
+  // Table 0 has invalid zlib bytes (compLength != origLength) so decompression would fail with a
+  // zlib error if reached. Table 1 violates maximumTableSize / maximumSfntSize; directory
+  // validation must reject the font before any table decompression runs.
+  const std::vector<uint8_t> oversizedTable = MakeWoff({
+      TableSpec{
+          .tag = Tag("aaaa"),
+          .data = {0xFF, 0xFF},
+          .origLengthOverride = 8,
+          .compLengthOverride = 2,
+      },
+      TableSpec{
+          .tag = Tag("bbbb"),
+          .data = {},
+          .origLengthOverride = 30u * 1024u * 1024u + 1u,
+      },
+  });
+  auto oversizedTableResult = WoffParser::Parse(oversizedTable);
+  ASSERT_TRUE(oversizedTableResult.hasError());
+  EXPECT_THAT(oversizedTableResult.error().reason, testing::HasSubstr("too large"));
+
+  WoffParser::Options smallSfntOptions;
+  smallSfntOptions.maximumSfntSize = 12 + 2 * 16 + 16;
+  const std::vector<uint8_t> oversizedAggregate = MakeWoff({
+      TableSpec{
+          .tag = Tag("aaaa"),
+          .data = {0xFF, 0xFF},
+          .origLengthOverride = 8,
+          .compLengthOverride = 2,
+      },
+      TableSpec{
+          .tag = Tag("bbbb"),
+          .data = {},
+          .origLengthOverride = 12,
+      },
+  });
+  auto oversizedAggregateResult = WoffParser::Parse(oversizedAggregate, smallSfntOptions);
+  ASSERT_TRUE(oversizedAggregateResult.hasError());
+  EXPECT_THAT(oversizedAggregateResult.error().reason, testing::HasSubstr("total sfnt size"));
+}
+
+TEST(WoffParser, RejectsCompressedTableLargerThanOriginalSize) {
+  const std::vector<uint8_t> invalidComp = MakeWoff({
+      TableSpec{
+          .tag = Tag("test"),
+          .data = {1, 2, 3, 4, 5, 6, 7, 8},
+          .origLengthOverride = 4,
+          .compLengthOverride = 8,
+      },
+  });
+  auto result = WoffParser::Parse(invalidComp);
+  ASSERT_TRUE(result.hasError());
+  EXPECT_THAT(result.error().reason, testing::HasSubstr("larger than original"));
+}
+
 TEST(WoffParser, ParsesSyntheticUncompressedTables) {
   const std::vector<uint8_t> woff = MakeWoff({
       TableSpec{

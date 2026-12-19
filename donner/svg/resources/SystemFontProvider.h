@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_set>
 
@@ -38,6 +40,18 @@ public:
 
   /// Returns true if this build enumerates real system fonts (i.e. macOS), false for the stub.
   static bool isSupported();
+
+  /// Maximum materialized sfnt byte size for one installed system font face (64 MiB, matching
+  /// FontManager's default loaded-font budget and WOFF/WOFF2 sfnt ceilings).
+  static constexpr size_t kMaximumMaterializedSfntBytes = 64u * 1024u * 1024u;
+
+  /**
+   * Compute the total 4-byte-aligned sfnt byte size for a set of table lengths, returning
+   * `std::nullopt` if the table list is empty, exceeds `fonts::kMaximumSfntTables`, overflows
+   * `size_t` or `uint32_t` sfnt offsets/lengths, or exceeds @p maximumSfntBytes.
+   */
+  static std::optional<size_t> ComputeBoundedSfntSize(
+      std::span<const size_t> tableSizes, size_t maximumSfntBytes = kMaximumMaterializedSfntBytes);
 
 private:
   /// Lazily enumerate + cache the system family names (canonical, display-cased).
