@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include "tiny_skia/Color.h"
 #include "tiny_skia/Math.h"
@@ -424,6 +427,45 @@ TEST(LinearGradientTest, PushStagesOpaqueSkipsPremultiply) {
   // 2-stop Pad uses the fused FusedLinearGradient2Stop single stage.
   const auto pipeline = builder.compile();
   EXPECT_GE(pipeline.stageCount(), 1u);
+}
+
+TEST(LinearGradientTest, TranslucentTwoStopSpreadUsesHighPrecisionOnlyWhenNeeded) {
+  using PipelineKind = tiny_skia::pipeline::RasterPipeline::Kind;
+
+  const Color transparent = Color::fromRgba8(0, 0, 0, 0);
+  const Color translucent = Color::fromRgba8(0, 64, 255, 64);
+  const Color opaque = Color::fromRgba8(0, 64, 255, 255);
+  const auto pipelineKind = [](std::vector<GradientStop> stops,
+                               SpreadMode spread) -> std::optional<PipelineKind> {
+    const auto result = LinearGradient::create(Point::fromXY(0, 0), Point::fromXY(48, 0),
+                                               std::move(stops), spread, Transform::identity());
+    if (!result.has_value() || !std::holds_alternative<LinearGradient>(*result)) {
+      return std::nullopt;
+    }
+
+    tiny_skia::pipeline::RasterPipelineBuilder builder;
+    if (!std::get<LinearGradient>(*result).pushStages(ColorSpace::Linear, builder)) {
+      return std::nullopt;
+    }
+    return builder.compile().kind();
+  };
+
+  const auto twoStops = [](Color start, Color end) {
+    return std::vector{GradientStop::create(0.0f, start), GradientStop::create(1.0f, end)};
+  };
+  const auto threeStops = [&] {
+    return std::vector{GradientStop::create(0.0f, transparent),
+                       GradientStop::create(0.5f, translucent),
+                       GradientStop::create(1.0f, translucent)};
+  };
+
+  EXPECT_EQ(pipelineKind(twoStops(transparent, translucent), SpreadMode::Reflect),
+            PipelineKind::High);
+  EXPECT_EQ(pipelineKind(twoStops(transparent, translucent), SpreadMode::Repeat),
+            PipelineKind::High);
+  EXPECT_EQ(pipelineKind(twoStops(transparent, translucent), SpreadMode::Pad), PipelineKind::Low);
+  EXPECT_EQ(pipelineKind(twoStops(Color::black, opaque), SpreadMode::Reflect), PipelineKind::Low);
+  EXPECT_EQ(pipelineKind(threeStops(), SpreadMode::Reflect), PipelineKind::Low);
 }
 
 // ---------------------------------------------------------------------------

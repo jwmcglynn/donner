@@ -101,6 +101,12 @@ bool LinearGradient::pushStages(ColorSpace cs, pipeline::RasterPipelineBuilder& 
   if (base_.tryPushFusedLinear2Stop(p, cs)) {
     return true;
   }
+  // The Pad fast path premultiplies before quantization. Keep the other two-stop spread modes in
+  // float through premultiplication so changing only the spread method cannot change interior
+  // pixels.
+  if (base_.stops().size() == 2 && !base_.colorsAreOpaque()) {
+    p.setForceHqPipeline(true);
+  }
   return base_.pushStages(p, cs, [](auto&) {}, [](auto&) {});
 }
 
