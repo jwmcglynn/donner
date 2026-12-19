@@ -134,6 +134,12 @@ export function validateSchedulerPerfReport(report, phase) {
       record.metric === expected.metric && record.unit === expected.unit,
       `measurement metric or unit is wrong for ${key}`,
     );
+    if (record.workload === "W1" && record.case === "join_unstolen") {
+      requireRecord(
+        record.held_workers === report.complete.workers,
+        "the unstolen join requires every scheduler worker to be held",
+      );
+    }
     remaining.delete(key);
     if (record.workload === "W5") {
       requireFiniteNonnegative(record, ["value", "p99", "maximum"]);

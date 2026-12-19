@@ -30,6 +30,7 @@ using donner::tasks::TaskScheduler;
 using donner::tasks::TaskScope;
 
 constexpr int kTimedRepetitions = 15;
+constexpr int kJoinsPerSample = 256;
 constexpr int kWakeWarmupSamples = 100;
 constexpr int kWakeSamples = 10'000;
 constexpr auto kWakeIdleGap = std::chrono::milliseconds(10);
@@ -131,28 +132,83 @@ double Percentile(std::vector<double> samples, double percentile) {
 
 void PrintMeasurement(const char* workload, const std::string& name, const char* mode,
                       const char* metric, const char* unit, const std::vector<double>& samples,
-                      double scale = 1.0) {
+                      double scale = 1.0, std::size_t heldWorkers = 0) {
   if (samples.empty()) {
     return;
   }
   const auto [minimum, maximum] = std::ranges::minmax_element(samples);
   const double median = Percentile(samples, 0.5) / scale;
+  const std::string isolation =
+      heldWorkers == 0 ? "" : ",\"held_workers\":" + std::to_string(heldWorkers);
   std::printf(
       "DONNER_SCHEDULER_PERF {\"type\":\"measurement\",\"schema\":1,"
       "\"workload\":\"%s\",\"case\":\"%s\",\"mode\":\"%s\","
       "\"metric\":\"%s\",\"unit\":\"%s\",\"value\":%.17g,"
-      "\"minimum\":%.17g,\"maximum\":%.17g,\"repetitions\":%zu}\n",
+      "\"minimum\":%.17g,\"maximum\":%.17g,\"repetitions\":%zu%s}\n",
       workload, name.c_str(), mode, metric, unit, median, *minimum / scale, *maximum / scale,
-      samples.size());
+      samples.size(), isolation.c_str());
   std::fflush(stdout);
   ++gCases;
 }
 
-void MeasureJoin(TaskScheduler& scheduler, bool stolen) {
-  if (!stolen) {
-    donner::tasks::Join(scheduler, [] {}, [] {});
-    return;
+// The adopted caller can take its own second branch back only if no worker steals it.
+// Hold every worker outside the timed interval so the timed Join still has two empty closures.
+bool HoldWorkers(TaskScope& holders, std::size_t count, std::atomic<std::size_t>& ready,
+                 std::atomic<bool>& release) {
+  for (std::size_t i = 0; i < count; ++i) {
+    // Inline fallback would block the caller before it can release the workers.
+    if (!holders.trySpawn([&] {
+          ready.fetch_add(1, std::memory_order_release);
+          release.wait(false, std::memory_order_acquire);
+        })) {
+      return false;
+    }
   }
+  const donner::tests::HangGuard guard;
+  while (guard.active() && ready.load(std::memory_order_acquire) != count) {
+    std::this_thread::yield();
+  }
+  return ready.load(std::memory_order_acquire) == count;
+}
+
+bool MeasureLocalJoins(TaskScheduler& scheduler) {
+  auto adopted = scheduler.adopt();
+  if (!adopted) {
+    Fail("W1 local Join could not adopt the scheduler");
+    return false;
+  }
+  std::atomic<std::size_t> ready{0};
+  std::atomic<bool> release{false};
+  TaskScope holders(scheduler);
+  const bool isolated = HoldWorkers(holders, scheduler.workerCount(), ready, release);
+  std::vector<double> samples;
+  if (isolated) {
+    std::thread::id second;
+    donner::tasks::Join(scheduler, [] {}, [&] { second = std::this_thread::get_id(); });
+    if (second != std::this_thread::get_id()) {
+      Fail("W1 local Join ran on another thread");
+    } else {
+      // Adoption must surround the holder scope. Do not adopt again inside Measure.
+      samples = Measure(scheduler, /*adopt=*/false, [&] {
+        for (int i = 0; i < kJoinsPerSample; ++i) {
+          donner::tasks::Join(scheduler, [] {}, [] {});
+        }
+      });
+    }
+  }
+  release.store(true, std::memory_order_release);
+  release.notify_all();
+  holders.wait();
+  if (!isolated) {
+    Fail("W1 local Join could not reserve all scheduler workers");
+    return false;
+  }
+  PrintMeasurement("W1", "join_unstolen", "adopted", "time_per_join", "ns_per_join", samples,
+                   kJoinsPerSample, ready.load(std::memory_order_acquire));
+  return !gFailed;
+}
+
+void MeasureStolenJoin(TaskScheduler& scheduler) {
   std::atomic<bool> started{false};
   bool stolenBranchStarted = false;
   donner::tasks::Join(
@@ -197,16 +253,16 @@ bool RunW1(TaskScheduler& scheduler) {
     PrintMeasurement("W1", "spawn_join_k_" + std::to_string(tasks), "adopted", "time_per_task",
                      "ns_per_task", samples, static_cast<double>(kTasksPerSample));
   }
-  constexpr int kJoinsPerSample = 256;
-  for (const bool stolen : {false, true}) {
-    const std::vector<double> samples = Measure(scheduler, /*adopt=*/true, [&] {
-      for (int i = 0; i < kJoinsPerSample && !gFailed; ++i) {
-        MeasureJoin(scheduler, stolen);
-      }
-    });
-    PrintMeasurement("W1", stolen ? "join_stolen" : "join_unstolen", "adopted", "time_per_join",
-                     "ns_per_join", samples, kJoinsPerSample);
+  if (!MeasureLocalJoins(scheduler)) {
+    return false;
   }
+  const std::vector<double> samples = Measure(scheduler, /*adopt=*/true, [&] {
+    for (int i = 0; i < kJoinsPerSample && !gFailed; ++i) {
+      MeasureStolenJoin(scheduler);
+    }
+  });
+  PrintMeasurement("W1", "join_stolen", "adopted", "time_per_join", "ns_per_join", samples,
+                   kJoinsPerSample);
   return !gFailed;
 }
 

@@ -107,6 +107,9 @@ A single empty task or join often finishes within one browser clock tick. Each W
 sample therefore times 4,096 tasks in independent groups of the specified size, including
 the wait at the end of every group. Each W1 join sample times 256 joins. The report divides
 elapsed time by the number of tasks or joins before reporting the per-operation distribution.
+For the unstolen case, both workers wait outside the measured interval while the adopted caller
+runs an untimed check of the second branch's thread and then times the empty joins. The report
+must confirm the full worker count. Both workers are released before the forced-steal case.
 
 Native W6 uses `//donner/benchmarks/tasks:task_scheduler_peer_bench_no_threads`. Supply that target's
 executable to `//donner/benchmarks/tasks:run_peer_bench` exactly as for the ordinary benchmark; its
