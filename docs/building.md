@@ -536,7 +536,7 @@ remote macOS executor. The client can be a Linux or macOS machine and needs no X
 workflow use is the advisory shadow lane described [below](#RemoteMacosShadowLane).
 
 ```sh
-DONNER_CI_XCODE_IDENTITY=27.2-27B52 bazel test --config=remote-macos //donner/base/...
+bazel test --config=remote-macos //donner/base/...
 ```
 
 The repository supplies everything that affects what is built: the macOS target platform, a macOS
@@ -551,8 +551,9 @@ cache endpoint, TLS or other credentials, and any queue priority or `--jobs` val
 **Xcode.** A client that is not a Mac discovers no Xcode, so the config selects
 `//tools/ci:remote_macos_xcodes` (`tools/ci/remote_macos_xcode.bzl`). It holds each tuple of
 `tools/ci_macos_xcode.txt` whose SDK versions have been confirmed on a machine with that Xcode, and
-its default is the most preferred of them. The config pins `--xcode_version` to that default, and
-the executor must have that Xcode installed at `/Applications/Xcode.app`. To add a pinned tuple,
+its default is the most preferred of them. The config pins `--xcode_version` to that default and
+currently selects Xcode 27.1 (27A9275) at
+`/Applications/Xcode_27.1.app/Contents/Developer`. To add a pinned tuple,
 read its SDK versions with `xcodebuild -showsdks` on a machine with that Xcode and record them in
 `CONFIRMED_SDK_VERSIONS`; the default then moves to the most preferred confirmed tuple. An
 `xcode_config` fails analysis when `--xcode_version` names a version it does not hold, so its
@@ -562,12 +563,12 @@ reaches them. Passing another `--xcode_version` together with this config fails 
 `//tools:remote_macos_config_tests` fails when the static configuration, the pin file, the config
 and this page disagree.
 
-**Toolchain identity.** Compile and link keys already carry the declared Xcode and SDK versions.
-Tests and genrules reach Xcode only through the executor, so, as on the CI lanes, they are kept
-apart across Xcode builds only by the toolchain identity, which comes from the caller because only
-the caller knows which Xcode the executor really has. For the default Xcode, export
-`DONNER_CI_XCODE_IDENTITY=27.2-27B52`, the same value on every client that should share action
-keys. A value that contradicts `--xcode_version` gives self-contradictory keys.
+**Toolchain identity.** The config gives compile, link, host-tool and test actions the same
+`DEVELOPER_DIR` and `DONNER_CI_XCODE_IDENTITY=27.1-27A9275`. Apple toolchain actions derive their
+versioned SDKROOT from the static Xcode configuration; external tests receive the matching SDKROOT
+explicitly. This avoids the duplicate SDKROOT action environment that Bazel rejects while keeping
+the executable paths and action keys independent of the caller. The mixed Linux-coordinated graph
+applies these values only inside its Darwin transition; Linux actions receive no macOS paths.
 
 **Same keys from a Linux or macOS client.** Bazel normally applies `build:linux` or `build:macos`
 according to the client's OS, which would give a Linux client different macOS compile commands

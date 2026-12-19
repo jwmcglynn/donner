@@ -7,7 +7,7 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@bazel_features//:features.bzl", "bazel_features")
 load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG", "declare_darwin_test_variant", "declare_darwin_variants")
 load("//build_defs:ci_linux_gpu.bzl", "linux_gpu_variant")
-load("//build_defs:ci_xcode.bzl", "ci_xcode_identity")
+load("//build_defs:ci_xcode.bzl", "ci_xcode_environment")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 load("@bazel_tools//tools/cpp:toolchain_utils.bzl", "find_cpp_toolchain")
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
@@ -666,6 +666,7 @@ def _declare_threading_disabled_variants(test_names):
             testonly = True,
             **attrs
         )
+
         # A shard count of -1 still marks a test that Darwin runs rather than only builds.
         darwin_source = attrs | ({"shard_count": rule["shard_count"]} if "shard_count" in rule else {})
         declare_darwin_test_variant(
@@ -1631,8 +1632,14 @@ _CI_PLATFORM_OPTIONS = [
     "//donner/svg/renderer/geode:enable_geode",
 ] + _CI_ACTION_ENVS
 
+def _replace_environment(values, replacements):
+    """Replace complete `NAME=VALUE` entries in an action or test environment."""
+    names = [value.split("=", 1)[0] for value in replacements]
+    return [value for value in values if value.split("=", 1)[0] not in names] + replacements
+
 def darwin_ci_link_options(options, directories):
     """Omit the Linux coordinator's declared runtime link options from a Darwin target."""
+
     # Remove only the complete block supplied by the coordinator. Per-target
     # options, standalone search paths, and later user overrides stay in order.
     if not directories:
@@ -1663,17 +1670,29 @@ def _ci_test_platform(settings, attr):
         options[_LINUX_RUNTIME_LINK_DIRS] = ""
         darwin = str(Label("//tools/ci:remote_macos_aarch64"))
         options["//command_line_option:host_platform"] = darwin
+
         # Toolchains such as rules_js package their execution-platform runtime into the test.
         # Prefer Darwin on this configuration so the packaged Node executable runs on its TestRunner.
         platforms = "//command_line_option:extra_execution_platforms"
         options[platforms] = [darwin] + [p for p in settings[platforms] if str(p).lstrip("@") != darwin.lstrip("@")]
         options["//build_defs:llvm_latest"] = "0"
-        for key in _CI_ACTION_ENVS:
-            options[key] = [v for v in settings[key] if v.split("=", 1)[0] != "PATH"] + [_CI_DARWIN_PATH]
         if xcode_version:
-            identity = ci_xcode_identity(str(xcode_version))
-            for key in _CI_ACTION_ENVS + ["//command_line_option:test_env"]:
-                options[key] = [v for v in options[key] if v.split("=", 1)[0] != "DONNER_CI_XCODE_IDENTITY"] + [identity]
+            selected_environment = ci_xcode_environment(str(xcode_version))
+            xcode_environment = [
+                value
+                for value in selected_environment
+                if not value.startswith("SDKROOT=")
+            ]
+            for key in _CI_ACTION_ENVS:
+                options[key] = _replace_environment(
+                    settings[key],
+                    [_CI_DARWIN_PATH] + xcode_environment,
+                )
+            test_env = "//command_line_option:test_env"
+            options[test_env] = _replace_environment(options[test_env], selected_environment)
+        else:
+            for key in _CI_ACTION_ENVS:
+                options[key] = _replace_environment(settings[key], [_CI_DARWIN_PATH])
     return options
 
 _ci_test_transition = variant_transition(
