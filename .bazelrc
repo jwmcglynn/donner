@@ -785,7 +785,7 @@ build:buildbuddy-re --jobs=50
 
 # Remote macOS execution from a Linux or macOS client: builds and tests for macOS arm64 with every
 # action, tests too, on a remote macOS executor. Usage:
-#   DONNER_CI_XCODE_IDENTITY=<version>-<build> bazel test --config=remote-macos //donner/base/...
+#   bazel test --config=remote-macos //donner/base/...
 # The executor endpoint, TLS credentials and queue priority are private runner configuration and
 # belong in an untracked rc file, as for `re` (under `build:re` when one endpoint serves both, or
 # under `build:remote-macos-base`). See "Remote macOS execution" in docs/building.md.
@@ -793,12 +793,9 @@ build:buildbuddy-re --jobs=50
 # A client that is not a Mac discovers no Xcode, so the build selects the static configuration of
 # //tools/ci:remote_macos_xcodes, built from tools/ci_macos_xcode.txt, and its default Xcode;
 # //tools:remote_macos_config_tests keeps --xcode_version on the most preferred pinned Xcode with
-# confirmed SDK versions. The executor must have that Xcode at the standard path (`re` sets
-# DEVELOPER_DIR). Compile and link keys carry the declared Xcode and SDK versions. As on the CI
-# lanes, DONNER_CI_XCODE_IDENTITY comes from the caller's environment, because only the caller
-# knows which Xcode the executor really has; tests and genrules, which reach Xcode only through
-# the executor, are kept apart across Xcode builds only when the caller exports `<version>-<build>`
-# of the selected Xcode, and a value that contradicts --xcode_version gives self-contradictory keys.
+# confirmed SDK versions. The config pins that Xcode's public application path and identity into
+# compile, link, host-tool and test environments. Apple actions derive SDKROOT from the static
+# toolchain; external tests receive the same root explicitly without duplicating Apple action keys.
 #
 # Host-OS configs are off: `build:linux` would otherwise be chosen by the client's OS, so a Linux
 # client would pass -fno-modules to the macOS compiles and get different action keys from a macOS
@@ -810,7 +807,14 @@ build:remote-macos-base --noenable_platform_specific_config
 build:remote-macos-base --config=macos --config=ci-macos --config=re
 build:remote-macos-base --platforms=//:macos_aarch64
 build:remote-macos-base --xcode_version_config=//tools/ci:remote_macos_xcodes
-build:remote-macos-base --xcode_version=27.2
+build:remote-macos-base --xcode_version=27.1
+build:remote-macos-base --action_env=DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+build:remote-macos-base --host_action_env=DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+build:remote-macos-base --test_env=DEVELOPER_DIR=/Applications/Xcode_27.1.app/Contents/Developer
+build:remote-macos-base --test_env=SDKROOT=/Applications/Xcode_27.1.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
+build:remote-macos-base --action_env=DONNER_CI_XCODE_IDENTITY=27.1-27A9275
+build:remote-macos-base --host_action_env=DONNER_CI_XCODE_IDENTITY=27.1-27A9275
+build:remote-macos-base --test_env=DONNER_CI_XCODE_IDENTITY=27.1-27A9275
 build:remote-macos-base --spawn_strategy=remote
 build:remote-macos-base --strategy=CppCompile=remote
 build:remote-macos-base --strategy=CppLink=remote
@@ -862,5 +866,5 @@ build:ci-platforms --noremote_local_fallback
 build:ci-platforms --incompatible_repo_env_ignores_action_env
 test:ci-platforms --test_tag_filters=
 build:ci-platforms --xcode_version_config=//tools/ci:remote_macos_xcodes
-build:ci-platforms --xcode_version=27.2
+build:ci-platforms --xcode_version=27.1
 build:ci-platforms --macos_minimum_os=13.3

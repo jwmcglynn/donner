@@ -29,6 +29,7 @@ DOCS = "docs/building.md"
 BASE_CONFIG = "remote-macos-base"
 CONFIG = "remote-macos"
 GPU_CONFIG = "remote-macos-gpu"
+CI_PLATFORMS_CONFIG = "ci-platforms"
 TARGET_PLATFORM = "//:macos_aarch64"
 EXEC_PLATFORM = "//tools/ci:remote_macos_aarch64"
 GPU_PLATFORM = "//tools/ci:remote_macos_aarch64_gpu"
@@ -36,6 +37,8 @@ XCODE_CONFIG = "//tools/ci:remote_macos_xcodes"
 EXEC_PROPERTIES = {"OSFamily": "darwin", "ISA": "aarch64", "container-image": "none"}
 SDK_PLATFORMS = ("ios", "macos", "tvos", "visionos", "watchos")
 IDENTITY = "DONNER_CI_XCODE_IDENTITY"
+DEVELOPER_DIR = "/Applications/Xcode_27.1.app/Contents/Developer"
+SDKROOT = DEVELOPER_DIR + "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"
 # Private runner configuration: where the executor and cache are, how to authenticate to them,
 # queue priority and per-host concurrency. None of it belongs in the repository's .bazelrc. The
 # number of GPU test slots (`--local_resources=local_gpu=`) is public scheduling policy for local
@@ -90,6 +93,45 @@ def _expand(command, config):
 def _values(options, name):
     """Every value of `--<name>=`, in order."""
     return [option.split("=", 1)[1] for option in options if option.startswith("--%s=" % name)]
+
+
+def _environment(options, name):
+    """Effective `--<name>=KEY[=VALUE]` entries, with later values winning by key."""
+    result = {}
+    for value in _values(options, name):
+        key, separator, content = value.partition("=")
+        result[key] = content if separator else None
+    return result
+
+
+def _remote_macos_toolchain_problems(rc):
+    """Why `remote-macos-base` does not bind one approved Xcode selection coherently."""
+    configs = bazelrc_configs.parse(rc)
+    options = bazelrc_configs.expand("test", ["--config=" + CONFIG], configs)
+    selected = _values(options, "xcode_version")
+    pins = dict(_pins())
+    if len(selected) != 1 or selected[0] not in pins:
+        return ["remote-macos must select exactly one approved Xcode"]
+    version = selected[0]
+    developer_dir = "/Applications/Xcode_%s.app/Contents/Developer" % version
+    expected = {
+        "DEVELOPER_DIR": developer_dir,
+        "SDKROOT": developer_dir + "/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk",
+        IDENTITY: "%s-%s" % (version, pins[version]),
+    }
+    problems = []
+    for name in ("action_env", "host_action_env"):
+        environment = _environment(options, name)
+        for key in ("DEVELOPER_DIR", IDENTITY):
+            if environment.get(key) != expected[key]:
+                problems.append("%s does not bind %s to selected Xcode" % (name, key))
+        if environment.get("SDKROOT") == expected["SDKROOT"]:
+            problems.append("%s duplicates the Apple toolchain SDKROOT" % name)
+    test_environment = _environment(options, "test_env")
+    for key, value in expected.items():
+        if test_environment.get(key) != value:
+            problems.append("test_env does not bind %s to selected Xcode" % key)
+    return problems
 
 
 def _last_boolean(options, name, default):
@@ -177,6 +219,20 @@ class XcodePinAgreementTest(unittest.TestCase):
         for flag in ("action_env", "host_action_env"):
             self.assertIn("build:ci-macos --%s=%s" % (flag, path), rc.splitlines())
         self.assertIn("/usr/bin", path.removeprefix("PATH=").split(":"))
+        darwin = rules.split("    if attr.darwin:", 1)[1].split("    return options", 1)[0]
+        self.assertIn("selected_environment = ci_xcode_environment(str(xcode_version))", darwin)
+        self.assertIn('if not value.startswith("SDKROOT=")', darwin)
+        self.assertIn('test_env = "//command_line_option:test_env"', darwin)
+
+    def test_mixed_graph_keeps_pinned_xcode_paths_out_of_linux_options(self):
+        for command in ("build", "test"):
+            with self.subTest(command=command):
+                options = _expand(command, CI_PLATFORMS_CONFIG)
+                for name in ("action_env", "host_action_env", "test_env"):
+                    environment = _environment(options, name)
+                    self.assertNotIn("DEVELOPER_DIR", environment)
+                    self.assertNotIn("SDKROOT", environment)
+                    self.assertIsNone(environment.get(IDENTITY))
 
     def test_darwin_transition_prioritizes_toolchains_used_by_test_launchers(self):
         transition = _read("build_defs/rules.bzl").split("def _ci_test_platform(", 1)[1].split("    return options", 1)[0]
@@ -209,25 +265,57 @@ class XcodePinAgreementTest(unittest.TestCase):
                 for sdk in sdks.values():
                     self.assertRegex(sdk, r"^[0-9]+\.[0-9]+(\.[0-9]+)?$")
 
+    def test_preferred_xcode_sdks_match_the_verified_installation(self):
+        self.assertEqual({
+            "ios": "27.1",
+            "macos": "27.0",
+            "tvos": "27.0",
+            "visionos": "27.0",
+            "watchos": "27.0",
+        }, _bzl_constant("CONFIRMED_SDK_VERSIONS")["27A9275"])
+
     def test_config_selects_the_static_default_xcode(self):
         default = _default_xcode()
         self.assertIsNotNone(default, "no pinned Xcode has confirmed SDK versions")
         version, _ = default
-        for config in (CONFIG, GPU_CONFIG):
+        for config in (CONFIG, GPU_CONFIG, CI_PLATFORMS_CONFIG):
             for command in ("build", "test"):
                 with self.subTest(config=config, command=command):
                     options = _expand(command, config)
                     self.assertEqual([XCODE_CONFIG], _values(options, "xcode_version_config"))
                     self.assertEqual([version], _values(options, "xcode_version"))
 
-    def test_toolchain_identity_is_left_to_the_caller(self):
-        # As on the CI lanes, only whoever knows the executor's actual Xcode may name it; the
-        # repository's global lines pass the caller's value through to action and test keys.
+    def test_remote_config_pins_the_selected_toolchain_in_every_action_environment(self):
+        build_expected = {
+            "DEVELOPER_DIR": DEVELOPER_DIR,
+            IDENTITY: "27.1-27A9275",
+        }
+        test_expected = {**build_expected, "SDKROOT": SDKROOT}
         for config in (CONFIG, GPU_CONFIG):
             for command in ("build", "test"):
                 with self.subTest(config=config, command=command):
-                    self.assertEqual([], [option for option in _expand(command, config)
-                                          if IDENTITY in option])
+                    options = _expand(command, config)
+                    for name in ("action_env", "host_action_env"):
+                        environment = _environment(options, name)
+                        self.assertEqual(build_expected,
+                                         {key: environment.get(key) for key in build_expected})
+                        self.assertNotEqual(environment.get("SDKROOT"), SDKROOT)
+                    environment = _environment(options, "test_env")
+                    self.assertEqual(test_expected,
+                                     {key: environment.get(key) for key in test_expected})
+
+    def test_remote_config_refuses_mismatched_and_unapproved_xcode_paths(self):
+        rc = _read(".bazelrc")
+        self.assertEqual([], _remote_macos_toolchain_problems(rc))
+        mismatched = rc.replace("build:remote-macos-base --xcode_version=27.1",
+                                "build:remote-macos-base --xcode_version=27.2", 1)
+        self.assertTrue(_remote_macos_toolchain_problems(mismatched))
+        alternate = mismatched.replace("Xcode_27.1.app", "Xcode_27.2.app").replace(
+            "27.1-27A9275", "27.2-27B52")
+        self.assertEqual([], _remote_macos_toolchain_problems(alternate))
+        unapproved = rc.replace("build:remote-macos-base --xcode_version=27.1",
+                                "build:remote-macos-base --xcode_version=27.3", 1)
+        self.assertTrue(_remote_macos_toolchain_problems(unapproved))
 
     def test_docs_name_the_identity_of_the_default_xcode(self):
         version, build = _default_xcode()

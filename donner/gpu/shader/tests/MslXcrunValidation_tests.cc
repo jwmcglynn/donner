@@ -14,6 +14,7 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <string_view>
@@ -64,7 +65,11 @@ namespace {
 /// Runs \p command, capturing combined stdout+stderr; returns the exit status or -1.
 int RunCommand(const std::string& command, std::string* output) {
   output->clear();
-  FILE* pipe = popen((command + " 2>&1").c_str(), "r");
+  // xcodebuild and xcrun must look in the same test-local preferences directory.
+  const std::string environment = ::donner::tests::RunningUnderContinuousIntegration()
+                                      ? R"(CFFIXED_USER_HOME="$TEST_TMPDIR" )"
+                                      : "";
+  FILE* pipe = popen((environment + command + " 2>&1").c_str(), "r");
   if (pipe == nullptr) {
     return -1;
   }
@@ -83,19 +88,34 @@ constexpr std::string_view kMetalCompilerToolName =
 /// Probes for a usable offline Metal compiler, returning what it found when there is none.
 /// Recent Xcode versions ship it as a downloadable component, so `xcrun --find metal` can succeed
 /// while the tool itself is absent; the probe compiles a trivial kernel to detect that case.
-std::string FindMetalCompilerUnavailableReason() {
-  // Note: recent Xcode versions ship the offline Metal compiler as a downloadable component
-  // (xcodebuild -downloadComponent MetalToolchain); `xcrun --find metal` can succeed while the
-  // tool itself is absent, so probe-compile a trivial kernel to detect that case.
+std::string ProbeMetalCompiler() {
+  const char* probeTmpdir = std::getenv("TEST_TMPDIR");
+  if (probeTmpdir == nullptr || *probeTmpdir == '\0') {
+    return "TEST_TMPDIR is unset";
+  }
+
+  if (::donner::tests::RunningUnderContinuousIntegration()) {
+    // A service account may have no writable home. Querying the installed component builds
+    // Xcode's per-user toolchain mapping, without which xcrun can select the placeholder even
+    // when the real compiler is present. Never install or download anything from a test.
+    std::error_code error;
+    std::filesystem::create_directories(
+        std::filesystem::path(probeTmpdir) / "Library/Developer/Xcode", error);
+    if (error) {
+      return "Cannot create Xcode preferences directory: " + error.message();
+    }
+    std::string componentOutput;
+    if (RunCommand("/usr/bin/xcodebuild -showComponent MetalToolchain -json", &componentOutput) !=
+        0) {
+      return "Cannot query the installed Metal Toolchain: " + componentOutput;
+    }
+  }
+
   std::string findOutput;
   if (RunCommand("xcrun -sdk macosx --find metal", &findOutput) != 0) {
     return "xcrun / Metal compiler unavailable: " + findOutput;
   }
 
-  const char* probeTmpdir = std::getenv("TEST_TMPDIR");
-  if (probeTmpdir == nullptr) {
-    return "TEST_TMPDIR is unset";
-  }
   const std::string probePath = std::string(probeTmpdir) + "/probe.metal";
   {
     std::ofstream probe(probePath, std::ios::binary | std::ios::trunc);
@@ -108,12 +128,19 @@ std::string FindMetalCompilerUnavailableReason() {
   const int probeStatus = RunCommand(
       "xcrun -sdk macosx metal -std=metal3.0 -c \"" + probePath + "\" -o \"" + probePath + ".air\"",
       &probeOutput);
-  if (probeStatus != 0 || probeOutput.find("missing Metal Toolchain") != std::string::npos) {
+  if (probeStatus != 0 || probeOutput.find("missing Metal Toolchain") != std::string::npos ||
+      !std::ifstream(probePath + ".air", std::ios::binary).good()) {
     return "Offline Metal compiler unavailable (the runtime Metal framework compiler used by the "
            "Metal device tests is unaffected): " +
            probeOutput;
   }
   return "";
+}
+
+/// One real kernel probe per test process. Every shader still uses the selected compiler.
+const std::string& FindMetalCompilerUnavailableReason() {
+  static const std::string reason = ProbeMetalCompiler();
+  return reason;
 }
 
 /// Writes \p msl under TEST_TMPDIR as `<name>.metal` and asserts the Metal compiler accepts it.

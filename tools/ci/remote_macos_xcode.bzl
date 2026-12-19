@@ -14,7 +14,6 @@ whenever the two differ, including in order.
 
 load("@build_bazel_apple_support//xcode:xcode_config.bzl", "xcode_config")
 load("@build_bazel_apple_support//xcode:xcode_version.bzl", "xcode_version")
-
 load("//build_defs:ci_xcode.bzl", "PINNED_XCODES")
 
 # SDK versions reported by each pinned Xcode build, recorded only after they were read on a
@@ -23,6 +22,13 @@ load("//build_defs:ci_xcode.bzl", "PINNED_XCODES")
 # fails the build or changes its action keys. A pinned build without an entry here is left out of
 # the static configuration rather than given guessed values.
 CONFIRMED_SDK_VERSIONS = {
+    "27A9275": {
+        "ios": "27.1",
+        "macos": "27.0",
+        "tvos": "27.0",
+        "visionos": "27.0",
+        "watchos": "27.0",
+    },
     "27B52": {
         "ios": "27.2",
         "macos": "27.2",
@@ -33,7 +39,7 @@ CONFIRMED_SDK_VERSIONS = {
 }
 
 def _full_version(version, build):
-    """`27.2`, `27B52` -> `27.2.0.27B52`, the form Bazel's Xcode discovery records."""
+    """`27.1`, `27A9275` -> `27.1.0.27A9275`, the form Bazel's Xcode discovery records."""
     parts = version.split(".")
     return ".".join(parts + ["0"] * (3 - len(parts)) + [build])
 
