@@ -31,6 +31,7 @@ using geode::tests::BrowserOwnerRoundTrips;
 using geode::tests::FakeBrowserGeodeContext;
 using svg::compositor::CompositorController;
 using svg::compositor::InteractionHint;
+using testing::HasSubstr;
 
 /// One held frame of the splash document's masked crown face drag.
 struct HeldFrame {
@@ -150,6 +151,8 @@ TEST(BrowserOwnerRoundTripTest, CountModelMatchesTheBrowserBridgesDispatch) {
   // The bridge's own list of deferred operations names the method that defers each, and the
   // count reads deferral from that list, so the two cannot disagree on which calls are held.
   methods.erase("deferCall");
+  EXPECT_THAT(methods.erase("requestCompletionProgress"), testing::Eq(1u))
+      << "the nonblocking progress seam has its own source contract below";
   for (const geode::tests::BrowserOperationModel& model : geode::tests::BrowserOperationModels()) {
     SCOPED_TRACE(std::string(model.operation));
     const auto found = methods.find(std::string(model.operation));
@@ -178,6 +181,27 @@ TEST(BrowserOwnerRoundTripTest, CountModelMatchesTheBrowserBridgesDispatch) {
     }
     EXPECT_EQ(dispatch.kind, "Other") << "a direct operation the count would misfile as Other";
   }
+}
+
+TEST(BrowserOwnerRoundTripTest, PassiveCompletionProgressUsesANonblockingOwnerPulse) {
+  const donner::tests::RequiredRunfile source =
+      donner::tests::ReadRequiredRunfile("donner/gpu/browser/EmscriptenBrowserBridge.cc");
+  DONNER_REQUIRE_RUNFILE(source);
+  const std::size_t method =
+      source.contents.find("bool EmscriptenBrowserBridge::requestCompletionProgress()");
+  ASSERT_THAT(method, testing::Ne(std::string::npos));
+  const std::size_t end = source.contents.find("\n}\n", method);
+  ASSERT_THAT(end, testing::Ne(std::string::npos));
+  const std::string body = source.contents.substr(method, end - method);
+  EXPECT_THAT(body, HasSubstr("if (Channel().crossesThreads())"));
+  EXPECT_THAT(body, HasSubstr("RequestBrowserGpuOwnerCompletionProgress(logicalDevice_)"));
+  EXPECT_THAT(body, HasSubstr("IsBrowserGpuOwnerDispatchActive()"));
+  EXPECT_THAT(body, HasSubstr("IsBrowserGpuOwnerCanvasFrameActive()"));
+  EXPECT_THAT(body, HasSubstr("return false;"));
+  EXPECT_THAT(body, HasSubstr("donner_gpu_completed_serial(logicalDevice_)"));
+  EXPECT_THAT(body.find("RequestBrowserGpuOwnerCompletionProgress"),
+              testing::Lt(body.find("donner_gpu_completed_serial")))
+      << "a client-thread retirement poll must post instead of making a synchronous owner call";
 }
 
 }  // namespace

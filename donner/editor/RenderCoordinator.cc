@@ -370,18 +370,27 @@ void PublishWorkerTimingStats(const RenderResult& result, const EditorApp& app,
 }
 
 /// Marks only the matching result whose textures passed the presentation admission gates.
-void PublishAcceptedWorkerResult(const RenderResult& result) {
+void PublishAcceptedWorkerResult(
+    const RenderResult& result,
+    const std::shared_ptr<const GlTextureCache::PresentationResources>& resources) {
+  const auto active = resources ? resources->capture() : nullptr;
+  const auto& reported = result.capturedPresentation;
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
         const stats = window['__donnerWorkerStats'];
         if (stats && Object.is(stats['documentGeneration'], $0) &&
-            Object.is(stats['frameVersion'], $1) && Object.is(stats['fontResourceRevision'], $2)) {
+            Object.is(stats['frameVersion'], $1) && Object.is(stats['fontResourceRevision'], $2) &&
+            Object.is(stats['captureId'], $4)) {
           stats['acceptedForPresentation'] = true;
+          // Overview infill may supplement the active tiles without replacing their capture.
+          stats['activeCaptureId'] = $3;
         }
       },
       static_cast<double>(result.documentGeneration), static_cast<double>(result.version),
-      static_cast<double>(result.fontResourceRevision));
+      static_cast<double>(result.fontResourceRevision),
+      static_cast<double>(active ? active->identity().captureId : 0),
+      static_cast<double>(reported ? reported->identity().captureId : 0));
   // clang-format on
 }
 
@@ -1875,7 +1884,7 @@ void RenderCoordinator::acceptOverviewResult(RenderResult result, EditorApp& app
   overviewDocVersion_ = result.version;
   displayedDocVersion_ = result.version;
 #ifdef __EMSCRIPTEN__
-  PublishAcceptedWorkerResult(result);
+  PublishAcceptedWorkerResult(result, compositedPresentation_.resources());
 #endif
 }
 
@@ -2128,7 +2137,7 @@ void RenderCoordinator::presentCompositedResult(RenderResult& result, EditorApp&
 
   displayedDocVersion_ = result.version;
 #ifdef __EMSCRIPTEN__
-  PublishAcceptedWorkerResult(result);
+  PublishAcceptedWorkerResult(result, compositedPresentation_.resources());
 #endif
   renderScheduler_.noteRenderCompleted(result.version, resultCanvasSize, result.rasterViewport);
   promoteSelectionBoundsIfReady();

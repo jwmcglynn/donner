@@ -6743,7 +6743,7 @@ void EditorShell::recordPresentationIdentity(const FramePresentation* frame) {
       frame != nullptr ? frame->frameId() : 0, frame != nullptr ? frame->identity().captureId : 0,
       frame != nullptr ? frame->identity().documentGeneration : 0,
       frame != nullptr ? frame->identity().version : 0, inputIdentity.pointerPosition.x,
-      inputIdentity.pointerPosition.y, inputIdentity.mouseDown,
+      inputIdentity.pointerPosition.y, inputIdentity.mouseDown, selectTool_.isDragging(),
       renderCoordinator_.frameRepresentsCurrentIntent(),
       frame != nullptr ? frame->viewport().zoom : 0.0);
 #endif

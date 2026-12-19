@@ -195,11 +195,17 @@ WasmEditorLoopState* gOwnerWaitProbeState = nullptr;
 WasmEditorLoopState::~WasmEditorLoopState() {
   if (gOwnerWaitProbeState == this) {
     gOwnerWaitProbeState = nullptr;
+    donner::editor::wasm::ClearGpuOwnerCompletionProgressProbeForTesting();
     EM_ASM({
       delete globalThis['__donnerExerciseGpuOwnerWait'];
       delete globalThis['__donnerGpuOwnerWaitProbeResult'];
       delete globalThis['__donnerExerciseGpuOwnerDispatches'];
       delete globalThis['__donnerReadGpuOwnerDispatchProbe'];
+      delete globalThis['__donnerExerciseGpuOwnerCompletionProgress'];
+      delete globalThis['__donnerPollGpuOwnerCompletionProgressProbe'];
+      delete globalThis['__donnerClearGpuOwnerCompletionProgressProbe'];
+      delete globalThis['__donnerGpuOwnerCompletionProgressSlotIdle'];
+      delete globalThis['__donnerReadGpuOwnerCompletionProgressProbe'];
     });
   }
 }
@@ -234,6 +240,55 @@ extern "C" EMSCRIPTEN_KEEPALIVE uint32_t donner_test_gpu_owner_dispatches_comple
 /// @return 1 while the dispatch probe's producer still holds the device.
 extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_dispatches_running() {
   return donner::editor::wasm::ReadGpuOwnerDispatchProbeForTesting().running ? 1 : 0;
+}
+
+/// Starts one production completion poll from a client pthread.
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_completion_progress(int submitWork) {
+  auto* state = gOwnerWaitProbeState;
+  if (!state || !CanRunWasmEditorFrame(state) || state->window->shouldClose() ||
+      !donner::gpu::browser::IsBrowserGpuOwnerThread()) {
+    return 0;
+  }
+  const auto device = state->window->geodeDevice();
+  if (!device) {
+    return 0;
+  }
+  return donner::editor::wasm::StartGpuOwnerCompletionProgressProbeForTesting(
+             std::shared_ptr<donner::gpu::browser::BrowserDevice>(
+                 device,
+                 &static_cast<donner::gpu::browser::BrowserDevice&>(device->runtimeDevice())),
+             submitWork != 0)
+             ? 1
+             : 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_completion_progress_poll() {
+  return donner::editor::wasm::PollGpuOwnerCompletionProgressProbeForTesting() ? 1 : 0;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void donner_test_gpu_owner_completion_progress_clear() {
+  donner::editor::wasm::ClearGpuOwnerCompletionProgressProbeForTesting();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_completion_progress_slot_idle() {
+  return donner::gpu::browser::BrowserGpuOwnerCompletionProgressPendingForTesting() ? 0 : 1;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE double donner_test_gpu_owner_completion_progress_value(int field) {
+  const auto result = donner::editor::wasm::ReadGpuOwnerCompletionProgressProbeForTesting();
+  switch (field) {
+    case 0: return result.running;
+    case 1: return result.clientReturned;
+    case 2: return static_cast<double>(result.deviceId);
+    case 3: return static_cast<double>(result.submitted);
+    case 4: return static_cast<double>(result.completed);
+    case 5: return static_cast<double>(result.pendingBefore);
+    case 6: return static_cast<double>(result.pendingAfter);
+    case 7: return static_cast<double>(result.pendingForSubmission);
+    case 8: return static_cast<double>(result.synchronousDispatches);
+    case 9: return static_cast<double>(result.progressRequests);
+    default: return 0;
+  }
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_libc_wait() {
@@ -290,6 +345,26 @@ void InstallGpuOwnerWaitProbeForTesting(WasmEditorLoopState& state) {
     globalThis['__donnerReadGpuOwnerDispatchProbe'] = () => ({
       'completed': _donner_test_gpu_owner_dispatches_completed() >>> 0,
       'running': Boolean(_donner_test_gpu_owner_dispatches_running()),
+    });
+    globalThis['__donnerExerciseGpuOwnerCompletionProgress'] =
+        (submitWork) => Boolean(_donner_test_gpu_owner_completion_progress(submitWork ? 1 : 0));
+    globalThis['__donnerPollGpuOwnerCompletionProgressProbe'] =
+        () => Boolean(_donner_test_gpu_owner_completion_progress_poll());
+    globalThis['__donnerClearGpuOwnerCompletionProgressProbe'] =
+        () => _donner_test_gpu_owner_completion_progress_clear();
+    globalThis['__donnerGpuOwnerCompletionProgressSlotIdle'] =
+        () => Boolean(_donner_test_gpu_owner_completion_progress_slot_idle());
+    globalThis['__donnerReadGpuOwnerCompletionProgressProbe'] = () => ({
+      'running': Boolean(_donner_test_gpu_owner_completion_progress_value(0)),
+      'clientReturned': Boolean(_donner_test_gpu_owner_completion_progress_value(1)),
+      'deviceId': _donner_test_gpu_owner_completion_progress_value(2),
+      'submitted': _donner_test_gpu_owner_completion_progress_value(3),
+      'completed': _donner_test_gpu_owner_completion_progress_value(4),
+      'pendingBefore': _donner_test_gpu_owner_completion_progress_value(5),
+      'pendingAfter': _donner_test_gpu_owner_completion_progress_value(6),
+      'pendingForSubmission': _donner_test_gpu_owner_completion_progress_value(7),
+      'synchronousDispatches': _donner_test_gpu_owner_completion_progress_value(8),
+      'progressRequests': _donner_test_gpu_owner_completion_progress_value(9),
     });
   });
   // clang-format on

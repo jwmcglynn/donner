@@ -593,6 +593,18 @@ uint64_t EmscriptenBrowserBridge::completedSerial() const {
   return serial > 0.0 ? static_cast<uint64_t>(serial) : 0;
 }
 
+bool EmscriptenBrowserBridge::requestCompletionProgress() {
+  if (Channel().crossesThreads()) {
+    return RequestBrowserGpuOwnerCompletionProgress(logicalDevice_);
+  }
+  if (IsBrowserGpuOwnerDispatchActive() || IsBrowserGpuOwnerCanvasFrameActive()) {
+    return false;
+  }
+  (void)donner_gpu_completed_serial(logicalDevice_);
+  RecordBrowserGpuOwnerCompletionProgress();
+  return true;
+}
+
 uint32_t EmscriptenBrowserBridge::maxTextureDimension2D() const {
   return CallBrowserGpu<donner_gpu_max_texture_dimension_2d>(logicalDevice_);
 }

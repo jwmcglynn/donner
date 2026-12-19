@@ -2673,7 +2673,7 @@ TEST(BrowserDevicePublishedState, CompletionNeverRunsAheadOfWhatTheBrowserPublis
   BrowserFixture fixture = MakePublishingDeviceWithPendingWork();
   ASSERT_THAT(fixture.device, testing::NotNull());
   ASSERT_EQ(fixture.device->lastSubmittedSerial(), 1u);
-  // The first poll of unfinished work asks the browser, which has finished nothing yet.
+  // A passive completion read reports only the browser's published proof.
   EXPECT_THAT(fixture.device->completedSerial(), 0u);
   const uint64_t asked = fixture.bridge->queries->completedSerial;
 
@@ -2690,38 +2690,39 @@ TEST(BrowserDevicePublishedState, CompletionNeverRunsAheadOfWhatTheBrowserPublis
       << "finished work needs no further browser call";
 }
 
-TEST(BrowserDevicePublishedState, PendingWorkAsksTheBrowserForProgressOncePerInterval) {
+TEST(BrowserDevicePublishedState, PassiveReadsNeverCrossAndExplicitPollsRequestProgress) {
   BrowserFixture fixture = MakePublishingDeviceWithPendingWork();
   ASSERT_THAT(fixture.device, testing::NotNull());
 
-  // A browser may hold a completion until another queue operation, which only its completion
-  // query requests, so unfinished work keeps asking, but not on every poll.
   const uint64_t before = fixture.bridge->queries->completedSerial;
   EXPECT_THAT(fixture.device->completedSerial(), 0u);
-  EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 1);
-  StepProgressClock(BrowserDevice::kCompletionProgressInterval - std::chrono::nanoseconds(1));
+  StepProgressClock(BrowserDevice::kCompletionProgressInterval);
   EXPECT_THAT(fixture.device->completedSerial(), 0u);
-  EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 1)
-      << "a poll inside the interval reads the published serial";
-  StepProgressClock(std::chrono::nanoseconds(1));
-  EXPECT_THAT(fixture.device->completedSerial(), 0u);
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before))
+      << "resource retirement reads published proof without a synchronous owner call";
+
+  fixture.device->pollCompletionOnce();
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before + 1));
+  fixture.device->pollCompletionOnce();
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before + 1))
+      << "explicit progress requests retain the completion interval";
+  StepProgressClock(BrowserDevice::kCompletionProgressInterval);
+  fixture.device->pollCompletionOnce();
   EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 2);
 }
 
-TEST(BrowserDevicePublishedState, AnotherThreadSharesTheProgressInterval) {
+TEST(BrowserDevicePublishedState, RefusedNonblockingProgressDoesNotConsumeTheInterval) {
   BrowserFixture fixture = MakePublishingDeviceWithPendingWork();
   ASSERT_THAT(fixture.device, testing::NotNull());
   const uint64_t before = fixture.bridge->queries->completedSerial;
-  // The owner-wait probe reads completion from a second thread. The interval it claims is the
-  // device's, so the owning thread does not ask again inside it.
-  std::thread other([&] { EXPECT_THAT(fixture.device->completedSerial(), 0u); });
-  other.join();
-  EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 1);
-  EXPECT_THAT(fixture.device->completedSerial(), 0u);
-  EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 1);
-  StepProgressClock(BrowserDevice::kCompletionProgressInterval);
-  EXPECT_THAT(fixture.device->completedSerial(), 0u);
-  EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 2);
+  fixture.bridge->acceptsCompletionProgressRequest = false;
+  fixture.device->pollCompletionOnce();
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before));
+
+  fixture.bridge->acceptsCompletionProgressRequest = true;
+  fixture.device->pollCompletionOnce();
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before + 1))
+      << "a client-thread refusal leaves the owner free to request progress immediately";
 }
 
 TEST(BrowserDevicePublishedState, TheBrowserCompletionQueryForTestingAlwaysAsks) {
@@ -2732,6 +2733,18 @@ TEST(BrowserDevicePublishedState, TheBrowserCompletionQueryForTestingAlwaysAsks)
   EXPECT_EQ(fixture.device->completedSerialFromBrowserForTesting(), 3u);
   EXPECT_EQ(fixture.device->completedSerialFromBrowserForTesting(), 3u);
   EXPECT_EQ(fixture.bridge->queries->completedSerial, before + 2);
+}
+
+TEST(BrowserDevicePublishedState, ExplicitWaitStillDrivesAndProvesCompletion) {
+  BrowserFixture fixture = MakePublishingDeviceWithPendingWork();
+  ASSERT_THAT(fixture.device, testing::NotNull());
+  const uint64_t before = fixture.bridge->queries->completedSerial;
+  fixture.bridge->onYield = [&] { fixture.bridge->completeThrough(1); };
+
+  EXPECT_THAT(fixture.device->waitForSerial(1, 10.0), testing::IsTrue());
+  EXPECT_THAT(fixture.bridge->queries->completedSerial, testing::Eq(before + 1))
+      << "an explicit wait retains its bounded completion-progress request";
+  EXPECT_THAT(fixture.device->completedSerial(), testing::Eq(1u));
 }
 
 TEST(BrowserDevicePublishedState, ALossPublishedDuringAYieldingWaitEndsTheWait) {

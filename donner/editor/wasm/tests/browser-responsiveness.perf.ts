@@ -26,9 +26,12 @@ import {
   dragInputLatencies,
   evaluateDragContract,
   heldDragPositionCount,
+  observedZoomFrameMs,
   physicallyHeldDragPositionCount,
   kPresentationSamplePollMs,
   kReleaseFrameTimeoutMs,
+  presentationWorkComplete,
+  representedPresentationIdle,
   settledClickPresented,
   streamDragInputs,
   summarizeDragPromotion,
@@ -191,11 +194,21 @@ interface Diagnostics extends Window {
     submittedSerial: number;
     framesInFlight: number;
     coalescedFrames: number;
+    heldDragSubmissionDeferrals?: number;
+    submissionLimit?: number;
     frameId: number;
     captureId: number;
+    producerGeneration: number;
+    admissionSequence: number;
+    inputSealedAtMs: number;
+    currentProducer: boolean;
+    documentGeneration: number;
+    frameVersion: number;
+    oldestSerial: number;
     pointerX: number;
     pointerY: number;
     mouseDown: boolean;
+    dragging?: boolean;
     inputRepresented: boolean;
     viewportZoom: number;
     completedAtMs: number;
@@ -349,21 +362,26 @@ function phaseReport(before: Snapshot, after: Snapshot, inputToFrameMs: number[]
   };
 }
 
-async function waitForIdle(page: Page) {
+async function waitForIdle(
+  page: Page,
+  representedObligation?: NonNullable<Diagnostics["__donnerPresentationQueueStats"]>,
+) {
   // Historical baseline bundles predate queued-work telemetry. Candidates must explicitly report
   // both flags false: an idle worker alone can still be waiting for the zoom debounce deadline.
-  const expected = process.env.DONNER_BROWSER_BASELINE === "1"
-    ? { pendingClick: false, workerBusy: false }
-    : {
-      pendingClick: false,
-      workerBusy: false,
-      renderRequestPending: false,
-      viewportSettlePending: false,
-    };
+  if (process.env.DONNER_BROWSER_BASELINE !== "1") {
+    await expect.poll(async () => representedPresentationIdle(
+      await snapshot(page),
+      representedObligation,
+    ), {
+      message: "the editor must finish work and present its current input obligation",
+      timeout: 15000,
+    }).toBe(true);
+    return;
+  }
   await expect.poll(async () => (await snapshot(page)).interaction, {
     message: "the editor must consume pending input and finish queued and active viewport work",
     timeout: 15000,
-  }).toEqual(expect.objectContaining(expected));
+  }).toEqual(expect.objectContaining({ pendingClick: false, workerBusy: false }));
 }
 
 // Opening a sample is observable before the editor displays it: the sample attribute changes, and
@@ -504,6 +522,7 @@ async function streamDragToIdle(page: Page, start: { x: number; y: number }, dir
     direction,
     presentationSamplePollMs: kPresentationSamplePollMs,
     releaseFrameTimeoutMs: kReleaseFrameTimeoutMs,
+    historicalBaseline: process.env.DONNER_BROWSER_BASELINE === "1",
   });
   await expect.poll(async () => (await snapshot(page)).interaction, {
     timeout: 15000,
@@ -514,7 +533,10 @@ async function streamDragToIdle(page: Page, start: { x: number; y: number }, dir
     dragging: false,
     pendingClick: false,
   }));
-  await waitForIdle(page);
+  await waitForIdle(
+    page,
+    process.env.DONNER_BROWSER_BASELINE === "1" ? undefined : stream.releaseFrame ?? undefined,
+  );
   return stream;
 }
 
@@ -586,11 +608,19 @@ async function continuousDrag(
     // presentation while a new one was prepared, which does not claim the current input. Every
     // such frame must be superseded by one that does, so the check reads the presented frame
     // once all of them have completed.
-    await expect.poll(async () => (await snapshot(page)).presentation?.completedSerial ?? 0, {
+    // A second worker can be adopted while counters are collected. Wait for retirement, then
+    // assert the release once on that same sample. Never poll for the expected pointer or zoom.
+    const submittedByIdle = after.presentation.submittedSerial;
+    let retirement = after;
+    await expect.poll(async () => {
+      retirement = await snapshot(page);
+      return (retirement.presentation?.completedSerial ?? 0) >= submittedByIdle
+        && presentationWorkComplete(retirement);
+    }, {
       timeout: 15000,
-      message: "every frame submitted by idle must complete",
-    }).toBeGreaterThanOrEqual(after.presentation.submittedSerial);
-    const settled = (await snapshot(page)).presentation!;
+      message: "every frame submitted by idle and accepted worker result must complete",
+    }).toBe(true);
+    const settled = retirement.presentation!;
     settledAtRelease = Boolean(
       settled.inputRepresented && !settled.mouseDown && settled.pointerX === stream.end.x
         && settled.pointerY === stream.end.y
@@ -806,6 +836,7 @@ test(
         }
         const before = await snapshot(page);
         const latencies: number[] = [];
+        const observedFrames: number[] = [];
         for (let step = 0; step < 12; ++step) {
           const prior = await snapshot(page);
           const point = { x: center.x + step * 3, y: center.y + step * 2 };
@@ -827,9 +858,15 @@ test(
             }, { ...center, deltaY: step % 2 === 0 ? -42 : 42 });
           }
           let presented: Snapshot | undefined;
+          let firstFrameMs: number | undefined;
           const stepPresents = () =>
             expect.poll(async () => {
               const current = await snapshot(page);
+              // Record the historical frame-loop endpoint on the same polls as the stricter
+              // presentation check. Cross-thread clock skew can leave this observation absent.
+              if (firstFrameMs === undefined && kind === "zoom") {
+                firstFrameMs = observedZoomFrameMs(prior, current);
+              }
               const ready = kind === "zoom"
                 ? zoomStepPresented(prior, current)
                 : current.interaction?.pointerX === point.x
@@ -859,8 +896,15 @@ test(
           } else {
             latencies.push(10000);
           }
+          if (firstFrameMs !== undefined) observedFrames.push(firstFrameMs);
         }
-        report[phase] = phaseReport(before, await snapshot(page), latencies);
+        report[phase] = {
+          ...phaseReport(before, await snapshot(page), latencies),
+          ...(kind === "zoom" && {
+            inputToObservedFrameMs: distribution(observedFrames),
+            unobservedFrameCount: latencies.length - observedFrames.length,
+          }),
+        };
         console.log(
           `responsiveness ${phase} ${info.project.name} ${JSON.stringify(report[phase])}`,
         );
@@ -1446,6 +1490,11 @@ async function startPresentedFrameSampler(page: Page) {
           frameId: Number(queue.frameId),
           completedSerial: Number(queue.completedSerial),
           submittedSerial: Number(queue.submittedSerial),
+          framesInFlight: Number(queue.framesInFlight),
+          mouseDown: queue.mouseDown === true,
+          dragging: queue.dragging === true,
+          submissionLimit: Number(queue.submissionLimit),
+          heldDragSubmissionDeferrals: Number(queue.heldDragSubmissionDeferrals ?? 0),
           pointerX: Number(queue.pointerX),
           pointerY: Number(queue.pointerY),
           inputRepresented: queue.inputRepresented === true,
@@ -1538,6 +1587,7 @@ test.describe("UI presentation diagnosis", () => {
           gpuDelay = await armCanvasGpuDelayFromEnv(owner, kHeldDragGpuDelayEnv);
         }
         checkpoint("sampling held drag");
+        await startPresentedFrameSampler(page);
         if (pixelProbe) {
           await installCompositedProbe(page, {
             sampleRegionCss: { x: start.x - 200, y: start.y - 130, width: 245, height: 175 },
@@ -1547,8 +1597,6 @@ test.describe("UI presentation diagnosis", () => {
             minColorSpread: 60,
           });
           await startCompositedProbe(page);
-        } else {
-          await startPresentedFrameSampler(page);
         }
         let stream:
           | { dispatchTimes: number[]; dispatchPoints: { x: number; y: number }[] }
@@ -1603,6 +1651,34 @@ test.describe("UI presentation diagnosis", () => {
           // Retain what was injected even when the drag did not finish.
           report.canvasGpuDelay = await gpuDelay?.finish()
             .catch((error: unknown) => ({ unavailable: String(error) }));
+          const presentationSamples = await stopPresentedFrameSampler(page);
+          if (stream !== undefined) {
+            const firstInput = stream.dispatchTimes[0];
+            const lastInput = stream.dispatchTimes.at(-1)!;
+            const heldQueueSamples = presentationSamples.filter((sample) =>
+              sample.t >= firstInput && sample.t <= lastInput && sample.dragging === true
+            );
+            const maximumOutstanding = Math.max(
+              0,
+              ...heldQueueSamples.map((sample) => Number(sample.framesInFlight)),
+            );
+            const firstDeferrals = Number(heldQueueSamples[0]?.heldDragSubmissionDeferrals ?? 0);
+            const lastDeferrals = Number(
+              heldQueueSamples.at(-1)?.heldDragSubmissionDeferrals ?? firstDeferrals,
+            );
+            report.heldDragSubmissionQueue = {
+              samples: heldQueueSamples.length,
+              maximumOutstanding,
+              deferrals: Math.max(0, lastDeferrals - firstDeferrals),
+            };
+            expect(heldQueueSamples.length, "the sampler must observe a held drag")
+              .toBeGreaterThan(0);
+            expect(heldQueueSamples.map((sample) => sample.submissionLimit),
+              "each held frame must report the one-submission limit")
+              .toEqual(heldQueueSamples.map(() => 1));
+            expect(maximumOutstanding, "a held drag keeps at most one UI submission outstanding")
+              .toBeLessThanOrEqual(1);
+          }
           if (pixelProbe) {
             const result = await stopCompositedProbe(page, info, stream ?? null);
             if (stream !== undefined) {
@@ -1619,10 +1695,12 @@ test.describe("UI presentation diagnosis", () => {
               report.drawFraction = drawFraction;
             }
           } else {
-            const samples = await stopPresentedFrameSampler(page);
-            await attachJson(info, "presented-frame-samples", { stream: stream ?? null, samples });
+            await attachJson(info, "presented-frame-samples", {
+              stream: stream ?? null,
+              samples: presentationSamples,
+            });
             if (stream !== undefined) {
-              presented = presentedDragSummary(samples, {
+              presented = presentedDragSummary(presentationSamples, {
                 firstInputAt: stream.dispatchTimes[0],
                 lastInputAt: stream.dispatchTimes.at(-1)!,
                 start,

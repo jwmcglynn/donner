@@ -858,12 +858,14 @@ test("ordinary and deferred observations both publish retired document frames", 
     assert.ok(observation, `${path} completion path exists`);
     assert.match(observation, /recordCompletedDocumentFrame\(frame\)/,
       `${path} retirement delivers every frame to the document observer`);
-    assert.match(observation, /device\.lastProgress\(\), onCompleted\)/,
+    assert.match(observation,
+      /device\.lastProgress\(\), onCompleted,\s*(?:maximumPending|presentationSubmissionLimit\(\))\)/,
       `${path} native observation retains its retirement observer`);
   }
-  assert.match(ordinary, /\},\s*onCompleted\)/,
+  assert.match(ordinary, /\},\s*onCompleted, maximumPending\)/,
     "browser timeout confirmation retains the same per-frame observer");
-  assert.match(deferred, /observe\(completed, now, std::nullopt, onCompleted\)/,
+  assert.match(deferred,
+    /observe\([\s\S]*completed, now, std::nullopt, onCompleted, presentationSubmissionLimit\(\)\)/,
     "the non-drawing browser progress poll cannot silently consume completed documents");
   assert.match(deferred,
     /presentationWasDeferred_ \|\| presentationSubmissions_\.pendingCount\(\) != 0/,
@@ -901,28 +903,60 @@ test("an overdue browser UI frame defers presentation instead of declaring loss"
     "native backends still declare a stalled device lost");
 });
 
+test("held-drag submission coalescing stays out of the diagnostic readback wait", () => {
+  const admit = source.match(/bool EditorWindow::admitFrameSubmission\([\s\S]*?\n\}/)?.[0];
+  assert.ok(admit, "the UI submission admission path exists");
+  assert.match(admit,
+    /presentationSubmissionLimit\(\) == internal::kHeldDragPresentationSubmissions/,
+    "the browser experiment is derived from the active submission policy");
+  assert.match(admit,
+    /!ready && requestedReadback && !heldDragSubmissionLimited/,
+    "a coalesced held frame cannot enter the bounded synchronous diagnostic wait");
+  assert.match(admit, /whole_app_worker::RequestPresentationProgress\(\)/,
+    "a refused held frame keeps the existing nonblocking progress pulse");
+});
+
 test("the presentation timeline rides the queue-stats proxy call and stays bounded", () => {
   const observe = source.match(
     /bool EditorWindow::observePresentationCompletion\(\) \{[\s\S]*?\n\}/,
   )[0];
-  const calls = [...observe.matchAll(/MAIN_THREAD_ASYNC_EM_ASM\(\s*\{([\s\S]*?)\n\s*\},/g)];
+  assert.match(observe,
+    /publishPresentationStats\(device, admission, deviceLost, maximumPending\);/);
+  assert.doesNotMatch(observe, /MAIN_THREAD_ASYNC_EM_ASM/);
+  const publisher = source.match(/void EditorWindow::publishPresentationStats\([\s\S]*?\n\}/)[0];
+  const calls = [...publisher.matchAll(/MAIN_THREAD_ASYNC_EM_ASM\(\s*\{([\s\S]*?)\n\s*\},/g)];
   assert.equal(calls.length, 2, "the timeline must not add a proxy call per frame");
-  const body = calls.find((call) => call[1].includes("__donnerPresentationTimeline"));
-  assert.ok(body, "the timeline sample must be published by the queue-stats call");
-  assert.match(body[1], /__donnerPresentationQueueStats/);
-  const publish = new Function(
+  assert.match(calls[0][1], /__donnerPresentationTimeline/);
+  assert.match(calls[0][1], /__donnerPendingPresentationStats/);
+  assert.match(calls[1][1], /__donnerPresentationQueueStats/);
+  const [stage, publish] = calls.map((call) => new Function(
     "window",
     "performance",
-    ...Array.from({ length: 15 }, (_, index) => `$${index}`),
-    body[1],
-  );
+    ...Array.from({ length: 16 }, (_, index) => "$" + index),
+    call[1],
+  ));
   const window = {};
-  const clock = { now: () => 12.34 };
+  const clock = { now: () => 12.34, timeOrigin: 1000 };
   for (let frame = 0; frame < 600; ++frame) {
-    publish(window, clock, 4, 9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 0, 1);
+    const previous = window.__donnerPresentationQueueStats;
+    stage(window, clock, 4, 9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 0, 1);
+    assert.equal(window.__donnerPresentationQueueStats, previous, "no partial frame");
+    publish(window, clock, 0, 0, 0, 2, 6, 1, 3, 8, 1011, 17, 1);
+    assert.equal(window.__donnerPresentationQueueStats.inputSealedAtMs, 11);
+    assert.equal(window.__donnerPresentationQueueStats.heldDragSubmissionDeferrals, 17);
+    assert.equal(window.__donnerPresentationQueueStats.submissionLimit, 1);
   }
+  const record = (producer, admission) => {
+    stage(window, clock, 4, 9, 2, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 0, 1);
+    publish(window, clock, 0, 0, 0, producer, admission, 1, 3, 8, 1011, 17, 1);
+    return window.__donnerPresentationQueueStats.completedAtMs;
+  };
+  clock.now = () => 14;
+  assert.equal(record(2, 6), 12.34, "repeated polls preserve the completion time");
+  assert.equal(record(3, 7), 14, "a reused serial from a new producer is a new completion");
   assert.equal(window.__donnerPresentationTimeline.length, 512);
-  assert.deepEqual(window.__donnerPresentationTimeline.at(-1), [12.3, 1, 2, 3, 9, 5]);
+  assert.deepEqual(window.__donnerPresentationTimeline.at(-3), [12.3, 1, 2, 3, 9, 5]);
+  assert.deepEqual(window.__donnerPresentationTimeline.at(-1), [14, 1, 2, 3, 9, 5]);
 });
 
 test("worker acceptance requires the fresh render identity and no old presentation timestamp", () => {
@@ -946,7 +980,9 @@ test("worker acceptance requires the fresh render identity and no old presentati
     "performance", "$3 = false", "$4 = 0", "$5 = 0", "$6 = 0", "$7 = 0",
     body(timingPublisher[0]),
   );
-  const publishAccepted = new Function("window", "$0", "$1", "$2", body(acceptedPublisher[0]));
+  const publishAccepted = new Function(
+    "window", "$0", "$1", "$2", "$3", "$4", body(acceptedPublisher[0]),
+  );
   const count = Number(/kValueCount = (\d+)/.exec(timingPublisher[0])[1]);
   const heap = new Float64Array(count);
   const released = [];
@@ -999,11 +1035,15 @@ test("worker acceptance requires the fresh render identity and no old presentati
     stats.undoEntryCount,
   ], [11, 22, 33, 44, 0]);
   for (const stale of [[0, 22, 33], [11, 0, 33], [11, 22, 0]]) {
-    publishAccepted(window, ...stale);
+    publishAccepted(window, ...stale, 42, stats.captureId);
     assert.equal(stats.acceptedForPresentation, false, `stale result ${stale} must be ignored`);
   }
-  publishAccepted(window, 11, 22, 33);
+  publishAccepted(window, 11, 22, 33, 42, stats.captureId + 1);
+  assert.equal(stats.acceptedForPresentation, false, "a different same-version capture is stale");
+  assert.equal(stats.activeCaptureId, undefined);
+  publishAccepted(window, 11, 22, 33, 42, stats.captureId);
   assert.equal(stats.acceptedForPresentation, true);
+  assert.equal(stats.activeCaptureId, 42, "infill reports the retained active capture");
   assert.equal(stats.presentedAtMs, undefined, "admission must not manufacture a presentation");
 });
 
@@ -1843,6 +1883,7 @@ test("the owner stats reader reads each dispatch phase from its own slot", () =>
     canvasFrames: stats.canvasFrames,
     receivedDuringCanvasFrame: stats.receivedDuringCanvasFrame,
     preFrameDispatches: stats.preFrameDispatches,
+    completionProgressCallbacks: stats.completionProgressCallbacks,
   }, {
     deliveryMs: microseconds("kDeliveryUs"),
     ownerQueueMs: microseconds("kOwnerQueueUs"),
@@ -1852,6 +1893,7 @@ test("the owner stats reader reads each dispatch phase from its own slot", () =>
     canvasFrames: slots.kCanvasFrames + 1,
     receivedDuringCanvasFrame: slots.kReceivedDuringCanvasFrame + 1,
     preFrameDispatches: slots.kPreFrameDispatches + 1,
+    completionProgressCallbacks: slots.kCompletionProgressCallbacks + 1,
   });
   const bucketBounds = gpuOwnerHeader.match(/kBrowserGpuOwnerStartLatencyBucketUpperUs = \{([^}]*)\}/)[1];
   const bucketCount = bucketBounds.split(",").length + 1;
@@ -1860,7 +1902,7 @@ test("the owner stats reader reads each dispatch phase from its own slot", () =>
     Array.from({ length: bucketCount }, (_, bucket) => slots.kStartLatencyBucketStart + bucket + 1),
   );
   assert.equal(slots.kStartLatencyBucketStart + bucketCount, slots.kCanvasFrameActiveUs);
-  assert.equal(slots.kPreFrameDispatches + 1, size, "every slot up to the last is read");
+  assert.equal(slots.kCompletionProgressCallbacks + 1, size, "every slot up to the last is read");
   assert.equal(stats.timingSaturated, false);
   heap[slots.kExecuteUs] = 4294967295;
   assert.equal(scope.__donnerReadGpuOwnerWaitStats().timingSaturated, true);

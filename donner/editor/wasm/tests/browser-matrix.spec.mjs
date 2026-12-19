@@ -2143,6 +2143,8 @@ async function sampleScriptedDrag({
   releasePoint,
   releaseZoom = 1.5,
   presentationOnlyHeldBurst = false,
+  staleEndpoint = false,
+  delayedStaleEndpoint = false,
 }) {
   const { kPresentationSamplePollMs, streamDragInputs } = await import("./drag-input-stream.mjs");
   let now = 1000;
@@ -2156,6 +2158,9 @@ async function sampleScriptedDrag({
     __donnerFrameLoopStats: { renderedFrames: 1, lastFrameAtMs: now },
     __donnerPresentationQueueStats: {
       completedSerial: 1,
+      admissionSequence: 1,
+      inputSealedAtMs: now,
+      currentProducer: true,
       completedAtMs: now,
       inputRepresented: true,
       mouseDown: false,
@@ -2179,6 +2184,9 @@ async function sampleScriptedDrag({
     }
     page.__donnerPresentationQueueStats = {
       completedSerial: page.__donnerPresentationQueueStats.completedSerial + 1,
+      admissionSequence: page.__donnerPresentationQueueStats.admissionSequence + 1,
+      inputSealedAtMs: now,
+      currentProducer: true,
       completedAtMs: now,
       inputRepresented,
       mouseDown,
@@ -2213,8 +2221,19 @@ async function sampleScriptedDrag({
             107,
           );
         }
+      } else if (event.type === "mousemove" && staleEndpoint) {
+        complete(pointer, false, true);
       } else if (event.type === "mouseup") {
         held = false;
+        if (delayedStaleEndpoint) {
+          // The prior frame is outstanding when the page reads its completed watermark.
+          const sealedAtMs = now - 1;
+          released = true;
+          schedule(() => {
+            complete(pointer, false, true);
+            page.__donnerPresentationQueueStats.inputSealedAtMs = sealedAtMs;
+          }, 20);
+        }
         if (releaseAfterMs !== null) {
           schedule(() => {
             released = true;
@@ -2414,6 +2433,15 @@ test("the drag sampler observes the drag until the one release stall guard", asy
   // Every held frame lags behind the pointer, so only the release frame completes any input. A
   // release frame 900 ms after the mouse up is slow but complete; a sampler that stopped observing
   // after 500 ms read it as no input completed.
+  const stale = await sampleScriptedDrag({
+    releaseFrameTimeoutMs: deadlineMs, releaseAfterMs: null, staleEndpoint: true,
+  });
+  assert.equal(stale.releaseFrame, null, "a matching pre-release frame is still stale");
+  const delayedStale = await sampleScriptedDrag({
+    releaseFrameTimeoutMs: deadlineMs, releaseAfterMs: null, delayedStaleEndpoint: true,
+  });
+  assert.equal(delayedStale.releaseFrame, null,
+    "a pre-release frame completing afterward cannot stand in for the release");
   const late = await sampleScriptedDrag({ releaseFrameTimeoutMs: deadlineMs, releaseAfterMs: 900 });
   assert.equal(completed(late), 60, "a slow but complete drag completes every input");
   assert.equal(late.releaseFrame?.completedAtMs, late.releasedAtMs + 900);
@@ -3260,6 +3288,27 @@ test("uncensoredDragInputLatencies penalizes dropped inputs instead of omitting 
   assert.match(spec, /"cold-press-and-drag"/);
 });
 
+test("a zoom observation never qualifies a pending presentation", async () => {
+  const { observedZoomFrameMs, zoomStepPresented } = await import("./drag-input-stream.mjs");
+  const prior = {
+    viewport: { zoom: 1 },
+    frameLoop: { renderedFrames: 10 },
+    presentation: { submittedSerial: 8 },
+  };
+  const current = {
+    viewport: { zoom: 2 },
+    frameLoop: { renderedFrames: 11, lastFrameAtMs: 124 },
+    input: { atMs: 100 },
+    presentation: { completedSerial: 7, viewportZoom: 1 },
+  };
+  assert.equal(observedZoomFrameMs(prior, current), 24);
+  assert.equal(zoomStepPresented(prior, current), false);
+  assert.equal(observedZoomFrameMs(prior, { ...current, viewport: prior.viewport }), undefined);
+  assert.equal(observedZoomFrameMs(prior, { ...current, frameLoop: prior.frameLoop }), undefined);
+  assert.equal(observedZoomFrameMs(prior, { ...current, input: { atMs: 125 } }), undefined);
+  assert.equal(observedZoomFrameMs(prior, { ...current, input: {} }), undefined);
+});
+
 test("zoomStepPresented handles cross-thread clock skew without accepting stale presentation", async () => {
   const { zoomStepPresented } = await import("./drag-input-stream.mjs");
   const prior = {
@@ -3323,6 +3372,77 @@ test("zoomStepPresented handles cross-thread clock skew without accepting stale 
     }),
     false,
   );
+});
+
+test("representedPresentationIdle waits for the current full input frame", async () => {
+  const { presentationWorkComplete, representedPresentationIdle } = await import("./drag-input-stream.mjs");
+  const interaction = {
+    pendingClick: false, workerBusy: false, renderRequestPending: false,
+    viewportSettlePending: false, dragging: false, pointerX: 320, pointerY: 240,
+  };
+  const obligation = {
+    completedSerial: 10, completedAtMs: 100, submittedSerial: 10,
+    framesInFlight: 0, oldestSerial: 0, frameId: 20, captureId: 4,
+    producerGeneration: 2, admissionSequence: 30, currentProducer: true,
+    documentGeneration: 7, frameVersion: 12, pointerX: 320, pointerY: 240,
+    mouseDown: false, inputRepresented: true, viewportZoom: 1.5,
+  };
+  const current = (presentation, state = interaction) => ({ interaction: state, presentation });
+
+  assert.equal(representedPresentationIdle({ interaction }, undefined), true,
+    "non-interactive idle has no represented-frame obligation");
+  assert.equal(representedPresentationIdle(current({
+    ...obligation, framesInFlight: 1, oldestSerial: 11, captureId: 3,
+    inputRepresented: false,
+  }), obligation), false, "an older completion cannot hide its in-flight replacement");
+  const pending = {
+    acceptedForPresentation: true, presentationProducerGeneration: 2,
+    presentationAdmissionSequence: 30, documentGeneration: 7, frameVersion: 12, captureId: 5,
+    activeCaptureId: 5,
+  };
+  assert.equal(representedPresentationIdle(
+    { ...current(obligation), worker: pending }, obligation,
+  ), false, "an empty queue can still owe a newly accepted worker capture");
+  const presented = { ...pending, resultFramePresented: true };
+  const replacement = { ...obligation, admissionSequence: 31, captureId: 5 };
+  assert.equal(presentationWorkComplete({ ...current(obligation), worker: presented }), false);
+  assert.equal(presentationWorkComplete({ ...current(replacement), worker: presented }), true);
+  const infill = { ...pending, activeCaptureId: 4 };
+  const retained = { ...obligation, admissionSequence: 31 };
+  assert.equal(presentationWorkComplete({ ...current(retained), worker: infill }), true,
+    "a completed frame with the retained tiles can include newer overview coverage");
+  assert.equal(presentationWorkComplete({ ...current(retained), worker: pending }), false,
+    "a newer detail capture is still owed even after a frame with the same document version");
+  assert.equal(presentationWorkComplete({
+    ...current({ ...replacement, inputRepresented: false }), worker: presented,
+  }), true, "the final release assertion must see a completed but unrepresented input");
+  assert.equal(representedPresentationIdle(current(obligation), obligation), true);
+  assert.equal(representedPresentationIdle(current({
+    ...obligation, frameId: 21, captureId: 5, admissionSequence: 31, frameVersion: 13,
+  }), obligation), true, "newer valid work may supersede the obligated capture");
+  assert.equal(representedPresentationIdle(current({
+    ...obligation, producerGeneration: 3, frameId: 1, captureId: 1, admissionSequence: 31,
+  }), obligation), true, "a current replacement producer may reset local identifiers");
+
+  for (const [name, changed] of [
+    ["unrepresented", { inputRepresented: false }], ["held", { mouseDown: true }],
+    ["old admission", { admissionSequence: 29 }], ["old frame", { frameId: 19 }],
+    ["old capture", { captureId: 3 }], ["stale producer", { currentProducer: false }],
+    ["wrong document", { documentGeneration: 8 }], ["old version", { frameVersion: 11 }],
+    ["wrong pointer", { pointerX: 319 }], ["wrong zoom", { viewportZoom: 1.6 }],
+    ["missing producer", { producerGeneration: undefined }], ["no zoom", { viewportZoom: NaN }],
+    ["missing sequence", { admissionSequence: undefined }], ["missing version", { frameVersion: undefined }],
+  ]) {
+    assert.equal(representedPresentationIdle(current({ ...obligation, ...changed }), obligation),
+      false, name);
+  }
+  for (const field of ["pendingClick", "workerBusy", "renderRequestPending",
+    "viewportSettlePending", "dragging"]) {
+    assert.equal(representedPresentationIdle(
+      current(obligation, { ...interaction, [field]: true }), obligation), false, field);
+  }
+  const spec = readFileSync(path.join(testDirectory, "browser-responsiveness.perf.ts"), "utf8");
+  assert.match(spec, /await waitForIdle\([\s\S]*?stream\.releaseFrame \?\? undefined,/);
 });
 
 test("settledClickPresented accepts idle follow-up frames and rejects pre-click or unselected state", async () => {

@@ -15,6 +15,39 @@ using ::testing::Eq;
 using ::testing::IsFalse;
 using ::testing::IsTrue;
 
+TEST(BrowserGpuCompletionRequestTest, CannotReplaceAnOutstandingLogicalDevice) {
+  BrowserGpuCompletionRequest request;
+  int posts = 0;
+  const auto notify = [&] {
+    ++posts;
+    return true;
+  };
+  EXPECT_THAT(request.request(0, notify), IsFalse());
+  EXPECT_THAT(request.request(8, notify), IsTrue());
+  EXPECT_THAT(request.request(8, notify), IsTrue());
+  EXPECT_THAT(request.request(9, notify), IsFalse());
+  EXPECT_THAT(posts, Eq(1));
+  EXPECT_THAT(request.pending(), IsTrue());
+  EXPECT_THAT(request.take(), Eq(8u));
+  EXPECT_THAT(request.pending(), IsFalse());
+  EXPECT_THAT(request.request(9, notify), IsTrue());
+  EXPECT_THAT(posts, Eq(2));
+  EXPECT_THAT(request.take(), Eq(9u));
+}
+
+TEST(BrowserGpuCompletionRequestTest, FailedPostAllowsImmediateRetryAndEarlyDelivery) {
+  BrowserGpuCompletionRequest request;
+  EXPECT_THAT(request.request(7, [] { return false; }), IsFalse());
+  EXPECT_THAT(request.pending(), IsFalse());
+  EXPECT_THAT(request.take(), Eq(0u));
+  const auto deliver = [&] {
+    EXPECT_THAT(request.take(), Eq(7u));
+    return true;
+  };
+  EXPECT_THAT(request.request(7, deliver), IsTrue());
+  EXPECT_THAT(request.pending(), IsFalse());
+}
+
 struct RecordedTask {
   std::size_t id = 0;
   double durationMs = 0.0;

@@ -930,6 +930,22 @@ public:
     return !pendingDestroys_.empty();
   }
 
+  /// Number of backend resources awaiting submission completion. Test accessor.
+  [[nodiscard]] std::size_t pendingDestroyCountForTesting() const {
+    const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);
+    return pendingDestroys_.size();
+  }
+
+  /// Number of backend resources awaiting one submission serial. Test accessor.
+  [[nodiscard]] std::size_t pendingDestroyCountForSerialForTesting(uint64_t serial) const {
+    const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);
+    std::size_t count = 0;
+    for (const PendingDestroy& pending : pendingDestroys_) {
+      count += pending.readySerial == serial ? 1 : 0;
+    }
+    return count;
+  }
+
   /// Serial assigned to the most recent submission (0 if none yet).
   uint64_t lastSubmittedSerial() const {
     const auto exclusiveUseScope = enterExclusiveUse("Device", __func__);

@@ -132,6 +132,7 @@ var LibraryDonnerGpu = {
     canvasContexts: null,
     completionProgressKicks: 0,
     completionProgressKickMs: 0,
+    completionProgressIntervalMs: 8,
     // Compiled pipelines of the browser device, by what they compile; see compilePipeline.
     pipelines: null,
     shaderSources: null,
@@ -263,7 +264,7 @@ var LibraryDonnerGpu = {
       5,
     ],
 
-    debugStatistics: function() {
+    debugStatistics: function(progressDevice) {
       var statistics = {
         "objects": 0,
         "textures": 0,
@@ -277,6 +278,9 @@ var LibraryDonnerGpu = {
         "surfacePresents": DonnerGpu.surfacePresents,
         "completionProgressKicks": DonnerGpu.completionProgressKicks,
         "completionProgressKickMs": DonnerGpu.completionProgressKickMs,
+        "completionProgressIntervalReady":
+          performance.now() - DonnerGpu.lastCompletionProgressAtMs
+            >= DonnerGpu.completionProgressIntervalMs,
         "pipelineCompiles": DonnerGpu.pipelineCompiles,
         "pipelineCompilesPending": DonnerGpu.pipelineCompilesInFlight
           + (DonnerGpu.compilesToStart === null ? 0 : DonnerGpu.compilesToStart.length),
@@ -284,6 +288,10 @@ var LibraryDonnerGpu = {
         "pipelineCompilesOnFirstUse": DonnerGpu.pipelineCompilesOnFirstUse,
       };
       DonnerGpu.logical.forEach(function(record) {
+        if (record.handle === progressDevice) {
+          statistics["pendingProgressQueries"] = record.pendingProgressQueries || 0;
+          statistics["pendingProgressKicks"] = record.pendingProgressKicks || 0;
+        }
         statistics["objects"] += record.objects.size;
         statistics["pendingSubmissions"] += record.pendingSubmissions || 0;
         record.objects.forEach(function(entry) {
@@ -353,8 +361,9 @@ var LibraryDonnerGpu = {
       ) {
         return;
       }
+      record.pendingProgressQueries = (record.pendingProgressQueries || 0) + 1;
       var now = performance.now();
-      if (now - DonnerGpu.lastCompletionProgressAtMs < 8) {
+      if (now - DonnerGpu.lastCompletionProgressAtMs < DonnerGpu.completionProgressIntervalMs) {
         return;
       }
       DonnerGpu.lastCompletionProgressAtMs = now;
@@ -363,6 +372,7 @@ var LibraryDonnerGpu = {
         DonnerGpu.completionProgressKicks += 1;
         try {
           DonnerGpu.queue.submit([]);
+          record.pendingProgressKicks = (record.pendingProgressKicks || 0) + 1;
         } finally {
           DonnerGpu.completionProgressKickMs += performance.now() - startedAt;
         }

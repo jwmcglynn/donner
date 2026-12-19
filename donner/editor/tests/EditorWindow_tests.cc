@@ -3830,6 +3830,65 @@ TEST(EditorWindowPolicyTest, SubmissionCompletionHasAFiniteDeadlineAndReleasesCo
   EXPECT_EQ(queue.completed().serial, 2u);
 }
 
+TEST(EditorWindowPolicyTest, HeldDragSubmissionLimitIsBrowserOnlyAndIncludesReleaseBacklog) {
+  using internal::PresentationSubmissionLimit;
+  EXPECT_THAT(PresentationSubmissionLimit(/*browserExperiment=*/false,
+                                          /*currentDrag=*/true,
+                                          /*heldSubmissionOutstanding=*/true),
+              testing::Eq(internal::kDefaultPresentationSubmissions));
+  EXPECT_THAT(PresentationSubmissionLimit(/*browserExperiment=*/true,
+                                          /*currentDrag=*/true,
+                                          /*heldSubmissionOutstanding=*/false),
+              testing::Eq(internal::kHeldDragPresentationSubmissions));
+  EXPECT_THAT(PresentationSubmissionLimit(/*browserExperiment=*/true,
+                                          /*currentDrag=*/false,
+                                          /*heldSubmissionOutstanding=*/true),
+              testing::Eq(internal::kHeldDragPresentationSubmissions))
+      << "A release waits for the outstanding held frame instead of queuing behind it";
+  EXPECT_THAT(PresentationSubmissionLimit(/*browserExperiment=*/true,
+                                          /*currentDrag=*/false,
+                                          /*heldSubmissionOutstanding=*/false),
+              testing::Eq(internal::kDefaultPresentationSubmissions));
+}
+
+TEST(EditorWindowPolicyTest, OneOutstandingHeldDragSubmitsOnlyTheNewestDeferredInput) {
+  using Queue = internal::PresentationSubmissionQueue;
+  Queue queue;
+  const auto now = Queue::Clock::time_point{};
+  queue.submitted(
+      {.serial = 1, .pointerX = 10, .mouseDown = true, .dragging = true, .submittedAt = now});
+  EXPECT_THAT(queue.hasHeldDragSubmission(), testing::IsTrue());
+  EXPECT_THAT(queue.observe(0, now, std::nullopt, {}, internal::kHeldDragPresentationSubmissions),
+              testing::Eq(Queue::Admission::Busy));
+
+  Queue::Fence newestHeld{
+      .serial = 2, .pointerX = 40, .mouseDown = true, .dragging = true, .submittedAt = now};
+  newestHeld.pointerX = 80;
+  EXPECT_THAT(queue.observe(1, now, std::nullopt, {}, internal::kHeldDragPresentationSubmissions),
+              testing::Eq(Queue::Admission::Ready));
+  queue.submitted(newestHeld);
+  EXPECT_THAT(queue.observe(2, now), testing::Eq(Queue::Admission::Ready));
+  EXPECT_THAT(queue.completed().pointerX, testing::Eq(80));
+
+  queue.submitted(
+      {.serial = 3, .pointerX = 80, .mouseDown = true, .dragging = true, .submittedAt = now});
+  EXPECT_THAT(queue.observe(2, now, std::nullopt, {}, internal::kHeldDragPresentationSubmissions),
+              testing::Eq(Queue::Admission::Busy));
+  Queue::Fence release{.serial = 4,
+                       .pointerX = 96,
+                       .mouseDown = false,
+                       .dragging = false,
+                       .inputRepresented = true,
+                       .submittedAt = now};
+  EXPECT_THAT(queue.observe(3, now, std::nullopt, {}, internal::kHeldDragPresentationSubmissions),
+              testing::Eq(Queue::Admission::Ready));
+  queue.submitted(release);
+  EXPECT_THAT(queue.observe(4, now), testing::Eq(Queue::Admission::Ready));
+  EXPECT_THAT(queue.completed().pointerX, testing::Eq(96));
+  EXPECT_THAT(queue.completed().mouseDown, testing::IsFalse());
+  EXPECT_THAT(queue.completed().inputRepresented, testing::IsTrue());
+}
+
 TEST(EditorWindowPolicyTest, AdmissionSequenceSurvivesDeviceSerialResetAndProducerReuse) {
   using Queue = internal::PresentationSubmissionQueue;
   Queue queue;
@@ -3943,12 +4002,13 @@ TEST(EditorWindowTest, StalePresentationCannotAdoptCurrentImGuiPointerIdentity) 
   window.setPresentationFrameIdentity(
       /*frameId=*/1, /*captureId=*/2, /*documentGeneration=*/3, /*frameVersion=*/4,
       /*pointerX=*/12.0, /*pointerY=*/34.0, /*mouseDown=*/true,
-      /*inputRepresented=*/false, /*viewportZoom=*/1.5);
+      /*dragging=*/true, /*inputRepresented=*/false, /*viewportZoom=*/1.5);
 
   const auto& stamp = window.presentationInputStampForTesting();
   EXPECT_DOUBLE_EQ(stamp.pointerX, 12.0);
   EXPECT_DOUBLE_EQ(stamp.pointerY, 34.0);
   EXPECT_TRUE(stamp.mouseDown);
+  EXPECT_THAT(stamp.dragging, testing::IsTrue());
   EXPECT_FALSE(stamp.inputRepresented);
 }
 
@@ -3973,7 +4033,7 @@ TEST(EditorWindowTest, DocumentAcknowledgmentWaitsForCompletedSubmission) {
         testing::Field("captureId", &Identity::captureId, testing::Eq(expected.captureId))));
   };
   window.setPresentationFrameIdentity(1, older.captureId, older.documentGeneration,
-                                      older.frameVersion, 0.0, 0.0, false, true, 1.0);
+                                      older.frameVersion, 0.0, 0.0, false, false, true, 1.0);
   window.beginFrame();
   window.endFrame();
   const std::uint64_t olderSerial = device.lastSubmittedSerial();
@@ -3983,7 +4043,7 @@ TEST(EditorWindowTest, DocumentAcknowledgmentWaitsForCompletedSubmission) {
   const std::uint64_t wakeBefore = window.presentedDocumentWakeSerialForTesting();
   window.requestWakeAfterPresentedDocument(result);
   window.setPresentationFrameIdentity(2, result.captureId, result.documentGeneration,
-                                      result.frameVersion, 0.0, 0.0, false, true, 1.0);
+                                      result.frameVersion, 0.0, 0.0, false, false, true, 1.0);
   window.beginFrame();
   window.endFrame();
   const std::uint64_t resultSerial = device.lastSubmittedSerial();
@@ -4016,7 +4076,7 @@ TEST(EditorWindowTest, FailedGpuCompletionRetiresWithoutDocumentAcknowledgment) 
     ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
     std::uint64_t completed = 0;
     window.setPresentationCompletionProbeForTesting([&] { return completed; });
-    window.setPresentationFrameIdentity(1, 11, 7, 1, 0.0, 0.0, false, true, 1.0);
+    window.setPresentationFrameIdentity(1, 11, 7, 1, 0.0, 0.0, false, false, true, 1.0);
     window.requestWakeAfterPresentedDocument({7, 1, 11});
     const std::uint64_t wakeBefore = window.presentedDocumentWakeSerialForTesting();
     window.beginFrame();

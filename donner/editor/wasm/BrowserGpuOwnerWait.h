@@ -2,6 +2,7 @@
 /// @file
 /// Opt-in browser fixture that arranges a real GPU request during an application-owner wait.
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -43,4 +44,35 @@ bool StartGpuOwnerDispatchProbeForTesting(
 
 /// @return The dispatch probe's progress.
 OwnerDispatchProbeProgress ReadGpuOwnerDispatchProbeForTesting();
+
+/// Result of one nonblocking completion-progress request from a detached client.
+struct OwnerCompletionProgressProbeResult {
+  bool running;               ///< Whether the detached client still owns the device.
+  bool clientReturned;        ///< Whether production polling returned on the client.
+  std::uint64_t deviceId;     ///< Logical device used for submission, polling, and retirement.
+  std::uint64_t submitted;    ///< Real submission serial created for the pending control.
+  std::uint64_t completed;    ///< Most recent published completion observed by an owner poll.
+  std::size_t pendingBefore;  ///< Pending destroys before the controlled submission.
+  std::size_t pendingAfter;   ///< Pending destroys at the latest owner observation.
+  std::size_t pendingForSubmission;     ///< Pending destroys tied to \ref submitted.
+  std::uint32_t synchronousDispatches;  ///< Client synchronous owner dispatches during the poll.
+  std::uint32_t progressRequests;       ///< Nonblocking requests from this client poll only.
+};
+
+/// Starts one detached client production poll and returns immediately.
+/// @param ownerDevice Live owner device whose physical browser queue the probe device shares.
+/// @param submitPendingWork Whether to submit real work and retire its target before polling.
+/// @return False while an earlier completion-progress probe is still running.
+bool StartGpuOwnerCompletionProgressProbeForTesting(
+    const std::shared_ptr<gpu::browser::BrowserDevice>& ownerDevice, bool submitPendingWork);
+
+/// Poll the probe's device on its owner, updating completion and retirement state.
+/// @return False while the client still uses the device or no probe exists.
+bool PollGpuOwnerCompletionProgressProbeForTesting();
+
+/// Drop owner-held probe state after the client returns; a running probe remains retained.
+void ClearGpuOwnerCompletionProgressProbeForTesting();
+
+/// @return Current or last completion-progress probe result.
+OwnerCompletionProgressProbeResult ReadGpuOwnerCompletionProgressProbeForTesting();
 }  // namespace donner::editor::wasm

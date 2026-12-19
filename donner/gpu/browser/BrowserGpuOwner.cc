@@ -22,6 +22,8 @@
 #include <pthread.h>
 #endif
 
+extern "C" double donner_gpu_completed_serial(unsigned int device);
+
 namespace donner::gpu::browser {
 namespace {
 #ifdef __EMSCRIPTEN_PTHREADS__
@@ -77,7 +79,8 @@ constexpr std::size_t kCanvasFrameActiveUs = 56;
 constexpr std::size_t kCanvasFrames = 57;
 constexpr std::size_t kReceivedDuringCanvasFrame = 58;
 constexpr std::size_t kPreFrameDispatches = 59;
-std::array<std::atomic<uint32_t>, 60> gOwnerWaitStats{};
+constexpr std::size_t kCompletionProgressCallbacks = 60;
+std::array<std::atomic<uint32_t>, 61> gOwnerWaitStats{};
 static_assert(kBufferWriteSizeBucketStart + 7 == kBufferWrite256);
 static_assert(kStartLatencyBucketStart + kBrowserGpuOwnerStartLatencyBucketUpperUs.size() + 1 ==
               kCanvasFrameActiveUs);
@@ -85,10 +88,13 @@ static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t));
 static_assert(std::atomic<uint32_t>::is_always_lock_free);
 thread_local bool gProcessingOwnerWait = false;
 thread_local uint32_t gRequestedByThisThread = 0;
+thread_local uint32_t gProgressByThisThread = 0;
 // The queue outlives SDK notification messages, including those pending at owner shutdown.
 em_proxying_queue* gNotificationQueue = nullptr;
 BrowserGpuOwnerInlineBudget gDispatch;
 double gCanvasFrameStartedMs = 0.0;
+BrowserGpuCompletionRequest gCompletionProgress;
+BrowserGpuTask gCompletionProgressTask;
 
 // clang-format off
 EM_JS(void, ScheduleGpuPulse, (), {
@@ -237,16 +243,9 @@ void Invoke(void* context) {
   request.complete.store(1, std::memory_order_release);
 }
 
-void EnqueueRequest(void* context) {
-  auto& request = *static_cast<OwnerRequest*>(context);
-  request.receivedMs = emscripten_get_now();
-  if (gDispatch.canvasFrameActive()) {
-    gOwnerWaitStats[kReceivedDuringCanvasFrame].fetch_add(1, std::memory_order_relaxed);
-  }
-  request.task.callback = &Invoke;
-  request.task.context = &request;
+void EnqueueOwnerTask(BrowserGpuTask& task) {
   const BrowserGpuOwnerInlineBudget::EnqueueResult result =
-      gDispatch.enqueue(request.task, &emscripten_get_now, &ScheduleGpuPulse);
+      gDispatch.enqueue(task, &emscripten_get_now, &ScheduleGpuPulse);
   if (result.ranInline) {
     RecordBatchStats(BrowserGpuOwnerInlineBudget::BatchResult{.count = result.count,
                                                               .elapsedMs = result.elapsedMs});
@@ -255,6 +254,36 @@ void EnqueueRequest(void* context) {
     RecordMaximum(kMaximumInlineCallbackUs, result.elapsedMs * 1000.0);
     RecordMaximum(kMaximumInlineEpochCalls, static_cast<double>(result.epochCalls));
   }
+}
+
+void EnqueueRequest(void* context) {
+  auto& request = *static_cast<OwnerRequest*>(context);
+  request.receivedMs = emscripten_get_now();
+  if (gDispatch.canvasFrameActive()) {
+    gOwnerWaitStats[kReceivedDuringCanvasFrame].fetch_add(1, std::memory_order_relaxed);
+  }
+  request.task.callback = &Invoke;
+  request.task.context = &request;
+  EnqueueOwnerTask(request.task);
+}
+
+void RunCompletionProgress(void*) {
+  const std::uint32_t logicalDevice = gCompletionProgress.take();
+  if (logicalDevice == 0 || gStopped.load(std::memory_order_acquire)) {
+    return;
+  }
+  (void)donner_gpu_completed_serial(logicalDevice);
+  RecordBrowserGpuOwnerCompletionProgress();
+}
+
+void EnqueueCompletionProgress(void*) {
+  if (gStopped.load(std::memory_order_acquire)) {
+    (void)gCompletionProgress.take();
+    return;
+  }
+  gCompletionProgressTask.callback = &RunCompletionProgress;
+  gCompletionProgressTask.context = nullptr;
+  EnqueueOwnerTask(gCompletionProgressTask);
 }
 #endif
 }  // namespace
@@ -374,6 +403,7 @@ void RegisterBrowserGpuOwner() {
       'canvasFrames': Atomics.load(HEAPU32, index + 57),
       'receivedDuringCanvasFrame': Atomics.load(HEAPU32, index + 58),
       'preFrameDispatches': Atomics.load(HEAPU32, index + 59),
+      'completionProgressCallbacks': Atomics.load(HEAPU32, index + 60),
       'timingSaturated': [10, 11, 20, 44, 45, 46, 47, 56].some(
           (offset) => Atomics.load(HEAPU32, index + offset) === 4294967295),
     });
@@ -400,6 +430,41 @@ void RecordBrowserBufferWriteSize([[maybe_unused]] std::size_t bytes) {
     gOwnerWaitStats[kBufferWrite448].fetch_add(1, std::memory_order_relaxed);
   }
   AddSaturatingCounter(kBufferWriteBytes, static_cast<double>(bytes));
+#endif
+}
+
+void RecordBrowserGpuOwnerCompletionProgress() {
+#ifdef __EMSCRIPTEN_PTHREADS__
+  gOwnerWaitStats[kCompletionProgressCallbacks].fetch_add(1, std::memory_order_relaxed);
+#endif
+}
+
+bool RequestBrowserGpuOwnerCompletionProgress([[maybe_unused]] std::uint32_t logicalDevice) {
+#ifdef __EMSCRIPTEN_PTHREADS__
+  if (logicalDevice == 0 || gStopped.load(std::memory_order_acquire)) {
+    return false;
+  }
+  const pthread_t owner = gOwner.load(std::memory_order_acquire);
+  if (!owner || pthread_equal(owner, pthread_self())) {
+    return false;
+  }
+  const bool accepted = gCompletionProgress.request(logicalDevice, [owner] {
+    return emscripten_proxy_async(gNotificationQueue, owner, &EnqueueCompletionProgress, nullptr);
+  });
+  if (accepted) {
+    ++gProgressByThisThread;
+  }
+  return accepted;
+#else
+  return false;
+#endif
+}
+
+bool BrowserGpuOwnerCompletionProgressPendingForTesting() {
+#ifdef __EMSCRIPTEN_PTHREADS__
+  return gCompletionProgress.pending();
+#else
+  return false;
 #endif
 }
 
@@ -461,9 +526,11 @@ void ProcessBrowserGpuOwnerWait() {
 
 void ProcessBrowserGpuOwnerBeforeFrame() {
 #ifdef __EMSCRIPTEN_PTHREADS__
+  const bool synchronousRequestPending =
+      gOwnerWaitStats[kRequested].load(std::memory_order_relaxed) !=
+      gOwnerWaitStats[kFinished].load(std::memory_order_relaxed);
   if (!IsBrowserGpuOwnerThread() || gDispatch.processingBatch() || gDispatch.canvasFrameActive() ||
-      gOwnerWaitStats[kRequested].load(std::memory_order_relaxed) ==
-          gOwnerWaitStats[kFinished].load(std::memory_order_relaxed)) {
+      (gDispatch.empty() && !synchronousRequestPending && !gCompletionProgress.pending())) {
     return;
   }
   // Pull already-posted SDK notifications into the FIFO before entering the canvas scope.
@@ -480,6 +547,14 @@ void ProcessBrowserGpuOwnerBeforeFrame() {
 bool IsBrowserGpuOwnerDispatchActive() {
 #ifdef __EMSCRIPTEN_PTHREADS__
   return IsBrowserGpuOwnerThread() && gDispatch.processingBatch();
+#else
+  return false;
+#endif
+}
+
+bool IsBrowserGpuOwnerCanvasFrameActive() {
+#ifdef __EMSCRIPTEN_PTHREADS__
+  return IsBrowserGpuOwnerThread() && gDispatch.canvasFrameActive();
 #else
   return false;
 #endif
@@ -512,11 +587,18 @@ void StopBrowserGpuOwner() {
   if (!IsBrowserGpuOwnerThread()) {
     FatalAbort("gpu-owner.stop-off-owner", {{"stopped", gStopped.load()}});
   }
+  // Clients have joined, but their last nonblocking poll can still be queued. Drain that
+  // single notification with the normal guards before closing the owner pulse ports.
+  if (gCompletionProgress.pending()) {
+    ProcessBrowserGpuOwnerBeforeFrame();
+  }
   if (gDispatch.processingBatch() || gDispatch.canvasFrameActive() || !gDispatch.empty() ||
+      gCompletionProgress.pending() ||
       gOwnerWaitStats[kRequested].load() != gOwnerWaitStats[kFinished].load()) {
     FatalAbort("gpu-owner.stop", {{"processingBatch", gDispatch.processingBatch()},
                                   {"canvasFrameActive", gDispatch.canvasFrameActive()},
                                   {"readyEmpty", gDispatch.empty()},
+                                  {"completionProgressPending", gCompletionProgress.pending()},
                                   {"requested", gOwnerWaitStats[kRequested].load()},
                                   {"finished", gOwnerWaitStats[kFinished].load()}});
   }
@@ -545,6 +627,7 @@ BrowserGpuOwnerDispatchTotals ReadBrowserGpuOwnerDispatchTotals() {
       .waitSliceTimeouts = read(kFutexTimeouts),
       .dispatchWaitUs = read(kTotalDispatchWaitUs),
       .requestedByCallingThread = gRequestedByThisThread,
+      .progressByCallingThread = gProgressByThisThread,
       .deliveryUs = read(kDeliveryUs),
       .ownerQueueUs = read(kOwnerQueueUs),
       .executeUs = read(kExecuteUs),

@@ -375,27 +375,54 @@ bool BrowserDevice::queryDeviceLost() const {
   return bridge_->isDeviceLost();
 }
 
-uint64_t BrowserDevice::queryCompletedSerial() const {
+bool BrowserDevice::claimCompletionProgress(ProgressClock::rep& previous,
+                                            ProgressClock::rep& claimed) const {
+  claimed = progressClock_().time_since_epoch().count();
+  previous = lastCompletionProgressTicks_.load(std::memory_order_relaxed);
+  const ProgressClock::rep interval =
+      std::chrono::duration_cast<ProgressClock::duration>(kCompletionProgressInterval).count();
+  if (previous != kNeverAskedForProgress && claimed - previous < interval) {
+    return false;
+  }
+  return lastCompletionProgressTicks_.compare_exchange_strong(previous, claimed,
+                                                              std::memory_order_relaxed);
+}
+
+uint64_t BrowserDevice::queryCompletedSerial(bool requestProgress) const {
   if (publishing_ && bridge_->publishedState().status.load(std::memory_order_acquire) !=
                          BrowserPublishedState::kUnpublished) {
     const uint64_t published =
         bridge_->publishedState().completedSerial.load(std::memory_order_acquire);
-    if (published >= lastSubmittedSerial()) {
+    if (!requestProgress || published >= lastSubmittedSerial()) {
       return published;
     }
-    // Claim this interval's browser call; a caller that loses the claim to another thread, or
-    // asks inside the interval, reads the published serial instead.
-    const ProgressClock::rep now = progressClock_().time_since_epoch().count();
-    ProgressClock::rep last = lastCompletionProgressTicks_.load(std::memory_order_relaxed);
-    const ProgressClock::rep interval =
-        std::chrono::duration_cast<ProgressClock::duration>(kCompletionProgressInterval).count();
-    if ((last != kNeverAskedForProgress && now - last < interval) ||
-        !lastCompletionProgressTicks_.compare_exchange_strong(last, now,
-                                                              std::memory_order_relaxed)) {
+    ProgressClock::rep previous = 0;
+    ProgressClock::rep claimed = 0;
+    if (!claimCompletionProgress(previous, claimed)) {
       return published;
     }
+    return std::max(published, bridge_->completedSerial());
   }
   return bridge_->completedSerial();
+}
+
+void BrowserDevice::requestCompletionProgressWithoutBlocking() const {
+  if (!publishing_ ||
+      bridge_->publishedState().status.load(std::memory_order_acquire) !=
+          BrowserPublishedState::kLive ||
+      bridge_->publishedState().completedSerial.load(std::memory_order_acquire) >=
+          lastSubmittedSerial()) {
+    return;
+  }
+  ProgressClock::rep previous = 0;
+  ProgressClock::rep claimed = 0;
+  if (!claimCompletionProgress(previous, claimed)) {
+    return;
+  }
+  if (!bridge_->requestCompletionProgress()) {
+    (void)lastCompletionProgressTicks_.compare_exchange_strong(claimed, previous,
+                                                               std::memory_order_relaxed);
+  }
 }
 
 bool BrowserDevice::observeBrowserLoss() const {
@@ -445,6 +472,10 @@ uint64_t BrowserDevice::completedSerial() const {
   return queryCompletedSerial();
 }
 
+void BrowserDevice::onPollBackend() {
+  requestCompletionProgressWithoutBlocking();
+}
+
 bool BrowserDevice::isDeviceLost() const {
   return observeBrowserLoss();
 }
@@ -475,7 +506,7 @@ bool BrowserDevice::onWaitForSerial(uint64_t serial, double timeoutSeconds) {
     if (observeBrowserLoss()) {
       return false;
     }
-    if (queryCompletedSerial() >= serial) {
+    if (queryCompletedSerial(/*requestProgress=*/true) >= serial) {
       return true;
     }
     if (std::chrono::steady_clock::now() >= deadline) {

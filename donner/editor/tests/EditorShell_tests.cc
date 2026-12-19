@@ -3661,6 +3661,7 @@ TEST(EditorShellTest, CpuAdoptionDoesNotStartPreviewsBeforeForegroundPresentatio
                                       oldPresentation->frameVersion,
                                       /*pointerX=*/0.0, /*pointerY=*/0.0,
                                       /*mouseDown=*/false,
+                                      /*dragging=*/false,
                                       /*inputRepresented=*/true, /*viewportZoom=*/1.0);
   window.beginFrame();
   window.endFrame();

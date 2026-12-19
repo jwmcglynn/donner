@@ -3551,6 +3551,179 @@ test("GPU dispatch progresses while owner pulses are delayed", async ({ page }) 
   expect(failures).toEqual([]);
 });
 
+test("crossing completion progress retires real pending work without waiting", async ({ page }) => {
+  const failures = await openEditor(page, "owner-wait-probe");
+  const owner = await Promise.any(
+    page.workers().map(async (worker) => {
+      const state = await boundFailureDiagnostic(worker.evaluate(() => {
+        const scope = globalThis as typeof globalThis & {
+          __donnerGpuOwner?: boolean;
+        };
+        return scope.__donnerGpuOwner ?? false;
+      }));
+      if (!state) throw new Error("GPU owner did not answer the bounded probe");
+      return { worker };
+    }),
+  );
+  type ProgressProbe = {
+    running: boolean;
+    clientReturned: boolean;
+    deviceId: number;
+    submitted: number;
+    completed: number;
+    pendingBefore: number;
+    pendingAfter: number;
+    pendingForSubmission: number;
+    synchronousDispatches: number;
+    progressRequests: number;
+  };
+  const readProbe = () => owner.worker.evaluate(() => {
+    const scope = globalThis as typeof globalThis & {
+      __donnerReadGpuOwnerCompletionProgressProbe?: () => ProgressProbe;
+    };
+    return scope.__donnerReadGpuOwnerCompletionProgressProbe?.() ?? null;
+  });
+  // Install the hook disarmed. Only the synchronous submission made by this probe can
+  // acquire the hold. All other editor work must continue to retire on its normal schedule.
+  const holdsInstalled = await holdGpuCompletions(page, [owner.worker], false);
+  expect(holdsInstalled).toBe(1);
+  let released = false;
+  let pending: ProgressProbe | null = null;
+  try {
+    let submitted: number[] | undefined;
+    await expect.poll(async () => {
+      const result = await owner.worker.evaluate(() => {
+        const scope = globalThis as typeof globalThis & {
+          __donnerGpuOwnerCompletionProgressSlotIdle?: () => boolean;
+          __donnerReadGpuObjectStats?: () => {
+            pendingSubmissions?: number;
+            completionProgressIntervalReady?: boolean;
+          };
+          __donnerGpuCompletionHold?: GpuCompletionHold;
+          __donnerExerciseGpuOwnerCompletionProgress?: (submitWork: boolean) => boolean;
+          __donnerReadGpuTimeline?: () => Array<Array<string | number>>;
+        };
+        const gpu = scope.__donnerReadGpuObjectStats?.();
+        if (gpu?.pendingSubmissions !== 0 || !gpu.completionProgressIntervalReady ||
+            !scope.__donnerGpuOwnerCompletionProgressSlotIdle?.()) return null;
+        const hold = scope.__donnerGpuCompletionHold!;
+        hold.armed = true;
+        try {
+          if (!scope.__donnerExerciseGpuOwnerCompletionProgress?.(true)) {
+            throw new Error("the real pending-work completion probe could not start");
+          }
+          // The bridge appends the real submission synchronously on this worker. Capture
+          // that job here, before a later editor frame can add another queue entry.
+          const timeline = scope.__donnerReadGpuTimeline?.() ?? [];
+          const entry = timeline.reverse().find((item) => item[0] === "s");
+          if (!entry || entry[6] !== 0 || hold.calls !== 1) {
+            throw new Error("the controlled queue submission was not held");
+          }
+          return [Number(entry[1]), Number(entry[2])];
+        } finally {
+          hold.armed = false;
+        }
+      });
+      if (result) submitted = result;
+      return result !== null;
+    }, {
+      message: "start the probe on a quiescent shared queue",
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toBe(true);
+    expect(submitted?.[0]).toBeGreaterThan(0);
+    await expect.poll(async () => {
+      const probe = await readProbe();
+      if (probe?.clientReturned) pending = probe;
+      return probe?.clientReturned === true && probe.running === false;
+    }, {
+      message: "production pollCompletionOnce must return on the client while completion is held",
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toBe(true);
+    expect(pending).not.toBeNull();
+    expect(pending!.deviceId).toBeGreaterThan(0);
+    expect(pending!.submitted).toBeGreaterThan(pending!.completed);
+    expect(pending!.pendingAfter).toBeGreaterThan(pending!.pendingBefore);
+    expect(pending!.pendingForSubmission).toBeGreaterThan(0);
+    expect(pending!.synchronousDispatches).toBe(0);
+    expect(pending!.progressRequests, "the client must request progress while pending").toBe(1);
+    expect(pending!.submitted).toBe(submitted![1]);
+    // The queue is shared. A process-wide counter also counts preview, compositing and
+    // presentation work. Require the single owner query on this specific logical device.
+    await expect.poll(() => owner.worker.evaluate((handle) => {
+      const scope = globalThis as typeof globalThis & {
+        __donnerReadGpuObjectStats?: (device: number) => {
+          pendingProgressQueries?: number;
+          pendingProgressKicks?: number;
+        };
+      };
+      const stats = scope.__donnerReadGpuObjectStats?.(handle);
+      return [stats?.pendingProgressQueries, stats?.pendingProgressKicks];
+    }, submitted![0]), {
+      message: "deliver the client's pending query and kick the shared queue on its behalf",
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toEqual([1, 1]);
+    const heldCalls = (await readGpuCompletionHolds(page, [owner.worker])).reduce(
+      (sum, hold) => sum + hold.calls,
+      0,
+    );
+    expect(heldCalls, "the controlled submission must have a genuinely held completion")
+      .toBeGreaterThan(0);
+
+    await releaseGpuCompletions(page, [owner.worker]);
+    released = true;
+    await expect.poll(() => owner.worker.evaluate((expectedDeviceId) => {
+      const scope = globalThis as typeof globalThis & {
+        __donnerPollGpuOwnerCompletionProgressProbe?: () => boolean;
+        __donnerReadGpuOwnerCompletionProgressProbe?: () => ProgressProbe;
+      };
+      scope.__donnerPollGpuOwnerCompletionProgressProbe?.();
+      const probe = scope.__donnerReadGpuOwnerCompletionProgressProbe?.();
+      return probe ? {
+        sameDevice: probe.deviceId === expectedDeviceId,
+        completed: probe.completed >= probe.submitted,
+        retired: probe.pendingForSubmission === 0,
+      } : null;
+    }, pending!.deviceId), {
+      message: "the same device must publish completion and retire the controlled resources",
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toEqual({ sameDevice: true, completed: true, retired: true });
+
+    const idleStarted = await boundFailureDiagnostic(owner.worker.evaluate(() => {
+      const scope = globalThis as typeof globalThis & {
+        __donnerExerciseGpuOwnerCompletionProgress?: (submitWork: boolean) => boolean;
+      };
+      return scope.__donnerExerciseGpuOwnerCompletionProgress?.(false) ?? false;
+    }));
+    expect(idleStarted, "the idle production-poll control must start").toBe(true);
+    await expect.poll(readProbe, {
+      message: "the idle production poll must return",
+      timeout: kStallGuardMs,
+      intervals: [8, 16, 25, 50],
+    }).toEqual(expect.objectContaining({ running: false, clientReturned: true }));
+    const idle = await readProbe();
+    expect(idle?.submitted).toBe(idle?.completed);
+    expect(idle?.pendingAfter).toBe(idle?.pendingBefore);
+    expect(idle?.pendingForSubmission).toBe(0);
+    expect(idle?.synchronousDispatches).toBe(0);
+    // Other editor work can still complete on this physical queue. Measure the idle
+    // producer's own requests so a separate client's pulse cannot stand in for this one.
+    expect(idle?.progressRequests, "the idle client must not ask for a queue kick").toBe(0);
+  } finally {
+    if (!released) await releaseGpuCompletions(page, [owner.worker]);
+    await boundFailureDiagnostic(owner.worker.evaluate(() => {
+      const scope = globalThis as typeof globalThis & {
+        __donnerClearGpuOwnerCompletionProgressProbe?: () => void;
+      };
+      scope.__donnerClearGpuOwnerCompletionProgressProbe?.();
+    }));
+  }
+  expect(failures).toEqual([]);
+});
+
 async function captureRasterDispatchFailure(page: Page): Promise<void> {
   const owners = await Promise.all(
     page.workers().map(async (worker, index) => ({
@@ -5511,18 +5684,21 @@ const kAdmissionTimeoutGuardMs = 15_000 + kStallGuardMs;
 
 interface GpuCompletionHold {
   installed: boolean;
+  armed: boolean;
   calls: number;
   released: boolean;
 }
 
-// Holds every GPU queue completion in every editor worker until \ref releaseGpuCompletions, as a
+// Holds GPU queue completions in the selected workers (all by default) until \ref releaseGpuCompletions, as a
 // browser whose GPU process stops answering does: the work may finish, but no completion callback
 // reaches the editor until the hold ends.
-async function holdGpuCompletions(page: Page): Promise<number> {
+async function holdGpuCompletions(
+  page: Page, workers: Worker[] = page.workers(), initiallyArmed = true,
+): Promise<number> {
   const installed = await Promise.all(
-    page.workers().map((worker) =>
+    workers.map((worker) =>
       boundFailureDiagnostic(
-        worker.evaluate(() => {
+        worker.evaluate((armed) => {
           if (typeof GPUQueue === "undefined") {
             return false;
           }
@@ -5535,10 +5711,10 @@ async function holdGpuCompletions(page: Page): Promise<number> {
           const hold = new Promise<void>((resolve) => {
             release = resolve;
           });
-          const state: GpuCompletionHold = { installed: true, calls: 0, released: false };
+          const state: GpuCompletionHold = { installed: true, armed, calls: 0, released: false };
           const held = function(this: GPUQueue) {
             const completion = original.call(this);
-            if (state.released) {
+            if (!state.armed || state.released) {
               return completion;
             }
             ++state.calls;
@@ -5558,7 +5734,7 @@ async function holdGpuCompletions(page: Page): Promise<number> {
           scope.__donnerReleaseGpuCompletions = restore;
           GPUQueue.prototype.onSubmittedWorkDone = held;
           return true;
-        }),
+        }, initiallyArmed),
         kStallGuardMs,
       )
     ),
@@ -5566,9 +5742,9 @@ async function holdGpuCompletions(page: Page): Promise<number> {
   return installed.filter((value) => value === true).length;
 }
 
-async function readGpuCompletionHolds(page: Page): Promise<GpuCompletionHold[]> {
+async function readGpuCompletionHolds(page: Page, workers: Worker[] = page.workers()): Promise<GpuCompletionHold[]> {
   const holds = await Promise.all(
-    page.workers().map((worker) =>
+    workers.map((worker) =>
       boundFailureDiagnostic(
         worker.evaluate(() =>
           (globalThis as typeof globalThis & { __donnerGpuCompletionHold?: GpuCompletionHold })
@@ -5580,9 +5756,9 @@ async function readGpuCompletionHolds(page: Page): Promise<GpuCompletionHold[]> 
   return holds.filter((hold): hold is GpuCompletionHold => hold !== null);
 }
 
-async function releaseGpuCompletions(page: Page): Promise<void> {
+async function releaseGpuCompletions(page: Page, workers: Worker[] = page.workers()): Promise<void> {
   await Promise.all(
-    page.workers().map((worker) =>
+    workers.map((worker) =>
       boundFailureDiagnostic(
         worker.evaluate(() =>
           (globalThis as typeof globalThis & { __donnerReleaseGpuCompletions?: () => void })
