@@ -215,6 +215,35 @@ public:
    */
   PaintEditResult setSelectedStopOffset(EditorApp& app, double offset);
 
+  /**
+   * Set the color of effective @p stop without changing stop selection.
+   *
+   * @param app Editor whose selection is edited.
+   * @param stop Effective stop description from \ref gradient.
+   * @param color New color.
+   */
+  PaintEditResult setStopColor(EditorApp& app, const GradientStopDescription& stop,
+                               css::RGBA color);
+
+  /**
+   * Set the opacity of effective @p stop without changing stop selection.
+   *
+   * @param app Editor whose selection is edited.
+   * @param stop Effective stop description from \ref gradient.
+   * @param opacity Opacity in [0, 1].
+   */
+  PaintEditResult setStopOpacity(EditorApp& app, const GradientStopDescription& stop,
+                                 double opacity);
+
+  /**
+   * Move effective @p stop, following it only when it is still selected.
+   *
+   * @param app Editor whose selection is edited.
+   * @param stop Effective stop description from \ref gradient.
+   * @param offset Offset in [0, 1].
+   */
+  PaintEditResult setStopOffset(EditorApp& app, const GradientStopDescription& stop, double offset);
+
   /// Reverse the stops; one undo step. Keeps the same stop selected.
   PaintEditResult reverse(EditorApp& app);
 
@@ -279,6 +308,14 @@ private:
     bool detached = false;  ///< Whether the pointer is pulled off the ramp.
   };
 
+  /// Prior stop identities and their indices after one queued edit flushes.
+  struct PendingStopRemap {
+    std::vector<std::uint64_t> priorIdentities;  ///< Logical identities before the edit.
+    /// Post-edit index of each prior identity; no value for a removed stop.
+    std::vector<std::optional<std::size_t>> currentIndices;
+    std::size_t currentStopCount = 0;  ///< Expected post-edit stop count.
+  };
+
   /// Forget a drag or continuous edit whose gesture ended elsewhere; end the drag of a stop that
   /// is gone. \p stopCount is the number of shown stops.
   void dropStaleGestures(EditorApp& app, std::size_t stopCount);
@@ -296,6 +333,27 @@ private:
   /// Index that stop \p index takes after moving to \p offset among the shown stops.
   [[nodiscard]] std::size_t indexAfterMove(std::size_t index, double offset) const;
 
+  /// Current index of effective @p stop, or no index after an unrelated gradient change.
+  [[nodiscard]] std::optional<std::size_t> stopIndex(const GradientStopDescription& stop) const;
+
+  /// Reconcile stop elements after a queued insertion copied or reordered the gradient.
+  void reconcileStopIdentities(bool selectionChanged);
+
+  /// Assign fresh identities to new stops and expose every identity on the current gradient.
+  void assignStopIdentities();
+
+  /// Carry queued stop identities through the just-applied popup edit.
+  void applyStopRemap(const PendingStopRemap& remap);
+
+  /// Identity stop remap for the gradient currently described by the popup.
+  [[nodiscard]] PendingStopRemap identityStopRemap() const;
+
+  /// Remap for moving stop @p index to @p offset.
+  [[nodiscard]] PendingStopRemap moveStopRemap(std::size_t index, double offset) const;
+
+  /// Retain @p remap only when @p result applied a gradient edit.
+  PaintEditResult retainStopRemap(PaintEditResult result, PendingStopRemap remap);
+
   SelectionPaintDescription description_;
   PaintProperty property_ = PaintProperty::Fill;
   std::optional<std::size_t> selectedStop_;
@@ -311,6 +369,14 @@ private:
   bool openedGesture_ = false;
   /// Selection the selected stop belongs to.
   std::vector<svg::SVGElement> shownSelection_;
+  /// Logical identities aligned with the currently described stops; bounded by their count.
+  std::vector<std::uint64_t> stopIdentities_;
+  /// DOM identities aligned with \ref stopIdentities_, detecting unrelated reconstruction.
+  std::vector<svg::SVGElement> stopElements_;
+  /// Monotonic source for nonzero logical stop identities.
+  std::uint64_t nextStopIdentity_ = 0;
+  /// Stop identities to reconcile after an applied edit's queued commands flush.
+  std::optional<PendingStopRemap> pendingStopRemap_;
 };
 
 }  // namespace donner::editor

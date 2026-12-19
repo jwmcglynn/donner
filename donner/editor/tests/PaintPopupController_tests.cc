@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
 #include <initializer_list>
 #include <string>
 #include <string_view>
@@ -363,6 +365,76 @@ TEST_F(PaintPopupControllerTest, PositionFieldReordersAndFollowsTheStop) {
   EXPECT_THAT(Offsets(stops()), Pointwise(DoubleNear(1e-6), {0.5, 0.75, 1.0}));
   EXPECT_THAT(popup_.selectedStop(), Optional(1u));
   EXPECT_EQ(stops()[1].color, kRed);
+}
+
+TEST_F(PaintPopupControllerTest, StopEditsKeepTheirCapturedStopAfterSelectionChanges) {
+  load(SharedThreeStopDocument());
+  select({"a"});
+  popup_.selectStop(2);
+  const GradientStopDescription capturedStop = stops()[2];
+
+  EXPECT_THAT(popup_.addStop(app_, 0.25), Eq(PaintEditResult::Applied));
+  frame();
+  ASSERT_THAT(popup_.selectedStop(), Optional(1u));
+  ASSERT_THAT(stops()[1].element, Optional(testing::_));
+  const svg::SVGElement newlySelectedStop = *stops()[1].element;
+
+  EXPECT_THAT(popup_.beginContinuousEdit(app_, "Edit captured stop"), testing::IsTrue());
+  EXPECT_THAT(popup_.setStopColor(app_, capturedStop, kGreen), Eq(PaintEditResult::Applied));
+  frame();
+  EXPECT_THAT(popup_.setStopOpacity(app_, capturedStop, 0.5), Eq(PaintEditResult::Applied));
+  frame();
+  EXPECT_THAT(popup_.setStopOffset(app_, capturedStop, 0.1), Eq(PaintEditResult::Applied));
+  frame();
+  popup_.endContinuousEdit(app_);
+  frame();
+
+  ASSERT_THAT(popup_.selectedStop(), Optional(2u));
+  EXPECT_THAT(stops()[*popup_.selectedStop()].element, Eq(newlySelectedStop));
+  const auto edited = std::find_if(stops().begin(), stops().end(), [](const auto& stop) {
+    return std::abs(stop.offset - 0.1) < 1e-6 && stop.color == kGreen &&
+           std::abs(stop.opacity - 0.5) < 1e-6;
+  });
+  ASSERT_THAT(edited, testing::Ne(stops().end()));
+  EXPECT_THAT(edited->offset, testing::DoubleNear(0.1, 1e-6));
+  EXPECT_THAT(edited->color, Eq(kGreen));
+  EXPECT_THAT(edited->opacity, testing::DoubleNear(0.5, 1e-6));
+  EXPECT_THAT(undoCount(), Eq(2u));
+}
+
+TEST_F(PaintPopupControllerTest, StopIdentitySurvivesReverseAndRemovalReconstruction) {
+  load(SharedThreeStopDocument());
+  select({"a"});
+  const GradientStopDescription originalFirst = stops().front();
+
+  EXPECT_THAT(popup_.reverse(app_), Eq(PaintEditResult::Applied));
+  frame();
+  EXPECT_THAT(popup_.setStopOpacity(app_, originalFirst, 0.4), Eq(PaintEditResult::Applied));
+  frame();
+  const auto reversed = std::find_if(stops().begin(), stops().end(), [](const auto& stop) {
+    return std::abs(stop.offset - 1.0) < 1e-6 && std::abs(stop.opacity - 0.4) < 1e-6;
+  });
+  ASSERT_THAT(reversed, testing::Ne(stops().end()));
+
+  const GradientStopDescription retained = stops().back();
+  EXPECT_THAT(popup_.removeStop(app_, 1), Eq(PaintEditResult::Applied));
+  frame();
+  EXPECT_THAT(popup_.setStopColor(app_, retained, kBlue), Eq(PaintEditResult::Applied));
+  frame();
+  const auto recolored = std::ranges::find_if(stops(), [](const auto& stop) {
+    return stop.color == kBlue && std::abs(stop.opacity - 0.4) < 1e-6;
+  });
+  EXPECT_THAT(recolored, testing::Ne(stops().end()));
+}
+
+TEST_F(PaintPopupControllerTest, UnrelatedStopReconstructionInvalidatesCapturedIdentity) {
+  load(SharedThreeStopDocument());
+  select({"a"});
+  const GradientStopDescription captured = stops().front();
+
+  EXPECT_THAT(ReverseGradient(app_, PaintProperty::Fill), Eq(PaintEditResult::Applied));
+  frame();
+  EXPECT_THAT(popup_.setStopColor(app_, captured, kGreen), Eq(PaintEditResult::InvalidRequest));
 }
 
 TEST_F(PaintPopupControllerTest, ReverseAngleSpreadAndFocalPoint) {

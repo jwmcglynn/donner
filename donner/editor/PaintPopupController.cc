@@ -78,6 +78,7 @@ std::string GradientRampPreviewSvg(std::span<const GradientStopDescription> stop
 }
 
 void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
+  const bool propertyChanged = property_ != property;
   property_ = property;
   description_ = DescribeSelectionPaint(app, property);
   const bool selectionChanged = app.selectedElements() != shownSelection_;
@@ -85,6 +86,7 @@ void PaintPopupController::refresh(EditorApp& app, PaintProperty property) {
     shownSelection_ = app.selectedElements();
     selectedStop_.reset();
   }
+  reconcileStopIdentities(selectionChanged || propertyChanged);
   const std::size_t stopCount = description_.gradient ? description_.gradient->stops.size() : 0u;
   if (selectedStop_.has_value() && *selectedStop_ >= stopCount) {
     selectedStop_.reset();
@@ -162,11 +164,13 @@ void PaintPopupController::selectStop(std::optional<std::size_t> index) {
 }
 
 PaintEditResult PaintPopupController::setPaintType(EditorApp& app, PaintKind kind) {
-  return SetPaintType(app, property_, kind);
+  PendingStopRemap remap = identityStopRemap();
+  return retainStopRemap(SetPaintType(app, property_, kind), std::move(remap));
 }
 
 PaintEditResult PaintPopupController::addStop(EditorApp& app, double offset) {
   const double clamped = std::clamp(offset, 0.0, 1.0);
+  PendingStopRemap remap = identityStopRemap();
   const PaintEditResult result =
       editGradient([&] { return AddGradientStop(app, property_, clamped); });
   if (result == PaintEditResult::Applied) {
@@ -175,6 +179,13 @@ PaintEditResult PaintPopupController::addStop(EditorApp& app, double offset) {
     selectedStop_ = static_cast<std::size_t>(std::count_if(
         stops.begin(), stops.end(),
         [clamped](const GradientStopDescription& stop) { return stop.offset <= clamped; }));
+    for (std::optional<std::size_t>& index : remap.currentIndices) {
+      if (index.has_value() && *index >= *selectedStop_) {
+        ++*index;
+      }
+    }
+    ++remap.currentStopCount;
+    pendingStopRemap_ = std::move(remap);
   }
   return result;
 }
@@ -211,11 +222,13 @@ PaintEditResult PaintPopupController::dragStop(EditorApp& app, double offset, bo
     return PaintEditResult::NoChange;
   }
   const double clamped = std::clamp(offset, 0.0, 1.0);
+  PendingStopRemap remap = moveStopRemap(drag_->index, clamped);
   const PaintEditResult result =
       editGradient([&] { return MoveGradientStop(app, property_, drag_->index, clamped); });
   if (result == PaintEditResult::Applied) {
     drag_->index = indexAfterMove(drag_->index, clamped);
     selectedStop_ = drag_->index;
+    pendingStopRemap_ = std::move(remap);
   }
   return result;
 }
@@ -236,9 +249,20 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
     if (openedGesture_) {
       app.relabelUndoGesture(std::string(kRemoveGradientStopLabel));
     }
+    PendingStopRemap remap = identityStopRemap();
+    if (drag.index < remap.currentIndices.size()) {
+      remap.currentIndices[drag.index].reset();
+      for (std::optional<std::size_t>& index : remap.currentIndices) {
+        if (index.has_value() && *index > drag.index) {
+          --*index;
+        }
+      }
+      --remap.currentStopCount;
+    }
     result = editGradient([&] { return RemoveGradientStop(app, property_, drag.index); });
     if (result == PaintEditResult::Applied) {
       selectedStop_.reset();
+      pendingStopRemap_ = std::move(remap);
     }
   }
   endOwnGesture(app);
@@ -246,10 +270,21 @@ PaintEditResult PaintPopupController::endStopDrag(EditorApp& app) {
 }
 
 PaintEditResult PaintPopupController::removeStop(EditorApp& app, std::size_t index) {
+  PendingStopRemap remap = identityStopRemap();
+  if (index < remap.currentIndices.size()) {
+    remap.currentIndices[index].reset();
+    for (std::optional<std::size_t>& current : remap.currentIndices) {
+      if (current.has_value() && *current > index) {
+        --*current;
+      }
+    }
+    --remap.currentStopCount;
+  }
   const PaintEditResult result =
       editGradient([&] { return RemoveGradientStop(app, property_, index); });
   if (result == PaintEditResult::Applied) {
     selectedStop_.reset();
+    pendingStopRemap_ = std::move(remap);
   }
   return result;
 }
@@ -286,36 +321,195 @@ PaintEditResult PaintPopupController::setSelectedStopColor(EditorApp& app, css::
   if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  return editGradient([&] { return SetGradientStopColor(app, property_, *selectedStop_, color); });
+  return setStopColor(app, description_.gradient->stops[*selectedStop_], color);
 }
 
 PaintEditResult PaintPopupController::setSelectedStopOpacity(EditorApp& app, double opacity) {
   if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  return editGradient(
-      [&] { return SetGradientStopOpacity(app, property_, *selectedStop_, opacity); });
+  return setStopOpacity(app, description_.gradient->stops[*selectedStop_], opacity);
 }
 
 PaintEditResult PaintPopupController::setSelectedStopOffset(EditorApp& app, double offset) {
   if (!selectedStop_.has_value()) {
     return PaintEditResult::InvalidRequest;
   }
-  const double clamped = std::clamp(offset, 0.0, 1.0);
+  return setStopOffset(app, description_.gradient->stops[*selectedStop_], offset);
+}
+
+PaintEditResult PaintPopupController::setStopColor(EditorApp& app,
+                                                   const GradientStopDescription& stop,
+                                                   css::RGBA color) {
+  const std::optional<std::size_t> index = stopIndex(stop);
+  if (!index.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  PendingStopRemap remap = identityStopRemap();
   const PaintEditResult result =
-      editGradient([&] { return MoveGradientStop(app, property_, *selectedStop_, clamped); });
+      editGradient([&] { return SetGradientStopColor(app, property_, *index, color); });
+  return retainStopRemap(result, std::move(remap));
+}
+
+PaintEditResult PaintPopupController::setStopOpacity(EditorApp& app,
+                                                     const GradientStopDescription& stop,
+                                                     double opacity) {
+  const std::optional<std::size_t> index = stopIndex(stop);
+  if (!index.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  PendingStopRemap remap = identityStopRemap();
+  const PaintEditResult result =
+      editGradient([&] { return SetGradientStopOpacity(app, property_, *index, opacity); });
+  return retainStopRemap(result, std::move(remap));
+}
+
+PaintEditResult PaintPopupController::setStopOffset(EditorApp& app,
+                                                    const GradientStopDescription& stop,
+                                                    double offset) {
+  const std::optional<std::size_t> index = stopIndex(stop);
+  if (!index.has_value()) {
+    return PaintEditResult::InvalidRequest;
+  }
+  const double clamped = std::clamp(offset, 0.0, 1.0);
+  PendingStopRemap remap = moveStopRemap(*index, clamped);
+  const PaintEditResult result =
+      editGradient([&] { return MoveGradientStop(app, property_, *index, clamped); });
   if (result == PaintEditResult::Applied) {
-    selectedStop_ = indexAfterMove(*selectedStop_, clamped);
+    if (selectedStop_ && *selectedStop_ < remap.currentIndices.size()) {
+      selectedStop_ = remap.currentIndices[*selectedStop_];
+    }
+    pendingStopRemap_ = std::move(remap);
+  }
+  return result;
+}
+
+std::optional<std::size_t> PaintPopupController::stopIndex(
+    const GradientStopDescription& stop) const {
+  if (!gradientEditable() || stop.editIdentity == 0) {
+    return std::nullopt;
+  }
+  const auto found = std::ranges::find(stopIdentities_, stop.editIdentity);
+  return found == stopIdentities_.end() ? std::nullopt
+                                        : std::optional<std::size_t>(static_cast<std::size_t>(
+                                              found - stopIdentities_.begin()));
+}
+
+void PaintPopupController::reconcileStopIdentities(bool selectionChanged) {
+  bool appliedRemap = false;
+  if (selectionChanged || !description_.gradient.has_value()) {
+    stopIdentities_.clear();
+    stopElements_.clear();
+    pendingStopRemap_.reset();
+  } else if (pendingStopRemap_) {
+    applyStopRemap(*pendingStopRemap_);
+    pendingStopRemap_.reset();
+    appliedRemap = true;
+  }
+  if (!description_.gradient.has_value()) {
+    return;
+  }
+  const std::size_t stopCount = description_.gradient->stops.size();
+  std::vector<svg::SVGElement> currentElements;
+  currentElements.reserve(stopCount);
+  for (const GradientStopDescription& stop : description_.gradient->stops) {
+    if (!stop.element.has_value()) {
+      stopIdentities_.clear();
+      stopElements_.clear();
+      return;
+    }
+    currentElements.push_back(*stop.element);
+  }
+  if (!appliedRemap && !stopElements_.empty() && stopElements_ != currentElements) {
+    stopIdentities_.clear();
+  }
+  assignStopIdentities();
+  stopElements_ = std::move(currentElements);
+}
+
+void PaintPopupController::assignStopIdentities() {
+  const std::size_t stopCount = description_.gradient->stops.size();
+  if (stopIdentities_.size() != stopCount) {
+    stopIdentities_.assign(stopCount, 0);
+  }
+  for (std::size_t i = 0; i < stopCount; ++i) {
+    if (stopIdentities_[i] == 0) {
+      stopIdentities_[i] = ++nextStopIdentity_;
+    }
+    description_.gradient->stops[i].editIdentity = stopIdentities_[i];
+  }
+}
+
+void PaintPopupController::applyStopRemap(const PendingStopRemap& remap) {
+  if (description_.gradient->stops.size() != remap.currentStopCount ||
+      remap.currentIndices.size() != remap.priorIdentities.size()) {
+    stopIdentities_.clear();
+    return;
+  }
+  std::vector<std::uint64_t> current(remap.currentStopCount, 0);
+  for (std::size_t i = 0; i < remap.priorIdentities.size(); ++i) {
+    if (!remap.currentIndices[i].has_value() || *remap.currentIndices[i] >= current.size()) {
+      continue;
+    }
+    current[*remap.currentIndices[i]] = remap.priorIdentities[i];
+  }
+  stopIdentities_ = std::move(current);
+}
+
+PaintPopupController::PendingStopRemap PaintPopupController::identityStopRemap() const {
+  PendingStopRemap remap;
+  if (!description_.gradient.has_value() ||
+      stopIdentities_.size() != description_.gradient->stops.size()) {
+    return remap;
+  }
+  remap.currentStopCount = stopIdentities_.size();
+  remap.priorIdentities = stopIdentities_;
+  remap.currentIndices.reserve(remap.currentStopCount);
+  for (std::size_t i = 0; i < remap.currentStopCount; ++i) {
+    remap.currentIndices.push_back(i);
+  }
+  return remap;
+}
+
+PaintPopupController::PendingStopRemap PaintPopupController::moveStopRemap(std::size_t index,
+                                                                           double offset) const {
+  PendingStopRemap remap = identityStopRemap();
+  if (index >= remap.currentIndices.size()) {
+    return remap;
+  }
+  const std::size_t movedIndex = indexAfterMove(index, offset);
+  for (std::size_t i = 0; i < remap.currentIndices.size(); ++i) {
+    if (i == index) {
+      remap.currentIndices[i] = movedIndex;
+    } else if (index < i && movedIndex >= i) {
+      --*remap.currentIndices[i];
+    } else if (index > i && movedIndex <= i) {
+      ++*remap.currentIndices[i];
+    }
+  }
+  return remap;
+}
+
+PaintEditResult PaintPopupController::retainStopRemap(PaintEditResult result,
+                                                      PendingStopRemap remap) {
+  if (result == PaintEditResult::Applied) {
+    pendingStopRemap_ = std::move(remap);
   }
   return result;
 }
 
 PaintEditResult PaintPopupController::reverse(EditorApp& app) {
+  PendingStopRemap remap = identityStopRemap();
+  for (std::optional<std::size_t>& index : remap.currentIndices) {
+    if (index.has_value()) {
+      *index = remap.currentStopCount - 1u - *index;
+    }
+  }
   const PaintEditResult result = editGradient([&] { return ReverseGradient(app, property_); });
   if (result == PaintEditResult::Applied && selectedStop_.has_value()) {
     selectedStop_ = description_.gradient->stops.size() - 1u - *selectedStop_;
   }
-  return result;
+  return retainStopRemap(result, std::move(remap));
 }
 
 std::optional<double> PaintPopupController::linearAngleDegrees() const {
@@ -339,12 +533,17 @@ PaintEditResult PaintPopupController::setLinearAngle(EditorApp& app, double degr
   const double halfLength = (end - start).length() * 0.5;
   const double radians = degrees * std::numbers::pi / 180.0;
   const Vector2d half(std::cos(radians) * halfLength, std::sin(radians) * halfLength);
-  return SetLinearGradientEndpoints(app, property_, middle - half, middle + half);
+  PendingStopRemap remap = identityStopRemap();
+  return retainStopRemap(SetLinearGradientEndpoints(app, property_, middle - half, middle + half),
+                         std::move(remap));
 }
 
 PaintEditResult PaintPopupController::setSpreadMethod(EditorApp& app,
                                                       svg::GradientSpreadMethod spreadMethod) {
-  return editGradient([&] { return SetGradientSpreadMethod(app, property_, spreadMethod); });
+  PendingStopRemap remap = identityStopRemap();
+  return retainStopRemap(
+      editGradient([&] { return SetGradientSpreadMethod(app, property_, spreadMethod); }),
+      std::move(remap));
 }
 
 PaintEditResult PaintPopupController::setRadialFocalPoint(EditorApp& app,
@@ -354,11 +553,13 @@ PaintEditResult PaintPopupController::setRadialFocalPoint(EditorApp& app,
   }
   RadialGradientGeometry geometry = *description_.gradient->radialGeometry;
   geometry.focal = focal;
-  return SetRadialGradientGeometry(app, property_, geometry);
+  PendingStopRemap remap = identityStopRemap();
+  return retainStopRemap(SetRadialGradientGeometry(app, property_, geometry), std::move(remap));
 }
 
 PaintEditResult PaintPopupController::makeLocalCopy(EditorApp& app) {
-  return MakeLocalGradientCopy(app, property_);
+  PendingStopRemap remap = identityStopRemap();
+  return retainStopRemap(MakeLocalGradientCopy(app, property_), std::move(remap));
 }
 
 bool PaintPopupController::editDefinition(EditorApp& app) {

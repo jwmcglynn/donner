@@ -16,6 +16,7 @@
 #include "donner/svg/SVGGradientElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGRadialGradientElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -249,35 +250,65 @@ private:
     return true;
   }
 
+  bool indexSelectorIds(const svg::SVGStyleElement& sheet) {
+    const bool complete =
+        sheet.visitSelectorIds([this](const svg::SVGStyleElement::SelectorId& selector) {
+          if (!charge(1)) {
+            return false;
+          }
+          if (selector.caseInsensitive) {
+            index_.caseInsensitiveSelectorIds_.insert(StringUtils::ToLowerAscii(selector.id));
+          } else {
+            index_.selectorIds_.insert(std::string(selector.id));
+          }
+          return true;
+        });
+    if (!complete) {
+      index_.complete_ = false;
+    }
+    return complete;
+  }
+
+  bool indexSelectorIdsOnce(const svg::SVGStyleElement& sheet) {
+    return !indexedSelectorSheets_.insert(sheet.entity()).second || indexSelectorIds(sheet);
+  }
+
   void indexRules() {
     const std::vector<svg::SVGStylesheetRule> rules = svg::CollectStylesheetRules(document_);
     ruleCount_ = rules.size();
     for (const svg::SVGStylesheetRule& rule : rules) {
+      if (rule.stylesheetElement && !indexSelectorIdsOnce(*rule.stylesheetElement)) {
+        return;
+      }
       if (!charge(1 + rule.declarations.size())) {
         return;
       }
-      std::vector<PaintServerUsageIndex::RuleDeclaration> declarations;
-      for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
-        pinCustomPropertyReference(entry.declaration);
-        const std::optional<PaintProperty> property = PaintPropertyFromName(entry.declaration.name);
-        if (!property.has_value()) {
-          continue;
-        }
-        const ParsedPaint paint = ParseDeclarationPaint(entry.declaration, *property);
-        declarations.push_back({.property = *property,
-                                .important = entry.declaration.important,
-                                .reference = ReferenceOf(paint.paint),
-                                .pendingSubstitution = paint.pendingSubstitution});
+      indexRuleDeclarations(rule);
+    }
+  }
+
+  void indexRuleDeclarations(const svg::SVGStylesheetRule& rule) {
+    std::vector<PaintServerUsageIndex::RuleDeclaration> declarations;
+    for (const svg::SVGStylesheetDeclaration& entry : rule.declarations) {
+      pinCustomPropertyReference(entry.declaration);
+      const std::optional<PaintProperty> property = PaintPropertyFromName(entry.declaration.name);
+      if (!property.has_value()) {
+        continue;
       }
-      for (const PaintServerUsageIndex::RuleDeclaration& declaration : declarations) {
-        if (declaration.reference.has_value() && !declaration.reference->isExternal()) {
-          pinnedReferences_.push_back(*declaration.reference);
-        }
+      const ParsedPaint paint = ParseDeclarationPaint(entry.declaration, *property);
+      declarations.push_back({.property = *property,
+                              .important = entry.declaration.important,
+                              .reference = ReferenceOf(paint.paint),
+                              .pendingSubstitution = paint.pendingSubstitution});
+    }
+    for (const PaintServerUsageIndex::RuleDeclaration& declaration : declarations) {
+      if (declaration.reference.has_value() && !declaration.reference->isExternal()) {
+        pinnedReferences_.push_back(*declaration.reference);
       }
-      if (!declarations.empty()) {
-        index_.rules_.emplace(PaintServerUsageIndex::RuleKey(rule.stylesheetEntity, rule.ruleIndex),
-                              std::move(declarations));
-      }
+    }
+    if (!declarations.empty()) {
+      index_.rules_.emplace(PaintServerUsageIndex::RuleKey(rule.stylesheetEntity, rule.ruleIndex),
+                            std::move(declarations));
     }
   }
 
@@ -300,6 +331,10 @@ private:
   }
 
   void visit(const svg::SVGElement& element) {
+    if (const auto style = element.tryCast<svg::SVGStyleElement>();
+        style.has_value() && !indexSelectorIdsOnce(*style)) {
+      return;
+    }
     index_.elementsByEntity_.emplace(element.entity(), element);
     addAttributeUsers(element);
     addInlineStyleUsers(element);
@@ -455,6 +490,7 @@ private:
   std::vector<svg::Reference> animationTargets_;
   std::size_t ruleCount_ = 0;
   std::size_t work_ = 0;
+  std::unordered_set<Entity> indexedSelectorSheets_;
   bool overBudget_ = false;
 };
 
@@ -483,8 +519,9 @@ bool PaintServerUsageIndex::pinned(const svg::SVGElement& gradient) const {
   return pinned_.contains(gradient.entity());
 }
 
-bool PaintServerUsageIndex::namesMissingId(std::string_view id) const {
-  return missingIds_.contains(id);
+bool PaintServerUsageIndex::namesUnavailableId(std::string_view id) const {
+  return missingIds_.contains(id) || selectorIds_.contains(id) ||
+         caseInsensitiveSelectorIds_.contains(StringUtils::ToLowerAscii(id));
 }
 
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(

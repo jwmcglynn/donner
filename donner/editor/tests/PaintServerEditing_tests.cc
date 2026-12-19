@@ -1234,6 +1234,53 @@ TEST_F(PaintServerEditingTest, EachSelectedElementGetsItsOwnGradient) {
   EXPECT_EQ(attribute("b-fill", "x2"), "70");
 }
 
+TEST_F(PaintServerEditingTest, GeneratedGradientIdsAvoidVisibleSelectorsWithoutCurrentMatches) {
+  load(Document(
+      R"svg(<style>#lg-copy stop, [id="LG-COPY-2" i] stop { stop-color: magenta }</style>)svg"
+      R"svg(<defs><linearGradient id="lg">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs><rect width="40" height="40" fill="url(#lg)"/>)svg"
+      R"svg(<rect x="50" width="40" height="40" fill="url(#lg)"/>)svg"));
+  const std::optional<svg::SVGElement> target = app_.document().document().querySelector("rect");
+  ASSERT_THAT(target, Ne(std::nullopt));
+  app_.setSelection(*target);
+
+  applyWithUndoRoundTrip(
+      [&] { return SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen); });
+
+  EXPECT_THAT(source(), HasSubstr(R"svg(style="fill: url(#lg-copy-3)")svg"));
+  EXPECT_THAT(find("lg-copy"), Eq(std::nullopt));
+  EXPECT_THAT(find("lg-copy-2"), Eq(std::nullopt));
+  EXPECT_THAT(find("lg-copy-3"), Ne(std::nullopt));
+}
+
+TEST_F(PaintServerEditingTest, GeneratedGradientIdsAvoidImportOnlySelectors) {
+  load(Document(
+      R"svg(<style>@import url("data:text/css,%23lg-copy%20stop%7Bstop-color%3Amagenta%7D");)svg"
+      R"svg(</style>)svg"
+      R"svg(<defs><linearGradient id="lg">)svg" +
+      std::string(kTwoStops) +
+      R"svg(</linearGradient></defs><rect width="40" height="40" fill="url(#lg)"/>)svg"
+      R"svg(<rect x="50" width="40" height="40" fill="url(#lg)"/>)svg"));
+  EXPECT_THAT(app_.document()
+                  .document()
+                  .preflightFontResourcesForElement(app_.document().document().svgElement())
+                  .status,
+              Eq(svg::FontResourcePreflight::Status::Ready));
+  const PaintServerUsageIndex index(app_.document().document());
+  EXPECT_THAT(index.namesUnavailableId("lg-copy"), testing::IsTrue());
+  EXPECT_THAT(index.complete(), testing::IsFalse())
+      << "imports remain conservatively unavailable for editing";
+  const std::optional<svg::SVGElement> target = app_.document().document().querySelector("rect");
+  ASSERT_THAT(target, Ne(std::nullopt));
+  app_.setSelection(*target);
+
+  EXPECT_THAT(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen),
+              Eq(PaintEditResult::ReadOnly));
+  EXPECT_THAT(find("lg-copy"), Eq(std::nullopt));
+  EXPECT_THAT(find("lg-copy-2"), Eq(std::nullopt));
+}
+
 TEST_F(PaintServerEditingTest, SwitchingGradientTypeKeepsStopsAndRemovesTheOldGradient) {
   load(Document(
       R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
