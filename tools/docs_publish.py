@@ -771,7 +771,7 @@ def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
     if candidate_was_live:
         retained_identity = _verify_retained_live_candidate(
             api, plan["snapshot"], record, selected, plan["current"], manifest,
-            candidate_identity, work / "retained-live-candidate")
+            candidate_identity, work / "promotion-live-candidate")
         site.require(_live_identity(retained_identity),
                      "live candidate changed before activation")
         result = {"candidate": composition_id, "prior": plan["prior"],
@@ -794,6 +794,9 @@ def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
     tip = store.commit(api, plan.get("snapshot", record["base_snapshot_commit"]), durable, new_index)
     store.restore(archive_record, work / "retained.tar", lambda path: api.file(tip, path))
     result["snapshot_commit"] = tip
+    if plan.get("automatic") is True:
+        # Keep the retention commit even when later cleanup advances snapshot_commit.
+        result["pending_snapshot_commit"] = tip
     _record_publication_stage(work, result, candidate_id, "pre-post")
 
     def record_request_intent() -> None:
@@ -1189,18 +1192,56 @@ def _block_pending(message: str, *, reason: str, attempt: int,
                                  deployment_id=deployment_id, pages_status=pages_status)
 
 
+def _verified_retention_commit(api, evidence: Path, result: dict, current: dict, snapshot: str,
+                               *, historical: bool) -> str:
+    """Bind an earlier request to its own index, without changing the live CAS target."""
+    retained = result.get("pending_snapshot_commit", result.get("snapshot_commit"))
+    site.require(isinstance(retained, str) and site.SHA.fullmatch(retained),
+                 "pending publication stage evidence differs at the retention commit")
+    if retained == snapshot:
+        return retained
+    site.require(historical, "latest request does not identify the pending snapshot")
+    plan = _read_preflight_plan(evidence)
+    parent = plan.get("snapshot")
+    basis = plan.get("current")
+    site.require(isinstance(parent, str) and site.SHA.fullmatch(parent)
+                 and isinstance(basis, dict) and "pending" not in basis
+                 and {**basis, "pending": current["pending"]} == current,
+                 "historical preflight has a different publication basis")
+    commit = _pending_metadata(f"{store.REPO}/commits/{retained}")
+    parents = commit.get("parents")
+    site.require(commit.get("sha") == retained and isinstance(parents, list)
+                 and len(parents) == 1 and isinstance(parents[0], dict)
+                 and parents[0].get("sha") == parent,
+                 "historical retention has an unexpected parent")
+    _verify_retention_ancestry(retained, snapshot)
+    site.require(store.read_index(api, parent) == basis and store.read_index(api, retained) == current,
+                 "historical publication index does not match the candidate")
+    return retained
+
+
+def _verify_retention_ancestry(retained: str, snapshot: str) -> None:
+    comparison = _pending_metadata(f"{store.REPO}/compare/{retained}...{snapshot}")
+    common = comparison.get("merge_base_commit")
+    site.require(comparison.get("status") == "ahead" and isinstance(common, dict)
+                 and common.get("sha") == retained,
+                 "historical retention is outside the current snapshot history")
+
+
 def _verify_pending_result(result: dict, record: dict, current: dict, snapshot: str,
                            attempt: int) -> None:
     required = {
         "evidence_schema": PUBLICATION_EVIDENCE_SCHEMA,
         "candidate": record["archive_sha256"],
         "prior": current["current"],
-        "snapshot_commit": snapshot,
         "run_id": record["run_id"],
         "attempt": attempt,
         "execution_commit": record["workflow_commit"],
     }
-    site.require(all(type(result.get(key)) is type(value) and result[key] == value
+    site.require(isinstance(result.get("snapshot_commit"), str)
+                 and site.SHA.fullmatch(result["snapshot_commit"])
+                 and result.get("pending_snapshot_commit", result["snapshot_commit"]) == snapshot
+                 and all(type(result.get(key)) is type(value) and result[key] == value
                      for key, value in required.items())
                  and type(result.get("artifact_id")) is int and result["artifact_id"] > 0,
                  "pending publication stage evidence differs")
@@ -1257,7 +1298,7 @@ def _pending_pages_status(api, deployment_id: str, attempt: int) -> str:
 
 
 def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, origin: dict,
-                            attempt: int, work: Path) -> None:
+                            attempt: int, work: Path, *, historical: bool) -> None:
     if origin.get("conclusion") not in {"failure", "cancelled", "timed_out"}:
         _block_pending("completed automatic run lacks a terminal failure conclusion",
                        reason="run-not-terminal-failure", attempt=attempt)
@@ -1271,7 +1312,9 @@ def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, ori
                        reason="missing-positive-pre-post-evidence", attempt=attempt)
     result = site.read_json(result_path)
     try:
-        _verify_pending_result(result, record, current, snapshot, attempt)
+        retained = _verified_retention_commit(api, evidence, result, current, snapshot,
+                                              historical=historical)
+        _verify_pending_result(result, record, current, retained, attempt)
     except ValueError as error:
         _block_pending(str(error), reason="publication-stage-evidence-mismatch", attempt=attempt)
     if receipt is None:
@@ -1301,7 +1344,8 @@ def _verify_pending_cannot_cut_over(api, record: dict, current: dict, snapshot: 
                                     origins: list[tuple[dict, int]], work: Path) -> None:
     for origin, attempt in origins:
         try:
-            _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work)
+            _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work,
+                                    historical=attempt < origins[-1][1])
         except PendingRecoveryBlocked:
             raise
         except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,

@@ -1174,11 +1174,20 @@ class DocsPublishTest(unittest.TestCase):
         marker = site.read_json(work / "site/docs-site.json")
         candidate_identity = {"kind": "composition", "marker": marker}
 
+        # Preflight and promotion share the job workspace. The second proof must be fresh.
+        proof = work / "retained-live-candidate"
+        site.empty(proof)
+        (proof / "preflight-proof").write_text("retained")
+
+        def check_again(*args):
+            site.empty(args[-1])
+            return candidate_identity
+
         with mock.patch.dict(os.environ, self.automatic_environment()), \
              mock.patch.object(publish, "_automatic_scope"), \
              mock.patch.object(publish, "_verify_auto_source"), \
              mock.patch.object(publish, "_verify_retained_live_candidate",
-                               return_value=candidate_identity) as retained, \
+                               side_effect=check_again) as retained, \
              mock.patch.object(publish, "_retain_composition") as retain, \
              mock.patch.object(publish.store, "commit", side_effect=save), \
              mock.patch.object(publish.store, "restore") as restore, \
@@ -1195,6 +1204,7 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(saved[0]["previous"], plan["prior"])
         self.assertNotIn("pending", saved[0])
         retained.assert_called_once()
+        self.assertEqual((proof / "preflight-proof").read_text(), "retained")
         retain.assert_not_called()
         restore.assert_not_called()
         live.assert_called_once_with(candidate_identity)
@@ -1475,6 +1485,75 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(snapshot, "e" * 40)
         self.assertNotIn("pending", state)
         self.assertEqual(fetched.call_args.args[1], 2)
+
+    def test_terminal_attempts_are_bound_to_their_own_pending_commits(self):
+        current, record, origin, _, _ = self.pending_fixture()
+        prior = {key: value for key, value in current.items() if key != "pending"}
+        active = "e" * 40
+        first = "b" * 40
+        stage_parent = "c" * 40
+        origins = [({**origin, "run_attempt": attempt, "conclusion": "failure"}, attempt)
+                   for attempt in (1, 2)]
+
+        def evidence(run_id, attempt, work):
+            folder = work / "evidence"
+            folder.mkdir(parents=True)
+            plan = {"automatic": True, "record": record, "prior": current["current"],
+                    "current": prior, "snapshot": stage_parent if attempt == 1 else "d" * 40}
+            result = self.pending_result(current, record, "request-accepted",
+                                         attempt=attempt, artifact_id=10 + attempt)
+            result.update(snapshot_commit="d" * 40 if attempt == 1 else active,
+                          pending_snapshot_commit=first if attempt == 1 else active)
+            receipt = {"deployment_id": f"deployment-{attempt}", "artifact_id": 10 + attempt,
+                       "attempt": attempt, "execution_commit": record["workflow_commit"],
+                       "run_id": run_id}
+            for name, data in (("preflight", plan), ("result", result),
+                               ("candidate-deployment", receipt)):
+                (folder / (name + ".json")).write_bytes(site.canonical(data))
+            return folder
+
+        def metadata(path):
+            if path.endswith(f"/commits/{first}"):
+                return {"sha": first, "parents": [{"sha": stage_parent}]}
+            self.assertTrue(path.endswith(f"/compare/{first}...{active}"))
+            return {"status": "ahead", "merge_base_commit": {"sha": first}}
+
+        def stored(api, commit):
+            self.assertIn(commit, (stage_parent, first))
+            return current if commit == first else prior
+
+        self.api.call.return_value = {"status": "deployment_failed"}
+        with mock.patch.object(publish, "_fetch_pending_evidence", side_effect=evidence), \
+             mock.patch.object(publish, "github_json", side_effect=metadata), \
+             mock.patch.object(publish.store, "read_index", side_effect=stored) as read_index:
+            publish._verify_pending_cannot_cut_over(
+                self.api, record, current, active, origins, self.root / "history")
+        read_index.assert_any_call(self.api, first)
+        self.assertEqual(self.api.call.call_args_list, [
+            mock.call(publish.store.REPO + f"/pages/deployments/deployment-{attempt}")
+            for attempt in (1, 2)])
+
+    def test_historical_evidence_cannot_authorize_a_different_pending_publication(self):
+        prior = {"current": "f" * 64, "previous": None, "schema": 1, "releases": {}}
+        current = {**prior, "pending": "a" * 64}
+        historical, parent, snapshot = "b" * 40, "c" * 40, "e" * 40
+        result = {"snapshot_commit": "d" * 40, "pending_snapshot_commit": historical}
+        publish._write_preflight_plan(self.root, {"current": prior, "snapshot": parent})
+        commit = {"sha": historical, "parents": [{"sha": parent}]}
+        related = {"status": "ahead", "merge_base_commit": {"sha": historical}}
+        cases = [
+            (False, commit, related, current, "latest request"),
+            (True, {**commit, "parents": []}, related, current, "unexpected parent"),
+            (True, commit, {**related, "status": "diverged"}, current, "outside"),
+            (True, commit, related, {**current, "pending": "e" * 64}, "index does not match"),
+        ]
+        for earlier, metadata, comparison, archived, message in cases:
+            with self.subTest(message=message), \
+                 mock.patch.object(publish, "github_json", side_effect=[metadata, comparison]), \
+                 mock.patch.object(publish.store, "read_index", side_effect=[prior, archived]), \
+                 self.assertRaisesRegex(ValueError, message):
+                publish._verified_retention_commit(
+                    self.api, self.root, result, current, snapshot, historical=earlier)
 
     def test_pending_recovery_rejects_ambiguous_or_in_flight_abandoned_pending(self):
         current, record, origin, marker, restore = self.pending_fixture()
