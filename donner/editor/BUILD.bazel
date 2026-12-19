@@ -566,6 +566,7 @@ donner_cc_library(
         ":shape_clipboard_payload",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css",
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser",

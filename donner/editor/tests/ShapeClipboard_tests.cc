@@ -251,6 +251,48 @@ TEST(ShapeClipboardCommands, CrossDocumentPasteKeepsIdSelectorAppearance) {
   EXPECT_EQ(copy->getComputedStyle().fill.get(), original->getComputedStyle().fill.get());
 }
 
+TEST(ShapeClipboardCommands, CopyEscapesMatchedStringsIdentifiersAndTokenBoundaries) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#r { font-family: 'A"B', 'C\\D', Two\ Words, One/**/Two; }</style>
+    <rect id="r" width="5" height="5"/>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  const auto original = document.querySelector("#r");
+  ASSERT_TRUE(original);
+  const auto families = original->getComputedStyle().fontFamily.get();
+  ASSERT_THAT(families, Optional(ElementsAre(RcString("A\"B"), RcString("C\\D"),
+                                             RcString("Two Words"), RcString("One Two"))));
+
+  const auto payload = copySelectionToPayload(document, {*original});
+  ASSERT_TRUE(payload);
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto copy = reparsed.querySelector("#r_pasted");
+  ASSERT_TRUE(copy);
+  EXPECT_THAT(copy->getComputedStyle().fontFamily.get(),
+              Optional(testing::ElementsAreArray(*families)));
+}
+
+TEST(ShapeClipboardCommands, CopyEscapesRenamedUrlsInMatchedDeclarations) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#r { fill: url(#paint\)); stroke: url("#a\"b") }</style>
+    <g id="art">
+      <linearGradient id="paint)"/>
+      <linearGradient id="a&quot;b"/>
+      <rect id="r" width="5" height="5"/>
+    </g>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload);
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto copy = reparsed.querySelector("#r_pasted");
+  ASSERT_TRUE(copy);
+  EXPECT_THAT(copy->getAttribute("style"), Optional(HasSubstr(R"css(url(#paint\29 _pasted))css")));
+  EXPECT_THAT(copy->getAttribute("style"), Optional(HasSubstr(R"css(url("#a\"b_pasted"))css")));
+}
+
 TEST(ShapeClipboardCommands, ClassOnlyMatchesShareTheCopyQueryBudget) {
   // The class stays live, so no inline snapshot is needed. Its declaration still has to be
   // projected for every matching element and must count against the shared query limit.

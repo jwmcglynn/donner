@@ -16,6 +16,7 @@
 #include "donner/base/VectorSet.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/css/Serialize.h"
 #include "donner/css/Token.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/css/parser/details/Tokenizer.h"
@@ -266,12 +267,83 @@ std::vector<RankedStyleDeclaration> CollectAffectedDeclarations(
   return declarations;
 }
 
+// Preserve parsed tokens even when the rule came from an import with no local source range.
+// Token::toCssText() alone would concatenate decoded identifier and string contents verbatim.
+std::string SerializeSnapshotToken(const css::Token& token) {
+  if (const auto* value = token.tryGet<css::Token::String>()) {
+    return "\"" + css::SerializeStringContents(value->value, '"') + "\"";
+  }
+  if (const auto* value = token.tryGet<css::Token::Url>()) {
+    return "url(" + css::SerializeUrlTokenValue(value->value) + ")";
+  }
+  if (const auto* value = token.tryGet<css::Token::Ident>()) {
+    return css::SerializeIdentifier(value->value);
+  }
+  if (const auto* value = token.tryGet<css::Token::Hash>()) {
+    // A color such as #123 is an unrestricted hash, not an ID. Escape the body as the
+    // continuation of an identifier to preserve an unescaped leading digit in that case.
+    if (value->type == css::Token::Hash::Type::Unrestricted) {
+      return "#" + css::SerializeIdentifier("_" + value->name.str()).substr(1);
+    }
+    return "#" + css::SerializeIdentifier(value->name);
+  }
+  if (const auto* value = token.tryGet<css::Token::AtKeyword>()) {
+    return "@" + css::SerializeIdentifier(value->value);
+  }
+  if (const auto* value = token.tryGet<css::Token::Dimension>()) {
+    std::string unit = css::SerializeIdentifier(value->suffixString);
+    // A decoded unit beginning with e and a digit must not extend the number's exponent.
+    if (unit.starts_with('e') || unit.starts_with('E')) {
+      unit.replace(0, 1, unit.front() == 'e' ? "\\65 " : "\\45 ");
+    }
+    return value->valueString.str() + unit;
+  }
+  return token.toCssText();
+}
+
+void AppendSnapshotComponents(std::string& text, std::span<const css::ComponentValue> values) {
+  bool adjacent = false;
+  for (const auto& value : values) {
+    const bool separate =
+        !value.isToken<css::Token::Whitespace>() && !value.isToken<css::Token::Comma>();
+    if (adjacent && separate) {
+      // A comment prevents merging adjacent tokens without introducing whitespace.
+      text += "/**/";
+    }
+    adjacent = separate;
+    if (value.is<css::Token>()) {
+      text += SerializeSnapshotToken(value.get<css::Token>());
+    } else if (value.is<css::Function>()) {
+      const auto& function = value.get<css::Function>();
+      text += css::SerializeIdentifier(function.name) + "(";
+      AppendSnapshotComponents(text, function.values);
+      text += ')';
+    } else {
+      const auto& block = value.get<css::SimpleBlock>();
+      const bool square = block.associatedToken == css::Token::indexOf<css::Token::SquareBracket>();
+      const bool curly = block.associatedToken == css::Token::indexOf<css::Token::CurlyBracket>();
+      text += square ? '[' : curly ? '{' : '(';
+      AppendSnapshotComponents(text, block.values);
+      text += square ? ']' : curly ? '}' : ')';
+    }
+  }
+}
+
+std::string SerializeSnapshotDeclaration(const css::Declaration& declaration) {
+  std::string text = css::SerializeIdentifier(declaration.name) + ": ";
+  AppendSnapshotComponents(text, declaration.values);
+  if (declaration.important) {
+    text += " !important";
+  }
+  return text;
+}
+
 std::optional<std::string> SerializeStyleSnapshot(
     const std::vector<RankedStyleDeclaration>& declarations, std::size_t& retainedBytes,
     std::string* refusalReason) {
   std::string style;
   for (const RankedStyleDeclaration& ranked : declarations) {
-    const std::string text = ranked.declaration->toCssText();
+    const std::string text = SerializeSnapshotDeclaration(*ranked.declaration);
     if (text.size() + 2 > kMaximumStyleSnapshotBytes - retainedBytes) {
       SetStyleSnapshotRefusal(refusalReason);
       return std::nullopt;
@@ -460,7 +532,7 @@ std::optional<CssTextReplacement> makeUrlTokenReplacement(
   return CssTextReplacement{
       .start = span.urlRange.first,
       .end = span.urlRange.second,
-      .bytes = "#" + it->second,
+      .bytes = css::SerializeUrlTokenValue("#" + it->second),
   };
 }
 
@@ -487,7 +559,8 @@ std::optional<CssTextReplacement> makeUrlFunctionReplacement(
   return CssTextReplacement{
       .start = strTok.start,
       .end = strTok.end,
-      .bytes = std::string(1, quote) + "#" + it->second + quote,
+      .bytes =
+          std::string(1, quote) + css::SerializeStringContents("#" + it->second, quote) + quote,
   };
 }
 
@@ -502,7 +575,7 @@ std::optional<CssTextReplacement> makeHashSelectorReplacement(
   return CssTextReplacement{
       .start = tokens[hashIndex].start,
       .end = tokens[hashIndex].end,
-      .bytes = "#" + it->second,
+      .bytes = "#" + css::SerializeIdentifier(it->second),
   };
 }
 
