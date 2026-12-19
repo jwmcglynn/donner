@@ -302,8 +302,8 @@ struct CascadeRepetitions {
 
 /// Freshly parsed documents: 9 repetitions.
 constexpr CascadeRepetitions kLoadRepetitions{.warmup = 0, .measured = 9};
-/// Edits on one loaded document: the first of 19 repetitions is discarded.
-constexpr CascadeRepetitions kEditRepetitions{.warmup = 1, .measured = 18};
+/// Edits on one loaded document: both alternating values are warmed, then 18 repetitions measured.
+constexpr CascadeRepetitions kEditRepetitions{.warmup = 2, .measured = 18};
 
 /**
  * Measure a style edit in one direction after verifying the initial, forward and undo fills.

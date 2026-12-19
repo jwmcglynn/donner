@@ -10,15 +10,15 @@
 ///     --no-renderer]
 /// ```
 ///
-/// Load cases parse the document afresh for each of 9 repetitions; edit cases apply the edit 19
-/// times to one loaded document and discard the first; keystroke cases apply 20 source edits and
-/// discard the first two. An edit that alternates between two documents with different work, such
-/// as appending and removing a rule, prints one line per direction from its alternate repetitions.
-/// Each line has the median, minimum and maximum of every timing and the exact style work counted
-/// by the style system for one repetition; the run fails if repetitions of a line differ in work.
-/// "style" is the time inside the outermost style computation calls of the null-renderer frame.
-/// For serial-only timings, pin to one idle core. A four-worker run needs at least four available
-/// cores.
+/// Load cases parse the document afresh for each of 9 repetitions; edit cases warm both alternating
+/// values and then measure 18 edits on one loaded document; keystroke cases apply 20 source edits
+/// and discard the first two. An edit that alternates between two documents with different work,
+/// such as appending and removing a rule, prints one line per direction from its alternate
+/// repetitions. Each line has the median, minimum and maximum of every timing and the exact style
+/// work counted by the style system for one repetition; the run fails if repetitions of a line
+/// differ in work. "style" is the time inside the outermost style computation calls of the
+/// null-renderer frame. For serial-only timings, pin to one idle core. A four-worker run needs at
+/// least four available cores.
 
 #include <algorithm>
 #include <charconv>
