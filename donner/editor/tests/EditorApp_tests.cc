@@ -4805,7 +4805,10 @@ TEST(EditorAppTest, AddLayerSkipsIdsThatDanglingReferencesName) {
 TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
-      <defs><linearGradient id="shared"><stop offset="0" stop-color="red"/></linearGradient></defs>
+      <defs>
+        <style>#shape { opacity: 0.5; }</style>
+        <linearGradient id="shared"><stop offset="0" stop-color="red"/></linearGradient>
+      </defs>
       <g id="art">
         <linearGradient id="local"><stop offset="0" stop-color="blue"/></linearGradient>
         <rect id="shape" fill="url(#local)" stroke="url(#shared)" width="10" height="10"/>
@@ -4828,6 +4831,9 @@ TEST(EditorAppTest, DuplicateCopiesAboveTheOriginalAndRepointsInternalReferences
   EXPECT_THAT(AttributeOf(app, "shape_copy", "stroke"),
               ::testing::Optional(std::string("url(#shared)")))
       << "a reference to an element outside the copy stays";
+  EXPECT_THAT(AttributeOf(app, "shape_copy", "style"),
+              ::testing::Optional(::testing::HasSubstr("opacity: 0.5")))
+      << "a renamed id selector is materialized through the normal undoable insertion";
   EXPECT_THAT(AttributeOf(app, "shape", "fill"), ::testing::Optional(std::string("url(#local)")));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
   EXPECT_THAT(app.undoTimeline().nextUndoLabel(),

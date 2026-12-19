@@ -24,6 +24,7 @@
 #include "donner/svg/SVGAnimationQuery.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGUnknownElement.h"
 
 namespace donner::editor {
@@ -65,6 +66,271 @@ std::optional<std::pair<std::size_t, std::size_t>> elementSourceRange(
 
 /// A set of element ids with constant-time lookup, for document-sized id sets.
 using IdSet = std::unordered_set<std::string>;
+
+using StyleSnapshotMap = std::map<Entity, std::string>;
+
+constexpr std::size_t kMaximumStyleSnapshotElements = 32 * 1024;
+constexpr std::size_t kMaximumStyleSnapshotBytes = 4 * 1024 * 1024;
+constexpr std::string_view kStyleSnapshotRefusal =
+    "Copy refused: matching stylesheet rules exceed the safe snapshot limit.";
+
+void SetStyleSnapshotRefusal(std::string* refusalReason) {
+  if (refusalReason != nullptr) {
+    *refusalReason = std::string(kStyleSnapshotRefusal);
+  }
+}
+
+struct SelectorRenameScope {
+  const IdSet& ids;
+  const IdSet& changedAttributes;
+  bool sheetIsCopied;
+};
+
+IdSet ChangedReferenceAttributes(std::span<const svg::SVGElement> elements, const IdSet& ids);
+
+bool AttributeSelectorReferencesCopiedId(const css::AttributeSelector& attribute,
+                                         const SelectorRenameScope& scope) {
+  if (!attribute.matcher) {
+    return false;
+  }
+  if (attribute.name.name.name != "id") {
+    // The copier also rewrites href, url(...) and SMIL timing references. A selector
+    // matching the original value can stop styling the copy even without an ID selector.
+    return scope.changedAttributes.contains(attribute.name.name.name.str());
+  }
+  // Exact case-sensitive selectors can be attributed to one copied id. Other id-value matchers
+  // are conservatively at risk; a bare `[id]` remains true after a rename.
+  return attribute.matcher->op != css::AttrMatcher::Eq || attribute.matcher->caseInsensitive ||
+         scope.ids.contains(attribute.matcher->value.str());
+}
+
+bool SelectorReferencesCopiedId(const css::ComplexSelector& selector,
+                                const SelectorRenameScope& scope);
+
+bool SimpleSelectorReferencesCopiedId(const css::CompoundSelector::Entry& simple,
+                                      const SelectorRenameScope& scope) {
+  if (const auto* id = std::get_if<css::IdSelector>(&simple)) {
+    return !scope.sheetIsCopied && scope.ids.contains(id->name.str());
+  }
+  if (const auto* attribute = std::get_if<css::AttributeSelector>(&simple)) {
+    return AttributeSelectorReferencesCopiedId(*attribute, scope);
+  }
+  const auto* pseudo = std::get_if<css::PseudoClassSelector>(&simple);
+  return pseudo != nullptr && pseudo->selector &&
+         std::ranges::any_of(pseudo->selector->entries, [&](const css::ComplexSelector& nested) {
+           return SelectorReferencesCopiedId(nested, scope);
+         });
+}
+
+bool SelectorReferencesCopiedId(const css::ComplexSelector& selector,
+                                const SelectorRenameScope& scope) {
+  return std::ranges::any_of(selector.entries, [&](const auto& complexEntry) {
+    return std::ranges::any_of(complexEntry.compoundSelector.entries, [&](const auto& simple) {
+      return SimpleSelectorReferencesCopiedId(simple, scope);
+    });
+  });
+}
+
+bool GatherSnapshotElements(const svg::SVGElement& root, IdSet& copiedIds, VectorSet<Entity>& seen,
+                            std::vector<svg::SVGElement>& elements) {
+  if (!seen.insert(root.entityHandle().entity())) {
+    return true;
+  }
+  if (elements.size() >= kMaximumStyleSnapshotElements) {
+    return false;
+  }
+  elements.push_back(root);
+  if (const RcString id = root.id(); !id.empty()) {
+    copiedIds.insert(id.str());
+  }
+  for (auto child = root.firstChild(); child; child = child->nextSibling()) {
+    if (!GatherSnapshotElements(*child, copiedIds, seen, elements)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool DeclarationOverlaps(const svg::SVGMatchedStyleDeclaration& declaration,
+                         const VectorSet<RcString>& properties) {
+  return std::ranges::any_of(declaration.affectedProperties,
+                             [&](const RcString& name) { return properties.contains(name); });
+}
+
+struct RankedStyleDeclaration {
+  css::Specificity specificity;
+  std::size_t scanOrder = 0;
+  const css::Declaration* declaration = nullptr;
+};
+
+bool RankedStyleDeclarationLess(const RankedStyleDeclaration& lhs,
+                                const RankedStyleDeclaration& rhs) {
+  if (lhs.specificity != rhs.specificity) {
+    return lhs.specificity < rhs.specificity;
+  }
+  return lhs.scanOrder < rhs.scanOrder;
+}
+
+bool GatherStyleSnapshotInputs(std::span<const svg::SVGElement> roots, IdSet& copiedIds,
+                               VectorSet<Entity>& seen, std::vector<svg::SVGElement>& elements,
+                               std::string* refusalReason) {
+  for (const svg::SVGElement& root : roots) {
+    if (!GatherSnapshotElements(root, copiedIds, seen, elements)) {
+      SetStyleSnapshotRefusal(refusalReason);
+      return false;
+    }
+  }
+  return true;
+}
+
+struct SnapshotInputs {
+  const IdSet& copiedIds;
+  const IdSet& changedAttributes;
+  const VectorSet<Entity>& seen;
+};
+
+bool MatchNeedsStyleSnapshot(const svg::SVGMatchedStyleSelector& match,
+                             const SnapshotInputs& inputs) {
+  const bool sheetIsCopied = match.stylesheetElement &&
+                             inputs.seen.contains(match.stylesheetElement->entityHandle().entity());
+  return !match.isUserAgentStylesheet &&
+         SelectorReferencesCopiedId(match.selector,
+                                    {inputs.copiedIds, inputs.changedAttributes, sheetIsCopied});
+}
+
+bool InsertAffectedProperties(std::span<const RcString> properties, VectorSet<RcString>& affected) {
+  bool changed = false;
+  for (const RcString& name : properties) {
+    changed |= affected.insert(name);
+  }
+  return changed;
+}
+
+VectorSet<RcString> InitiallyAffectedProperties(
+    const std::vector<svg::SVGMatchedStyleSelector>& matches, const SnapshotInputs& inputs) {
+  VectorSet<RcString> affected;
+  for (const auto& match : matches) {
+    if (!MatchNeedsStyleSnapshot(match, inputs)) {
+      continue;
+    }
+    for (const auto& declaration : match.declarations) {
+      InsertAffectedProperties(declaration.affectedProperties, affected);
+    }
+  }
+  return affected;
+}
+
+void ExpandAffectedProperties(const std::vector<svg::SVGMatchedStyleSelector>& matches,
+                              VectorSet<RcString>& affected) {
+  // A shorthand and its longhands must move together so competing declarations still reconstruct
+  // the same cascade after the snapshot becomes inline style.
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (const auto& match : matches) {
+      if (match.isUserAgentStylesheet) {
+        continue;
+      }
+      for (const auto& declaration : match.declarations) {
+        if (DeclarationOverlaps(declaration, affected)) {
+          changed |= InsertAffectedProperties(declaration.affectedProperties, affected);
+        }
+      }
+    }
+  }
+}
+
+std::vector<RankedStyleDeclaration> CollectAffectedDeclarations(
+    const std::vector<svg::SVGMatchedStyleSelector>& matches, const VectorSet<RcString>& affected) {
+  std::vector<RankedStyleDeclaration> declarations;
+  std::size_t scanOrder = 0;
+  for (const auto& match : matches) {
+    if (match.isUserAgentStylesheet) {
+      continue;
+    }
+    for (const auto& candidate : match.declarations) {
+      const std::size_t currentOrder = scanOrder++;
+      if (!DeclarationOverlaps(candidate, affected)) {
+        continue;
+      }
+      declarations.push_back({
+          .specificity = candidate.declaration.important
+                             ? css::Specificity::Important(match.specificity)
+                             : match.specificity,
+          .scanOrder = currentOrder,
+          .declaration = &candidate.declaration,
+      });
+    }
+  }
+  std::ranges::stable_sort(declarations, RankedStyleDeclarationLess);
+  return declarations;
+}
+
+std::optional<std::string> SerializeStyleSnapshot(
+    const std::vector<RankedStyleDeclaration>& declarations, std::size_t& retainedBytes,
+    std::string* refusalReason) {
+  std::string style;
+  for (const RankedStyleDeclaration& ranked : declarations) {
+    const std::string text = ranked.declaration->toCssText();
+    if (text.size() + 2 > kMaximumStyleSnapshotBytes - retainedBytes) {
+      SetStyleSnapshotRefusal(refusalReason);
+      return std::nullopt;
+    }
+    style += text;
+    style += "; ";
+    retainedBytes += text.size() + 2;
+  }
+  return style;
+}
+
+std::optional<std::string> BuildElementStyleSnapshot(const svg::SVGElement& element,
+                                                     const SnapshotInputs& inputs,
+                                                     svg::SVGStyleQueryBudget& queryBudget,
+                                                     std::size_t& retainedBytes,
+                                                     std::string* refusalReason) {
+  const auto matches = svg::CollectMatchedStyleSelectors(element, &queryBudget);
+  if (queryBudget.rejected) {
+    SetStyleSnapshotRefusal(refusalReason);
+    return std::nullopt;
+  }
+  VectorSet<RcString> affected = InitiallyAffectedProperties(matches, inputs);
+  if (affected.empty()) {
+    return std::string();
+  }
+  ExpandAffectedProperties(matches, affected);
+  return SerializeStyleSnapshot(CollectAffectedDeclarations(matches, affected), retainedBytes,
+                                refusalReason);
+}
+
+std::optional<StyleSnapshotMap> BuildStyleSnapshots(std::span<const svg::SVGElement> roots,
+                                                    std::string* refusalReason = nullptr) {
+  IdSet copiedIds;
+  VectorSet<Entity> seen;
+  std::vector<svg::SVGElement> elements;
+  if (!GatherStyleSnapshotInputs(roots, copiedIds, seen, elements, refusalReason)) {
+    return std::nullopt;
+  }
+  if (copiedIds.empty()) {
+    return StyleSnapshotMap();
+  }
+
+  const IdSet changedAttributes = ChangedReferenceAttributes(elements, copiedIds);
+  const SnapshotInputs inputs{copiedIds, changedAttributes, seen};
+  svg::SVGStyleQueryBudget queryBudget;
+  StyleSnapshotMap snapshots;
+  std::size_t retainedBytes = 0;
+  for (const svg::SVGElement& element : elements) {
+    std::optional<std::string> style =
+        BuildElementStyleSnapshot(element, inputs, queryBudget, retainedBytes, refusalReason);
+    if (!style.has_value()) {
+      return std::nullopt;
+    }
+    if (!style->empty()) {
+      snapshots.insert_or_assign(element.entityHandle().entity(), std::move(*style));
+    }
+  }
+  return snapshots;
+}
 
 /// Recursively collect every `id` attribute in the subtree rooted at \p element.
 void collectIds(const svg::SVGElement& element, IdSet& out) {
@@ -349,6 +615,28 @@ void collectAttributeReferences(const xml::XMLNode& node, const xml::XMLQualifie
   }
 }
 
+IdSet ChangedReferenceAttributes(std::span<const svg::SVGElement> elements, const IdSet& ids) {
+  IdSet result;
+  for (const auto& element : elements) {
+    const auto node = xml::XMLNode::TryCast(element.entityHandle());
+    if (!node) {
+      continue;
+    }
+    for (const auto& name : node->attributes()) {
+      const auto value = node->getAttribute(name);
+      if (!value || name.name == "id" || result.contains(std::string(name.name))) {
+        continue;
+      }
+      VectorSet<std::string> references;
+      collectAttributeReferences(*node, name, *value, references);
+      if (std::ranges::any_of(references, [&](const auto& id) { return ids.contains(id); })) {
+        result.insert(std::string(name.name));
+      }
+    }
+  }
+  return result;
+}
+
 void collectElementAttributeIdsAndRefs(const xml::XMLNode& node,
                                        std::vector<std::string>& definedIds,
                                        VectorSet<std::string>& referencedIds) {
@@ -438,29 +726,44 @@ xml::XMLNode cloneStyleTextNode(xml::XMLDocument& destXml, const xml::XMLNode& s
 
 std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
     xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
-    const VectorMap<std::string, std::string>& renames);
+    const VectorMap<std::string, std::string>& renames,
+    const StyleSnapshotMap* styleSnapshots = nullptr);
 
 /// Copy \p srcNode's attributes and children onto the empty element \p cloned, applying
 /// \p renames as \ref cloneXmlNodeWithRenames does.
 void copyElementContentsWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
                                     xml::XMLNode& cloned,
-                                    const VectorMap<std::string, std::string>& renames) {
+                                    const VectorMap<std::string, std::string>& renames,
+                                    const StyleSnapshotMap* styleSnapshots = nullptr) {
   copyElementAttributesWithRenames(srcNode, cloned, renames);
+  if (styleSnapshots) {
+    const auto snapshot = styleSnapshots->find(srcNode.entityHandle().entity());
+    if (snapshot != styleSnapshots->end()) {
+      std::string style =
+          rewriteCssReferences(snapshot->second, renames, /*rewriteHashSelectors=*/false);
+      if (const auto existing = cloned.getAttribute("style"); existing && !existing->empty()) {
+        style += *existing;
+      }
+      cloned.setAttribute("style", style);
+    }
+  }
 
   const bool inStyle = isStyleElement(srcNode);
   for (auto child = srcNode.firstChild(); child.has_value(); child = child->nextSibling()) {
     if (inStyle && isTextOrCDataNode(*child)) {
       cloned.appendChild(cloneStyleTextNode(destXml, *child, renames));
-    } else if (auto clonedChild = cloneXmlNodeWithRenames(destXml, *child, renames)) {
+    } else if (auto clonedChild =
+                   cloneXmlNodeWithRenames(destXml, *child, renames, styleSnapshots)) {
       cloned.appendChild(*clonedChild);
     }
   }
 }
 
 xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
-                                     const VectorMap<std::string, std::string>& renames) {
+                                     const VectorMap<std::string, std::string>& renames,
+                                     const StyleSnapshotMap* styleSnapshots = nullptr) {
   xml::XMLNode cloned = xml::XMLNode::CreateElementNode(destXml, srcNode.tagName());
-  copyElementContentsWithRenames(destXml, srcNode, cloned, renames);
+  copyElementContentsWithRenames(destXml, srcNode, cloned, renames, styleSnapshots);
   return cloned;
 }
 
@@ -468,9 +771,10 @@ xml::XMLNode cloneElementWithRenames(xml::XMLDocument& destXml, const xml::XMLNo
 /// \p renames to element ids and their parsed href, animation-timing, and CSS references.
 std::optional<xml::XMLNode> cloneXmlNodeWithRenames(
     xml::XMLDocument& destXml, const xml::XMLNode& srcNode,
-    const VectorMap<std::string, std::string>& renames) {
+    const VectorMap<std::string, std::string>& renames, const StyleSnapshotMap* styleSnapshots) {
   switch (srcNode.type()) {
-    case xml::XMLNode::Type::Element: return cloneElementWithRenames(destXml, srcNode, renames);
+    case xml::XMLNode::Type::Element:
+      return cloneElementWithRenames(destXml, srcNode, renames, styleSnapshots);
     case xml::XMLNode::Type::Data:
       return xml::XMLNode::CreateDataNode(destXml, srcNode.value().value_or(RcString()));
     case xml::XMLNode::Type::CData:
@@ -1096,13 +1400,73 @@ std::string MakeSessionSvgAsset(std::string_view id, std::string_view source) {
   return InlineRecordingArtwork(doc, id, *root).serializeToString(0, false).str();
 }
 
+bool SubtreeHasStyleSnapshot(const xml::XMLNode& root, const StyleSnapshotMap& snapshots) {
+  std::vector<xml::XMLNode> pending{root};
+  while (!pending.empty()) {
+    const xml::XMLNode current = pending.back();
+    pending.pop_back();
+    if (snapshots.contains(current.entityHandle().entity())) {
+      return true;
+    }
+    for (auto child = current.firstChild(); child; child = child->nextSibling()) {
+      if (child->type() == xml::XMLNode::Type::Element) {
+        pending.push_back(*child);
+      }
+    }
+  }
+  return false;
+}
+
+std::optional<std::string> SerializeClipboardElement(const svg::SVGElement& element,
+                                                     std::string_view source,
+                                                     xml::XMLDocument& snapshotDocument,
+                                                     const StyleSnapshotMap& snapshots) {
+  const auto range = elementSourceRange(element, source);
+  if (!range.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<xml::XMLNode> sourceNode = xml::XMLNode::TryCast(element.entityHandle());
+  if (sourceNode && SubtreeHasStyleSnapshot(*sourceNode, snapshots)) {
+    return cloneElementWithRenames(snapshotDocument, *sourceNode, {}, &snapshots)
+        .serializeToString(0, false)
+        .str();
+  }
+  return std::string(source.substr(range->first, range->second - range->first));
+}
+
+bool IsGroupClipboardElement(const svg::SVGElement& element) {
+  const xml::XMLQualifiedName tag = element.tagName();
+  return tag.name == "g" || tag.name == "svg";
+}
+
+bool SelectionBelongsToDocument(const svg::SVGDocument& document,
+                                std::span<const svg::SVGElement> elements) {
+  const Registry* registry = &document.registry();
+  return std::ranges::all_of(elements, [registry](const svg::SVGElement& element) {
+    return element.belongsToRegistry(registry);
+  });
+}
+
 std::optional<ShapeClipboardPayload> copySelectionToPayload(
     const svg::SVGDocument& document, const std::vector<svg::SVGElement>& selection) {
   if (selection.empty()) {
     return std::nullopt;
   }
 
+  // Keep the style, XML and bounds snapshots on the same document revision. Geometry queries
+  // can populate computed paths, so acquire write access before traversing the selection.
+  [[maybe_unused]] const svg::DocumentWriteAccess access = document.writeAccess();
+  if (!SelectionBelongsToDocument(document, selection)) {
+    return std::nullopt;
+  }
+
+  const std::optional<StyleSnapshotMap> styleSnapshots = BuildStyleSnapshots(selection);
+  if (!styleSnapshots) {
+    return std::nullopt;
+  }
+
   const std::string_view source = document.source();
+  xml::XMLDocument snapshotDocument;
 
   ShapeClipboardPayload payload;
   std::string fragment;
@@ -1110,19 +1474,16 @@ std::optional<ShapeClipboardPayload> copySelectionToPayload(
   bool serializedAny = false;
 
   for (const auto& element : selection) {
-    auto range = elementSourceRange(element, source);
-    if (!range.has_value()) {
+    std::optional<std::string> serialized =
+        SerializeClipboardElement(element, source, snapshotDocument, *styleSnapshots);
+    if (!serialized.has_value()) {
       continue;
     }
-    fragment.append(source.substr(range->first, range->second - range->first));
+    fragment += *serialized;
     fragment.push_back('\n');
     payload.sourceElementIds.emplace_back(element.id().str());
     serializedAny = true;
-
-    const xml::XMLQualifiedName tag = element.tagName();
-    if (tag.name != "g" && tag.name != "svg") {
-      allGroups = false;
-    }
+    allGroups &= IsGroupClipboardElement(element);
   }
 
   if (!serializedAny) {
@@ -1232,7 +1593,13 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     const DependentScanLimits& referenceScanLimits, std::string* refusalReason) {
   [[maybe_unused]] svg::DocumentWriteAccess writeAccess = document.writeAccess();
   // Check every original before creating anything, so a refusal leaves no detached copies.
-  if (!std::ranges::all_of(originals, CanCloneElement)) {
+  if (!SelectionBelongsToDocument(document, originals) ||
+      !std::ranges::all_of(originals, CanCloneElement)) {
+    return {};
+  }
+  const std::optional<StyleSnapshotMap> styleSnapshots =
+      BuildStyleSnapshots(originals, refusalReason);
+  if (!styleSnapshots) {
     return {};
   }
   std::vector<std::optional<xml::XMLNode>> sourceNodes;
@@ -1272,7 +1639,7 @@ std::vector<svg::SVGElement> CloneElementsWithUniqueIds(
     const svg::SVGElement clone = svg::SVGUnknownElement::Create(document, tagName);
     xml::XMLNode cloneNode =
         xml::XMLNode::CreateElementNodeOn(destXml, clone.entityHandle(), tagName);
-    copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames);
+    copyElementContentsWithRenames(destXml, *sourceNode, cloneNode, renames, &*styleSnapshots);
     clones.push_back(clone);
   }
   return clones;
