@@ -75,19 +75,9 @@ The primary gates are `//donner/css:css_tests`, `//donner/css/parser:parser_test
 `//donner/editor/wasm:wasm_geode_package_size_tests`. The CSS developer reference explains what
 each target owns, how to reproduce the benchmark, and where new conformance cases belong.
 
-## Acceptance Evidence
-
-| Item | Immutable evidence and takeaway | Current gate |
-| --- | --- | --- |
-| A1 counters and baseline | The [measured baseline](https://github.com/jwmcglynn/donner/blob/cf0862913607db4dee8abb722f400cde5f94e0de/docs/design_docs/0072-css_cascade.md#measured-baseline) records 57,838 rule tests for the 622-element Splash and 408,608 for the 2,003-element synthetic document. The [benchmark implementation](https://github.com/jwmcglynn/donner/commit/244f2415da59615273ae37f3cc25b2ee3a4b540b) makes the method reproducible. | `//donner/benchmarks:css_cascade_perf_tests_correctness`, `//donner/benchmarks:css_cascade_perf_tests_wallclock`, and `//donner/benchmarks:css_cascade_perf_bench` |
-| A2 one cascade | The [single-cascade implementation](https://github.com/jwmcglynn/donner/commit/45e7517c560230366114aee73f932890304be37e) reduces a forced Splash restyle to one pass over 622 styled entities. | The counter target, `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/renderer/tests:full_restyle_corpus_tests` |
-| A3 indexed candidates | The [rule-index implementation](https://github.com/jwmcglynn/donner/commit/458485bad3dab7d3cdcf8982439e499bdf7f6770) reduces the measured Splash count from 57,838 to 1,384 and the synthetic count from 408,608 to 3,543. | The counter target, `//donner/svg/renderer/tests:style_index_differential_tests`, and `//donner/svg/components/style:style_cascade_differential_fuzzer` |
-| A5 selective edits | The [style-edit evidence](https://github.com/jwmcglynn/donner/blob/cf0862913607db4dee8abb722f400cde5f94e0de/docs/design_docs/0072-css_cascade.md#style-edit-measurements) records the named Splash class edit at 176 cascaded entities instead of 622 and the solid inline fill at one. The [selective routing](https://github.com/jwmcglynn/donner/commit/5b9d399f4d4c5a1ec13cc5c40233d12abcfeb7a4) and [retained update](https://github.com/jwmcglynn/donner/commit/a2ce29535a8cf7f599388762ae9eaa206f42c84c) preserve full-rebuild fallback. | `//donner/benchmarks:css_cascade_perf_tests_correctness` and `//donner/svg/renderer/tests:style_index_differential_tests` |
-
-The [bounded cascade feature completion](https://github.com/jwmcglynn/donner/commit/11a3510b34b123fb4fca74bb1e2ea6e5dd88034f)
-and [default renderer scheduling](https://github.com/jwmcglynn/donner/commit/0add455ca6874cab1e28659f9900d758c1f4fcba)
-complete the shipped scope enforced by the CSS, parallel, differential, resvg and Wasm package
-gates above.
+The benchmark warms both values of an alternating edit before recording samples. A row fails if
+the work counters, distinct style-record count or recorded render work differ between samples.
+Timing summaries report the minimum, median and maximum.
 
 ## Scheduler Stack Admission
 
