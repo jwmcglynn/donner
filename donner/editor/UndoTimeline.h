@@ -158,6 +158,10 @@ public:
   /// Number of entries in the timeline.
   [[nodiscard]] size_t entryCount() const { return entries_.size(); }
 
+  /// Counter that changes whenever the history does: an entry is recorded, undone or redone, or
+  /// the history is cleared. Equal values mean nothing happened to the history in between.
+  [[nodiscard]] std::uint64_t revision() const { return revision_; }
+
   /// Break the current undo chain (called on any non-undo user action).
   void breakUndoChain();
 
@@ -180,6 +184,7 @@ private:
   size_t undoCursor_ = 0;  ///< Entry index being reversed during the chain.
   size_t chainStart_ = 0;  ///< entries_.size() when the chain started.
   std::vector<size_t> redoStack_;
+  std::uint64_t revision_ = 0;
 };
 
 }  // namespace donner::editor

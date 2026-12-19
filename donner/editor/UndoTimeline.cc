@@ -74,6 +74,7 @@ void UndoTimeline::commitTransaction(UndoSnapshot after) {
   });
   redoStack_.clear();
   pendingTransaction_ = std::nullopt;
+  ++revision_;
 }
 
 void UndoTimeline::abortTransaction() {
@@ -88,12 +89,14 @@ void UndoTimeline::record(std::string_view label, UndoSnapshot before, UndoSnaps
       .after = std::move(after),
   });
   redoStack_.clear();
+  ++revision_;
 }
 
 std::optional<UndoSnapshot> UndoTimeline::undo() {
   if (!canUndo()) {
     return std::nullopt;
   }
+  ++revision_;
 
   if (!inUndoChain_) {
     // Start a new undo chain. The cursor walks backward through entries that existed before the
@@ -131,6 +134,7 @@ std::optional<UndoSnapshot> UndoTimeline::redo() {
   if (!canRedo()) {
     return std::nullopt;
   }
+  ++revision_;
 
   const size_t redoEntryIndex = redoStack_.back();
   redoStack_.pop_back();
@@ -175,6 +179,7 @@ std::optional<std::string_view> UndoTimeline::nextUndoLabel() const {
 }
 
 void UndoTimeline::clear() {
+  ++revision_;
   entries_.clear();
   pendingTransaction_ = std::nullopt;
   inUndoChain_ = false;

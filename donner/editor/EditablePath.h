@@ -78,10 +78,30 @@ struct EditableAnchor {
   friend std::ostream& operator<<(std::ostream& os, const EditableAnchor& anchor);
 };
 
+/// The path data one subpath of a multi-subpath path was parsed from, kept so that the subpath
+/// serializes back to exactly that text while it is unedited.
+struct EditableSubpathSource {
+  /// The subpath's original path data, from its moveto up to the next subpath's moveto. It keeps
+  /// the separators after the subpath, and for the first subpath any leading whitespace.
+  std::string text;
+  /// The anchors \ref text parsed to, compared exactly against the subpath's current anchors to
+  /// tell whether it was edited.
+  std::vector<EditableAnchor> anchors;
+  bool closed = false;  //!< Whether \ref text closed the subpath.
+  /// For text that starts with a relative moveto, the end point of the previous subpath that the
+  /// moveto is relative to. The text is reused only while that end point is unchanged.
+  std::optional<Vector2d> relativeTo;
+  /// Whether \ref text ends the original data, so its trailing whitespace is the data's own
+  /// rather than a separator before a following subpath.
+  bool endsData = false;
+};
+
 /// One subpath of an editable path: an ordered run of anchors, open or closed.
 struct EditableSubpath {
   std::vector<EditableAnchor> anchors;  //!< Anchors in drawing order.
   bool closed = false;  //!< Whether a segment joins the last anchor back to the first.
+  /// Original path data, set by \ref EditablePath::Parse when the data has several subpaths.
+  std::optional<EditableSubpathSource> source;
 
   /// Number of segments: one fewer than the anchors when open, one per anchor when closed.
   [[nodiscard]] std::size_t segmentCount() const;
@@ -151,6 +171,11 @@ struct EditablePathHitParams {
 /// first, which takes its incoming handle; an explicit straight close such as `L 0 0 Z` back to
 /// `M 0 0` therefore serializes as a bare `Z`. A closed subpath of only two anchors is left
 /// unfolded, so a single-segment loop keeps its curve.
+///
+/// Any number of subpaths, each open or closed, are supported. When parsed data has several
+/// subpaths, each subpath remembers its original text (see \ref EditableSubpathSource), and
+/// \ref toPathData writes an unedited subpath back byte for byte, so editing one subpath of a
+/// compound path leaves the others as authored.
 class EditablePath {
 public:
   /// Create an empty path.
@@ -174,7 +199,9 @@ public:
 
   /// Serialize to SVG path data, using absolute `M`, `L`, `C` and `Z` commands separated by
   /// single spaces. A curved closing segment is written as an explicit `C` back to the first
-  /// anchor before `Z`.
+  /// anchor before `Z`. A subpath that still matches its \ref EditableSubpath::source is written
+  /// as its original text instead, joined to a neighboring original piece with no added bytes; a
+  /// single space separates a canonical piece from its neighbors.
   [[nodiscard]] std::string toPathData() const;
 
   /// Whether the segment from \p from to \p to is a cubic rather than a straight line.

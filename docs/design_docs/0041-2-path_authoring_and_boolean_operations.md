@@ -2,10 +2,11 @@
 
 **Status:** Partially implemented. Tool palette + dispatch (M1, `ToolDescriptor` table and
 `EditorShell`) and the Pen tool (M3, `PenTool`: click-to-place, cubic drag, close-path, shift-angle
-constraint, resuming a selected open path from its end anchor) work. The editable path model (M2,
-`EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and the selected path
-it edits; the Pen tool still edits only single-subpath paths in document coordinates and cannot
-continue a path from its first anchor. Donner-level boolean path operations (M6,
+constraint, resuming a selected open path from its end anchor) work. The Rectangle, Ellipse and
+Line tools (`ShapeTool`) create primitives by drag from one shared palette slot. The editable
+path model (M2, `EditablePath` in `donner/editor/EditablePath.h`) holds the Pen tool's draft and
+the selected path it edits, including paths with several subpaths and paths under any transform
+chain; the Pen tool cannot yet continue a path from its first anchor. Donner-level boolean path operations (M6,
 `PathBooleanOp`/`ApplyPathBoolean` in `donner/base/PathOps.h`) are implemented and tested, minus
 an SVG visual-regression corpus. The right-side Path Operations panel (M5) is partially wired
 (actions + undo + selection-preserve land; Arrange controls and paint-order commands don't). The
@@ -34,6 +35,8 @@ can use the same operation engine.
 - Let the Pen tool create new `<path>` elements with straight and cubic segments.
 - Let the Pen tool append to a selected pre-existing unclosed path.
 - Let users close a path by clicking near its start point.
+- Let the Rectangle, Ellipse and Line tools create `<rect>`, `<circle>`/`<ellipse>` and `<line>`
+  elements by drag.
 - Keep Pen tool interaction responsive and low latency. Drafting, handle drags, and pointer previews
   must not require whole-document reparses on each frame; the UI should update immediately from local
   editor state and commit through structured DOM/source deltas.
@@ -71,8 +74,7 @@ can use the same operation engine.
 ## Next Steps
 
 - Grow the checked-in `PathOps` corpus with minimized real-world artwork cases.
-- Let the Pen tool edit multi-subpath and transformed paths through `EditablePath`, and continue a
-  selected open path from its first anchor.
+- Let the Pen tool continue a selected open path from its first anchor.
 - Add arrange controls next to the Path Operations panel.
 
 ## Implementation Plan
@@ -286,6 +288,7 @@ The initial buttons are:
 | Select    | Current arrow/select icon           | Existing select, drag, resize, rotate tool  |
 | Pen       | Pen nib                             | Create new paths and append to open paths   |
 | Path Edit | Open triangle/direct-selection icon | Edit anchors, handles, segments, open paths |
+| Shapes    | Rectangle, ellipse or line outline  | Create a primitive by drag (flyout slot)    |
 
 The toolbar owns only active-tool state and presentation. Pointer behavior stays in tool classes.
 This keeps `EditorShell` from becoming a large gesture switch statement.
@@ -300,14 +303,17 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
 
 - **Palette and flyouts.** Each `ToolbarSlot` is one palette button. Tools that share a slot form
   that slot's flyout, in table order, and the button shows the slot's most recently active tool.
-  Selection is the one slot with a flyout today (Selection V, X-ray Selection A); any slot that
-  gains a second tool gets the same press-and-hold flyout without new shell code.
+  Two slots have flyouts today: Selection (Selection V, X-ray Selection A) and Shape (Rectangle M,
+  Ellipse L, Line `\`). Any slot that gains a second tool gets the same press-and-hold flyout
+  without new shell code.
 - **Shortcuts and switching.** The shortcut handler walks the table, and toolbar clicks, shortcuts
   and replayed tool switches all go through one activation path that finishes the outgoing tool's
   session: leaving the Pen tool commits its open path, or discards a draft too short to commit.
-  Single-key shortcuts fire only without Command or Option held.
+  Single-key shortcuts fire only without Command or Option held. A shortcut is an uppercase letter
+  or one of the punctuation keys listed in `kToolShortcutPunctuation` (today only the backslash).
 - **Replay and MCP names.** `.rnr` sessions and the editor-control MCP `set_active_tool` schema name
-  tools by `ToolDescriptor::replayName` (`select`, `pen`, `text`). Tools without a replay name are
+  tools by `ToolDescriptor::replayName` (`select`, `pen`, `text`, `rectangle`, `ellipse`, `line`).
+  Tools without a replay name are
   not exposed there. `//donner/editor/tests:tool_descriptor_tests` and
   `//tools/mcp-servers/editor-control:editor_control_session_tests` pin these strings, which saved
   sessions depend on.
@@ -315,10 +321,79 @@ name, toolbar icon, fixed canvas cursor, palette slot, and tooltip hint. The she
   Enter, Escape and Delete before the shell's own handling, `cancel` when the document is replaced,
   and `preview` for a hover preview drawn through the overlay renderer. The Pen tool implements
   the key hooks (commit, commit-or-discard, remove last anchor) and its rubber-band segment preview
-  through them.
+  through them. Tools that create artwork by drag also use `onMouseDrag` (with `hasActiveDrag`),
+  `finishDraft` (commit an open session on a tool switch), `hoverCursor` (the canvas cursor over
+  the document), and `drawsLivePreview`/`livePreviewGeometry` (the element and its live geometry
+  for the render coordinator's live preview, so the drag presents in lockstep with the pointer
+  before the async raster lands). The shell and the editor-control server drive such a tool through
+  these hooks alone, with no tool-specific dispatch.
+- **Insertion target.** `EditorApp::insertionTarget()` is the one place that decides where new
+  artwork goes: the isolated group if one is active, else the layer holding the selection, else the
+  topmost unlocked, visible layer, else the root. The new element goes directly above the selected
+  object, and the result carries the container's document-from-user-space transform so tools write
+  coordinates in the container's user space. A selection directly under the root inserts into the
+  root above it. While a `<use>` definition is edited in place, the container is the definition
+  and the transform includes the focused instance's placement; a definition that cannot hold
+  children, a locked container, an isolated group that is not painted, and a fully transparent
+  layer accept no new artwork. The Pen and shape tools both use it: a new pen path takes the
+  container transform as its document-from-local mapping, the same mapping an existing path uses,
+  and a press with no target flashes the refusing container like other refused edits.
+- **Drafts and history.** `EditorApp::applyHistoryAction` holds the one rule the shell and the
+  editor-control server both apply. Undo first finishes an active tool draft (a shape drag, or a
+  pen session through its normal finish), so it acts on the finished element and the draft never
+  writes into a restored document; when that finish only discards the draft (a one-anchor pen
+  path), the discard is the whole undo. Redo does nothing while a draft is live, since finishing it
+  would record an undo step and clear the redo history. Cut also finishes drafts first. An open
+  undo gesture, such as a held paint popup slider, is recorded before the draft is finished, as a
+  plain undo records it, so the draft's step stays separate from the gesture's.
+  A press of a drawing tool first records an open undo gesture, such as a paint popup slider
+  whose end still waits for the renderer, after running the popup work that gesture still waits
+  on (for example removing a gradient stop dragged off the ramp). Work that still cannot run,
+  because writebacks keep queueing edits, is dropped with the popup's not-applied notice rather
+  than left to edit the drawn shape later; the gesture is recorded with what landed. The press
+  then applies source-pane text
+  that the typing throttle still holds back, so the drawing's undo step starts after both and the
+  text edit's reparse does not end the drawing. A drag pressed and released before the press
+  reached the tool keeps its end and the modifiers held at the release, and a live release
+  delivers the modifiers and pointer of its own frame before the drag ends.
 
 Adding a tool means adding its `ToolId`, its descriptor row, its `Tool` class, and its binding in
 the shell; the palette, flyout, shortcut and replay surfaces pick it up from the table.
+
+### Shape Tools
+
+`ShapeTool` is one `Tool` class parameterized by `ShapeKind` (Rectangle, Ellipse, Line) and bound
+to three `ToolDescriptor` rows that share the Shape palette slot.
+
+- Rectangle and Ellipse drag from corner to corner. Shift makes a square or circle; Option draws
+  from the center (both together give a centered square or circle).
+- Line drags from end to end. Shift constrains the line to the nearest 45-degree step.
+- Holding Space while dragging moves the whole shape instead of resizing it.
+- Escape during the drag removes the shape with no document change and no undo entry, and restores
+  the selection from before the drag.
+- A drag shorter than 3 screen pixels creates nothing, so a click does not leave a degenerate
+  element; neither does a rectangle or ellipse without area, and a shape flattened by the end of
+  its drag is removed on release.
+- The tool writes only to the element it created, never to the selection. When the document is
+  replaced or the element removed by anything else, the drag ends: what it wrote stays, with its
+  undo step unless the history moved on meanwhile, and it never looks for the element again in a
+  replaced document, where another element could take its place with the same geometry. A press
+  during a drag (a missed release) finishes the first shape; a frame that finds the button up
+  releases the drag. Non-finite pointer positions are ignored, and a drag frame skips its writes
+  rather than wait while the renderer holds the document. The editor-control server has no later
+  frame, so its release waits for the document instead.
+- Output: `<rect x y width height>`, `<circle cx cy r>` when the two radii are equal (else
+  `<ellipse cx cy rx ry>`, swapped in place mid-drag as Shift changes), and `<line x1 y1 x2 y2>`.
+  Coordinates are in the insertion container's user space, so a shape drawn inside a transformed
+  group lands under the pointer.
+- Paint comes from the active fill, stroke and stroke width, as for the Pen tool, written as a
+  `style` attribute. A line gets no fill.
+- The element exists from the first frame past the threshold and is presented through the live
+  preview path while the drag runs; release records exactly one undo step.
+- The cursor over the canvas is a crosshair.
+
+Not yet implemented: rounded rectangles, polygons and stars, arrow-key adjustments during a drag,
+and a numeric size popover.
 
 ### Editable Path Model
 
@@ -338,6 +413,7 @@ struct EditableAnchor {
 struct EditableSubpath {
   std::vector<EditableAnchor> anchors;
   bool closed = false;
+  std::optional<EditableSubpathSource> source;  // Authored text, for byte-stable output.
 };
 
 class EditablePath {
@@ -360,6 +436,16 @@ anchor folds into a bare `Z` the same way. A closed subpath of two anchors stays
 one-segment loop keeps its curve. Corner or smooth is derived from the handles rather than
 stored; handle coupling modes (Symmetric, Aligned, Independent) are not yet part of the model.
 
+A path holds any number of subpaths, open or closed. When `d` has more than one subpath, parsing
+keeps each subpath's authored text alongside the anchors it parsed to. Serializing reuses that text
+for every subpath whose anchors are exactly unchanged, so editing one subpath leaves the others byte
+for byte as authored. Consecutive authored pieces are joined exactly as written, and a single space
+sets a rewritten piece apart from its neighbors; every piece starts with a moveto, so no other
+separator is needed. A subpath that starts with a relative `m` reuses its text only
+while the previous subpath still ends where it did; otherwise it serializes canonically, which
+keeps it in place when an earlier subpath's end point moves or an earlier subpath is removed. A
+single-subpath path always serializes in canonical form.
+
 Hit tests take a document-from-local transform plus a screen-pixel tolerance and the current
 pixels-per-document-unit, so a path under any transform chain can be hit tested in document space.
 Edits change only the model, never the document: insert an anchor on a segment (shape-preserving de
@@ -380,7 +466,14 @@ Core behaviors:
 - Click-drag while drafting: add a cubic anchor and set its outgoing control handle.
 - Click near the first anchor: close the path by adding `Z`.
 - Press Escape/Enter: finish the active path without closing it.
-- Press Backspace/Delete while drafting: remove the last anchor.
+- Press Backspace/Delete while drafting: remove the last anchor. Removing the only anchor of a path
+  the session created discards it. On a resumed existing path, removing the last anchor of the
+  active subpath, or pressing Escape after the session shortened it to one anchor, ends the session
+  with its edits kept as one undo step: the one-anchor subpath is dropped when the path has other
+  subpaths, and otherwise the path keeps that anchor, because the pen never deletes an element it
+  did not create. A subpath that was a lone anchor before the session is never dropped by finishing
+  it. Finishing a session that changed nothing leaves the text as authored and records no undo
+  step.
 - Click an endpoint of a selected unclosed path: enter append mode from that endpoint.
 - Click the last anchor of the active path: clear that anchor's control handles and convert it to a
   corner point.
@@ -398,7 +491,9 @@ committed — its anchors and control points are live hit targets:
   anchor wins ties.
 - Drag a control point: reshapes that handle. If the anchor is currently smooth (its handles are
   collinear), the opposite handle rotates to stay collinear while preserving its own length
-  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves.
+  (aligned coupling). If the anchor is already a corner, only the grabbed handle moves. Coupling
+  works in the path's own coordinates, so under a non-uniform scale or skew the opposite handle
+  stays collinear on screen while its on-screen length can change.
 - Alt/Option-drag a control point: moves only the grabbed handle regardless of smoothness
   (independent coupling).
 - Shift-drag a control point: constrains the handle direction to 45-degree increments around its
@@ -416,6 +511,16 @@ committed — its anchors and control points are live hit targets:
 - Point edits on a committed selected path form a self-contained session: mouse-down loads the
   path's anchors, the drag commits live `d` updates, and mouse-up finalizes exactly one undoable
   command. Point edits during a draft fold into the draft's single undo entry as usual.
+- Transforms: the tool works in the selected element's local coordinates and maps through its
+  document-from-local transform (the element's own `transform` composed with every ancestor's).
+  Anchor, handle and segment hit tests, inserted anchors, anchor moves, handle drags and resumed
+  drafting all land under the pointer whatever rotation, skew or non-uniform scale that chain
+  holds. Hit radii stay in screen pixels, Shift constraints are measured in document space so their
+  angles match the screen, and the live preview and point chrome are drawn through the same
+  transform. A path whose transform chain is not invertible is not editable with the pen.
+- Compound paths: selecting a path with several subpaths shows and edits all of them. A press hits
+  whichever subpath is under the pointer; an anchor or handle drag rewrites only that subpath, and
+  a click on the open end of any subpath resumes drafting from that subpath.
 
 Append mode should support both open endpoints. If the user starts from the first point, the editor
 prepends anchors and reverses segment orientation only as needed to keep serialization simple. The
@@ -479,6 +584,9 @@ editing wins while the source pane has keyboard focus, so typing `p` in source n
 | `V`      | Select    |
 | `P`      | Pen       |
 | `A`      | Path Edit |
+| `M`      | Rectangle |
+| `L`      | Ellipse   |
+| `\`      | Line      |
 
 Path operation shortcuts use `Cmd+Option` on macOS and `Ctrl+Alt` on Windows/Linux:
 
@@ -543,6 +651,15 @@ element provides paint style and insertion position. The original selected eleme
 the command, not hidden. Because PathOps classifies geometry in document space, the editor must
 convert the result path back into the insertion parent's local coordinate system before serializing
 `d`; this applies to transformed groups and root `viewBox` transforms.
+
+### Fill Rule
+
+When the selection is a single `<path>` whose data has more than one subpath, the inspector shows a
+Fill section with two icon buttons, nonzero and even-odd, with the current computed `fill-rule`
+highlighted. Clicking the other rule writes `fill-rule` to the element's style through the same
+selection style path the stroke controls use, as one undo step. The icons are SVG assets rendered
+by Donner that use the real `fill-rule` property on the same nested-square artwork. The section is
+hidden for single-subpath paths and other elements, where the rule rarely changes the result.
 
 The Arrange section sits near Path Operations because both affect selected geometry. It is also a
 compact icon-button list with tooltips, not text buttons:
@@ -770,7 +887,13 @@ target as the backend grows.
 - `//donner/editor/tests:render_pane_presenter_tests`: toolbar layout, centered placement, icon
   hit-testing, hover/active states, and no overlap with render content at small pane sizes.
 - `//donner/editor/tests:sidebar_presenter_tests`: Path Operations and Arrange section visibility,
-  icon-only buttons, tooltip labels, disabled reasons, and shortcut hints.
+  icon-only buttons, tooltip labels, disabled reasons, and shortcut hints; fill-rule button
+  visibility for compound paths, the written style, and one undo step per change.
+- `//donner/editor/tests:pen_tool_tests`: pen editing under a rotated, non-uniformly scaled element
+  inside a rotated, non-uniformly scaled group (anchor drag, handle drag, segment insert, hover
+  intent, resumed drafting), and compound-path editing that keeps untouched subpaths byte-stable.
+- `//donner/editor/tests:editable_path_tests`: multi-subpath round trips for open and closed
+  subpaths of lines and cubics, and subpath-local edits with relative move-to handling.
 - `//donner/editor/tests:editor_app_tests`: path operation command routing, arrange command routing,
   multi-selection order preservation, primary-element preservation, unsupported arrange scopes, undo,
   and source writeback.

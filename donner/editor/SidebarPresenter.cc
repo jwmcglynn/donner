@@ -37,6 +37,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGImageElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -346,16 +347,42 @@ const std::optional<svg::RendererBitmap>& CachedStrokePreviewBitmap(StrokePrevie
   return bitmaps[static_cast<std::size_t>(icon)];
 }
 
+const std::optional<svg::RendererBitmap>& CachedFillRuleBitmap(FillRuleIcon icon) {
+  static const std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> bitmaps = [] {
+    std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> result;
+    for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
+      result[index] = RenderEmbeddedSvgArtwork(FillRuleIconSvg(kFillRuleIcons[index]),
+                                               kStrokePreviewRasterSizePx);
+    }
+    return result;
+  }();
+  return bitmaps[static_cast<std::size_t>(icon)];
+}
+
 const std::optional<svg::RendererBitmap>& CachedStrokeWidthPresetBitmap() {
   static const std::optional<svg::RendererBitmap> bitmap =
       RenderEmbeddedSvgArtwork(StrokeWidthPresetSvg(), kStrokeWidthPresetRasterSizePx);
   return bitmap;
 }
 
-bool RenderStrokeChoice(const char* id, const char* tooltip, StrokePreviewIcon icon, bool selected,
-                        const EditorTheme& theme,
-                        const SidebarPresenter::IconTextureProvider& iconTextureProvider,
-                        std::optional<Box2d>* rect) {
+/// The rendered artwork for one segmented choice button and its UI texture key.
+struct ChoiceIcon {
+  const std::optional<svg::RendererBitmap>& bitmap;  //!< Rendered artwork, if it rendered.
+  std::uint64_t textureKey = 0;                      //!< Stable UI texture key for \ref bitmap.
+};
+
+ChoiceIcon StrokeChoiceIcon(StrokePreviewIcon icon) {
+  return ChoiceIcon{CachedStrokePreviewBitmap(icon), StrokePreviewIconTextureKey(icon)};
+}
+
+ChoiceIcon FillRuleChoiceIcon(FillRuleIcon icon) {
+  return ChoiceIcon{CachedFillRuleBitmap(icon), FillRuleIconTextureKey(icon)};
+}
+
+bool RenderIconChoice(const char* id, const char* tooltip, const ChoiceIcon& icon, bool selected,
+                      const EditorTheme& theme,
+                      const SidebarPresenter::IconTextureProvider& iconTextureProvider,
+                      std::optional<Box2d>* rect) {
   const ImVec2 size(32.0f, 28.0f);
   const bool pressed = ImGui::InvisibleButton(id, size);
   const ImVec2 min = ImGui::GetItemRectMin();
@@ -368,10 +395,9 @@ bool RenderStrokeChoice(const char* id, const char* tooltip, StrokePreviewIcon i
   draw->AddRectFilled(min, max, background, theme.radiusControl);
   draw->AddRect(min, max, selected ? theme.accentDefault : theme.borderSubtle, theme.radiusControl);
   if (iconTextureProvider) {
-    const std::optional<svg::RendererBitmap>& bitmap = CachedStrokePreviewBitmap(icon);
+    const std::optional<svg::RendererBitmap>& bitmap = icon.bitmap;
     if (bitmap.has_value()) {
-      const SidebarPresenter::IconTexture texture =
-          iconTextureProvider(StrokePreviewIconTextureKey(icon), *bitmap);
+      const SidebarPresenter::IconTexture texture = iconTextureProvider(icon.textureKey, *bitmap);
       if (texture.texture != 0) {
         const ImVec2 iconMin(min.x + 4.0f, min.y + 2.0f);
         const ImVec2 iconMax(iconMin.x + 24.0f, iconMin.y + 24.0f);
@@ -485,11 +511,50 @@ std::string MarkerDisplayLabel(std::string_view reference) {
   return reference == "none" ? "None" : std::string(reference);
 }
 
+/// Whether \p element is a `<path>` whose data has more than one subpath.
+bool IsCompoundPath(const svg::SVGElement& element) {
+  if (!element.isa<svg::SVGPathElement>()) {
+    return false;
+  }
+  const std::optional<Path> spline = element.cast<svg::SVGPathElement>().computedSpline();
+  if (!spline.has_value()) {
+    return false;
+  }
+  return std::ranges::count(spline->commands(), Path::Verb::MoveTo, &Path::Command::verb) > 1;
+}
+
 void StrokeRowLabel(const char* label, float rowStartX, const EditorTheme& theme) {
   ImGui::AlignTextToFramePadding();
   ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textMuted), "%s", label);
   ImGui::SameLine();
   ImGui::SetCursorPosX(rowStartX + 70.0f);
+}
+
+/// Draws the labeled fill-rule button row with \p current highlighted, recording each button's
+/// screen rectangle in \p rects. Returns the button clicked this frame, if any.
+std::optional<FillRuleIcon> RenderFillRuleButtons(
+    FillRuleIcon current, const EditorTheme& theme,
+    const SidebarPresenter::IconTextureProvider& iconTextureProvider,
+    std::array<std::optional<Box2d>, kFillRuleIcons.size()>& rects) {
+  constexpr std::array<const char*, kFillRuleIcons.size()> kTooltips = {"Nonzero fill rule",
+                                                                        "Even-odd fill rule"};
+  std::optional<FillRuleIcon> chosen;
+  StrokeRowLabel("Rule", ImGui::GetCursorPosX(), theme);
+  ImGui::PushID("fill_rules");
+  for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
+    if (index > 0u) {
+      ImGui::SameLine(0.0f, 2.0f);
+    }
+    ImGui::PushID(static_cast<int>(index));
+    const FillRuleIcon icon = kFillRuleIcons[index];
+    if (RenderIconChoice("##choice", kTooltips[index], FillRuleChoiceIcon(icon), icon == current,
+                         theme, iconTextureProvider, &rects[index])) {
+      chosen = icon;
+    }
+    ImGui::PopID();
+  }
+  ImGui::PopID();
+  return chosen;
 }
 
 void RenderRareJoinNote(int join, const EditorTheme& theme) {
@@ -953,6 +1018,20 @@ std::uint64_t StrokePreviewIconTextureKey(StrokePreviewIcon icon) {
   return kIconTextureKeyBase + static_cast<std::uint64_t>(icon) + 1u;
 }
 
+ResourceLease FillRuleIconSvg(FillRuleIcon icon) {
+  switch (icon) {
+    case FillRuleIcon::NonZero: return embedded::kFillRuleNonZeroSvg;
+    case FillRuleIcon::EvenOdd: return embedded::kFillRuleEvenOddSvg;
+  }
+  return embedded::kFillRuleNonZeroSvg;
+}
+
+std::uint64_t FillRuleIconTextureKey(FillRuleIcon icon) {
+  // Past the stroke previews and the width preset sprite in the same key range.
+  constexpr std::uint64_t kIconTextureKeyBase = 0xf800000000000010ull;
+  return kIconTextureKeyBase + static_cast<std::uint64_t>(icon);
+}
+
 ResourceLease PathOperationIconSvg(PathOperationKind operation) {
   switch (operation) {
     case PathOperationKind::Union: return embedded::kBootstrapUnionSvg;
@@ -1003,6 +1082,8 @@ std::vector<EmbeddedSvgIconRequest> SidebarIconPrewarmRequests() {
       {StrokePreviewIconSvg(StrokePreviewIcon::BevelJoin), kStrokePreviewRasterSizePx,
        /*tintableMask=*/false},
       {StrokeWidthPresetSvg(), kStrokeWidthPresetRasterSizePx, /*tintableMask=*/false},
+      {FillRuleIconSvg(FillRuleIcon::NonZero), kStrokePreviewRasterSizePx, /*tintableMask=*/false},
+      {FillRuleIconSvg(FillRuleIcon::EvenOdd), kStrokePreviewRasterSizePx, /*tintableMask=*/false},
   };
 }
 
@@ -1171,6 +1252,8 @@ void SidebarPresenter::refreshSnapshot(const EditorApp& app) {
     inspector.hasSelection = true;
     const donner::svg::SVGElement& selected = selectionList.front();
     inspector.transformEditable = !IsLocked(selected);
+    inspector.showFillRule = IsCompoundPath(selected);
+    inspector.fillRule = selected.getComputedStyle().fillRule.get().value_or(FillRule::NonZero);
     const donner::RcString selectedTagName = selected.tagName().name;
     const std::string_view tagSv = selectedTagName;
     const donner::RcString idStr = selected.id();
@@ -1431,7 +1514,7 @@ bool SidebarPresenter::renderInspector(EditorApp* liveApp, const ViewportState&,
                          b.topLeft.y);
     }
     queuedMutation = renderTransformPanel(liveApp);
-    queuedMutation = renderStrokeControlsPanel(liveApp, iconTextureProvider) || queuedMutation;
+    queuedMutation = renderStylePanels(liveApp, iconTextureProvider) || queuedMutation;
     RenderInspectorSection("XML attributes", "##inspector_xml_attributes",
                            inspectorSnapshot_.xmlAttributes, InspectorSectionKind::XmlAttributes);
     RenderInspectorSection("Computed CSS", "##inspector_computed_style",
@@ -1444,6 +1527,40 @@ bool SidebarPresenter::renderInspector(EditorApp* liveApp, const ViewportState&,
   }
   renderSourceCssActions(liveApp);
   return queuedMutation;
+}
+
+bool SidebarPresenter::renderStylePanels(EditorApp* liveApp,
+                                         const IconTextureProvider& iconTextureProvider) {
+  const bool queuedFillRule = renderFillRulePanel(liveApp, iconTextureProvider);
+  return renderStrokeControlsPanel(liveApp, iconTextureProvider) || queuedFillRule;
+}
+
+bool SidebarPresenter::renderFillRulePanel(EditorApp* liveApp,
+                                           const IconTextureProvider& iconTextureProvider) {
+  fillRuleRects_.fill(std::nullopt);
+  if (!inspectorSnapshot_.showFillRule) {
+    return false;
+  }
+  const EditorTheme& theme = EditorTheme::Active();
+  ImGui::Separator();
+  ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(theme.textMuted), "FILL");
+  const FillRuleIcon current = inspectorSnapshot_.fillRule == FillRule::EvenOdd
+                                   ? FillRuleIcon::EvenOdd
+                                   : FillRuleIcon::NonZero;
+  ImGui::BeginDisabled(!inspectorSnapshot_.transformEditable);
+  const std::optional<FillRuleIcon> chosen =
+      RenderFillRuleButtons(current, theme, iconTextureProvider, fillRuleRects_);
+  ImGui::EndDisabled();
+
+  // A click applies only to the selection the buttons were drawn for.
+  const bool canMutate = liveApp != nullptr && inspectorSnapshot_.transformEditable &&
+                         liveApp->selectedElements() == inspectorSnapshot_.selection;
+  if (!chosen.has_value() || *chosen == current || !canMutate) {
+    return false;
+  }
+  return applyStyleProperty(*liveApp, "fill-rule",
+                            *chosen == FillRuleIcon::EvenOdd ? "evenodd" : "nonzero",
+                            "Change fill rule");
 }
 
 bool SidebarPresenter::renderStrokeControlsPanel(EditorApp* liveApp,
@@ -1779,7 +1896,7 @@ bool SidebarPresenter::renderStrokeWidthStepper(const StrokeRenderContext& conte
     context.app->setActiveStrokeWidth(width);
   }
   const RcString cssWidth = Lengthd(width, widthLength.unit).toRcString();
-  return applyStrokeStyle(*context.app, "stroke-width", cssWidth, "Change stroke width");
+  return applyStyleProperty(*context.app, "stroke-width", cssWidth, "Change stroke width");
 }
 
 bool SidebarPresenter::renderStrokeWidthPresetPopup(const StrokeRenderContext& context,
@@ -1848,7 +1965,7 @@ bool SidebarPresenter::renderStrokeWidthPresetRow(const StrokeRenderContext& con
   bool changed = false;
   if (chosen && context.canMutate) {
     context.app->setActiveStrokeWidth(preset);
-    changed = applyStrokeStyle(*context.app, "stroke-width", label, "Choose stroke width");
+    changed = applyStyleProperty(*context.app, "stroke-width", label, "Choose stroke width");
     ImGui::CloseCurrentPopup();
   }
   ImGui::PopID();
@@ -1872,11 +1989,11 @@ bool SidebarPresenter::renderStrokeCapRow(const StrokeRenderContext& context) {
       ImGui::SameLine(0.0f, 2.0f);
     }
     ImGui::PushID(index);
-    if (RenderStrokeChoice("##choice", kCaps[index], kCapIcons[index], cap == index, theme,
-                           context.iconTextureProvider, &strokeCapRects_[index]) &&
+    if (RenderIconChoice("##choice", kCaps[index], StrokeChoiceIcon(kCapIcons[index]), cap == index,
+                         theme, context.iconTextureProvider, &strokeCapRects_[index]) &&
         canMutate) {
       queuedMutation =
-          applyStrokeStyle(*liveApp, "stroke-linecap", kCaps[index], "Change stroke cap") ||
+          applyStyleProperty(*liveApp, "stroke-linecap", kCaps[index], "Change stroke cap") ||
           queuedMutation;
     }
     ImGui::PopID();
@@ -1906,12 +2023,12 @@ bool SidebarPresenter::renderStrokeJoinRow(const StrokeRenderContext& context) {
       ImGui::SameLine(0.0f, 2.0f);
     }
     ImGui::PushID(index);
-    if (RenderStrokeChoice("##choice", kJoins[index], kJoinIcons[position],
-                           join == index || (index == 0 && (join == 1 || join == 4)), theme,
-                           context.iconTextureProvider, &strokeJoinRects_[index]) &&
+    if (RenderIconChoice("##choice", kJoins[index], StrokeChoiceIcon(kJoinIcons[position]),
+                         join == index || (index == 0 && (join == 1 || join == 4)), theme,
+                         context.iconTextureProvider, &strokeJoinRects_[index]) &&
         canMutate) {
       queuedMutation =
-          applyStrokeStyle(*liveApp, "stroke-linejoin", kJoins[index], "Change stroke join") ||
+          applyStyleProperty(*liveApp, "stroke-linejoin", kJoins[index], "Change stroke join") ||
           queuedMutation;
     }
     ImGui::PopID();
@@ -1987,9 +2104,9 @@ bool SidebarPresenter::renderStrokeMiterStepper(const StrokeRenderContext& conte
     return false;
   }
   miterlimit = std::max(1.0, miterlimit + (steps.increment ? 1.0 : -1.0));
-  const bool changed =
-      applyStrokeStyle(*context.app, "stroke-miterlimit",
-                       donner::detail::FormatNumberForSVG(miterlimit), "Change stroke miter limit");
+  const bool changed = applyStyleProperty(*context.app, "stroke-miterlimit",
+                                          donner::detail::FormatNumberForSVG(miterlimit),
+                                          "Change stroke miter limit");
   strokeMiterError_.clear();
   return changed;
 }
@@ -2004,8 +2121,9 @@ bool SidebarPresenter::renderStrokeDashSection(const StrokeRenderContext& contex
   bool queuedMutation = false;
   if (ImGui::Checkbox("Dashed line", &dashed)) {
     if (context.canMutate) {
-      queuedMutation = applyStrokeStyle(*context.app, "stroke-dasharray",
-                                        dashed ? lastDashPattern_ : "none", "Toggle dashed stroke");
+      queuedMutation =
+          applyStyleProperty(*context.app, "stroke-dasharray", dashed ? lastDashPattern_ : "none",
+                             "Toggle dashed stroke");
     } else {
       dashed = snapshotDashed;
     }
@@ -2174,8 +2292,8 @@ bool SidebarPresenter::renderDashOffsetStepper(const StrokeRenderContext& contex
   // Drop the binary floating-point residue that repeated 0.1 steps leave in the written value.
   const double sum = offsetLength.value + step;
   const double stepped = std::abs(sum) < 1e6 ? std::round(sum * 1e9) / 1e9 : sum;
-  return applyStrokeStyle(*context.app, "stroke-dashoffset",
-                          Lengthd(stepped, offsetLength.unit).toRcString(), "Change dash offset");
+  return applyStyleProperty(*context.app, "stroke-dashoffset",
+                            Lengthd(stepped, offsetLength.unit).toRcString(), "Change dash offset");
 }
 
 bool SidebarPresenter::renderStrokeMarkers(const StrokeRenderContext& context) {
@@ -2231,7 +2349,7 @@ bool SidebarPresenter::renderStrokeMarkerPicker(const StrokeRenderContext& conte
       Box2d(Vector2d(pickerMin.x, pickerMin.y), Vector2d(pickerMax.x, pickerMax.y));
   if (popupOpen) {
     if (ImGui::Selectable("None", current == "none") && context.canMutate) {
-      changed = applyStrokeStyle(*context.app, property, "none", "Change stroke marker");
+      changed = applyStyleProperty(*context.app, property, "none", "Change stroke marker");
     }
     changed = renderMarkerPrefabChoices(context, property, currentPrefab) || changed;
     changed = renderDocumentMarkerChoices(context, property, current) || changed;
@@ -2268,7 +2386,7 @@ bool SidebarPresenter::renderDocumentMarkerChoices(const StrokeRenderContext& co
     const std::string reference = "url(#" + id + ")";
     if (ImGui::Selectable(id.c_str(), current == reference) && context.canMutate) {
       changed =
-          applyStrokeStyle(*context.app, property, reference, "Change stroke marker") || changed;
+          applyStyleProperty(*context.app, property, reference, "Change stroke marker") || changed;
     }
   }
   return changed;
@@ -2276,7 +2394,7 @@ bool SidebarPresenter::renderDocumentMarkerChoices(const StrokeRenderContext& co
 
 bool SidebarPresenter::submitDashPattern(EditorApp& liveApp, std::string_view pattern) {
   return pattern.size() < strokeDasharrayBuffer_.size() && IsValidStrokeDasharray(pattern) &&
-         applyStrokeStyle(liveApp, "stroke-dasharray", pattern, "Change stroke dashes");
+         applyStyleProperty(liveApp, "stroke-dasharray", pattern, "Change stroke dashes");
 }
 
 bool SidebarPresenter::setStrokeDashOffset(EditorApp& liveApp, double value) {
@@ -2295,8 +2413,8 @@ bool SidebarPresenter::applyStrokeDashOffset(EditorApp& liveApp, const Lengthd& 
   return changed;
 }
 
-bool SidebarPresenter::applyStrokeStyle(EditorApp& liveApp, std::string_view property,
-                                        std::string_view value, std::string_view undoLabel) {
+bool SidebarPresenter::applyStyleProperty(EditorApp& liveApp, std::string_view property,
+                                          std::string_view value, std::string_view undoLabel) {
   if (!liveApp.hasSelection() || !liveApp.document().hasDocument()) {
     return false;
   }

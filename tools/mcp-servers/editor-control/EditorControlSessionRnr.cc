@@ -892,7 +892,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
         replayMouseDown(mouseDoc, modifiers);
         ++leftMouseDownCount;
       } else {
-        replayMouseUp(mouseDoc);
+        replayMouseUp(mouseDoc, modifiers);
         ++mouseUpCount;
       }
       dispatched = true;
@@ -1012,9 +1012,9 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
 
       const bool nowHeld = (frame.mouseButtonMask & 1) != 0;
       const bool heldAcrossFrames = nowHeld && leftButtonHeld;
-      const bool hasInput =
-          !frame.actions.empty() || std::ranges::any_of(frame.events, IsLeftButtonTransition) ||
-          (heldAcrossFrames && (selectTool_->isDragging() || penTool_.isDraggingAnchor()));
+      const bool hasInput = !frame.actions.empty() ||
+                            std::ranges::any_of(frame.events, IsLeftButtonTransition) ||
+                            (heldAcrossFrames && replayPointerIsDragging());
 
       // INVARIANT: A recorded input frame must finish before advancing. Dropping a release or
       // action during cancellation can leave a gesture open or reorder a source mutation.
@@ -1046,7 +1046,7 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       const MouseModifiers modifiers = ReplayModifiers(frame, viewport);
       const int previousMouseDownCount = leftMouseDownCount;
       dispatchButtons(frame, mouseDoc, modifiers);
-      if (heldAcrossFrames && (selectTool_->isDragging() || penTool_.isDraggingAnchor())) {
+      if (heldAcrossFrames && replayPointerIsDragging()) {
         replayMouseMove(mouseDoc, /*buttonHeld=*/true, modifiers);
       }
       if (hasInput) {
@@ -1099,6 +1099,9 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
     }
     (void)drainPendingWritebacks();
     (void)app_.flushFrame();
+    // A drawing tool edits the document without a writeback, so read its source back here, as the
+    // direct loop does each frame; otherwise `get_svg_source` returns the text from before replay.
+    syncSourceTextFromDocumentIfChanged();
 
     out.body["processed_frame_count"] = processedFrameCount;
     out.body["skipped_idle_frame_count"] = skippedIdleFrameCount;
@@ -1358,6 +1361,9 @@ bool EditorControlSession::setActiveToolForReplay(std::string_view tool, std::st
     return false;
   }
   // INVARIANT: Finalize the old tool before switching so its draft does not outlive it.
+  if (*next != activeReplayTool_) {
+    finishGenericToolDraft();
+  }
   if (*next != ToolId::Pen && activeReplayTool_ == ToolId::Pen) {
     endPenDraft();
   }
@@ -1375,6 +1381,33 @@ void EditorControlSession::endPenDraft() {
   }
 }
 
+const Tool* EditorControlSession::genericReplayTool() const {
+  switch (activeReplayTool_) {
+    case ToolId::Rectangle: return &rectangleTool_;
+    case ToolId::Ellipse: return &ellipseTool_;
+    case ToolId::Line: return &lineTool_;
+    default: return nullptr;
+  }
+}
+
+Tool* EditorControlSession::genericReplayTool() {
+  return const_cast<Tool*>(std::as_const(*this).genericReplayTool());
+}
+
+bool EditorControlSession::replayPointerIsDragging() const {
+  const Tool* const tool = genericReplayTool();
+  return selectTool_->isDragging() || penTool_.isDraggingAnchor() ||
+         (tool != nullptr && tool->hasActiveDrag());
+}
+
+void EditorControlSession::finishGenericToolDraft() {
+  Tool* const tool = genericReplayTool();
+  if (tool != nullptr && tool->finishDraft(app_)) {
+    (void)app_.flushFrame();
+    syncSourceTextFromDocumentIfChanged();
+  }
+}
+
 void EditorControlSession::commitTextSession() {
   if (textTool_.commit(app_)) {
     (void)app_.flushFrame();
@@ -1383,10 +1416,13 @@ void EditorControlSession::commitTextSession() {
 }
 
 bool EditorControlSession::toolSessionIsLive() const {
-  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard();
+  const Tool* const tool = genericReplayTool();
+  return penTool_.ownsKeyboard() || textTool_.ownsKeyboard() ||
+         (tool != nullptr && tool->ownsKeyboard());
 }
 
 void EditorControlSession::endLiveToolSession() {
+  finishGenericToolDraft();
   endPenDraft();
   commitTextSession();
 }
@@ -1421,7 +1457,9 @@ bool EditorControlSession::applyReproAction(const repro::ReproAction& action, st
 
 void EditorControlSession::replayMouseDown(const Vector2d& documentPoint,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    tool->onMouseDown(app_, documentPoint, modifiers);
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseDown(app_, documentPoint, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseDown(app_, documentPoint, modifiers);
@@ -1454,7 +1492,11 @@ bool EditorControlSession::tryStartSelectedBoundsRedrag(const Vector2d& document
 
 void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool buttonHeld,
                                            MouseModifiers modifiers) {
-  if (activeReplayTool_ == ToolId::Pen) {
+  if (Tool* tool = genericReplayTool()) {
+    if (buttonHeld && tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseMove(app_, documentPoint, buttonHeld, modifiers);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseMove(app_, documentPoint, buttonHeld);
@@ -1463,8 +1505,20 @@ void EditorControlSession::replayMouseMove(const Vector2d& documentPoint, bool b
   }
 }
 
-void EditorControlSession::replayMouseUp(const Vector2d& documentPoint) {
-  if (activeReplayTool_ == ToolId::Pen) {
+void EditorControlSession::replayMouseUp(const Vector2d& documentPoint, MouseModifiers modifiers) {
+  if (Tool* tool = genericReplayTool()) {
+    // The release frame's modifiers apply to the drag's end, as a live release does.
+    if (tool->hasActiveDrag()) {
+      tool->onMouseDrag(app_, documentPoint, modifiers);
+    }
+    tool->onMouseUp(app_, documentPoint);
+    // A release that found the document held stays pending for a later frame, and automation
+    // has none, so finish it here. That waits for the reader, which holds the document for at
+    // most one render; retrying instead could still give up with the shape half drawn.
+    if (tool->hasActiveDrag() && tool->finishDraft(app_)) {
+      (void)app_.flushFrame();
+    }
+  } else if (activeReplayTool_ == ToolId::Pen) {
     penTool_.onMouseUp(app_, documentPoint);
   } else if (activeReplayTool_ == ToolId::Text) {
     textTool_.onMouseUp(app_, documentPoint);
