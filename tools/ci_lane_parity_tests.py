@@ -1232,11 +1232,11 @@ def _compared_steps(main_steps, pr_steps, only_steps):
 
 
 _HOSTED_MAC_PHASES = {
-    "Build and test": ("9687d1d4a20443f4", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
+    "Build and test": ("57cddffe86fc720f", {"darwin-build", "darwin-test", "metal-profile", "metal-preflight",
                                          "metal-native", "metal-compiler"}),
-    "Qualify pinned Chromium archive": ("39e1e746820947a3", {"browser-archive"}),
-    "Test (browser targets)": ("543cf6d1a107609d", {"headless-browser", "desktop-browser"}),
-    "Test (Geode editor lane)": ("e06b7bf702cf8833", {"geode"}),
+    "Qualify pinned Chromium archive": ("59fe472e847f161e", {"browser-archive"}),
+    "Test (browser targets)": ("8e81c0aee4c205b5", {"headless-browser", "desktop-browser"}),
+    "Test (Geode editor lane)": ("12a64d17b63054fa", {"geode"}),
 }
 
 
