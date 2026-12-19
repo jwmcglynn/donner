@@ -1432,6 +1432,42 @@ css::RGBA ResolvedCurrentColor(const PropertyRegistry& properties) {
   return properties.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
 }
 
+/// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Paint it
+/// once in canvas coordinates, outside the root viewBox, filter and opacity transforms. A range
+/// beginning at a descendant (a layer, mask or thumbnail) must retain its transparent backdrop.
+void PaintRootBackground(RendererInterface& renderer, Registry& registry,
+                         const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (first != entt::null && first != root) {
+    return;
+  }
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(root);
+  if (!style || !style->properties()) {
+    return;
+  }
+  const auto& properties = *style->properties();
+  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
+    return;
+  }
+  const auto color =
+      properties.backgroundColor.get().value().resolve(ResolvedCurrentColor(properties), 1.0f);
+  if (color.a == 0) {
+    return;
+  }
+  const Vector2i size = components::LayoutSystem().calculateCanvasScaledDocumentSize(
+      registry, components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
+      /*allowMutation=*/false);
+  if (size.x <= 0 || size.y <= 0) {
+    return;
+  }
+  PaintParams paint;
+  paint.fill = PaintServer::Solid(css::Color(color));
+  paint.viewBox = Box2d::FromXYWH(0, 0, size.x, size.y);
+  renderer.setTransform(surfaceFromCanvas);
+  renderer.setPaint(paint);
+  renderer.drawRect(paint.viewBox, {});
+}
+
 PaintParams toPaintParams(Registry& registry,
                           const components::RenderingInstanceComponent& instance,
                           const components::ComputedStyleComponent& style) {
@@ -3273,6 +3309,7 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
   if (mainEntities.empty()) {
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
+    PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
     renderer_.endFrame();
     fontRenderScope.finish();
   } else {
@@ -3341,6 +3378,7 @@ void RendererDriver::drawPreparedDocument(SVGDocument& document, const RenderVie
 
   renderer_.beginFrame(viewport);
   syncFilterPreparationStats();
+  PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
 
   // Snapshot the entities we intend to traverse BEFORE the filter-graph pre-pass, so that shadow
   // entities created by feImage pre-rendering don't get picked up by the main traversal view.
@@ -3440,6 +3478,7 @@ void RendererDriver::drawDocumentIntoCurrentFrame(SVGDocument& document,
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
   if (mainEntities.empty()) {
+    PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
     return;
   }
 
@@ -3725,6 +3764,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     return false;
   }
 
+  PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, firstEntity);
   RenderingInstanceView view(registry, rangeEntities);
 
   // Advance to the first entity.

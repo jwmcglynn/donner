@@ -347,6 +347,59 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+TEST_F(RendererRegressionTests, RootBackgroundColorUsesCascadeAndPaintsBehindArtwork) {
+  SVGDocument document = instantiateSubtree(R"svg(
+      <style>svg { background-color: currentColor !important }</style>
+      <rect width="16" height="16" fill="green"/>)svg",
+                                            {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "color: red; background-color: blue");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAre(0, 128, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(255, 0, 0, 255));
+  const auto expected = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="red"/>
+      <rect width="16" height="16" fill="green"/>)svg");
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_cascade",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, RootBackgroundColorFillsEmptyCanvasAndRespectsDisplayNone) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "background-color: #0000ff80");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 60), testing::ElementsAre(0, 0, 255, 128));
+  // The authored alpha byte is exactly 128. A 50% fill would introduce a separate rounding
+  // decision on the reference path.
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(64, 64);
+  expected.alphaType = AlphaType::Unpremultiplied;
+  expected.rowBytes = 64u * 4u;
+  expected.pixels.assign(64u * expected.rowBytes, 0u);
+  for (size_t i = 0; i < expected.pixels.size(); i += 4) {
+    expected.pixels[i + 2] = 255;
+    expected.pixels[i + 3] = 128;
+  }
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_empty",
+                                       editor::tests::PixelmatchIdentityParams());
+  document.svgElement().setAttribute("style", "display: none; background-color: red");
+  const auto hidden = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(hidden, 3, 60), testing::ElementsAre(0, 0, 0, 0));
+  editor::tests::CompareBitmapToBitmap(hidden, RenderReferenceContract(""),
+                                       "root_background_hidden",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, NestedSvgBackgroundColorDoesNotPaintDocumentCanvas) {
+  const auto bitmap = RenderReferenceContract(R"svg(
+      <svg width="16" height="16" style="background-color: red"><circle r="2"/></svg>)svg");
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  const auto expected = RenderReferenceContract(R"svg(
+      <svg width="16" height="16"><circle r="2"/></svg>)svg");
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "nested_background_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, GradientUrlResolvesDigitLeadingId) {
   const auto actual = RenderReferenceContract(R"svg(
       <defs><linearGradient id="0-1">
