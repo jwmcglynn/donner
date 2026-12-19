@@ -693,6 +693,47 @@ public:
   int maskPasses = 0;
 };
 
+TEST(CompositorGeodeSplashTest, DamagePatchUsesLocalPatternBoundsThenRestoresOwnerBounds) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">
+        <defs><pattern id="tile" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="8" fill="blue"/>
+        </pattern></defs>
+        <g id="owner"><rect x="104" y="104" width="32" height="32" fill="url(#tile)"/></g>
+        <rect id="outside" x="8" y="8" width="16" height="16" fill="red"/>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(160, 160);
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto owner = document.querySelector("#owner");
+  const auto outside = document.querySelector("#outside");
+  ASSERT_THAT(owner, testing::Optional(testing::_));
+  ASSERT_THAT(outside, testing::Optional(testing::_));
+  Registry& registry = document.registry();
+  const Entity first = owner->unsafeEntityHandle().entity();
+  const Entity last = registry.get<components::RenderingInstanceComponent>(first).subtreeLastEntity;
+  const RenderViewport viewport{Vector2d(160, 160)};
+  RendererGeode renderer;
+  RendererDriver driver(renderer);
+  driver.drawEntityRange(registry, first, last, viewport, Transform2d());
+  const RendererBitmap expected = renderer.takeSnapshot();
+
+  // Both the tile content and the following sibling are near the origin. The former must
+  // render in its own coordinate system and the latter must be culled in owner coordinates.
+  const Box2d damage(Vector2d(100, 100), Vector2d(140, 140));
+  driver.setConservativeEarlyLeafCulling(true);
+  renderer.beginFrame(viewport);
+  const bool finished = driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+      registry, first, outside->unsafeEntityHandle().entity(), viewport, Transform2d(), damage, {});
+  renderer.endFrame();
+  ASSERT_THAT(finished, testing::IsTrue());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected, "damage_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCases) {
   struct Case {
     const char* label;
