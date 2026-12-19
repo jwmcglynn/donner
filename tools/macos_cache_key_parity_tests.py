@@ -1122,10 +1122,16 @@ class MacosCacheKeyParityTest(unittest.TestCase):
                 if expected is not None:
                     self.assertEqual(result.stdout.strip(), expected)
 
-    def test_identity_has_no_config_or_workflow_override(self):
+    def test_identity_has_only_the_static_remote_macos_config_override(self):
         identity = "DONNER_CI_XCODE_IDENTITY"
         lines = [line.split("#", 1)[0].strip() for line in _read(".bazelrc").splitlines()]
-        self.assertEqual(3, sum(identity in line for line in lines))
+        assignments = [line for line in lines if identity + "=" in line]
+        self.assertEqual([
+            "build:remote-macos-base --action_env=%s=27.1-27A9275" % identity,
+            "build:remote-macos-base --host_action_env=%s=27.1-27A9275" % identity,
+            "build:remote-macos-base --test_env=%s=27.1-27A9275" % identity,
+        ], assignments)
+        self.assertEqual(6, sum(identity in line for line in lines))
         for path, text in _workflow_files().items():
             if path == ".github/workflows/main.yml":
                 command = 'env -u DONNER_CI_XCODE_IDENTITY tools/ci/bazel_watchdog.sh "$DIAG_DIR/test/console.log"'
