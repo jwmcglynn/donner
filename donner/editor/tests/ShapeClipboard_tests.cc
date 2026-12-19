@@ -24,10 +24,12 @@
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGPolylineElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
 
@@ -47,6 +49,13 @@ svg::SVGDocument Parse(std::string_view svg) {
   auto result = svg::parser::SVGParser::ParseSVG(svg, sink);
   EXPECT_FALSE(result.hasError()) << "parse failed for: " << svg;
   return result.result();
+}
+
+void PrepareStyledDocument(svg::SVGDocument& document) {
+  // Run the public render-tree preflight so the data: stylesheet imports are available just
+  // as they are when copying an element from a prepared editor document.
+  EXPECT_EQ(document.preflightFontResourcesForElement(document.svgElement()).status,
+            svg::FontResourcePreflight::Status::Ready);
 }
 
 /// Collect the selected elements named by \p ids from \p document.
@@ -217,6 +226,118 @@ TEST(ShapeClipboardCommands, CopySerializesStableFragment) {
   std::optional<ShapeClipboardPayload> payload2 = copySelectionToPayload(document, selection);
   ASSERT_TRUE(payload2.has_value());
   EXPECT_EQ(payload2->svgFragment, payload->svgFragment);
+}
+
+TEST(ShapeClipboardCommands, CrossDocumentPasteKeepsIdSelectorAppearance) {
+  svg::SVGDocument source = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>@import url("data:text/css,%23r%7Bfill:red%7D");</style>
+    <rect id="r" width="10" height="10"/>
+  </svg>)svg");
+  PrepareStyledDocument(source);
+  const auto original = source.querySelector("#r");
+  ASSERT_TRUE(original);
+  const auto payload = copySelectionToPayload(source, Select(source, {"r"}));
+  ASSERT_TRUE(payload);
+  EXPECT_THAT(payload->svgFragment, HasSubstr("fill: red"));
+
+  svg::SVGDocument destination = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <rect id="r" width="1" height="1"/>
+  </svg>)svg");
+  const PasteShapesResult pasted =
+      pasteShapes(destination, *payload, PastePlacement::InFrontNoOffset);
+  ASSERT_THAT(pasted, PasteSucceeded());
+  const auto copy = destination.querySelector("#r_pasted");
+  ASSERT_TRUE(copy);
+  EXPECT_EQ(copy->getComputedStyle().fill.get(), original->getComputedStyle().fill.get());
+}
+
+TEST(ShapeClipboardCommands, CopyEscapesMatchedStringsIdentifiersAndTokenBoundaries) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#r { font-family: 'A"B', 'C\\D', Two\ Words, One/**/Two; }</style>
+    <rect id="r" width="5" height="5"/>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  const auto original = document.querySelector("#r");
+  ASSERT_TRUE(original);
+  const auto families = original->getComputedStyle().fontFamily.get();
+  ASSERT_THAT(families, Optional(ElementsAre(RcString("A\"B"), RcString("C\\D"),
+                                             RcString("Two Words"), RcString("One Two"))));
+
+  const auto payload = copySelectionToPayload(document, {*original});
+  ASSERT_TRUE(payload);
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto copy = reparsed.querySelector("#r_pasted");
+  ASSERT_TRUE(copy);
+  EXPECT_THAT(copy->getComputedStyle().fontFamily.get(),
+              Optional(testing::ElementsAreArray(*families)));
+}
+
+TEST(ShapeClipboardCommands, CopyEscapesRenamedUrlsInMatchedDeclarations) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#r { fill: url(#paint\)); stroke: url("#a\"b") }</style>
+    <g id="art">
+      <linearGradient id="paint)"/>
+      <linearGradient id="a&quot;b"/>
+      <rect id="r" width="5" height="5"/>
+    </g>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload);
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto copy = reparsed.querySelector("#r_pasted");
+  ASSERT_TRUE(copy);
+  EXPECT_THAT(copy->getAttribute("style"), Optional(HasSubstr(R"css(url(#paint\29 _pasted))css")));
+  EXPECT_THAT(copy->getAttribute("style"), Optional(HasSubstr(R"css(url("#a\"b_pasted"))css")));
+}
+
+TEST(ShapeClipboardCommands, ClassOnlyMatchesShareTheCopyQueryBudget) {
+  // The class stays live, so no inline snapshot is needed. Its declaration still has to be
+  // projected for every matching element and must count against the shared query limit.
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>.tone { font-family: )svg";
+  source += std::string(4096, 'x');
+  source += R"svg(; }</style><g id="group">)svg";
+  for (int i = 0; i < 1024; ++i) {
+    source += R"svg(<rect class="tone" width="1" height="1"/>)svg";
+  }
+  source += "</g></svg>";
+  svg::SVGDocument document = Parse(source);
+  PrepareStyledDocument(document);
+  const auto group = Select(document, {"group"});
+  ASSERT_THAT(group, testing::SizeIs(1));
+  Registry& registry = *document.svgElement().entityHandle().registry();
+  const auto entitiesBefore = registry.storage<Entity>().size();
+  EXPECT_FALSE(copySelectionToPayload(document, group));
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, group), IsEmpty());
+  EXPECT_EQ(registry.storage<Entity>().size(), entitiesBefore);
+}
+
+TEST(ShapeClipboardCommands, ClassOnlyStyleStaysLiveOnDuplicate) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>@import url("data:text/css,.unrelated%7Bstroke:green%7D");
+      #r { stroke: red; }
+      .tone { fill: red; }
+    </style>
+    <rect id="r" class="tone" width="10" height="10"/>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  const auto originals = Select(document, {"r"});
+  const auto copies = CloneElementsWithUniqueIds(document, originals);
+  ASSERT_THAT(copies, testing::SizeIs(1));
+  ASSERT_THAT(copies[0].getAttribute("style"), Optional(testing::_));
+  EXPECT_THAT(copies[0].getAttribute("style"), Optional(HasSubstr("stroke: red")));
+  EXPECT_THAT(copies[0].getAttribute("style"), Optional(Not(HasSubstr("fill"))))
+      << "an unaffected class property stays in the sheet";
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies[0]).applied);
+
+  const auto style = document.querySelector("style");
+  ASSERT_TRUE(style);
+  style->cast<svg::SVGStyleElement>().setContents(".tone { fill: blue; } #r { stroke: red; }");
+  EXPECT_EQ(copies[0].getComputedStyle().fill.get(),
+            document.querySelector("#r")->getComputedStyle().fill.get());
 }
 
 TEST(ShapeClipboardCommands, CopyEmptySelectionReturnsNullopt) {
@@ -551,6 +672,56 @@ TEST(ShapeClipboardCommands, PasteRetainsForeignTimingAndSerializesNestedAnimati
   EXPECT_THAT(foreign->getAttribute("begin"), Optional(RcString("r.click")));
 }
 
+TEST(ShapeClipboardCommands, SelectorsOnRenamedReferencesKeepTheirMatchedProperties) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>
+      [href="#shape"] { opacity: 0.5 }
+      [fill="url(#paint)"] { stroke: red }
+      [begin="shape.click"] { color: blue }
+    </style>
+    <g id="art">
+      <linearGradient id="paint"/>
+      <rect id="shape" fill="url(#paint)" width="10" height="10"/>
+      <use id="instance" href="#shape"/>
+      <animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="shape.click"/>
+    </g>
+  </svg>)svg");
+  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload);
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  auto reparsed = Parse(document.source());
+  const auto instance = reparsed.querySelector("#instance_pasted");
+  const auto shape = reparsed.querySelector("#shape_pasted");
+  const auto animation = reparsed.querySelector("#fade_pasted");
+  ASSERT_TRUE(instance && shape && animation);
+  EXPECT_THAT(instance->getAttribute("href"), Optional(RcString("#shape_pasted")));
+  EXPECT_THAT(instance->getAttribute("style"), Optional(HasSubstr("opacity: 0.5")));
+  EXPECT_THAT(shape->getAttribute("style"), Optional(HasSubstr("stroke: red")));
+  EXPECT_THAT(animation->getAttribute("style"), Optional(HasSubstr("color: blue")));
+}
+
+TEST(ShapeClipboardCommands, PasteKeepsBothAncestorStyleAndNestedEventTarget) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>#art > rect { fill: red }</style>
+  <g id="art">
+    <rect id="r" width="40" height="40">
+      <animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="r.click"/>
+    </rect>
+  </g>
+</svg>)svg");
+  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload.has_value());
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::InFrontNoOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto original = reparsed.querySelector("#r");
+  const auto copy = reparsed.querySelector("#r_pasted");
+  const auto animation = reparsed.querySelector("#fade_pasted");
+  ASSERT_TRUE(original && copy && animation);
+  EXPECT_EQ(copy->getComputedStyle().fill.get(), original->getComputedStyle().fill.get());
+  EXPECT_THAT(animation->getAttribute("begin"), Optional(RcString("r_pasted.click")));
+  EXPECT_TRUE(reparsed.dispatchAnimationEvent("click", *copy));
+}
+
 TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
   // "caf\303\251" is "cafe" with an acute accent: the reference scan must carry the whole id.
   const std::string id = "caf\303\251";
@@ -871,6 +1042,36 @@ TEST(ShapeClipboardCommands, PasteRepairsQuotedUrlAndStyleIdSelectorReferences) 
   EXPECT_THAT(source, HasSubstr(R"(url('#grad_pasted'))"));
 }
 
+TEST(ShapeClipboardCommands, CopyCapturesStyleAndBoundsUnderConcurrentDomThreadingMode) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#a { fill: red }</style>
+    <rect id="a" width="10" height="20"/>
+  </svg>)svg");
+  PrepareStyledDocument(document);
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+
+  const auto payload = copySelectionToPayload(document, Select(document, {"a"}));
+  ASSERT_TRUE(payload);
+  EXPECT_THAT(payload->svgFragment, HasSubstr("fill: red"));
+  ASSERT_TRUE(payload->documentBounds);
+  EXPECT_EQ(payload->documentBounds->width(), 10.0);
+  EXPECT_EQ(payload->documentBounds->height(), 20.0);
+}
+
+TEST(ShapeClipboardCommands, CopyAndDuplicateRefuseForeignElementsBeforeReadingTheirStyles) {
+  svg::SVGDocument document = Parse(kTwoRects);
+  svg::SVGDocument other = Parse(kTwoRects);
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  other.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::vector<svg::SVGElement> selection = Select(document, {"a"});
+  selection.push_back(Select(other, {"b"}).front());
+
+  EXPECT_FALSE(copySelectionToPayload(document, selection));
+  EXPECT_THAT(CloneElementsWithUniqueIds(document, selection), IsEmpty());
+  EXPECT_EQ(document.source(), kTwoRects);
+  EXPECT_EQ(other.source(), kTwoRects);
+}
+
 TEST(ShapeClipboardCommands, PasteSucceedsUnderConcurrentDomThreadingMode) {
   svg::SVGDocument document = Parse(kTwoRects);
   std::optional<ShapeClipboardPayload> payload =
@@ -969,6 +1170,49 @@ TEST(ShapeClipboardTest, OnlyResolvedSvgTimingIsRewrittenWithoutDefaultNamespace
   ASSERT_TRUE(animation.has_value());
   EXPECT_THAT(other->getAttribute("begin"), Optional(RcString("r.click")));
   EXPECT_THAT(animation->getAttribute("begin"), Optional(RcString("r_copy.click")));
+}
+
+TEST(ShapeClipboardTest, DuplicateKeepsStylesFromRenamedAncestorSelectors) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>#art > rect { fill: inherit; } [id="art"] > rect { stroke: blue; }</style>
+    <g id="art" fill="red"><rect id="r" width="10" height="10"/></g>
+  </svg>)svg");
+  const auto original = document.querySelector("#r");
+  ASSERT_TRUE(original);
+  const auto copies = CloneElementsWithUniqueIds(document, Select(document, {"art"}));
+  ASSERT_THAT(copies, testing::SizeIs(1));
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies[0]).applied);
+  const auto copiedRect = document.querySelector("#r_copy");
+  ASSERT_TRUE(copiedRect);
+  EXPECT_EQ(copiedRect->getComputedStyle().fill.get(), original->getComputedStyle().fill.get());
+  EXPECT_EQ(copiedRect->getComputedStyle().stroke.get(), original->getComputedStyle().stroke.get());
+}
+
+TEST(ShapeClipboardTest, DuplicatePreservesCascadeAndRewritesSnapshottedReferences) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>
+      #r { fill: url(#paint); stroke: red !important; }
+      .tone { stroke: blue !important; }
+    </style>
+    <g id="art">
+      <linearGradient id="paint"/>
+      <rect id="r" class="tone" style="stroke: green !important" width="10" height="10"/>
+    </g>
+  </svg>)svg");
+  const auto original = document.querySelector("#r");
+  ASSERT_TRUE(original);
+  const auto copies = CloneElementsWithUniqueIds(document, Select(document, {"art"}));
+  ASSERT_THAT(copies, testing::SizeIs(1));
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies[0]).applied);
+  const auto copiedRect = document.querySelector("#r_copy");
+  ASSERT_TRUE(copiedRect);
+  EXPECT_THAT(copiedRect->getAttribute("style"), Optional(HasSubstr("url(#paint_copy)")));
+  EXPECT_THAT(copiedRect->getComputedStyle().fill.get(),
+              Optional(svg::PaintServer(svg::PaintServer::ElementReference("#paint_copy"))));
+  EXPECT_THAT(original->getComputedStyle().fill.get(),
+              Optional(svg::PaintServer(svg::PaintServer::ElementReference("#paint"))));
+  EXPECT_EQ(copiedRect->getComputedStyle().stroke.get(), original->getComputedStyle().stroke.get())
+      << "the original inline !important remains above captured author rules";
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWithoutLeavingAnyCopyBehind) {

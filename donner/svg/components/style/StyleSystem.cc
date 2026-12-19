@@ -3683,6 +3683,187 @@ std::vector<MatchedStyleRule> StyleSystem::collectMatchedStyleRules(
 
 namespace {
 
+constexpr std::size_t kMaximumStyleQueryImportedSheets = 256;
+constexpr std::size_t kMaximumStyleQueryMatches = 4096;
+constexpr std::size_t kMaximumStyleQueryCompoundSelectors = 16 * 1024;
+bool ChargeStyleQuerySelector(const css::ComplexSelector& selector, std::size_t& compounds) {
+  for (const auto& complexEntry : selector.entries) {
+    if (++compounds > kMaximumStyleQueryCompoundSelectors) {
+      return false;
+    }
+    for (const auto& simple : complexEntry.compoundSelector.entries) {
+      const auto* pseudo = std::get_if<css::PseudoClassSelector>(&simple);
+      if (!pseudo || !pseudo->selector) {
+        continue;
+      }
+      for (const css::ComplexSelector& nested : pseudo->selector->entries) {
+        if (!ChargeStyleQuerySelector(nested, compounds)) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+class MatchedStyleSelectorCollector {
+public:
+  MatchedStyleSelectorCollector(Registry& registry, Entity treeEntity, Entity dataEntity,
+                                const DocumentLayerOrder* layers,
+                                css::SelectorTraversalBudget& traversalBudget,
+                                MatchedStyleDeclarationBudget& declarations)
+      : registry_(registry),
+        dataEntity_(dataEntity),
+        layers_(layers),
+        traversalBudget_(traversalBudget),
+        declarations_(declarations),
+        adapter_(registry, treeEntity, dataEntity),
+        elementKeys_(registry, treeEntity, dataEntity),
+        unindexed_(registry.ctx().contains<UnindexedCascadeForTesting>()) {}
+
+  bool visitComponent(const StylesheetComponent& component, Entity componentEntity) {
+    if (!IsApplicableStylesheet(registry_, component, componentEntity, dataEntity_)) {
+      return true;
+    }
+    const auto imported = [&](std::uint64_t, std::size_t, const css::Stylesheet& sheet,
+                              const RuleIndex& index, bool userAgent) {
+      if (++importedSheets_ > kMaximumStyleQueryImportedSheets) {
+        result_.rejected = true;
+        return false;
+      }
+      return visitSheet(sheet, index, userAgent, entt::null);
+    };
+    return VisitCascadeImports(component, layers_, imported) &&
+           visitSheet(component.stylesheet, component.ruleIndex, component.isUserAgentStylesheet,
+                      componentEntity);
+  }
+
+  MatchedStyleSelectorResult takeResult() { return std::move(result_); }
+
+private:
+  void reject() { result_.rejected = true; }
+
+  std::optional<MatchedSelectorEntry> matchRule(const css::SelectorRule& rule) {
+    if (!styleBudget_.reserveRuleElementMatch() || traversalBudget_.rejected()) {
+      reject();
+      return std::nullopt;
+    }
+    const std::optional<MatchedSelectorEntry> match =
+        MatchSelectorRule(rule, adapter_, &traversalBudget_);
+    if (traversalBudget_.rejected()) {
+      reject();
+      return std::nullopt;
+    }
+    return match;
+  }
+
+  bool chargeDeclaration(const css::Declaration& declaration) {
+    if (declarations_.count == 0) {
+      reject();
+      return false;
+    }
+    const std::size_t bytes = declaration.toCssText().size();
+    if (bytes > declarations_.bytes) {
+      reject();
+      return false;
+    }
+    --declarations_.count;
+    declarations_.bytes -= bytes;
+    return true;
+  }
+
+  bool retainMatch(const css::SelectorRule& rule, const MatchedSelectorEntry& match,
+                   css::Specificity specificity, bool userAgent, Entity stylesheetEntity) {
+    if (result_.selectors.size() >= kMaximumStyleQueryMatches ||
+        !ChargeStyleQuerySelector(rule.selector.entries[match.selectorEntryIndex],
+                                  compoundSelectors_)) {
+      reject();
+      return false;
+    }
+    if (!std::ranges::all_of(rule.declarations, [&](const css::Declaration& declaration) {
+          return chargeDeclaration(declaration);
+        })) {
+      return false;
+    }
+    result_.selectors.push_back(MatchedStyleSelector{
+        .stylesheetEntity = stylesheetEntity,
+        .selector = rule.selector.entries[match.selectorEntryIndex],
+        .specificity = specificity,
+        .isUserAgentStylesheet = userAgent,
+        .declarations = rule.declarations,
+    });
+    return true;
+  }
+
+  bool visitRule(const css::SelectorRule& rule, const RuleLayerRanks& ranks, bool userAgent,
+                 Entity stylesheetEntity) {
+    const std::optional<std::uint16_t> rank = ranks.rank(rule.layer);
+    if (!rank.has_value()) {
+      return true;
+    }
+    const std::optional<MatchedSelectorEntry> match = matchRule(rule);
+    if (result_.rejected) {
+      return false;
+    }
+    if (!match.has_value()) {
+      return true;
+    }
+    const css::Specificity specificity =
+        CascadeSpecificity(match->specificity.withLayerRank(*rank), userAgent);
+    return retainMatch(rule, *match, specificity, userAgent, stylesheetEntity);
+  }
+
+  bool visitSheet(const css::Stylesheet& sheet, const RuleIndex& index, bool userAgent,
+                  Entity stylesheetEntity) {
+    const RuleLayerRanks ranks(layers_, userAgent, sheet);
+    const std::span<const css::SelectorRule> rules = sheet.rules();
+    CollectCandidateRules(rules, index, elementKeys_, unindexed_, candidates_);
+    for (const std::uint32_t position : candidates_) {
+      if (!visitRule(rules[position], ranks, userAgent, stylesheetEntity)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Registry& registry_;
+  Entity dataEntity_;
+  const DocumentLayerOrder* layers_;
+  css::SelectorTraversalBudget& traversalBudget_;
+  MatchedStyleDeclarationBudget& declarations_;
+  ShadowedElementAdapter adapter_;
+  RuleIndexElementView elementKeys_;
+  bool unindexed_;
+  StyleResourceBudget styleBudget_;
+  std::vector<std::uint32_t> candidates_;
+  std::size_t importedSheets_ = 0;
+  std::size_t compoundSelectors_ = 0;
+  MatchedStyleSelectorResult result_;
+};
+
+}  // namespace
+
+MatchedStyleSelectorResult StyleSystem::collectMatchedStyleSelectors(
+    EntityHandle handle, css::SelectorTraversalBudget& traversalBudget,
+    MatchedStyleDeclarationBudget& declarations) const {
+  Registry& registry = *handle.registry();
+  const auto* shadowComponent = handle.try_get<ShadowEntityComponent>();
+  const Entity dataEntity = shadowComponent ? shadowComponent->lightEntity : handle.entity();
+  if (traversalBudget.rejected()) {
+    return MatchedStyleSelectorResult{.rejected = true};
+  }
+  const auto layers = DocumentLayerOrder::Build(registry);
+  MatchedStyleSelectorCollector collector(registry, handle.entity(), dataEntity, layers.get(),
+                                          traversalBudget, declarations);
+  VisitCascadeStylesheets(registry, layers.get(),
+                          [&](const StylesheetComponent& component, Entity componentEntity) {
+                            return collector.visitComponent(component, componentEntity);
+                          });
+  return collector.takeResult();
+}
+
+namespace {
+
 struct CustomPropertyWinner {
   const css::Declaration* declaration = nullptr;
   css::Specificity specificity;

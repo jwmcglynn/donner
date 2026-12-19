@@ -12,6 +12,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -41,6 +42,84 @@ TEST(SVGStyleCascadeTests, ProgrammaticDocumentReportsMatchedRuleWithoutSourceRa
   EXPECT_THAT(matches[0].ruleSourceRange, testing::Eq(std::nullopt));
   EXPECT_THAT(matches[0].selectorSourceRange, testing::Eq(std::nullopt));
   EXPECT_THAT(matches[0].declarationSourceRanges, testing::IsEmpty());
+}
+
+TEST(SVGStyleCascadeTests, ParsedMatchProjectionChargesCountAndBytesAcrossElements) {
+  auto document = instantiateSubtree(R"svg(
+    <style>.live { fill: blue; stroke: green }</style>
+    <rect id="a" class="live"/><rect id="b" class="live"/>
+  )svg");
+  const auto a = document.querySelector("#a");
+  const auto b = document.querySelector("#b");
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(b);
+
+  SVGStyleQueryBudget probe;
+  ASSERT_FALSE(CollectMatchedStyleSelectors(*a, &probe).empty());
+  const auto count = SVGStyleQueryBudget::kMaximumDeclarations - probe.remainingDeclarations;
+  const auto bytes =
+      SVGStyleQueryBudget::kMaximumDeclarationBytes - probe.remainingDeclarationBytes;
+  ASSERT_GE(count, 2u);
+  ASSERT_GT(bytes, 0u);
+  for (const bool limitCount : {false, true}) {
+    SVGStyleQueryBudget budget;
+    if (limitCount) {
+      budget.remainingDeclarations = count;
+    } else {
+      budget.remainingDeclarationBytes = bytes;
+    }
+    ASSERT_FALSE(CollectMatchedStyleSelectors(*a, &budget).empty());
+    ASSERT_FALSE(budget.rejected);
+    EXPECT_TRUE(CollectMatchedStyleSelectors(*b, &budget).empty());
+    EXPECT_TRUE(budget.rejected);
+    EXPECT_TRUE(CollectMatchedStyleSelectors(*a, &budget).empty());
+  }
+}
+
+TEST(SVGStyleCascadeTests, ParsedMatchQueryIncludesImportsAndExpandedPropertySlots) {
+  auto document = instantiateSubtree(R"svg(
+    <style>@import url("data:text/css,%23target%7Bmarker:url(%23m)%7D");
+      .live { fill: blue }
+    </style>
+    <marker id="m"/><rect id="target" class="live"/>
+  )svg");
+  ParseWarningSink warnings;
+  ASSERT_TRUE(document.unsafeRegistry()
+                  .ctx()
+                  .get<components::ResourceManagerContext>()
+                  .loadStylesheetImports(warnings));
+  const auto target = document.querySelector("#target");
+  ASSERT_THAT(target, Optional(testing::_));
+
+  SVGStyleQueryBudget budget;
+  auto matches = CollectMatchedStyleSelectors(*target, &budget);
+  ASSERT_FALSE(budget.rejected);
+  std::erase_if(matches, [](const auto& match) { return match.isUserAgentStylesheet; });
+  ASSERT_THAT(matches, testing::SizeIs(2));
+
+  const auto imported = std::ranges::find_if(matches, [](const auto& match) {
+    return std::ranges::any_of(match.selector.entries, [](const auto& entry) {
+      return std::ranges::any_of(entry.compoundSelector.entries, [](const auto& simple) {
+        const auto* id = std::get_if<css::IdSelector>(&simple);
+        return id && id->name == "target";
+      });
+    });
+  });
+  ASSERT_NE(imported, matches.end());
+  EXPECT_FALSE(imported->stylesheetElement);
+  ASSERT_THAT(imported->declarations, testing::SizeIs(1));
+  EXPECT_THAT(imported->declarations[0].affectedProperties,
+              testing::UnorderedElementsAre("marker-start", "marker-mid", "marker-end"));
+
+  const auto live = std::ranges::find_if(matches, [](const auto& match) {
+    return std::ranges::any_of(match.declarations, [](const auto& declaration) {
+      return declaration.declaration.name == "fill";
+    });
+  });
+  ASSERT_NE(live, matches.end());
+  EXPECT_TRUE(live->stylesheetElement);
+  ASSERT_THAT(live->declarations, testing::SizeIs(1));
+  EXPECT_THAT(live->declarations[0].affectedProperties, testing::ElementsAre("fill"));
 }
 
 TEST(SVGStyleCascadeTests, ReportsAuthorRulesOutsideTheStylesheetQueries) {
