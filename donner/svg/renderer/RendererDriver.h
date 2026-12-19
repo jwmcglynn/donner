@@ -422,6 +422,38 @@ private:
   void adoptPreparedFilterRaster(RendererInterface& offscreen,
                                  components::filter_primitive::Image& image,
                                  std::uint64_t reservedBytes, Registry& registry);
+  using RendererFilterImageCacheKey = renderer_detail::RendererFilterImageCacheKey;
+  using RendererFilterPreparedImage = renderer_detail::RendererFilterPreparedImage;
+
+  struct PreparedFilterImageCacheWrite {
+    RendererFilterImageCacheKey key;
+    RendererFilterPreparedImage image;
+    std::uint64_t bytes = 0;
+  };
+  struct PreparedFilterImageDependencyObservation {
+    std::weak_ptr<const void> rootDocument;  ///< Immediate source the candidate key covers.
+    bool cannotReuse = false;  ///< Source revision changed or a descendant contributed.
+  };
+  [[nodiscard]] std::optional<RendererFilterPreparedImage> findPreparedFilterImage(
+      const RendererFilterImageCacheKey& key);
+  void stagePreparedFilterImage(RendererFilterImageCacheKey key, RendererFilterPreparedImage image,
+                                std::uint64_t bytes);
+  [[nodiscard]] bool beginPreparedFilterImageCacheWrites();
+  void finishPreparedFilterImageCacheWrites(bool commit, bool ownsCacheWrites);
+  [[nodiscard]] bool reusePreparedFilterImage(const RendererFilterImageCacheKey& key,
+                                              components::filter_primitive::Image& image);
+  void publishPreparedFilterImage(RendererFilterImageCacheKey key,
+                                  const components::filter_primitive::Image& image,
+                                  std::uint64_t bytes);
+  [[nodiscard]] bool beginPreparedFilterImageDependencyObservation(
+      PreparedFilterImageDependencyObservation& observation);
+  void finishPreparedFilterImageDependencyObservation(
+      PreparedFilterImageDependencyObservation& observation, bool ownsObservations);
+  void finishPreparedFilterImageCandidate(PreparedFilterImageDependencyObservation& observation,
+                                          bool ownsObservations, RendererFilterImageCacheKey key,
+                                          const components::filter_primitive::Image& image,
+                                          std::uint64_t bytes);
+  void observePreparedFilterImageDocument(const std::weak_ptr<const void>& document);
 
   /// Return prepared stages whose storage remains valid until the next preparation pass.
   /// A missing entry indicates preparation failed; an empty vector disables filtering.
@@ -686,6 +718,9 @@ private:
                                                                           Entity hostEntity);
   bool beginSubDocumentFontTraversal(const SVGDocumentHandle& child, Registry& hostRegistry,
                                      Entity hostEntity);
+  void materializeSvgFeImage(SVGDocument& subDocument, components::filter_primitive::Image& image,
+                             RendererFilterImageCacheKey cacheKey, Vector2i targetSize,
+                             std::uint64_t imageBytes, Registry& hostRegistry, Entity hostEntity);
   void preRenderSvgFeImages(components::FilterGraph& filterGraph, Registry& registry,
                             Entity hostEntity);
   void preRenderFeImageFragments(components::FilterGraph& filterGraph, Registry& registry,
@@ -823,6 +858,12 @@ private:
 
   RendererFilterPreparationBudget ownedFilterPreparationBudget_;
   RendererFilterPreparationBudget* filterPreparationBudget_ = &ownedFilterPreparationBudget_;
+  std::vector<PreparedFilterImageCacheWrite> ownedPreparedFilterImageCacheWrites_;
+  std::vector<PreparedFilterImageCacheWrite>* preparedFilterImageCacheWrites_ = nullptr;
+  std::vector<PreparedFilterImageDependencyObservation*>
+      ownedPreparedFilterImageDependencyObservations_;
+  std::vector<PreparedFilterImageDependencyObservation*>*
+      preparedFilterImageDependencyObservations_ = nullptr;
   /// Charges each clip shape as one outline within \ref kClipGeometryCopyLimits.
   RendererTextMaterializationBudget ownedClipGeometryCopyBudget_{kClipGeometryCopyLimits};
   RendererTextMaterializationBudget* clipGeometryCopyBudget_ = &ownedClipGeometryCopyBudget_;

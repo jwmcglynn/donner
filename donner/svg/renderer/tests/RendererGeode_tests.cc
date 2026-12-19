@@ -15477,6 +15477,99 @@ TEST_F(RendererGeodeTest, FeImageRastersStayOnTheGpuAndPaintWhatReadBackPixelsPa
   }
 }
 
+TEST_F(RendererGeodeTest, NestedAndRecursiveFeImageCachesPreserveCycleHandling) {
+  for (const FeImageScene& scene : FeImageScenes()) {
+    if (scene.name != "nested_fragment_chain" && scene.name != "recursive_reference" &&
+        scene.name != "mutual_recursion") {
+      continue;
+    }
+    SCOPED_TRACE(scene.name);
+    std::optional<SVGDocument> document = ParseFilterDocument(scene.source);
+    ASSERT_THAT(document, testing::Optional(testing::_));
+    document->setCanvasSize(128, 128);
+    RendererGeode renderer(sharedDevice());
+    int offscreenRenders = 0;
+    renderer.setOffscreenCreationHookForTesting([&] { ++offscreenRenders; });
+    (void)sharedDevice()->consumeReadbackStats();
+
+    renderer.draw(*document);
+    const int coldRenders = offscreenRenders;
+    EXPECT_THAT(sharedDevice()->consumeReadbackStats().count, testing::Eq(0));
+    const RendererBitmap cold = renderer.takeSnapshot();
+    EXPECT_THAT(sharedDevice()->consumeReadbackStats().count, testing::Eq(1))
+        << "only the explicit comparison snapshot should read back";
+    renderer.draw(*document);
+    EXPECT_THAT(sharedDevice()->consumeReadbackStats().count, testing::Eq(0));
+    EXPECT_THAT(offscreenRenders, testing::Eq(coldRenders))
+        << "an unchanged nested chain rerendered a prepared reference";
+    const RendererBitmap warm = renderer.takeSnapshot();
+    EXPECT_THAT(sharedDevice()->consumeReadbackStats().count, testing::Eq(1))
+        << "only the explicit comparison snapshot should read back";
+    ASSERT_THAT(test::CountNonTransparentPixels(cold), testing::Gt(0u));
+    editor::tests::CompareBitmapToBitmap(
+        warm, cold, "nested_recursive_feimage_cache_" + std::string(scene.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererGeodeTest, NestedSvgImageEditReplacesThePreparedOuterRaster) {
+  std::optional<SVGDocument> host = ParseFilterDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+      <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+        <feImage id="outer-image" href="outer.svg" x="0" y="0" width="16" height="16"
+                 preserveAspectRatio="none"/>
+      </filter></defs>
+      <rect width="16" height="16" filter="url(#f)"/>
+    </svg>
+  )svg");
+  std::optional<SVGDocument> outer = ParseFilterDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+      <image id="nested" href="child.svg" width="16" height="16"
+             preserveAspectRatio="none"/>
+    </svg>
+  )svg");
+  std::optional<SVGDocument> child = ParseFilterDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+      <rect id="leaf" width="16" height="16" fill="red"/>
+    </svg>
+  )svg");
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  ASSERT_THAT(outer, testing::Optional(testing::_));
+  ASSERT_THAT(child, testing::Optional(testing::_));
+  const std::optional<SVGElement> outerImage = host->querySelector("#outer-image");
+  const std::optional<SVGElement> nested = outer->querySelector("#nested");
+  ASSERT_THAT(outerImage, testing::Optional(testing::_));
+  ASSERT_THAT(nested, testing::Optional(testing::_));
+  outerImage->entityHandle().emplace<components::LoadedSVGImageComponent>(outer->handle());
+  nested->entityHandle().emplace<components::LoadedSVGImageComponent>(child->handle());
+
+  RendererGeode renderer(sharedDevice());
+  renderer.draw(*host);
+  const RendererBitmap beforeEdit = renderer.takeSnapshot();
+  ASSERT_THAT(test::CountNonTransparentPixels(beforeEdit), testing::Gt(0u));
+  RendererGeode beforeReference(sharedDevice());
+  beforeReference.draw(*host);
+  const RendererBitmap beforeExpected = beforeReference.takeSnapshot();
+  editor::tests::CompareBitmapToBitmap(beforeEdit, beforeExpected,
+                                       "nested_svg_image_cache_before_edit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  std::optional<SVGElement> leaf = child->querySelector("#leaf");
+  ASSERT_THAT(leaf, testing::Optional(testing::_));
+  leaf->setAttribute("fill", "blue");
+  renderer.draw(*host);
+  const RendererBitmap afterEdit = renderer.takeSnapshot();
+  ASSERT_THAT(test::CountNonTransparentPixels(afterEdit), testing::Gt(0u));
+  RendererGeode afterReference(sharedDevice());
+  afterReference.draw(*host);
+  const RendererBitmap afterExpected = afterReference.takeSnapshot();
+  ASSERT_NE(afterExpected.pixels, beforeExpected.pixels)
+      << "the nested edit must change the oracle";
+  editor::tests::CompareBitmapToBitmap(afterEdit, afterExpected,
+                                       "nested_svg_image_cache_after_edit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// A tile extent that splits other filters leaves an `feImage` graph whole: it samples its raster
 /// in one execution, on the device grid, whether the raster is a GPU texture or CPU pixels.
 TEST_F(RendererGeodeTest, TileExtentLeavesAnFeImageGraphWhole) {
@@ -15850,6 +15943,9 @@ TEST_F(RendererGeodeTest, CancelledDrawReleasesItsPreparedFeImageTexture) {
   std::vector<std::int64_t> liveTextures;
   for (int draw = 0; draw < 3; ++draw) {
     SCOPED_TRACE(testing::Message() << "cancelled draw " << draw);
+    std::optional<SVGElement> referenced = document->querySelector("#frag rect");
+    ASSERT_THAT(referenced, testing::Optional(testing::_));
+    referenced->setAttribute("data-cancel-attempt", std::to_string(draw));
     offscreens = 0;
     (void)device->consumeReadbackStats();
     EXPECT_THAT(driver.drawInterruptibly(*document, viewport, Transform2d(),

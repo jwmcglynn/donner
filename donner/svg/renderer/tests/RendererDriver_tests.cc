@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,20 @@ using ::testing::Field;
 using ::testing::SizeIs;
 
 namespace donner::svg {
+
+struct RendererFilterPreparationBudgetTestAccess {
+  static void store(RendererFilterPreparationBudget& budget,
+                    const renderer_detail::RendererFilterImageCacheKey& key,
+                    renderer_detail::RendererFilterPreparedImage image) {
+    budget.storeCachedImage(key, std::move(image), 4);
+  }
+
+  static bool contains(RendererFilterPreparationBudget& budget,
+                       const renderer_detail::RendererFilterImageCacheKey& key) {
+    return budget.findCachedImage(key).has_value();
+  }
+};
+
 namespace {
 
 MATCHER_P(Vector2dEq, expected, "matches Vector2d") {
@@ -1639,6 +1654,8 @@ TEST_F(RendererDriverTest, PreparedFragmentImageKeepsFamilyReservationWithShared
         retainedPixels = image->imageData;
       });
 
+  RendererFilterPreparationBudget cache;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(::testing::Return(&cache));
   RendererDriver::SecurityStats stats;
   RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
   boundedDriver.draw(document);
@@ -1649,6 +1666,12 @@ TEST_F(RendererDriverTest, PreparedFragmentImageKeepsFamilyReservationWithShared
   EXPECT_EQ(stats.preparedFilterMaterializationBytes, pixelBytes * 2u);
   const std::size_t retainedWithPixels =
       family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter);
+  ASSERT_EQ(cache.cachedImageBytes(), pixelBytes);
+  cache.setCachedImageLimitForTesting(0);
+  EXPECT_EQ(cache.cachedImageBytes(), 0u);
+  EXPECT_EQ(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter),
+            retainedWithPixels)
+      << "eviction must not release pixels still held by a consumer";
   retainedPixels.reset();
   const std::size_t retainedWithoutPixels =
       family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter);
@@ -1723,6 +1746,8 @@ TEST_F(RendererDriverTest, TextureCompositingHostKeepsTheFragmentRasterOnTheGpu)
         retainedTexture = image->imageTexture;
       });
 
+  RendererFilterPreparationBudget cache;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(::testing::Return(&cache));
   RendererDriver::SecurityStats stats;
   RendererDriver boundedDriver(renderer, /*verbose=*/false, &stats);
   boundedDriver.draw(document);
@@ -1733,7 +1758,13 @@ TEST_F(RendererDriverTest, TextureCompositingHostKeepsTheFragmentRasterOnTheGpu)
   EXPECT_THAT(stats.preparedFilterMaterializationBytes, Eq(kTextureBytes * 2u));
   const std::size_t retainedWithTexture =
       family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter);
+  ASSERT_EQ(cache.cachedImageBytes(), kTextureBytes);
   retainedTexture.reset();
+  EXPECT_EQ(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter),
+            retainedWithTexture)
+      << "the cache still owns the texture after the caller releases it";
+  cache.setCachedImageLimitForTesting(0);
+  EXPECT_EQ(cache.cachedImageBytes(), 0u);
   EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::ComputedFilter),
               Eq(retainedWithTexture - kTextureBytes))
       << "the texture's charge must last exactly as long as the texture is held";
@@ -1796,6 +1827,383 @@ TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
     RendererDriver hostDriver(host);
     hostDriver.draw(document);
   }
+}
+
+TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaster) {
+  SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  int offscreenRenders = 0;
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    ++offscreenRenders;
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    return offscreen;
+  });
+  RendererDriver cachedDriver(renderer);
+
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(1));
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(1)) << "an unchanged draw must reuse the prepared pixels";
+
+  std::optional<SVGElement> source = document.querySelector("#source");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  source->setAttribute("fill", "blue");
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(2)) << "a source edit must invalidate the prepared pixels";
+
+  document.setCanvasSize(2, 2);
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(3)) << "a changed raster scale must invalidate the cache";
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(3));
+
+  auto& documentBudget = document.registry().ctx().get<components::ComputedFilterResourceBudget>();
+  const std::size_t retainedWithCache = documentBudget.retainedBytes();
+  budget.setCachedImageLimitForTesting(0);
+  EXPECT_THAT(budget.cachedImageBytes(), Eq(0u));
+  SVGDocument cleanDocument = makeDocument(R"svg(<rect width="1" height="1"/>)svg", Vector2i(1, 1));
+  cachedDriver.draw(cleanDocument);
+  EXPECT_THAT(documentBudget.retainedBytes(), Eq(retainedWithCache - 4u))
+      << "pressure eviction must release the cached raster's document-family charge";
+}
+
+TEST_F(RendererDriverTest, PreparedSvgFeImageCacheTracksReferencedDocumentRevision) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
+    <rect width="1" height="1" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(1, 1));
+  SVGDocument referenced =
+      makeDocument(R"svg(<rect id="source" width="1" height="1" fill="red"/>)svg", Vector2i(1, 1));
+  const std::optional<SVGElement> image = document.querySelector("#image");
+  ASSERT_THAT(image, testing::Optional(testing::_));
+  image->entityHandle().emplace<components::LoadedSVGImageComponent>(referenced.handle());
+
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  int offscreenRenders = 0;
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    ++offscreenRenders;
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    return offscreen;
+  });
+  RendererDriver cachedDriver(renderer);
+
+  cachedDriver.draw(document);
+  cachedDriver.draw(document);
+  ASSERT_THAT(offscreenRenders, Eq(1));
+  std::optional<SVGElement> source = referenced.querySelector("#source");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  source->setAttribute("fill", "blue");
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(2));
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(2));
+}
+
+TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndDraw) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
+    <rect width="1" height="1" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(1, 1));
+  SVGDocument referenced =
+      makeDocument(R"svg(<rect id="source" width="1" height="1" fill="red"/>)svg", Vector2i(1, 1));
+  auto source = referenced.querySelector("#source");
+  ASSERT_THAT(source, testing::Optional(testing::_));
+  referenced.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const auto image = document.querySelector("#image");
+  ASSERT_THAT(image, testing::Optional(testing::_));
+  image->entityHandle().emplace<components::LoadedSVGImageComponent>(referenced.handle());
+
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  // These backend boundaries let an edit land deterministically before lookup or before
+  // rendering on a miss. Neither callback should run under the referenced document's lock.
+  bool editAtLookup = false;
+  bool editAtAllocation = false;
+  int offscreenRenders = 0;
+  ON_CALL(renderer, requiresTextureSnapshotPresentation()).WillByDefault([&]() {
+    if (editAtLookup) {
+      EXPECT_FALSE(referenced.handle()->currentThreadHasWriteAccess());
+      editAtLookup = false;
+      source->setAttribute("fill", "blue");
+    }
+    return false;
+  });
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    ++offscreenRenders;
+    if (editAtAllocation) {
+      EXPECT_FALSE(referenced.handle()->currentThreadHasWriteAccess());
+      editAtAllocation = false;
+      source->setAttribute("fill", "orange");
+    }
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    return offscreen;
+  });
+  RendererDriver cachedDriver(renderer);
+  cachedDriver.draw(document);
+  cachedDriver.draw(document);
+  ASSERT_EQ(offscreenRenders, 1);
+
+  editAtLookup = true;
+  cachedDriver.draw(document);
+  EXPECT_FALSE(editAtLookup);
+  EXPECT_EQ(offscreenRenders, 2) << "an edit before lookup must invalidate the warm raster";
+
+  source->setAttribute("fill", "green");
+  editAtAllocation = true;
+  cachedDriver.draw(document);
+  ASSERT_FALSE(editAtAllocation);
+  const int afterEdit = offscreenRenders;
+  cachedDriver.draw(document);
+  EXPECT_EQ(offscreenRenders, afterEdit)
+      << "the rendered raster must be keyed by the revision drawn after allocation";
+}
+
+TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) {
+  SVGDocument referenced = makeDocument(R"svg(<rect id="source" width="100%" height="100%"/>)svg");
+  referenced.svgElement().removeAttribute("width");
+  referenced.svgElement().removeAttribute("height");
+  const auto host = [&](int extent) {
+    SVGDocument document = makeDocument(R"svg(
+      <defs><filter id="f" x="0" y="0" width="1" height="1">
+        <feImage id="image" href="external.svg"/>
+      </filter></defs>
+      <rect width="100%" height="100%" filter="url(#f)"/>
+    )svg",
+                                        Vector2i(extent, extent));
+    document.querySelector("#image")->entityHandle().emplace<components::LoadedSVGImageComponent>(
+        referenced.handle());
+    return document;
+  };
+  SVGDocument small = host(1);
+  SVGDocument large = host(2);
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  std::vector<int> widths;
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, beginFrame(_)).WillByDefault([&](const RenderViewport& viewport) {
+      widths.push_back(static_cast<int>(viewport.size.x));
+    });
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault([&]() {
+      RendererBitmap result;
+      result.dimensions = Vector2i(widths.back(), widths.back());
+      result.rowBytes = static_cast<std::size_t>(widths.back()) * 4;
+      result.pixels.assign(result.rowBytes * widths.back(), 255);
+      return result;
+    });
+    return offscreen;
+  });
+  RendererDriver cachedDriver(renderer);
+  cachedDriver.draw(small);
+  cachedDriver.draw(large);
+  ASSERT_THAT(widths, testing::ElementsAre(1, 2));
+  cachedDriver.draw(small);
+  cachedDriver.draw(large);
+  EXPECT_THAT(widths, testing::ElementsAre(1, 2))
+      << "renderer-driven viewport changes must not invalidate the other occurrence";
+  auto source = referenced.querySelector("#source");
+  ASSERT_TRUE(source);
+  source->setAttribute("fill", "red");
+  cachedDriver.draw(small);
+  cachedDriver.draw(large);
+  EXPECT_THAT(widths, testing::ElementsAre(1, 2, 1, 2));
+}
+
+TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesMutableNestedDocument) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs><filter id="filter"><feImage id="image" href="outer.svg"/></filter></defs>
+    <rect width="1" height="1" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(1, 1));
+  SVGDocument outer = makeDocument(
+      R"svg(<image id="nested" href="child.svg" width="1" height="1"/>)svg", Vector2i(1, 1));
+  SVGDocument child =
+      makeDocument(R"svg(<rect id="leaf" width="1" height="1" fill="red"/>)svg", Vector2i(1, 1));
+  const std::optional<SVGElement> image = document.querySelector("#image");
+  const std::optional<SVGElement> nested = outer.querySelector("#nested");
+  ASSERT_THAT(image, testing::Optional(testing::_));
+  ASSERT_THAT(nested, testing::Optional(testing::_));
+  image->entityHandle().emplace<components::LoadedSVGImageComponent>(outer.handle());
+  nested->entityHandle().emplace<components::LoadedSVGImageComponent>(child.handle());
+
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  int offscreenRenders = 0;
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    ++offscreenRenders;
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    return offscreen;
+  });
+  RendererDriver cachedDriver(renderer);
+
+  cachedDriver.draw(document);
+  cachedDriver.draw(document);
+  ASSERT_THAT(offscreenRenders, Eq(2))
+      << "an outer raster with a nested document must not enter the cache";
+  std::optional<SVGElement> leaf = child.querySelector("#leaf");
+  ASSERT_THAT(leaf, testing::Optional(testing::_));
+  leaf->setAttribute("fill", "blue");
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(3))
+      << "the nested source edit must reach a new prepared outer image";
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(4));
+}
+
+TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesCachedNestedFeImage) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs><filter id="filter"><feImage id="outer-image" href="outer.svg"/></filter></defs>
+    <rect width="1" height="1" filter="url(#filter)"/>
+  )svg",
+                                      Vector2i(1, 1));
+  SVGDocument outer = makeDocument(R"svg(
+    <defs><filter id="nested-filter"><feImage id="nested-image" href="child.svg"/></filter></defs>
+    <rect width="1" height="1" filter="url(#nested-filter)"/>
+  )svg",
+                                   Vector2i(1, 1));
+  SVGDocument child =
+      makeDocument(R"svg(<rect width="1" height="1" fill="red"/>)svg", Vector2i(1, 1));
+  const std::optional<SVGElement> outerImage = document.querySelector("#outer-image");
+  const std::optional<SVGElement> nestedImage = outer.querySelector("#nested-image");
+  ASSERT_THAT(outerImage, testing::Optional(testing::_));
+  ASSERT_THAT(nestedImage, testing::Optional(testing::_));
+  outerImage->entityHandle().emplace<components::LoadedSVGImageComponent>(outer.handle());
+  nestedImage->entityHandle().emplace<components::LoadedSVGImageComponent>(child.handle());
+
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  int outerRenders = 0;
+  int innerRenders = 0;
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    ++outerRenders;
+    auto outerRenderer = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*outerRenderer, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    ON_CALL(*outerRenderer, createOffscreenInstance()).WillByDefault([&]() {
+      ++innerRenders;
+      auto innerRenderer = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+      ON_CALL(*innerRenderer, takeSnapshot())
+          .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+      return innerRenderer;
+    });
+    return outerRenderer;
+  });
+  RendererDriver cachedDriver(renderer);
+
+  cachedDriver.draw(document);
+  EXPECT_THAT(outerRenders, Eq(1));
+  EXPECT_THAT(innerRenders, Eq(1));
+  cachedDriver.draw(document);
+  EXPECT_THAT(outerRenders, Eq(2));
+  EXPECT_THAT(innerRenders, Eq(1)) << "the directly referenced nested raster remains cacheable";
+  cachedDriver.draw(document);
+  EXPECT_THAT(outerRenders, Eq(3))
+      << "a cached nested hit must still keep its outer raster out of the cache";
+  EXPECT_THAT(innerRenders, Eq(1));
+}
+
+TEST_F(RendererDriverTest, CancelledNestedDrawDoesNotPublishPreparedFeImageCacheEntries) {
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <rect id="inner" width="1" height="1" fill="red"/>
+      <filter id="innerFilter" x="0" y="0" width="1" height="1">
+        <feImage href="#inner"/>
+      </filter>
+      <g id="outer"><rect width="1" height="1" filter="url(#innerFilter)"/></g>
+      <filter id="outerFilter" x="0" y="0" width="1" height="1">
+        <feImage href="#outer"/>
+      </filter>
+    </defs>
+    <rect width="1" height="1" filter="url(#outerFilter)"/>
+  )svg",
+                                      Vector2i(1, 1));
+  RendererFilterPreparationBudget budget;
+  ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
+  int offscreenRenders = 0;
+  const auto createOffscreen = [&]() {
+    ++offscreenRenders;
+    auto offscreen = std::make_unique<::testing::NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot())
+        .WillByDefault(testing::Return(MockRendererInterface::makeDummyBitmap()));
+    return offscreen;
+  };
+  // The outer fragment needs a second offscreen target to prepare its nested image.
+  ON_CALL(renderer, createOffscreenInstance()).WillByDefault([&]() {
+    auto outer = createOffscreen();
+    ON_CALL(*outer, createOffscreenInstance()).WillByDefault(createOffscreen);
+    return outer;
+  });
+  RendererDriver cachedDriver(renderer);
+  const RenderViewport viewport{.size = Vector2d(1, 1), .devicePixelRatio = 1.0};
+
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    SCOPED_TRACE(attempt);
+    const int before = offscreenRenders;
+    EXPECT_THAT(cachedDriver.drawInterruptibly(document, viewport, Transform2d(),
+                                               [&] { return offscreenRenders > before; }),
+                testing::IsFalse());
+    EXPECT_THAT(offscreenRenders, Eq(before + 2));
+    EXPECT_THAT(budget.cachedImageBytes(), Eq(0u))
+        << "a cancelled root draw must discard entries staged by nested drivers";
+  }
+
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(6));
+  EXPECT_THAT(budget.cachedImageBytes(), Eq(8u));
+  cachedDriver.draw(document);
+  EXPECT_THAT(offscreenRenders, Eq(6)) << "only a completed draw publishes the cache entries";
+  EXPECT_THAT(budget.cachedImageBytes(), Eq(8u));
+}
+
+TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureAndDropsDeadDocs) {
+  using renderer_detail::RendererFilterImageCacheKey;
+  using renderer_detail::RendererFilterImageDocumentRevision;
+  using renderer_detail::RendererFilterPreparedImage;
+  using Access = RendererFilterPreparationBudgetTestAccess;
+  RendererFilterPreparationBudget budget;
+  budget.setCachedImageLimitForTesting(4);
+  auto firstDocument = std::make_shared<int>(1);
+  auto secondDocument = std::make_shared<int>(2);
+  const auto makeKey = [](const std::shared_ptr<int>& document, std::uint64_t source) {
+    RendererFilterImageDocumentRevision revision{
+        .document = std::static_pointer_cast<const void>(document), .mutation = 1};
+    return RendererFilterImageCacheKey{
+        .host = revision, .source = revision, .sourceIdentity = source, .rasterSize = {1, 1}};
+  };
+  const auto prepared = [] {
+    return RendererFilterPreparedImage{
+        .pixels = std::make_shared<const std::vector<std::uint8_t>>(4, 0xff),
+        .width = 1,
+        .height = 1,
+    };
+  };
+  const RendererFilterImageCacheKey first = makeKey(firstDocument, 1);
+  const RendererFilterImageCacheKey second = makeKey(secondDocument, 2);
+
+  Access::store(budget, first, prepared());
+  ASSERT_TRUE(Access::contains(budget, first));
+  Access::store(budget, second, prepared());
+  EXPECT_FALSE(Access::contains(budget, first));
+  ASSERT_TRUE(Access::contains(budget, second));
+  EXPECT_THAT(budget.cachedImageBytes(), Eq(4u));
+
+  std::thread destroyDocument(
+      [document = std::move(secondDocument)]() mutable { document.reset(); });
+  destroyDocument.join();
+  budget.reset();
+  EXPECT_THAT(budget.cachedImageBytes(), Eq(0u));
 }
 
 TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudget) {

@@ -262,7 +262,108 @@ private:
   bool rejected_ = false;
 };
 
-/** Aggregate filter-graph preparation and source-image materialization budget for one frame. */
+namespace renderer_detail {
+
+/// Revision identity of one document whose state contributes to a prepared filter image.
+struct RendererFilterImageDocumentRevision {
+  /// Weak document identity; cache entries never retain referenced documents.
+  std::weak_ptr<const void> document;
+  std::uint64_t mutation = 0;   //!< DOM, animation-time and canvas mutation revision.
+  std::uint64_t fonts = 0;      //!< Resolved font resource revision.
+  std::uint64_t hostFonts = 0;  //!< Font overlay borrowed by this occurrence.
+  std::uint64_t resources = 0;  //!< Resource loader and processing-policy generation.
+
+  /// Whether the source document has been destroyed.
+  [[nodiscard]] bool expired() const { return document.expired(); }
+
+  /// Same live document and revisions.
+  [[nodiscard]] bool matches(const RendererFilterImageDocumentRevision& other) const {
+    return !document.owner_before(other.document) && !other.document.owner_before(document) &&
+           mutation == other.mutation && fonts == other.fonts && hostFonts == other.hostFonts &&
+           resources == other.resources;
+  }
+};
+
+/// Complete conservative identity of a renderer-prepared feImage raster.
+struct RendererFilterImageCacheKey {
+  /// Referenced source whose rendered pixels the cache holds.
+  enum class Kind : std::uint8_t { SvgDocument, Fragment };
+
+  Kind kind = Kind::Fragment;                    //!< SVG document or same-document fragment.
+  bool textureCompositing = false;               //!< GPU texture form rather than CPU pixels.
+  RendererFilterImageDocumentRevision host;      //!< Document containing the filtered element.
+  RendererFilterImageDocumentRevision source;    //!< Document whose content is rasterized.
+  std::uint64_t hostIdentity = 0;                //!< Filtered element owning this occurrence.
+  std::uint64_t sourceIdentity = 0;              //!< Referenced root or fragment target.
+  Vector2i rasterSize = Vector2i::Zero();        //!< Prepared pixel extent.
+  Vector2i windowOffset = Vector2i::Zero();      //!< Fragment window origin in canvas pixels.
+  Vector2i windowSize = Vector2i::Zero();        //!< Unscaled fragment or SVG viewport extent.
+  Transform2d sourceUserFromPixel;               //!< Referenced user space from raster pixels.
+  Vector2d userToPixelScale = Vector2d::Zero();  //!< Filter graph scale.
+  PreserveAspectRatio preserveAspectRatio =
+      PreserveAspectRatio::Default();  //!< SVG-document viewport placement.
+  std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
+  std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
+
+  /// Whether any document identity needed to validate this raster has expired.
+  [[nodiscard]] bool expired() const {
+    return host.expired() || source.expired() ||
+           std::ranges::any_of(activeDocuments, [](const auto& value) { return value.expired(); });
+  }
+
+  /// Exact cache identity; approximate transforms could reuse pixels from another raster window.
+  [[nodiscard]] bool matches(const RendererFilterImageCacheKey& other) const {
+    if (kind != other.kind || textureCompositing != other.textureCompositing ||
+        !host.matches(other.host) || !source.matches(other.source) ||
+        hostIdentity != other.hostIdentity || sourceIdentity != other.sourceIdentity ||
+        rasterSize != other.rasterSize || windowOffset != other.windowOffset ||
+        windowSize != other.windowSize || sourceUserFromPixel != other.sourceUserFromPixel ||
+        userToPixelScale != other.userToPixelScale ||
+        !(preserveAspectRatio == other.preserveAspectRatio) ||
+        activeFragments != other.activeFragments ||
+        activeDocuments.size() != other.activeDocuments.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < activeDocuments.size(); ++i) {
+      if (!activeDocuments[i].matches(other.activeDocuments[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Same logical reference and backend form, irrespective of revision or raster window.
+  [[nodiscard]] bool sameSubject(const RendererFilterImageCacheKey& other) const {
+    return kind == other.kind && textureCompositing == other.textureCompositing &&
+           !host.document.owner_before(other.host.document) &&
+           !other.host.document.owner_before(host.document) &&
+           !source.document.owner_before(other.source.document) &&
+           !other.source.document.owner_before(source.document) &&
+           hostIdentity == other.hostIdentity && sourceIdentity == other.sourceIdentity;
+  }
+};
+
+/// Cached raster payload in the same CPU or GPU form a prepared FilterGraph consumes.
+struct RendererFilterPreparedImage {
+  std::shared_ptr<const std::vector<std::uint8_t>> pixels;
+  std::shared_ptr<const RendererTextureSnapshot> texture;
+  int width = 0;
+  int height = 0;
+
+  [[nodiscard]] bool empty() const {
+    return width <= 0 || height <= 0 ||
+           ((pixels == nullptr || pixels->empty()) && texture == nullptr);
+  }
+};
+
+}  // namespace renderer_detail
+
+/**
+ * Aggregate filter preparation budget and bounded prepared-image cache for one renderer family.
+ *
+ * The renderer family owns cached payloads. Document identities in keys are
+ * weak, while a backend texture snapshot retains the device needed to retire its backing safely.
+ */
 class RendererFilterPreparationBudget {
 public:
   /// Maximum filter graph attempts in one frame.
@@ -279,6 +380,10 @@ public:
   static constexpr std::uint64_t kMaximumPayloadBytes = 16ULL * 1024 * 1024;
   /// Maximum entities introduced while preparing shadow/filter resources.
   static constexpr std::size_t kMaximumShadowEntities = 4096;
+  /// Prepared image bytes retained across frames by one renderer family.
+  static constexpr std::uint64_t kMaximumCachedImageBytes = kMaximumImageBytes;
+  /// Entry ceiling independent of byte size, bounding tiny-raster lookup and pruning work.
+  static constexpr std::size_t kMaximumCachedImages = 128;
 
   /// Per-frame capacity for filter preparation.
   struct Limits {
@@ -293,6 +398,7 @@ public:
 
   /// Clears per-frame counters and the sticky rejection state.
   void reset() {
+    pruneCachedImages();
     attempts_ = 0;
     graphs_ = 0;
     nodes_ = 0;
@@ -301,6 +407,26 @@ public:
     payloadBytes_ = 0;
     shadowEntities_ = 0;
     rejected_ = false;
+    cacheHits_ = 0;
+    cacheMisses_ = 0;
+  }
+
+  /// Number of exact prepared-image cache hits in this frame.
+  [[nodiscard]] std::uint64_t cacheHits() const { return cacheHits_; }
+  /// Number of prepared-image cache misses in this frame.
+  [[nodiscard]] std::uint64_t cacheMisses() const { return cacheMisses_; }
+  /// Bytes retained by the prepared-image cache.
+  [[nodiscard]] std::uint64_t cachedImageBytes() const { return cachedImageBytes_; }
+  /// Tighten the prepared-image cache byte limit and evict to it.
+  void setCachedImageLimitForTesting(std::uint64_t bytes) {
+    cachedImageLimitBytes_ = std::min(cachedImageLimitBytes_, bytes);
+    pruneCachedImages();
+    while (!cachedImages_.empty() && cachedImageBytes_ > cachedImageLimitBytes_) {
+      const auto oldest = std::ranges::min_element(cachedImages_, {},
+                                                   [](const auto& entry) { return entry.lastUse; });
+      cachedImageBytes_ -= oldest->bytes;
+      cachedImages_.erase(oldest);
+    }
   }
 
   /// Records one graph attempt, or latches rejection when the attempt cap is exhausted.
@@ -375,6 +501,77 @@ public:
   }
 
 private:
+  friend class RendererDriver;
+  friend struct RendererFilterPreparationBudgetTestAccess;
+
+  using RendererFilterImageCacheKey = renderer_detail::RendererFilterImageCacheKey;
+  using RendererFilterPreparedImage = renderer_detail::RendererFilterPreparedImage;
+
+  /// Return a prepared image with exactly @p key, or no value on a miss.
+  std::optional<RendererFilterPreparedImage> findCachedImage(
+      const RendererFilterImageCacheKey& key) {
+    pruneCachedImages();
+    const auto found = std::ranges::find_if(
+        cachedImages_, [&](const auto& entry) { return entry.key.matches(key); });
+    if (found == cachedImages_.end()) {
+      std::erase_if(cachedImages_, [&](const CachedImageEntry& entry) {
+        if (!entry.key.sameSubject(key)) {
+          return false;
+        }
+        cachedImageBytes_ -= entry.bytes;
+        return true;
+      });
+      ++cacheMisses_;
+      return std::nullopt;
+    }
+    found->lastUse = ++cacheTick_;
+    ++cacheHits_;
+    return found->image;
+  }
+
+  /// Retain @p image under @p key, evicting least-recently-used entries to the cache limits.
+  void storeCachedImage(RendererFilterImageCacheKey key, RendererFilterPreparedImage image,
+                        std::uint64_t bytes) {
+    if (image.empty() || bytes == 0 || bytes > cachedImageLimitBytes_) {
+      return;
+    }
+    pruneCachedImages();
+    std::erase_if(cachedImages_, [&](const CachedImageEntry& entry) {
+      if (!entry.key.sameSubject(key)) {
+        return false;
+      }
+      cachedImageBytes_ -= entry.bytes;
+      return true;
+    });
+    while (!cachedImages_.empty() && (cachedImages_.size() >= kMaximumCachedImages ||
+                                      bytes > cachedImageLimitBytes_ - cachedImageBytes_)) {
+      const auto oldest = std::ranges::min_element(cachedImages_, {},
+                                                   [](const auto& entry) { return entry.lastUse; });
+      cachedImageBytes_ -= oldest->bytes;
+      cachedImages_.erase(oldest);
+    }
+    cachedImageBytes_ += bytes;
+    cachedImages_.push_back(
+        CachedImageEntry{std::move(key), std::move(image), bytes, ++cacheTick_});
+  }
+
+  struct CachedImageEntry {
+    RendererFilterImageCacheKey key;
+    RendererFilterPreparedImage image;
+    std::uint64_t bytes = 0;
+    std::uint64_t lastUse = 0;
+  };
+
+  void pruneCachedImages() {
+    std::erase_if(cachedImages_, [&](const CachedImageEntry& entry) {
+      if (!entry.key.expired()) {
+        return false;
+      }
+      cachedImageBytes_ -= entry.bytes;
+      return true;
+    });
+  }
+
   template <typename T>
   [[nodiscard]] bool reserveCounter(T& consumed, T count, T limit) {
     if (rejected_ || consumed > limit || count > limit - consumed) {
@@ -394,6 +591,12 @@ private:
   std::uint64_t payloadBytes_ = 0;
   std::size_t shadowEntities_ = 0;
   bool rejected_ = false;
+  std::vector<CachedImageEntry> cachedImages_;
+  std::uint64_t cachedImageBytes_ = 0;
+  std::uint64_t cachedImageLimitBytes_ = kMaximumCachedImageBytes;
+  std::uint64_t cacheTick_ = 0;
+  std::uint64_t cacheHits_ = 0;
+  std::uint64_t cacheMisses_ = 0;
 };
 
 /** Aggregate conversion, rasterization, and upload work shared by a render frame. */
