@@ -7158,7 +7158,10 @@ void RendererDriver::renderFeImageFragmentNode(
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
   };
-  if (reusePreparedFilterImage(cacheKey, imageNode)) {
+  // External <use> lends its inherited paints to this document without changing its revision.
+  // The same target can have a different fill even in the next occurrence of this frame.
+  const bool occurrenceStyled = registry.ctx().contains<components::ExternalUseStyleContext>();
+  if (!occurrenceStyled && reusePreparedFilterImage(cacheKey, imageNode)) {
     imageNode.fragmentId = RcString();
     return;
   }
@@ -7181,8 +7184,8 @@ void RendererDriver::renderFeImageFragmentNode(
     return;
   }
 
-  PreparedFilterImageDependencyObservation dependencyObservation{.rootDocument =
-                                                                     cacheKey.source.document};
+  PreparedFilterImageDependencyObservation dependencyObservation{
+      .rootDocument = cacheKey.source.document, .cannotReuse = occurrenceStyled};
   const bool ownsDependencyObservations =
       beginPreparedFilterImageDependencyObservation(dependencyObservation);
 

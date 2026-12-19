@@ -295,6 +295,42 @@ void ExpectFrames(SVGDocument& document, Renderer& renderer, int frames, std::st
   }
 }
 
+TEST(ExternalUseRetentionTest, FeImageFragmentInheritsTheCurrentOccurrencePaint) {
+  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <use id="left" href="sprites.svg#tile" fill="red"/>
+        <use href="sprites.svg#tile" x="8" fill="blue"/>
+      </svg>)svg",
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+        <g id="tile">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="8" height="8">
+            <feImage href="#source"/>
+          </filter>
+          <rect id="source" width="8" height="8"/>
+          <rect width="8" height="8" fill="white"/>
+          <rect width="8" height="8" fill="black" filter="url(#f)"/>
+        </g>
+      </svg>)svg");
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  // Cover the original shape so only the filter can supply the inherited paint.
+  Renderer renderer;
+  ExpectFrames(host->document, renderer, 2, R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+      <rect width="8" height="8" fill="red"/>
+      <rect x="8" width="8" height="8" fill="blue"/>
+    </svg>)svg",
+               "feimage-inherited-paints");
+  auto left = host->document.querySelector("#left");
+  ASSERT_THAT(left, testing::Optional(testing::_));
+  left->setStyle("fill: green");
+  ExpectFrames(host->document, renderer, 2, R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+      <rect width="8" height="8" fill="green"/>
+      <rect x="8" width="8" height="8" fill="blue"/>
+    </svg>)svg",
+               "feimage-edited-inherited-paint");
+}
+
 TEST(ExternalUseRetentionTest, CrossSubtreeGradientKeepsDocumentStyle) {
   std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">

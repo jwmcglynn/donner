@@ -432,7 +432,7 @@ private:
   };
   struct PreparedFilterImageDependencyObservation {
     std::weak_ptr<const void> rootDocument;  ///< Immediate source the candidate key covers.
-    bool cannotReuse = false;  ///< Source revision changed or a descendant contributed.
+    bool cannotReuse = false;  ///< Revision drift, a descendant document or borrowed styles.
   };
   [[nodiscard]] std::optional<RendererFilterPreparedImage> findPreparedFilterImage(
       const RendererFilterImageCacheKey& key);
