@@ -103,6 +103,77 @@ py_test(
 )
 
 donner_cc_binary(
+    name = "gaussian_blur_line_wgsl_probe",
+    testonly = 1,
+    srcs = ["GaussianBlurLineWgslProbe.cc"],
+    target_compatible_with = _NATIVE,
+    deps = [
+        "//donner/gpu/shader:gaussian_blur_api",
+        "//donner/gpu/shader:gaussian_blur_line_artifact",
+    ],
+)
+
+py_test(
+    name = "gaussian_blur_line_wgsl_isolation_tests",
+    srcs = ["inspect_projection_binary.py"],
+    args = [
+        "--family=gaussian_blur_line",
+        "--binary=$(rootpath :gaussian_blur_line_wgsl_probe)",
+    ] + _FORMAT + ["--wgsl"],
+    data = [":gaussian_blur_line_wgsl_probe"],
+    main = "inspect_projection_binary.py",
+    target_compatible_with = _NATIVE,
+)
+
+donner_cc_binary(
+    name = "gaussian_blur_line_native_probe",
+    testonly = 1,
+    srcs = ["GaussianBlurLineNativeProbe.cc"],
+    target_compatible_with = _NATIVE,
+    deps = [
+        "//donner/gpu/shader:gaussian_blur_api",
+        "//donner/gpu/shader:gaussian_blur_line_native_artifact",
+    ],
+)
+
+py_test(
+    name = "gaussian_blur_line_native_isolation_tests",
+    srcs = ["inspect_projection_binary.py"],
+    args = [
+        "--family=gaussian_blur_line",
+        "--binary=$(rootpath :gaussian_blur_line_native_probe)",
+    ] + _FORMAT + _NATIVE_FLAGS,
+    data = [":gaussian_blur_line_native_probe"],
+    main = "inspect_projection_binary.py",
+    target_compatible_with = _NATIVE,
+)
+
+donner_cc_binary(
+    name = "gaussian_blur_line_all_probe",
+    testonly = 1,
+    srcs = ["GaussianBlurLineAllProbe.cc"],
+    copts = GAUSSIAN_BLUR_ALL_PROJECTIONS_CONSTEXPR_COPTS,
+    target_compatible_with = _NATIVE,
+    deps = ["//donner/gpu/shader:gaussian_blur_source"],
+)
+
+py_test(
+    name = "gaussian_blur_line_all_isolation_tests",
+    srcs = ["inspect_projection_binary.py"],
+    args = [
+        "--family=gaussian_blur_line",
+        "--binary=$(rootpath :gaussian_blur_line_all_probe)",
+    ] + _FORMAT + [
+        "--wgsl",
+        "--msl",
+        "--spirv",
+    ],
+    data = [":gaussian_blur_line_all_probe"],
+    main = "inspect_projection_binary.py",
+    target_compatible_with = _NATIVE,
+)
+
+donner_cc_binary(
     name = "convolve_wgsl_probe",
     testonly = 1,
     srcs = ["ConvolveMatrixWgslProbe.cc"],

@@ -23,6 +23,8 @@ PAYLOAD_MARKERS = {
     "slug_gradient": (b"struct GradientUniforms", b"donner_msl_member_radialFocalRadius"),
     "filter_blend": (b"fn blend_soft_light_channel", b"donner_msl_member_mode"),
     "gaussian": (b"struct BlurParams", b"donner_msl_member_stdDeviation"),
+    # Both blur programs use BlurParams. Only the line program maintains a wide running sum.
+    "gaussian_blur_line": (b"fn advanceSum(", b"donner_msl_function_advanceSum"),
     "convolve": (b"struct ConvolveMatrixParams", b"donner_msl_binding_coefficients"),
     "filter_resolve": (b"const kTransferCount:", b"donner_msl_member_userX0"),
     "offset": (b"struct OffsetParams", b"donner_msl_member_shiftX"),
