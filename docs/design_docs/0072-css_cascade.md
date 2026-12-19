@@ -39,11 +39,10 @@ original anchors.
   affected by the old and new rules. Unbounded changes fall back to a full parse or style pass.
 - The source editor tokenizes CSS regions and completes selectors, properties, values and custom
   property names without replacing XML completion.
-- Large eligible native passes run in parallel when a caller supplies
-  `RendererOptions::scheduler` (pending default scheduler enablement in
-  [0073-task_scheduler](0073-task_scheduler.md)), using prepared worker contexts and publishing
-  results in document order; unsupported, default-constructed, or refused work uses the serial
-  cascade.
+- Large eligible native passes run in parallel through the public renderer's default scheduler or
+  a caller-supplied `RendererOptions::scheduler`, using prepared worker contexts and publishing
+  results in document order. Preparation is serial when renderer options request it, threading is
+  compiled out, a direct backend has no supplied scheduler, or admission refuses the work.
 
 ## Guarantees and Boundaries
 
@@ -65,12 +64,20 @@ original anchors.
 ## Verification
 
 The primary gates are `//donner/css:css_tests`, `//donner/css/parser:parser_tests`,
-`//donner/svg/components/style:style_system_tests`, `style_cascade_feature_tests`,
-`style_parallel_tests`, `ci_tsan_style_parallel_tests`,
+`//donner/svg/components/style:style_system_tests`,
+`//donner/svg/components/style:style_cascade_feature_tests`,
+`//donner/svg/components/style:style_parallel_tests`,
+`//donner/svg/components/style:ci_tsan_style_parallel_tests`,
 `//donner/svg/renderer/tests:style_index_differential_tests`,
-`//donner/benchmarks:css_cascade_perf_tests`, and
+`//donner/svg/renderer/tests:resvg_test_suite`,
+`//donner/benchmarks:css_cascade_perf_tests_correctness`,
+`//donner/benchmarks:css_cascade_perf_tests_wallclock`, and
 `//donner/editor/wasm:wasm_geode_package_size_tests`. The CSS developer reference explains what
-each target owns and where new conformance cases belong.
+each target owns, how to reproduce the benchmark, and where new conformance cases belong.
+
+The benchmark warms both values of an alternating edit before recording samples. A row fails if
+the work counters, distinct style-record count or recorded render work differ between samples.
+Timing summaries report the minimum, median and maximum.
 
 ## Scheduler Stack Admission
 
@@ -86,3 +93,6 @@ and [0073-task_scheduler](0073-task_scheduler.md).
 Ordinary documents that do not use custom properties or layers retain accepted constant overhead.
 Further optimization must preserve cascade and inheritance semantics, imports, cache identity,
 mutation invalidation, resource accounting, shipped-size gates and the differential test corpus.
+The scheduler's peer-benchmark and other-client work remains tracked by
+[0073-task_scheduler](0073-task_scheduler.md); the CSS cascade client and the public renderer's
+default scheduler wiring are shipped.

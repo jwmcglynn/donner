@@ -196,6 +196,49 @@ TEST(CssCascadeStyleEditTest, RejectsAnEditThatLeavesVisiblePaintUnchanged) {
               ::testing::Eq(std::nullopt));
 }
 
+struct WarmedAlternatingEditCase {
+  std::string name;
+  Document document;
+  CascadeEditTarget target;
+  CascadeEdit edit;
+};
+
+std::ostream& operator<<(std::ostream& os, const WarmedAlternatingEditCase& value) {
+  return os << value.name;
+}
+
+class CssCascadeWarmedAlternatingEditTest
+    : public ::testing::TestWithParam<WarmedAlternatingEditCase> {};
+
+TEST_P(CssCascadeWarmedAlternatingEditTest, KeepsAllEighteenMeasuredSamplesStable) {
+  const WarmedAlternatingEditCase& test = GetParam();
+  const std::optional<CascadeMeasurement> measurement =
+      MeasureCascadeEdit(SourceOf(test.document), test.target, test.edit, kEditRepetitions, false);
+  ASSERT_THAT(measurement, Optional(::testing::_));
+  EXPECT_EQ(measurement->setup.samples, 18u);
+  EXPECT_EQ(measurement->nullFrame.samples, 18u);
+  EXPECT_EQ(measurement->style.samples, 18u);
+  EXPECT_TRUE(measurement->countersStable) << *measurement;
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    BenchmarkRows, CssCascadeWarmedAlternatingEditTest,
+    ::testing::Values(WarmedAlternatingEditCase{"SplashFill", Document::Splash, SplashEditTarget(),
+                                                CascadeEdit::Fill},
+                      WarmedAlternatingEditCase{"SplashStyle", Document::Splash, SplashEditTarget(),
+                                                CascadeEdit::Style},
+                      WarmedAlternatingEditCase{"SyntheticFill", Document::Synthetic,
+                                                SyntheticEditTarget(), CascadeEdit::Fill},
+                      WarmedAlternatingEditCase{"SyntheticStyle", Document::Synthetic,
+                                                SyntheticEditTarget(), CascadeEdit::Style},
+                      WarmedAlternatingEditCase{"BootstrapIconsFill", Document::Icons,
+                                                BootstrapIconsEditTarget(), CascadeEdit::Fill},
+                      WarmedAlternatingEditCase{"BootstrapIconsStyle", Document::Icons,
+                                                BootstrapIconsEditTarget(), CascadeEdit::Style}),
+    [](const ::testing::TestParamInfo<WarmedAlternatingEditCase>& info) {
+      return info.param.name;
+    });
+
 const CascadeEditTarget kSplashTarget = SplashEditTarget();
 const CascadeEditTarget kSyntheticTarget = SyntheticEditTarget();
 const CascadeEditTarget kIconsTarget = BootstrapIconsEditTarget();
