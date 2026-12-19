@@ -1,6 +1,7 @@
 #include "donner/svg/renderer/RendererDriver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -3169,7 +3170,8 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
 
 bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewport& viewport,
                                        const Transform2d& surfaceFromCanvas,
-                                       const std::function<bool()>& shouldCancel) {
+                                       const std::function<bool()>& shouldCancel,
+                                       InterruptibleDrawTimings* timings) {
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   DocumentWriteAccess access = document.writeAccess();
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
@@ -3178,25 +3180,38 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
       document.registry(),
       document.registry().ctx().get<components::SVGDocumentContext>().rootEntity);
 
-  prepareDocument(document);
-  if (shouldCancel && shouldCancel()) {
+  const auto prepareStart = std::chrono::steady_clock::now();
+  const bool prepared = prepareDocumentInterruptibly(document, shouldCancel);
+  if (timings != nullptr) {
+    timings->prepareMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prepareStart)
+            .count();
+    timings->drawMs = 0.0;
+  }
+  if (!prepared || (shouldCancel && shouldCancel())) {
     return false;
   }
 
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
+  const auto drawStart = std::chrono::steady_clock::now();
+  bool completed = true;
   if (mainEntities.empty()) {
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
     renderer_.endFrame();
     fontRenderScope.finish();
-    return true;
+  } else {
+    completed =
+        drawEntityRangeInterruptibly(document.registry(), mainEntities.front(), mainEntities.back(),
+                                     viewport, surfaceFromCanvas, shouldCancel);
+    fontRenderScope.finish(completed);
   }
-
-  const bool completed =
-      drawEntityRangeInterruptibly(document.registry(), mainEntities.front(), mainEntities.back(),
-                                   viewport, surfaceFromCanvas, shouldCancel);
-  fontRenderScope.finish(completed);
+  if (timings != nullptr) {
+    timings->drawMs =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStart)
+            .count();
+  }
   return completed;
 }
 
@@ -5893,16 +5908,25 @@ void RendererDriver::prepareSubDocument(SVGDocument& document) {
 }
 
 void RendererDriver::prepareDocument(SVGDocument& document) {
+  std::ignore = prepareDocumentInterruptibly(document, {});
+}
+
+bool RendererDriver::prepareDocumentInterruptibly(SVGDocument& document,
+                                                  const std::function<bool()>& shouldCancel) {
   if (warningSink_ != nullptr) {
-    RendererUtils::prepareDocumentForRendering(document, verbose_, *warningSink_, scheduler_);
-    return;
+    return RendererUtils::prepareDocumentForRenderingInterruptibly(
+        document, verbose_, *warningSink_, shouldCancel, scheduler_);
   }
   // Without a host sink, only verbose mode pays for formatting warnings.
   ParseWarningSink warnings = verbose_ ? ParseWarningSink() : ParseWarningSink::Disabled();
-  RendererUtils::prepareDocumentForRendering(document, verbose_, warnings, scheduler_);
-  for (const ParseDiagnostic& warning : warnings.warnings()) {
-    std::cerr << warning << '\n';
+  const bool prepared = RendererUtils::prepareDocumentForRenderingInterruptibly(
+      document, verbose_, warnings, shouldCancel, scheduler_);
+  if (prepared) {
+    for (const ParseDiagnostic& warning : warnings.warnings()) {
+      std::cerr << warning << '\n';
+    }
   }
+  return prepared;
 }
 
 void RendererDriver::recordChildFontDependencies(SVGDocument& child, Entity target,

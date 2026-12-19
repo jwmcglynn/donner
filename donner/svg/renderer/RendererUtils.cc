@@ -12,6 +12,17 @@ namespace donner::svg {
 void RendererUtils::prepareDocumentForRendering(SVGDocument& document, bool verbose,
                                                 ParseWarningSink& warningSink,
                                                 StylePassScheduler scheduler) {
+  std::ignore = prepareDocumentForRenderingInterruptibly(document, verbose, warningSink, {},
+                                                         std::move(scheduler));
+}
+
+bool RendererUtils::prepareDocumentForRenderingInterruptibly(
+    SVGDocument& document, bool verbose, ParseWarningSink& warningSink,
+    const std::function<bool()>& shouldCancel, StylePassScheduler scheduler) {
+  if (shouldCancel && shouldCancel()) {
+    return false;
+  }
+
   Registry& registry = document.registry();
   if (!registry.ctx().contains<components::RenderingContext>()) {
     registry.ctx().emplace<components::RenderingContext>(registry);
@@ -20,16 +31,22 @@ void RendererUtils::prepareDocumentForRendering(SVGDocument& document, bool verb
   auto& context = registry.ctx().get<components::RenderingContext>();
   const double currentTime = registry.ctx().get<components::SVGDocumentContext>().documentTime;
   components::AdvanceAnimatedImagesForDraw(registry, currentTime);
+  if (shouldCancel && shouldCancel()) {
+    return false;
+  }
   // Move bound-frame marks onto what draws them before preparing, so the retained update redraws
   // the hosts that show a frame through referenced content.
   if (components::HasContentFrameMarks(registry)) {
     components::InvalidateReferenceDependents(registry);
   }
-  context.instantiateRenderTree(verbose, warningSink, scheduler);
+  if (!context.instantiateRenderTreeInterruptibly(verbose, warningSink, shouldCancel, scheduler)) {
+    return false;
+  }
   // The caller draws the prepared tree, which reads every bound frame.
   context.consumeContentFrameMarks();
   context.consumePendingRenderInvalidation();
   components::ReMarkUncaughtAnimatedImages(registry);
+  return true;
 }
 
 }  // namespace donner::svg

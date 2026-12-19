@@ -125,6 +125,11 @@ SampleThumbnailRenderOutcome ClassifyTemporaryFontResources(
 
 namespace {
 
+double ElapsedMsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
 std::vector<svg::FontFaceDependency> UnresolvedFontDependencies(const svg::SVGDocument& document) {
   if (!document.hasUnresolvedFontResources()) {
     return {};
@@ -304,7 +309,9 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
       [&cancellation] { return cancellation.isCancelled(); });
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const auto parseStart = std::chrono::steady_clock::now();
   auto parsed = svg::parser::SVGParser::ParseSVG(request.source, warnings);
+  result.stageTimings.parseMs = ElapsedMsSince(parseStart);
   if (parsed.hasError()) {
     result.outcome = SampleThumbnailRenderOutcome::ParseError;
     return result;
@@ -321,8 +328,12 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
   viewport.size = Vector2d(request.dimensions.x, request.dimensions.y);
   viewport.devicePixelRatio = 1.0;
   svg::RendererDriver driver(renderer);
+  svg::RendererDriver::InterruptibleDrawTimings drawTimings;
   const bool completed = driver.drawInterruptibly(
-      document, viewport, Transform2d(), [&cancellation] { return cancellation.isCancelled(); });
+      document, viewport, Transform2d(), [&cancellation] { return cancellation.isCancelled(); },
+      &drawTimings);
+  result.stageTimings.prepareMs = drawTimings.prepareMs;
+  result.stageTimings.drawMs = drawTimings.drawMs;
   if (!completed || cancellation.isCancelled()) {
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
     return result;
@@ -337,8 +348,10 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
     return result;
   }
 
+  const auto snapshotStart = std::chrono::steady_clock::now();
   result.bitmap =
       renderer.takeSnapshotInterruptibly([&cancellation] { return cancellation.isCancelled(); });
+  result.stageTimings.snapshotMs = ElapsedMsSince(snapshotStart);
   if (cancellation.isCancelled()) {
     result.bitmap = {};
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
@@ -725,6 +738,9 @@ void RenderWorker::shutdown() {
     }
     pendingSampleThumbnail_.reset();
     sampleThumbnailResult_.reset();
+    if (sampleThumbnailActive_) {
+      recordSampleThumbnailCancelRequested();
+    }
     cancelSampleThumbnail_.cancel();
     pendingCompositorWarmup_ = false;
     cancelCompositorWarmup_.cancel();
@@ -1115,6 +1131,7 @@ void RenderWorker::requestRender(const RenderRequest& request) {
       cancelRender_.cancel();
     }
     if (sampleThumbnailActive_) {
+      recordSampleThumbnailCancelRequested();
       if (sampleThumbnailRendererCreationActive_) {
         cancelSampleThumbnailAfterRendererCreation_ = true;
         if (!foregroundHandoffCountedForRendererCreation_) {
@@ -1224,6 +1241,7 @@ void RenderWorker::runIdleThumbnailSlice() {
       sampleThumbnailStorage.emplace(std::move(*pendingSampleThumbnail_));
       pendingSampleThumbnail_.reset();
       cancelSampleThumbnail_.reset();
+      sampleThumbnailCancelRequestedNs_.store(0, std::memory_order_release);
       sampleThumbnailActive_ = true;
       discardActiveSampleThumbnailResult_ = false;
       cancelSampleThumbnailAfterRendererCreation_ = false;
@@ -1364,6 +1382,7 @@ void RenderWorker::cancelSampleThumbnailWork() {
   sampleThumbnailResult_.reset();
   if (sampleThumbnailActive_) {
     discardActiveSampleThumbnailResult_ = true;
+    recordSampleThumbnailCancelRequested();
     if (sampleThumbnailRendererCreationActive_) {
       cancelSampleThumbnailAfterRendererCreation_ = true;
     } else {
@@ -1470,6 +1489,28 @@ void RenderWorker::finishSampleThumbnailRendererCreation() {
   if (cancelAfterRendererCreation) {
     cancelSampleThumbnail_.cancel();
   }
+}
+
+void RenderWorker::recordSampleThumbnailCancelRequested() {
+  std::int64_t expected = 0;
+  const std::int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+  const std::int64_t stampedNs = nowNs > 0 ? nowNs : 1;
+  sampleThumbnailCancelRequestedNs_.compare_exchange_strong(expected, stampedNs,
+                                                            std::memory_order_acq_rel);
+}
+
+double RenderWorker::sampleThumbnailCancelLatencyMs() const {
+  const std::int64_t requestedNs =
+      sampleThumbnailCancelRequestedNs_.load(std::memory_order_acquire);
+  if (requestedNs == 0) {
+    return 0.0;
+  }
+  const std::int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                 std::chrono::steady_clock::now().time_since_epoch())
+                                 .count();
+  return std::max(0.0, static_cast<double>(nowNs - requestedNs) / 1e6);
 }
 
 #if DONNER_THREADING_ENABLED
@@ -1588,14 +1629,35 @@ void PublishRasterWorkPhase(RasterWorkPhase phase) {
   (void)phase;
 #endif
 }
+
+void PublishSampleThumbnailStageTimings(const SampleThumbnailStageTimings& timings,
+                                        SampleThumbnailRenderOutcome outcome, bool cancelled) {
+#ifdef __EMSCRIPTEN__
+  // clang-format off
+  MAIN_THREAD_ASYNC_EM_ASM({
+    window['__donnerSampleThumbnailStageTimings'] = ({
+      'offscreenAcquireMs': $0,
+      'parseMs': $1,
+      'prepareMs': $2,
+      'drawMs': $3,
+      'snapshotMs': $4,
+      'cancelLatencyMs': $5,
+      'outcome': $6,
+      'cancelled': $7 !== 0,
+      'publishedAtMs': performance.now()
+    });
+  }, timings.offscreenAcquireMs, timings.parseMs, timings.prepareMs, timings.drawMs,
+     timings.snapshotMs, timings.cancelLatencyMs, static_cast<int>(outcome), cancelled ? 1 : 0);
+  // clang-format on
+#else
+  (void)timings;
+  (void)outcome;
+  (void)cancelled;
+#endif
+}
 }  // namespace
 
 namespace {
-
-double ElapsedMsSince(std::chrono::steady_clock::time_point start) {
-  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-      .count();
-}
 
 double QueueWaitMs(std::chrono::steady_clock::time_point queuedAt,
                    std::chrono::steady_clock::time_point dequeuedAt) {
@@ -1804,10 +1866,23 @@ void RenderWorker::publishSampleThumbnailResult(
     SampleThumbnailRenderResult result, const svg::RendererReadbackStats& previewReadbackStats) {
   std::function<void()> wake;
   bool notifyStateChange = false;
+  SampleThumbnailStageTimings publishedTimings = result.stageTimings;
+  SampleThumbnailRenderOutcome publishedOutcome = result.outcome;
+  bool publishedCancelled = result.outcome == SampleThumbnailRenderOutcome::Cancelled;
   {
     std::lock_guard<donner::Mutex> lock(mutex_);
     sampleThumbnailActive_ = false;
     sampleThumbnailCounters_.readbackCount += previewReadbackStats.count;
+    const bool cancelled = discardActiveSampleThumbnailResult_ ||
+                           result.outcome == SampleThumbnailRenderOutcome::Cancelled;
+    if (cancelled) {
+      result.stageTimings.cancelLatencyMs = sampleThumbnailCancelLatencyMs();
+    } else {
+      result.stageTimings.cancelLatencyMs = 0.0;
+    }
+    publishedTimings = result.stageTimings;
+    publishedCancelled = cancelled;
+    sampleThumbnailCounters_.lastStageTimings = result.stageTimings;
     if (!std::holds_alternative<ShutdownState>(workerState_)) {
       ++sampleThumbnailCounters_.completed;
       if (discardActiveSampleThumbnailResult_) {
@@ -1821,6 +1896,7 @@ void RenderWorker::publishSampleThumbnailResult(
       notifyStateChange = true;
     }
   }
+  PublishSampleThumbnailStageTimings(publishedTimings, publishedOutcome, publishedCancelled);
   if (notifyStateChange) {
     notifyAll();
   }
@@ -1833,9 +1909,11 @@ void RenderWorker::runSampleThumbnailIteration(SampleThumbnailRenderRequest requ
                                                svg::RendererInterface* workerRoot,
                                                bool delaySampleThumbnailRendererCreation) {
   PublishRasterWorkPhase(RasterWorkPhase::Thumbnail);
+  const auto offscreenAcquireStart = std::chrono::steady_clock::now();
   svg::RendererInterface* offscreenRenderer = acquireSampleThumbnailOffscreenRenderer(
       request, workerRoot, delaySampleThumbnailRendererCreation);
   finishSampleThumbnailRendererCreation();
+  const double offscreenAcquireMs = ElapsedMsSince(offscreenAcquireStart);
 
   SampleThumbnailRenderResult result;
   svg::RendererReadbackStats previewReadbackStats;
@@ -1854,6 +1932,7 @@ void RenderWorker::runSampleThumbnailIteration(SampleThumbnailRenderRequest requ
                                    delay);
     previewReadbackStats = offscreenRenderer->consumeReadbackStats();
   }
+  result.stageTimings.offscreenAcquireMs = offscreenAcquireMs;
   publishSampleThumbnailResult(std::move(result), previewReadbackStats);
 }
 
@@ -2632,6 +2711,7 @@ void RenderWorker::workerLoop() {
           sampleThumbnailStorage.emplace(std::move(*pendingSampleThumbnail_));
           pendingSampleThumbnail_.reset();
           cancelSampleThumbnail_.reset();
+          sampleThumbnailCancelRequestedNs_.store(0, std::memory_order_release);
           sampleThumbnailActive_ = true;
           discardActiveSampleThumbnailResult_ = false;
           cancelSampleThumbnailAfterRendererCreation_ = false;

@@ -148,17 +148,32 @@ public:
   void draw(SVGDocument& document, const RenderViewport& viewport,
             const Transform2d& surfaceFromCanvas);
 
+  /// Optional per-phase wall-clock timings captured by \ref drawInterruptibly.
+  struct InterruptibleDrawTimings {
+    /// Time spent preparing the document for rendering, in milliseconds.
+    double prepareMs = 0.0;
+    /// Time spent drawing the prepared entity range, in milliseconds.
+    double drawMs = 0.0;
+  };
+
   /**
-   * Prepare and render a document while polling @p shouldCancel between rendered entities.
+   * Prepare and render a document while polling @p shouldCancel during preparation and between
+   * rendered entities.
    *
    * The document write guard and renderer frame are always balanced before this method returns.
    * A cancelled partial frame is safe for a background worker to discard.
    *
+   * @param document Document to render.
+   * @param viewport Output viewport for the backend frame.
+   * @param surfaceFromCanvas Transform from document canvas coordinates to the output surface.
+   * @param shouldCancel Cancellation callback polled during preparation and entity traversal.
+   * @param timings Optional destination for prepare/draw wall-clock timings.
    * @return True when the complete document rendered, false when cancellation stopped work.
    */
   [[nodiscard]] bool drawInterruptibly(SVGDocument& document, const RenderViewport& viewport,
                                        const Transform2d& surfaceFromCanvas,
-                                       const std::function<bool()>& shouldCancel);
+                                       const std::function<bool()>& shouldCancel,
+                                       InterruptibleDrawTimings* timings = nullptr);
 
   /**
    * Capture an immutable render snapshot from the given \ref SVGDocument.
@@ -722,6 +737,9 @@ private:
   void prepareSubDocument(SVGDocument& document);
   /// Prepare @p document, routing its warnings as described for the constructor's warning sink.
   void prepareDocument(SVGDocument& document);
+  /// Prepare @p document while polling @p shouldCancel between preparation phases and nodes.
+  [[nodiscard]] bool prepareDocumentInterruptibly(SVGDocument& document,
+                                                  const std::function<bool()>& shouldCancel);
   std::shared_ptr<components::FontResourceGraphCache> fontCollectionCache_;
   std::shared_ptr<std::vector<const DocumentState*>> activeFontSubDocuments_;
   std::shared_ptr<std::vector<const DocumentState*>> visitedFontSubDocuments_;

@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <functional>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -93,6 +94,23 @@ public:
    */
   void instantiateRenderTree(bool verbose, ParseWarningSink& warningSink,
                              StylePassScheduler scheduler = {});
+
+  /**
+   * Create the render tree for the document while polling @p shouldCancel between preparation
+   * phases and tree traversal nodes.
+   *
+   * When @p shouldCancel returns true, preparation stops early and leaves the render tree marked
+   * for rebuild so any subsequent preparation starts cleanly.
+   *
+   * @param verbose If true, enable verbose logging.
+   * @param warningSink Sink to collect warnings.
+   * @param shouldCancel Optional cancellation callback polled between preparation stages.
+   * @param scheduler Optional scheduler borrowed during document preparation.
+   * @return True when preparation completed, false when cancellation stopped work early.
+   */
+  [[nodiscard]] bool instantiateRenderTreeInterruptibly(bool verbose, ParseWarningSink& warningSink,
+                                                        const std::function<bool()>& shouldCancel,
+                                                        StylePassScheduler scheduler = {});
 
   /**
    * Drop every \ref DirtyFlagsComponent::ContentFrame mark. Called by the drawing preparation,
@@ -248,25 +266,56 @@ private:
    */
   bool tryRetainedUpdate(ParseWarningSink& warningSink, StylePassScheduler scheduler = {});
 
+  enum class ComputedComponentsResult {
+    Completed,
+    NeedsFullStyleRecompute,
+    Cancelled,
+  };
+
+  /**
+   * Create all computed components needed for rendering while polling @p shouldCancel between
+   * preparation phases.
+   *
+   * @return True when computed components are up to date, false when cancellation stopped work.
+   */
+  [[nodiscard]] bool ensureComputedComponentsInterruptibly(
+      ParseWarningSink& warningSink, StylePassScheduler scheduler,
+      const std::function<bool()>& shouldCancel);
+
   /**
    * Create all computed parts of the tree, evaluating styles and creating shadow trees.
    *
    * @param warningSink Sink to collect warnings.
-   * @return False when the edited style passes refused work and need a full restyle.
+   * @return Completion status, distinguishing a full-restyle retry from cancellation.
    */
-  bool createComputedComponents(RenderTreeState& state, ParseWarningSink& warningSink,
-                                StylePassScheduler scheduler);
+  ComputedComponentsResult createComputedComponents(RenderTreeState& state,
+                                                    ParseWarningSink& warningSink,
+                                                    StylePassScheduler scheduler,
+                                                    const std::function<bool()>& shouldCancel);
+  ComputedComponentsResult computeFrameStylesForRebuild(RenderTreeState& state,
+                                                        ParseWarningSink& warningSink,
+                                                        StylePassScheduler scheduler,
+                                                        const std::function<bool()>& shouldCancel);
+  bool prepareFontAndTextContext(ParseWarningSink& warningSink, StylePassScheduler scheduler,
+                                 const std::function<bool()>& shouldCancel);
+  bool instantiateComputedSubsystems(ParseWarningSink& warningSink,
+                                     const std::function<bool()>& shouldCancel);
 
   /// Discard the previous frame's derived tree, then create the new one.
-  bool rebuildComputedComponents(RenderTreeState& state, ParseWarningSink& warningSink,
-                                 StylePassScheduler scheduler);
+  ComputedComponentsResult rebuildComputedComponents(RenderTreeState& state,
+                                                     ParseWarningSink& warningSink,
+                                                     StylePassScheduler scheduler,
+                                                     const std::function<bool()>& shouldCancel);
 
   /**
    * Creates all rendering instances for the document, the final step before it can be rendered.
    *
    * @param verbose If true, enable verbose logging.
+   * @param shouldCancel Optional cancellation callback polled during tree traversal.
+   * @return True when traversal completed, false when cancellation stopped it early.
    */
-  void instantiateRenderTreeWithPrecomputedTree(bool verbose);
+  [[nodiscard]] bool instantiateRenderTreeWithPrecomputedTree(
+      bool verbose, const std::function<bool()>& shouldCancel = {});
 
 private:
   /// Reference to the registry containing the render tree.
