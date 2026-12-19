@@ -7083,6 +7083,26 @@ std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity
   return subEntities;
 }
 
+// A cached raster replaces drawing, not the construction of the fragment's style and
+// instance tree. A full rebuild can discard the offscreen branch without changing the
+// document revision. Let the ordinary preparation path rebuild it on the next draw.
+std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Entity host,
+                                                  Entity target) {
+  if (registry.all_of<components::RenderingInstanceComponent>(target)) {
+    return entt::to_integral(target);
+  }
+  if (const auto* shadow = registry.try_get<components::ComputedShadowTreeComponent>(host)) {
+    for (const auto& branch : shadow->branches) {
+      if (branch.branchType == components::ShadowBranchType::OffscreenFeImage &&
+          branch.lightTarget == target && branch.shadowRoot() != entt::null &&
+          registry.all_of<components::RenderingInstanceComponent>(branch.shadowRoot())) {
+        return entt::to_integral(branch.shadowRoot());
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
     const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
@@ -7149,6 +7169,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .source = documentRevision,
       .hostIdentity = entt::to_integral(hostEntity),
       .sourceIdentity = entt::to_integral(targetEntity),
+      .fragmentRoot = PreparedFragmentRoot(registry, hostEntity, targetEntity),
       .rasterSize = window.rasterSize,
       .windowOffset = window.offset,
       .windowSize = window.size,
@@ -7184,6 +7205,8 @@ void RendererDriver::renderFeImageFragmentNode(
     return;
   }
 
+  // Publish with the resolved root, never the missing identity used for a cold lookup.
+  cacheKey.fragmentRoot = entt::to_integral(sliceRange->first);
   PreparedFilterImageDependencyObservation dependencyObservation{
       .rootDocument = cacheKey.source.document, .cannotReuse = occurrenceStyled};
   const bool ownsDependencyObservations =

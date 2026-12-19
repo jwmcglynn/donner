@@ -57,9 +57,8 @@ pattern tile again (one render pass plus the tile's resident content draws, none
 gated counter), runs every filter pass, and expands text strokes on the CPU again
 (`strokeOutlineFlattens`, which no gate checks). The owning frame's counters include completed
 offscreen passes, and the device restores the prior sink when the offscreen frame ends. Both
-`feImage` corpus scenes reuse paths, buffers and host textures on frame two. Each creates one
-offscreen raster target and one bind group for the resulting input at corpus size and above
-natural size.
+`feImage` corpus scenes reuse prepared textures on frame two at corpus size and above
+natural size. Neither creates a texture or a bind group on the unchanged draw.
 
 Snapshot readback is an explicit capture outside the frame. It allocates a buffer and a bind
 group, reported separately by `RendererGeode::consumeReadbackStats()`.
@@ -90,14 +89,11 @@ state. The target selects the Geode backend itself, so it needs no `--config`.
   `[counter-corpus]` line per scene with its second-frame `pathEncodes`, `textureCreates`,
   `bufferWrites`, `bindgroupCreates` and `drawCalls`, the first frame's `drawCalls` and the visible
   pixel count.
-- **The ledger.** `kKnownViolations` records one offscreen texture creation for each of the two
-  `feImage` scenes. The gate fails in both directions. A scene outside the ledger fails on any
-  counter above `kSteadyState`. A listed scene must still break every counter in its
-  `violated` mask, so fixing a counter fails the suite until the entry drops it, and may not exceed
-  the measured `ceiling` recorded for it. `KnownViolationsAreWellFormed` rejects an entry for a
-  scene not in the corpus, an empty mask, a missing reason or tracking note, and a ceiling that
-  contradicts its mask. A listed scene that improves to half its ceiling or less prints a `NOTICE`
-  line asking for the entry to be re-measured.
+- **The ledger.** Both exception lists are empty. Every scene must meet `kSteadyState`.
+  A future exception has to name each counter that exceeds the limit, its measured value,
+  its cause and the follow-up. The test fails on a change in either direction. Delete an
+  exception as soon as its counter meets the limit. `KnownViolationsAreWellFormed` checks
+  the scene, counter mask, recorded values and tracking information.
 - **Above natural size.** What the texture pool keeps depends on texture size, so a scene can meet
   the steady state at the clamp and miss it on a larger canvas. A second pass,
   `Corpus/GeodeCounterCorpusAboveNaturalSizeTest.SecondFrameIsSteadyState/<stem>`, renders every
@@ -105,7 +101,7 @@ state. The target selects the Geode backend itself, so it needs no `--config`.
   (2048) pixels, aspect kept (`aboveNaturalCanvasSize`), so a scene wider than 1024 pixels is
   measured at 2048, which for an oversized scene is below its natural size. Each scene starts from
   an empty texture pool at its starting budget, so its counters depend on no earlier scene. The
-  ledger `kKnownViolationsAboveNaturalSize` contains the same two measured entries.
+  ledger `kKnownViolationsAboveNaturalSize` currently has no exceptions.
   `kDeliberatelyInert` names the pass a blank scene is blank in. Run with `--test_output=all`, the
   pass prints one `[counter-corpus-above-natural WxH]` line per scene. Neither pass may run a
   filter on a [reduced raster](#GeodePerformanceDevice).
@@ -785,25 +781,17 @@ group every frame:
 - **Some filters still drop out on a large canvas.** A graph that reads `BackgroundImage` or
   `BackgroundAlpha` is not reduced, because its backdrop copy keeps the device grid, so past its
   limits it is left out unless it can run in tiles, which a backdrop graph with noise,
-  displacement or lighting now can. An `feImage` that references an element is
-  rasterized by the renderer driver within a per-frame source-image budget of 4 MiB, so on a
-  canvas above about 1000 pixels the element is hidden on every backend
+  displacement or lighting now can. An `feImage` that references an element can
+  reduce its source raster to stay within the per-frame image budget. If the input cannot be
+  admitted, it contributes no pixels
   ([#2662](https://github.com/jwmcglynn/donner/issues/2662)).
-- **`feImage` rasters are rendered again on every draw.** The renderer driver renders an
-  `feImage` that references an element or an SVG document into an offscreen target of the same
-  device each time it prepares the filter. On Geode the filter samples that target as a texture:
-  no readback and no upload, charged as RGBA8 bytes to the per-frame source-image budget and,
-  while the texture is held, to the document's computed-filter budget
-  (`FeImageRastersStayOnTheGpuAndPaintWhatReadBackPixelsPaint`,
-  `FeImageFragment_RasterIsNotReadBack`). The offscreen render itself and a new target are
-  repeated by every draw that prepares the filter, and because the target is new, the image pass
-  creates one new texture view and one new bind group for it on every such draw. This repeats
-  because the flag that marks a referenced subtree as changed is consumed by the render-tree
-  update before the driver prepares filters, and nothing persistent records it for a cached raster
-  to key on ([#2710](https://github.com/jwmcglynn/donner/issues/2710)). The owning frame includes
-  the offscreen work in its counters, and the counter corpus caps warm texture creation at one
-  for each affected scene. A snapshot recorder, which a concurrent-DOM draw uses, reads the
-  raster back to CPU pixels.
+- **Prepared `feImage` rasters have bounded reuse.** The filter shares the offscreen texture on
+  Geode and keeps pixels on software. A hit still reserves the input bytes for this frame.
+  Retained storage stays charged to the document until eviction. An edit, a different raster
+  window or a missing fragment tree requires fresh preparation. External-use fragments with
+  borrowed styles and references with mutable nested dependencies skip reuse. A cancelled
+  traversal cannot publish its new rasters. `FeImagePreparedRaster_UnchangedDrawReusesGpuTexture`
+  covers the zero-readback, zero-allocation warm frame, a source edit and a scale change.
 - **Noise is anchored at the filter raster's origin.** `feTurbulence` evaluates the noise at each
   pixel through the linear part of the filter transform only, so the pattern follows the raster's
   corner rather than the filter's user space, and moves under a pan or a view box offset
@@ -863,4 +851,4 @@ live on a device, and `GeodeDocumentGeometryBudget::cacheBytes()`, `residentByte
   `oldestOpenFrameGeneration`).
 - Ordinary rendering stays GPU resident: no CPU readback or re-upload in a frame.
 - A new draw class gets a `geode_perf_tests` case that fails before it is resident. The counter
-  corpus enforces each scene's steady-state limits, including the existing `feImage` ceilings.
+  corpus enforces each scene's steady-state limits, including zero warm texture creation for `feImage`.

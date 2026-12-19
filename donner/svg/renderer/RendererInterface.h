@@ -289,12 +289,15 @@ struct RendererFilterImageCacheKey {
   /// Referenced source whose rendered pixels the cache holds.
   enum class Kind : std::uint8_t { SvgDocument, Fragment };
 
-  Kind kind = Kind::Fragment;                    //!< SVG document or same-document fragment.
-  bool textureCompositing = false;               //!< GPU texture form rather than CPU pixels.
-  RendererFilterImageDocumentRevision host;      //!< Document containing the filtered element.
-  RendererFilterImageDocumentRevision source;    //!< Document whose content is rasterized.
-  std::uint64_t hostIdentity = 0;                //!< Filtered element owning this occurrence.
-  std::uint64_t sourceIdentity = 0;              //!< Referenced root or fragment target.
+  Kind kind = Kind::Fragment;                  //!< SVG document or same-document fragment.
+  bool textureCompositing = false;             //!< GPU texture form rather than CPU pixels.
+  RendererFilterImageDocumentRevision host;    //!< Document containing the filtered element.
+  RendererFilterImageDocumentRevision source;  //!< Document whose content is rasterized.
+  std::uint64_t hostIdentity = 0;              //!< Filtered element owning this occurrence.
+  std::uint64_t sourceIdentity = 0;            //!< Referenced root or fragment target.
+  /// Live render-tree root of a fragment, including the entity generation. A missing
+  /// branch cannot match a retained raster even if its target has not been edited.
+  std::optional<std::uint64_t> fragmentRoot;
   Vector2i rasterSize = Vector2i::Zero();        //!< Prepared pixel extent.
   Vector2i windowOffset = Vector2i::Zero();      //!< Fragment window origin in canvas pixels.
   Vector2i windowSize = Vector2i::Zero();        //!< Unscaled fragment or SVG viewport extent.
@@ -316,8 +319,9 @@ struct RendererFilterImageCacheKey {
     if (kind != other.kind || textureCompositing != other.textureCompositing ||
         !host.matches(other.host) || !source.matches(other.source) ||
         hostIdentity != other.hostIdentity || sourceIdentity != other.sourceIdentity ||
-        rasterSize != other.rasterSize || windowOffset != other.windowOffset ||
-        windowSize != other.windowSize || sourceUserFromPixel != other.sourceUserFromPixel ||
+        fragmentRoot != other.fragmentRoot || rasterSize != other.rasterSize ||
+        windowOffset != other.windowOffset || windowSize != other.windowSize ||
+        sourceUserFromPixel != other.sourceUserFromPixel ||
         userToPixelScale != other.userToPixelScale ||
         !(preserveAspectRatio == other.preserveAspectRatio) ||
         activeFragments != other.activeFragments ||

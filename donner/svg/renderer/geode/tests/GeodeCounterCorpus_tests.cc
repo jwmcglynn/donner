@@ -198,28 +198,9 @@ struct KnownViolation {
   std::string_view tracking;
 };
 
-constexpr auto kKnownViolations = std::to_array<KnownViolation>({
-    {
-        .scene = "feimage_external_svg",
-        .violated = kTextureCreates,
-        .ceiling =
-            {.pathEncodes = 0, .textureCreates = 1, .bufferWrites = 0, .bindgroupCreates = 1},
-        .reason = "the offscreen external SVG pass creates a fresh raster target",
-        .tracking = "Reuse the offscreen SVG raster on unchanged frames (#2710).",
-    },
-    {
-        .scene = "feimage_fragment_idempotency",
-        .violated = kTextureCreates,
-        .ceiling =
-            {.pathEncodes = 0, .textureCreates = 1, .bufferWrites = 0, .bindgroupCreates = 1},
-        .reason = "the offscreen fragment pass creates a fresh raster target",
-        .tracking = "Reuse the offscreen SVG raster on unchanged frames (#2710).",
-    },
-});
-
-// Both scenes have the same measured frame-two counters at aboveNaturalCanvasSize. A change that
-// moves a value in only one pass gives that pass its own array.
-constexpr auto kKnownViolationsAboveNaturalSize = kKnownViolations;
+// The external SVG and fragment scenes now hold the zero-allocation contract at both sizes.
+constexpr std::array<KnownViolation, 0> kKnownViolations{};
+constexpr std::array<KnownViolation, 0> kKnownViolationsAboveNaturalSize{};
 
 const KnownViolation* findKnownViolation(std::span<const KnownViolation> ledger,
                                          std::string_view scene) {
