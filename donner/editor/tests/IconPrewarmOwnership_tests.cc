@@ -129,7 +129,7 @@ struct ScopedIconRenderer {
   ~ScopedIconRenderer() { ResetEmbeddedSvgIconRenderer(renderer); }
 };
 
-TEST(IconPrewarmOwnership, BitmapCacheRetainsNoEncodedOwnerAfterRequestRetirement) {
+TEST(IconPrewarmOwnership, RasterCacheRetainsNoEncodedOwnerAfterRequestRetirement) {
   ScopedIconRenderer configured;
   ResourceBytes owner =
       std::make_shared<const std::vector<uint8_t>>(BytesOf(kIcon).begin(), BytesOf(kIcon).end());
@@ -137,6 +137,11 @@ TEST(IconPrewarmOwnership, BitmapCacheRetainsNoEncodedOwnerAfterRequestRetiremen
   std::vector<EmbeddedSvgIconRequest> requests = {{ResourceLease(owner), 20, true}};
   PrewarmEmbeddedSvgIcons(requests);
   ASSERT_EQ(configured.renderer.frameCalls, 1);
+  const EmbeddedSvgIconCacheStats stats = GetEmbeddedSvgIconCacheStats();
+  EXPECT_EQ(stats.entries, 1u);
+  EXPECT_EQ(stats.gpuAtlases, 0u);
+  EXPECT_EQ(stats.gpuBytes, 0u);
+  EXPECT_GT(stats.cpuBytes, 0u);
   owner.reset();
   requests.clear();
   EXPECT_EQ(weak.expired(), true);
@@ -179,13 +184,13 @@ TEST(IconPrewarmOwnership, CacheUsesContentAndEveryRasterIdentityField) {
     EXPECT_THAT(RenderEmbeddedSvgArtwork(BytesOf(second), 20), testing::Optional(testing::_));
   }
   const auto rasterElapsed = std::chrono::steady_clock::now() - rasterStart;
-  EXPECT_EQ(configured.renderer.drawCalls, 4 + kRepeats);
+  EXPECT_EQ(configured.renderer.drawCalls, 4);
   RecordProperty(
       "contentCacheNanosecondsPerCall",
       std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(cachedElapsed).count() /
                      kRepeats));
   RecordProperty(
-      "uncachedRasterNanosecondsPerCall",
+      "cachedArtworkNanosecondsPerCall",
       std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(rasterElapsed).count() /
                      kRepeats));
 }

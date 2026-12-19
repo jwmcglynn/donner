@@ -335,6 +335,10 @@ TEST(GeodeDeviceLost, ReadbackStatsReportLossWithoutConsumingIt) {
   device->markDeviceLostAfterWaitTimeout(GpuWaitSite::QueueIdle, kDefaultGpuWaitTimeout,
                                          "test-injected queue drain stall");
 
+  const GeodeDevice::ReadbackStats peeked = device->peekReadbackStats();
+  EXPECT_EQ(peeked.count, 1);
+  EXPECT_EQ(peeked.pollIterations, 7);
+
   const GeodeDevice::ReadbackStats first = device->consumeReadbackStats();
   EXPECT_EQ(first.count, 1);
   EXPECT_EQ(first.pollIterations, 7);

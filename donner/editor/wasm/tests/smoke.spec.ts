@@ -77,6 +77,12 @@ declare global {
       requestsAtFirstFrame: number | null;
     };
     __donnerBackend?: string;
+    __donnerEmbeddedIconFirstPresentationStats?: {
+      readbackCount: number;
+      cacheEntries: number;
+      gpuAtlases: number;
+      gpuBytes: number;
+    };
     __donnerWholeAppWorker?: boolean;
     __donnerCanStartWasm?: boolean;
     __donnerResourcesInstalledAtMs?: number;
@@ -649,6 +655,10 @@ test("loading handoff publishes ordered startup timings", async ({ page }) => {
     }
   });
   const fatalMessages = await openEditor(page, { postInitializationDwellMs: 0 });
+  await expect
+    .poll(async () => page.evaluate(() => window.__donnerEmbeddedIconFirstPresentationStats ?? null),
+      { timeout: 20000 })
+    .not.toBeNull();
   const startup = await page.evaluate(() => ({
     bootstrapStartedAtMs: window.__donnerBootstrapStartedAtMs || 0,
     runtimeInitializedAtMs: window.__donnerRuntimeInitializedAtMs || 0,
@@ -661,6 +671,7 @@ test("loading handoff publishes ordered startup timings", async ({ page }) => {
     readbackCaptureCompletions: window.__donnerWgpuReadbackCaptureCompletions || 0,
     readbackCaptureFailures: window.__donnerWgpuReadbackCaptureFailures || 0,
     headlessDeviceCreations: window.__donnerHeadlessDeviceCreations ?? -1,
+    embeddedIcons: window.__donnerEmbeddedIconFirstPresentationStats ?? null,
   }));
   expect(startup.firstFramePresented).toBe(true);
   expect(startup.bootstrapStartedAtMs).toBeGreaterThan(0);
@@ -672,6 +683,10 @@ test("loading handoff publishes ordered startup timings", async ({ page }) => {
   expect(startup.loadingScreenHiddenAtMs).toBeGreaterThanOrEqual(startup.editorRevealedAtMs);
   if (kBackend === "geode") {
     expect(startup.headlessDeviceCreations).toBeGreaterThanOrEqual(1);
+    expect(startup.embeddedIcons?.readbackCount).toBe(0);
+    expect(startup.embeddedIcons?.cacheEntries).toBeGreaterThan(0);
+    expect(startup.embeddedIcons?.gpuAtlases).toBeGreaterThan(0);
+    expect(startup.embeddedIcons?.gpuBytes).toBeGreaterThan(0);
   }
   console.log(`wasm-startup=${JSON.stringify(startup)}`);
   console.log(`wasm-startup-device-logs=${JSON.stringify(startupDeviceLogs)}`);

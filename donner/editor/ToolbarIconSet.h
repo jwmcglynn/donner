@@ -5,32 +5,27 @@
 /// Black cores and white halos are preserved so the toolbar and OS cursors use
 /// one contrast system on every surface (see `donner/editor/art/STYLE.md`).
 
-#include <array>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <vector>
 
 #include "donner/base/Vector2.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/ToolbarIcon.h"
-#include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::editor {
 
-/// An uploaded icon texture plus the valid payload UV range (icon bitmaps may
-/// be padded to a texture-friendly size).
+/// An icon texture plus the valid CPU-upload or atlas-region UV range.
 struct ToolbarIconTexture {
   ImTextureID texture = 0;                      ///< ImGui texture handle.
+  Vector2d uvTopLeft = Vector2d::Zero();        ///< Top-left valid payload UV.
   Vector2d uvBottomRight = Vector2d(1.0, 1.0);  ///< Bottom-right valid payload UV.
 };
 
-/// Uploads a Donner-rendered icon mask bitmap to an ImGui texture. Mirrors the
-/// `IconTextureProvider` callbacks the layers/inspector panels already pass
-/// down, so the shell reuses one texture-upload path.
+/// Registers a Donner-rendered icon raster with the UI texture cache.
 using ToolbarIconTextureProvider =
-    std::function<ToolbarIconTexture(std::uint64_t stableId, const svg::RendererBitmap& bitmap)>;
+    std::function<ToolbarIconTexture(std::uint64_t stableId, const EmbeddedSvgIconRaster& raster)>;
 
 /// Embedded SVG source bytes for @p icon.
 [[nodiscard]] ResourceLease ToolbarIconSvg(ToolbarIcon icon);
@@ -38,9 +33,8 @@ using ToolbarIconTextureProvider =
 /// Stable texture-cache key for @p icon.
 [[nodiscard]] std::uint64_t ToolbarIconTextureKey(ToolbarIcon icon);
 
-/// The Donner-rendered two-tone bitmap for @p icon, rendered once and cached
-/// for the process lifetime. `std::nullopt` if parsing/rendering failed.
-[[nodiscard]] const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon icon);
+/// Backend-native cached raster used by the live editor presentation path.
+[[nodiscard]] EmbeddedSvgIconRasterPtr CachedToolbarIconRaster(ToolbarIcon icon);
 
 /// Every toolbar icon rasterization, for the shell's startup prewarm batch.
 /// The palette is on screen from the first frame, so all of these are paid

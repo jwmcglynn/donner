@@ -2739,7 +2739,7 @@ TEST_F(SidebarPresenterImGuiTest, PathOperationButtonsRenderSvgBitmapIcons) {
   int nonEmptyBitmaps = 0;
   int retinaBitmaps = 0;
   const SidebarPresenter::IconTextureProvider iconTextureProvider =
-      [&](std::uint64_t stableId, const svg::RendererBitmap& bitmap) {
+      [&](std::uint64_t stableId, const EmbeddedSvgIconRaster& raster) {
         ++providerCalls;
         pathCalls +=
             std::ranges::any_of(kInspectorPathOperations, [&](PathOperationKind operation) {
@@ -2748,10 +2748,10 @@ TEST_F(SidebarPresenterImGuiTest, PathOperationButtonsRenderSvgBitmapIcons) {
         strokeCalls += std::ranges::any_of(kStrokePreviewIcons, [&](StrokePreviewIcon icon) {
           return stableId == StrokePreviewIconTextureKey(icon);
         });
-        if (!bitmap.empty() && bitmap.dimensions.x > 0 && bitmap.dimensions.y > 0) {
+        if (!raster.empty() && raster.dimensionsPx.x > 0 && raster.dimensionsPx.y > 0) {
           ++nonEmptyBitmaps;
         }
-        if (!bitmap.empty() && bitmap.dimensions.x >= 36 && bitmap.dimensions.y >= 36) {
+        if (!raster.empty() && raster.dimensionsPx.x >= 36 && raster.dimensionsPx.y >= 36) {
           ++retinaBitmaps;
         }
         return SidebarPresenter::IconTexture{
@@ -4073,7 +4073,7 @@ TEST_F(SidebarPresenterImGuiTest, PathOperationButtonsRenderDisabledWithoutLiveA
   int pathCalls = 0;
   int strokeCalls = 0;
   const SidebarPresenter::IconTextureProvider iconTextureProvider =
-      [&](std::uint64_t stableId, const svg::RendererBitmap&) {
+      [&](std::uint64_t stableId, const EmbeddedSvgIconRaster&) {
         pathCalls +=
             std::ranges::any_of(kInspectorPathOperations, [&](PathOperationKind operation) {
               return stableId == PathOperationIconTextureKey(operation);
@@ -4667,10 +4667,14 @@ TEST_F(SidebarPresenterImGuiTest, TreeChevronTextureUsesValidUvsAndDisclosureDoe
   constexpr ImTextureID kTexture = static_cast<ImTextureID>(0x4567);
   std::vector<std::uint64_t> keys;
   const SidebarPresenter::IconTextureProvider provider = [&](std::uint64_t key,
-                                                             const svg::RendererBitmap& bitmap) {
-    EXPECT_FALSE(bitmap.empty());
+                                                             const EmbeddedSvgIconRaster& raster) {
+    EXPECT_THAT(raster.empty(), testing::IsFalse());
     keys.push_back(key);
-    return SidebarPresenter::IconTexture{kTexture, Vector2d(0.5, 0.75)};
+    return SidebarPresenter::IconTexture{
+        .texture = kTexture,
+        .uvTopLeft = Vector2d(0.25, 0.125),
+        .uvBottomRight = Vector2d(0.75, 0.875),
+    };
   };
   TreeViewState state;
   constexpr char kWindow[] = "##tree_chevron_payload";
@@ -4681,10 +4685,10 @@ TEST_F(SidebarPresenterImGuiTest, TreeChevronTextureUsesValidUvsAndDisclosureDoe
   const auto vertices = TextureVertices(kTexture);
   ASSERT_FALSE(vertices.empty());
   for (const auto& vertex : vertices) {
-    EXPECT_GE(vertex.uv.x, 0.0f);
-    EXPECT_LE(vertex.uv.x, 0.5f);
-    EXPECT_GE(vertex.uv.y, 0.0f);
-    EXPECT_LE(vertex.uv.y, 0.75f);
+    EXPECT_GE(vertex.uv.x, 0.25f);
+    EXPECT_LE(vertex.uv.x, 0.75f);
+    EXPECT_GE(vertex.uv.y, 0.125f);
+    EXPECT_LE(vertex.uv.y, 0.875f);
   }
   const ImVec2 chevron(static_cast<float>(row.topLeft.x) - ImGui::GetFrameHeight() * 0.5f,
                        RectCenter(row).y);
@@ -4707,11 +4711,15 @@ TEST_F(SidebarPresenterImGuiTest, WidthSpriteProviderMapsOnlyItsValidTextureArea
   constexpr ImTextureID kTexture = static_cast<ImTextureID>(0x5678);
   std::size_t spriteCalls = 0;
   const SidebarPresenter::IconTextureProvider provider = [&](std::uint64_t key,
-                                                             const svg::RendererBitmap& bitmap) {
+                                                             const EmbeddedSvgIconRaster& raster) {
     if (key == StrokeWidthPresetTextureKey()) {
-      EXPECT_EQ(bitmap.dimensions, Vector2i(256, 256));
+      EXPECT_EQ(raster.dimensionsPx, Vector2i(256, 256));
       ++spriteCalls;
-      return SidebarPresenter::IconTexture{kTexture, Vector2d(0.5, 0.75)};
+      return SidebarPresenter::IconTexture{
+          .texture = kTexture,
+          .uvTopLeft = Vector2d(0.25, 0.125),
+          .uvBottomRight = Vector2d(0.75, 0.875),
+      };
     }
     return SidebarPresenter::IconTexture{};
   };
@@ -4727,18 +4735,18 @@ TEST_F(SidebarPresenterImGuiTest, WidthSpriteProviderMapsOnlyItsValidTextureArea
   const auto vertices = TextureVertices(kTexture);
   ASSERT_GT(spriteCalls, 0u);
   ASSERT_FALSE(vertices.empty());
-  float maximumU = 0.0f;
-  float maximumV = 0.0f;
+  float maximumU = 0.25f;
+  float maximumV = 0.125f;
   for (const auto& vertex : vertices) {
-    EXPECT_GE(vertex.uv.x, 0.0f);
-    EXPECT_GE(vertex.uv.y, 0.0f);
-    EXPECT_LE(vertex.uv.x, 0.0625f);
-    EXPECT_LE(vertex.uv.y, 0.75f);
+    EXPECT_GE(vertex.uv.x, 0.25f);
+    EXPECT_GE(vertex.uv.y, 0.125f);
+    EXPECT_LE(vertex.uv.x, 0.3125f);
+    EXPECT_LE(vertex.uv.y, 0.875f);
     maximumU = std::max(maximumU, vertex.uv.x);
     maximumV = std::max(maximumV, vertex.uv.y);
   }
-  EXPECT_FLOAT_EQ(maximumU, 0.0625f);
-  EXPECT_FLOAT_EQ(maximumV, 0.75f);
+  EXPECT_FLOAT_EQ(maximumU, 0.3125f);
+  EXPECT_FLOAT_EQ(maximumV, 0.875f);
   EXPECT_EQ(app.document().queue().size(), 0u);
   EXPECT_FALSE(app.canUndo());
 }

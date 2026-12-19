@@ -2,6 +2,8 @@
 /// @file
 /// Registering renderer-produced textures with the UI texture registry.
 
+#include <optional>
+
 #include "donner/base/Vector2.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
@@ -45,9 +47,11 @@ bool HasUiTextureRegistry();
  *
  * @param snapshot Snapshot to register.
  * @param backing Receives the handles keeping the registration's backing reachable.
+ * @param alphaMode Optional UI sampling override, such as alpha-mask tinting.
  */
 ImTextureID RegisterUiSnapshotTexture(const svg::RendererTextureSnapshot& snapshot,
-                                      UiTextureBacking* backing);
+                                      UiTextureBacking* backing,
+                                      std::optional<UiTextureAlphaMode> alphaMode = std::nullopt);
 
 /**
  * Retires the registration \p texture names and transfers \p backing to the renderer until that

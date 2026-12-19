@@ -252,6 +252,7 @@ private:
   gpu::PipelineLayout pipelineLayout_;
   gpu::RenderPipeline straightAlphaPipeline_;
   gpu::RenderPipeline premultipliedAlphaPipeline_;
+  gpu::RenderPipeline alphaMaskPipeline_;
   gpu::Sampler sampler_;
   gpu::Buffer uniformBuffer_;
 

@@ -12,20 +12,27 @@ std::vector<EmbeddedSvgIconRequest> DisclosureChevronPrewarmRequests() {
   };
 }
 
-const std::optional<svg::RendererBitmap>& CachedDisclosureChevronBitmap(bool expanded) {
-  static const std::optional<svg::RendererBitmap> collapsed =
-      RenderEmbeddedSvgIcon(embedded::kEditorChevronSvg, kDisclosureChevronRasterSizePx);
-  static const std::optional<svg::RendererBitmap> expandedBitmap =
-      RenderEmbeddedSvgIcon(embedded::kEditorChevronDownSvg, kDisclosureChevronRasterSizePx);
-  return expanded ? expandedBitmap : collapsed;
+EmbeddedSvgIconRasterPtr CachedDisclosureChevronRaster(bool expanded) {
+  static std::weak_ptr<const EmbeddedSvgIconRaster> collapsedCache;
+  static std::weak_ptr<const EmbeddedSvgIconRaster> expandedCache;
+  std::weak_ptr<const EmbeddedSvgIconRaster>& cached = expanded ? expandedCache : collapsedCache;
+  if (EmbeddedSvgIconRasterPtr raster = cached.lock()) {
+    return raster;
+  }
+  EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+      expanded ? embedded::kEditorChevronDownSvg : embedded::kEditorChevronSvg,
+      kDisclosureChevronRasterSizePx, /*tintableMask=*/true);
+  cached = raster;
+  return raster;
 }
 
 int DisclosureChevronTextureVariant(bool expanded) {
   return expanded ? 1 : 0;
 }
 
-void DrawDisclosureChevron(ImDrawList* drawList, ImTextureID texture, const Vector2d& uvBottomRight,
-                           const ImVec2& center, float sizePx, ImU32 tint) {
+void DrawDisclosureChevron(ImDrawList* drawList, ImTextureID texture, const Vector2d& uvTopLeft,
+                           const Vector2d& uvBottomRight, const ImVec2& center, float sizePx,
+                           ImU32 tint) {
   if (texture == 0) {
     return;
   }
@@ -33,10 +40,10 @@ void DrawDisclosureChevron(ImDrawList* drawList, ImTextureID texture, const Vect
   const float half = sizePx * 0.5f;
   const ImVec2 topLeft(center.x - half, center.y - half);
   const ImVec2 bottomRight(center.x + half, center.y + half);
-  const ImVec2 uvTopLeft(0.0f, 0.0f);
+  const ImVec2 uvTopLeftVec(static_cast<float>(uvTopLeft.x), static_cast<float>(uvTopLeft.y));
   const ImVec2 uvBottomRightVec(static_cast<float>(uvBottomRight.x),
                                 static_cast<float>(uvBottomRight.y));
-  drawList->AddImage(texture, topLeft, bottomRight, uvTopLeft, uvBottomRightVec, tint);
+  drawList->AddImage(texture, topLeft, bottomRight, uvTopLeftVec, uvBottomRightVec, tint);
 }
 
 }  // namespace donner::editor

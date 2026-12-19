@@ -13,6 +13,10 @@
 namespace donner::editor {
 namespace {
 
+std::optional<svg::RendererBitmap> RenderToolbarIconForPixels(ToolbarIcon icon) {
+  return RenderEmbeddedSvgArtwork(ToolbarIconSvg(icon), /*outputSizePx=*/80);
+}
+
 std::size_t CountVisiblePixels(const svg::RendererBitmap& bitmap) {
   std::size_t count = 0;
   for (int y = 0; y < bitmap.dimensions.y; ++y) {
@@ -146,7 +150,7 @@ TEST(ToolbarIconSet, EveryIconHasArtAndAUniqueTextureKey) {
 
 TEST(ToolbarIconSet, EveryIconRastersToUnclippedTwoToneArtwork) {
   for (ToolbarIcon icon : kToolbarIcons) {
-    const std::optional<svg::RendererBitmap>& bitmap = CachedToolbarIconBitmap(icon);
+    const std::optional<svg::RendererBitmap> bitmap = RenderToolbarIconForPixels(icon);
     ASSERT_TRUE(bitmap.has_value()) << "icon index " << static_cast<int>(icon);
     EXPECT_GT(bitmap->dimensions.x, 0);
     EXPECT_GT(bitmap->dimensions.y, 0);
@@ -159,15 +163,15 @@ TEST(ToolbarIconSet, EveryIconRastersToUnclippedTwoToneArtwork) {
 }
 
 TEST(ToolbarIconSet, DistinctIconsRasterizeToDistinctMasks) {
-  const std::optional<svg::RendererBitmap>& select = CachedToolbarIconBitmap(ToolbarIcon::Select);
-  const std::optional<svg::RendererBitmap>& text = CachedToolbarIconBitmap(ToolbarIcon::Text);
+  const std::optional<svg::RendererBitmap> select = RenderToolbarIconForPixels(ToolbarIcon::Select);
+  const std::optional<svg::RendererBitmap> text = RenderToolbarIconForPixels(ToolbarIcon::Text);
   ASSERT_TRUE(select.has_value());
   ASSERT_TRUE(text.has_value());
   EXPECT_NE(select->pixels, text->pixels);
 }
 
 TEST(ToolbarIconSet, SelectIconUsesTaillessCursorSilhouette) {
-  const std::optional<svg::RendererBitmap>& select = CachedToolbarIconBitmap(ToolbarIcon::Select);
+  const std::optional<svg::RendererBitmap> select = RenderToolbarIconForPixels(ToolbarIcon::Select);
   ASSERT_TRUE(select.has_value());
   EXPECT_EQ(CountOpaqueBlackPixelsInLowerRight(*select), 0u);
   EXPECT_EQ(CountOpaqueBlackPixelsAdjacentToTransparency(*select), 0u);

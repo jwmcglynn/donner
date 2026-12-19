@@ -470,11 +470,11 @@ void Renderer::draw(SVGDocument& document, ParseWarningSink& warningSink) {
   impl_->draw(document, warningSink);
 }
 
-RendererBitmap RenderDocumentsToAtlasBitmap(RendererInterface& renderer,
-                                            std::span<const AtlasDocumentPlacement> placements,
-                                            Vector2i atlasSizePx) {
+RendererImage RenderDocumentsToAtlasImage(RendererInterface& renderer,
+                                          std::span<const AtlasDocumentPlacement> placements,
+                                          Vector2i atlasSizePx) {
   if (atlasSizePx.x <= 0 || atlasSizePx.y <= 0 || placements.empty()) {
-    return RendererBitmap{};
+    return RendererImage{};
   }
 
   RenderViewport viewport;
@@ -500,7 +500,7 @@ RendererBitmap RenderDocumentsToAtlasBitmap(RendererInterface& renderer,
   }
 
   if (tileDocuments.empty()) {
-    return RendererBitmap{};
+    return RendererImage{};
   }
 
   renderer.beginFrame(viewport);
@@ -516,7 +516,18 @@ RendererBitmap RenderDocumentsToAtlasBitmap(RendererInterface& renderer,
   }
   renderer.endFrame();
 
-  return renderer.takeSnapshot();
+  if (renderer.supportsTextureSnapshotCompositing()) {
+    std::shared_ptr<const RendererTextureSnapshot> texture = renderer.takeTextureSnapshot();
+    return texture ? RendererImage(std::move(texture)) : RendererImage{};
+  }
+  return RendererImage(renderer.takeSnapshot());
+}
+
+RendererBitmap RenderDocumentsToAtlasBitmap(RendererInterface& renderer,
+                                            std::span<const AtlasDocumentPlacement> placements,
+                                            Vector2i atlasSizePx) {
+  RendererImage image = RenderDocumentsToAtlasImage(renderer, placements, atlasSizePx);
+  return image.bitmap();
 }
 
 RendererImage Renderer::renderElement(SVGElement element, Vector2i sizePx) {
@@ -666,6 +677,10 @@ RendererBitmap Renderer::takeSnapshotInterruptibly(
 
 RendererReadbackStats Renderer::consumeReadbackStats() {
   return impl_->consumeReadbackStats();
+}
+
+RendererReadbackStats Renderer::peekReadbackStats() const {
+  return impl_->peekReadbackStats();
 }
 
 std::shared_ptr<const RendererTextureSnapshot> Renderer::takeTextureSnapshot() {

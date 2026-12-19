@@ -1561,6 +1561,9 @@ public:
    */
   [[nodiscard]] virtual RendererReadbackStats consumeReadbackStats() { return {}; }
 
+  /// Observe readback diagnostics without clearing them.
+  [[nodiscard]] virtual RendererReadbackStats peekReadbackStats() const { return {}; }
+
   /// Return resource-admission diagnostics for the current frame.
   [[nodiscard]] virtual RendererResourceStats resourceStats() const { return {}; }
 

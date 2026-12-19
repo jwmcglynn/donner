@@ -1,6 +1,6 @@
 /// @file
 /// UI draw data through the Metal backend: the shared scene renders exactly, proving the compiled
-/// UI shader's packed-color unpacking, both alpha entry points, the device-pixel scissor and the
+/// UI shader's packed-color unpacking, all alpha entry points, the device-pixel scissor and the
 /// per-list indexed ranges execute as recorded.
 
 #include <gmock/gmock.h>
@@ -29,6 +29,7 @@ protected:
 TEST_F(MetalUiRendererTest, SceneRendersExactly) {
   const auto readback = [this](const Buffer& buffer) { return device_->readBackBuffer(buffer); };
   editor::tests::CheckUiScene(*device_, readback, "metal_ui_draw_scene");
+  editor::tests::CheckUiAlphaMaskScene(*device_, readback, "metal_ui_alpha_mask_scene");
 }
 
 }  // namespace

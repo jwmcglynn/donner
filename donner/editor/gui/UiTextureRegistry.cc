@@ -10,6 +10,7 @@ std::ostream& operator<<(std::ostream& os, UiTextureAlphaMode value) {
   switch (value) {
     case UiTextureAlphaMode::Premultiplied: return os << "Premultiplied";
     case UiTextureAlphaMode::Straight: return os << "Straight";
+    case UiTextureAlphaMode::AlphaMask: return os << "AlphaMask";
   }
 
   return os << "Unknown";

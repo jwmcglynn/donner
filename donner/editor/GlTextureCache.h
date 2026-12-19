@@ -220,9 +220,11 @@ public:
   /// The OpenGL path returns an empty view; use `uploadThumbnail` there.
   /// @param key Stable id of the Layers row.
   /// @param textureSnapshot Renderer snapshot to retain until replacement or eviction.
+  /// @param alphaMask Present sampled alpha through the UI tint, ignoring authored RGB.
   /// @return Handle and valid UV range, or an empty view if registration fails.
   ThumbnailTextureView retainThumbnailTextureSnapshot(
-      std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot);
+      std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
+      bool alphaMask = false);
 
   /// Report bytes retained by the non-WGPU explicit document compositor.
   void setDocumentCompositeBytes(std::uint64_t bytes) { documentCompositeBytes_ = bytes; }
@@ -361,7 +363,8 @@ private:
   /// registration is retired. Returns zero when it cannot be registered.
   /// @param snapshot Snapshot to register.
   NativeTextureHandle registerSnapshotTexture(const svg::RendererTextureSnapshot& snapshot,
-                                              std::shared_ptr<const void>* lifetime);
+                                              std::shared_ptr<const void>* lifetime,
+                                              bool alphaMask = false);
 
   /// Upload a CPU bitmap into a runtime texture owned by the returned snapshot, or null when the
   /// payload is invalid or the runtime refuses the upload.
@@ -393,6 +396,7 @@ private:
 #endif
     CompositedTileTextureIdentity identity;
     std::uint64_t uploadedGeneration = 0;
+    bool alphaMask = false;
     int width = 0;
     int height = 0;
     int allocatedWidth = 0;

@@ -455,6 +455,29 @@ void GeodeDevice::recordReadback(bool usedTimedWaitAny, int pollIterations) {
   }
 }
 
+GeodeDevice::ReadbackStats GeodeDevice::peekReadbackStats() const {
+  return ReadbackStats{
+      .count = readbackCount_.load(std::memory_order_relaxed),
+      .pollIterations = readbackPollIterations_.load(std::memory_order_relaxed),
+      .usedTimedWaitAny = readbackUsedTimedWaitAny_.load(std::memory_order_relaxed),
+      .deviceLost = isDeviceLost(),
+      .timedOutWaitSite =
+          physicalDevice_->lostState()->timedOutSite.load(std::memory_order_acquire),
+      .timedOutWaitMs =
+          physicalDevice_->lostState()->timedOutElapsedMs.load(std::memory_order_relaxed),
+      .captureCancellations = readbackCaptureCancellations_.load(std::memory_order_relaxed),
+      .captureTimeouts = readbackCaptureTimeouts_.load(std::memory_order_relaxed),
+      .contextCreates = readbackContextCreates_.load(std::memory_order_relaxed),
+      .bufferCreates = readbackBufferCreates_.load(std::memory_order_relaxed),
+      .textureCreates = readbackTextureCreates_.load(std::memory_order_relaxed),
+      .bindgroupCreates = readbackBindgroupCreates_.load(std::memory_order_relaxed),
+      .submits = readbackSubmits_.load(std::memory_order_relaxed),
+      .poolEntries = readbackPoolEntries_.load(std::memory_order_relaxed),
+      .poolBytes = readbackPoolBytes_.load(std::memory_order_relaxed),
+      .sharedTextureTailBytes = runtimeDevice_->sharedTextureTailBytes(),
+  };
+}
+
 GeodeDevice::ReadbackStats GeodeDevice::consumeReadbackStats() {
   return ReadbackStats{
       .count = readbackCount_.exchange(0, std::memory_order_relaxed),

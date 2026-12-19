@@ -23,6 +23,14 @@ const editorShellSource = await readFile(
   new URL("../../EditorShell.cc", import.meta.url),
   "utf8",
 );
+const embeddedIconSource = await readFile(
+  new URL("../../EmbeddedSvgIcon.cc", import.meta.url),
+  "utf8",
+);
+const rendererSource = await readFile(
+  new URL("../../../svg/renderer/Renderer.cc", import.meta.url),
+  "utf8",
+);
 const workerBridgeSource = await readFile(
   new URL("../../WholeAppWorkerBridge.cc", import.meta.url),
   "utf8",
@@ -371,6 +379,34 @@ test("failure-only browser readback installs with no seeded request", () => {
   assert.match(workerBridgeSource, /HEAP32\[i32 \+ 9\] = initialReadbackRequest/);
   assert.match(presentationRegressionSource, /wgpuReadbackOnFailure/);
   assert.match(presentationRegressionSource, /requested: 0,[\s\S]*starts: 0/);
+});
+
+test("browser icon atlas capture has no GPU readback fallback", () => {
+  const atlasStart = rendererSource.indexOf("RendererImage RenderDocumentsToAtlasImage(");
+  const atlasEnd = rendererSource.indexOf("RendererBitmap RenderDocumentsToAtlasBitmap(", atlasStart);
+  assert.ok(atlasStart >= 0 && atlasEnd > atlasStart, "expected backend-native atlas capture");
+  const atlas = rendererSource.slice(atlasStart, atlasEnd);
+  assert.match(atlas, /supportsTextureSnapshotCompositing\(\)/);
+  assert.match(atlas, /takeTextureSnapshot\(\)/);
+  assert.doesNotMatch(atlas, /takeSnapshot\(\)[\s\S]*takeTextureSnapshot/);
+
+  const passStart = embeddedIconSource.indexOf("void RenderEmbeddedSvgIconAtlasPass(");
+  const passEnd = embeddedIconSource.indexOf("\n}\n\n}  // namespace", passStart);
+  assert.ok(passStart >= 0 && passEnd > passStart, "expected icon atlas pass");
+  const pass = embeddedIconSource.slice(passStart, passEnd);
+  assert.match(pass, /RenderDocumentsToAtlasImage/);
+  assert.match(pass, /atlas\.textureSnapshot\(\)/);
+  assert.doesNotMatch(pass, /RenderDocumentsToAtlasBitmap|takeSnapshot/);
+  assert.match(editorShellSource, /retainThumbnailTextureSnapshot\([\s\S]*raster\.tintableMask/);
+  const publishStart = editorShellSource.indexOf(
+    "void EditorShell::publishEmbeddedIconFirstPresentationStats()",
+  );
+  const publishEnd = editorShellSource.indexOf("\n}\n", publishStart);
+  assert.ok(publishStart >= 0 && publishEnd > publishStart);
+  const publish = editorShellSource.slice(publishStart, publishEnd);
+  assert.match(publish, /lastFullyPresentedDocumentFrame\(\)/);
+  assert.match(publish, /peekReadbackStats\(\)/);
+  assert.doesNotMatch(publish, /consumeReadbackStats\(\)/);
 });
 
 test("diagnostic readback requests remain pending until a capture completes", () => {

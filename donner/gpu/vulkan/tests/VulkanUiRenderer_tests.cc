@@ -1,6 +1,6 @@
 /// @file
 /// UI draw data through the Vulkan backend: the shared scene renders exactly, proving the
-/// compiled UI shader's packed-color unpacking, both alpha entry points, the device-pixel scissor
+/// compiled UI shader's packed-color unpacking, all alpha entry points, the device-pixel scissor
 /// and the per-list indexed ranges execute as recorded.
 
 #include <gmock/gmock.h>
@@ -38,6 +38,7 @@ protected:
 TEST_F(VulkanUiRendererTest, SceneRendersExactly) {
   const auto readback = [this](const Buffer& buffer) { return device_->readBackBuffer(buffer); };
   editor::tests::CheckUiScene(*device_, readback, "vulkan_ui_draw_scene");
+  editor::tests::CheckUiAlphaMaskScene(*device_, readback, "vulkan_ui_alpha_mask_scene");
 }
 
 }  // namespace

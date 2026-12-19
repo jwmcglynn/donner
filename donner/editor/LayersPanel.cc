@@ -117,42 +117,16 @@ ResourceLease BootstrapSvgForIcon(LayerAffordanceIcon icon) {
   return embedded::kBootstrapEyeSvg;
 }
 
-const std::optional<svg::RendererBitmap>& CachedBootstrapIconBitmap(LayerAffordanceIcon icon) {
-  switch (icon) {
-    case LayerAffordanceIcon::Visible: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::Visible), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
-    case LayerAffordanceIcon::Hidden: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::Hidden), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
-    case LayerAffordanceIcon::Locked: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::Locked), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
-    case LayerAffordanceIcon::Unlocked: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::Unlocked), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
-    case LayerAffordanceIcon::AddLayer: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::AddLayer), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
-    case LayerAffordanceIcon::Delete: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          BootstrapSvgForIcon(LayerAffordanceIcon::Delete), kAffordanceIconRasterSizePx);
-      return bitmap;
-    }
+EmbeddedSvgIconRasterPtr CachedBootstrapIconRaster(LayerAffordanceIcon icon) {
+  static std::array<std::weak_ptr<const EmbeddedSvgIconRaster>, 6> cached;
+  std::weak_ptr<const EmbeddedSvgIconRaster>& entry = cached[static_cast<std::size_t>(icon)];
+  if (EmbeddedSvgIconRasterPtr raster = entry.lock()) {
+    return raster;
   }
-
-  static const std::optional<svg::RendererBitmap> empty;
-  return empty;
+  EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+      BootstrapSvgForIcon(icon), kAffordanceIconRasterSizePx, /*tintableMask=*/true);
+  entry = raster;
+  return raster;
 }
 
 /// Display size (px) of the tree-disclosure chevron drawn in each expandable
@@ -179,12 +153,12 @@ bool DrawDisclosureChevronButton(const char* id, bool expanded,
   const ImVec2 cellMin = ImGui::GetCursorScreenPos();
   const bool clicked = ImGui::InvisibleButton(id, cellSize);
   if (iconTextureProvider) {
-    const std::optional<svg::RendererBitmap>& bitmap = CachedDisclosureChevronBitmap(expanded);
-    if (bitmap.has_value()) {
+    const EmbeddedSvgIconRasterPtr raster = CachedDisclosureChevronRaster(expanded);
+    if (raster != nullptr) {
       const LayersPanel::IconTexture iconTexture =
-          iconTextureProvider(DisclosureChevronTextureKey(expanded), *bitmap);
+          iconTextureProvider(DisclosureChevronTextureKey(expanded), *raster);
       const ImVec2 center(cellMin.x + cellSize.x * 0.5f, cellMin.y + cellSize.y * 0.5f);
-      DrawDisclosureChevron(ImGui::GetWindowDrawList(), iconTexture.texture,
+      DrawDisclosureChevron(ImGui::GetWindowDrawList(), iconTexture.texture, iconTexture.uvTopLeft,
                             iconTexture.uvBottomRight, center, kDisclosureChevronDisplayPx,
                             ImGui::GetColorU32(ImGuiCol_Text));
     }
@@ -201,18 +175,20 @@ bool DrawIconButtonSized(const char* id, LayerAffordanceIcon icon,
   const ImVec2 buttonMin = ImGui::GetCursorScreenPos();
   const bool clicked = ImGui::InvisibleButton(id, buttonSize);
   if (iconTextureProvider) {
-    const std::optional<svg::RendererBitmap>& bitmap = CachedBootstrapIconBitmap(icon);
-    if (bitmap.has_value()) {
+    const EmbeddedSvgIconRasterPtr raster = CachedBootstrapIconRaster(icon);
+    if (raster != nullptr) {
       const LayersPanel::IconTexture iconTexture =
-          iconTextureProvider(LayerAffordanceIconTextureKey(icon), *bitmap);
+          iconTextureProvider(LayerAffordanceIconTextureKey(icon), *raster);
       if (iconTexture.texture != 0) {
         const ImVec2 iconMin(buttonMin.x + (buttonSize.x - iconSize.x) * 0.5f,
                              buttonMin.y + (buttonSize.y - iconSize.y) * 0.5f);
         const ImVec2 iconMax(iconMin.x + iconSize.x, iconMin.y + iconSize.y);
+        const ImVec2 uvTopLeft(static_cast<float>(iconTexture.uvTopLeft.x),
+                               static_cast<float>(iconTexture.uvTopLeft.y));
         const ImVec2 uvBottomRight(static_cast<float>(iconTexture.uvBottomRight.x),
                                    static_cast<float>(iconTexture.uvBottomRight.y));
-        ImGui::GetWindowDrawList()->AddImage(iconTexture.texture, iconMin, iconMax,
-                                             ImVec2(0.0f, 0.0f), uvBottomRight, tint);
+        ImGui::GetWindowDrawList()->AddImage(iconTexture.texture, iconMin, iconMax, uvTopLeft,
+                                             uvBottomRight, tint);
       }
     }
   }

@@ -687,6 +687,22 @@ void PublishPresentationResourceStats(double totalTrackedBytes, double peakTrack
   // clang-format on
 }
 
+void PublishEmbeddedIconFirstPresentationStats(int readbackCount, int cacheEntries, int gpuAtlases,
+                                               double gpuBytes) {
+  // clang-format off
+  MAIN_THREAD_ASYNC_EM_ASM(
+      {
+        window['__donnerEmbeddedIconFirstPresentationStats'] = ({
+          'readbackCount' : $0,
+          'cacheEntries' : $1,
+          'gpuAtlases' : $2,
+          'gpuBytes' : $3,
+        });
+      },
+      readbackCount, cacheEntries, gpuAtlases, gpuBytes);
+  // clang-format on
+}
+
 #endif
 
 namespace internal {
@@ -1471,8 +1487,8 @@ void ConfigureNativeGpuIdleMaintenance(RenderWorker& worker,
 #endif
 }
 
-/// Warm the icon cache before the first UI frame. Batched capture requires one GPU readback;
-/// per-icon captures stall the browser frame on repeated asynchronous buffer mappings.
+/// Warm the icon cache before the first UI frame. GPU backends retain shared atlas snapshots;
+/// software backends retain sliced bitmaps.
 void PrewarmEditorIcons() {
   std::vector<EmbeddedSvgIconRequest> requests;
   for (const auto& group : {ToolbarIconPrewarmRequests(), DisclosureChevronPrewarmRequests(),
@@ -1480,6 +1496,24 @@ void PrewarmEditorIcons() {
     requests.insert(requests.end(), group.begin(), group.end());
   }
   PrewarmEmbeddedSvgIcons(requests);
+}
+
+struct RegisteredEmbeddedIcon {
+  ImTextureID texture = 0;
+  Vector2d uvTopLeft = Vector2d::Zero();
+  Vector2d uvBottomRight = Vector2d(1.0, 1.0);
+};
+
+RegisteredEmbeddedIcon RegisterEmbeddedIconRaster(GlTextureCache& cache, std::uint64_t stableId,
+                                                  const EmbeddedSvgIconRaster& raster) {
+  if (raster.textureSnapshot != nullptr) {
+    const GlTextureCache::ThumbnailTextureView retained =
+        cache.retainThumbnailTextureSnapshot(stableId, raster.textureSnapshot, raster.tintableMask);
+    return {retained.texture, raster.uvTopLeft(), raster.uvBottomRight()};
+  }
+  const GlTextureCache::ThumbnailTextureView uploaded =
+      cache.uploadThumbnail(stableId, raster.bitmap);
+  return {uploaded.texture, Vector2d::Zero(), uploaded.uvBottomRight};
 }
 
 void EditorShell::installCatalogFonts() {
@@ -1736,10 +1770,16 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   textures_.initialize();
   initializePresentationRenderers();
   PrewarmEditorIcons();
+#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+  // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
+  // first completed document presentation, then perform the one explicit cursor-atlas readback.
+  nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;
+#else
   // INVARIANT: Rasterize UI cursors on the framebuffer device. The worker owns the primary device.
   if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
     std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
   }
+#endif
 
   // INVARIANT: The sleeping host relies on a worker-result wake. The externally owned window
   // outlives this shell and its callback is detached and joined before shell members tear down.
@@ -5681,15 +5721,51 @@ void EditorShell::renderToolbarSlot(const ToolbarSlotDescriptor& slot,
 
 ToolbarIconTextureProvider EditorShell::toolbarIconTextureProvider() {
   // INVARIANT: Preserve both SVG icon tones for contrast on every button background.
-  return [this](std::uint64_t stableId, const svg::RendererBitmap& bitmap) -> ToolbarIconTexture {
-    const GlTextureCache::ThumbnailTextureView uploaded =
-        toolbarIconTextures_.uploadThumbnail(stableId, bitmap);
-    registerSessionUiTexture(stableId, uploaded.texture);
+  return [this](std::uint64_t stableId, const EmbeddedSvgIconRaster& raster) -> ToolbarIconTexture {
+    const RegisteredEmbeddedIcon icon =
+        RegisterEmbeddedIconRaster(toolbarIconTextures_, stableId, raster);
+    registerSessionUiTexture(stableId, icon.texture);
     return ToolbarIconTexture{
-        .texture = uploaded.texture,
-        .uvBottomRight = uploaded.uvBottomRight,
+        .texture = icon.texture,
+        .uvTopLeft = icon.uvTopLeft,
+        .uvBottomRight = icon.uvBottomRight,
     };
   };
+}
+
+void EditorShell::initializeDeferredNativeCursors() {
+#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+  if (!nativeCursorInitializationPending_) {
+    return;
+  }
+  if (!window_.lastFullyPresentedDocumentFrame().has_value()) {
+    return;
+  }
+  if (!nativeCursorFirstPresentationObserved_) {
+    nativeCursorFirstPresentationObserved_ = true;
+    window_.wakeEventLoop();
+    return;
+  }
+  nativeCursorInitializationPending_ = false;
+  if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
+    std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
+  }
+#endif
+}
+
+void EditorShell::publishEmbeddedIconFirstPresentationStats() {
+#ifdef __EMSCRIPTEN__
+  if (embeddedIconFirstPresentationStatsPublished_ ||
+      !window_.lastFullyPresentedDocumentFrame().has_value() || directOverlayRenderer_ == nullptr) {
+    return;
+  }
+  const svg::RendererReadbackStats readbacks = directOverlayRenderer_->peekReadbackStats();
+  const EmbeddedSvgIconCacheStats cache = GetEmbeddedSvgIconCacheStats();
+  PublishEmbeddedIconFirstPresentationStats(readbacks.count, static_cast<int>(cache.entries),
+                                            static_cast<int>(cache.gpuAtlases),
+                                            static_cast<double>(cache.gpuBytes));
+  embeddedIconFirstPresentationStatsPublished_ = true;
+#endif
 }
 
 void EditorShell::renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion) {
@@ -9767,25 +9843,27 @@ void EditorShell::renderSidebars() {
   };
   const LayersPanel::IconTextureProvider layerIconTextureProvider =
       [this, &liveThumbnailKeys](std::uint64_t stableId,
-                                 const svg::RendererBitmap& bitmap) -> LayersPanel::IconTexture {
+                                 const EmbeddedSvgIconRaster& raster) -> LayersPanel::IconTexture {
     liveThumbnailKeys.push_back(stableId);
-    const GlTextureCache::ThumbnailTextureView uploaded =
-        thumbnailTextures_.uploadThumbnail(stableId, bitmap);
+    const RegisteredEmbeddedIcon icon =
+        RegisterEmbeddedIconRaster(thumbnailTextures_, stableId, raster);
     return LayersPanel::IconTexture{
-        .texture = uploaded.texture,
-        .uvBottomRight = uploaded.uvBottomRight,
+        .texture = icon.texture,
+        .uvTopLeft = icon.uvTopLeft,
+        .uvBottomRight = icon.uvBottomRight,
     };
   };
   const SidebarPresenter::IconTextureProvider sidebarIconTextureProvider =
       [this, &liveThumbnailKeys](
           std::uint64_t stableId,
-          const svg::RendererBitmap& bitmap) -> SidebarPresenter::IconTexture {
+          const EmbeddedSvgIconRaster& raster) -> SidebarPresenter::IconTexture {
     liveThumbnailKeys.push_back(stableId);
-    const GlTextureCache::ThumbnailTextureView uploaded =
-        thumbnailTextures_.uploadThumbnail(stableId, bitmap);
+    const RegisteredEmbeddedIcon icon =
+        RegisterEmbeddedIconRaster(thumbnailTextures_, stableId, raster);
     return SidebarPresenter::IconTexture{
-        .texture = uploaded.texture,
-        .uvBottomRight = uploaded.uvBottomRight,
+        .texture = icon.texture,
+        .uvTopLeft = icon.uvTopLeft,
+        .uvBottomRight = icon.uvBottomRight,
     };
   };
   if (const std::optional<SelectTool::LockedRejectionFlash> flash =
@@ -11987,6 +12065,8 @@ void EditorShell::applyWorkspacePanelActions(const MenuBarActions& menuActions) 
 }
 
 void EditorShell::runFrame() {
+  initializeDeferredNativeCursors();
+  publishEmbeddedIconFirstPresentationStats();
   selectionFlyoutWakeSeconds_.reset();
   const EditorFrameKind frameKind = std::exchange(nextFrameKind_, EditorFrameKind::Scheduled);
   ZoneScopedN("EditorShell::runFrame");

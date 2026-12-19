@@ -16,9 +16,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/renderer/RendererTinySkia.h"
 #include "embed_resources/EditorIcons.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
@@ -50,6 +52,44 @@ std::span<const unsigned char> BytesOf(std::string_view svg) {
   return {reinterpret_cast<const unsigned char*>(svg.data()), svg.size()};
 }
 
+class TestTextureSnapshot final : public svg::RendererTextureSnapshot {
+public:
+  explicit TestTextureSnapshot(Vector2i dimensions) : dimensions_(dimensions) {}
+  Vector2i dimensions() const override { return dimensions_; }
+  svg::AlphaType alphaType() const override { return svg::AlphaType::Premultiplied; }
+
+private:
+  Vector2i dimensions_;
+};
+
+class SnapshotIconRenderer : public svg::RendererTinySkia {
+public:
+  explicit SnapshotIconRenderer(bool refuseSnapshot = false) : refuseSnapshot_(refuseSnapshot) {}
+
+  void beginFrame(const svg::RenderViewport& viewport) override {
+    dimensions_ = Vector2i(static_cast<int>(viewport.size.x), static_cast<int>(viewport.size.y));
+    RendererTinySkia::beginFrame(viewport);
+  }
+  bool supportsTextureSnapshotCompositing() const override { return true; }
+  std::shared_ptr<const svg::RendererTextureSnapshot> takeTextureSnapshot() override {
+    ++snapshotCalls;
+    const Vector2i dimensions =
+        dimensions_.x > 0 && dimensions_.y > 0 ? dimensions_ : Vector2i(width(), height());
+    return refuseSnapshot_ ? nullptr : std::make_shared<TestTextureSnapshot>(dimensions);
+  }
+  svg::RendererBitmap takeSnapshot() const override {
+    ++readbackCalls;
+    return RendererTinySkia::takeSnapshot();
+  }
+
+  int snapshotCalls = 0;
+  mutable int readbackCalls = 0;
+
+private:
+  bool refuseSnapshot_ = false;
+  Vector2i dimensions_ = Vector2i::Zero();
+};
+
 constexpr std::string_view kTriangleIconSvg =
     R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">)"
     R"(<path d="M8 2 L14 14 L2 14 Z" fill="#000"/></svg>)";
@@ -65,7 +105,6 @@ std::array<int, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
   return {pixel[0], pixel[1], pixel[2], pixel[3]};
 }
 
-#ifdef DONNER_GEODE_BACKEND_AVAILABLE
 struct ScopedEmbeddedIconRendererDeviceReset {
   svg::RendererInterface* renderer = nullptr;
 
@@ -76,6 +115,7 @@ struct ScopedEmbeddedIconRendererDeviceReset {
   }
 };
 
+#ifdef DONNER_GEODE_BACKEND_AVAILABLE
 TEST(EmbeddedSvgIcon, ConfiguredDeviceAvoidsASecondHeadlessDeviceAndPreservesPixels) {
   std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
   if (device == nullptr) {
@@ -101,6 +141,34 @@ TEST(EmbeddedSvgIcon, ConfiguredDeviceAvoidsASecondHeadlessDeviceAndPreservesPix
   EXPECT_EQ(geode::GeodeDevice::headlessCreationCountForTesting(), creationsBeforeIcons)
       << "Embedded editor icons must reuse the configured editor device instead of standing up "
          "another WebGPU instance/adapter/device.";
+}
+
+TEST(EmbeddedSvgIcon, GeodePrewarmAndFirstLookupPerformZeroReadbacks) {
+  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  if (device == nullptr) {
+    GTEST_SKIP() << "A Geode device is unavailable on this host";
+  }
+  svg::Renderer renderer(svg::RendererOptions{.geodeDevice = device});
+  ConfigureEmbeddedSvgIconRenderer(renderer);
+  const ScopedEmbeddedIconRendererDeviceReset reset{&renderer};
+  std::ignore = renderer.consumeReadbackStats();
+
+  const std::array<EmbeddedSvgIconRequest, 2> requests = {{
+      {BytesOf(kSquareIconSvg), 16, /*tintableMask=*/true},
+      {BytesOf(kTwoToneIconSvg), 24, /*tintableMask=*/false},
+  }};
+  PrewarmEmbeddedSvgIcons(requests);
+  const EmbeddedSvgIconRasterPtr firstLookup =
+      RenderEmbeddedSvgIconRaster(BytesOf(kSquareIconSvg), 16, /*tintableMask=*/true);
+  ASSERT_THAT(firstLookup, testing::NotNull());
+  EXPECT_THAT(firstLookup->textureSnapshot, testing::NotNull());
+  EXPECT_THAT(firstLookup->bitmap.empty(), testing::IsTrue());
+  const EmbeddedSvgIconCacheStats cacheStats = GetEmbeddedSvgIconCacheStats();
+  EXPECT_EQ(cacheStats.entries, 2u);
+  EXPECT_EQ(cacheStats.gpuAtlases, 1u);
+  EXPECT_GT(cacheStats.gpuBytes, 0u);
+  EXPECT_EQ(cacheStats.cpuBytes, 0u);
+  EXPECT_EQ(renderer.consumeReadbackStats().count, 0);
 }
 
 TEST(EmbeddedSvgIcon, ResetFromOlderOwnerDoesNotClearNewerRenderer) {
@@ -151,6 +219,8 @@ TEST(EmbeddedSvgIcon, PreservesAuthoredArtworkColors) {
 TEST(EmbeddedSvgIcon, RejectsInvalidOutputSize) {
   EXPECT_FALSE(RenderEmbeddedSvgIcon(BytesOf(kSquareIconSvg), /*outputSizePx=*/0).has_value());
   EXPECT_FALSE(RenderEmbeddedSvgIcon(BytesOf(kSquareIconSvg), /*outputSizePx=*/-1).has_value());
+  EXPECT_THAT(RenderEmbeddedSvgIcon(BytesOf(kSquareIconSvg), /*outputSizePx=*/1023),
+              testing::Eq(std::nullopt));
   EXPECT_FALSE(RenderEmbeddedSvgArtwork(BytesOf(kSquareIconSvg), /*outputSizePx=*/0).has_value());
 }
 
@@ -159,6 +229,70 @@ TEST(EmbeddedSvgIcon, RejectsMalformedSvg) {
 
   EXPECT_FALSE(RenderEmbeddedSvgIcon(BytesOf(kMalformedSvg), /*outputSizePx=*/16).has_value());
   EXPECT_FALSE(RenderEmbeddedSvgArtwork(BytesOf(kMalformedSvg), /*outputSizePx=*/16).has_value());
+}
+
+TEST(EmbeddedSvgIcon, SnapshotAtlasSharesRegionsWithoutCpuReadback) {
+  SnapshotIconRenderer renderer;
+  ConfigureEmbeddedSvgIconRenderer(renderer);
+  const std::array<EmbeddedSvgIconRequest, 2> requests = {{
+      {BytesOf(kSquareIconSvg), 32, /*tintableMask=*/true},
+      {BytesOf(kTriangleIconSvg), 16, /*tintableMask=*/false},
+  }};
+
+  const std::vector<EmbeddedSvgIconRasterPtr> rasters = RenderEmbeddedSvgIconRasterBatch(requests);
+  ResetEmbeddedSvgIconRenderer(renderer);
+
+  ASSERT_THAT(rasters, testing::Each(testing::NotNull()));
+  EXPECT_EQ(renderer.snapshotCalls, 1);
+  EXPECT_EQ(renderer.readbackCalls, 0);
+  EXPECT_EQ(rasters[0]->textureSnapshot, rasters[1]->textureSnapshot);
+  EXPECT_EQ(rasters[0]->dimensionsPx, Vector2i(32, 32));
+  EXPECT_EQ(rasters[1]->dimensionsPx, Vector2i(16, 16));
+  EXPECT_EQ(rasters[0]->atlasOriginPx, Vector2i(1, 1));
+  EXPECT_EQ(rasters[1]->atlasOriginPx, Vector2i(35, 1));
+  EXPECT_EQ(rasters[0]->uvTopLeft(), Vector2d(1.0 / 52.0, 1.0 / 34.0));
+  EXPECT_EQ(rasters[0]->uvBottomRight(), Vector2d(33.0 / 52.0, 33.0 / 34.0));
+  EXPECT_EQ(rasters[1]->uvTopLeft(), Vector2d(35.0 / 52.0, 1.0 / 34.0));
+  EXPECT_EQ(rasters[1]->uvBottomRight(), Vector2d(51.0 / 52.0, 17.0 / 34.0));
+}
+
+TEST(EmbeddedSvgIcon, SnapshotRefusalDoesNotReadBackOrPublishPartialTiles) {
+  SnapshotIconRenderer renderer(/*refuseSnapshot=*/true);
+  ConfigureEmbeddedSvgIconRenderer(renderer);
+  const std::array<EmbeddedSvgIconRequest, 2> requests = {{
+      {BytesOf(kSquareIconSvg), 16, /*tintableMask=*/true},
+      {BytesOf(kTriangleIconSvg), 16, /*tintableMask=*/false},
+  }};
+  const std::vector<EmbeddedSvgIconRasterPtr> rasters = RenderEmbeddedSvgIconRasterBatch(requests);
+  ResetEmbeddedSvgIconRenderer(renderer);
+
+  EXPECT_THAT(rasters, testing::Each(testing::IsNull()));
+  EXPECT_EQ(renderer.snapshotCalls, 1);
+  EXPECT_EQ(renderer.readbackCalls, 0);
+}
+
+TEST(EmbeddedSvgIcon, RendererChangeInvalidatesDeviceBoundRasterCache) {
+  SnapshotIconRenderer first;
+  SnapshotIconRenderer second;
+  ConfigureEmbeddedSvgIconRenderer(first);
+  const ScopedEmbeddedIconRendererDeviceReset resetFirst{&first};
+  const EmbeddedSvgIconRasterPtr fromFirst =
+      RenderEmbeddedSvgIconRaster(BytesOf(kSquareIconSvg), 16, /*tintableMask=*/true);
+  ASSERT_THAT(fromFirst, testing::NotNull());
+
+  ConfigureEmbeddedSvgIconRenderer(second);
+  const ScopedEmbeddedIconRendererDeviceReset resetSecond{&second};
+  const EmbeddedSvgIconRasterPtr fromSecond =
+      RenderEmbeddedSvgIconRaster(BytesOf(kSquareIconSvg), 16, /*tintableMask=*/true);
+  ASSERT_THAT(fromSecond, testing::NotNull());
+  EXPECT_NE(fromFirst->textureSnapshot, fromSecond->textureSnapshot);
+
+  ResetEmbeddedSvgIconRenderer(first);
+  EXPECT_EQ(RenderEmbeddedSvgIconRaster(BytesOf(kSquareIconSvg), 16,
+                                        /*tintableMask=*/true),
+            fromSecond);
+  EXPECT_EQ(first.readbackCalls, 0);
+  EXPECT_EQ(second.readbackCalls, 0);
 }
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
@@ -394,12 +528,19 @@ TEST(EmbeddedSvgIcon, BatchesSpanningMultipleAtlasPassesMatchStandaloneRenders) 
   }
 }
 
-// Prewarming is what removes the readbacks from the boot path: the per-icon
-// calls the panels already make have to be served from the batch.
+// Compatibility CPU calls still materialize pixels, but they must reuse the same prewarmed
+// raster identity rather than drawing the SVG again.
 TEST(EmbeddedSvgIcon, PrewarmedIconsServeLaterSingleIconCalls) {
+  svg::RendererTinySkia referenceRenderer;
+  ConfigureEmbeddedSvgIconRenderer(referenceRenderer);
+  const ScopedEmbeddedIconRendererDeviceReset resetReference{&referenceRenderer};
   const std::optional<svg::RendererBitmap> standalone =
       RenderEmbeddedSvgIcon(BytesOf(kTriangleIconSvg), /*outputSizePx=*/20);
   ASSERT_TRUE(standalone.has_value());
+
+  svg::RendererTinySkia prewarmRenderer;
+  ConfigureEmbeddedSvgIconRenderer(prewarmRenderer);
+  const ScopedEmbeddedIconRendererDeviceReset reset{&prewarmRenderer};
 
   const std::array<EmbeddedSvgIconRequest, 2> requests = {{
       {BytesOf(kTriangleIconSvg), 20, /*tintableMask=*/true},

@@ -23,6 +23,7 @@ namespace donner::editor {
 enum class UiTextureAlphaMode : uint8_t {
   Premultiplied,  //!< Color channels are already multiplied by alpha.
   Straight,       //!< Color channels are independent of alpha and multiplied when sampled.
+  AlphaMask,      //!< Sampled alpha is tinted by the vertex color; sampled RGB is ignored.
 };
 
 /**
