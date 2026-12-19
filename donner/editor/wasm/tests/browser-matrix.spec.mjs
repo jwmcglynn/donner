@@ -278,7 +278,6 @@ test("graph browser targets declare each project and all imports used by its spe
     && !require("./playwright.config.js").testIgnore.includes(file)
     && ![
       "browser-surface-recovery.spec.ts",
-      "scheduler-perf.spec.ts",
       "static-host-isolation.spec.ts",
     ].includes(file));
   assert.deepEqual(projects.get("chromium-default").sort(), regular.sort());
@@ -361,6 +360,12 @@ function assertSchedulerPerformanceLane({ lane, laneName, tags, specFiles }) {
     "perf",
   ]);
   assert.deepEqual(specFiles, ["scheduler-perf.spec.ts"]);
+  const defaultConfig = require("./playwright.config.js");
+  assert.equal(defaultConfig.testMatch, "**/*.spec.ts");
+  assert.ok(
+    specFiles.every((file) => !file.endsWith(".spec.ts") || defaultConfig.testIgnore.includes(file)),
+    "scheduler benchmarks require the phase and server supplied by their dedicated config",
+  );
   assert.match(lane, /--config=\$\(rootpath :playwright\.scheduler-perf\.bazel\.config\.js\)/);
   for (const input of [
     "playwright.scheduler-perf.bazel.config.js",

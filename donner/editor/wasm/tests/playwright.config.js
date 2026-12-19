@@ -37,6 +37,8 @@ module.exports = defineConfig({
     "font-reference.spec.ts",
     // The dedicated JSPI target supplies an opt-in package independently of this project.
     "jspi-capability.spec.ts",
+    // The scheduler benchmark needs a separate Wasm package, server and workload phase.
+    "scheduler-perf.spec.ts",
     // This spec serves the standalone renderer package, not the production editor package.
     "standalone-geode-browser-renderer.spec.ts",
     // This spec compares Donner's native optical pill oracle against Chromium directly.
