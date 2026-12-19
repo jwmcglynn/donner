@@ -1,5 +1,8 @@
 #include "donner/editor/CapturedPresentation.h"
 
+#include <unordered_map>
+#include <utility>
+
 #include "donner/editor/SelectionAabb.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -116,6 +119,145 @@ std::vector<Box2d> PaintBounds(const svg::SVGElement& element, bool& bounded) {
   return boxes;
 }
 
+bool IsNonRenderedHoverContainer(svg::ElementType type) {
+  switch (type) {
+    case svg::ElementType::Defs:
+    case svg::ElementType::ClipPath:
+    case svg::ElementType::Mask:
+    case svg::ElementType::Filter:
+    case svg::ElementType::Pattern:
+    case svg::ElementType::LinearGradient:
+    case svg::ElementType::RadialGradient:
+    case svg::ElementType::Symbol:
+    case svg::ElementType::Marker:
+    case svg::ElementType::Style: return true;
+    default: return false;
+  }
+}
+
+bool IsRenderableHoverLeaf(const svg::SVGElement& element, svg::ElementType type) {
+  return element.isa<svg::SVGGeometryElement>() || type == svg::ElementType::Text ||
+         type == svg::ElementType::Image || type == svg::ElementType::Use;
+}
+
+bool IsCoveredByHoverAncestor(const svg::SVGElement& element, Entity owner,
+                              const std::unordered_map<Entity, Entity>& hoverOwnerByEntity) {
+  for (auto parent = element.parentElement(); parent.has_value();
+       parent = parent->parentElement()) {
+    const auto found = hoverOwnerByEntity.find(parent->entity());
+    if (found != hoverOwnerByEntity.end() && found->second == owner) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsDifferentOwnerHoverRoot(const svg::SVGElement& node, Entity currentOwner,
+                               const std::unordered_map<Entity, Entity>& hoverOwnerByEntity) {
+  const auto found = hoverOwnerByEntity.find(node.entity());
+  return found != hoverOwnerByEntity.end() && found->second != currentOwner;
+}
+
+struct HoverSubtreeScanResult {
+  bool truncated = false;
+  bool hadOverlap = false;
+};
+
+void PushChildrenReversed(const svg::SVGElement& node, std::vector<svg::SVGElement>& stack,
+                          std::vector<svg::SVGElement>& children) {
+  children.clear();
+  for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
+    children.push_back(*child);
+  }
+  for (auto it = children.rbegin(); it != children.rend(); ++it) {
+    stack.push_back(*it);
+  }
+}
+
+bool ChargeHoverLeaf(const svg::SVGElement& node, std::unordered_set<Entity>& visitedHoverLeaves,
+                     std::size_t& remainingGeometryBudget, HoverSubtreeScanResult& scan,
+                     std::vector<svg::SVGElement>& collectedLeaves) {
+  if (!visitedHoverLeaves.insert(node.entity()).second) {
+    scan.hadOverlap = true;
+    return true;
+  }
+  if (remainingGeometryBudget == 0) {
+    scan.truncated = true;
+    return false;
+  }
+  --remainingGeometryBudget;
+  // Only childless leaves are safe to pass to OverlayRenderer::captureChromeSnapshot on a
+  // truncated/split fallback path without re-expanding an unbounded child subtree.
+  if (!node.firstChild().has_value()) {
+    collectedLeaves.push_back(node);
+  }
+  return true;
+}
+
+HoverSubtreeScanResult CollectBoundedHoverLeaves(
+    const svg::SVGElement& root, Entity owner,
+    const std::unordered_map<Entity, Entity>& hoverOwnerByEntity,
+    std::unordered_set<Entity>& visitedHoverLeaves, std::size_t& remainingGeometryBudget,
+    std::size_t& remainingTraversalBudget, std::vector<svg::SVGElement>& collectedLeaves) {
+  HoverSubtreeScanResult scan;
+  std::vector<svg::SVGElement> stack{root};
+  std::vector<svg::SVGElement> children;
+  collectedLeaves.clear();
+
+  while (!stack.empty()) {
+    if (remainingTraversalBudget == 0) {
+      scan.truncated = true;
+      break;
+    }
+    --remainingTraversalBudget;
+
+    const svg::SVGElement node = stack.back();
+    stack.pop_back();
+    if (node != root && IsDifferentOwnerHoverRoot(node, owner, hoverOwnerByEntity)) {
+      scan.hadOverlap = true;
+      continue;
+    }
+
+    const std::optional<svg::ElementType> type = node.tryType();
+    if (!type.has_value() || IsNonRenderedHoverContainer(*type)) {
+      continue;
+    }
+
+    if (IsRenderableHoverLeaf(node, *type) &&
+        !ChargeHoverLeaf(node, visitedHoverLeaves, remainingGeometryBudget, scan,
+                         collectedLeaves)) {
+      break;
+    }
+
+    // Descend even under renderable leaf types: SelectionAabb collects geometry below
+    // <text>/<image>/<use> and <use> bounds below geometry/text/image elements.
+    PushChildrenReversed(node, stack, children);
+  }
+
+  return scan;
+}
+
+std::optional<CapturedPresentation::Adornment> BuildSourceHoverAdornment(
+    const svg::SVGElement& element, Entity owner, const HoverSubtreeScanResult& scan,
+    std::span<const svg::SVGElement> collectedLeaves) {
+  if (!scan.truncated && !scan.hadOverlap) {
+    const std::array hovered{element};
+    return CapturedPresentation::Adornment{
+        .subject = element.entity(),
+        .owner = owner,
+        .chrome = OverlayRenderer::captureChromeSnapshot({}, std::nullopt, Transform2d(),
+                                                         std::nullopt, hovered)};
+  }
+  if (!collectedLeaves.empty()) {
+    return CapturedPresentation::Adornment{
+        .subject = element.entity(),
+        .owner = owner,
+        .chrome = OverlayRenderer::captureChromeSnapshot({}, std::nullopt, Transform2d(),
+                                                         std::nullopt, collectedLeaves)};
+  }
+  return std::nullopt;
+}
+
 }  // namespace
 
 std::optional<svg::SVGElement> CapturedPresentation::findAttachedElement(svg::SVGDocument& document,
@@ -169,13 +311,43 @@ Entity CapturedPresentation::adornmentOwner(const svg::SVGElement& element) cons
 void CapturedPresentation::captureAdornments(
     std::span<const svg::SVGElement> sourceHover,
     const std::optional<LockedRejectionFlashInput>& lockedFlash) {
+  std::vector<std::pair<svg::SVGElement, Entity>> uniqueHover;
+  uniqueHover.reserve(sourceHover.size());
+  std::unordered_map<Entity, Entity> hoverOwnerByEntity;
+  hoverOwnerByEntity.reserve(sourceHover.size());
   for (const auto& element : sourceHover) {
-    const std::array hovered{element};
-    adornments_.push_back(Adornment{.subject = element.entity(),
-                                    .owner = adornmentOwner(element),
-                                    .chrome = OverlayRenderer::captureChromeSnapshot(
-                                        {}, std::nullopt, Transform2d(), std::nullopt, hovered)});
+    const Entity entity = element.entity();
+    if (!hoverOwnerByEntity.contains(entity)) {
+      const Entity owner = adornmentOwner(element);
+      hoverOwnerByEntity.emplace(entity, owner);
+      uniqueHover.emplace_back(element, owner);
+    }
   }
+
+  std::size_t sourceHoverAdornments = 0;
+  std::size_t remainingGeometryBudget = kMaxSourceHoverGeometryItems;
+  std::size_t remainingTraversalBudget = kMaxSourceHoverTraversalNodes;
+  std::unordered_set<Entity> visitedHoverLeaves;
+  std::vector<svg::SVGElement> collectedLeaves;
+
+  for (const auto& [element, owner] : uniqueHover) {
+    if (sourceHoverAdornments >= kMaxSourceHoverAdornments || remainingGeometryBudget == 0 ||
+        remainingTraversalBudget == 0) {
+      break;
+    }
+    if (IsCoveredByHoverAncestor(element, owner, hoverOwnerByEntity)) {
+      continue;
+    }
+
+    const HoverSubtreeScanResult scan = CollectBoundedHoverLeaves(
+        element, owner, hoverOwnerByEntity, visitedHoverLeaves, remainingGeometryBudget,
+        remainingTraversalBudget, collectedLeaves);
+    if (auto adornment = BuildSourceHoverAdornment(element, owner, scan, collectedLeaves)) {
+      adornments_.push_back(std::move(*adornment));
+      ++sourceHoverAdornments;
+    }
+  }
+
   if (lockedFlash.has_value()) {
     adornments_.push_back(
         Adornment{.subject = lockedFlash->element.entity(),

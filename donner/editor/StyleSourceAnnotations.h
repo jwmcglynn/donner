@@ -13,6 +13,15 @@
 
 namespace donner::editor {
 
+/// Maximum number of DOM elements inspected during one style-source annotation pass.
+inline constexpr std::size_t kMaximumStyleSourceElements = 4096;
+
+/// Maximum number of style contributions emitted during one annotation pass.
+inline constexpr std::size_t kMaximumStyleSourceContributions = 8192;
+
+/// Maximum aggregate rule, declaration, and reference fanout steps charged during one pass.
+inline constexpr std::size_t kMaximumStyleSourceFanoutWork = 65536;
+
 /// Source contribution kind for editor-side cascade annotations.
 enum class StyleContributionKind {
   StylesheetDeclaration,     ///< Declaration inside an authored `<style>` rule.
@@ -53,6 +62,8 @@ struct StyleSourceContribution {
 struct StyleSourceAnnotations {
   /// Source declarations contributing to the captured style annotations.
   std::vector<StyleSourceContribution> contributions;
+  /// True when an element, contribution, or aggregate fanout cap truncated analysis.
+  bool truncated = false;
 };
 
 /// One annotation contribution detached from a document registry.
@@ -75,6 +86,8 @@ struct DetachedStyleSourceAnnotations {
   std::vector<AttributeWritebackTarget> elementTargets;
   /// Source declarations contributing to the captured style annotations.
   std::vector<DetachedStyleSourceContribution> contributions;
+  /// True when an element, contribution, or aggregate fanout cap truncated analysis.
+  bool truncated = false;
 };
 
 /**

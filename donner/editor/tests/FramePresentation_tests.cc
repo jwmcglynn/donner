@@ -1033,4 +1033,146 @@ TEST(FramePresentationTest, BuildCannotRewindCommittedPoseWhenPreviousOverridesA
   ExpectRectAt(*previous, 30);
 }
 
+TEST(FramePresentationTest, CapturedPresentationBoundsSourceHoverAcrossOverlappingRoots) {
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)";
+  for (int i = 0; i < 20; ++i) {
+    svg += "<g id=\"g" + std::to_string(i) + "\">";
+  }
+  for (int r = 0; r < 40; ++r) {
+    svg += "<rect x=\"1\" y=\"1\" width=\"5\" height=\"5\"/>";
+  }
+  for (int i = 0; i < 20; ++i) {
+    svg += "</g>";
+  }
+  svg += "</svg>";
+
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(svg), IsTrue());
+  std::vector<svg::SVGElement> overlappingRoots;
+  for (int i = 0; i < 20; ++i) {
+    auto group = app.document().document().querySelector("#g" + std::to_string(i));
+    ASSERT_THAT(group, testing::Optional(testing::_));
+    overlappingRoots.push_back(*group);
+  }
+
+  const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
+                                                     {}, {}, {}, overlappingRoots);
+  ASSERT_THAT(capture, Ne(nullptr));
+  EXPECT_THAT(capture->adornments(), SizeIs(1));
+  std::size_t totalHoverPaths = 0;
+  for (const CapturedPresentation::Adornment& adornment : capture->adornments()) {
+    totalHoverPaths += adornment.chrome.hoverPaths.size();
+  }
+  EXPECT_THAT(totalHoverPaths, Eq(40u));
+}
+
+TEST(FramePresentationTest, CapturedPresentationBoundsAggregateSourceHoverGeometryPerFrame) {
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)";
+  svg += R"(<rect id="locked" x="0" y="0" width="10" height="10"/>)";
+  svg += R"(<g id="container">)";
+  for (int r = 0; r < 700; ++r) {
+    svg += "<rect x=\"1\" y=\"1\" width=\"5\" height=\"5\"/>";
+  }
+  svg += "</g></svg>";
+
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(svg), IsTrue());
+  const auto container = app.document().document().querySelector("#container");
+  const auto locked = app.document().document().querySelector("#locked");
+  ASSERT_THAT(container, testing::Optional(testing::_));
+  ASSERT_THAT(locked, testing::Optional(testing::_));
+
+  const std::array hoverRoots{*container};
+  const LockedRejectionFlashInput flash{.element = *locked, .intensity = 1.0f};
+  const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
+                                                     {}, {}, {}, hoverRoots, flash);
+  ASSERT_THAT(capture, Ne(nullptr));
+
+  std::size_t sourceHoverAdornments = 0;
+  std::size_t totalHoverPaths = 0;
+  bool foundLockedFlash = false;
+  for (const CapturedPresentation::Adornment& adornment : capture->adornments()) {
+    if (adornment.lockedFlash) {
+      foundLockedFlash = true;
+    } else {
+      ++sourceHoverAdornments;
+      totalHoverPaths += adornment.chrome.hoverPaths.size();
+    }
+  }
+  EXPECT_THAT(sourceHoverAdornments, testing::Le(CapturedPresentation::kMaxSourceHoverAdornments));
+  EXPECT_THAT(totalHoverPaths, testing::Le(CapturedPresentation::kMaxSourceHoverGeometryItems));
+  EXPECT_THAT(foundLockedFlash, IsTrue());
+}
+
+TEST(FramePresentationTest, CapturedPresentationBoundsGeometryNestedUnderTextHoverRoot) {
+  std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">)";
+  svg += R"(<text id="t">)";
+  for (int r = 0; r < 700; ++r) {
+    svg += R"(<rect x="1" y="1" width="5" height="5"/>)";
+  }
+  svg += "</text></svg>";
+
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(svg), IsTrue());
+  const auto text = app.document().document().querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+
+  const std::array hoverRoots{*text};
+  const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
+                                                     {}, {}, {}, hoverRoots);
+  ASSERT_THAT(capture, Ne(nullptr));
+
+  std::size_t totalHoverPaths = 0;
+  for (const CapturedPresentation::Adornment& adornment : capture->adornments()) {
+    totalHoverPaths += adornment.chrome.hoverPaths.size();
+  }
+  EXPECT_THAT(totalHoverPaths, testing::Gt(0u));
+  EXPECT_THAT(totalHoverPaths, testing::Le(CapturedPresentation::kMaxSourceHoverGeometryItems));
+}
+
+TEST(FramePresentationTest, CapturedPresentationPartitionsOverlappingHoverRootsByDistinctOwner) {
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+    <g id="outer">
+      <rect id="outerRect" x="0" y="0" width="10" height="10"/>
+      <g id="inner">
+        <rect id="innerRect" x="20" y="20" width="10" height="10"/>
+      </g>
+    </g>
+  </svg>)";
+
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kSvg), IsTrue());
+  const auto outer = app.document().document().querySelector("#outer");
+  const auto inner = app.document().document().querySelector("#inner");
+  ASSERT_THAT(outer, testing::Optional(testing::_));
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+
+  const std::array independent{inner->entity()};
+  for (const bool outerFirst : {true, false}) {
+    const std::array hoverRoots =
+        outerFirst ? std::array{*outer, *inner} : std::array{*inner, *outer};
+    const auto capture = CapturedPresentation::Capture(app.document().document(), Identity(app, 1),
+                                                       {}, {}, independent, hoverRoots);
+    ASSERT_THAT(capture, Ne(nullptr));
+    ASSERT_THAT(capture->adornments(), SizeIs(2));
+
+    bool sawOuter = false;
+    bool sawInner = false;
+    for (const CapturedPresentation::Adornment& adornment : capture->adornments()) {
+      if (adornment.subject == outer->entity()) {
+        sawOuter = true;
+        EXPECT_THAT(adornment.owner, Eq(entt::null));
+        EXPECT_THAT(adornment.chrome.hoverPaths, SizeIs(1));
+      } else if (adornment.subject == inner->entity()) {
+        sawInner = true;
+        EXPECT_THAT(adornment.owner, Eq(inner->entity()));
+        EXPECT_THAT(adornment.chrome.hoverPaths, SizeIs(1));
+      }
+    }
+    EXPECT_THAT(sawOuter, IsTrue());
+    EXPECT_THAT(sawInner, IsTrue());
+  }
+}
+
 }  // namespace donner::editor

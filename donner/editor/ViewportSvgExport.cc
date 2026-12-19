@@ -5,9 +5,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,7 +31,7 @@ namespace {
 
 /// Preferred identifier for the clip path injected into exported documents.
 /// If the source document already uses this id, a numeric suffix is appended
-/// (see \ref UniqueClipPathId) so the injected clip path never collides.
+/// (see \ref UniqueInjectedId) so the injected clip path never collides.
 constexpr std::string_view kClipPathId = "donner-viewport-clip";
 /// Identifier for the editor overlay group.
 constexpr std::string_view kOverlayGroupId = "donner-editor-overlay";
@@ -431,26 +433,39 @@ void AppendControlLine(std::string* out, std::string_view prefix,
           " vector-effect=\"non-scaling-stroke\"/>";
 }
 
-/// Returns true if \p document declares an element with the given \p id.
-/// Querying the parsed DOM handles legal XML whitespace and character
-/// references that a raw-source substring scan would miss.
-bool DocumentDeclaresId(const svg::SVGDocument& document, std::string_view id) {
-  svg::SVGSVGElement root = document.svgElement();
-  if (const std::optional<RcString> rootId = root.getAttribute("id"); rootId == id) {
-    return true;
+/// Collect every non-empty element `id` attribute value declared in \p root in a single
+/// iterative pass. Reading from the parsed XML tree handles legal XML whitespace and character
+/// references without recursion-depth risk or repeated full-tree selector traversals.
+std::unordered_set<std::string> CollectDeclaredIds(const xml::XMLNode& root) {
+  std::unordered_set<std::string> ids;
+  std::vector<xml::XMLNode> stack{root};
+  while (!stack.empty()) {
+    const xml::XMLNode node = stack.back();
+    stack.pop_back();
+    if (node.type() == xml::XMLNode::Type::Element) {
+      if (const std::optional<RcString> id = node.getAttribute(xml::XMLQualifiedNameRef("id"));
+          id.has_value() && !id->empty()) {
+        ids.emplace(std::string_view(*id));
+      }
+    }
+    for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      stack.push_back(*child);
+    }
   }
-
-  return root.querySelector("#" + std::string(id)).has_value();
+  return ids;
 }
 
-/// Pick an injected id that does not collide with any id already declared in
-/// the source document. Prefers \p baseId and appends an increasing numeric
-/// suffix (`-2`, `-3`, ...) until the id is unused.
-std::string UniqueInjectedId(const svg::SVGDocument& document, std::string_view baseId) {
+/// Pick an injected id that does not collide with any id in \p declaredIds.
+/// Prefers \p baseId and appends an increasing numeric suffix (`-2`, `-3`, ...) until the id is
+/// unused, then records the chosen id in \p declaredIds.
+std::string UniqueInjectedId(std::unordered_set<std::string>& declaredIds,
+                             std::string_view baseId) {
   std::string id(baseId);
-  for (int suffix = 2; DocumentDeclaresId(document, id); ++suffix) {
+  for (std::uint64_t suffix = 2; declaredIds.contains(id); ++suffix) {
     id = std::string(baseId) + "-" + std::to_string(suffix);
   }
+  declaredIds.insert(id);
   return id;
 }
 
@@ -617,11 +632,11 @@ Result<std::string, std::string> ExportViewportAsSvg(
   }
   const std::string& injectedPrefix = rootTag.injectedPrefix;
 
-  // Id for the injected clip path, uniquified against ids already declared in
-  // the source so a document that defines "donner-viewport-clip" itself does
-  // not collide with the injected definition.
-  const std::string clipPathId = UniqueInjectedId(doc, kClipPathId);
-  const std::string overlayGroupId = UniqueInjectedId(doc, kOverlayGroupId);
+  // Id for the injected clip path and overlay group, uniquified in a single pass
+  // against ids already declared in the source so injected definitions never collide.
+  std::unordered_set<std::string> declaredIds = CollectDeclaredIds(xmlDocument.root());
+  const std::string clipPathId = UniqueInjectedId(declaredIds, kClipPathId);
+  const std::string overlayGroupId = UniqueInjectedId(declaredIds, kOverlayGroupId);
 
   // Compute the document-space viewport rect from the screen-space pane rect.
   // `ViewportState` is the single source of truth for crop and scale.

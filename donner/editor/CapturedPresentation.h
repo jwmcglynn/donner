@@ -19,6 +19,16 @@ namespace donner::editor {
 /// Immutable geometry/provenance paired with one render result.
 class CapturedPresentation {
 public:
+  /// Maximum number of source-hover adornments captured in one presentation frame.
+  static constexpr std::size_t kMaxSourceHoverAdornments = 64;
+
+  /// Maximum aggregate renderable hover geometry items captured across all source-hover roots in
+  /// one presentation frame.
+  static constexpr std::size_t kMaxSourceHoverGeometryItems = 512;
+
+  /// Maximum DOM nodes visited while expanding source-hover subtrees in one presentation frame.
+  static constexpr std::size_t kMaxSourceHoverTraversalNodes = 4096;
+
   /// Text layout annotations captured under the same mutation revision as their glyphs.
   struct TextEditing {
     PresentationIdentity identity;

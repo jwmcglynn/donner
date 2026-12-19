@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <optional>
 #include <span>
 #include <sstream>
@@ -496,6 +497,55 @@ ConvertTextToOutlinesResult buildDetachedTextOutlines(
   return result;
 }
 
+std::uint64_t saturatingAdd(std::uint64_t lhs, std::uint64_t rhs) {
+  if (lhs > std::numeric_limits<std::uint64_t>::max() - rhs) {
+    return std::numeric_limits<std::uint64_t>::max();
+  }
+  return lhs + rhs;
+}
+
+/// Exact number of `<path>` elements \ref OutlineRunBuilder emits for \p glyphs.
+std::uint64_t countOutlinePaths(const svg::SVGElement& textElement, const ResolvedPaint& groupPaint,
+                                std::span<const svg::TextGlyphOutline> glyphs) {
+  std::uint64_t pathCount = 0;
+  for (std::size_t begin = 0; begin < glyphs.size();) {
+    std::size_t end = begin + 1;
+    while (end < glyphs.size() && glyphs[end].run == glyphs[begin].run) {
+      ++end;
+    }
+    const std::span<const svg::TextGlyphOutline> run = glyphs.subspan(begin, end - begin);
+    const svg::SVGElement& source = run.front().source;
+    const bool ownPaint = source != textElement;
+    const ResolvedPaint paint =
+        ownPaint ? resolvePaint(source, runOpacityBelowRoot(source, textElement)) : groupPaint;
+
+    std::uint64_t nonEmptyGlyphs = 0;
+    std::uint64_t nonEmptyChunks = 0;
+    bool inChunk = false;
+    for (const svg::TextGlyphOutline& glyph : run) {
+      if (glyph.path.empty()) {
+        continue;
+      }
+      ++nonEmptyGlyphs;
+      if (!inChunk || glyph.startsTextChunk) {
+        ++nonEmptyChunks;
+        inChunk = true;
+      }
+    }
+
+    if (!paint.hasStroke()) {
+      pathCount = saturatingAdd(pathCount, nonEmptyGlyphs);
+    } else {
+      if (paint.fill != "none") {
+        pathCount = saturatingAdd(pathCount, nonEmptyGlyphs);
+      }
+      pathCount = saturatingAdd(pathCount, nonEmptyChunks);
+    }
+    begin = end;
+  }
+  return pathCount;
+}
+
 }  // namespace
 
 std::optional<xml::XMLNode> makeRecordingTextGroup(xml::XMLDocument& xml,
@@ -552,16 +602,38 @@ ConvertTextsToOutlinesResult convertTextsToOutlines(svg::SVGDocument& document,
       return batch;
     }
   }
-  batch.conversions.reserve(textElements.size());
+
+  // Validate every target's glyph outlines and aggregate node requirement before
+  // constructing any detached DOM elements so capacity or validation refusal is atomic.
+  struct PreparedTarget {
+    svg::SVGElement element;
+    std::vector<svg::TextGlyphOutline> glyphs;
+  };
+  std::vector<PreparedTarget> prepared;
+  prepared.reserve(textElements.size());
+  std::uint64_t totalRequiredNodes = 0;
   for (const auto& element : textElements) {
-    const auto glyphs = element.cast<svg::SVGTextElement>().convertToOutlineGlyphs();
+    auto glyphs = element.cast<svg::SVGTextElement>().convertToOutlineGlyphs();
     if (auto error = validateOutlineGlyphs(document, element, glyphs)) {
       batch.error = std::move(*error);
-      batch.conversions.clear();
       return batch;
     }
-    auto result = buildDetachedTextOutlines(document, element, glyphs);
-    batch.conversions.push_back(std::move(result));
+    const ResolvedPaint groupPaint = resolveGroupPaint(element);
+    const std::uint64_t targetNodes =
+        saturatingAdd(1u, countOutlinePaths(element, groupPaint, glyphs));
+    totalRequiredNodes = saturatingAdd(totalRequiredNodes, targetNodes);
+    prepared.push_back(PreparedTarget{.element = element, .glyphs = std::move(glyphs)});
+  }
+
+  if (document.hasSourceStore() &&
+      totalRequiredNodes > document.xmlDocument().remainingSourceEditTreeNodeBudget()) {
+    batch.error = "Convert to outlines failed: document element capacity limit would be exceeded.";
+    return batch;
+  }
+
+  batch.conversions.reserve(prepared.size());
+  for (const PreparedTarget& target : prepared) {
+    batch.conversions.push_back(buildDetachedTextOutlines(document, target.element, target.glyphs));
   }
   batch.ok = true;
   return batch;
