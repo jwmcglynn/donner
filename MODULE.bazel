@@ -125,11 +125,6 @@ local_repository(
     path = "third_party/entt",
 )
 
-local_repository(
-    name = "frozen",
-    path = "third_party/frozen",
-)
-
 new_local_repository(
     name = "stb",
     build_file = "//third_party:BUILD.stb",

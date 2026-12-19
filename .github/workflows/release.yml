@@ -97,7 +97,7 @@ jobs:
           gh attestation verify "$RUNNER_TEMP/candidate-work/record/candidate.json" \
             --repo jwmcglynn/donner \
             --signer-workflow jwmcglynn/donner/.github/workflows/release_candidate.yml \
-            --source-digest "$GITHUB_SHA" --source-ref refs/heads/main > /dev/null
+            --source-digest "$GITHUB_SHA" --source-ref refs/heads/main --deny-self-hosted-runners > /dev/null
 
       - name: Verify source artifact provenance and contents
         env:
@@ -141,7 +141,7 @@ jobs:
             gh attestation verify "$subject" \
               --repo jwmcglynn/donner \
               --signer-workflow jwmcglynn/donner/.github/workflows/bcr_preflight.yml \
-              --source-digest "$GITHUB_SHA" > /dev/null
+              --deny-self-hosted-runners --source-ref refs/heads/main --source-digest "$GITHUB_SHA" > /dev/null
           done
 
       - name: Upload verified release artifacts without replacement

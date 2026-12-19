@@ -81,11 +81,17 @@ class FuzzLaneScriptTest(unittest.TestCase):
         cls.executables.write_python_entry("bazelisk", recorder)
         cls.python = cls.executables.write_python3()
 
-    def _run(self, *args, events=(), status=0):
+    def _run(self, *args, events=(), status=0, extra_env=None):
         with tempfile.TemporaryDirectory() as directory:
             capture = Path(directory) / "capture.json"
             env = dict(os.environ, CAPTURE=str(capture), EVENTS="\n".join(events) + "\n",
                        STATUS=str(status), PATH=str(self.executables.path))
+            env.pop("FUZZ_DEFER_FAILURES", None)
+            env.pop("FUZZ_FAILURE_FILE", None)
+            env.pop("FUZZ_ARTIFACTS_DIR", None)
+            env.pop("FUZZ_TESTLOGS_DIR", None)
+            if extra_env:
+                env.update(extra_env)
             result = subprocess.run([str(self.python), str(self.script), *args], env=env,
                                     capture_output=True, text=True, check=False,
                                     timeout=test_timing.STALL_GUARD_SECONDS)
@@ -118,6 +124,73 @@ class FuzzLaneScriptTest(unittest.TestCase):
         result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")], status=3)
         self.assertEqual(result.returncode, 3)
         self.assertNotIn("::error::", result.stdout)
+
+    def test_deferred_mode_records_bazel_and_cache_failures_and_continues(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            failure_file = Path(temp_dir) / fuzz_lane.FAILURE_FILENAME
+            extra = {"FUZZ_DEFER_FAILURES": "1", "RUNNER_TEMP": temp_dir}
+
+            first, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")],
+                                 status=3, extra_env=extra)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            self.assertIn("::error::fuzz-lane: bazelisk exited 3", first.stdout)
+
+            second, _ = self._run("fuzz-lane-geode", "//...",
+                                  events=[_result("//b:soak", cached_locally=True)],
+                                  status=0, extra_env=extra)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+            self.assertIn("was served from a cache", second.stdout)
+
+            recorded = failure_file.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(recorded, [
+                "fuzz-lane: bazelisk exited 3",
+                "fuzz-lane-geode: //b:soak was served from a cache instead of executing",
+            ])
+
+    def test_deferred_mode_without_runner_temp_still_fails_immediately(self):
+        result, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")],
+                              status=3, extra_env={"FUZZ_DEFER_FAILURES": "1", "RUNNER_TEMP": ""})
+        self.assertEqual(result.returncode, 3)
+
+    def test_deferred_mode_snapshots_failed_phase_testlogs_before_later_phase_overwrites(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            real_testlogs = temp_path / "real-testlogs"
+            symlink_testlogs = temp_path / "bazel-testlogs"
+            symlink_testlogs.symlink_to(real_testlogs)
+
+            soak_dir = real_testlogs / "donner" / "svg" / "svg_document_raster_fuzzer_soak"
+            findings_dir = soak_dir / "test.outputs" / "findings"
+            findings_dir.mkdir(parents=True)
+            (soak_dir / "test.log").write_text("crash log from fuzz-lane\n", encoding="utf-8")
+            (findings_dir / "crash-abc123").write_bytes(b"reproducer-bytes")
+            (soak_dir / "unrelated.tmp").write_text("ignore me\n", encoding="utf-8")
+
+            extra = {
+                "FUZZ_DEFER_FAILURES": "1",
+                "RUNNER_TEMP": temp_dir,
+                "FUZZ_TESTLOGS_DIR": str(symlink_testlogs),
+            }
+            first, _ = self._run("fuzz-lane", "//...", events=[_result("//a:soak")],
+                                 status=3, extra_env=extra)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+
+            # Simulate a subsequent overlapping phase overwriting bazel-testlogs with a clean run.
+            (soak_dir / "test.log").write_text("clean log from fuzz-lane-text-full\n",
+                                               encoding="utf-8")
+            (findings_dir / "crash-abc123").unlink()
+
+            second, _ = self._run("fuzz-lane-text-full", "//...", events=[_result("//a:soak")],
+                                  status=0, extra_env=extra)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+
+            retained = (temp_path / fuzz_lane.ARTIFACTS_DIRNAME / "fuzz-lane" /
+                        "donner" / "svg" / "svg_document_raster_fuzzer_soak")
+            self.assertEqual((retained / "test.log").read_text(encoding="utf-8"),
+                             "crash log from fuzz-lane\n")
+            self.assertEqual((retained / "test.outputs" / "findings" / "crash-abc123").read_bytes(),
+                             b"reproducer-bytes")
+            self.assertFalse((retained / "unrelated.tmp").exists())
 
     def test_usage_errors_run_nothing(self):
         for args in ((), ("fuzz-lane",), ("--config=fuzz-lane", "//..."),

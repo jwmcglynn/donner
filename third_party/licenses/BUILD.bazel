@@ -23,6 +23,7 @@ load(
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
+    "BUILD.bazel",
     "freetype.LICENSE.txt",
     "sheenbidi.LICENSE.txt",
     "imgui.LICENSE.txt",
@@ -38,7 +39,7 @@ license(
     license_kinds = ["@rules_license//licenses/spdx:MIT"],
     license_text = "@entt//:LICENSE",
     package_url = "https://github.com/skypjack/entt",
-    package_version = "3.16.0",
+    package_version = "4.0.0",
 )
 
 license(
@@ -153,8 +154,8 @@ license(
     license_kinds = ["@rules_license//licenses/spdx:Zlib"],
     license_text = "glfw.LICENSE.md",
     package_url = "https://www.glfw.org/",
-    # Pinned to commit 4df5129 in MODULE.bazel.
-    package_version = "4df5129",
+    # Pinned to commit 92dcf4ce in MODULE.bazel.
+    package_version = "92dcf4ce",
 )
 
 # dav1d: the AV1 decoder of the svg_video example only, an example-only development dependency.
@@ -178,7 +179,7 @@ license(
     license_kinds = ["@rules_license//licenses/spdx:BSD-3-Clause"],
     license_text = "tracy.LICENSE.txt",
     package_url = "https://github.com/wolfpld/tracy",
-    package_version = "v0.12.2",
+    package_version = "v0.13.1",
 )
 
 license(
