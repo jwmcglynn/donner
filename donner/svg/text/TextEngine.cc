@@ -10040,6 +10040,16 @@ bool CacheBitmapGlyphGeometry(
   return result == TextEngine::BitmapGlyphDecodeResult::Decoded;
 }
 
+/// A single non-outlineable glyph prevents replacement of its source or any enclosing text.
+/// Consecutive occurrences from one span need only one entry in the subtree check.
+void RecordOutlineConversionBlocker(components::ComputedTextGeometryComponent& cache, Entity source,
+                                    bool retainOutlines) {
+  auto& blockers = cache.outlineConversionBlockers;
+  if (retainOutlines && (blockers.empty() || blockers.back() != source)) {
+    blockers.push_back(source);
+  }
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -10059,6 +10069,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   if (!run.stretchedTextPath &&
       CacheBitmapGlyphGeometry(engine, registry, fontManager, font, glyph, emScale, work, charGeom,
                                cache, hasInkBounds)) {
+    RecordOutlineConversionBlocker(cache, span.sourceEntity, retainOutlines);
     return;
   }
   const bool outlineAdmitted =
@@ -10630,6 +10641,11 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
 
 std::vector<TextEngine::GlyphOutline> TextEngine::computedGlyphOutlines(EntityHandle handle) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
+  if (std::any_of(
+          cache.outlineConversionBlockers.begin(), cache.outlineConversionBlockers.end(),
+          [&](Entity source) { return isDescendantOf(registry_, source, handle.entity()); })) {
+    return {};
+  }
   std::vector<GlyphOutline> result;
   for (const auto& glyph : cache.glyphs) {
     if (isDescendantOf(registry_, glyph.sourceEntity, handle.entity())) {

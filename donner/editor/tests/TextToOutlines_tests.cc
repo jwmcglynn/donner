@@ -12,7 +12,9 @@
 
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,6 +25,8 @@
 #include "donner/base/FillRule.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/tests/Runfiles.h"
+#include "donner/css/FontFace.h"
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -35,6 +39,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/resources/FontManager.h"
 
 namespace donner::editor {
 
@@ -49,6 +54,31 @@ using ::testing::Optional;
 using ::testing::SizeIs;
 
 constexpr int kCanvas = 200;
+
+constexpr std::string_view kSbixFont =
+    "third_party/resvg-test-suite/fonts/case-scoped/text/color-font/sbix/"
+    "CFF-and-SBIX.otf";
+
+void AddSbixFont(svg::SVGDocument& document, bool trusted = true) {
+  std::ifstream input(Runfiles::instance().Rlocation(std::string(kSbixFont)), std::ios::binary);
+  ASSERT_THAT(input.good(), testing::IsTrue());
+  auto bytes = std::make_shared<const std::vector<std::uint8_t>>(
+      std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  ASSERT_THAT(bytes, testing::Pointee(testing::Not(testing::IsEmpty())));
+
+  auto& registry = document.registry();
+  auto& manager = registry.ctx().contains<svg::FontManager>()
+                      ? registry.ctx().get<svg::FontManager>()
+                      : registry.ctx().emplace<svg::FontManager>(registry);
+  css::FontFaceSource source;
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = std::move(bytes);
+  source.trusted = trusted;
+  css::FontFace face;
+  face.familyName = RcString("Bitmap");
+  face.sources.push_back(std::move(source));
+  manager.addFontFace(face);
+}
 
 /// Slack for comparing an `opacity` that survived a decimal serialization round-trip.
 constexpr double kOpacityTolerance = 1e-6;
@@ -925,6 +955,69 @@ TEST(TextToOutlines, EmptyOutlineFailureLeavesDocumentUnchanged) {
   // The document source is untouched (convertTextToOutlines never mutates).
   EXPECT_EQ(std::string(document.source()), sourceBefore);
   EXPECT_TRUE(document.querySelector("text").has_value());
+}
+
+TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<text id="first">ABC</text>
+<text id="mixed" x="8" y="80" dx="0 -17.5 -39.3125" font-family="Bitmap" font-size="62.5">BAB</text>
+</svg>)svg";
+  svg::SVGDocument document = Parse(kSource);
+  AddSbixFont(document);
+  const auto first = document.querySelector("#first");
+  const auto mixed = document.querySelector("#mixed");
+  ASSERT_THAT(first, Optional(testing::_));
+  ASSERT_THAT(mixed, Optional(testing::_));
+  const svg::SVGTextElement mixedText = mixed->cast<svg::SVGTextElement>();
+
+  const std::vector<Path> pathsBefore = mixedText.convertToPath();
+  const Box2d bitmapExtentBefore = mixedText.getExtentOfChar(1);
+  EXPECT_THAT(pathsBefore, testing::IsEmpty());
+  EXPECT_THAT(bitmapExtentBefore.isEmpty(), testing::IsFalse());
+  EXPECT_THAT(mixedText.convertToOutlineGlyphs(), testing::IsEmpty());
+  EXPECT_THAT(mixedText.convertToPath(), testing::IsEmpty());
+  EXPECT_THAT(mixedText.getExtentOfChar(1), Eq(bitmapExtentBefore));
+
+  const std::string sourceBefore(document.source());
+  const std::size_t elementsBefore = document.elementCount();
+  const std::vector<svg::SVGElement> selected{*first, *mixed};
+  const ConvertTextsToOutlinesResult batch = convertTextsToOutlines(document, selected);
+
+  EXPECT_THAT(batch.ok, Eq(false));
+  EXPECT_THAT(batch.error, HasSubstr("cannot be represented as outlines"));
+  EXPECT_THAT(batch.conversions, testing::IsEmpty());
+  EXPECT_THAT(document.elementCount(), Eq(elementsBefore));
+  EXPECT_THAT(document.source(), Eq(sourceBefore));
+  EXPECT_THAT(document.querySelector("#first"), Optional(Eq(*first)));
+  EXPECT_THAT(document.querySelector("#mixed"), Optional(Eq(*mixed)));
+  EXPECT_THAT(document.querySelector("#first_outlines"), Eq(std::nullopt));
+  EXPECT_THAT(document.querySelector("#mixed_outlines"), Eq(std::nullopt));
+}
+
+TEST(TextToOutlines, SpacesAndRefusedBitmapResourcesKeepScalableOutlines) {
+  {
+    svg::SVGDocument document =
+        Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg"
+              R"svg(<text id="spaces" font-family="Bitmap" font-size="62.5">B B</text></svg>)svg");
+    AddSbixFont(document);
+    const auto text = document.querySelector("#spaces");
+    ASSERT_THAT(text, Optional(testing::_));
+    EXPECT_THAT(text->cast<svg::SVGTextElement>().convertToOutlineGlyphs(), SizeIs(2u));
+    EXPECT_THAT(text->cast<svg::SVGTextElement>().convertToPath(), SizeIs(2u));
+    EXPECT_THAT(convertTextToOutlines(document, *text).ok, Eq(true));
+  }
+
+  {
+    svg::SVGDocument document = Parse(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg"
+        R"svg(<text id="fallback" font-family="Bitmap" font-size="62.5">BAB</text></svg>)svg");
+    AddSbixFont(document, /*trusted=*/false);
+    const auto text = document.querySelector("#fallback");
+    ASSERT_THAT(text, Optional(testing::_));
+    EXPECT_THAT(text->cast<svg::SVGTextElement>().convertToOutlineGlyphs(), SizeIs(3u));
+    EXPECT_THAT(text->cast<svg::SVGTextElement>().convertToPath(), SizeIs(3u));
+    EXPECT_THAT(convertTextToOutlines(document, *text).ok, Eq(true));
+  }
 }
 
 // Error handling: a non-`<text>` selection is rejected without mutation.

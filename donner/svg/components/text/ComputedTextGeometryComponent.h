@@ -58,7 +58,10 @@ struct ComputedTextGeometryComponent {
     bool hasExtent = false;                     ///< True if extent contains real glyph bounds.
   };
 
-  std::vector<GlyphGeometry> glyphs;          ///< Cached glyph outlines for the text root.
+  std::vector<GlyphGeometry> glyphs;  ///< Cached glyph outlines for the text root.
+  /// Painting sources of rendered glyph resources that have no equivalent outline. One entry per
+  /// occurrence lets outline conversion fail closed for any requested text subtree.
+  std::vector<entt::entity> outlineConversionBlockers;
   std::vector<CharacterGeometry> characters;  ///< Cached character metrics in logical order.
   std::vector<TextRun> runs;                  ///< Cached layout runs for renderer reuse.
   Box2d inkBounds;                            ///< Union of glyph ink bounds.
