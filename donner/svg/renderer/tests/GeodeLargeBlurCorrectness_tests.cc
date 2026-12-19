@@ -84,6 +84,19 @@ TEST(GeodeLargeBlurCorrectnessTest, FixedRegionWorkTracksRunningSumCost) {
         << "dimension-aware sums also bound blur work inside a composed graph";
   }
 
+  // A transfer on either side can make fixed-point rounding observable. The graph must
+  // budget the direct shader even when the raster dimensions are known.
+  for (const bool blurFirst : {false, true}) {
+    FilterGraph graph = ComposedBlurGraph(41.0, blurFirst);
+    graph.nodes[blurFirst ? 1 : 0].primitive = filter_primitive::ComponentTransfer{};
+    EXPECT_THAT(measureGraph(graph, kRegionPixels, Vector2i(256, 256)),
+                testing::Eq(measureGraph(graph, kRegionPixels, std::nullopt)));
+    graph.nodes[blurFirst ? 0 : 1].primitive =
+        filter_primitive::DropShadow{.stdDeviationX = 41.0, .stdDeviationY = 41.0};
+    EXPECT_THAT(measureGraph(graph, kRegionPixels, Vector2i(256, 256)),
+                testing::Eq(measureGraph(graph, kRegionPixels, std::nullopt)));
+  }
+
   const std::uint64_t narrowHorizontal = measureGraph(BlurGraph(41.0, 0.0), 256, Vector2i(1, 256));
   const std::uint64_t narrowVertical = measureGraph(BlurGraph(0.0, 41.0), 256, Vector2i(1, 256));
   EXPECT_THAT(narrowHorizontal, testing::Gt(narrowVertical));

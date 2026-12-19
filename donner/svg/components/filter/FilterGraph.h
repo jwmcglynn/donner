@@ -1051,6 +1051,17 @@ inline std::uint64_t GpuBlurAxisLineLoads(double pixelStdDeviation, bool transpa
   return 11 * window - 3 + 8 * (lineLength - 1);
 }
 
+/// The integer line kernel trades subpixel precision for deterministic sliding sums. Use it
+/// for a blur or shadow isolated from other color operations. Offsets can move or interpolate
+/// samples, but cannot amplify them. Other primitives can produce or reveal arbitrarily small
+/// values, even through named inputs. Keep both axes in floating point throughout those graphs.
+/// Admission and dispatch must make the same choice.
+inline bool CanUseGpuBlurRunningSums(const FilterGraph& graph, const FilterNode& blur) {
+  return std::all_of(graph.nodes.begin(), graph.nodes.end(), [&](const FilterNode& other) {
+    return &other == &blur || std::holds_alternative<filter_primitive::Offset>(other.primitive);
+  });
+}
+
 /// Computes one primitive's full-surface work multiplier without changing its validation rules.
 ///
 /// Each call operator returns the multiplier for one primitive type, or `std::nullopt` when the
@@ -1079,7 +1090,8 @@ struct FilterWorkMultiplier {
   /// Average texture loads per pixel of the GPU blur path, rounded upward.
   std::uint64_t gpuBlurLoads(double stdDeviationX, double stdDeviationY,
                              bool transparentEdge) const {
-    if (!workDimensions.has_value() || workDimensions->x <= 0 || workDimensions->y <= 0) {
+    if (!workDimensions.has_value() || workDimensions->x <= 0 || workDimensions->y <= 0 ||
+        !CanUseGpuBlurRunningSums(graph, node)) {
       return gpuBlurConservativeTaps(stdDeviationX, stdDeviationY, transparentEdge);
     }
     const std::uint64_t width = static_cast<std::uint64_t>(workDimensions->x);
@@ -1132,7 +1144,7 @@ struct FilterWorkMultiplier {
     return std::max<std::uint64_t>(inputs * 3 + 2, 5);
   }
 
-  /// Charge direct taps for small kernels and the line initialization and updates for wide ones.
+  /// Charge direct taps unless a wide kernel can use the line program.
   /// @param primitive Blur parameters.
   std::optional<std::uint64_t> operator()(const filter_primitive::GaussianBlur& primitive) const {
     if (memoryModel == FilterMemoryModel::CpuFloatNamedResults) {
@@ -1145,7 +1157,7 @@ struct FilterWorkMultiplier {
     return loads > 0 ? std::max<std::uint64_t>(12, (loads + 4) / 5) : 5;
   }
 
-  /// Drop shadow work multiplier, including the running-sum blur and shadow composition.
+  /// Drop shadow work multiplier, including the blur and shadow composition.
   /// @param primitive Drop shadow parameters.
   std::optional<std::uint64_t> operator()(const filter_primitive::DropShadow& primitive) const {
     if (memoryModel == FilterMemoryModel::CpuFloatNamedResults) {

@@ -11464,6 +11464,48 @@ TEST_F(RendererGeodeTest, SharedSurfacesMatchOneSurfacePerUse) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// The filter graph keeps floating-point results until resolve. A wide blur must preserve
+// alpha well below a single output step when a later primitive can make it visible again.
+TEST_F(RendererGeodeTest, WideBlurPreservesFaintIntermediateAlpha) {
+  // A product of 0.4 distinguishes the result from both a transparent image and an
+  // unfiltered opaque SourceGraphic, without relying on half-step alpha rounding.
+  SVGDocument reference = ParseDocumentOrFail(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <rect width="32" height="32" fill="black" fill-opacity="0.4"/>
+      </svg>)svg");
+  RendererGeode renderer = createRenderer();
+  renderer.draw(reference);
+  const RendererBitmap expected = renderer.takeSnapshot();
+  ASSERT_FALSE(expected.empty());
+  ASSERT_THAT(PixelAt(expected, 16, 16), RgbaEq(0, 0, 0, 102));
+
+  for (const std::string edge : {"none", "duplicate", "wrap"}) {
+    SCOPED_TRACE(edge);
+    SVGDocument document = ParseDocumentOrFail(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">
+          <filter id="f" color-interpolation-filters="sRGB" x="0" y="0" width="1" height="1">
+            <feComponentTransfer><feFuncA type="linear" slope="0.00001"/></feComponentTransfer>
+            <feGaussianBlur stdDeviation="16" edgeMode=")svg" +
+        edge + R"svg("/>
+            <feComponentTransfer><feFuncA type="linear" slope="40000"/></feComponentTransfer>
+          </filter>
+          <rect width="160" height="160" fill="black" filter="url(#f)"/>
+        </svg>)svg");
+    renderer.draw(document);
+    ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
+    ASSERT_THAT(renderer.resourceStats().filterBudgetRejected, testing::IsFalse());
+    ASSERT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
+    ASSERT_THAT(renderer.resourceStats().filterWorkUnits, testing::Gt(0u));
+    const RendererBitmap actual = renderer.takeSnapshot();
+    ASSERT_FALSE(actual.empty());
+
+    // The full three-box support fits inside the rectangle at every sampled pixel.
+    editor::tests::CompareBitmapToBitmap(
+        editor::tests::CropBitmap(actual, Vector2i(64, 64), Vector2i(32, 32)), expected,
+        "wide_blur_faint_alpha_" + edge, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // A full-canvas blur on a canvas larger than 2048x2048 renders, and reusing its textures within
 // the frame matches single-use textures. On this backend the blur executes in tiles below the
 // shared pool's budget, so this guards the large-raster path rather than reproducing a texture

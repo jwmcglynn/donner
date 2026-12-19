@@ -2636,8 +2636,9 @@ FilterTexture FilterNodeExecution::apply(const fp::GaussianBlur& primitive) {
           : 0.0;
   const std::optional<Box2d> clip = blurClip(sx, sy);
   clipMergedIntoBlur = clip.has_value();
-  return engine.applyGaussianBlur(arena, toNodeSpace(input), sx, sy,
-                                  toShaderEdgeMode(primitive.edgeMode), clip ? &*clip : nullptr);
+  return engine.applyGaussianBlur(
+      arena, toNodeSpace(input), sx, sy, toShaderEdgeMode(primitive.edgeMode),
+      svg::components::CanUseGpuBlurRunningSums(execution.graph, node), clip ? &*clip : nullptr);
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Offset& primitive) {
@@ -2768,7 +2769,8 @@ FilterTexture FilterNodeExecution::apply(const fp::DropShadow& primitive) {
   const Vector2d offset = coordinates.toPixelOffset(primitive.dx, primitive.dy);
   return engine.applyDropShadow(arena, toNodeSpace(input), primitive, sx, sy,
                                 svg::BoundedFilterOffsetPixels(offset.x),
-                                svg::BoundedFilterOffsetPixels(offset.y));
+                                svg::BoundedFilterOffsetPixels(offset.y),
+                                svg::components::CanUseGpuBlurRunningSums(execution.graph, node));
 }
 
 FilterTexture FilterNodeExecution::apply(const fp::Image& primitive) {
@@ -2897,7 +2899,8 @@ std::optional<uint32_t> BoxBlurWindow(uint32_t kernelType, int32_t left, int32_t
 
 FilterTexture GeodeFilterEngine::applyGaussianBlur(FilterResourceArena& arena, FilterTexture input,
                                                    double stdDeviationX, double stdDeviationY,
-                                                   uint32_t edgeMode, const Box2d* outputClip) {
+                                                   uint32_t edgeMode, bool allowRunningSum,
+                                                   const Box2d* outputClip) {
   if (!input) {
     return {};
   }
@@ -2915,13 +2918,13 @@ FilterTexture GeodeFilterEngine::applyGaussianBlur(FilterResourceArena& arena, F
     const BlurDispatch& pass = plan.passes[i];
     const Box2d* clip = i + 1 == plan.count ? outputClip : nullptr;
     if (pass.cascadeWindow != 0) {
-      current =
-          runBoxBlurPass(arena, current, output, width, height, pass.cascadeWindow, 0, pass.axis,
-                         edgeMode, clip, gpu::shader::programs::kGaussianBlurKernelBoxCascade);
+      current = runBoxBlurPass(
+          arena, current, output, width, height, pass.cascadeWindow, 0, pass.axis, edgeMode, clip,
+          gpu::shader::programs::kGaussianBlurKernelBoxCascade, allowRunningSum);
     } else if (pass.box) {
-      current =
-          runBoxBlurPass(arena, current, output, width, height, pass.box->left, pass.box->right,
-                         pass.axis, edgeMode, clip, gpu::shader::programs::kGaussianBlurKernelBox);
+      current = runBoxBlurPass(arena, current, output, width, height, pass.box->left,
+                               pass.box->right, pass.axis, edgeMode, clip,
+                               gpu::shader::programs::kGaussianBlurKernelBox, allowRunningSum);
     } else {
       current = runBlurPass(arena, current, output, width, height, pass.deviation, pass.axis,
                             edgeMode, clip);
@@ -2968,7 +2971,7 @@ FilterTexture GeodeFilterEngine::runBoxBlurPass(FilterResourceArena& arena, Filt
                                                 FilterTexture output, uint32_t width,
                                                 uint32_t height, int32_t boxLeft, int32_t boxRight,
                                                 uint32_t axis, uint32_t edgeMode, const Box2d* clip,
-                                                uint32_t kernelType) {
+                                                uint32_t kernelType, bool allowRunningSum) {
   if (!input || !output) {
     return {};
   }
@@ -2993,7 +2996,7 @@ FilterTexture GeodeFilterEngine::runBoxBlurPass(FilterResourceArena& arena, Filt
     return {};
   }
   const bool useLineProgram =
-      *window >= gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow;
+      allowRunningSum && *window >= gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow;
   const gpu::Extent2d lineExtent = axis == 0 ? gpu::Extent2d{1, height} : gpu::Extent2d{width, 1};
   const RuntimeComputeProgram& program = useLineProgram ? blurLineProgram_ : blurProgram_;
   const std::optional<gpu::Extent2d> dispatchExtent =
@@ -3828,7 +3831,7 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
 FilterTexture GeodeFilterEngine::applyDropShadow(
     FilterResourceArena& arena, FilterTexture input,
     const svg::components::filter_primitive::DropShadow& primitive, double pixelStdDevX,
-    double pixelStdDevY, double pixelDx, double pixelDy) {
+    double pixelStdDevY, double pixelDx, double pixelDy, bool allowRunningSum) {
   if (!input) {
     return {};
   }
@@ -3839,8 +3842,9 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
   // Blur the input first (if any deviation). The compose shader reads the
   // blurred texture's alpha at (coord - offset); blurring RGB at the same
   // time is free because we already have to walk the taps.
-  FilterTexture blurred = applyGaussianBlur(arena, input, pixelStdDevX, pixelStdDevY,
-                                            gpu::shader::programs::kGaussianBlurEdgeTransparent);
+  FilterTexture blurred =
+      applyGaussianBlur(arena, input, pixelStdDevX, pixelStdDevY,
+                        gpu::shader::programs::kGaussianBlurEdgeTransparent, allowRunningSum);
   if (!blurred) {
     return {};
   }
