@@ -1,6 +1,7 @@
 #include "donner/svg/SVGAnimationQuery.h"
 
 #include <optional>
+#include <utility>
 
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/animation/AnimateValueComponent.h"
@@ -15,6 +16,24 @@ bool IsAnimationTarget(const SVGElement& element) {
     return handle &&
            components::AnimationSystem().isAnimationTarget(*handle.registry(), handle.entity());
   });
+}
+
+std::vector<SVGAnimationTimingReference> AnimationTimingSourceReferences(
+    std::string_view timeList) {
+  std::vector<SVGAnimationTimingReference> references;
+  std::vector<components::AnimationTimeSourceReference> parsedReferences;
+  const std::optional<std::vector<components::AnimationTimeSpecifier>> specifiers =
+      components::ParseAnimationTimeList(timeList, &parsedReferences);
+  if (!specifiers.has_value()) {
+    return references;
+  }
+  references.reserve(parsedReferences.size());
+  for (components::AnimationTimeSourceReference& reference : parsedReferences) {
+    references.push_back(
+        {std::move(reference.sourceId),
+         SourceRange{FileOffset::Offset(reference.start), FileOffset::Offset(reference.end)}});
+  }
+  return references;
 }
 
 std::vector<std::string> AnimationTimingSourceIds(std::string_view timeList) {

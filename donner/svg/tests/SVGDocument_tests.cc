@@ -79,6 +79,15 @@ MATCHER_P(ElementIdEq, id, "") {
   return arg.id() == id;
 }
 
+auto TimingReferenceIs(std::string_view id, std::size_t start, std::size_t end) {
+  return testing::AllOf(
+      testing::Field("sourceId", &SVGAnimationTimingReference::sourceId, std::string(id)),
+      testing::Field(
+          "sourceIdRange", &SVGAnimationTimingReference::sourceIdRange,
+          testing::AllOf(testing::Field("start", &SourceRange::start, FileOffset::Offset(start)),
+                         testing::Field("end", &SourceRange::end, FileOffset::Offset(end)))));
+}
+
 components::RenderTreeState& EnsureRenderTreeState(Registry& registry) {
   if (!registry.ctx().contains<components::RenderTreeState>()) {
     registry.ctx().emplace<components::RenderTreeState>();
@@ -3189,6 +3198,31 @@ TEST(SVGDocument, AnimationTimingSourceIdsNamesSyncbaseEventAndRepeatSources) {
   EXPECT_THAT(AnimationTimingSourceIds("click"), testing::IsEmpty())
       << "an event on the animation's own target names no id";
   EXPECT_THAT(AnimationTimingSourceIds("a.end +"), testing::IsEmpty()) << "an invalid list";
+}
+
+TEST(SVGDocument, AnimationTimingSourceReferencesRetainDecodedIdRanges) {
+  constexpr std::string_view value = " a.end; 2s; r.one.click + 1s; escaped&name.repeat(2); click";
+  const std::size_t a = value.find("a.end");
+  const std::size_t dotted = value.find("r.one.click");
+  const std::size_t escaped = value.find("escaped&name.repeat");
+
+  EXPECT_THAT(AnimationTimingSourceReferences(value),
+              testing::ElementsAre(TimingReferenceIs("a", a, a + 1),
+                                   TimingReferenceIs("r.one", dotted, dotted + 5),
+                                   TimingReferenceIs("escaped&name", escaped, escaped + 12)));
+}
+
+TEST(SVGDocument, AnimationTimingSourceReferencesOmitValuesWithoutParsedSources) {
+  EXPECT_THAT(AnimationTimingSourceReferences("0s; indefinite; click; source.end +"),
+              testing::IsEmpty());
+}
+
+TEST(SVGDocument, AnimationTimingSourceReferencesRejectOverBudgetListsAsAWhole) {
+  std::string list = "source.click";
+  for (std::size_t i = 0; i < 1024; ++i) {
+    list += ";0s";
+  }
+  EXPECT_THAT(AnimationTimingSourceReferences(list), testing::IsEmpty());
 }
 
 TEST(SVGDocument, AnimationTargetQueryUsesAttachedIdentityAndNamespace) {

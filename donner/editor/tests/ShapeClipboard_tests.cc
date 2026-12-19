@@ -39,6 +39,7 @@ using ::testing::Field;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::Optional;
 
 /// Parse \p svg into a source-backed SVGDocument, asserting success.
 svg::SVGDocument Parse(std::string_view svg) {
@@ -456,6 +457,100 @@ TEST(ShapeClipboardCommands, PasteRepairsReferencesWithIdTokenCharacters) {
   EXPECT_THAT(source, HasSubstr("href=\"#shape_pasted\""));
 }
 
+TEST(ShapeClipboardCommands, PasteRepairsInternalAnimationTimingReferences) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="outside"/>
+  <g id="art">
+    <rect id="r&amp;x" begin="r&amp;x.click"/>
+    <animate id="pulse" attributeName="opacity" from="1" to="0"
+      begin=" r&amp;x.click + 1s ; outside.end - 2s; click; 3s; r&amp;x.end +"
+      end="outside.click; r&amp;x.end + 4s" dur="1s"/>
+  </g>
+</svg>)svg");
+  const std::optional<ShapeClipboardPayload> payload =
+      copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload.has_value());
+
+  const PasteShapesResult result = pasteShapes(document, *payload, PastePlacement::EndOfRootOffset);
+  ASSERT_THAT(result, PasteSucceeded());
+  const std::optional<svg::SVGElement> animation = document.querySelector("#pulse_pasted");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(
+      animation->getAttribute("begin"),
+      Optional(RcString(" r&x_pasted.click + 1s ; outside.end - 2s; click; 3s; r&x.end +")));
+  EXPECT_THAT(animation->getAttribute("end"),
+              Optional(RcString("outside.click; r&x_pasted.end + 4s")));
+
+  const std::optional<svg::SVGElement> pastedGroup = document.querySelector("#art_pasted");
+  ASSERT_THAT(pastedGroup, Not(std::nullopt));
+  const std::optional<svg::SVGElement> pastedRect = pastedGroup->firstChild();
+  ASSERT_THAT(pastedRect, Not(std::nullopt));
+  EXPECT_THAT(pastedRect->getAttribute("begin"), Optional(RcString("r&x.click")))
+      << "a begin-shaped attribute on a non-animation element is not SMIL timing";
+  EXPECT_THAT(document.dispatchAnimationEvent("click", *pastedRect), ::testing::IsTrue())
+      << "the copied eventbase resolves to the copied rect";
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r&amp;x_pasted")"));
+}
+
+TEST(ShapeClipboardCommands, PasteChecksExternalTimingSourcesBeforeInsertingAnything) {
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<g id="art" xmlns:s="http://www.w3.org/2000/svg" xmlns:x="urn:test">
+    <rect id="r" begin="other.click"/>
+    <animate xmlns="urn:test" begin="foreign.click"/>
+    <s:set id="pulse" attributeName="opacity" to="0" x:end="ignored.end"
+           begin="click; trigger.click + 1s; bad.end +" end="r.click; earlier.end"/>
+  </g>)svg";
+  for (std::string_view missing : {"trigger", "earlier"}) {
+    const std::string source =
+        missing == "trigger"
+            ? R"svg(<svg xmlns="http://www.w3.org/2000/svg"><set id="earlier"/></svg>)svg"
+            : R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="trigger"/></svg>)svg";
+    svg::SVGDocument document = Parse(source);
+    const PasteShapesResult result =
+        pasteShapes(document, payload, PastePlacement::EndOfRootOffset);
+    EXPECT_FALSE(result.ok);
+    EXPECT_THAT(result.error, HasSubstr("#" + std::string(missing)));
+    EXPECT_EQ(document.source(), source);
+    EXPECT_EQ(document.querySelector("#art"), std::nullopt);
+  }
+
+  svg::SVGDocument destination = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <rect id="trigger"/><set id="earlier"/>
+  </svg>)svg");
+  ASSERT_THAT(pasteShapes(destination, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = destination.querySelector("#pulse");
+  ASSERT_TRUE(animation.has_value());
+  EXPECT_THAT(animation->getAttribute("begin"),
+              Optional(RcString("click; trigger.click + 1s; bad.end +")));
+  EXPECT_THAT(animation->getAttribute("end"), Optional(RcString("r.click; earlier.end")));
+}
+
+TEST(ShapeClipboardCommands, PasteRetainsForeignTimingAndSerializesNestedAnimation) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <g id="art">
+    <rect id="r" width="40" height="40">
+      <animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="r.click"/>
+    </rect>
+    <animate xmlns="urn:foreign" begin="r.click"/>
+  </g>
+</svg>)svg");
+  const auto payload = copySelectionToPayload(document, Select(document, {"art"}));
+  ASSERT_TRUE(payload.has_value());
+  ASSERT_THAT(pasteShapes(document, *payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  svg::SVGDocument reparsed = Parse(document.source());
+  const auto copied = reparsed.querySelector("#fade_pasted");
+  ASSERT_TRUE(copied.has_value());
+  EXPECT_THAT(copied->getAttribute("begin"), Optional(RcString("r_pasted.click")));
+  const auto original = reparsed.querySelector("#fade");
+  ASSERT_TRUE(original.has_value());
+  EXPECT_THAT(original->getAttribute("begin"), Optional(RcString("r.click")));
+  const auto group = reparsed.querySelector("#art_pasted");
+  ASSERT_TRUE(group.has_value());
+  const auto foreign = group->lastChild();
+  ASSERT_TRUE(foreign.has_value());
+  EXPECT_THAT(foreign->getAttribute("begin"), Optional(RcString("r.click")));
+}
+
 TEST(ShapeClipboardCommands, PasteRepairsReferencesToNonAsciiIds) {
   // "caf\303\251" is "cafe" with an acute accent: the reference scan must carry the whole id.
   const std::string id = "caf\303\251";
@@ -821,6 +916,59 @@ TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsInsertsCopiesThatFollowTheirO
       << "a reference to an id inside the copy follows the copy";
   EXPECT_EQ(copiedRect->getAttribute("stroke"), RcString("url(#outside)"))
       << "a reference to an element outside the copy stays";
+}
+
+TEST(ShapeClipboardTest, DuplicateRepairsInternalAnimationTimingReferences) {
+  svg::SVGDocument document = Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <rect id="outside"/>
+  <g id="art">
+    <rect id="r&amp;x" begin="r&amp;x.click"/>
+    <animate id="pulse" attributeName="opacity" from="1" to="0"
+      begin="r&amp;x.begin + 1s; outside.click; r&amp;x.click; r&amp;x.end +"
+      end="outside.end - 2s; r&amp;x.repeat(2) + 3s" dur="1s"/>
+  </g>
+</svg>)svg");
+  const std::vector<svg::SVGElement> copies =
+      CloneElementsWithUniqueIds(document, Select(document, {"art"}));
+  ASSERT_THAT(copies, ::testing::SizeIs(1u));
+  ASSERT_THAT(document.insertElement(document.svgElement(), copies.front()).applied,
+              ::testing::IsTrue());
+
+  const std::optional<svg::SVGElement> animation = document.querySelector("#pulse_copy");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("begin"),
+              Optional(RcString("r&x_copy.begin + 1s; outside.click; r&x_copy.click; r&x.end +")));
+  EXPECT_THAT(animation->getAttribute("end"),
+              Optional(RcString("outside.end - 2s; r&x_copy.repeat(2) + 3s")));
+
+  const std::optional<svg::SVGElement> copiedGroup = document.querySelector("#art_copy");
+  ASSERT_THAT(copiedGroup, Not(std::nullopt));
+  const std::optional<svg::SVGElement> copiedRect = copiedGroup->firstChild();
+  ASSERT_THAT(copiedRect, Not(std::nullopt));
+  EXPECT_THAT(copiedRect->getAttribute("begin"), Optional(RcString("r&x.click")))
+      << "non-animation attributes keep their authored target";
+  EXPECT_THAT(document.dispatchAnimationEvent("click", *copiedRect), ::testing::IsTrue())
+      << "the duplicated eventbase resolves to the duplicated rect";
+  EXPECT_THAT(std::string(document.source()), HasSubstr(R"(id="r&amp;x_copy")"));
+}
+
+TEST(ShapeClipboardTest, OnlyResolvedSvgTimingIsRewrittenWithoutDefaultNamespace) {
+  svg::SVGDocument document = Parse(R"svg(<s:svg xmlns:s="http://www.w3.org/2000/svg">
+  <g id="art">
+    <s:rect id="r" width="40" height="40"/>
+    <animate id="other" begin="r.click"/>
+    <s:animate id="fade" attributeName="opacity" from="1" to="0" dur="1s" begin="r.click"/>
+  </g>
+</s:svg>)svg");
+  const auto copies = CloneElementsWithUniqueIds(document, Select(document, {"art"}));
+  ASSERT_THAT(copies, ::testing::SizeIs(1u));
+  ASSERT_TRUE(document.insertElement(document.svgElement(), copies.front()).applied);
+  const auto other = document.querySelector("#other_copy");
+  const auto animation = document.querySelector("#fade_copy");
+  ASSERT_TRUE(other.has_value());
+  ASSERT_TRUE(animation.has_value());
+  EXPECT_THAT(other->getAttribute("begin"), Optional(RcString("r.click")));
+  EXPECT_THAT(animation->getAttribute("begin"), Optional(RcString("r_copy.click")));
 }
 
 TEST(ShapeClipboardTest, CloneElementsWithUniqueIdsRefusesWithoutLeavingAnyCopyBehind) {
