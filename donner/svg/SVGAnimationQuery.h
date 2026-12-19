@@ -7,6 +7,8 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/FileOffset.h"
+
 namespace donner::svg {
 
 class SVGElement;
@@ -43,6 +45,25 @@ struct SVGAnimatedAttributeValues {
 /// @param element Element to test.
 /// @return True for a target or exhausted analysis; false only for a proven non-target.
 bool IsAnimationTarget(const SVGElement& element);
+
+/// One element id named by a parsed animation timing value.
+struct SVGAnimationTimingReference {
+  std::string sourceId;       ///< Decoded source element id.
+  SourceRange sourceIdRange;  ///< Half-open range in the decoded timing-list value.
+
+  /// Equality operator.
+  bool operator==(const SVGAnimationTimingReference& other) const = default;
+};
+
+/// Parse the element-id references in an animation `begin` or `end` value.
+///
+/// Each result retains the exact decoded range occupied by the source id, excluding the `.` and
+/// event or syncbase name. Offsets, wallclock and `indefinite` times name nothing, and invalid
+/// entries are omitted by the same bounded parser the animation system uses.
+///
+/// @param timeList A decoded `begin` or `end` attribute value.
+/// @return The named ids and their ranges, possibly repeated, or empty.
+std::vector<SVGAnimationTimingReference> AnimationTimingSourceReferences(std::string_view timeList);
 
 /// The element ids an animation `begin` or `end` value names, in order: the source of each
 /// syncbase (`a.end`), event-base (`a.click`), and repeat (`a.repeat(2)`) time. The value is parsed

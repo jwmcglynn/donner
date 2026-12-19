@@ -14,7 +14,8 @@
 ///   what the user authored.
 /// - `pasteShapes` parses a payload into a scratch document, inspects its parsed
 ///   XML/CSS DOM for `id` definitions and internal references (`href`,
-///   `xlink:href`, CSS `url(#id)` / `url("#id")`, and `<style>` `#id` selectors),
+///   `xlink:href`, animation timing sources, CSS `url(#id)` / `url("#id")`, and
+///   `<style>` `#id` selectors),
 ///   deterministically renames colliding ids (`_pasted`, `_pasted2`, ...), clones
 ///   the repaired subtree into a wrapper `<g>` in the destination document, and
 ///   inserts it through `SVGDocument::insertElement` so the source store updates
@@ -125,7 +126,8 @@ struct PasteShapesResult {
 ///
 /// Stylesheet rules keyed on a renamed id (`#r`, `#r rect`) do not match the copy, as with Paste's
 /// renames, so a copy styled only through such rules renders differently from its original.
-/// Animation timing references (`begin="r.click"`) inside a copy keep naming the original ids.
+/// Animation timing references (`begin="r.click"`) inside a copy follow ids defined in the copy;
+/// references to ids outside the copy keep their authored target.
 ///
 /// @param document Document that owns \p originals; the copies are created in it.
 /// @param originals Elements to copy.
