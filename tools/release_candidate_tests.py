@@ -520,6 +520,41 @@ class SourceAndEditorTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "clean exact-source"):
             candidate._verify_source(source, self.root)
 
+    def test_source_metadata_defaults_omitted_compatibility_level_to_zero(self):
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        (self.root / "MODULE.bazel").write_text(
+            'module(name="donner", version="0.8.0")\n', encoding="utf-8")
+        (self.root / ".bazelversion").write_text("8.8.1\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.root), "add", "--", "MODULE.bazel", ".bazelversion"],
+                       check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=Test",
+                        "-c", "user.email=test@example.com", "commit", "-qm", "source"], check=True)
+        commit = subprocess.check_output(
+            ["git", "-C", str(self.root), "rev-parse", "HEAD"], text=True).strip()
+
+        provenance = {
+            "cli-linux.zip": {"generated_lock_sha256": LOCKS["cli-linux"],
+                               "compiler_version": COMPILERS["cli-linux"]},
+            "cli-macos.zip": {"generated_lock_sha256": LOCKS["cli-macos"],
+                               "compiler_version": COMPILERS["cli-macos"]},
+            "editor-macos.zip": {"generated_lock_sha256": LOCKS["editor-macos"],
+                                  "compiler_version": COMPILERS["editor-macos"]},
+            "editor.zip": {"generated_lock_sha256": LOCKS["editor"]},
+            "docs-provenance.zip": {"generated_lock_sha256": LOCKS["docs"]},
+        }
+        with mock.patch.object(candidate, "_zip_json",
+                               side_effect=lambda path, *_: provenance[path.name]):
+            source = candidate._assembled_source(commit, self.root, self.root / "zips")
+
+        self.assertEqual(source["compatibility_level"], 0)
+        self.assertEqual(candidate._verify_source(source, self.root),
+                         (commit, candidate._git(self.root, "rev-parse", "HEAD^{tree}")))
+        for incompatible in (1, False, "0", 0.0, None):
+            with self.subTest(incompatible=incompatible), self.assertRaisesRegex(
+                    ValueError, "module or toolchain metadata"):
+                candidate._verify_source({**source, "compatibility_level": incompatible},
+                                         self.root)
+
     def test_cli_payload_binds_the_compiler_recorded_by_its_provenance(self):
         record = {"source": {"commit": COMMIT,
                              "module_locks_sha256": LOCKS.copy(),

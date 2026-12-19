@@ -165,6 +165,14 @@ def _record_shape(record: dict) -> None:
         raise ValueError("candidate record must bind security and supply-chain reviews")
 
 
+def _module_compatibility_level(values: dict[str, object]) -> int:
+    """Return the explicit compatibility level, or Bazel's numeric default when omitted."""
+    level = values.get("compatibility_level", 0)
+    if type(level) is not int:
+        raise ValueError("candidate module compatibility level is not an integer")
+    return level
+
+
 def _verify_source(source: dict, root: Path) -> tuple[str, str]:
     if set(source) != {"commit", "tree", "version", "compatibility_level", "bazel_version",
                        "module_locks_sha256", "compiler_versions"}:
@@ -178,9 +186,10 @@ def _verify_source(source: dict, root: Path) -> tuple[str, str]:
     if not isinstance(source["version"], str) or not STABLE_VERSION.fullmatch(source["version"]):
         raise ValueError("candidate version must be a stable X.Y.Z release, not a prerelease")
     values = bcr_source.module_values((root / "MODULE.bazel").read_text(encoding="utf-8"))
+    compatibility_level = _module_compatibility_level(values)
     if (type(source["compatibility_level"]) is not int or
             source["version"] != values["version"] or
-            source["compatibility_level"] != values.get("compatibility_level") or
+            source["compatibility_level"] != compatibility_level or
             source["bazel_version"] != (root / ".bazelversion").read_text(encoding="utf-8").strip()):
         raise ValueError("candidate module or toolchain metadata differs from source")
     locks = source["module_locks_sha256"]
@@ -1027,7 +1036,7 @@ def _assembled_source(commit: str, root: Path, zips: Path) -> dict:
                               "docs provenance").get("generated_lock_sha256")
     return {"commit": commit, "tree": _git(root, "rev-parse", "HEAD^{tree}"),
             "version": values["version"],
-            "compatibility_level": values.get("compatibility_level"),
+            "compatibility_level": _module_compatibility_level(values),
             "bazel_version": (root / ".bazelversion").read_text(encoding="utf-8").strip(),
             "module_locks_sha256": locks, "compiler_versions": compilers}
 

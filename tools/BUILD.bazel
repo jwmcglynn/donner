@@ -634,7 +634,10 @@ py_test(
     name = "bcr_source_tests",
     size = "small",
     srcs = ["bcr_source_tests.py"],
-    data = ["//:.gitattributes"],
+    data = [
+        "//:.gitattributes",
+        "//:MODULE.bazel",
+    ],
     deps = [
         ":bcr_source",
         "@rules_python//python/runfiles",
