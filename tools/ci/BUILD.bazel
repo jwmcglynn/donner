@@ -19,6 +19,7 @@ exports_files(
 exports_files([
     "BUILD.bazel",
     "bazel_watchdog.sh",
+    "collect_sanitizer_diagnostics.py",
     "coverage_contract.json",
     "determine_targets.sh",
     "docs_lane.sh",
@@ -467,6 +468,17 @@ py_test(
         "//tools:test_timing",
         "@rules_python//python/runfiles",
     ],
+)
+
+py_test(
+    name = "collect_sanitizer_diagnostics_tests",
+    size = "small",
+    srcs = [
+        "collect_sanitizer_diagnostics.py",
+        "collect_sanitizer_diagnostics_tests.py",
+    ],
+    imports = ["."],
+    main = "collect_sanitizer_diagnostics_tests.py",
 )
 
 # Renders the README badges and writes them to their gist in one update (badges.yaml).
