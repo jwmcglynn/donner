@@ -27,6 +27,7 @@ struct ComputedTextGeometryComponent {
   uint64_t fontResourceRevision = 0;  ///< Font resolution revision used for this geometry.
   /// \ref FontManager::hostFontKey when this was prepared; a different key makes it stale.
   uint64_t hostFontKey = 0;
+  uint64_t bitmapGlyphDecodeRevision = 0;  ///< Observed bitmap decode outcomes used by geometry.
   bool retryAfterTextPathWorkRejection = false;  ///< Retry in a fresh preparation/query epoch.
   /**
    * Outline geometry for a single rendered glyph.

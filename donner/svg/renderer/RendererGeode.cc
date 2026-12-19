@@ -333,10 +333,10 @@ bool IsBgraTextureFormat(gpu::TextureFormat format) {
 // DONNER_TEXT_ENABLED region.
 
 #ifdef DONNER_TEXT_ENABLED
-/// Whether \p glyph has a vector outline for Geode to draw: it is not `.notdef` and its face is
-/// not bitmap-only.
-bool HasVectorGlyph(const TextGlyph& glyph, const GlyphFaceScale& face) {
-  return glyph.glyphIndex != 0 && !face.bitmapOnly;
+/// Whether this occurrence still needs its scalable outline after bitmap resource selection.
+bool ShouldMaterializeVectorGlyph(const std::optional<TextBackend::BitmapGlyph>& bitmapGlyph,
+                                  const TextGlyph& glyph, const GlyphFaceScale& face) {
+  return !bitmapGlyph && glyph.glyphIndex != 0 && !face.bitmapOnly;
 }
 
 std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
@@ -6880,38 +6880,21 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     PaintFillAndStroke(decorationPaint.paintOrder, fillDecoration, strokeDecoration);
   }
 
-  /**
-   * Draws the glyphs of \p run whose face has only bitmap glyphs, such as color emoji. Each glyph
-   * draws its decoded strike as a textured quad through the image pipeline, placed and scaled from
-   * the strike to the glyph's size as `RendererTinySkia::drawText` places it, at the span's
-   * opacity. The pixels come from the font on the CPU and are uploaded; nothing is read back.
-   *
-   * @param textEngine Engine providing bitmap glyph metadata and pixels.
-   * @param text Text whose spans give each run's opacity.
-   * @param runIndex Index of \p run, and of its span.
-   * @param run Laid-out run.
-   * @param runScale `scaleForPixelHeight` of the run's face at its used size.
-   * @param runBitmapOnly Whether the run's face has only bitmap glyphs.
-   * @return False when the frame's text budget rejected a glyph; the text draws nothing further.
-   */
-  bool drawBitmapGlyphs(TextEngine& textEngine, const components::ComputedTextComponent& text,
-                        std::size_t runIndex, const TextRun& run, float runScale,
-                        bool runBitmapOnly) {
-    // A run of an outline face draws bitmap glyphs only for glyphs a fallback face draws.
-    if (!runBitmapOnly &&
-        std::none_of(run.glyphs.begin(), run.glyphs.end(),
-                     [](const TextGlyph& glyph) { return static_cast<bool>(glyph.font); })) {
+  using PreparedBitmapGlyphRun = std::vector<std::optional<TextBackend::BitmapGlyph>>;
+
+  /// Decode and admit the bitmap resources that can replace glyph outlines in this run.
+  bool prepareBitmapGlyphs(TextEngine& textEngine, const TextRun& run, float runScale,
+                           bool runBitmapOnly, PreparedBitmapGlyphRun& result) {
+    result.resize(run.glyphs.size());
+    if (run.stretchedTextPath) {
       return true;
     }
-    const double opacity = runIndex < text.spans.size() ? text.spans[runIndex].opacity : 1.0;
-    for (const TextGlyph& glyph : run.glyphs) {
+    for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+      const TextGlyph& glyph = run.glyphs[glyphIndex];
       if (glyph.glyphIndex == 0) {
         continue;  // `.notdef`, skipped as tiny-skia skips it.
       }
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
-      if (!face.bitmapOnly) {
-        continue;
-      }
       bool rejected = false;
       std::optional<TextBackend::BitmapGlyph> bitmap =
           AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, face.scale,
@@ -6920,17 +6903,38 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return false;
       }
       if (bitmap.has_value()) {
-        drawBitmapGlyph(glyph, std::move(*bitmap), opacity);
+        result[glyphIndex] = std::move(bitmap);
       }
     }
     return true;
   }
 
-  /// Draws one decoded bitmap glyph; see \ref drawBitmapGlyphs.
+  /// Draw admitted bitmap resources in the half-open glyph range.
+  bool drawBitmapGlyphRange(const TextRun& run, PreparedBitmapGlyphRun& bitmaps, double opacity,
+                            std::size_t first, std::size_t end) {
+    for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
+      if (bitmaps[glyphIndex]) {
+        drawBitmapGlyph(run.glyphs[glyphIndex], std::move(*bitmaps[glyphIndex]), opacity);
+      }
+    }
+    return true;
+  }
+
+  /// Prepare and draw every bitmap resource in a run that has no ordinary glyph paint.
+  bool drawOnlyBitmapGlyphs(TextEngine& textEngine, const TextRun& run, float runScale,
+                            bool runBitmapOnly, double opacity) {
+    PreparedBitmapGlyphRun bitmaps;
+    return prepareBitmapGlyphs(textEngine, run, runScale, runBitmapOnly, bitmaps) &&
+           drawBitmapGlyphRange(run, bitmaps, opacity, 0, run.glyphs.size());
+  }
+
+  /// Draw one decoded bitmap glyph as a texture quad.
   void drawBitmapGlyph(const TextGlyph& glyph, TextBackend::BitmapGlyph bitmap, double opacity) {
     const Transform2d deviceFromBitmap =
         text_engine_detail::computeLocalFromBitmapGlyph(glyph, bitmap) * deviceFromLocalTransform;
     const Box2d bitmapRect(Vector2d::Zero(), Vector2d(bitmap.width, bitmap.height));
+    // Resident outline fills are deferred; emit them before this immediate bitmap quad.
+    flushPendingBatch();
     encoder->setTransform(deviceFromBitmap);
     // No specification governs resampling a glyph strike: `image-rendering` applies to images,
     // not glyphs. Strikes use the kernel of an `<image>` with the default `image-rendering:
@@ -11919,13 +11923,21 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
+    Impl::PreparedBitmapGlyphRun bitmapGlyphs;
+    const double spanOpacity = runIndex < text.spans.size() ? text.spans[runIndex].opacity : 1.0;
+    const auto drawBitmaps = [&](std::size_t first, std::size_t end) {
+      return impl_->drawBitmapGlyphRange(run, bitmapGlyphs, spanOpacity, first, end);
+    };
     if (RunPaintsOnlyBitmapGlyphs(hasFill || usePatternFill || fillIsGradient, hasStrokePaint,
                                   spanDecoration)) {
       // Bitmap glyphs draw without fill or stroke paint, as on the CPU renderer.
-      if (!impl_->drawBitmapGlyphs(textEngine, text, runIndex, run, scale, runBitmapOnly)) {
+      if (!impl_->drawOnlyBitmapGlyphs(textEngine, run, scale, runBitmapOnly, spanOpacity)) {
         return;
       }
       continue;
+    }
+    if (!impl_->prepareBitmapGlyphs(textEngine, run, scale, runBitmapOnly, bitmapGlyphs)) {
+      return;
     }
 
     // A solid fill draws each glyph from shared resident geometry: the outline
@@ -11941,10 +11953,11 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     // `runGlyphPaths` when both are populated.
     struct RunGlyphOccurrence {
       geode::GeodeGlyphResidentEntry* entry = nullptr;
-      Transform2d glyphFromLocal;
+      Transform2d localFromGlyph;
     };
     std::vector<RunGlyphOccurrence> runGlyphOccurrences;
     std::vector<Path> runGlyphPaths;
+    std::vector<std::size_t> outlineGlyphIndices;
     TextChunkRanges runChunks;
     if (glyphModes.residentFill || glyphModes.placedPaths) {
       runGlyphOccurrences.reserve(run.glyphs.size());
@@ -11956,21 +11969,28 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     // and must not then fetch, encode, and permanently cache an outline per
     // glyph for geometry nothing draws.
     const bool runNeedsGlyphGeometry = glyphModes.residentFill || glyphModes.placedPaths;
-    for (const auto& glyph : runNeedsGlyphGeometry ? std::span<const TextGlyph>(run.glyphs)
-                                                   : std::span<const TextGlyph>()) {
+    const std::span<const TextGlyph> geometryGlyphs = runNeedsGlyphGeometry
+                                                          ? std::span<const TextGlyph>(run.glyphs)
+                                                          : std::span<const TextGlyph>();
+    for (std::size_t glyphIndex = 0; glyphIndex < geometryGlyphs.size(); ++glyphIndex) {
+      const TextGlyph& glyph = geometryGlyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, runBitmapOnly);
-      if (!HasVectorGlyph(glyph, face)) {
-        // `.notdef` is skipped to match tiny-skia. A bitmap-only face has no outline budget, so
-        // its glyphs are skipped before glyph admission; `drawBitmapGlyphs` draws them.
+      if (!ShouldMaterializeVectorGlyph(bitmapGlyphs[glyphIndex], glyph, face)) {
+        // `.notdef` is skipped to match tiny-skia. Bitmap-only faces and decoded bitmap
+        // resources have no outline budget; the fill pass draws their glyphs.
         continue;
       }
-
       if (glyphModes.warped) {
+        const std::size_t pathCount = runGlyphPaths.size();
         if (!impl_->appendWarpedGlyph(
                 runGlyphPaths, fontManager, textEngine, run, glyph, face.scale,
                 geode::FillCubicToleranceFor(impl_->deviceFromLocalTransform))) {
           return;
+        }
+        // Spaces advance along the path without producing an outline to paint.
+        if (runGlyphPaths.size() != pathCount) {
+          outlineGlyphIndices.push_back(glyphIndex);
         }
         continue;
       }
@@ -12003,14 +12023,36 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
       const Transform2d localFromGlyph = GlyphPlacementTransform(glyph);
       runGlyphOccurrences.push_back(RunGlyphOccurrence{entry, localFromGlyph});
+      outlineGlyphIndices.push_back(glyphIndex);
       if (glyphModes.placedPaths) {
         runGlyphPaths.push_back(impl_->materializePlacedGlyph(entry->outline, localFromGlyph));
       }
     }
 
     const auto drawRunFill = [&]() {
+      const auto drawPlaced = [&](std::size_t outline) {
+        const Path& placed = runGlyphPaths[outline];
+        if (fillIsGradient) {
+          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
+          impl_->drawPaintedPathAgainst(
+              textBoundsPath, placed, fillServer, fillOpacity, FillRule::NonZero, shape.encoded,
+              shape.slot, Impl::TextShapeGradientSlot(shape, runFillGradient), runFillGradient);
+        } else if (usePatternFill) {
+          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
+          impl_->releaseGradientRamp(shape.gradientSlot);
+          impl_->syncTransform();
+          impl_->emitPatternFill(placed, FillRule::NonZero,
+                                 impl_->buildPatternPaint(*fillTile, fillOpacity), shape.encoded,
+                                 shape.slot);
+        } else if (hasFill) {
+          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
+          impl_->releaseGradientRamp(shape.gradientSlot);
+          impl_->emitSolidFill(placed, spanFill, FillRule::NonZero, shape.encoded, shape.slot);
+        }
+      };
       if (glyphModes.residentFill) {
-        for (const RunGlyphOccurrence& occurrence : runGlyphOccurrences) {
+        const auto drawResident = [&](std::size_t outline) {
+          const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
           // The ordinal advances even for an occurrence whose encode turns out
           // empty (a whitespace-only outline), so an element's occurrence ->
           // slot mapping stays stable across frames. That occurrence's slot is
@@ -12024,9 +12066,11 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
           // element's device transform second. This is the same composition
           // `pushTransform` performs for a nested element.
           impl_->emitGlyphFill(*occurrence.entry, spanFill,
-                               occurrence.glyphFromLocal * impl_->deviceFromLocalTransform,
+                               occurrence.localFromGlyph * impl_->deviceFromLocalTransform,
                                recordSlot, recordCache);
-        }
+        };
+        (void)PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices, drawBitmaps,
+                                        drawResident);
         // Stroke, decoration, and the next run all emit straight through the
         // encoder without flushing, so close the batch here or they would land
         // ahead of these glyphs. The flush leaves the encoder transform at
@@ -12035,31 +12079,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
         return;
       }
-      for (const Path& placed : runGlyphPaths) {
-        if (fillIsGradient) {
-          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
-          // Gradient fill on text: resolve the gradient against the text bbox
-          // (the gradient *geometry*), fill the glyph outline (the *draw* path).
-          impl_->drawPaintedPathAgainst(
-              textBoundsPath, placed, fillServer, fillOpacity, FillRule::NonZero, shape.encoded,
-              shape.slot, Impl::TextShapeGradientSlot(shape, runFillGradient), runFillGradient);
-        } else if (usePatternFill) {
-          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
-          impl_->releaseGradientRamp(shape.gradientSlot);
-          // Fill the glyph outline with the staged pattern tile, same as a
-          // pattern-filled `<path>` (see Impl::fillResolved). The glyph path is
-          // already in the element's local space and `deviceFromLocalTransform`
-          // is set above, so `buildPatternPaint` composes the right sample space.
-          impl_->syncTransform();
-          impl_->emitPatternFill(placed, FillRule::NonZero,
-                                 impl_->buildPatternPaint(*fillTile, fillOpacity), shape.encoded,
-                                 shape.slot);
-        } else if (hasFill) {
-          const Impl::TextShape shape = impl_->textShape(textShapes, placed);
-          impl_->releaseGradientRamp(shape.gradientSlot);
-          impl_->emitSolidFill(placed, spanFill, FillRule::NonZero, shape.encoded, shape.slot);
-        }
-      }
+      (void)PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices, drawBitmaps,
+                                      drawPlaced);
     };
     // Paints one stroke shape: a joined stroke outline, its encoding and its residence.
     const auto drawStrokeShape = [&](const Path& stroked, const Impl::TextShape& shape) {
@@ -12136,12 +12157,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     };
 
     drawDecorations(kDecorationLinesBeneathText);
-
-    // Bitmap glyphs paint after the decorations beneath the run and before its outlines, as in
-    // `RendererTinySkia::drawText`.
-    if (!impl_->drawBitmapGlyphs(textEngine, text, runIndex, run, scale, runBitmapOnly)) {
-      return;
-    }
 
     PaintOrder spanPaintOrder;
     if (runIndex < text.spans.size()) {

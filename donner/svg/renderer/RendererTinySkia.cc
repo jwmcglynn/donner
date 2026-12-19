@@ -77,6 +77,13 @@ std::optional<int> CheckedPixelDimension(double logicalDimension, double deviceP
   return static_cast<int>(pixelDimension);
 }
 
+tiny_skia::Transform toTinyTransform(const Transform2d& targetFromSource) {
+  return tiny_skia::Transform::fromRow(
+      NarrowToFloat(targetFromSource.data[0]), NarrowToFloat(targetFromSource.data[1]),
+      NarrowToFloat(targetFromSource.data[2]), NarrowToFloat(targetFromSource.data[3]),
+      NarrowToFloat(targetFromSource.data[4]), NarrowToFloat(targetFromSource.data[5]));
+}
+
 #ifdef DONNER_TEXT_ENABLED
 std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
     const FontManager::GlyphOutlineComplexity& complexity, std::size_t expansion = 1u) {
@@ -303,6 +310,72 @@ std::optional<TextBackend::BitmapGlyph> AdmitTinyBitmapGlyph(
     drawBudget.reject();
   }
   return bitmap;
+}
+
+enum class TinyBitmapGlyphResult {
+  NoResource,
+  Prepared,
+  Aborted,
+};
+
+TinyBitmapGlyphResult PrepareTinyBitmapGlyph(
+    TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph, const GlyphFaceScale& face,
+    RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
+    std::optional<TextBackend::BitmapGlyph>& result) {
+  if (run.stretchedTextPath) {
+    return TinyBitmapGlyphResult::NoResource;
+  }
+  result = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, face.scale,
+                                materializationBudget, drawBudget);
+  if (drawBudget.rejected()) {
+    return TinyBitmapGlyphResult::Aborted;
+  }
+  return result ? TinyBitmapGlyphResult::Prepared : TinyBitmapGlyphResult::NoResource;
+}
+
+void FillTinyTextRun(tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_skia::Path> glyphs,
+                     const tiny_skia::Paint& paint, const tiny_skia::Transform& transform,
+                     const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget);
+
+template <typename MakeBitmapPaint>
+void PaintTinyTextRunWithBitmapGlyphs(
+    tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_skia::Path> paths,
+    std::span<const std::size_t> outlineGlyphIndices,
+    std::vector<std::optional<TextBackend::BitmapGlyph>>& bitmaps,
+    std::span<const TextGlyph> glyphs, const std::optional<tiny_skia::Paint>& fillPaint,
+    const tiny_skia::Transform& fillTransform, const tiny_skia::Mask* mask,
+    const RendererDrawBudget& drawBudget, double opacity, const Transform2d& deviceFromLocal,
+    MakeBitmapPaint&& makeBitmapPaint) {
+  const auto drawBitmapRange = [&](std::size_t first, std::size_t end) {
+    for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
+      auto& bitmap = bitmaps[glyphIndex];
+      if (!bitmap) {
+        continue;
+      }
+      const Transform2d deviceFromBitmap =
+          ComputeDeviceFromBitmapGlyph(glyphs[glyphIndex], *bitmap, deviceFromLocal);
+      auto maybePixmap = tiny_skia::Pixmap::fromVec(
+          std::move(bitmap->rgbaPixels), tiny_skia::IntSize(static_cast<uint32_t>(bitmap->width),
+                                                            static_cast<uint32_t>(bitmap->height)));
+      if (!maybePixmap) {
+        continue;
+      }
+      // Strikes use the same resampling choice as an ordinary image with `image-rendering: auto`.
+      tiny_skia::PixmapPaint paint = makeBitmapPaint();
+      paint.opacity = NarrowToFloat(opacity);
+      paint.blendMode = tiny_skia::BlendMode::SourceOver;
+      tiny_skia::Painter::drawPixmap(pixmap, 0, 0, maybePixmap->view(), paint,
+                                     toTinyTransform(deviceFromBitmap), mask);
+    }
+    return true;
+  };
+  const auto drawOutline = [&](std::size_t outline) {
+    if (fillPaint) {
+      FillTinyTextRun(pixmap, paths.subspan(outline, 1), *fillPaint, fillTransform, mask,
+                      drawBudget);
+    }
+  };
+  (void)PaintTextGlyphFillInOrder(glyphs.size(), outlineGlyphIndices, drawBitmapRange, drawOutline);
 }
 
 /**
@@ -614,13 +687,6 @@ tiny_skia::Color toTinyColor(const css::RGBA& rgba) {
 
 tiny_skia::Point toTinyPoint(const Vector2d& value) {
   return tiny_skia::Point::fromXY(NarrowToFloat(value.x), NarrowToFloat(value.y));
-}
-
-tiny_skia::Transform toTinyTransform(const Transform2d& transform) {
-  return tiny_skia::Transform::fromRow(
-      NarrowToFloat(transform.data[0]), NarrowToFloat(transform.data[1]),
-      NarrowToFloat(transform.data[2]), NarrowToFloat(transform.data[3]),
-      NarrowToFloat(transform.data[4]), NarrowToFloat(transform.data[5]));
 }
 
 std::optional<tiny_skia::Rect> toTinyRect(const Box2d& box) {
@@ -3775,7 +3841,11 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     drawDecorations(kDecorationLinesBeneathText);
 
-    for (const auto& glyph : run.glyphs) {
+    std::vector<std::optional<TextBackend::BitmapGlyph>> bitmapGlyphs(run.glyphs.size());
+    std::vector<std::size_t> outlineGlyphIndices;
+    outlineGlyphIndices.reserve(run.glyphs.size());
+    for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+      const TextGlyph& glyph = run.glyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
       if (glyph.glyphIndex == 0) {
         continue;  // .notdef glyph, skip.
@@ -3783,11 +3853,22 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
 
+      // A supported color glyph resource replaces the ordinary outline. Query and materialize it
+      // first even when the face also has CFF or glyf outlines (as sbix fonts normally do).
+      const TinyBitmapGlyphResult bitmapResult =
+          PrepareTinyBitmapGlyph(textEngine, run, glyph, face, *textMaterializationBudget_,
+                                 *drawBudget_, bitmapGlyphs[glyphIndex]);
+      if (bitmapResult == TinyBitmapGlyphResult::Aborted) {
+        return;
+      }
+      if (bitmapResult == TinyBitmapGlyphResult::Prepared) {
+        continue;
+      }
+
       // Placed outline in document space (outline -> stretch -> translate ->
       // rotate). Shared with RendererGeode via PlacedTextGeometry so the two
-      // backends cannot drift on placement. Empty for bitmap-only fonts
-      // / outline-less glyphs, which fall through to the bitmap branch below
-      // exactly as before.
+      // backends cannot drift on placement. Empty for bitmap-only fonts and
+      // outline-less glyphs.
       Path glyphPath;
       if (!face.bitmapOnly) {
         bool hasComplexity = false;
@@ -3804,42 +3885,6 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         }
       }
 
-      // For bitmap fonts (color emoji), extract and draw the bitmap directly.
-      if (glyphPath.empty()) {
-        auto bitmap = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, face.scale,
-                                           *textMaterializationBudget_, *drawBudget_);
-        if (drawBudget_->rejected()) {
-          return;
-        }
-        if (bitmap) {
-          // BitmapGlyph already contains premultiplied RGBA from the font decoder.
-          auto maybePixmap =
-              tiny_skia::Pixmap::fromVec(std::move(bitmap->rgbaPixels),
-                                         tiny_skia::IntSize(static_cast<uint32_t>(bitmap->width),
-                                                            static_cast<uint32_t>(bitmap->height)));
-          if (!maybePixmap.has_value()) {
-            continue;
-          }
-
-          const Transform2d deviceFromBitmap =
-              ComputeDeviceFromBitmapGlyph(glyph, *bitmap, deviceFromLocalTransform_);
-          // No specification governs resampling a glyph strike: `image-rendering` applies to
-          // images, not glyphs. Strikes use the kernel of an `<image>` with the default
-          // `image-rendering: auto`, a fixed choice that keeps glyphs independent of an image
-          // property they may inherit; it also matches resvg's color emoji renders.
-          tiny_skia::PixmapPaint paint = makePixmapPaint(
-              currentPixmap(), FilterQualityForImageRendering(ImageRendering::Auto));
-          paint.opacity = NarrowToFloat(spanOpacity);
-          paint.blendMode = tiny_skia::BlendMode::SourceOver;
-
-          const tiny_skia::Mask* mask = currentClipCoverage();
-          auto pixmapView = currentPixmapView();
-          tiny_skia::Painter::drawPixmap(pixmapView, 0, 0, maybePixmap->view(), paint,
-                                         toTinyTransform(deviceFromBitmap), mask);
-          continue;
-        }
-      }
-
       if (glyphPath.empty()) {
         continue;
       }
@@ -3848,6 +3893,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       // in by placedGlyphOutline); the renderer's current transform maps it to
       // device space below. Collected for the ordered fill/stroke passes after the loop.
       runGlyphPaths.add(glyphPath);
+      outlineGlyphIndices.push_back(glyphIndex);
     }
 
     // Honor `paint-order`: paint the whole run's fill and stroke in the resolved order
@@ -3855,11 +3901,13 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     // glyph by glyph; the stroke is painted per text chunk, below.
     auto pixmapView = currentPixmapView();
     const auto drawRunFill = [&]() {
-      if (!spanFillPaint) {
-        return;
-      }
-      FillTinyTextRun(pixmapView, runGlyphPaths.fill(), *spanFillPaint,
-                      toTinyTransform(deviceFromLocalTransform_), mask, *drawBudget_);
+      PaintTinyTextRunWithBitmapGlyphs(
+          pixmapView, runGlyphPaths.fill(), outlineGlyphIndices, bitmapGlyphs, run.glyphs,
+          spanFillPaint, toTinyTransform(deviceFromLocalTransform_), mask, *drawBudget_,
+          spanOpacity, deviceFromLocalTransform_, [&] {
+            return makePixmapPaint(currentPixmap(),
+                                   FilterQualityForImageRendering(ImageRendering::Auto));
+          });
     };
     const auto drawRunStroke = [&]() {
       if (!spanStrokePaint) {

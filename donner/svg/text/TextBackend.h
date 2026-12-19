@@ -48,7 +48,7 @@ struct SubSuperMetrics {
  * and font metrics.
  *
  * Implementations:
- * - TextBackendSimple: stb_truetype (no GSUB/GPOS beyond native small caps, no bitmap glyphs)
+ * - TextBackendSimple: stb_truetype (no GSUB/GPOS beyond native small caps; trusted sbix PNGs)
  * - TextBackendFull: HarfBuzz + FreeType (full OpenType shaping)
  */
 class TextBackend {
@@ -133,7 +133,7 @@ public:
 
   // ── Bitmap glyphs (optional) ──────────────────────────────────
 
-  /// Bitmap glyph data from color fonts (CBDT/CBLC).
+  /// Bitmap glyph data from supported color-font strikes (sbix or CBDT/CBLC).
   struct BitmapGlyph {
     std::vector<uint8_t> rgbaPixels;  ///< RGBA pixel data (premultiplied alpha).
     int width = 0;                    ///< Bitmap width in pixels.
@@ -186,8 +186,9 @@ public:
     return std::nullopt;
   }
 
-  /// Extract a bitmap glyph (CBDT/CBLC color emoji). Returns std::nullopt if
-  /// the glyph is not a bitmap. Simple backends always return std::nullopt.
+  /// Extract a bitmap glyph from a supported embedded strike. Both backends decode the bounded
+  /// trusted sbix PNG subset; the full backend also decodes CBDT/CBLC through FreeType.
+  /// Returns std::nullopt when no supported bitmap replaces the scalable outline.
   virtual std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
                                                  float scale) const = 0;
 

@@ -186,6 +186,28 @@ public:
       FontHandle font, int glyphIndex, float scale, const TextBackend::BitmapGlyphMetrics& admitted,
       std::size_t maximumRgbaBytes) const;
 
+  /// Actual result of an attempted bounded bitmap decode.
+  enum class BitmapGlyphDecodeResult {
+    Unavailable,  ///< Exact metadata produced no pixels; scalable geometry remains eligible.
+    Decoded,      ///< Exact metadata produced the admitted bitmap pixels.
+  };
+
+  /// Record an actual bounded bitmap decode result for geometry selection.
+  /// @param metrics Exact metadata revalidated by the attempted decode.
+  /// @param result Whether the decoder produced the admitted pixels.
+  void recordBitmapGlyphDecodeResult(const TextBackend::BitmapGlyphMetrics& metrics,
+                                     BitmapGlyphDecodeResult result);
+
+  /// Return the latest actual decode result for exact metadata, if one was attempted.
+  /// @param metrics Exact bitmap metadata to look up.
+  /// @return Latest decoder result, or no value before an actual bounded decode.
+  std::optional<BitmapGlyphDecodeResult> bitmapGlyphDecodeResult(
+      const TextBackend::BitmapGlyphMetrics& metrics) const;
+
+  /// Return the monotonic revision of recorded bitmap decode outcomes.
+  /// @return Document-local decode outcome revision.
+  std::uint64_t bitmapGlyphDecodeRevision() const;
+
   /// Measure the `ch` unit in ems for the given font-family cascade.
   std::optional<double> measureChUnitInEm(std::span<const RcString> fontFamilies,
                                           Entity geometryOwner = entt::null);

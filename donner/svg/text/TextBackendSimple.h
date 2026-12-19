@@ -14,8 +14,8 @@ namespace donner::svg {
  * stb_truetype-based font backend.
  *
  * Provides font metrics, glyph outlines, and table-derived data using stb_truetype.
- * No GSUB/GPOS shaping beyond native small caps (the face's `smcp` single substitutions), no
- * bitmap glyph support, no cursive script detection.
+ * Supports native small caps through single substitutions and bounded PNG strikes from
+ * trusted sbix tables. General shaping and cursive script detection require the full backend.
  */
 class TextBackendSimple final : public TextBackend {
 public:
@@ -41,6 +41,11 @@ public:
                                  const ShapingContext* context) const override;
   std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
                                          float scale) const override;
+  std::optional<BitmapGlyphMetrics> bitmapGlyphMetrics(FontHandle font, int glyphIndex,
+                                                       float scale) const override;
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex, float scale,
+                                         const BitmapGlyphMetrics& admitted,
+                                         std::size_t maximumRgbaBytes) const override;
   ShapedRun shapeRun(FontHandle font, float fontSizePx, std::string_view spanText,
                      size_t byteOffset, size_t byteLength, bool isVertical, FontVariant fontVariant,
                      bool forceLogicalOrder) const override;
