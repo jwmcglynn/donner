@@ -1,4 +1,5 @@
 load("//build_defs:rules.bzl", "ci_darwin_targets", "ci_platform_data", "wasm_ci_test")
+load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("@aspect_rules_js//js:defs.bzl", "js_run_binary")
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
@@ -917,5 +918,78 @@ editor_wasm_geode_transitioned_target(
         ),
     ]
 ]
+
+# Donner-only scheduler workloads in the editor's actual threaded Wasm configuration. This module
+# and package are perf-test inputs only; neither is reachable from the shipped editor.
+cc_binary(
+    name = "scheduler_perf_module",
+    testonly = True,
+    srcs = ["SchedulerPerf.cc"],
+    copts = ["-pthread"],
+    linkopts = [
+        "-pthread",
+        "-sALLOW_MEMORY_GROWTH=0",
+        # Bounded test heap: W2 retains two 8 MiB vectors beside the runtime and worker stacks.
+        "-sINITIAL_MEMORY=67108864",
+        "-sPROXY_TO_PTHREAD",
+        "-sEXIT_RUNTIME=1",
+        "-sENVIRONMENT=web,worker",
+        # The application pthread and the editor scheduler's two workers.
+        "-sPTHREAD_POOL_SIZE=3",
+        # Match the shipped editor's application-pthread stack; scheduler workers request 512 KiB.
+        "-sSTACK_SIZE=1048576",
+    ],
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
+    deps = [
+        ":editor_task_scheduler",
+        "//donner/base:stall_guard",
+        "//donner/base/tasks:task_scheduler",
+        "//donner/benchmarks/tasks:peer_workloads",
+    ],
+)
+
+wasm_cc_binary(
+    name = "_scheduler_perf_module_wasm",
+    testonly = True,
+    cc_target = ":scheduler_perf_module",
+    outputs = [
+        "scheduler_perf_module.js",
+        "scheduler_perf_module.wasm",
+    ],
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    target_compatible_with = _EDITOR_WASM_COMPATIBLE_WITH,
+)
+
+editor_wasm_geode_transitioned_target(
+    name = "_scheduler_perf_module",
+    testonly = True,
+    dep = ":_scheduler_perf_module_wasm",
+    visibility = ["//visibility:private"],
+)
+
+web_package(
+    name = "scheduler_perf_web_package",
+    testonly = True,
+    srcs = ["scheduler-perf.html"],
+    wasm_deps = [":_scheduler_perf_module"],
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
+)
+
+configured_dependency_audit_test(
+    name = "scheduler_perf_not_shipped_test",
+    forbidden = [
+        "//donner/editor/wasm:scheduler_perf_module",
+        "//donner/benchmarks/tasks:peer_workloads",
+    ],
+    required = ["//donner/editor/wasm:_editor_wasm_binary"],
+    target = ":_wasm_web_package_for_serve",
+)
 
 ci_darwin_targets()

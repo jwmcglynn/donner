@@ -168,9 +168,12 @@ class OtherRulesTest(unittest.TestCase):
     def test_w6_against_the_serial_loop(self):
         # Each value meets its own margin and would fail the other's.
         verdicts = report.against_serial("W6_loop/*/threads:1/body_ns:25/grain:256", {
-            "serial": _s(100), "donner_zero_workers": _s(103), "donner_one_worker": _s(108)})
+            "serial": _s(100), "donner_zero_workers": _s(103),
+            "donner_compiled_out": _s(101), "donner_one_worker": _s(108)})
         self.assertEqual([(v.rule, v.meets) for v in verdicts],
-                         [("W6 donner_zero_workers", False), ("W6 donner_one_worker", True)])
+                         [("W6 donner_zero_workers", False),
+                          ("W6 donner_compiled_out", True),
+                          ("W6 donner_one_worker", True)])
 
     def test_scaling_efficiency_within_ten_points(self):
         self.assertAlmostEqual(report.efficiency(800, 125, 8), 0.8)
@@ -264,9 +267,10 @@ class VerdictsForTest(unittest.TestCase):
         self.assertFalse(verdicts[1].needs_confirmation)
         w6 = "W6_loop/%s/body_ns:25/grain:256/real_time"
         results = _results({w6 % p: [{"real_time": 100}] for p in
-                            ("serial", "donner_zero_workers", "donner_one_worker")})
+                            ("serial", "donner_zero_workers", "donner_compiled_out",
+                             "donner_one_worker")})
         self.assertEqual(len(driver.verdicts_for("W6_loop/*/threads:1/body_ns:25/grain:256",
-                                                 list(results), results, False)), 2)
+                                                 list(results), results, False)), 3)
 
     def test_other_thread_counts_get_no_verdict(self):
         w1 = "W1_spawn_join/%s/threads:4/k:64/real_time"

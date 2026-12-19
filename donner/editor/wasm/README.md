@@ -81,3 +81,33 @@ falls back to verified fetch, storage denial falls back to the current session, 
 miss reports unavailability. The package integrity gate checks every declared digest and rejects
 font or SVG payloads linked into the actual shipping module. The dependency audit also rejects
 native catalog payloads, TinySkia and ReproFile infrastructure in the Wasm runtime graph.
+
+## Scheduler performance workloads
+
+Three test-only targets build one standalone threaded module with
+`EditorWasmTaskSchedulerOptions()` and run Design 0073 workloads in a headless Chromium page served
+with COOP and COEP. `//donner/editor/wasm/tests:scheduler_wasm_perf_test` covers W1, W2 and W8;
+`scheduler_wasm_perf_w5_external_test` and `scheduler_wasm_perf_w5_local_test` each cover one W5
+wake origin in a fresh browser process. They are tagged `perf`, so the scheduled Perf lane runs them
+outside correctness CI. Their web package contains only the benchmark module and is not a dependency
+or asset of `wasm_web_package`. The standalone module has a fixed 64 MiB test heap, enough for W2's
+two 8 MiB result vectors, its runtime and its editor-sized worker stacks; it does not change the
+shipping editor's fixed-memory budget.
+
+The browser target checks isolation, the actual two-worker roster, workload completeness and each
+workload's serial result. It does not compare any duration, throughput or latency with a ceiling.
+Measured JSON is printed and attached as `scheduler-wasm-perf-<phase>.json`; run all three targets
+to obtain the complete browser matrix. Each W5 phase uses the design's 100 warm-up and 10,000
+measured samples and emits a progress record every 1,000 samples. Browser process CPU accounting is
+unavailable and is recorded as null rather than estimated. W1, W2 and W8 take 15 samples inside one
+standalone module; these browser numbers are informational and are not the native driver's
+fresh-process acceptance data.
+
+A single empty task or join often finishes within one browser clock tick. Each W1 spawn
+sample therefore times 4,096 tasks in independent groups of the specified size, including
+the wait at the end of every group. Each W1 join sample times 256 joins. The report divides
+elapsed time by the number of tasks or joins before reporting the per-operation distribution.
+
+Native W6 uses `//donner/benchmarks/tasks:task_scheduler_peer_bench_no_threads`. Supply that target's
+executable to `//donner/benchmarks/tasks:run_peer_bench` exactly as for the ordinary benchmark; its
+`donner_compiled_out` rows and serial rows are parsed by the same report code.

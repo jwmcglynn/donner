@@ -24,6 +24,10 @@ REVIEWED_EXCLUSIVE = {
     ("donner/benchmarks/BUILD.bazel", "dom_lifetime_perf_capture"),
     ("third_party/tiny-skia-cpp/tests/benchmarks/BUILD.bazel", "filter_perf_regression_test"),
     ("third_party/tiny-skia-cpp/tests/benchmarks/BUILD.bazel", "render_perf_regression_test"),
+    # Measuring wake latency from idle requires a quiet machine. Manual browser benchmark only.
+    ("donner/editor/wasm/tests/BUILD.bazel", "scheduler_wasm_perf_test"),
+    ("donner/editor/wasm/tests/BUILD.bazel", "scheduler_wasm_perf_w5_external_test"),
+    ("donner/editor/wasm/tests/BUILD.bazel", "scheduler_wasm_perf_w5_local_test"),
     # Headful browser latency measurements, one generated test per Playwright project; the check
     # sees the literal prefix of their generated names. Manual and Perf-only.
     ("donner/editor/wasm/tests/BUILD.bazel", "browser_responsiveness_perf_test_"),
