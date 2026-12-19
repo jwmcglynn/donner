@@ -311,6 +311,9 @@ build:ci-macos --host_action_env=PATH=/opt/homebrew/opt/llvm@19/bin:/opt/homebre
 # HOME set: to a writable directory private to that test. Declared on `build` so the build and
 # test commands keep one analysis cache (see the --test_env note below).
 build:ci-macos --test_env=HOME=
+# Browser reference tests use the VM pixel set unless a lane-specific config below names a
+# different execution platform. Plain developer tests do not use --config=ci-macos.
+test:ci-macos --test_env=DONNER_CI_MACOS_LANE=macos-ci
 # Up to four GPU-opening tests at a time on the main.yml macOS lanes (owner decision, 2026-11-14).
 # One unit per machine exists because a hardware adapter is process-global and one device loss
 # could cascade into other GPU tests; four accept that risk on macOS CI to shorten the GPU part

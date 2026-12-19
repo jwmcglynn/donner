@@ -91,6 +91,9 @@ RUNNER_INDEPENDENT_INHERITED = {
 # test setup (tools/test/test-setup.sh) replaces a HOME that is not an absolute path with the
 # test's own TEST_TMPDIR, so each test runs with a writable, private home.
 CI_MACOS_HOME = "--test_env=HOME="
+# The default macOS CI browser-reference platform. Per-lane values below override it later on the
+# command line, while a direct developer test carries neither this value nor a lane name.
+CI_MACOS_LANE = "--test_env=DONNER_CI_MACOS_LANE=macos-ci"
 # --config=ci-macos also lets every main.yml macOS lane run up to four GPU-opening tests at a time
 # (//build_defs:geode_test_scheduling_tests holds the reviewed reason). It replaces the
 # unconditional local_gpu=1 for that key only and changes no action key.
@@ -280,9 +283,13 @@ def _test_list_problems(name, commands, configs):
     problems = _flag_list_problems(name, lists, TEST_ONLY_FLAG, "test-only")
     tests = [command for _, command in commands
              if [match.group(1) for match in BAZEL_INVOCATION.finditer(command)] == ["test"]]
-    if not tests or any(LANE_TEST_ENV[name] not in _expanded_words("test", command.split(), configs)
-                        for command in tests):
+    expanded_tests = [_expanded_words("test", command.split(), configs) for command in tests]
+    if not tests or any(LANE_TEST_ENV[name] not in words for words in expanded_tests):
         problems.append("%s does not name its lane with %s" % (name, LANE_TEST_ENV[name]))
+    prefix = "--test_env=DONNER_CI_MACOS_LANE="
+    lane_flags = ([flag for flag in words if flag.startswith(prefix)] for words in expanded_tests)
+    if any(not flags or flags[-1] != LANE_TEST_ENV[name] for flags in lane_flags):
+        problems.append("%s does not override the default macOS CI lane" % name)
     return problems
 
 
@@ -329,16 +336,18 @@ def _refresh_problems(name, commands, by_step):
 
 
 def _bazelrc_problems(bazelrc):
-    """Problems of the ci-macos config, which must pin one PATH for actions and tools and give
-    tests a HOME that does not depend on the runner."""
+    """Problems of ci-macos, which pins action paths and stable test environment defaults."""
     rc = [line.split(None, 1)[1] for line in bazelrc.splitlines()
           if re.match(r"^(?:build|common|test):ci-macos\s", line)]
     problems = []
     if rc.count(CI_MACOS_HOME) != 1:
         problems.append("--config=ci-macos must set %s exactly once" % CI_MACOS_HOME)
+    if rc.count(CI_MACOS_LANE) != 1:
+        problems.append("--config=ci-macos must set %s exactly once" % CI_MACOS_LANE)
     if rc.count(MACOS_CI_LOCAL_GPU) != 1:
         problems.append("--config=ci-macos must set %s exactly once" % MACOS_CI_LOCAL_GPU)
-    rc = [line for line in rc if line not in (CI_MACOS_HOME, MACOS_CI_LOCAL_GPU)]
+    rc = [line for line in rc
+          if line not in (CI_MACOS_HOME, CI_MACOS_LANE, MACOS_CI_LOCAL_GPU)]
     paths = [re.fullmatch(r"--(action_env|host_action_env)=PATH=(\S+)", line) for line in rc]
     if (len(rc) != 2 or not all(paths) or
             {match.group(1) for match in paths} != {"action_env", "host_action_env"} or
@@ -804,6 +813,13 @@ class MacosCacheKeyParityTest(unittest.TestCase):
                 "build:ci-macos %s\n" % CI_MACOS_HOME,
                 "build:ci-macos %s/Users/runner\n" % CI_MACOS_HOME, 1), None,
                 "must set %s exactly once" % CI_MACOS_HOME),
+            "ci-macos stops naming its default test lane": (None, self.bazelrc.replace(
+                "test:ci-macos %s\n" % CI_MACOS_LANE, "", 1), None,
+                "must set %s exactly once" % CI_MACOS_LANE),
+            "ci-macos changes its default test lane": (None, self.bazelrc.replace(
+                "test:ci-macos %s\n" % CI_MACOS_LANE,
+                "test:ci-macos --test_env=DONNER_CI_MACOS_LANE=desktop\n", 1), None,
+                "must set %s exactly once" % CI_MACOS_LANE),
             "a step drops the lane flags": (
                 None, None, lane(HOSTED, lane_view.replacing(lanes.MACOS_BUILD[-1]), "test"),
                 "runs Bazel without"),
