@@ -71,14 +71,17 @@ uses the same property metadata and source-derived custom names. See
 
 ### Parallel cascade
 
-Large eligible passes use `StyleSystem::PreparedBatch` and `StylePassScheduler`. Workers read a
-const registry, own budget shares, warning buffers, ancestor filters and matched-style caches, and
-write only preallocated result slots. The document owner publishes parents and commits results in
+The public `svg::Renderer` supplies the default task scheduler unless its options request serial
+preparation. A backend constructed directly uses only a scheduler supplied by its caller. Large
+eligible passes use `StyleSystem::PreparedBatch` and `StylePassScheduler`. Workers read a const
+registry, own budget shares, warning buffers, ancestor filters and matched-style caches, and write
+only preallocated result slots. The document owner publishes parents and commits results in
 document order. Unsupported inputs, budget pressure or insufficient work fall back to the serial
-path. Native Linux and Apple admission requires 64 KiB of live client-stack headroom above the
-scheduler's separate 32 KiB reporting reserve; it does not allocate a fixed 64 KiB stack. Other
-platforms remain serial for this path. See \ref Multithreading "Multithreading" for document
-access and registry ownership outside the style pass.
+path. Compiling threading out also makes every option serial. Native Linux and Apple admission
+requires 64 KiB of live client-stack headroom above the scheduler's separate 32 KiB reporting
+reserve. It does not allocate a fixed 64 KiB stack. Other platforms remain serial for this path.
+See \ref Multithreading "Multithreading" for document access and registry ownership outside the
+style pass.
 
 ## Public API and Ownership
 
@@ -136,8 +139,10 @@ and benchmarks compare work as well as values. Avoiding constant overhead on ord
 that do not use custom properties or layers remains an accepted optimization area; changes must
 preserve imports, inheritance, cache identity, mutation invalidation and every resource limit.
 
-Each shipped editor Wasm runtime is limited to 11,274,000 raw bytes and 3,550,000 gzip bytes by
-`//donner/editor/wasm:wasm_geode_package_size_tests`.
+The checked-in editor package gate carries separate raw, gzip and largest-function limits for the
+primary JSPI and Asyncify runtimes, plus shared JavaScript, data-segment, single-runtime and full
+deployment limits. `//donner/editor/wasm:wasm_geode_package_size_tests` enforces the values in its
+BUILD target, and `//tools:ci_runtime_workflow_tests` keeps the workflow policy mirror synchronized.
 
 ## Testing and Validation
 
@@ -147,18 +152,30 @@ The main verification targets are:
   substitution.
 - `//donner/css/parser:parser_tests` and `//donner/css/parser:stylesheet_parser_fuzzer` for
   stylesheet, import and layer grammar.
-- `//donner/svg/components/style:style_system_tests` and `style_cascade_feature_tests` for the SVG
-  cascade, inheritance, custom properties, layers and resource accounting.
+- `//donner/svg/components/style:style_system_tests` and
+  `//donner/svg/components/style:style_cascade_feature_tests` for the SVG cascade, inheritance,
+  custom properties, layers and resource accounting.
 - `//donner/svg/components/style:style_parallel_tests` and
-  `ci_tsan_style_parallel_tests` for serial equivalence, publication order and races.
+  `//donner/svg/components/style:ci_tsan_style_parallel_tests` for serial equivalence, publication
+  order and races.
 - `//donner/svg/renderer/tests:style_index_differential_tests` for indexed/unindexed, filtered and
   fresh-cascade equivalence across the style-edit corpora.
-- `//donner/benchmarks:css_cascade_perf_tests` for stable cascade counters and performance
-  reporting.
+- `//donner/svg/renderer/tests:resvg_test_suite` for computed-style and rendering conformance.
+- `//donner/benchmarks:css_cascade_perf_tests_correctness` for stable cascade counters and
+  `//donner/benchmarks:css_cascade_perf_tests_wallclock` for manual performance reporting.
 - `//donner/editor/wasm:wasm_geode_package_size_tests` for browser payload and structural limits.
 
 Add conformance cases at the lowest layer that owns the guarantee, and add an SVG computed-style
 companion when token substitution alone does not prove inheritance or neighboring declarations.
+
+Reproduce the logical-work and timing evidence from the repository root.
+
+```sh
+bazel test -c opt //donner/benchmarks:css_cascade_perf_tests_correctness \
+    //donner/benchmarks:css_cascade_perf_tests_wallclock --test_output=all
+bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=all
+bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edits
+```
 
 ## Current Limitations
 
