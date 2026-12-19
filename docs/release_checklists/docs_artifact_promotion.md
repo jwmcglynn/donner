@@ -44,13 +44,16 @@ An accepted index update whose response was lost is recognized only as the exact
 of the expected snapshot. Verified terminal `unchanged` or `restored` outcomes clear pending state.
 If a failed or cancelled automatic publisher leaves `pending` recorded while the verified prior
 composition remains live, the next serialized publisher clears `pending` only when the retained
-`docs-automatic-evidence-<attempt>` artifact from the latest completed attempt proves either a
-pre-deployment failure (verified `preflight.json` with neither `candidate-deployment.json` nor
-`result.json`) or a terminal failed Pages status on the recorded non-SHA `deployment_id`. An
-unknown request outcome, an in-flight or succeeded Pages deployment, or a pending candidate that is
-not verified live still stops mutation; the prior site being visible alone does not prove that a
-delayed Pages request cannot cut over. Manual promotion and rollback wait for unfinished automatic
-publication to be reconciled.
+`docs-automatic-evidence-<attempt>` artifacts for every completed attempt prove either a positive
+`pre-post` stage recorded after the pending snapshot commit but before request intent, or a terminal
+failed Pages status on a bound non-SHA `deployment_id`. The publisher durably records request intent
+immediately before the Pages POST. Missing legacy receipts or stage records, an intent without a
+bound response, a SHA-shaped handle, and missing attempt evidence are unknown outcomes, never proof
+that no request was made. Failed Actions environment deployments do not establish Pages status.
+An in-flight or succeeded Pages deployment, or a pending candidate that is not verified live, also
+stops mutation; the prior site being visible alone does not prove that a delayed Pages request
+cannot cut over. Manual promotion and rollback wait for unfinished automatic publication to be
+reconciled.
 
 API refusals report the method, endpoint without query parameters, HTTP status and bounded error
 details. Credential values are redacted and control characters escaped. A timeout is reported as
@@ -222,8 +225,11 @@ Pages may reuse that SHA as a deployment ID across artifact uploads, so a termin
 SHA-addressed status cannot prove that the latest artifact request has stopped. If publication
 fails with such an ID, the job records `recovery-required` and does not automatically request a
 rollback. Preserve the candidate, prior archive and receipts; confirm the current request is no
-longer in flight before selecting a controlled recovery. Full live-content checks still gate
-successful publication. Automatic restoration is limited to an unambiguous deployment identity.
+longer in flight using Pages-side evidence before selecting a controlled recovery. Workflow
+conclusion, environment-deployment failure, elapsed time and an unchanged prior marker are not that
+evidence. Full live-content checks still gate successful publication. Automatic restoration is
+limited to an unambiguous deployment identity; an exact live candidate may instead be adopted
+without another Pages request after its retained composition and source proofs are re-verified.
 
 Live verification checks the composition marker, version manifest, root and per-version indexes,
 source markers and selector assets. After Pages reports success, promotion, rollback and recovery
