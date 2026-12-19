@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 239 files listed in resvg-v0.50.0.sha256 (175 PNGs, each 300x300, and 64 SVGs) are
+The 245 files listed in resvg-v0.50.0.sha256 (178 PNGs, each 300x300, and 67 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -133,15 +133,12 @@ not collide with the full fonts/NotoColorEmoji.ttf used by the three text/text e
   fonts/case-scoped/text/color-font/cbdt/NotoColorEmojiCBDT-LICENSE_APACHE.txt
   SHA256: 43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1
 
-Two more 300x300 PNGs are byte-identical to crates/resvg/tests/<path> at the resvg v0.49.0
+One more 300x300 PNG is byte-identical to crates/resvg/tests/<path> at the resvg v0.49.0
 release tag (revision 66ee0dc7d787d7e0b0ab3085b7849f78838cf2ba), under the same license, and
-their vendored SVGs are byte-identical to that release's. resvg v0.50.0 renders both PNGs
-differently and edits with-invalid-path-and-xlink-href.svg.
+its vendored SVG is byte-identical to that release's. resvg v0.50.0 renders the PNG differently.
 
   tests/painting/context/with-pattern-objectBoundingBox-in-use.png
   SHA256: 4a5881e3a93cbf9a40603630990de91e317183129e81f2ad3d69e544f336ab8d
-  tests/text/textPath/with-invalid-path-and-xlink-href.png
-  SHA256: afd5561d73d9239ea9f30d279fea63c78a175830608854cd4c101237fee553d3
 
 The other 12 references that differ from the snapshot's are renders made for this repository
 with the resvg v0.49.0 release CLI at 500x500 or 800x800, each recorded above or below with
@@ -171,16 +168,9 @@ SVG is upstream's; its PNG is the snapshot's, renamed.
 
   tests/filters/filter-functions/drop-shadow-function-comma-separated.svg
 
-resvg v0.50.0 also edits the SVGs of four more vendored tests. Each edit is correct, but the
-row does not compare at default settings against the release's reference, so the vendored SVG
-and PNG deliberately stay as they are until the cause is known.
+One more vendored test has a changed SVG in the release. The earlier pair stays in place
+pending verification of the vertical glyph offset.
 
-  tests/text/textPath/with-path-and-xlink-href.svg and with-invalid-path-and-xlink-href.svg:
-    make `xlink:href` resolvable, so `path` precedence and the fallback to `href` are tested;
-    glyph-edge differences along the run (#2601).
-  tests/text/textPath/dy-with-tiny-coordinates.svg: changes only a link in its description;
-    against the release's reference only the CPU full text lane fails (102 pixels; Geode full
-    shaping passes at 69) (#2601).
   tests/text/writing-mode/japanese-with-tb.svg: quotes `'Mplus 1p'`; the release's reference
     keeps the upright glyph offset that the row's golden records as a reference disagreement.
 
@@ -198,11 +188,6 @@ ascent/descent midpoint.
   tests/text/writing-mode/tb-with-dx-on-second-tspan.png
   tests/text/writing-mode/tb-with-dx-on-tspan.png
   tests/text/writing-mode/tb-with-dy-on-second-tspan.png
-
-The relative xlink:href names an external document. It stays unresolved after the invalid
-path attribute is ignored, so the reference draws the guide path and frame.
-
-  tests/text/textPath/with-invalid-path-and-xlink-href.png
 
 Both the SVG and the PNG of these tests are upstream's, which quote their `'Mplus 1p'`
 font-family. The snapshot's SVGs leave it unquoted, which is not a valid family name, and its

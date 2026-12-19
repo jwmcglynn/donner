@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <source_location>
 #include <sstream>
@@ -3275,6 +3277,129 @@ TEST(RendererPublicApiTest, TextPathStretchOnStraightPathsMatchesOrdinaryRotated
 
   compare("M80 24V144", "x='80' y='24' rotate='90'", "textpath-stretch-vertical");
   compare("M24 24L136 136", "x='24' y='24' rotate='45'", "textpath-stretch-diagonal");
+}
+
+TEST(RendererPublicApiTest, TextPathInlinePrecedenceAndInvalidFallbackHaveCanonicalPlacement) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Result {
+    RendererBitmap bitmap;
+    std::vector<Vector2d> starts;
+    std::vector<Vector2d> ends;
+    std::vector<double> rotations;
+  };
+  const auto render = [](bool inlineWins) {
+    constexpr std::string_view kCurve = "M20 100 C35 135 85 135 100 100 C115 65 165 65 180 100";
+    const std::string path = inlineWins ? std::string(kCurve) : "Invalid path";
+    const std::string transform =
+        inlineWins ? " transform='translate(100 100) rotate(90) translate(-100 -100)'" : "";
+    SVGDocument document = ParseDocument(
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+        "width='200' height='200' viewBox='0 0 200 200'>"
+        "<defs><path id='hrefPath' d='" +
+        std::string(kCurve) + "'" + transform + "/></defs><path d='" + std::string(kCurve) +
+        "' fill='none' stroke='gray'/><text id='text1' font-family='Noto Sans' font-size='21'>"
+        "<textPath path='" +
+        path + "' xlink:href='#hrefPath'>Text along a svg path</textPath></text></svg>");
+    const auto fontPath =
+        Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf");
+    std::ifstream file(fontPath, std::ios::binary);
+    auto bytes = std::make_shared<const std::vector<uint8_t>>(std::istreambuf_iterator<char>(file),
+                                                              std::istreambuf_iterator<char>());
+    EXPECT_THAT(*bytes, testing::Not(testing::IsEmpty()));
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = bytes;
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = "Noto Sans";
+    face.sources.push_back(std::move(source));
+    auto& registry = document.registry();
+    auto& fonts = registry.ctx().emplace<FontManager>(registry);
+    fonts.addFontFace(face);
+    const FontHandle handle = fonts.findFont("Noto Sans");
+    EXPECT_THAT(handle, testing::Ne(FontHandle()));
+    if (handle != FontHandle()) {
+      EXPECT_THAT(fonts.fontData(handle), testing::ElementsAreArray(*bytes));
+    }
+    Result result{.bitmap = RenderPublicDocument(document)};
+    const auto element = document.querySelector("#text1");
+    EXPECT_THAT(element, testing::Optional(_));
+    if (!element) {
+      return result;
+    }
+    const SVGTextElement text = element->cast<SVGTextElement>();
+    const long characters = text.getNumberOfChars();
+    EXPECT_THAT(characters, testing::Gt(0));
+    for (long index = 0; index < characters; ++index) {
+      const std::size_t character = static_cast<std::size_t>(index);
+      result.starts.push_back(text.getStartPositionOfChar(character));
+      result.ends.push_back(text.getEndPositionOfChar(character));
+      result.rotations.push_back(text.getRotationOfChar(character));
+    }
+    return result;
+  };
+
+  const Result precedence = render(/*inlineWins=*/true);
+  const Result fallback = render(/*inlineWins=*/false);
+  // hb-shape on the supplied Noto Sans Regular face, in design units (1000 per em).
+  constexpr std::array<int, 21> kAdvances = {486, 544, 529, 361, 260, 561, 258, 605, 618, 615, 260,
+                                             561, 260, 479, 508, 615, 260, 615, 561, 361, 618};
+  ASSERT_THAT(precedence.starts, testing::SizeIs(kAdvances.size()));
+
+  // Both cubics have identical speed. Integrate the derivative using Simpson's rule and
+  // invert that integral by bisection, without using the renderer's path measurements.
+  const auto distance = [](double end) {
+    constexpr int kIntervals = 128;
+    const double step = end / kIntervals;
+    double sum = 0;
+    for (int i = 0; i <= kIntervals; ++i) {
+      const double t = i * step;
+      const double dx = 45.0 + 210.0 * t * (1.0 - t);
+      const double dy = 105.0 * (1.0 - 2.0 * t);
+      const int weight = (i == 0 || i == kIntervals) ? 1 : (i % 2 ? 4 : 2);
+      sum += weight * std::hypot(dx, dy);
+    }
+    return sum * step / 3.0;
+  };
+  const double halfLength = distance(1.0);
+  double cursor = 0.0;
+  for (std::size_t i = 0; i < kAdvances.size(); ++i) {
+    SCOPED_TRACE(i);
+    // The basic shaper applies each pair adjustment before the next glyph. The full
+    // shaper folds it into the first glyph's advance. Only Te and ex have adjustments.
+    const double advance = kAdvances[i] * 21.0 / 1000.0;
+    const int pair = IsFullTextBuiltIn() ? 0 : (i == 0 ? 70 : (i == 1 ? 20 : 0));
+    const double center = cursor + 0.5 * (advance + pair * 21.0 / 1000.0);
+    cursor += advance;
+    const bool second = center >= halfLength;
+    const double localDistance = second ? center - halfLength : center;
+    double lo = 0.0;
+    double hi = 1.0;
+    for (int j = 0; j < 40; ++j) {
+      const double t = (lo + hi) * 0.5;
+      if (distance(t) < localDistance) {
+        lo = t;
+      } else {
+        hi = t;
+      }
+    }
+    const double t = (lo + hi) * 0.5;
+    const double x = (second ? 100.0 : 20.0) + t * (45.0 + t * (105.0 - 70.0 * t));
+    const double height = second ? -105.0 : 105.0;
+    const double y = 100.0 + height * t * (1.0 - t);
+    const double dx = 45.0 + 210.0 * t * (1.0 - t);
+    const double dy = height * (1.0 - 2.0 * t);
+    const Vector2d mid = (precedence.starts[i] + precedence.ends[i]) * 0.5;
+    EXPECT_NEAR(mid.x, x, 0.001);
+    EXPECT_NEAR(mid.y, y, 0.001);
+    EXPECT_NEAR(precedence.rotations[i], std::atan2(dy, dx) * 180.0 / std::numbers::pi, 0.001);
+  }
+  EXPECT_THAT(precedence.starts, testing::Eq(fallback.starts));
+  EXPECT_THAT(precedence.ends, testing::Eq(fallback.ends));
+  EXPECT_THAT(precedence.rotations, testing::Eq(fallback.rotations));
+  editor::tests::CompareBitmapToBitmap(precedence.bitmap, fallback.bitmap,
+                                       "textpath_path_precedence_invalid_fallback",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererPublicApiTest, TextPathStretchCurvedLowercaseEProducesGlyphGeometry) {

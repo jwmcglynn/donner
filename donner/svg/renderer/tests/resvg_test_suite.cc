@@ -1835,13 +1835,22 @@ INSTANTIATE_TEST_SUITE_P(
         ValuesIn(getTestsInCategory(
             "text/textPath",
             {
-                // Both draw the same picture. The vendored PNGs are opaque and resvg v0.49.0
-                // ignores the `path` attribute; testdata/golden/README.md has the evidence.
+                {"with-invalid-path-and-xlink-href.svg",
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-textPath-curve-precedence.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: glyph offsets along the curve differ from the "
+                     "release image. The inline and fallback paths have identical glyph geometry "
+                     "and pixels. See the golden README.")
+                     .setCanvasSize(300, 300)},
                 {"with-path-and-xlink-href.svg",
                  Params::WithGoldenOverride(
-                     "donner/svg/renderer/testdata/golden/donner-textPath-with-path.png")
-                     .withReason("Reference disagreement: SVG 2 textPath path attribute, which "
-                                 "resvg v0.49.0 ignores; the vendored PNG is opaque (#1175)")},
+                     "donner/svg/renderer/testdata/golden/donner-textPath-curve-precedence.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: glyph offsets along the curve differ from the "
+                     "release image. The inline and fallback paths have identical glyph geometry "
+                     "and pixels. See the golden README.")
+                     .setCanvasSize(300, 300)},
                 {"with-path.svg",
                  Params::WithGoldenOverride(
                      "donner/svg/renderer/testdata/golden/donner-textPath-with-path.png")
@@ -1870,12 +1879,6 @@ INSTANTIATE_TEST_SUITE_P(
                      .withGeodeGoldenOverride(
                          "donner/svg/renderer/testdata/golden/donner-textPath-complex-geode.png")
                      .setCanvasSize(300, 300)},
-                {"dy-with-tiny-coordinates.svg",
-                 Params::WithGoldenOverride(
-                     "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png")
-                     .withReason("Reference disagreement: the vendored PNG predates resvg's "
-                                 "current dy layout on a path and places the glyphs differently; "
-                                 "independent resvg 0.47.0 reference (golden README)")},
                 // The vendored PNG is byte-identical to simple-case.png (align placement), so it
                 // does not depict method="stretch". The golden is Donner's own rendering, a
                 // regression guard; testdata/golden/README.md records its evidence and

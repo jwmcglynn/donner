@@ -196,6 +196,8 @@ dd816a6fa99b97b08d22498267fe50dca75878803c24b481979a76b8d298069d  tests/text/tex
 8ee767d6be81894a6755a24cf24fe0c0fb0fa7a20a1a064a279b24936271eac2  tests/text/textLength/zero.png
 ad6a7dc04882fe57f1a0e77121847253aea6e6e72712330d6ed0cf0a2600208c  tests/text/textPath/complex.png
 3300f450dd720cae78feeea65cca693349fc59e791eb8c41cf6af7435f2393eb  tests/text/textPath/complex.svg
+d327166987523ed7e9cce4ca0fae2e99fa58f855037e2549ac64b70464ccb198  tests/text/textPath/dy-with-tiny-coordinates.png
+a9a2fa43177fd8e16a979074e3998956359b2e9b387d6c0bb330fdaae04946d4  tests/text/textPath/dy-with-tiny-coordinates.svg
 34b8bb11ac3ae999c27cf72c8f0479de50fb476c4f9a82a30cde46bdb30353c8  tests/text/textPath/link-to-rect.png
 db4303fd9771579df6e386cce3b518adebd0fdaea4af392be0488f452d09324c  tests/text/textPath/m-A-path.png
 ea0a77226440b9fffa6e7521b9490c23e72c4c36d11a316bba2c67805d1df4d8  tests/text/textPath/m-L-Z-path.png
@@ -215,6 +217,10 @@ cd36f799d458a8bcd9f08199571fa65ed61a8b90c1ae40f05fcc9aee8be9583a  tests/text/tex
 85dc30dcb3b93dcdcd3b8a11e6d078e1a5c1da69fc1629fedef9cc68cc93e67d  tests/text/textPath/with-coordinates-on-textPath.png
 c5179f156b8a5a897e3e6cefe9683c071bb81f9e7143fb6a99e6287b5886cf8a  tests/text/textPath/with-error-path.png
 b458ebe42c48d5de2e5d59f66bb692f907e18e2f272a2d04dfd05ea8f7201809  tests/text/textPath/with-error-path.svg
+3d3d3fab9e6fc29818f5ccd4def22a5304d8e114b5c385943fb948d4eb09076f  tests/text/textPath/with-invalid-path-and-xlink-href.png
+aa4526b72527d84be363624ebccee17142af29f9e64a9b856f445961b5fe03c8  tests/text/textPath/with-invalid-path-and-xlink-href.svg
+3d3d3fab9e6fc29818f5ccd4def22a5304d8e114b5c385943fb948d4eb09076f  tests/text/textPath/with-path-and-xlink-href.png
+45c4a2c3d6922c00ad0401dbc1476372a1f5a92fcb7028a51c60cbd4a490a933  tests/text/textPath/with-path-and-xlink-href.svg
 63b388cd1bc727f7f3386a7994726be6e8b242d93b1d69844acf54a1c24604b7  tests/text/textPath/with-rotate.png
 5c21265b1bcef2f334a185e0155bb1f03f64f4a822fabbf214aa07e053386291  tests/text/textPath/with-text-anchor.png
 352a8c799929ee9ad634f27a4656fb3554efdbca313cbedba575bf51c305aedc  tests/text/textPath/with-transform-on-a-referenced-path.png
