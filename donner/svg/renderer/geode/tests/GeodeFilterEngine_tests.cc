@@ -1003,8 +1003,8 @@ TEST_F(GeodeFilterEngineTest, WideBlurOnLargerSourceStaysWithinPreflight) {
     runGraph(graph, "");
     uint64_t work = 0;
     uint64_t estimated = 0;
-    ASSERT_TRUE(
-        FilterGraphExecutionCost(graph, 64 * 64, FilterMemoryModel::GpuAllNodes, work, estimated));
+    ASSERT_TRUE(FilterGraphExecutionCost(graph, 64 * 64, FilterMemoryModel::GpuAllNodes, work,
+                                         estimated, UINT64_MAX, 1, std::nullopt, Vector2i(64, 64)));
     EXPECT_GE(estimated + retainedBefore, engine_->lastExecutionMemory().total());
     EXPECT_EQ(engine_->lastExecutionMemory().textures, allocator_->retainedTextureBytes);
   }
@@ -1303,9 +1303,10 @@ TEST_F(GeodeFilterEngineTest, LargeBlurHalosUseBoundedStripsAtHighDprZoom) {
   EXPECT_TRUE(plan.tileWidth == plan.width || plan.tileHeight == plan.height);
   uint64_t work = 0;
   uint64_t bytes = 0;
-  ASSERT_TRUE(FilterGraphExecutionCost(graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes,
-                                       work, bytes, plan.pixels(), plan.tiles,
-                                       Vector2d(16.0, 16.0)));
+  ASSERT_TRUE(FilterGraphExecutionCost(
+      graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, work, bytes, plan.pixels(),
+      plan.tiles, Vector2d(16.0, 16.0),
+      Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight))));
   EXPECT_LT(bytes + plan.additionalTextureBytes() + uint64_t{1280} * 896 * 4, 128u * 1024u * 1024u);
 }
 

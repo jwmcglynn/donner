@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/gpu/shader/programs/GaussianBlurLineSource.h"
 #include "donner/gpu/shader/programs/GaussianBlurSource.h"
 #include "donner/gpu/shader/wgsl/tests/ControlSource.h"
 #include "donner/gpu/shader/wgsl/tests/GraphicsArtifact.h"
@@ -44,6 +45,8 @@ consteval SourceText<N> ReplaceExact(SourceText<N> source, std::string_view oldT
 }
 
 constexpr auto kGaussianArtifact = Compile<programs::kGaussianBlurSource, Projection::All>();
+constexpr auto kGaussianLineArtifact =
+    Compile<programs::kGaussianBlurLineSource, Projection::All>();
 constexpr auto kRepeatedGaussianArtifact =
     Compile<programs::kGaussianBlurSource, Projection::All>();
 constexpr auto kBindingMutation =
@@ -145,6 +148,8 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(
         ProjectionCase{"GaussianBlur", programs::kGaussianBlurSource.view(),
                        kGaussianArtifact.view()},
+        ProjectionCase{"GaussianBlurLine", programs::kGaussianBlurLineSource.view(),
+                       kGaussianLineArtifact.view()},
         ProjectionCase{"Graphics", tests::kGraphicsSource.view(), tests::GraphicsShader()},
         ProjectionCase{"Matrix", tests::kMatrixSource.view(), tests::MatrixShader()},
         ProjectionCase{"MatrixOperations", tests::kMatrixOperationsSource.view(),

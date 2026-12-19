@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <string_view>
 
+#include "donner/gpu/shader/programs/GaussianBlurLineSource.h"
 #include "donner/gpu/shader/programs/GaussianBlurSource.h"
 
 namespace donner::gpu::shader::tests {
@@ -11,6 +12,9 @@ namespace {
 
 constexpr auto kArtifact = wgsl::Compile<programs::kGaussianBlurSource, wgsl::Projection::All>();
 constexpr CompiledShaderView kView = kArtifact.view();
+constexpr auto kLineArtifact =
+    wgsl::Compile<programs::kGaussianBlurLineSource, wgsl::Projection::All>();
+constexpr CompiledShaderView kLineView = kLineArtifact.view();
 
 template <size_t N>
 consteval wgsl::SourceText<N> ReplaceExact(wgsl::SourceText<N> source, std::string_view oldText,
@@ -44,6 +48,10 @@ constexpr CompiledShaderView kMutatedView = kMutatedArtifact.view();
 
 const CompiledShaderView& GaussianBlurAllProjections() {
   return kView;
+}
+
+const CompiledShaderView& GaussianBlurLineAllProjections() {
+  return kLineView;
 }
 
 const CompiledShaderView& GaussianBlurMutatedAllProjections() {

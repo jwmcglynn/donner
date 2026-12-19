@@ -416,10 +416,9 @@ TEST_F(RendererGeodeTest, FilterFrameRecoveredThroughAMemoryChunkReportsNoRefusa
       << "a chunk lifts a memory refusal at full resolution, so no filter runs reduced";
 }
 
-// A large scaled drop-shadow (sigma_px = 30 * 5.4 = 162 on a 1080x1080 canvas) exceeds the
-// full-resolution GPU blur work budget and falls back to a reduced-resolution raster instead of
-// stalling on thousands of taps per pixel.
-TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationAdmitsReducedRasterInsteadOfFullRes) {
+// A large scaled drop-shadow (sigma_px = 30 * 5.4 = 162 on a 1080x1080 canvas) stays within the
+// full-resolution running-sum work budget.
+TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationRunsAtFullResolution) {
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080" viewBox="0 0 200 200">
       <rect x="40" y="40" width="120" height="120" fill="red"
@@ -437,8 +436,7 @@ TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationAdmitsReducedRasterInsteadO
   renderer.draw(parsed.result());
 
   const RendererResourceStats stats = renderer.resourceStats();
-  EXPECT_GE(stats.filterReducedRasters, 1u)
-      << "full-resolution sigma_px=162 drop-shadow on 1080x1080 should run on a reduced raster";
+  EXPECT_THAT(stats.filterReducedRasters, testing::Eq(0u));
   EXPECT_FALSE(stats.filterBudgetRejected);
   EXPECT_FALSE(stats.surfaceBudgetRejected);
 
@@ -452,7 +450,7 @@ TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationAdmitsReducedRasterInsteadO
               Rgba(testing::Gt(200), testing::_, testing::Lt(20), testing::Gt(200)));
   EXPECT_THAT(PixelAt(snapshot, 190, 540),
               Rgba(testing::_, testing::_, testing::Gt(20), testing::Gt(20)))
-      << "reduced-raster drop-shadow should still render visible blue glow";
+      << "full-resolution drop-shadow should render visible blue glow";
 }
 
 // Tiles on the raster edge keep the transparent outside of the raster, so the box passes there
@@ -506,6 +504,38 @@ TEST_F(RendererGeodeTest, TiledBlurNearRasterEdgeMatchesBlurWithRoom) {
     editor::tests::CompareBitmapToBitmap(
         atEdge, editor::tests::CropBitmap(withRoom, Vector2i(32, 32), Vector2i(64, 64)),
         "tiled_blur_raster_edge_spill_" + std::string(label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererGeodeTest, LargeAnisotropicBlurNearRasterEdgeMatchesBlurWithRoom) {
+  using namespace components;
+  for (const auto& [label, sigma] :
+       std::array<std::pair<std::string_view, double>, 2>{{{"even", 16}, {"odd", 41}}}) {
+    SCOPED_TRACE(label);
+    FilterGraph graph;
+    FilterNode node;
+    node.primitive = filter_primitive::GaussianBlur{.stdDeviationX = sigma, .stdDeviationY = 7};
+    graph.nodes.push_back(node);
+    const auto render = [&](int size, double origin) {
+      RendererGeode renderer(sharedDevice());
+      renderer.beginFrame(RenderViewport{.size = Vector2d(size, size), .devicePixelRatio = 1.0});
+      renderer.pushFilterLayer(graph, Box2d({0, 0}, {size, size}));
+      renderer.setPaint(solidFill(css::RGBA(46, 139, 87, 255)));
+      renderer.drawRect(Box2d({origin + 2, origin + 2}, {origin + 62, origin + 62}),
+                        StrokeParams{});
+      renderer.popFilterLayer();
+      renderer.endFrame();
+      return renderer.takeSnapshot();
+    };
+
+    const RendererBitmap atEdge = render(64, 0);
+    const RendererBitmap withRoom = render(384, 160);
+    ASSERT_THAT(atEdge.empty(), testing::IsFalse());
+    ASSERT_THAT(withRoom.empty(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(
+        atEdge, editor::tests::CropBitmap(withRoom, Vector2i(160, 160), Vector2i(64, 64)),
+        "large_anisotropic_blur_raster_edge_spill_" + std::string(label),
         editor::tests::PixelmatchIdentityParams());
   }
 }

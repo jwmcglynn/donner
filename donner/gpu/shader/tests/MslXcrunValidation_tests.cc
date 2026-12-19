@@ -381,6 +381,8 @@ TEST(MslXcrunValidation, EmittedDisplacementMapComputeCompilesWithMetalCompiler)
 TEST(MslXcrunValidation, EmittedGaussianBlurComputeCompilesWithMetalCompiler) {
   DONNER_REQUIRE_EXTERNAL_TOOL(kMetalCompilerToolName, FindMetalCompilerUnavailableReason());
   ExpectCompilesWithMetalCompiler(tests::GaussianBlurAllProjections().msl, "gaussian_blur");
+  ExpectCompilesWithMetalCompiler(tests::GaussianBlurLineAllProjections().msl,
+                                  "gaussian_blur_line");
 }
 
 TEST(MslXcrunValidation, EmittedMorphologyComputeCompilesWithMetalCompiler) {

@@ -1528,6 +1528,8 @@ GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose)
   gpu::Device& runtime = device_.runtimeDevice();
   blurProgram_ = CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur),
                                               "GaussianBlur");
+  blurLineProgram_ = CreateReflectedFilterProgram(
+      runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
   offsetProgram_ =
       CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset), "Offset");
   colorMatrixProgram_ = CreateReflectedFilterProgram(
@@ -1992,8 +1994,10 @@ bool FilterPlanFits(const svg::components::FilterGraph& graph, const FilterTileP
                     uint64_t retainedBufferBytes, Vector2d pixelScale, uint64_t& bytes) {
   using namespace svg::components;
   uint64_t work = 0;
-  if (!FilterGraphExecutionCost(graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, work,
-                                bytes, plan.pixels(), plan.tiles, pixelScale)) {
+  if (!FilterGraphExecutionCost(
+          graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, work, bytes, plan.pixels(),
+          plan.tiles, pixelScale,
+          Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight)))) {
     return false;
   }
   bytes +=
@@ -2012,13 +2016,15 @@ bool TilesOnlyPastUntiledLimits(const svg::components::FilterGraph& graph) {
   });
 }
 
-/// The plan with the fewest bytes among strips and squares of tiles larger than \p preferredExtent,
-/// growing by 128 pixels, or \p full when none fits.
+/// If the preferred square cannot fit, minimize repeated halo work among admitted strips and
+/// squares, breaking ties by peak bytes. A smaller working texture can otherwise repeat almost
+/// all its pixels when a large blur leaves a very narrow core. Return \p full if no tile fits.
 FilterTilePlan ChooseLargerFilterTiles(const svg::components::FilterGraph& graph,
                                        const FilterTilePlan& full, Vector2d halo,
                                        uint32_t preferredExtent, uint64_t retainedBufferBytes,
                                        Vector2d pixelScale) {
   FilterTilePlan best = full;
+  uint64_t bestPixels = UINT64_MAX;
   uint64_t bestBytes = UINT64_MAX;
   uint64_t bytes = 0;
   for (uint32_t extent = preferredExtent; extent < std::max(full.width, full.height);
@@ -2029,7 +2035,9 @@ FilterTilePlan ChooseLargerFilterTiles(const svg::components::FilterGraph& graph
       const auto candidate = FitFilterTiles(full, halo, size);
       if (candidate.tiles > 1 &&
           FilterPlanFits(graph, candidate, retainedBufferBytes, pixelScale, bytes) &&
-          bytes < bestBytes) {
+          (candidate.workPixels() < bestPixels ||
+           (candidate.workPixels() == bestPixels && bytes < bestBytes))) {
+        bestPixels = candidate.workPixels();
         best = candidate;
         bestBytes = bytes;
       }
@@ -2357,10 +2365,11 @@ FilterTexture FilterGraphExecution::run() {
   FilterExecutionBudget localBudget;
   FilterExecutionBudget& budget = executionBudget ? *executionBudget : localBudget;
   const uint64_t workBefore = budget.workUnits();
-  auto reservation = budget.reserve(graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes,
-                                    plan.additionalTextureBytes(), engine.retainedBufferBytes(),
-                                    plan.pixels(), plan.tiles, /*gpuSurfaces=*/0,
-                                    svg::FilterDeviceScale(coordinates.deviceFromFilter));
+  auto reservation = budget.reserve(
+      graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, plan.additionalTextureBytes(),
+      engine.retainedBufferBytes(), plan.pixels(), plan.tiles, /*gpuSurfaces=*/0,
+      svg::FilterDeviceScale(coordinates.deviceFromFilter),
+      Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight)));
   if (!reservation) {
     return admittedPlan ? FilterTexture{} : sourceGraphic;
   }
@@ -2820,6 +2829,9 @@ FilterTexture FilterNodeExecution::apply(const fp::Tile&) {
 
 namespace {
 
+static_assert(gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow ==
+              svg::components::kMinimumGpuRunningSumBoxWindow);
+
 struct BlurDispatch {
   uint32_t axis = 0;
   float deviation = 0;
@@ -2860,6 +2872,25 @@ BlurDispatchPlan CreateBlurDispatchPlan(double stdDeviationX, double stdDeviatio
     }
   }
   return result;
+}
+
+/// Return the validated width before choosing the pixel or running-sum dispatch.
+std::optional<uint32_t> BoxBlurWindow(uint32_t kernelType, int32_t left, int32_t right) {
+  using namespace gpu::shader::programs;
+  if (kernelType == kGaussianBlurKernelBoxCascade) {
+    if (left < 2 || left > static_cast<int32_t>(kGaussianBlurMaximumBoxWindow)) {
+      return std::nullopt;
+    }
+    return static_cast<uint32_t>(left);
+  }
+  if (kernelType != kGaussianBlurKernelBox || left < 0 || right < 0) {
+    return std::nullopt;
+  }
+  const uint64_t window = uint64_t{static_cast<uint32_t>(left)} + static_cast<uint32_t>(right) + 1;
+  if (window > kGaussianBlurMaximumBoxWindow) {
+    return std::nullopt;
+  }
+  return static_cast<uint32_t>(window);
 }
 
 }  // namespace
@@ -2957,8 +2988,19 @@ FilterTexture GeodeFilterEngine::runBoxBlurPass(FilterResourceArena& arena, Filt
   }
   params.pad = 0;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, blurProgram_, input, output,
-                                            UniformBytes(params), "BoxBlurPass")) {
+  const auto window = BoxBlurWindow(kernelType, boxLeft, boxRight);
+  if (!window) {
+    return {};
+  }
+  const bool useLineProgram =
+      *window >= gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow;
+  const gpu::Extent2d lineExtent = axis == 0 ? gpu::Extent2d{1, height} : gpu::Extent2d{width, 1};
+  const RuntimeComputeProgram& program = useLineProgram ? blurLineProgram_ : blurProgram_;
+  const std::optional<gpu::Extent2d> dispatchExtent =
+      useLineProgram ? std::optional(lineExtent) : std::nullopt;
+  if (!dispatchRuntimeInputOutputParameters(arena, program, input, output, UniformBytes(params),
+                                            useLineProgram ? "BoxBlurLinePass" : "BoxBlurPass",
+                                            nullptr, dispatchExtent)) {
     return {};
   }
   return output;

@@ -750,7 +750,7 @@ TEST(FilterGraphExecutorTest, AccountsForDropShadowBlurWorkAndMemory) {
       graph, 7'000'000, components::FilterMemoryModel::GpuAllNodes));
 }
 
-TEST(FilterGraphExecutorTest, GpuBlurAndDropShadowWorkScalesWithPixelStdDeviation) {
+TEST(FilterGraphExecutorTest, GpuBlurUnknownDimensionsUseConservativeTapWork) {
   using namespace components;
   constexpr std::uint64_t kSamplePixels = 1024;
   constexpr std::uint64_t kLargeRasterPixels = 1080ULL * 1080;
@@ -793,8 +793,8 @@ TEST(FilterGraphExecutorTest, GpuBlurAndDropShadowWorkScalesWithPixelStdDeviatio
     EXPECT_EQ(cpuWork10, cpuWork2);
     EXPECT_EQ(cpuWork160, cpuWork2);
 
-    // GPU blur loops over 1D kernel taps on each active axis, so work grows linearly with pixel
-    // stdDeviation up to kMaximumFilterPixelRadius.
+    // A caller without raster dimensions cannot price line initialization, so it retains the
+    // conservative direct-tap bound up to kMaximumFilterPixelRadius.
     const std::uint64_t gpuWork2 = measureWork(makeGraph(2.0), FilterMemoryModel::GpuAllNodes);
     const std::uint64_t gpuWork10 = measureWork(makeGraph(10.0), FilterMemoryModel::GpuAllNodes);
     const std::uint64_t gpuWork40 = measureWork(makeGraph(40.0), FilterMemoryModel::GpuAllNodes);
@@ -849,8 +849,8 @@ TEST(FilterGraphExecutorTest, GpuBlurAndDropShadowWorkScalesWithPixelStdDeviatio
                                          overrideBytes, UINT64_MAX, 1, Vector2d(4.0, 4.0)));
     EXPECT_EQ(overrideWork, gpuWork40);
 
-    // Large scaled blur (sigma_px = 30 * 5.4 = 162) on 1080 x 1080 exceeds the per-graph GPU work
-    // limit at full resolution while CPU O(1) blur still fits.
+    // Without dimensions, a large scaled blur retains the conservative refusal while CPU O(1)
+    // blur still fits. Geode supplies dimensions and uses the running-sum estimate.
     const FilterGraph largeScaled = makeGraph(30.0, Vector2d(5.4, 5.4));
     EXPECT_FALSE(FilterGraphFitsExecutionBudget(largeScaled, kLargeRasterPixels,
                                                 FilterMemoryModel::GpuAllNodes));
@@ -865,8 +865,8 @@ TEST(FilterGraphExecutorTest, GpuBlurAndDropShadowWorkScalesWithPixelStdDeviatio
 
   // Non-transparent GaussianBlur edge modes (Duplicate/Wrap) run 3 box passes instead of 1 cascade
   // pass, charging at least as many taps as EdgeMode::None.
-  EXPECT_GT(GpuBlurAxisTaps(40.0, /*transparentEdge=*/false),
-            GpuBlurAxisTaps(40.0, /*transparentEdge=*/true));
+  EXPECT_GT(GpuBlurAxisConservativeTaps(40.0, /*transparentEdge=*/false),
+            GpuBlurAxisConservativeTaps(40.0, /*transparentEdge=*/true));
   for (const auto edgeMode : {filter_primitive::GaussianBlur::EdgeMode::Duplicate,
                               filter_primitive::GaussianBlur::EdgeMode::Wrap}) {
     FilterGraph edgeGraph;

@@ -128,7 +128,10 @@ donner_cc_test(
 
 donner_cc_library(
     name = "gaussian_blur_source",
-    hdrs = ["programs/GaussianBlurSource.h"],
+    hdrs = [
+        "programs/GaussianBlurLineSource.h",
+        "programs/GaussianBlurSource.h",
+    ],
     visibility = donner_internal_visibility(),
     deps = ["//donner/gpu/shader/wgsl:compiler"],
 )
@@ -166,6 +169,39 @@ donner_cc_library(
 donner_cc_library(
     name = "gaussian_blur_native_artifact",
     srcs = ["programs/GaussianBlurNative.cc"],
+    target_compatible_with = select({
+        "@platforms//os:macos": [],
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    visibility = donner_internal_visibility(),
+    deps = [
+        ":gaussian_blur_api",
+        ":gaussian_blur_source",
+        ":gaussian_blur_validation",
+    ],
+)
+
+alias(
+    name = "gaussian_blur_line_api",
+    actual = ":gaussian_blur_api",
+    visibility = donner_internal_visibility(),
+)
+
+donner_cc_library(
+    name = "gaussian_blur_line_artifact",
+    srcs = ["programs/GaussianBlurLine.cc"],
+    visibility = donner_internal_visibility(),
+    deps = [
+        ":gaussian_blur_api",
+        ":gaussian_blur_source",
+        ":gaussian_blur_validation",
+    ],
+)
+
+donner_cc_library(
+    name = "gaussian_blur_line_native_artifact",
+    srcs = ["programs/GaussianBlurLineNative.cc"],
     target_compatible_with = select({
         "@platforms//os:macos": [],
         "@platforms//os:linux": [],
@@ -613,6 +649,7 @@ donner_cc_test(
         ":flood_test_artifact",
         ":gaussian_blur_api",
         ":gaussian_blur_artifact",
+        ":gaussian_blur_line_artifact",
         ":gaussian_blur_test_artifact",
         ":image_blit_test_artifact",
         ":merge_api",
@@ -829,6 +866,7 @@ donner_cc_library(
         ":filter_resolve_artifact",
         ":flood_artifact",
         ":gaussian_blur_artifact",
+        ":gaussian_blur_line_artifact",
         ":image_blit_artifact",
         ":merge_artifact",
         ":morphology_artifact",
@@ -880,6 +918,7 @@ donner_cc_test(
         ":filter_resolve_native_artifact",
         ":flood_native_artifact",
         ":gaussian_blur_native_artifact",
+        ":gaussian_blur_line_native_artifact",
         ":image_blit_native_artifact",
         ":merge_native_artifact",
         ":morphology_native_artifact",
@@ -1285,6 +1324,7 @@ donner_cc_library(
         ":flood_artifact",
         ":gaussian_blur_api",
         ":gaussian_blur_artifact",
+        ":gaussian_blur_line_artifact",
         ":merge_api",
         ":merge_artifact",
         ":morphology_api",

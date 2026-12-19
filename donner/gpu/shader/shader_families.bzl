@@ -33,6 +33,7 @@ GEODE_DEVICE_SHADER_FAMILIES = [
     "filter_resolve",
     "flood",
     "gaussian_blur",
+    "gaussian_blur_line",
     "image_blit",
     "merge",
     "morphology",

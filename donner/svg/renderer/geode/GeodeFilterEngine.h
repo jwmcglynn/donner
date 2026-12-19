@@ -752,8 +752,9 @@ private:
 
   GeodeDevice& device_;
 
-  // Gaussian blur pipeline.
+  // Gaussian blur pipelines.
   RuntimeComputeProgram blurProgram_;
+  RuntimeComputeProgram blurLineProgram_;
 
   // feOffset pipeline, recorded through the GPU runtime.
   RuntimeComputeProgram offsetProgram_;

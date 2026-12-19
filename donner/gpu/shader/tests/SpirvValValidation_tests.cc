@@ -390,6 +390,8 @@ TEST(SpirvValValidation, EmittedGaussianBlurComputePassesVulkan11Validation) {
   const std::string spirvVal = SpirvVal();
   ExpectFrozenShaderValidatesForVulkan11(spirvVal, tests::GaussianBlurAllProjections(),
                                          "gaussian_blur.spv");
+  ExpectFrozenShaderValidatesForVulkan11(spirvVal, tests::GaussianBlurLineAllProjections(),
+                                         "gaussian_blur_line.spv");
 }
 
 TEST(SpirvValValidation, EmittedMorphologyComputePassesVulkan11Validation) {
