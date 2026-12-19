@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <ostream>
 #include <span>
 #include <vector>
 
@@ -56,6 +57,10 @@ struct ScanPathAaSpan {
 
   bool operator==(const ScanPathAaSpan&) const = default;
 };
+
+void PrintTo(const ScanPathAaSpan& span, std::ostream* os) {
+  *os << "Span(x=" << span.x << ", y=" << span.y << ", width=" << span.width << ")";
+}
 
 class RecordingAntialiasBlitter final : public tiny_skia::Blitter {
  public:
@@ -476,21 +481,23 @@ TEST(ScanPathTest, WideSparsePolygonChargesRowsBeforeAnyBlit) {
   builder.lineTo(0.25f, 2048);
   builder.close();
   const auto path = builder.finish();
-  ASSERT_TRUE(path);
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
   const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
-  ASSERT_TRUE(clip);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
   RecordingAntialiasBlitter recorder;
-  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
-      *path, tiny_skia::FillRule::Winding, *clip, 0, 2048, recorder));
-  EXPECT_TRUE(recorder.spans().empty());
-  EXPECT_TRUE(recorder.antiSpans().empty());
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 2048, recorder),
+              ::testing::IsFalse());
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
 
   // Only the clipped width needs storage and a coverage pass.
   const auto narrow = tiny_skia::Rect::fromXYWH(0, 0, 8, 2048);
-  ASSERT_TRUE(narrow);
-  EXPECT_TRUE(tiny_skia::scan::path_aa::tryFillLinearPath(
-      *path, tiny_skia::FillRule::Winding, *narrow, 0, 2048, recorder));
-  EXPECT_FALSE(recorder.spans().empty());
+  ASSERT_THAT(narrow, ::testing::Optional(::testing::_));
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *narrow, 0, 2048, recorder),
+              ::testing::IsTrue());
+  EXPECT_THAT(recorder.spans(), ::testing::Not(::testing::IsEmpty()));
 }
 
 TEST(ScanPathTest, TallVerticalInteriorRemainsBatched) {
@@ -501,14 +508,15 @@ TEST(ScanPathTest, TallVerticalInteriorRemainsBatched) {
   builder.lineTo(1, 2047.75f);
   builder.close();
   const auto path = builder.finish();
-  ASSERT_TRUE(path);
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
   const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
-  ASSERT_TRUE(clip);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
   RecordingAntialiasBlitter recorder;
-  EXPECT_TRUE(tiny_skia::scan::path_aa::tryFillLinearPath(
-      *path, tiny_skia::FillRule::Winding, *clip, 0, 2048, recorder));
-  EXPECT_FALSE(recorder.spans().empty());
-  EXPECT_FALSE(recorder.antiSpans().empty());
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 2048, recorder),
+              ::testing::IsTrue());
+  EXPECT_THAT(recorder.spans(), ::testing::Not(::testing::IsEmpty()));
+  EXPECT_THAT(recorder.antiSpans(), ::testing::Not(::testing::IsEmpty()));
 }
 
 TEST(ScanPathTest, SeparatedBandsChargeBoundarySortingBeforeAnyBlit) {
@@ -523,14 +531,15 @@ TEST(ScanPathTest, SeparatedBandsChargeBoundarySortingBeforeAnyBlit) {
     builder.close();
   }
   const auto path = builder.finish();
-  ASSERT_TRUE(path);
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
   const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 2048, 768);
-  ASSERT_TRUE(clip);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
   RecordingAntialiasBlitter recorder;
-  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
-      *path, tiny_skia::FillRule::Winding, *clip, 0, 768, recorder));
-  EXPECT_TRUE(recorder.spans().empty());
-  EXPECT_TRUE(recorder.antiSpans().empty());
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 768, recorder),
+              ::testing::IsFalse());
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
 }
 
 TEST(ScanPathTest, TallDensePolygonFallsBackBeforeAnyBlit) {
@@ -546,12 +555,13 @@ TEST(ScanPathTest, TallDensePolygonFallsBackBeforeAnyBlit) {
     builder.close();
   }
   const auto path = builder.finish();
-  ASSERT_TRUE(path);
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
   const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 4, 32760);
-  ASSERT_TRUE(clip);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
   RecordingAntialiasBlitter recorder;
-  EXPECT_FALSE(tiny_skia::scan::path_aa::tryFillLinearPath(
-      *path, tiny_skia::FillRule::Winding, *clip, 0, 32760, recorder));
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 32760, recorder),
+              ::testing::IsFalse());
   EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
   EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
 }

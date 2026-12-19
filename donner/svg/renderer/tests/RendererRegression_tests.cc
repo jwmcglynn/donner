@@ -2294,7 +2294,7 @@ TEST_F(RendererRegressionTests, TransformedDropShadowKeepsBlurTailUntilOffset) {
       components::filter_primitive::Offset{10, 0});
   // At (34, 30) only the shadow contributes. The narrow authored blur clips it before offset.
   EXPECT_THAT(PixelAt(expected, 34, 30), testing::ElementsAre(0, 0, 0, testing::Gt(0)));
-  EXPECT_EQ(PixelAt(expected, 34, 30), PixelAt(shadowOnly, 34, 30));
+  EXPECT_THAT(PixelAt(expected, 34, 30), testing::Eq(PixelAt(shadowOnly, 34, 30)));
   EXPECT_THAT(PixelAt(authored, 34, 30), testing::ElementsAre(0, 0, 0, 0));
   editor::tests::CompareBitmapToBitmap(
       editor::tests::CropBitmap(drop, Vector2i(34, 28), Vector2i(6, 5)),
