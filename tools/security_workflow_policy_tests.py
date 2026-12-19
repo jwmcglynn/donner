@@ -3743,9 +3743,19 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         packages.write_text('#!/bin/sh\ncat "$PACKAGE_IDENTITY_FILE"\n'
                             'exit "${DPKG_STATUS:-0}"\n', encoding="utf-8")
         packages.chmod(0o755)
+        sha256sum = tools / "sha256sum"
+        hash_program = (
+            "import hashlib\n"
+            "import sys\n"
+            "print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest(), ' -')\n")
+        sha256sum.write_text(
+            "#!/bin/sh\nexec \"$TEST_PYTHON\" -c %s\n" % shlex.quote(hash_program),
+            encoding="utf-8")
+        sha256sum.chmod(0o755)
         env = {"PATH": "%s:%s" % (tools, os.environ["PATH"]), "GITHUB_WORKSPACE": str(workspace),
                "RUNNER_TEMP": str(temp), "RUNNER_ENVIRONMENT": "github-hosted",
                "GITHUB_OUTPUT": str(root / "output"), "REMOTE_EXECUTION": "false",
+               "TEST_PYTHON": sys.executable,
                "PACKAGE_IDENTITY_FILE": str(identity_file), "RUNNER_OS": "Linux",
                "ImageOS": "ubuntu24", "ImageVersion": "20261005.1", "RUNNER_ARCH": "X64",
                "WRITE_KEY": write, "READ_KEY": read, "TRUSTED_PR": trusted,
@@ -3765,7 +3775,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                                     timeout=test_timing.STALL_GUARD_SECONDS, check=True)
             credential = answer.stdout
         return (result.returncode, fragment.read_text() if fragment.exists() else None,
-                credential, result.stdout)
+                credential, result.stdout + result.stderr)
 
     def test_buildbuddy_action_selects_keys_by_event_and_fails_closed(self):
         write, read = "write-key-fixture", "read-key-fixture"
