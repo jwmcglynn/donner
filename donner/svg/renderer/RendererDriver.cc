@@ -5461,16 +5461,18 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // Save and override surfaceFromCanvasTransform for pattern content rendering. The tile is its
-  // own surface, so a fragment raster window's culling extent does not apply to it.
+  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
+  // owner frame's damage rectangle describes the content visible inside the tile.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   const std::optional<Vector2i> savedDrawSurfaceSize =
       std::exchange(drawSurfaceSize_, std::nullopt);
+  const std::optional<Box2d> savedCullingBounds = std::exchange(cullingBounds_, std::nullopt);
   surfaceFromCanvasTransform_ = placement->patternContentFromPatternTile;
   renderPatternTileContents(view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead);
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   drawSurfaceSize_ = savedDrawSurfaceSize;
+  cullingBounds_ = savedCullingBounds;
 
   renderer_.endPatternTile(forStroke, spanSlot);
 }
