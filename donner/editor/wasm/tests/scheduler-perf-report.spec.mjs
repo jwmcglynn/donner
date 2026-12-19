@@ -23,6 +23,7 @@ function validReport(phase) {
       value: 1, p99: 2, maximum: 3, samples: 10_000, idle_cpu_percent_of_core: null,
     } : {
       type: "measurement", schema: 1, ...expected,
+      ...(expected.case === "join_unstolen" ? { held_workers: 2 } : {}),
       value: 2, minimum: 1, maximum: 3, repetitions: 15,
     });
   }
@@ -42,6 +43,15 @@ test("accepts every complete informational phase without judging its values", ()
       validateSchedulerPerfReport(validReport(phase), phase).measurements.length,
       expected,
     );
+  }
+});
+
+test("the unstolen join requires every scheduler worker to be held", () => {
+  for (const held of [undefined, 0, 1, 3]) {
+    const report = validReport("core");
+    const localJoin = report.results.find((row) => row.case === "join_unstolen");
+    localJoin.held_workers = held;
+    assert.throws(() => validateSchedulerPerfReport(report, "core"), /unstolen join/);
   }
 });
 
