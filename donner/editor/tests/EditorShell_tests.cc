@@ -11368,8 +11368,8 @@ TEST_P(EditorShellPenFocusChangeTest, BreadcrumbFinishesDraftBeforeLeavingFocuse
 
   ASSERT_TRUE(EditorShellTestAccess::ExitEditingScope(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  EXPECT_FALSE(app.focusedUse().has_value());
-  EXPECT_FALSE(app.editingScope().has_value());
+  EXPECT_THAT(app.focusedUse(), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.editingScope(), testing::Eq(std::nullopt));
   ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   const std::optional<svg::SVGElement> committed = app.document().document().querySelector(
       GetParam() == PenFocusDraftKind::Fresh ? "#tile > path" : "#subject");
@@ -11432,8 +11432,8 @@ TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEntering
 
   ASSERT_TRUE(EditorShellTestAccess::EditPaintDefinition(shell));
   EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
-  ASSERT_TRUE(app.focusedUse().has_value());
-  ASSERT_TRUE(app.editingScope().has_value());
+  ASSERT_THAT(app.focusedUse(), testing::Optional(*instance));
+  ASSERT_THAT(app.editingScope(), testing::Optional(testing::_));
   EXPECT_THAT(app.editingScope()->id(), testing::Eq("tile"));
   ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
   const std::optional<svg::SVGElement> committed = app.document().document().querySelector(
