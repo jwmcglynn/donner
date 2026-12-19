@@ -15,6 +15,19 @@ donner_cc_library(
     ],
 )
 
+# Exercising edits above the default 65,536-node limit spends most of a fastbuild
+# sanitizer run in unoptimized tree operations. Keep the full input and ordinary
+# timeout, and leave explicit debug and release configurations alone.
+config_setting(
+    name = "xml_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_XML_EDIT_COPTS = select({
+    ":xml_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "xml",
     srcs = [
@@ -36,6 +49,7 @@ donner_cc_library(
         "XMLTokenType.h",
         "XMLTokenizer.h",
     ],
+    copts = _XML_EDIT_COPTS,
     visibility = donner_internal_visibility(),
     deps = [
         ":xml_qualified_name",
@@ -86,6 +100,7 @@ donner_cc_test(
     srcs = [
         "tests/XMLDocument_tests.cc",
     ],
+    copts = _XML_EDIT_COPTS,
     shard_count = 4,
     deps = [
         ":xml",

@@ -285,7 +285,7 @@ if [[ -n "$runfiles_dir" && -e "$runfiles_dir/$logical_impl" ]]; then
       append_library_dir "$candidate"
     else
       case "$candidate" in
-        *.dylib|*.so)
+        *.dylib|*.so|*.so.*)
           # Flat _solib layouts place libraries directly in _solib_*; append
           # the file's parent, as the manifest branch does.
           append_library_dir "${{candidate%/*}}"
@@ -302,7 +302,7 @@ elif [[ -n "$manifest" && -f "$manifest" ]]; then
       symbolizer="$physical"
     fi
     case "$logical" in
-      */_solib_*/*.dylib|*/_solib_*/*.so)
+      */_solib_*/*.dylib|*/_solib_*/*.so|*/_solib_*/*.so.*)
         append_library_dir "${{physical%/*}}"
         ;;
     esac

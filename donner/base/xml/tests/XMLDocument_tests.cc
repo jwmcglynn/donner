@@ -1431,8 +1431,9 @@ TEST_F(XMLDocumentTests, SubtreeReparseUsesRaisedDocumentNodeLimit) {
   const std::size_t firstLeafOffset = doc.source().find("<leaf/>");
   std::size_t count = 0;
   for (std::optional<XMLNode> child = group.firstChild(); child; child = child->nextSibling()) {
-    ASSERT_THAT(child->getNodeLocation(), testing::Ne(std::nullopt));
-    ExpectSourceRangeOffsets(*child->getNodeLocation(), firstLeafOffset + 7 * count,
+    const auto location = child->getNodeLocation();
+    ASSERT_THAT(location, testing::Ne(std::nullopt)) << "leaf " << count;
+    ExpectSourceRangeOffsets(*location, firstLeafOffset + 7 * count,
                              firstLeafOffset + 7 * (count + 1));
     ++count;
   }
