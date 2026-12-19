@@ -1861,8 +1861,15 @@ INSTANTIATE_TEST_SUITE_P(
                          "donner/svg/renderer/testdata/golden/resvg-closed-path.png")
                      .setCanvasSize(300, 300)},
                 {"complex.svg",
-                 UbMarker("vertical text on a circular path "
-                          "(ResvgUbMarkerOracleTests.TextPathAndVerticalRotateContracts)")},
+                 Params::WithGoldenOverride(
+                     "donner/svg/renderer/testdata/golden/donner-textPath-complex.png",
+                     kDefaultThreshold,
+                     "Reference disagreement: SVG 2 resumes trailing text at the adjusted "
+                     "endpoint of a closed textPath. The release image continues it around the "
+                     "circle. See the vertical layout controls and golden README.")
+                     .withGeodeGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-textPath-complex-geode.png")
+                     .setCanvasSize(300, 300)},
                 {"dy-with-tiny-coordinates.svg",
                  Params::WithGoldenOverride(
                      "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png")

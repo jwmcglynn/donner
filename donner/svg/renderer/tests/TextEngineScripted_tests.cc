@@ -1060,7 +1060,8 @@ std::vector<TextGlyph> LayoutParsedTextPath(std::string_view markup, bool script
                                             bool clusterCombiningMarks = false,
                                             std::string_view pathAttributes = {},
                                             std::vector<ParsedPathRunDetails>* details = nullptr,
-                                            double rootFontSize = 20.0) {
+                                            double rootFontSize = 20.0,
+                                            WritingMode writingMode = WritingMode::HorizontalTb) {
   const std::string source =
       "<svg xmlns='http://www.w3.org/2000/svg' width='500' height='200'><path id='p' d='" +
       std::string(pathData) + "' " + std::string(pathAttributes) + "/><text font-size='" +
@@ -1084,7 +1085,9 @@ std::vector<TextGlyph> LayoutParsedTextPath(std::string_view markup, bool script
   engine->prepareForElement(handle, warnings);
   auto& text = handle.get<components::ComputedTextComponent>();
   engine->resolvePerSpanLayoutStyles(handle, text);
-  const auto runs = engine->layout(text, MakeTextParams(rootFontSize));
+  TextLayoutParams params = MakeTextParams(rootFontSize);
+  params.writingMode = writingMode;
+  const auto runs = engine->layout(text, params);
   std::vector<TextGlyph> result;
   for (std::size_t index = 0; index < runs.size(); ++index) {
     const auto& run = runs[index];
@@ -1335,6 +1338,27 @@ TEST(TextEngineScriptedTest, PostTextPathCursorClosedLoopAdjustsStartOffset) {
     EXPECT_THAT(glyphs[1], AllOf(GlyphXPositionIs(DoubleEq(endpoint.x)),
                                  GlyphYPositionIs(DoubleEq(endpoint.y))));
   }
+}
+
+TEST(TextEngineScriptedTest, VerticalTextPathOrientsUprightGlyphOppositeTheTangent) {
+  for (const auto& [path, rotation] : std::array<std::pair<std::string_view, double>, 2>{
+           {{"M0 50H100", -90.0}, {"M50 0V100", 0.0}}}) {
+    SCOPED_TRACE(path);
+    const auto glyphs = LayoutParsedTextPath("<textPath href='#p'>非</textPath>", true, path, false,
+                                             {}, nullptr, 20.0, WritingMode::VerticalRl);
+    ASSERT_THAT(glyphs, SizeIs(1));
+    EXPECT_THAT(glyphs[0],
+                AllOf(GlyphIndexIs(Not(Eq(0))), GlyphRotateDegreesIs(DoubleNear(rotation, 1e-9))));
+  }
+}
+
+TEST(TextEngineScriptedTest, VerticalPostTextPathCursorClosedLoopUsesAdjustedEndpoint) {
+  const auto glyphs =
+      LayoutParsedTextPath("<textPath href='#p' startOffset='-5'>非</textPath>常", true,
+                           "M0 0H10V10H0Z", false, {}, nullptr, 20.0, WritingMode::VerticalRl);
+  ASSERT_THAT(glyphs, SizeIs(2));
+  EXPECT_THAT(glyphs[0], GlyphIndexIs(Not(Eq(0))));
+  EXPECT_THAT(glyphs[1], AllOf(GlyphXPositionIs(DoubleEq(0.0)), GlyphYPositionIs(DoubleEq(5.0))));
 }
 
 TEST(TextEngineScriptedTest, PostTextPathCursorClosedMultiCircuitAlsoRequiresVisibleGlyphWrapping) {
