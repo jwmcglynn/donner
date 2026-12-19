@@ -5420,6 +5420,81 @@ void SetStrokePaint(RendererInterface& renderer) {
   renderer.setPaint(paint);
 }
 
+TEST(RendererTinySkiaSecurityTest, PolygonChecksSpanMasksAndOffscreenDrawsUntilTheNextFrame) {
+  RendererTinySkia renderer;
+  renderer.setPolygonIntersectionLimitForTesting(2);
+  const RenderViewport viewport{.size = Vector2d(16.0, 16.0), .devicePixelRatio = 1.0};
+  PaintParams paint;
+  paint.fill = PaintServer::Solid{css::Color(css::RGBA(255, 0, 0, 255))};
+  // The horizontal edge contributes no crossing. The two sloping edges overlap in X,
+  // so this contour needs exactly one intersection check.
+  const Path triangle =
+      PathBuilder().moveTo({1, 1}).lineTo({7, 6}).lineTo({3, 1}).closePath().build();
+  renderer.beginFrame(viewport);
+  renderer.setPaint(paint);
+  renderer.drawPath(PathShape{.path = &triangle}, {});
+  EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(1u));
+
+  auto offscreen = renderer.createOffscreenInstance();
+  ASSERT_THAT(offscreen, testing::NotNull());
+  offscreen->beginFrame(viewport);
+  offscreen->setPaint(paint);
+  ResolvedClip clip;
+  clip.clipPaths.push_back({.path = triangle});
+  offscreen->pushClip(clip);
+  EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(2u));
+  offscreen->popClip();
+  offscreen->setTransform(Transform2d::Translate(1, 1));
+  offscreen->drawPath(PathShape{.path = &triangle}, {});
+  offscreen->endFrame();
+  EXPECT_THAT(renderer.polygonBudgetForTesting().declined(), testing::Eq(1u));
+
+  renderer.drawPath(PathShape{.path = &triangle}, {});
+  EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(2u));
+  EXPECT_THAT(renderer.polygonBudgetForTesting().declined(), testing::Eq(2u));
+  renderer.endFrame();
+
+  renderer.beginFrame(viewport);
+  renderer.setPaint(paint);
+  EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(0u));
+  renderer.drawPath(PathShape{.path = &triangle}, {});
+  EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(1u));
+  EXPECT_THAT(renderer.polygonBudgetForTesting().declined(), testing::Eq(0u));
+  renderer.endFrame();
+}
+
+TEST(RendererTinySkiaSecurityTest, PolygonChecksIncludeBothTransformedFilterPaintCaptures) {
+  using components::FilterStandardInput;
+  for (const auto input : {FilterStandardInput::FillPaint, FilterStandardInput::StrokePaint}) {
+    SCOPED_TRACE(input == FilterStandardInput::FillPaint ? "FillPaint" : "StrokePaint");
+    RendererTinySkia renderer;
+    renderer.setPolygonIntersectionLimitForTesting(1);
+    renderer.beginFrame(RenderViewport{.size = Vector2d(100, 100), .devicePixelRatio = 1.0});
+    PaintParams paint;
+    paint.fill = PaintServer::Solid{css::Color(css::RGBA(255, 0, 0, 255))};
+    paint.stroke = PaintServer::Solid{css::Color(css::RGBA(0, 0, 255, 255))};
+    renderer.setPaint(paint);
+    const Path triangle =
+        PathBuilder().moveTo({1, 1}).lineTo({7, 6}).lineTo({3, 1}).closePath().build();
+    renderer.drawPath(PathShape{.path = &triangle}, {});
+    ASSERT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(1u));
+    ASSERT_THAT(renderer.polygonBudgetForTesting().declined(), testing::Eq(0u));
+
+    components::FilterNode node;
+    node.inputs.push_back(components::FilterInput{input});
+    node.primitive = components::filter_primitive::Offset{.dx = 1.0, .dy = 1.0};
+    components::FilterGraph graph;
+    graph.nodes.push_back(std::move(node));
+    renderer.setTransform(Transform2d::Rotate(0.3) * Transform2d::Translate(20, 20));
+    renderer.pushFilterLayer(graph, Box2d::FromXYWH(0, 0, 32, 32));
+    // Inspect the paint capture before any SourceGraphic draw can also take the fallback.
+    EXPECT_THAT(renderer.polygonBudgetForTesting().checks(), testing::Eq(1u));
+    EXPECT_THAT(renderer.polygonBudgetForTesting().declined(), testing::Eq(1u));
+    renderer.popFilterLayer();
+    renderer.endFrame();
+  }
+}
+
 TEST(RendererPublicApiTest, TinyDashWorkCountsContoursAndZeroLengthPhaseBeforeRasterizing) {
   RendererTinySkia renderer;
   renderer.setDashWorkBudgetForTesting(8);

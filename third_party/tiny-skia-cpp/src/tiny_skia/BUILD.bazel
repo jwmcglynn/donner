@@ -67,6 +67,7 @@ tiny_skia_cc_library(
         "FloatingPoint.h",
         "Geom.h",
         "LineClipper.h",
+        "LinearPathBudget.h",
         "Mask.h",
         "Math.h",
         "Paint.h",

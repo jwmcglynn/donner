@@ -19,6 +19,7 @@ namespace tiny_skia {
 /// Bytes per pixel (always 4: RGBA premultiplied).
 inline constexpr std::size_t kBytesPerPixel = 4;
 
+class LinearPathBudget;
 class Pixmap;
 struct MutableSubPixmapView;
 
@@ -71,8 +72,12 @@ class PixmapView {
 class MutablePixmapView {
  public:
   MutablePixmapView() = default;
-  explicit MutablePixmapView(std::uint8_t* data, std::size_t len, IntSize size)
-      : data_(data), len_(len), size_(size) {}
+  explicit MutablePixmapView(std::uint8_t* data, std::size_t len, IntSize size,
+                             LinearPathBudget* polygonBudget = nullptr)
+      : data_(data), len_(len), size_(size), polygonBudget_(polygonBudget) {}
+
+  /// Optional frame allowance borrowed for the lifetime of this drawing view.
+  [[nodiscard]] LinearPathBudget* polygonBudget() const { return polygonBudget_; }
 
   /// Creates a mutable view from raw byte data. Returns nullopt if size mismatches.
   static std::optional<MutablePixmapView> fromBytes(std::span<std::uint8_t> data, std::uint32_t width,
@@ -100,6 +105,7 @@ class MutablePixmapView {
   std::uint8_t* data_ = nullptr;
   std::size_t len_ = 0;
   IntSize size_;
+  LinearPathBudget* polygonBudget_ = nullptr;
 };
 
 /// @internal
@@ -133,7 +139,9 @@ class Pixmap {
   [[nodiscard]] PixmapView view() const { return PixmapView(data_.data(), data_.size(), size_); }
 
   /// Mutable view — the primary drawing target.
-  [[nodiscard]] MutablePixmapView mutableView() { return MutablePixmapView(data_.data(), data_.size(), size_); }
+  [[nodiscard]] MutablePixmapView mutableView(LinearPathBudget* polygonBudget = nullptr) {
+    return MutablePixmapView(data_.data(), data_.size(), size_, polygonBudget);
+  }
 
   [[nodiscard]] std::uint32_t width() const { return size_.width(); }
   [[nodiscard]] std::uint32_t height() const { return size_.height(); }

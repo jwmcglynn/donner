@@ -18,7 +18,7 @@ coverage byte on every pixel in the polygon regressions.
 
 ## Non-Goals
 
-Keep the public fill API, the non-antialiased scan converter and the hairline rasterizer unchanged.
+Keep standalone fills source-compatible. Leave non-antialiased fills and hairlines unchanged.
 Curve flattening does not give an exact integral for arbitrary Bézier curves. The stroker keeps
 its own grid for outlines so changing line caps, joins or the expansion path does not select a
 different rounding rule.
@@ -39,6 +39,9 @@ differences with the existing comparison limits.
 - [x] Add winding, parity, viewport clipping, crossing, dense contour and marker area controls.
 - [x] Verify the expanded suite under native and scalar configurations.
 - [x] Preflight the full path and cover a zero-area line and a tall, dense arrangement.
+- [x] Share the frame allowance in `LinearPathBudget.h` across drawing views, clip masks,
+  retained span capture and offscreen renderers. Verify rejection before the first blit
+  and reset only at a new owner frame.
 
 ## Proposed Architecture
 
@@ -58,6 +61,16 @@ an extra row of edges and pixels per cut. Charge each edge visit once for traver
 and once per bit in the edge count for boundary sorting, even when bands never
 intersect. A path that exceeds any bound takes the existing scan converter before
 the first pixel is written.
+
+The renderer shares the intersection and row allowances across one frame. For each
+edge in minimum-X order, binary search finds the end of its possible overlapping
+neighbors. Reserve that count for all edges together before computing any crossings.
+Counting uses O(n log n) time even if the path cannot fit. A later rejection leaves
+already charged checks spent. The row reservation includes any strips the crossings
+introduce. Rejection selects the existing scan converter before changing the target.
+Once a frame declines a reservation, later fills skip even the edge setup and sorting.
+Filter paint captures use the same allowance. Standalone callers without a frame
+allowance retain the per-fill bounds.
 
 ## Security and Privacy
 

@@ -314,7 +314,8 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
         Blitter& target = selectBlitter(wrapper, *blitter, paintCopy);
         if (paintCopy.antiAlias) {
           scan::path_aa::fillPath(pathCopy, fillRule, clipRect, target,
-                                  tileAaClip ? &*tileAaClip : nullptr, strokeOutline);
+                                  tileAaClip ? &*tileAaClip : nullptr, strokeOutline,
+                                  pixmap.polygonBudget());
         } else {
           scan::fillPath(pathCopy, fillRule, clipRect, target);
         }
@@ -340,7 +341,7 @@ void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, 
       Blitter& target = selectBlitter(wrapper, *blitter, paint);
       if (paint.antiAlias) {
         scan::path_aa::fillPath(path, fillRule, clipRect, target, deviceAaClip,
-                                strokeOutline);
+                                strokeOutline, pixmap.polygonBudget());
       } else {
         scan::fillPath(path, fillRule, clipRect, target);
       }

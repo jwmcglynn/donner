@@ -1368,7 +1368,7 @@ void aaaFillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clipR
 namespace scan::path_aa {
 
 void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Blitter& blitter,
-              const Rect* deviceAaClip, bool strokeOutline) {
+              const Rect* deviceAaClip, bool strokeOutline, LinearPathBudget* polygonBudget) {
   const auto boundsOpt = path.bounds().roundOut();
   if (!boundsOpt) return;
 
@@ -1387,7 +1387,8 @@ void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Bl
   if (!edgeClip || edgeClip->width() <= 0 || edgeClip->height() <= 0) return;
 
   if (!strokeOutline &&
-      tryFillLinearPath(path, fillRule, *edgeClip, clipped->y(), clipped->bottom(), blitter)) {
+      tryFillLinearPath(path, fillRule, *edgeClip, clipped->y(), clipped->bottom(), blitter,
+                        polygonBudget)) {
     return;
   }
 

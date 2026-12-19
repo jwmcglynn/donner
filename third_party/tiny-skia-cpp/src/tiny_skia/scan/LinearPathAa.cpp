@@ -151,22 +151,36 @@ struct ActiveLine {
 // Preflight the whole path before touching a destination pixel. Compute crossing events
 // once for the clipped height, so a tall pair of overlapping edges is considered only once.
 // If the arrangement is too expensive, the caller keeps its existing scan converter.
-constexpr std::size_t kMaxIntersectionChecks = 1u << 20;
 constexpr std::size_t kMaxEventCount = 1u << 16;
-constexpr std::size_t kMaxRowWork = 1u << 24;
+constexpr std::size_t kMaxRowWork = LinearPathBudget::kMaxRowWork;
+
+// Count candidate pairs in O(n log n), using the same half-open X intervals as the
+// crossing walk. Stop counting as soon as the frame cannot afford this path. Even a
+// rejected path never enters a quadratic loop without reserving the entire loop first.
+bool reserveCrossings(const std::vector<ActiveLine>& bounds, LinearPathBudget& budget) {
+  std::size_t checks = 0;
+  for (auto current = bounds.begin(); current != bounds.end(); ++current) {
+    const auto first = current + 1;
+    const auto last = std::lower_bound(first, bounds.end(), current->maxX,
+        [](const ActiveLine& edge, double end) { return edge.minX < end; });
+    checks += static_cast<std::size_t>(last - first);
+    if (checks > budget.remainingChecks()) break;
+  }
+  return budget.reserveChecks(checks);
+}
 
 bool collectCuts(const std::vector<Line>& lines, double top, double bottom, double width,
-                 std::vector<double>& cuts) {
+                 std::vector<double>& cuts, LinearPathBudget& budget) {
   std::vector<ActiveLine> bounds;
   const double rows = std::ceil(bottom) - std::floor(top);
-  if (rows > 32767) return false;
+  if (rows > 32767) return budget.decline();
 
   // Charge allocation once, then span accumulation, flushing and clearing each row.
   // The vertical fast path integrates at most its two fractional end rows. Use the
   // same predicate as the blitter and multiply in double before any integer conversion.
   const double integratedRows = isVerticalRun(lines) ? std::min(2.0, rows) : rows;
   double work = width * (1.0 + 3.0 * integratedRows);
-  if (work > kMaxRowWork) return false;
+  if (work > kMaxRowWork) return budget.decline();
 
   // A strip can contain every edge. Charge the logarithmic sorting cost for each
   // active edge in each row, and again for every strip introduced by a cut.
@@ -180,21 +194,20 @@ bool collectCuts(const std::vector<Line>& lines, double top, double bottom, doub
     // Each edge visits at most this many rows and crosses at most this many columns.
     work += edgeCost * (std::ceil(hi) - std::floor(lo)) +
             std::min(width, std::abs(x1 - x0));
-    if (work > kMaxRowWork || bounds.size() >= kMaxEventCount) return false;
+    if (work > kMaxRowWork || bounds.size() >= kMaxEventCount) return budget.decline();
     bounds.push_back({&line, std::min(x0, x1), std::max(x0, x1)});
     if (lo > top) cuts.push_back(lo);
     if (hi < bottom) cuts.push_back(hi);
-    if (cuts.size() > kMaxEventCount) return false;
+    if (cuts.size() > kMaxEventCount) return budget.decline();
   }
 
   std::sort(bounds.begin(), bounds.end(),
             [](const ActiveLine& a, const ActiveLine& b) { return a.minX < b.minX; });
-  std::size_t checks = 0;
+  if (!reserveCrossings(bounds, budget)) return false;
   for (std::size_t i = 0; i < bounds.size(); ++i) {
     for (std::size_t j = i + 1; j < bounds.size() && bounds[j].minX < bounds[i].maxX; ++j) {
-      if (++checks > kMaxIntersectionChecks) return false;
       addCrossing(*bounds[i].line, *bounds[j].line, top, bottom, cuts);
-      if (cuts.size() > kMaxEventCount) return false;
+      if (cuts.size() > kMaxEventCount) return budget.decline();
     }
   }
   std::sort(cuts.begin(), cuts.end());
@@ -202,7 +215,8 @@ bool collectCuts(const std::vector<Line>& lines, double top, double bottom, doub
   // A cut can subdivide one row, revisiting all its edges and the full span width.
   // The baseline cost of clearing and flushing one clipped row is independent of cuts.
   const double extra = (width + edgeCost * static_cast<double>(bounds.size())) * cuts.size();
-  return work + extra <= kMaxRowWork;
+  if (!(work + extra <= kMaxRowWork)) return budget.decline();
+  return budget.reserveRows(static_cast<std::size_t>(std::ceil(work + extra)));
 }
 
 // Within each strip, only the boundaries where the fill state toggles contribute to area.
@@ -264,7 +278,8 @@ std::vector<Line> sortedLines(const Path& path) {
 }  // namespace
 
 bool tryFillLinearPath(const Path& path, FillRule rule, const Rect& clip, int startY, int stopY,
-                       Blitter& blitter) {
+                       Blitter& blitter, LinearPathBudget* polygonBudget) {
+  if (polygonBudget && polygonBudget->declined()) return polygonBudget->decline();
   if (path.points().size() > kMaxEventCount) return false;
   if (std::any_of(path.verbs().begin(), path.verbs().end(), [](PathVerb verb) {
         return verb == PathVerb::Quad || verb == PathVerb::Cubic;
@@ -287,7 +302,9 @@ bool tryFillLinearPath(const Path& path, FillRule rule, const Rect& clip, int st
   std::vector<const Line*> active;
   std::vector<double> cuts;
   const double columns = std::ceil(right) - std::floor(left);
-  if (!collectCuts(edges, top, bottom, columns, cuts)) return false;
+  LinearPathBudget standalone;
+  LinearPathBudget& budget = polygonBudget ? *polygonBudget : standalone;
+  if (!collectCuts(edges, top, bottom, columns, cuts, budget)) return false;
   std::vector<Boundary> boundaries;
   CoverageRow row(left, right);
   auto next = edges.begin();
