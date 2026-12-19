@@ -1737,6 +1737,14 @@ public:
     shell.renderEditingScopeBreadcrumb();
   }
 
+  static bool ExitEditingScope(EditorShell& shell) { return shell.exitEditingScope(); }
+
+  static bool EditPaintDefinition(EditorShell& shell) { return shell.editPaintDefinition(); }
+
+  static void RefreshPaintPopup(EditorShell& shell, PaintProperty property) {
+    shell.paintPopup_.refresh(shell.app_, property);
+  }
+
   static void RenderReferenceHighlightChip(EditorShell& shell) {
     shell.renderReferenceHighlightChip();
   }
@@ -11309,6 +11317,158 @@ void ClickPenAnchor(EditorShell& shell, const Vector2d& documentPoint) {
   });
   EditorShellTestAccess::ApplyPendingDocumentSpaceReplayInput(shell);
 }
+
+enum class PenFocusDraftKind { Fresh, Reopened };
+
+std::string PenFocusChangeSvg(PenFocusDraftKind kind, bool pathInDefinition) {
+  const std::string path =
+      kind == PenFocusDraftKind::Reopened
+          ? (pathInDefinition
+                 ? R"svg(<path id="subject" d="M 10 10 L 20 10" fill="none" stroke="black"/>)svg"
+                 : R"svg(<path id="subject" d="M 10 70 L 20 70" fill="none" stroke="black"/>)svg")
+          : "";
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">)svg"
+         R"svg(<defs><g id="tile"><rect width="5" height="5" fill="blue"/>)svg" +
+         (pathInDefinition ? path : "") +
+         R"svg(</g></defs>)svg"
+         R"svg(<use id="instance" href="#tile" transform="translate(60 30)"/>)svg" +
+         (pathInDefinition ? "" : path) + "</svg>";
+}
+
+class EditorShellPenFocusChangeTest : public ::testing::TestWithParam<PenFocusDraftKind> {};
+
+TEST_P(EditorShellPenFocusChangeTest, BreadcrumbFinishesDraftBeforeLeavingFocusedInstance) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(PenFocusChangeSvg(GetParam(), true)));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> instance =
+      app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+  ASSERT_TRUE(app.enterUseEdit(*instance));
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  const std::string before(app.document().document().source());
+
+  if (GetParam() == PenFocusDraftKind::Fresh) {
+    ClickPenAnchor(shell, Vector2d(70.0, 40.0));
+    ClickPenAnchor(shell, Vector2d(90.0, 40.0));
+  } else {
+    const std::optional<svg::SVGElement> subject =
+        app.document().document().querySelector("#subject");
+    ASSERT_THAT(subject, testing::Optional(testing::_));
+    app.setSelection(*subject);
+    ClickPenAnchor(shell, Vector2d(80.0, 40.0));
+    ClickPenAnchor(shell, Vector2d(80.0, 60.0));
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+
+  ASSERT_TRUE(EditorShellTestAccess::ExitEditingScope(shell));
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  EXPECT_FALSE(app.focusedUse().has_value());
+  EXPECT_FALSE(app.editingScope().has_value());
+  ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  const std::optional<svg::SVGElement> committed = app.document().document().querySelector(
+      GetParam() == PenFocusDraftKind::Fresh ? "#tile > path" : "#subject");
+  ASSERT_THAT(committed, testing::Optional(testing::_));
+  EXPECT_THAT(std::string(committed->cast<svg::SVGPathElement>().d()),
+              testing::Eq(GetParam() == PenFocusDraftKind::Fresh ? "M 10 10 L 30 10"
+                                                                 : "M 10 10 L 20 10 L 20 30"));
+  const std::string afterFocusChange(app.document().document().source());
+
+  ClickPenAnchor(shell, Vector2d(5.0, 5.0));
+  ClickPenAnchor(shell, Vector2d(25.0, 5.0));
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  ASSERT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_THAT(app.selectedElements(), testing::SizeIs(1u));
+  EXPECT_THAT(app.selectedElements().front().parentElement(),
+              testing::Optional(app.document().document().svgElement()));
+  EXPECT_THAT(std::string(app.selectedElements().front().cast<svg::SVGPathElement>().d()),
+              testing::Eq("M 5 5 L 25 5"));
+  ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(2u));
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterFocusChange));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+}
+
+TEST_P(EditorShellPenFocusChangeTest, PaintDefinitionFinishesDraftBeforeEnteringFocusedInstance) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(PenFocusChangeSvg(GetParam(), false)));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  DriveGlobalShortcut(shell, {ImGuiKey_P});
+  ASSERT_TRUE(EditorShellTestAccess::ActiveToolIsPen(shell));
+  const std::string before(app.document().document().source());
+
+  if (GetParam() == PenFocusDraftKind::Fresh) {
+    ClickPenAnchor(shell, Vector2d(10.0, 70.0));
+    ClickPenAnchor(shell, Vector2d(30.0, 70.0));
+  } else {
+    const std::optional<svg::SVGElement> subject =
+        app.document().document().querySelector("#subject");
+    ASSERT_THAT(subject, testing::Optional(testing::_));
+    app.setSelection(*subject);
+    ClickPenAnchor(shell, Vector2d(20.0, 70.0));
+    ClickPenAnchor(shell, Vector2d(40.0, 70.0));
+  }
+  ASSERT_TRUE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  const std::optional<svg::SVGElement> instance =
+      app.document().document().querySelector("#instance");
+  ASSERT_THAT(instance, testing::Optional(testing::_));
+  app.setSelection(*instance);
+  EditorShellTestAccess::RefreshPaintPopup(shell, PaintProperty::Fill);
+  ASSERT_THAT(EditorShellTestAccess::PaintPopup(shell).readOnlyAction(),
+              testing::Eq(PaintReadOnlyAction::EditDefinition));
+
+  ASSERT_TRUE(EditorShellTestAccess::EditPaintDefinition(shell));
+  EXPECT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_TRUE(app.focusedUse().has_value());
+  ASSERT_TRUE(app.editingScope().has_value());
+  EXPECT_THAT(app.editingScope()->id(), testing::Eq("tile"));
+  ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
+  const std::optional<svg::SVGElement> committed = app.document().document().querySelector(
+      GetParam() == PenFocusDraftKind::Fresh ? "path" : "#subject");
+  ASSERT_THAT(committed, testing::Optional(testing::_));
+  EXPECT_THAT(std::string(committed->cast<svg::SVGPathElement>().d()),
+              testing::Eq(GetParam() == PenFocusDraftKind::Fresh ? "M 10 70 L 30 70"
+                                                                 : "M 10 70 L 20 70 L 40 70"));
+  const std::string afterFocusChange(app.document().document().source());
+
+  ClickPenAnchor(shell, Vector2d(70.0, 40.0));
+  ClickPenAnchor(shell, Vector2d(90.0, 40.0));
+  DriveGlobalShortcut(shell, {ImGuiKey_Enter});
+  ASSERT_FALSE(EditorShellTestAccess::PenToolIsDrafting(shell));
+  ASSERT_THAT(app.selectedElements(), testing::SizeIs(1u));
+  const std::optional<svg::SVGElement> parent = app.selectedElements().front().parentElement();
+  ASSERT_THAT(parent, testing::Optional(testing::_));
+  EXPECT_THAT(parent->id(), testing::Eq("tile"));
+  EXPECT_THAT(std::string(app.selectedElements().front().cast<svg::SVGPathElement>().d()),
+              testing::Eq("M 10 10 L 30 10"));
+  ASSERT_THAT(app.undoTimeline().entryCount(), testing::Eq(2u));
+
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(afterFocusChange));
+  app.undo();
+  (void)app.flushFrame();
+  EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+}
+
+INSTANTIATE_TEST_SUITE_P(DraftKinds, EditorShellPenFocusChangeTest,
+                         testing::Values(PenFocusDraftKind::Fresh, PenFocusDraftKind::Reopened),
+                         [](const testing::TestParamInfo<PenFocusDraftKind>& info) {
+                           return info.param == PenFocusDraftKind::Fresh ? "Fresh" : "Reopened";
+                         });
 
 TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsTheText) {
   gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: text session"));
