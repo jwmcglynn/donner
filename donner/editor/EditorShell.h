@@ -899,8 +899,8 @@ private:
   /// Run the edits and gesture end deferred while the renderer owned the document, re-reading the
   /// popup before each edit. Edits left when the renderer turns busy again stay queued.
   void runDeferredPaintPopupEdits();
-  /// Make room in the deferred popup edit queue, dropping a pending slider value if it is full.
-  /// @return False when the queue is full of discrete edits.
+  /// Whether the bounded deferred popup edit queue has room for one more edit.
+  /// @return False when another edit must be refused.
   [[nodiscard]] bool makeRoomForDeferredPaintPopupEdit();
   /// Apply queued mutations, then report whether a popup edit can run now.
   [[nodiscard]] bool paintPopupReadyForDeferredEdit();
@@ -908,6 +908,8 @@ private:
   [[nodiscard]] bool paintPopupCanReadDocument() const;
   /// Apply the popup's queued edit and re-read its paint.
   void flushPaintPopupEdit();
+  /// Surface a queued paint edit whose captured target is no longer editable.
+  void notePaintPopupEditRefusal(PaintEditResult result);
   /// Queue the ramp preview of @p gradient on the auxiliary preview lane unless it is current,
   /// already queued, or failed before.
   void requestGradientRampPreview(const GradientDescription& gradient);
@@ -1631,6 +1633,8 @@ private:
   bool paintPopupGestureEndDeferred_ = false;
   /// Screen rectangle of the ramp preview, for mapping pointer positions to stop offsets.
   Box2d paintRampRect_;
+  /// Whether the active ramp press targeted a visible stop marker, even before a deferred press.
+  bool paintRampStopDragIntended_ = false;
   /// Latest Donner-rendered ramp preview and the key of the SVG it shows.
   struct GradientRampPreview {
     std::uint64_t key = 0;       ///< Hash of the preview SVG source.

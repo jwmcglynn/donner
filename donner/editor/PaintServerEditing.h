@@ -86,6 +86,10 @@ struct RadialGradientGeometry {
 
 /// One stop of a gradient as it renders.
 struct GradientStopDescription {
+  /// Effective DOM identity for editing. Standalone preview colors have no element.
+  std::optional<svg::SVGElement> element;
+  /// Popup-local logical identity retained across copy-before-write reconstruction.
+  std::uint64_t editIdentity = 0;
   double offset = 0.0;   ///< Offset in [0, 1], never below the previous stop's.
   css::RGBA color;       ///< Computed `stop-color`, including its alpha.
   double opacity = 1.0;  ///< Computed `stop-opacity`.
