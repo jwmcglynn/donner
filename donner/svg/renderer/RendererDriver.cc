@@ -30,6 +30,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -1439,6 +1440,25 @@ struct RootCanvasBackground {
   Box2d canvasRect;
 };
 
+/// Whether the root generates a box. A root with `display: none`, or whose conditional processing
+/// attributes evaluate to false (SVG 2 section 5.8.2), is not rendered, so it has no background to
+/// propagate to the canvas. `visibility: hidden` keeps the box and its background.
+bool RootGeneratesBox(Registry& registry, Entity root, const PropertyRegistry& properties) {
+  if (properties.display.get() == Display::None) {
+    return false;
+  }
+  const auto* conditional = registry.try_get<components::ConditionalProcessingComponent>(root);
+  if (conditional == nullptr) {
+    return true;
+  }
+  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  return components::EvaluateConditionalProcessing(
+      *conditional,
+      components::ConditionalProcessingContext{
+          .userLanguages = documentContext.userLanguages,
+          .supportedExtensions = documentContext.supportedExtensions});
+}
+
 /// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
 /// section 8.3 paints it into the root element group, so it is drawn as the root's first paint,
 /// inside the root's opacity, mask, clip-path and filter layers, in canvas coordinates rather than
@@ -1455,7 +1475,7 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
     return std::nullopt;
   }
   const auto& properties = *style->properties();
-  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
+  if (!properties.backgroundColor.isSpecified() || !RootGeneratesBox(registry, root, properties)) {
     return std::nullopt;
   }
   const auto color =
