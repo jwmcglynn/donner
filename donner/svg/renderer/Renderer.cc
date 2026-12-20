@@ -400,6 +400,33 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
   return span;
 }
 
+/// Canvas-space crop of an element image of @p span: its content bounds within the root viewBox,
+/// and for an image of the root the canvas whose background it paints, which the root viewport
+/// does not clip. Empty when the image has nothing to show or its content bounds are not finite.
+std::optional<Box2d> ElementImageCropBounds(SVGDocument& document, Registry& registry,
+                                            const SubtreeRenderSpan& span) {
+  const std::optional<Box2d> backgroundBounds =
+      RendererDriver::CanvasBackgroundRect(registry, span.firstEntity);
+  std::optional<Box2d> contentBounds;
+  if (span.worldBounds.has_value() && !span.worldBounds->isEmpty()) {
+    if (!IsFiniteBox(*span.worldBounds)) {
+      return std::nullopt;
+    }
+    contentBounds = *span.worldBounds;
+    if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(document, registry)) {
+      contentBounds = IntersectBoxes(*contentBounds, *rootCanvasBounds);
+    }
+  }
+  if (!backgroundBounds.has_value()) {
+    return contentBounds;
+  }
+  Box2d cropBounds = *backgroundBounds;
+  if (contentBounds.has_value()) {
+    cropBounds.addBox(*contentBounds);
+  }
+  return cropBounds;
+}
+
 /// Shared body of element-subtree rendering. @p offscreenRenderer is the isolated instance the
 /// subtree draws into; the caller owns its lifetime and decides whether it is reused across calls.
 RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, SVGElement element,
@@ -426,31 +453,13 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   if (span.firstEntity == entt::null || span.lastEntity == entt::null) {
     return RendererImage{};
   }
-  // An image of the root is an image of the document, so it shows the whole canvas background,
-  // which the root's viewport does not clip.
-  const std::optional<Box2d> backgroundBounds =
-      RendererDriver::CanvasBackgroundRect(registry, span.firstEntity);
-
-  std::optional<Box2d> contentBounds;
-  if (span.worldBounds.has_value() && !span.worldBounds->isEmpty()) {
-    if (!IsFiniteBox(*span.worldBounds)) {
-      return RendererImage{};
-    }
-    contentBounds = *span.worldBounds;
-    if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(document, registry)) {
-      contentBounds = IntersectBoxes(*contentBounds, *rootCanvasBounds);
-    }
-  }
-  if (!contentBounds.has_value() && !backgroundBounds.has_value()) {
+  const std::optional<Box2d> cropBounds = ElementImageCropBounds(document, registry, span);
+  if (!cropBounds.has_value()) {
     return RendererImage{};
   }
-  Box2d cropBounds = backgroundBounds.value_or(*contentBounds);
-  if (backgroundBounds.has_value() && contentBounds.has_value()) {
-    cropBounds.addBox(*contentBounds);
-  }
 
-  const Vector2i imageSizePx = ComputeThumbnailBitmapSize(cropBounds, sizePx);
-  return RenderThumbnailRange(offscreenRenderer, registry, span, cropBounds, imageSizePx);
+  const Vector2i imageSizePx = ComputeThumbnailBitmapSize(*cropBounds, sizePx);
+  return RenderThumbnailRange(offscreenRenderer, registry, span, *cropBounds, imageSizePx);
 }
 
 }  // namespace
