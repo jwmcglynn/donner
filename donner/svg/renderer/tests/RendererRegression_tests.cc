@@ -521,23 +521,47 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRender
     SVGDocument document = instantiateSubtree(testCase.content, {}, Vector2i(64, 64));
     document.svgElement().setAttribute("style", "background-color: #0000ff");
     document.svgElement().setAttribute(testCase.attribute, testCase.value);
-    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
 
+    // A root that renders nothing leaves no entities to traverse, which the interruptible draw
+    // (used by the compositor and editor) and the in-frame draw (used by atlas tiles) handle on
+    // their own paths, so each entry point is checked.
+    std::vector<std::pair<std::string, RendererBitmap>> renders;
+    renders.emplace_back("draw", RenderDocumentWithBackend(document, ActiveRendererBackend()));
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_NE(renderer, nullptr);
+    RendererDriver driver(*renderer);
+    RenderViewport viewport;
+    viewport.size = Vector2d(64, 64);
+    viewport.devicePixelRatio = 1.0;
+    ASSERT_TRUE(driver.drawInterruptibly(document, viewport, Transform2d(), [] { return false; }));
+    renders.emplace_back("draw_interruptibly", renderer->takeSnapshot());
+    {
+      auto access = document.writeAccess();
+      renderer->beginFrame(viewport);
+      driver.drawDocumentIntoCurrentFrame(document, viewport, Transform2d());
+      renderer->endFrame();
+    }
+    renders.emplace_back("draw_into_current_frame", renderer->takeSnapshot());
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        testCase.expectBackground ? R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg" : "",
+        {}, Vector2i(64, 64));
+    const RendererBitmap expectedBitmap =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
     // (8, 8) is inside the green rect, which never paints: the root is either not rendered or
     // hidden. (48, 48) is canvas background only.
     const std::array<uint8_t, 4> expected = testCase.expectBackground
                                                 ? std::array<uint8_t, 4>{0, 0, 255, 255}
                                                 : std::array<uint8_t, 4>{0, 0, 0, 0};
-    EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAreArray(expected));
-    EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAreArray(expected));
-
-    SVGDocument expectedDocument = instantiateSubtree(
-        testCase.expectBackground ? R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg" : "",
-        {}, Vector2i(64, 64));
-    editor::tests::CompareBitmapToBitmap(
-        bitmap, RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend()),
-        std::string("root_background_rendered_") + testCase.name,
-        editor::tests::PixelmatchIdentityParams());
+    for (const auto& [entryPoint, bitmap] : renders) {
+      SCOPED_TRACE(entryPoint);
+      EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAreArray(expected));
+      EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAreArray(expected));
+      editor::tests::CompareBitmapToBitmap(
+          bitmap, expectedBitmap,
+          std::string("root_background_rendered_") + testCase.name + "_" + entryPoint,
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 

@@ -1441,8 +1441,8 @@ struct RootCanvasBackground {
 };
 
 /// Whether the root generates a box. A root with `display: none`, or whose conditional processing
-/// attributes evaluate to false (SVG 2 section 5.8.2), is not rendered, so it has no background to
-/// propagate to the canvas. `visibility: hidden` keeps the box and its background.
+/// attributes evaluate to false (SVG 2 conditional processing), is not rendered, so it has no
+/// background to propagate to the canvas. `visibility: hidden` keeps the box and its background.
 bool RootGeneratesBox(Registry& registry, Entity root, const PropertyRegistry& properties) {
   if (properties.display.get() == Display::None) {
     return false;
@@ -1452,11 +1452,10 @@ bool RootGeneratesBox(Registry& registry, Entity root, const PropertyRegistry& p
     return true;
   }
   const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  return components::EvaluateConditionalProcessing(
-      *conditional,
-      components::ConditionalProcessingContext{
-          .userLanguages = documentContext.userLanguages,
-          .supportedExtensions = documentContext.supportedExtensions});
+  components::ConditionalProcessingContext context;
+  context.userLanguages = documentContext.userLanguages;
+  context.supportedExtensions = documentContext.supportedExtensions;
+  return components::EvaluateConditionalProcessing(*conditional, context);
 }
 
 /// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
