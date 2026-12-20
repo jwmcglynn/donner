@@ -33,6 +33,36 @@ SITE_READ_BACKOFF_SECONDS = 1.0
 TERMINAL_FAILED_DEPLOYMENT_STATES = frozenset({
     "deployment_failed", "deployment_content_failed", "deployment_cancelled", "deployment_lost",
 })
+PUBLICATION_EVIDENCE_SCHEMA = 1
+
+
+class PendingRecoveryBlocked(ValueError):
+    """A pending Pages request whose terminality is not positively proven."""
+
+    def __init__(self, message: str, *, reason: str, attempt: int | None,
+                 deployment_id: str | None = None, pages_status: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.attempt = attempt
+        self.deployment_id = deployment_id
+        self.pages_status = pages_status
+
+
+def _write_control(path: Path, value: dict) -> None:
+    """Atomically persists one bounded control record before a following side effect."""
+    data = site.canonical(value)
+    site.require(len(data) <= store.MAX_CONTROL, "publication evidence is oversized")
+    temporary = path.with_name(path.name + ".next")
+    with temporary.open("xb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _gh(argv: list[str], stream=None, **kwargs) -> subprocess.CompletedProcess:
@@ -426,10 +456,13 @@ def live_marker(url: str = SITE_URL, *, deadline: float | None = None) -> dict |
     return json.loads(data)
 
 
-def deploy(artifact_id: int, commit: str, api, wait=time.sleep, receipt: Path | None = None) -> str:
+def deploy(artifact_id: int, commit: str, api, wait=time.sleep, receipt: Path | None = None,
+           before_post=None) -> str:
     site.require(isinstance(commit, str) and site.SHA.fullmatch(commit), "invalid Pages execution commit")
     api.require_protection()
     token = _oidc_token()
+    if before_post is not None:
+        before_post()
     value = api.call(store.REPO + "/pages/deployments", "POST", {
         "artifact_id": artifact_id, "pages_build_version": commit,
         "oidc_token": token, "environment": store.deployment_environment()})
@@ -438,8 +471,10 @@ def deploy(artifact_id: int, commit: str, api, wait=time.sleep, receipt: Path | 
     site.require(bool(__import__("re").fullmatch(r"[A-Za-z0-9-]{1,128}", deployment_id)),
                  "Pages returned an invalid deployment identity")
     if receipt is not None:
-        receipt.write_bytes(site.canonical({"deployment_id": deployment_id, "artifact_id": artifact_id,
-                                            "execution_commit": commit}))
+        _write_control(receipt, {"deployment_id": deployment_id, "artifact_id": artifact_id,
+                                 "execution_commit": commit,
+                                 "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                                 "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])})
     page_url = value.get("page_url", "")
     if page_url and not page_url.startswith("https://"):
         page_url = "https://" + page_url
@@ -555,6 +590,37 @@ def _live_identity(expected: dict, *, deadline: float | None = None) -> bool:
     return site.digest(data) == expected["index_sha256"] and live_marker(deadline=deadline) is None
 
 
+def _candidate_identity(record: dict, work: Path) -> dict:
+    marker = site.read_json(work / "site/docs-site.json")
+    site.require(marker.get("manifest_sha256") == record.get("manifest_sha256"),
+                 "candidate marker differs from its signed composition")
+    return {"kind": "composition", "marker": marker}
+
+
+def _verify_retained_live_candidate(api, snapshot, record, selected, current, manifest,
+                                    incoming_identity, work):
+    composition_id = record["archive_sha256"]
+    retained_record, retained_selected = _restore_composition(
+        api, snapshot, composition_id, work)
+    _resolve_pending_origin(retained_record)
+    site.require(retained_record["archive_sha256"] == composition_id
+                 and retained_record["manifest_sha256"] == record["manifest_sha256"],
+                 "retained live candidate differs from the incoming composition")
+    site.require(retained_record["previous_composition"] == current["current"],
+                 "retained live candidate is stale")
+    site.require(retained_selected["source_inputs"] == selected["source_inputs"],
+                 "retained live candidate source differs from the incoming composition")
+    _automatic_scope(retained_record, retained_selected, current, manifest)
+    _verify_retained_auto_source(retained_selected["source_inputs"]["main"])
+    for version, entry in retained_selected["releases"].items():
+        _verify_retained_release(api, snapshot, version, entry, work)
+    retained_marker = site.verify_site(work / "site", record["manifest_sha256"])
+    retained_identity = {"kind": "composition", "marker": retained_marker}
+    site.require(retained_identity == incoming_identity,
+                 "retained live candidate marker differs from the incoming composition")
+    return retained_identity
+
+
 def _wait_for_live(expected: dict, wait=None) -> None:
     pause = wait or time.sleep
     deadline = time.monotonic() + LIVE_PROPAGATION_SECONDS
@@ -639,7 +705,13 @@ def promote(work: Path, previous_id: int, api=None) -> dict:
     record = plan["record"]
     site.require(store.index(api, plan.get("snapshot", record["base_snapshot_commit"])) == plan["current"],
                  "snapshot index changed after preflight")
-    site.require(_live_identity(plan["prior_identity"]), "live site changed after preflight")
+    prior_live = _live_identity(plan["prior_identity"])
+    candidate_live = (
+        plan.get("candidate_live") is True
+        and plan.get("automatic") is True
+        and _live_identity(_candidate_identity(record, work))
+    )
+    site.require(prior_live or candidate_live, "live site changed after preflight")
     _verified_previous(previous_id, plan, work)
     candidate_id = int(os.environ["VERIFIED_CANDIDATE_ARTIFACT_ID"])
     _verified_candidate(candidate_id, record["archive_sha256"], work)
@@ -673,47 +745,108 @@ def _retain_composition(record, work):
     return durable, archive_record
 
 
+def _record_publication_stage(work: Path, result: dict, candidate_id: int, phase: str) -> None:
+    result.update(evidence_schema=PUBLICATION_EVIDENCE_SCHEMA, deployment_phase=phase,
+                  run_id=int(os.environ["GITHUB_RUN_ID"]),
+                  attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]), artifact_id=candidate_id,
+                  execution_commit=os.environ["GITHUB_SHA"])
+    _write_control(work / "result.json", result)
+
+
 def _retain_and_deploy(record, plan, previous_id, work, api, *, candidate_id):
     selected = site.read_json(work / "payload/selection.json")
     composition_id = record["archive_sha256"]
+    candidate_was_live = plan.get("candidate_live") is True
+    site.require(not candidate_was_live or plan.get("automatic") is True,
+                 "live candidate reconciliation is automatic-only")
+    site.require(not candidate_was_live or os.environ.get("GITHUB_EVENT_NAME") == "workflow_run",
+                 "live candidate reconciliation needs the automatic workflow context")
     if os.environ.get("GITHUB_EVENT_NAME") == "workflow_run":
         store.automatic_context()
         site.require(plan.get("automatic") is True, "automatic publication plan missing")
         manifest = site.read_json(work / "prior-proof/site/_docs/versions.json")
         _automatic_scope(record, selected, plan["current"], manifest)
         _verify_auto_source(selected["source_inputs"]["main"])
+    candidate_identity = _candidate_identity(record, work)
+    if candidate_was_live:
+        retained_identity = _verify_retained_live_candidate(
+            api, plan["snapshot"], record, selected, plan["current"], manifest,
+            candidate_identity, work / "promotion-live-candidate")
+        site.require(_live_identity(retained_identity),
+                     "live candidate changed before activation")
+        result = {"candidate": composition_id, "prior": plan["prior"],
+                  "snapshot_commit": plan["snapshot"]}
+        _activate_published_candidate(
+            record, plan, work, api, plan["snapshot"], plan["current"], result,
+            selected["releases"])
+        _write_control(work / "result.json", result)
+        site.require(result["status"] == "published",
+                     "promotion did not publish; inspect result.json")
+        return result
     durable, archive_record = _retain_composition(record, work)
     new_index = {**plan["current"], "releases": (plan["current"]["releases"]
                  if record.get("bootstrap") is not None else selected["releases"])}
+    result = {"candidate": composition_id, "prior": plan["prior"],
+              "snapshot_commit": plan.get("snapshot", record["base_snapshot_commit"])}
+    _record_publication_stage(work, result, candidate_id, "retention-ready")
     if plan.get("automatic") is True:
         new_index["pending"] = composition_id
     tip = store.commit(api, plan.get("snapshot", record["base_snapshot_commit"]), durable, new_index)
     store.restore(archive_record, work / "retained.tar", lambda path: api.file(tip, path))
-    result = {"candidate": composition_id, "prior": plan["prior"], "snapshot_commit": tip}
+    result["snapshot_commit"] = tip
+    if plan.get("automatic") is True:
+        # Keep the retention commit even when later cleanup advances snapshot_commit.
+        result["pending_snapshot_commit"] = tip
+    _record_publication_stage(work, result, candidate_id, "pre-post")
+
+    def record_request_intent() -> None:
+        _record_publication_stage(work, result, candidate_id, "request-intent")
+
     try:
-        result["deployment_id"] = deploy(candidate_id, os.environ["GITHUB_SHA"], api,
-                                         receipt=work / "candidate-deployment.json")
-        _wait_for_live({"kind": "composition", "marker": site.read_json(work / "site/docs-site.json")})
-    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException, subprocess.SubprocessError) as error:
-        _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result)
+        deployment_id = deploy(candidate_id, os.environ["GITHUB_SHA"], api,
+                               receipt=work / "candidate-deployment.json",
+                               before_post=record_request_intent)
+        result["deployment_id"] = deployment_id
+        _record_publication_stage(work, result, candidate_id, "request-accepted")
+        _wait_for_live(candidate_identity)
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+            subprocess.SubprocessError) as error:
+        _failed_publication(record, plan, previous_id, work, api, error, tip, new_index,
+                            result, selected["releases"])
     else:
-        activation = work / "activation"
-        activation.mkdir()
-        new_index.update(current=composition_id, previous=plan["prior"], releases=selected["releases"])
-        new_index.pop("pending", None)
-        try:
-            result["snapshot_commit"] = _activate(api, tip, activation, new_index)
-            result["status"] = "published"
-        except (ValueError, OSError, subprocess.SubprocessError) as error:
-            result.update(status="recovery-required", error="Healthy candidate; snapshot activation unconfirmed: " + str(error))
-    (work / "result.json").write_bytes(site.canonical(result))
+        _activate_published_candidate(record, plan, work, api, tip, new_index, result,
+                                      selected["releases"])
+    _write_control(work / "result.json", result)
     site.require(result["status"] == "published", "promotion did not publish; inspect result.json")
     return result
 
 
-def _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result):
+def _activate_published_candidate(record, plan, work, api, tip, new_index, result,
+                                  releases=None):
+    desired = dict(new_index)
+    desired.update(current=record["archive_sha256"], previous=plan["prior"],
+                   releases=releases if releases is not None else new_index["releases"])
+    desired.pop("pending", None)
+    activation = work / "activation"
+    activation.mkdir()
+    try:
+        result["snapshot_commit"] = _activate(api, tip, activation, desired)
+        result["status"] = "published"
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        result.update(status="recovery-required",
+                      error="Healthy candidate; snapshot activation unconfirmed: " + str(error))
+
+
+def _failed_publication(record, plan, previous_id, work, api, error, tip, new_index, result,
+                        releases=None):
+    candidate_identity = (_candidate_identity(record, work)
+                          if plan.get("automatic") is True else None)
     result.update(_recover(record, plan["prior_identity"], previous_id, api, str(error),
-                           tip, _deployment_id(work), recovery_identity=plan.get("recovery_identity")))
+                           tip, _deployment_id(work), recovery_identity=plan.get("recovery_identity"),
+                           candidate_identity=candidate_identity))
+    if result["status"] == "candidate-live":
+        _activate_published_candidate(record, plan, work, api, tip, new_index, result, releases)
+        return
     if plan.get("automatic") is True and result["status"] in {"unchanged", "restored"}:
         activation = work / "recovery-activation"
         activation.mkdir()
@@ -836,7 +969,7 @@ def rollback(work: Path, candidate_id: int, previous_id: int, api=None) -> dict:
     try:
         result["deployment_id"] = deploy(candidate_id, os.environ["GITHUB_SHA"], api,
                                          receipt=work / "candidate-deployment.json")
-        _wait_for_live({"kind": "composition", "marker": site.read_json(work / "site/docs-site.json")})
+        _wait_for_live(_candidate_identity(record, work))
     except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException, subprocess.SubprocessError) as error:
         result.update(_recover(record, plan["prior_identity"], previous_id, api, str(error),
                                plan["snapshot"], _deployment_id(work)))
@@ -849,7 +982,7 @@ def rollback(work: Path, candidate_id: int, previous_id: int, api=None) -> dict:
             result["status"] = "published"
         except (ValueError, OSError, subprocess.SubprocessError) as error:
             result.update(status="recovery-required", error="Healthy candidate; snapshot activation unconfirmed: " + str(error))
-    (work / "result.json").write_bytes(site.canonical(result))
+    _write_control(work / "result.json", result)
     site.require(result["status"] == "published", "rollback did not publish; inspect result.json")
     return result
 
@@ -871,14 +1004,24 @@ def _deployment_id(work: Path) -> str | None:
 
 
 def _recover(record, prior_identity, previous_id, api, error, expected_tip=None, deployment_id=None,
-             recovery_identity=None):
+             recovery_identity=None, candidate_identity=None):
     try:
         site.require(expected_tip is not None and api.tip() == expected_tip,
                      "snapshot branch advanced or recovery scope is unknown")
         site.require(deployment_id is not None, "candidate deployment identity is unknown")
-        # SHA-based Pages status can describe an earlier artifact at the same commit.
-        site.require(not site.SHA.fullmatch(str(deployment_id)),
-                     "SHA deployment status is not bound to the current artifact request")
+        if site.SHA.fullmatch(str(deployment_id)):
+            site.require(deployment_id == os.environ.get("GITHUB_SHA"),
+                         "SHA deployment identity differs from the trusted execution commit")
+            site.require(isinstance(candidate_identity, dict)
+                         and candidate_identity.get("kind") == "composition"
+                         and isinstance(candidate_identity.get("marker"), dict)
+                         and candidate_identity["marker"].get("manifest_sha256")
+                         == record.get("manifest_sha256"),
+                         "SHA deployment status is not bound to the current artifact request; "
+                         "candidate identity is missing or unrelated")
+            site.require(_live_identity(candidate_identity),
+                         "SHA deployment candidate is not the exact live site")
+            return {"status": "candidate-live", "error": error}
         candidate_state = api.call(store.REPO + "/pages/deployments/" + str(deployment_id))["status"]
         site.require(candidate_state in {"succeed", "deployment_failed", "deployment_content_failed",
                                          "deployment_cancelled", "deployment_lost"},
@@ -975,71 +1118,265 @@ def _verify_retained_auto_source(value: dict) -> None:
                  "retained automatic source is no longer on main")
 
 
-def _resolve_pending_origin(record: dict) -> tuple[dict, int]:
+def _pending_metadata(path: str) -> dict:
+    response = github_json(path)
+    site.require(isinstance(response, dict), "pending metadata must be an object")
+    return response
+
+
+def _pending_origins(record: dict) -> list[tuple[dict, int]]:
     run_id = record["run_id"]
+    site.require(type(run_id) is int and run_id > 0 and type(record.get("attempt")) is int
+                 and record["attempt"] > 0, "pending publication identity is invalid")
     if os.environ.get("GITHUB_RUN_ID") == str(run_id):
-        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"]) - 1
+        latest = int(os.environ["GITHUB_RUN_ATTEMPT"]) - 1
     else:
-        attempt = github_json(f"{store.REPO}/actions/runs/{run_id}").get("run_attempt")
-    site.require(type(attempt) is int and attempt >= record["attempt"],
+        latest = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}").get("run_attempt")
+    site.require(type(latest) is int and latest >= record["attempt"],
                  "pending publication attempt is invalid")
-    origin = github_json(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
-    site.require(origin.get("id") == run_id and origin.get("run_attempt") == attempt
-                 and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
-                 and origin.get("head_branch") == "main" and origin.get("head_sha") == record["workflow_commit"]
-                 and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
-                 and origin.get("status") == "completed",
-                 "pending publication is not a completed trusted automatic run")
-    return origin, attempt
+    origins = []
+    for attempt in range(record["attempt"], latest + 1):
+        origin = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
+        site.require(isinstance(origin.get("repository"), dict),
+                     "pending origin has no repository identity")
+        site.require(type(origin.get("id")) is int and origin["id"] == run_id
+                     and type(origin.get("run_attempt")) is int and origin["run_attempt"] == attempt
+                     and origin.get("path") == WORKFLOW and origin.get("event") == "workflow_run"
+                     and origin.get("head_branch") == "main"
+                     and origin.get("head_sha") == record["workflow_commit"]
+                     and origin.get("repository", {}).get("full_name") == "jwmcglynn/donner"
+                     and origin.get("status") == "completed",
+                     "pending publication is not a completed trusted automatic run")
+        origins.append((origin, attempt))
+    return origins
+
+
+def _resolve_pending_origin(record: dict) -> tuple[dict, int]:
+    return _pending_origins(record)[-1]
+
+
+def _pending_artifact(run_id: int, attempt: int) -> dict:
+    listing = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = listing.get("artifacts")
+    site.require(isinstance(artifacts, list) and all(isinstance(item, dict) for item in artifacts)
+                 and type(listing.get("total_count")) is int
+                 and listing["total_count"] == len(artifacts),
+                 "pending artifact listing is incomplete or malformed")
+    name = f"docs-automatic-evidence-{attempt}"
+    selected = [item for item in artifacts
+                if item.get("name") == name and item.get("expired") is False]
+    site.require(len(selected) == 1, "pending automatic publication evidence is missing or ambiguous")
+    artifact = selected[0]
+    site.require(type(artifact.get("id")) is int and artifact["id"] > 0
+                 and isinstance(artifact.get("digest"), str)
+                 and site.DIGEST.fullmatch(artifact["digest"].removeprefix("sha256:")),
+                 "invalid pending artifact identity")
+    return artifact
 
 
 def _fetch_pending_evidence(run_id: int, attempt: int, work: Path) -> Path:
-    artifacts = github_json(f"{store.REPO}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
-    name = f"docs-automatic-evidence-{attempt}"
-    selected = [value for value in artifacts
-                if value.get("name") == name and value.get("expired") is False]
-    site.require(len(selected) == 1, "pending automatic publication evidence is missing or ambiguous")
-    archive = work / (name + ".zip")
-    candidate._download_checked(selected[0]["id"], selected[0]["digest"].removeprefix("sha256:"),
+    artifact = _pending_artifact(run_id, attempt)
+    site.empty(work)
+    archive = work / f"docs-automatic-evidence-{attempt}.zip"
+    candidate._download_checked(artifact["id"], artifact["digest"].removeprefix("sha256:"),
                                 archive, download, "automatic publication evidence")
     evidence = work / "evidence"
     _extract_payload(archive, evidence)
     return evidence
 
 
-def _verify_pending_cannot_cut_over(api, record: dict, current: dict, origin: dict,
-                                    attempt: int, work: Path) -> None:
-    conclusion = origin.get("conclusion")
-    site.require(conclusion in {"failure", "cancelled", "timed_out"},
-                 "completed automatic run cannot clear pending without a terminal failure conclusion")
-    evidence = _fetch_pending_evidence(record["run_id"], attempt, work)
-    site.require((evidence / "preflight.json").is_file(),
-                 "pending automatic publication preflight evidence is missing")
+def _block_pending(message: str, *, reason: str, attempt: int,
+                   deployment_id: str | None = None,
+                   pages_status: str | None = None) -> None:
+    raise PendingRecoveryBlocked(message, reason=reason, attempt=attempt,
+                                 deployment_id=deployment_id, pages_status=pages_status)
+
+
+def _verified_retention_commit(api, evidence: Path, result: dict, current: dict, snapshot: str,
+                               *, historical: bool) -> str:
+    """Bind an earlier request to its own index, without changing the live CAS target."""
+    retained = result.get("pending_snapshot_commit", result.get("snapshot_commit"))
+    site.require(isinstance(retained, str) and site.SHA.fullmatch(retained),
+                 "pending publication stage evidence differs at the retention commit")
+    if retained == snapshot:
+        return retained
+    site.require(historical, "latest request does not identify the pending snapshot")
     plan = _read_preflight_plan(evidence)
-    site.require(plan.get("automatic") is True and plan.get("record") == record
-                 and plan.get("prior") == current["current"],
-                 "pending automatic publication preflight evidence differs")
+    parent = plan.get("snapshot")
+    basis = plan.get("current")
+    site.require(isinstance(parent, str) and site.SHA.fullmatch(parent)
+                 and isinstance(basis, dict) and "pending" not in basis
+                 and {**basis, "pending": current["pending"]} == current,
+                 "historical preflight has a different publication basis")
+    commit = _pending_metadata(f"{store.REPO}/commits/{retained}")
+    parents = commit.get("parents")
+    site.require(commit.get("sha") == retained and isinstance(parents, list)
+                 and len(parents) == 1 and isinstance(parents[0], dict)
+                 and parents[0].get("sha") == parent,
+                 "historical retention has an unexpected parent")
+    _verify_retention_ancestry(retained, snapshot)
+    site.require(store.read_index(api, parent) == basis and store.read_index(api, retained) == current,
+                 "historical publication index does not match the candidate")
+    return retained
+
+
+def _verify_retention_ancestry(retained: str, snapshot: str) -> None:
+    comparison = _pending_metadata(f"{store.REPO}/compare/{retained}...{snapshot}")
+    common = comparison.get("merge_base_commit")
+    site.require(comparison.get("status") == "ahead" and isinstance(common, dict)
+                 and common.get("sha") == retained,
+                 "historical retention is outside the current snapshot history")
+
+
+def _verify_pending_result(result: dict, record: dict, current: dict, snapshot: str,
+                           attempt: int) -> None:
+    required = {
+        "evidence_schema": PUBLICATION_EVIDENCE_SCHEMA,
+        "candidate": record["archive_sha256"],
+        "prior": current["current"],
+        "run_id": record["run_id"],
+        "attempt": attempt,
+        "execution_commit": record["workflow_commit"],
+    }
+    site.require(isinstance(result.get("snapshot_commit"), str)
+                 and site.SHA.fullmatch(result["snapshot_commit"])
+                 and result.get("pending_snapshot_commit", result["snapshot_commit"]) == snapshot
+                 and all(type(result.get(key)) is type(value) and result[key] == value
+                     for key, value in required.items())
+                 and type(result.get("artifact_id")) is int and result["artifact_id"] > 0,
+                 "pending publication stage evidence differs")
+
+
+def _pending_attempt_evidence(record: dict, current: dict, attempt: int, work: Path) -> Path:
+    evidence = _fetch_pending_evidence(record["run_id"], attempt, work / f"attempt-{attempt}")
+    if not (evidence / "preflight.json").is_file():
+        _block_pending("pending automatic publication preflight evidence is missing",
+                       reason="missing-preflight-evidence", attempt=attempt)
+    plan = _read_preflight_plan(evidence)
+    if not (plan.get("automatic") is True and plan.get("record") == record
+            and plan.get("prior") == current["current"]):
+        _block_pending("pending automatic publication preflight evidence differs",
+                       reason="preflight-evidence-mismatch", attempt=attempt)
+    return evidence
+
+
+def _block_ambiguous_sha_receipt(api, record: dict, receipt: dict | None, attempt: int) -> None:
+    if receipt is None:
+        return
+    deployment_id = receipt.get("deployment_id")
+    artifact_id = receipt.get("artifact_id")
+    if not (isinstance(deployment_id, str) and site.SHA.fullmatch(deployment_id)
+            and receipt.get("execution_commit") == record["workflow_commit"]
+            and type(artifact_id) is int and artifact_id > 0):
+        return
+    try:
+        response = api.call(store.REPO + "/pages/deployments/" + deployment_id)
+        status = response.get("status") if isinstance(response, dict) else None
+        pages_status = status if isinstance(status, str) and len(status) <= 64 else None
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+            subprocess.SubprocessError):
+        pages_status = None
+    _block_pending("SHA Pages request remains ambiguous; exact request terminality is required",
+                   reason="ambiguous-sha-pages-handle", attempt=attempt,
+                   deployment_id=deployment_id, pages_status=pages_status)
+
+
+def _pending_pages_status(api, deployment_id: str, attempt: int) -> str:
+    try:
+        response = api.call(store.REPO + "/pages/deployments/" + deployment_id)
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+            subprocess.SubprocessError) as error:
+        raise PendingRecoveryBlocked(
+            "pending Pages status could not be read", reason="pages-status-unreadable",
+            attempt=attempt, deployment_id=deployment_id) from error
+    status = response.get("status") if isinstance(response, dict) else None
+    if not isinstance(status, str) or not status or len(status) > 64:
+        _block_pending("pending Pages status is missing or malformed",
+                       reason="pages-status-malformed", attempt=attempt,
+                       deployment_id=deployment_id)
+    return status
+
+
+def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, origin: dict,
+                            attempt: int, work: Path, *, historical: bool) -> None:
+    if origin.get("conclusion") not in {"failure", "cancelled", "timed_out"}:
+        _block_pending("completed automatic run lacks a terminal failure conclusion",
+                       reason="run-not-terminal-failure", attempt=attempt)
+    evidence = _pending_attempt_evidence(record, current, attempt, work)
     receipt_path = evidence / "candidate-deployment.json"
-    if receipt_path.exists():
-        receipt = site.read_json(receipt_path)
-        deployment_id = receipt.get("deployment_id")
-        site.require(isinstance(deployment_id, str)
-                     and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", deployment_id))
-                     and not site.SHA.fullmatch(deployment_id)
-                     and receipt.get("execution_commit") == record["workflow_commit"],
-                     "pending automatic deployment receipt is invalid")
-        state = api.call(store.REPO + "/pages/deployments/" + deployment_id)["status"]
-        site.require(state in TERMINAL_FAILED_DEPLOYMENT_STATES,
-                     "pending automatic Pages deployment is not in a terminal failed state")
-    else:
-        site.require(conclusion == "failure" and not (evidence / "result.json").exists(),
-                     "pending automatic publication outcome before Pages deployment is unconfirmed")
+    receipt = site.read_json(receipt_path) if receipt_path.exists() else None
+    _block_ambiguous_sha_receipt(api, record, receipt, attempt)
+    result_path = evidence / "result.json"
+    if not result_path.is_file():
+        _block_pending("pending run has no positive pre-POST stage evidence",
+                       reason="missing-positive-pre-post-evidence", attempt=attempt)
+    result = site.read_json(result_path)
+    try:
+        retained = _verified_retention_commit(api, evidence, result, current, snapshot,
+                                              historical=historical)
+        _verify_pending_result(result, record, current, retained, attempt)
+    except ValueError as error:
+        _block_pending(str(error), reason="publication-stage-evidence-mismatch", attempt=attempt)
+    if receipt is None:
+        if result.get("deployment_phase") != "pre-post" or "deployment_id" in result:
+            _block_pending("pending Pages request has intent but no bound response",
+                           reason="pages-request-outcome-unknown", attempt=attempt)
+        return
+    deployment_id = receipt.get("deployment_id")
+    if not (isinstance(deployment_id, str)
+            and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", deployment_id))
+            and receipt.get("execution_commit") == record["workflow_commit"]
+            and type(receipt.get("run_id")) is int and receipt["run_id"] == record["run_id"]
+            and type(receipt.get("attempt")) is int and receipt["attempt"] == attempt
+            and type(receipt.get("artifact_id")) is int
+            and receipt["artifact_id"] == result["artifact_id"]
+            and result.get("deployment_phase") in {"request-intent", "request-accepted"}):
+        _block_pending("pending automatic deployment receipt is invalid",
+                       reason="deployment-receipt-mismatch", attempt=attempt)
+    state = _pending_pages_status(api, deployment_id, attempt)
+    if state not in TERMINAL_FAILED_DEPLOYMENT_STATES:
+        _block_pending("pending automatic Pages deployment is not in a terminal failed state",
+                       reason="pages-request-not-terminal-failure", attempt=attempt,
+                       deployment_id=deployment_id, pages_status=state)
+
+
+def _verify_pending_cannot_cut_over(api, record: dict, current: dict, snapshot: str,
+                                    origins: list[tuple[dict, int]], work: Path) -> None:
+    for origin, attempt in origins:
+        try:
+            _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work,
+                                    historical=attempt < origins[-1][1])
+        except PendingRecoveryBlocked:
+            raise
+        except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+                subprocess.SubprocessError) as error:
+            raise PendingRecoveryBlocked(
+                "pending attempt evidence could not be verified",
+                reason="pending-attempt-evidence-unreadable", attempt=attempt) from error
+
+
+def _write_pending_recovery_required(work: Path, snapshot: str, current: dict, pending: str,
+                                     record: dict, failure: PendingRecoveryBlocked) -> None:
+    evidence = {"status": "recovery-required", "reason": failure.reason,
+                "candidate": pending, "current": current["current"],
+                "snapshot_commit": snapshot, "run_id": record["run_id"]}
+    if failure.attempt is not None:
+        evidence["attempt"] = failure.attempt
+    if failure.deployment_id is not None:
+        evidence["deployment_id"] = failure.deployment_id
+    if failure.pages_status is not None:
+        evidence["unbound_pages_status"] = failure.pages_status
+    _write_control(work.parent / "recovery.json", evidence)
 
 
 def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str, record: dict,
-                                 prior_record: dict, origin: dict, attempt: int,
+                                 prior_record: dict, origins: list[tuple[dict, int]],
                                  work: Path) -> tuple[str, dict]:
-    _verify_pending_cannot_cut_over(api, record, current, origin, attempt, work)
+    try:
+        _verify_pending_cannot_cut_over(api, record, current, snapshot, origins, work)
+    except PendingRecoveryBlocked as failure:
+        _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
+        raise
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
     _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
@@ -1048,8 +1385,8 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     activation = work / "activation"
     activation.mkdir()
     tip = _activate(api, snapshot, activation, desired)
-    (work.parent / "recovery.json").write_bytes(site.canonical({"status": "cleared",
-        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip}))
+    _write_control(work.parent / "recovery.json", {"status": "cleared",
+        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip})
     return tip, desired
 
 
@@ -1061,7 +1398,17 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
     record, selected = _restore_composition(api, snapshot, pending, work / "candidate")
     prior_record, _ = _restore_composition(api, snapshot, current["current"], work / "prior")
     manifest = site.read_json(work / "prior/site/_docs/versions.json")
-    origin, attempt = _resolve_pending_origin(record)
+    try:
+        origins = _pending_origins(record)
+    except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+            subprocess.SubprocessError) as error:
+        attempt = record.get("attempt")
+        validated_attempt = attempt if type(attempt) is int and attempt > 0 else None
+        failure = PendingRecoveryBlocked(
+            "pending attempt origin could not be verified",
+            reason="pending-origin-evidence-unreadable", attempt=validated_attempt)
+        _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
+        raise
     _automatic_scope(record, selected, current, manifest)
     source = selected["source_inputs"]["main"]
     _verify_retained_auto_source(source)
@@ -1074,15 +1421,15 @@ def _reconcile_pending(api, snapshot: str, current: dict, work: Path) -> tuple[s
         _verify_live(record["manifest_sha256"], marker)
     except ValueError:
         return _reconcile_abandoned_pending(api, snapshot, current, pending, record,
-                                            prior_record, origin, attempt, work)
+                                            prior_record, origins, work)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
     desired = {**current, "current": pending, "previous": current["current"]}
     desired.pop("pending")
     activation = work / "activation"
     activation.mkdir()
     tip = _activate(api, snapshot, activation, desired)
-    (work.parent / "recovery.json").write_bytes(site.canonical({"status": "activated",
-        "candidate": pending, "prior": current["current"], "snapshot_commit": tip}))
+    _write_control(work.parent / "recovery.json", {"status": "activated",
+        "candidate": pending, "prior": current["current"], "snapshot_commit": tip})
     return tip, desired
 
 
@@ -1240,14 +1587,25 @@ def preflight_auto(expected: str, work: Path, api=None) -> None:
     manifest = site.read_json(work / "prior-proof/site/_docs/versions.json")
     _automatic_scope(record, selected, current, manifest)
     _verify_auto_source(selected["source_inputs"]["main"])
+    prior_live = _live_identity(prior_identity)
     if not _source_order(manifest["versions"]["main"]["identity"]["source_commit"],
                          selected["source_inputs"]["main"]["source_commit"]):
+        site.require(prior_live, "stale automatic candidate cannot reconcile a live mismatch")
         _automatic_ready(False, "A later source is already published; skipping stale candidate.")
         return
-    site.require(_live_identity(prior_identity), "current durable composition is not the live site")
+    candidate_live = False
+    if not prior_live:
+        candidate_identity = _candidate_identity(record, work)
+        candidate_live = _live_identity(candidate_identity)
+        site.require(candidate_live, "current durable composition is not the live site")
+        _verify_retained_live_candidate(
+            api, snapshot, record, selected, current, manifest, candidate_identity,
+            work / "retained-live-candidate")
     plan = {"record": record, "current": current, "snapshot": snapshot, "prior": prior,
             "prior_identity": prior_identity, "automatic": True,
             "previous_archive_sha256": bcr_source.digest(work / "previous-pages/artifact.tar")}
+    if candidate_live:
+        plan["candidate_live"] = True
     _write_preflight_plan(work, plan)
     _automatic_ready(True, "Verified the signed candidate against the current publication snapshot.")
 

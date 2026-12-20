@@ -20,7 +20,8 @@ class DocsPublishTest(unittest.TestCase):
         self.api = mock.Mock()
         self.api.tip.return_value = "e" * 40
         self.api.call.return_value = {"status": "succeed"}
-        execution = mock.patch.dict(os.environ, {"GITHUB_SHA": "b" * 40})
+        execution = mock.patch.dict(os.environ, {
+            "GITHUB_SHA": "b" * 40, "GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "1"})
         execution.start()
         self.addCleanup(execution.stop)
 
@@ -262,6 +263,45 @@ class DocsPublishTest(unittest.TestCase):
         self.assertIn("not bound to the current artifact request", result["recovery_error"])
         deploy.assert_not_called()
 
+    def test_sha_pages_handle_accepts_only_the_exact_live_candidate_identity(self):
+        execution_commit = "c" * 40
+        candidate_identity = {
+            "kind": "composition",
+            "marker": {"schema": 1, "manifest_sha256": "a" * 64,
+                       "files": {"index.html": "d" * 64}},
+        }
+
+        def live_identity(identity):
+            return identity == candidate_identity
+
+        with mock.patch.dict(os.environ, {"GITHUB_SHA": execution_commit}), \
+             mock.patch.object(publish, "_live_identity", side_effect=live_identity), \
+             mock.patch.object(publish, "deploy") as deploy:
+            result = publish._recover(
+                self.record, self.prior, 7, self.api, "Pages deployment timeout",
+                "e" * 40, execution_commit,
+                candidate_identity=candidate_identity)
+        self.assertEqual(result["status"], "candidate-live")
+        self.api.call.assert_not_called()
+        deploy.assert_not_called()
+
+        for deployment_id, candidate_live in (
+            ("d" * 40, True),
+            (execution_commit, False),
+        ):
+            with self.subTest(deployment_id=deployment_id, candidate_live=candidate_live), \
+                 mock.patch.dict(os.environ, {"GITHUB_SHA": execution_commit}), \
+                 mock.patch.object(
+                     publish, "_live_identity",
+                     side_effect=lambda identity: candidate_live and identity == candidate_identity,
+                 ), mock.patch.object(publish, "deploy") as deploy:
+                rejected = publish._recover(
+                    self.record, self.prior, 7, self.api, "Pages deployment timeout",
+                    "e" * 40, deployment_id, candidate_identity=candidate_identity)
+            self.assertEqual(rejected["status"], "recovery-required")
+            deploy.assert_not_called()
+        self.api.call.assert_not_called()
+
     def test_subprocess_timeout_cannot_escape_recovery_receipt(self):
         import subprocess
         self.api.call.side_effect = subprocess.TimeoutExpired("gh", 180)
@@ -424,7 +464,27 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish, "deploy", side_effect=subprocess.TimeoutExpired("gh", 180)), \
              self.assertRaisesRegex(ValueError, "inspect result.json"):
             publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
-        self.assertEqual(site.read_json(work / "result.json")["status"], "recovery-required")
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertEqual(result["deployment_phase"], "pre-post")
+
+    def test_request_intent_without_a_response_remains_recovery_required(self):
+        import subprocess
+        work, record, plan, commit, restore = self.transaction()
+
+        def lose_response(*args, before_post=None, **kwargs):
+            before_post()
+            raise subprocess.TimeoutExpired("Pages POST", 180)
+
+        with mock.patch.object(publish.store, "commit", side_effect=commit), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(publish, "deploy", side_effect=lose_response), \
+             self.assertRaisesRegex(ValueError, "inspect result.json"):
+            publish._retain_and_deploy(record, plan, 9, work, self.api, candidate_id=11)
+        result = site.read_json(work / "result.json")
+        self.assertEqual(result["status"], "recovery-required")
+        self.assertEqual(result["deployment_phase"], "request-intent")
+        self.assertFalse((work / "candidate-deployment.json").exists())
 
     def test_actual_activation_timeout_does_not_revert_healthy_content(self):
         import subprocess
@@ -881,7 +941,8 @@ class DocsPublishTest(unittest.TestCase):
                 self.assertEqual(request["pages_build_version"], commit)
                 self.assertEqual(request["artifact_id"], artifact_id)
                 self.assertEqual(site.read_json(receipt), {
-                    "deployment_id": commit, "artifact_id": artifact_id, "execution_commit": commit})
+                    "deployment_id": commit, "artifact_id": artifact_id,
+                    "execution_commit": commit, "run_id": 123, "attempt": 1})
 
     def test_pages_rejects_a_non_commit_build_version_before_credentials_or_requests(self):
         for commit in ("b" * 40 + "-7", "main", "b" * 39, None):
@@ -932,6 +993,143 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(plan["record"]["previous_composition"], "f" * 64)
         self.assertTrue(plan["automatic"])
 
+    def test_automatic_preflight_recognizes_only_the_exact_live_incoming_candidate(self):
+        current, selected, record, manifest = self.automatic_selection()
+        record.update(archive_sha256="e" * 64, manifest_sha256="9" * 64)
+        marker = {"schema": 1, "manifest_sha256": record["manifest_sha256"],
+                  "files": {"index.html": "8" * 64}}
+        candidate_identity = {"kind": "composition", "marker": marker}
+
+        def fetch(expected, output):
+            (output / "payload").mkdir()
+            (output / "payload/selection.json").write_bytes(site.canonical(selected))
+            (output / "site").mkdir()
+            (output / "site/docs-site.json").write_bytes(site.canonical(marker))
+            return record
+
+        def previous(api, snapshot, prior, output):
+            (output / "previous-pages").mkdir()
+            (output / "previous-pages/artifact.tar").write_bytes(b"verified prior")
+            path = output / "prior-proof/site/_docs"
+            path.mkdir(parents=True)
+            (path / "versions.json").write_bytes(site.canonical(manifest))
+            return {}, self.prior
+
+        work = self.root / "live-incoming"
+        self.api.tip.return_value = "b" * 40
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_verify_retained_live_candidate",
+                               return_value=candidate_identity) as retained, \
+             mock.patch.object(
+                 publish, "_live_identity",
+                 side_effect=lambda identity: identity == candidate_identity,
+             ) as live, mock.patch.object(publish.store, "commit") as commit:
+            publish.preflight_auto("c" * 64, work, self.api)
+        plan = publish._read_preflight_plan(work)
+        self.assertTrue(plan["candidate_live"])
+        self.assertEqual(live.call_args_list,
+                         [mock.call(self.prior), mock.call(candidate_identity)])
+        retained.assert_called_once()
+        commit.assert_not_called()
+
+        unrelated = self.root / "unrelated-live"
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "_verify_retained_live_candidate") as retained, \
+             mock.patch.object(publish.store, "commit") as commit, \
+             self.assertRaisesRegex(ValueError, "current durable composition is not the live site"):
+            publish.preflight_auto("c" * 64, unrelated, self.api)
+        commit.assert_not_called()
+        retained.assert_not_called()
+
+        stale = self.root / "stale-live"
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=False), \
+             mock.patch.object(publish, "_live_identity", return_value=True) as live, \
+             mock.patch.object(publish, "_verify_retained_live_candidate") as retained, \
+             mock.patch.object(publish.store, "commit") as commit:
+            publish.preflight_auto("c" * 64, stale, self.api)
+        self.assertFalse((stale / "preflight.json").exists())
+        live.assert_called_once_with(self.prior)
+        retained.assert_not_called()
+        commit.assert_not_called()
+
+        stale_mismatch = self.root / "stale-mismatch"
+        with mock.patch.object(publish, "_fetch_auto_composition", side_effect=fetch), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_previous", side_effect=previous), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_source_order", return_value=False), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "_verify_retained_live_candidate") as retained, \
+             mock.patch.object(publish.store, "commit") as commit, \
+             self.assertRaisesRegex(ValueError, "stale automatic candidate"):
+            publish.preflight_auto("c" * 64, stale_mismatch, self.api)
+        retained.assert_not_called()
+        commit.assert_not_called()
+
+    def test_retained_live_candidate_requires_exact_archive_marker_and_source(self):
+        current, selected, record, manifest = self.automatic_selection()
+        record.update(archive_sha256="e" * 64, manifest_sha256="9" * 64)
+        current["current"] = record["previous_composition"]
+        marker = {"schema": 1, "manifest_sha256": record["manifest_sha256"],
+                  "files": {"index.html": "8" * 64}}
+        identity = {"kind": "composition", "marker": marker}
+        retained_record = dict(record)
+        retained_selected = dict(selected)
+        with mock.patch.object(
+                 publish, "_restore_composition",
+                 return_value=(retained_record, retained_selected),
+             ), mock.patch.object(publish, "_resolve_pending_origin") as origin, \
+             mock.patch.object(publish, "_automatic_scope") as scope, \
+             mock.patch.object(publish, "_verify_retained_auto_source") as source, \
+             mock.patch.object(publish, "_verify_retained_release") as release, \
+             mock.patch.object(publish.site, "verify_site", return_value=marker):
+            restored = publish._verify_retained_live_candidate(
+                self.api, "a" * 40, record, selected, current, manifest, identity,
+                self.root / "known-retained")
+        self.assertEqual(restored, identity)
+        origin.assert_called_once_with(retained_record)
+        scope.assert_called_once()
+        source.assert_called_once_with(retained_selected["source_inputs"]["main"])
+        release.assert_called_once()
+
+        cases = [
+            ({**retained_record, "manifest_sha256": "7" * 64}, retained_selected, marker,
+             "retained live candidate differs"),
+            ({**retained_record, "previous_composition": "4" * 64}, retained_selected, marker,
+             "is stale"),
+            (retained_record,
+             {**retained_selected, "source_inputs": {"main": {"source_commit": "6" * 40}}},
+             marker, "source differs"),
+            (retained_record, retained_selected,
+             {**marker, "files": {"index.html": "5" * 64}}, "marker differs"),
+        ]
+        for index, (stored_record, stored_selection, stored_marker, message) in enumerate(cases):
+            with self.subTest(message=message), mock.patch.object(
+                     publish, "_restore_composition",
+                     return_value=(stored_record, stored_selection),
+                 ), mock.patch.object(publish, "_resolve_pending_origin"), \
+                 mock.patch.object(publish, "_automatic_scope"), \
+                 mock.patch.object(publish, "_verify_retained_auto_source"), \
+                 mock.patch.object(publish, "_verify_retained_release"), \
+                 mock.patch.object(publish.site, "verify_site", return_value=stored_marker), \
+                 self.assertRaisesRegex(ValueError, message):
+                publish._verify_retained_live_candidate(
+                    self.api, "a" * 40, record, selected, current, manifest, identity,
+                    self.root / f"rejected-retained-{index}")
+
     def test_retention_and_activation_use_the_fresh_automatic_plan_cas(self):
         work, record, plan, commit, restore = self.transaction()
         plan.update(snapshot="c" * 40, automatic=True)
@@ -954,6 +1152,155 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(save.call_args_list[0].args[1], "c" * 40)
         self.assertEqual(save.call_args_list[1].args[1], "e" * 40)
         self.assertEqual(save.call_args_list[1].args[3]["previous"], plan["prior"])
+
+    def test_known_live_candidate_activates_without_retain_or_another_pages_post(self):
+        import copy
+        work, record, plan, commit, restore = self.transaction()
+        plan.update(snapshot="c" * 40, automatic=True, candidate_live=True)
+        selected = {"releases": {}, "source_inputs": {"main": {}}}
+        (work / "payload/selection.json").write_bytes(site.canonical(selected))
+        record["payload_files"] = site.inventory(work / "payload")
+        record["payload_files"].pop("composition.json")
+        (work / "payload/composition.json").write_bytes(site.canonical(record))
+        path = work / "prior-proof/site/_docs"
+        path.mkdir(parents=True)
+        (path / "versions.json").write_text('{}')
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return "e" * 40
+
+        marker = site.read_json(work / "site/docs-site.json")
+        candidate_identity = {"kind": "composition", "marker": marker}
+
+        # Preflight and promotion share the job workspace. The second proof must be fresh.
+        proof = work / "retained-live-candidate"
+        site.empty(proof)
+        (proof / "preflight-proof").write_text("retained")
+
+        def check_again(*args):
+            site.empty(args[-1])
+            return candidate_identity
+
+        with mock.patch.dict(os.environ, self.automatic_environment()), \
+             mock.patch.object(publish, "_automatic_scope"), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_live_candidate",
+                               side_effect=check_again) as retained, \
+             mock.patch.object(publish, "_retain_composition") as retain, \
+             mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore") as restore, \
+             mock.patch.object(publish, "_live_identity", return_value=True) as live, \
+             mock.patch.object(publish, "deploy", return_value="unexpected-second-post") as deploy, \
+             mock.patch.object(publish, "_wait_for_live") as wait, \
+             mock.patch.object(publish, "_write_control",
+                               wraps=publish._write_control) as write_control:
+            result = publish._retain_and_deploy(
+                record, plan, 9, work, self.api, candidate_id=11)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["current"], record["archive_sha256"])
+        self.assertEqual(saved[0]["previous"], plan["prior"])
+        self.assertNotIn("pending", saved[0])
+        retained.assert_called_once()
+        self.assertEqual((proof / "preflight-proof").read_text(), "retained")
+        retain.assert_not_called()
+        restore.assert_not_called()
+        live.assert_called_once_with(candidate_identity)
+        deploy.assert_not_called()
+        wait.assert_not_called()
+        self.assertEqual(write_control.call_args.args[0], work / "result.json")
+
+    def test_sha_timeout_activates_the_exact_live_retained_candidate(self):
+        import copy
+        work, record, plan, commit, restore = self.transaction()
+        plan.update(snapshot="c" * 40, automatic=True)
+        selected = {"releases": {}, "source_inputs": {"main": {}}}
+        (work / "payload/selection.json").write_bytes(site.canonical(selected))
+        record["payload_files"] = site.inventory(work / "payload")
+        record["payload_files"].pop("composition.json")
+        (work / "payload/composition.json").write_bytes(site.canonical(record))
+        path = work / "prior-proof/site/_docs"
+        path.mkdir(parents=True)
+        (path / "versions.json").write_text('{}')
+        saved = []
+
+        def save(api, expected, folder, state):
+            saved.append(copy.deepcopy(state))
+            return ("e" if len(saved) == 1 else "f") * 40
+
+        def timeout(artifact_id, execution_commit, api, wait=None, receipt=None,
+                    before_post=None):
+            before_post()
+            receipt.write_bytes(site.canonical({
+                "deployment_id": execution_commit,
+                "artifact_id": artifact_id,
+                "execution_commit": execution_commit,
+                "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+            }))
+            raise ValueError("Pages deployment timeout")
+
+        marker = site.read_json(work / "site/docs-site.json")
+        candidate_identity = {"kind": "composition", "marker": marker}
+        with mock.patch.dict(os.environ, self.automatic_environment()), \
+             mock.patch.object(publish, "_automatic_scope"), \
+             mock.patch.object(publish, "_verify_auto_source"), \
+             mock.patch.object(publish.store, "commit", side_effect=save), \
+             mock.patch.object(publish.store, "restore", side_effect=restore), \
+             mock.patch.object(
+                 publish, "_live_identity",
+                 side_effect=lambda identity: identity == candidate_identity,
+             ) as live, mock.patch.object(publish, "deploy", side_effect=timeout):
+            result = publish._retain_and_deploy(
+                record, plan, 9, work, self.api, candidate_id=11)
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(saved[0]["pending"], record["archive_sha256"])
+        self.assertEqual(saved[1]["current"], record["archive_sha256"])
+        self.assertNotIn("pending", saved[1])
+        live.assert_called_once_with(candidate_identity)
+        self.api.call.assert_not_called()
+
+    def test_promote_rechecks_an_exact_live_candidate_before_verified_retention(self):
+        work = self.root / "promote-live-candidate"
+        work.mkdir()
+        marker = {"schema": 1, "manifest_sha256": "b" * 64,
+                  "files": {"index.html": "c" * 64}}
+        (work / "site").mkdir()
+        (work / "site/docs-site.json").write_bytes(site.canonical(marker))
+        record = {"archive_sha256": "a" * 64, "manifest_sha256": "b" * 64,
+                  "base_snapshot_commit": "d" * 40}
+        current = {"current": "e" * 64, "releases": {}}
+        plan = {"record": record, "current": current, "snapshot": "d" * 40,
+                "prior_identity": self.prior, "candidate_live": True, "automatic": True}
+        publish._write_preflight_plan(work, plan)
+        candidate_identity = {"kind": "composition", "marker": marker}
+        with mock.patch.dict(os.environ, {"VERIFIED_CANDIDATE_ARTIFACT_ID": "11"}), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(
+                 publish, "_live_identity",
+                 side_effect=lambda identity: identity == candidate_identity,
+             ) as live, mock.patch.object(publish, "_verified_previous"), \
+             mock.patch.object(publish, "_verified_candidate"), \
+             mock.patch.object(publish.site, "verify_site"), \
+             mock.patch.object(publish.bcr_source, "digest", return_value=record["archive_sha256"]), \
+             mock.patch.object(publish, "_retain_and_deploy",
+                               return_value={"status": "published"}) as retain:
+            self.assertEqual(publish.promote(work, 9, self.api)["status"], "published")
+        self.assertEqual(live.call_args_list,
+                         [mock.call(self.prior), mock.call(candidate_identity)])
+        retain.assert_called_once()
+
+        with mock.patch.dict(os.environ, {"VERIFIED_CANDIDATE_ARTIFACT_ID": "11"}), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_live_identity", return_value=False), \
+             mock.patch.object(publish, "_verified_previous") as previous, \
+             mock.patch.object(publish, "_retain_and_deploy") as retain, \
+             self.assertRaisesRegex(ValueError, "live site changed after preflight"):
+            publish.promote(work, 9, self.api)
+        previous.assert_not_called()
+        retain.assert_not_called()
 
     def test_pages_health_checks_detect_changed_version_index(self):
         marker = {"manifest_sha256": "a" * 64}
@@ -982,6 +1329,13 @@ class DocsPublishTest(unittest.TestCase):
             return record, selected
         return current, record, origin, marker, restore
 
+    def pending_result(self, current, record, phase, *, attempt=1, artifact_id=11):
+        return {"evidence_schema": publish.PUBLICATION_EVIDENCE_SCHEMA,
+                "deployment_phase": phase, "candidate": record["archive_sha256"],
+                "prior": current["current"], "snapshot_commit": "a" * 40,
+                "run_id": record["run_id"], "attempt": attempt,
+                "artifact_id": artifact_id, "execution_commit": record["workflow_commit"]}
+
     def test_next_run_finishes_verified_healthy_pending_activation_without_deploying(self):
         current, record, origin, marker, restore = self.pending_fixture()
         with mock.patch.object(publish, "_restore_composition", side_effect=restore), \
@@ -993,7 +1347,9 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish, "_verify_live") as live, \
              mock.patch.object(publish.store, "index", return_value=current), \
              mock.patch.object(publish, "_activate", return_value="b" * 40) as activate, \
-             mock.patch.object(publish, "deploy") as deploy:
+             mock.patch.object(publish, "deploy") as deploy, \
+             mock.patch.object(publish, "_write_control",
+                               wraps=publish._write_control) as write_control:
             snapshot, state = publish._reconcile_pending(self.api, "a" * 40, current, self.root / "next")
         self.assertEqual(snapshot, "b" * 40)
         self.assertEqual(state["current"], record["archive_sha256"])
@@ -1003,6 +1359,7 @@ class DocsPublishTest(unittest.TestCase):
         live.assert_called_once_with(record["manifest_sha256"], marker)
         activate.assert_called_once()
         deploy.assert_not_called()
+        self.assertEqual(write_control.call_args.args[0], self.root / "recovery.json")
 
     def test_pending_recovery_rejects_manual_origin_or_unverified_live_candidate(self):
         for event in ("workflow_dispatch", "workflow_run"):
@@ -1055,10 +1412,12 @@ class DocsPublishTest(unittest.TestCase):
         current["previous"] = "e" * 64
         preflight = {"automatic": True, "record": record, "prior": current["current"]}
 
-        # 1. Pre-deployment failure (preflight.json only, no candidate-deployment.json or result.json).
+        # 1. Positive pre-POST evidence, with no request intent or deployment receipt.
         origin_pre = {**origin, "conclusion": "failure"}
+        pre_post = self.pending_result(current, record, "pre-post")
         restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = self._abandoned_pending_mocks(
-            current, record, marker, restore, {"preflight.json": preflight})
+            current, record, marker, restore,
+            {"preflight.json": preflight, "result.json": pre_post})
         with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
              mock.patch.object(publish, "github_json", return_value=origin_pre), \
              mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence), \
@@ -1068,7 +1427,9 @@ class DocsPublishTest(unittest.TestCase):
              mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
              mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair) as live, \
              mock.patch.object(publish.store, "index", return_value=current), \
-             mock.patch.object(publish, "_activate", return_value="d" * 40) as activate:
+             mock.patch.object(publish, "_activate", return_value="d" * 40) as activate, \
+             mock.patch.object(publish, "_write_control",
+                               wraps=publish._write_control) as write_control:
             snapshot, state = publish._reconcile_pending(self.api, "a" * 40, current, self.root / "abandoned-pre")
         self.assertEqual(snapshot, "d" * 40)
         self.assertEqual(state["current"], current["current"])
@@ -1077,6 +1438,7 @@ class DocsPublishTest(unittest.TestCase):
         self.assertNotIn("pending", state)
         self.assertEqual(live.call_count, 2)
         activate.assert_called_once()
+        self.assertEqual(write_control.call_args.args[0], self.root / "recovery.json")
         self.assertEqual(site.read_json(self.root / "recovery.json"), {
             "status": "cleared",
             "abandoned_candidate": record["archive_sha256"],
@@ -1085,15 +1447,32 @@ class DocsPublishTest(unittest.TestCase):
         })
 
         # 2. Terminal failed Pages deployment on rerun attempt 2.
+        origin_first = {**origin, "conclusion": "failure"}
         origin_rerun = {**origin, "run_attempt": 2, "conclusion": "cancelled"}
         receipt = {"deployment_id": "dep-123", "artifact_id": 11,
-                   "execution_commit": record["workflow_commit"]}
-        restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = self._abandoned_pending_mocks(
+                   "execution_commit": record["workflow_commit"],
+                   "run_id": record["run_id"], "attempt": 2}
+        request = self.pending_result(current, record, "request-accepted", attempt=2)
+        restore_pair, verify_site_pair, verify_live_pair, _ = self._abandoned_pending_mocks(
             current, record, marker, restore,
-            {"preflight.json": preflight, "candidate-deployment.json": receipt})
+            {"preflight.json": preflight, "candidate-deployment.json": receipt,
+             "result.json": request})
+
+        def fetch_evidence(run_id, attempt, work):
+            files = ({"preflight.json": preflight, "result.json": pre_post}
+                     if attempt == 1 else
+                     {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                      "result.json": request})
+            evidence = work / "evidence"
+            evidence.mkdir(parents=True, exist_ok=True)
+            for name, payload in files.items():
+                (evidence / name).write_bytes(site.canonical(payload))
+            return evidence
+
         self.api.call.return_value = {"status": "deployment_failed"}
         with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
-             mock.patch.object(publish, "github_json", return_value=origin_rerun), \
+             mock.patch.object(publish, "github_json",
+                               side_effect=[{"run_attempt": 2}, origin_first, origin_rerun]), \
              mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence) as fetched, \
              mock.patch.object(publish, "_verify_retained_auto_source"), \
              mock.patch.object(publish, "_verify_retained_release"), \
@@ -1107,19 +1486,96 @@ class DocsPublishTest(unittest.TestCase):
         self.assertNotIn("pending", state)
         self.assertEqual(fetched.call_args.args[1], 2)
 
+    def test_terminal_attempts_are_bound_to_their_own_pending_commits(self):
+        current, record, origin, _, _ = self.pending_fixture()
+        prior = {key: value for key, value in current.items() if key != "pending"}
+        active = "e" * 40
+        first = "b" * 40
+        stage_parent = "c" * 40
+        origins = [({**origin, "run_attempt": attempt, "conclusion": "failure"}, attempt)
+                   for attempt in (1, 2)]
+
+        def evidence(run_id, attempt, work):
+            folder = work / "evidence"
+            folder.mkdir(parents=True)
+            plan = {"automatic": True, "record": record, "prior": current["current"],
+                    "current": prior, "snapshot": stage_parent if attempt == 1 else "d" * 40}
+            result = self.pending_result(current, record, "request-accepted",
+                                         attempt=attempt, artifact_id=10 + attempt)
+            result.update(snapshot_commit="d" * 40 if attempt == 1 else active,
+                          pending_snapshot_commit=first if attempt == 1 else active)
+            receipt = {"deployment_id": f"deployment-{attempt}", "artifact_id": 10 + attempt,
+                       "attempt": attempt, "execution_commit": record["workflow_commit"],
+                       "run_id": run_id}
+            for name, data in (("preflight", plan), ("result", result),
+                               ("candidate-deployment", receipt)):
+                (folder / (name + ".json")).write_bytes(site.canonical(data))
+            return folder
+
+        def metadata(path):
+            if path.endswith(f"/commits/{first}"):
+                return {"sha": first, "parents": [{"sha": stage_parent}]}
+            self.assertTrue(path.endswith(f"/compare/{first}...{active}"))
+            return {"status": "ahead", "merge_base_commit": {"sha": first}}
+
+        def stored(api, commit):
+            self.assertIn(commit, (stage_parent, first))
+            return current if commit == first else prior
+
+        self.api.call.return_value = {"status": "deployment_failed"}
+        with mock.patch.object(publish, "_fetch_pending_evidence", side_effect=evidence), \
+             mock.patch.object(publish, "github_json", side_effect=metadata), \
+             mock.patch.object(publish.store, "read_index", side_effect=stored) as read_index:
+            publish._verify_pending_cannot_cut_over(
+                self.api, record, current, active, origins, self.root / "history")
+        read_index.assert_any_call(self.api, first)
+        self.assertEqual(self.api.call.call_args_list, [
+            mock.call(publish.store.REPO + f"/pages/deployments/deployment-{attempt}")
+            for attempt in (1, 2)])
+
+    def test_historical_evidence_cannot_authorize_a_different_pending_publication(self):
+        prior = {"current": "f" * 64, "previous": None, "schema": 1, "releases": {}}
+        current = {**prior, "pending": "a" * 64}
+        historical, parent, snapshot = "b" * 40, "c" * 40, "e" * 40
+        result = {"snapshot_commit": "d" * 40, "pending_snapshot_commit": historical}
+        publish._write_preflight_plan(self.root, {"current": prior, "snapshot": parent})
+        commit = {"sha": historical, "parents": [{"sha": parent}]}
+        related = {"status": "ahead", "merge_base_commit": {"sha": historical}}
+        cases = [
+            (False, commit, related, current, "latest request"),
+            (True, {**commit, "parents": []}, related, current, "unexpected parent"),
+            (True, commit, {**related, "status": "diverged"}, current, "outside"),
+            (True, commit, related, {**current, "pending": "e" * 64}, "index does not match"),
+        ]
+        for earlier, metadata, comparison, archived, message in cases:
+            with self.subTest(message=message), \
+                 mock.patch.object(publish, "github_json", side_effect=[metadata, comparison]), \
+                 mock.patch.object(publish.store, "read_index", side_effect=[prior, archived]), \
+                 self.assertRaisesRegex(ValueError, message):
+                publish._verified_retention_commit(
+                    self.api, self.root, result, current, snapshot, historical=earlier)
+
     def test_pending_recovery_rejects_ambiguous_or_in_flight_abandoned_pending(self):
         current, record, origin, marker, restore = self.pending_fixture()
         preflight = {"automatic": True, "record": record, "prior": current["current"]}
         receipt = {"deployment_id": "dep-123", "artifact_id": 11,
-                   "execution_commit": record["workflow_commit"]}
+                   "execution_commit": record["workflow_commit"],
+                   "run_id": record["run_id"], "attempt": 1}
+        pre_post = self.pending_result(current, record, "pre-post")
+        intent = self.pending_result(current, record, "request-intent")
+        accepted = self.pending_result(current, record, "request-accepted")
         cases = [
-            ("success", {"preflight.json": preflight}, None, "terminal failure conclusion"),
-            ("cancelled", {"preflight.json": preflight}, None, "before Pages deployment"),
+            ("success", {"preflight.json": preflight, "result.json": pre_post},
+             None, "terminal failure conclusion"),
+            ("cancelled", {"preflight.json": preflight, "result.json": intent},
+             None, "intent but no bound response"),
             ("failure", {"preflight.json": preflight, "result.json": {"status": "recovery-required"}},
-             None, "before Pages deployment"),
-            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt},
+             None, "stage evidence differs"),
+            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                         "result.json": accepted},
              "building", "terminal failed state"),
-            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt},
+            ("failure", {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                         "result.json": accepted},
              "succeed", "terminal failed state"),
         ]
         for idx, (conclusion, files, deploy_state, message) in enumerate(cases):
@@ -1140,6 +1596,225 @@ class DocsPublishTest(unittest.TestCase):
                      self.assertRaisesRegex(ValueError, message):
                     publish._reconcile_pending(self.api, "a" * 40, current, self.root / f"reject-{idx}")
                 activate.assert_not_called()
+
+    def test_sha_pending_with_live_prior_records_recovery_required_without_writes(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        origin = {**origin, "conclusion": "failure"}
+        preflight = {"automatic": True, "record": record, "prior": current["current"]}
+        receipt = {"deployment_id": record["workflow_commit"], "artifact_id": 11,
+                   "execution_commit": record["workflow_commit"]}
+        result = {"candidate": record["archive_sha256"], "prior": current["current"],
+                  "snapshot_commit": "a" * 40, "status": "recovery-required"}
+        restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = (
+            self._abandoned_pending_mocks(
+                current, record, marker, restore,
+                {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                 "result.json": result}))
+        self.api.call.return_value = {"status": ""}
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json", return_value=origin), \
+             mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence), \
+             mock.patch.object(publish, "_verify_retained_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish.store, "commit") as commit, \
+             mock.patch.object(publish, "deploy") as deploy, \
+             self.assertRaisesRegex(ValueError, "SHA Pages request remains ambiguous"):
+            publish._reconcile_pending(self.api, "a" * 40, current, self.root / "sha-pending")
+        commit.assert_not_called()
+        deploy.assert_not_called()
+        recovery = site.read_json(self.root / "recovery.json")
+        self.assertEqual(recovery["status"], "recovery-required")
+        self.assertEqual(recovery["reason"], "ambiguous-sha-pages-handle")
+        self.assertEqual(recovery["candidate"], record["archive_sha256"])
+        self.assertEqual(recovery["current"], current["current"])
+        self.assertEqual(recovery["snapshot_commit"], "a" * 40)
+        self.assertEqual(recovery["run_id"], record["run_id"])
+        self.assertEqual(recovery["attempt"], record["attempt"])
+        self.assertEqual(recovery["deployment_id"], record["workflow_commit"])
+
+    def test_unreadable_non_sha_status_records_recovery_required_without_writes(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        cases = (({}, "pages-status-malformed"),
+                 ({"status": None}, "pages-status-malformed"),
+                 (OSError("status read failed"), "pages-status-unreadable"))
+        for index, (response, reason) in enumerate(cases):
+            with self.subTest(reason=reason, response=type(response).__name__):
+                work = self.root / f"status-{index}"
+                origin = {**origin, "conclusion": "failure"}
+                preflight = {"automatic": True, "record": record,
+                             "prior": current["current"]}
+                receipt = {"deployment_id": "deployment-7", "artifact_id": 11,
+                           "execution_commit": record["workflow_commit"],
+                           "run_id": record["run_id"], "attempt": record["attempt"]}
+                result = self.pending_result(current, record, "request-accepted")
+                restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = (
+                    self._abandoned_pending_mocks(
+                        current, record, marker, restore,
+                        {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                         "result.json": result}))
+                self.api.call.side_effect = response if isinstance(response, Exception) else None
+                if not isinstance(response, Exception):
+                    self.api.call.return_value = response
+                with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+                     mock.patch.object(publish, "github_json", return_value=origin), \
+                     mock.patch.object(publish, "_fetch_pending_evidence",
+                                       side_effect=fetch_evidence), \
+                     mock.patch.object(publish, "_verify_retained_auto_source"), \
+                     mock.patch.object(publish, "_verify_retained_release"), \
+                     mock.patch.object(publish, "_source_order", return_value=True), \
+                     mock.patch.object(publish.site, "verify_site",
+                                       side_effect=verify_site_pair), \
+                     mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+                     mock.patch.object(publish.store, "index", return_value=current), \
+                     mock.patch.object(publish.store, "commit") as commit, \
+                     mock.patch.object(publish, "deploy") as deploy, \
+                     self.assertRaises(ValueError):
+                    publish._reconcile_pending(
+                        self.api, "a" * 40, current, work / "attempt")
+                commit.assert_not_called()
+                deploy.assert_not_called()
+                recovery = site.read_json(work / "recovery.json")
+                self.assertEqual(recovery["reason"], reason)
+                self.assertEqual(recovery["deployment_id"], "deployment-7")
+                self.api.call.side_effect = None
+                self.api.call.reset_mock()
+
+    def test_pending_archive_is_downloaded_into_its_own_attempt_directory(self):
+        import hashlib
+        import io
+        import zipfile
+
+        current, record, _, _, _ = self.pending_fixture()
+        plan = {"automatic": True, "record": record, "prior": current["current"]}
+        content = io.BytesIO()
+        with zipfile.ZipFile(content, "w") as archive:
+            archive.writestr("preflight.json", site.canonical(plan))
+        payload = content.getvalue()
+        artifact = {"name": "docs-automatic-evidence-1", "id": 23, "expired": False,
+                    "digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
+
+        def serve(argv, stream):
+            self.assertEqual(argv[-1], f"{publish.store.REPO}/actions/artifacts/23/zip")
+            stream.write(payload)
+
+        with mock.patch.object(publish, "github_json", return_value={"artifacts": [artifact], "total_count": 1}), \
+             mock.patch.object(publish, "_gh", side_effect=serve):
+            evidence = publish._pending_attempt_evidence(record, current, 1, self.root)
+        self.assertEqual(evidence, self.root / "attempt-1/evidence")
+        self.assertEqual(publish._read_preflight_plan(evidence), plan)
+
+    def test_malformed_pending_origin_records_recovery_without_mutation(self):
+        current, record, origin, _, restore = self.pending_fixture()
+        responses_to_reject = ([[]], [origin, "invalid"], [origin, {**origin, "repository": None}],
+                               [origin, {**origin, "run_attempt": True}],
+                               [origin, {**origin, "run_attempt": 1.0}],
+                               [origin, {**origin, "id": float(origin["id"])}])
+        for index, responses in enumerate(responses_to_reject):
+            with self.subTest(index=index), \
+                 mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+                 mock.patch.object(publish, "github_json", side_effect=responses), \
+                 mock.patch.object(publish.store, "commit") as commit, \
+                 mock.patch.object(publish, "deploy") as deploy, \
+                 self.assertRaises(ValueError):
+                publish._reconcile_pending(self.api, "a" * 40, current, self.root / f"origin-{index}/attempt")
+            commit.assert_not_called()
+            deploy.assert_not_called()
+            recovery = site.read_json(self.root / f"origin-{index}/recovery.json")
+            self.assertEqual(recovery["reason"], "pending-origin-evidence-unreadable")
+            self.assertEqual(recovery["attempt"], record["attempt"])
+
+    def test_malformed_pending_artifacts_record_recovery_without_mutation(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        origin["conclusion"] = "failure"
+        pair, verify, live, _ = self._abandoned_pending_mocks(current, record, marker, restore, {})
+        entry = {"name": "docs-automatic-evidence-1", "expired": False}
+        complete = {**entry, "id": 21, "digest": "sha256:" + "a" * 64}
+        bad_responses = [
+            {}, {"artifacts": None}, {"artifacts": [None], "total_count": 1},
+            {"artifacts": [entry], "total_count": 1},
+            {"artifacts": [complete], "total_count": True},
+            {"artifacts": [complete], "total_count": 1.0},
+            {"artifacts": [complete], "total_count": 2},
+        ]
+        for index, response in enumerate(bad_responses):
+            with self.subTest(index=index), \
+                 mock.patch.object(publish, "_restore_composition", side_effect=pair), \
+                 mock.patch.object(publish, "github_json", side_effect=[origin, origin, response]), \
+                 mock.patch.object(publish, "_verify_retained_auto_source"), \
+                 mock.patch.object(publish, "_verify_retained_release"), \
+                 mock.patch.object(publish, "_source_order", return_value=True), \
+                 mock.patch.object(publish.site, "verify_site", side_effect=verify), \
+                 mock.patch.object(publish, "_verify_live", side_effect=live), \
+                 mock.patch.object(publish, "download") as download, \
+                 mock.patch.object(publish.store, "commit") as commit, \
+                 mock.patch.object(publish, "deploy") as deploy, \
+                 self.assertRaises(publish.PendingRecoveryBlocked):
+                publish._reconcile_pending(self.api, "a" * 40, current, self.root / f"listing-{index}/attempt")
+            download.assert_not_called()
+            commit.assert_not_called()
+            deploy.assert_not_called()
+            recovery = site.read_json(self.root / f"listing-{index}/recovery.json")
+            self.assertEqual(recovery["reason"], "pending-attempt-evidence-unreadable")
+            self.assertEqual(recovery["attempt"], 1)
+
+    def test_unreadable_pending_origin_records_recovery_required_without_writes(self):
+        current, record, _, _, restore = self.pending_fixture()
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore), \
+             mock.patch.object(publish, "github_json", side_effect=OSError("attempt read failed")), \
+             mock.patch.object(publish.store, "commit") as commit, \
+             mock.patch.object(publish, "deploy") as deploy, \
+             self.assertRaisesRegex(OSError, "attempt read failed"):
+            publish._reconcile_pending(self.api, "a" * 40, current, self.root / "origin-error")
+        commit.assert_not_called()
+        deploy.assert_not_called()
+        recovery = site.read_json(self.root / "recovery.json")
+        self.assertEqual(recovery["reason"], "pending-origin-evidence-unreadable")
+        self.assertEqual(recovery["attempt"], record["attempt"])
+
+    def test_later_pre_post_rerun_cannot_erase_an_earlier_ambiguous_sha_request(self):
+        current, record, origin, marker, restore = self.pending_fixture()
+        preflight = {"automatic": True, "record": record, "prior": current["current"]}
+        sha_receipt = {"deployment_id": record["workflow_commit"], "artifact_id": 11,
+                       "execution_commit": record["workflow_commit"]}
+        first_result = {"candidate": record["archive_sha256"], "prior": current["current"],
+                        "snapshot_commit": "a" * 40, "status": "recovery-required"}
+        second_result = self.pending_result(current, record, "pre-post", attempt=2)
+        restore_pair, verify_site_pair, verify_live_pair, _ = self._abandoned_pending_mocks(
+            current, record, marker, restore, {})
+
+        def fetch_evidence(run_id, attempt, work):
+            files = ({"preflight.json": preflight, "candidate-deployment.json": sha_receipt,
+                      "result.json": first_result} if attempt == 1 else
+                     {"preflight.json": preflight, "result.json": second_result})
+            evidence = work / "evidence"
+            evidence.mkdir(parents=True)
+            for name, payload in files.items():
+                (evidence / name).write_bytes(site.canonical(payload))
+            return evidence
+
+        origins = [{**origin, "run_attempt": attempt, "conclusion": "failure"}
+                   for attempt in (1, 2)]
+        self.api.call.return_value = {"status": ""}
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_pair), \
+             mock.patch.object(publish, "github_json",
+                               side_effect=[{"run_attempt": 2}, *origins]), \
+             mock.patch.object(publish, "_fetch_pending_evidence", side_effect=fetch_evidence), \
+             mock.patch.object(publish, "_verify_retained_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+             mock.patch.object(publish.store, "commit") as commit, \
+             self.assertRaisesRegex(ValueError, "SHA Pages request remains ambiguous"):
+            publish._reconcile_pending(self.api, "a" * 40, current, self.root / "rerun-sha")
+        commit.assert_not_called()
+        recovery = site.read_json(self.root / "recovery.json")
+        self.assertEqual(recovery["reason"], "ambiguous-sha-pages-handle")
+        self.assertEqual(recovery["attempt"], 1)
 
     def test_lost_activation_response_is_reconciled_only_for_exact_index_child(self):
         desired = {"schema": 1, "current": "a" * 64, "previous": "b" * 64, "releases": {}}
@@ -1234,6 +1909,7 @@ class DocsPublishTest(unittest.TestCase):
         result = {"candidate": "a" * 64, "snapshot_commit": "e" * 40}
         plan = {"automatic": True, "prior_identity": self.prior, "current": {"current": "b" * 64}}
         with mock.patch.object(publish, "_recover", return_value={"status": "restored"}), \
+             mock.patch.object(publish, "_candidate_identity", return_value={}), \
              mock.patch.object(publish, "_activate", side_effect=ValueError("HTTP 422")):
             publish._failed_publication({}, plan, 9, self.root, self.api, "failed", "e" * 40, {}, result)
         self.assertEqual(result["status"], "recovery-required")
