@@ -11,8 +11,6 @@
 namespace donner::svg {
 namespace {
 
-constexpr std::size_t kMaximumSvgDocumentRecords = 4096;
-
 class BigEndianReader {
 public:
   explicit BigEndianReader(std::span<const std::uint8_t> bytes) : bytes_(bytes) {}
@@ -79,7 +77,6 @@ bool SvgDocumentRecordsFit(const std::optional<std::uint16_t>& entryCount,
                            std::size_t recordsOffset, std::size_t tableSize) {
   constexpr std::size_t kRecordSize = 12;
   return entryCount && *entryCount != 0 && recordsOffset <= tableSize &&
-         *entryCount <= kMaximumSvgDocumentRecords &&
          *entryCount <= (tableSize - recordsOffset) / kRecordSize;
 }
 
@@ -104,12 +101,6 @@ std::optional<SvgTableIndex> ReadSvgTableIndex(const FontManager& fontManager, F
   return SvgTableIndex{*table, *unitsPerEm, *listOffset, *entryCount};
 }
 
-bool ValidSvgGlyphRange(const std::optional<std::uint16_t>& start,
-                        const std::optional<std::uint16_t>& end,
-                        std::optional<std::uint16_t> previousEnd) {
-  return start && end && *start <= *end && (!previousEnd || *start > *previousEnd);
-}
-
 bool ValidSvgDocumentRange(const std::optional<std::uint32_t>& relativeOffset,
                            const std::optional<std::uint32_t>& length, std::size_t listOffset,
                            std::size_t tableSize) {
@@ -118,9 +109,10 @@ bool ValidSvgDocumentRange(const std::optional<std::uint32_t>& relativeOffset,
          *length <= tableSize - listOffset - *relativeOffset;
 }
 
+/// Reads the record at \p recordIndex. A record whose glyph range is inverted or whose document
+/// lies outside the table is malformed.
 std::optional<SvgDocumentRecord> ReadSvgDocumentRecord(const SvgTableIndex& index,
-                                                       std::size_t recordIndex,
-                                                       std::optional<std::uint16_t> previousEnd) {
+                                                       std::size_t recordIndex) {
   constexpr std::size_t kRecordSize = 12;
   const std::size_t record =
       static_cast<std::size_t>(index.listOffset) + 2 + recordIndex * kRecordSize;
@@ -129,11 +121,38 @@ std::optional<SvgDocumentRecord> ReadSvgDocumentRecord(const SvgTableIndex& inde
   const std::optional<std::uint16_t> end = reader.u16(record + 2);
   const std::optional<std::uint32_t> relativeOffset = reader.u32(record + 4);
   const std::optional<std::uint32_t> length = reader.u32(record + 8);
-  if (!ValidSvgGlyphRange(start, end, previousEnd) ||
+  if (!start || !end || *start > *end ||
       !ValidSvgDocumentRange(relativeOffset, length, index.listOffset, index.table.size())) {
     return std::nullopt;
   }
   return SvgDocumentRecord{*start, *end, index.listOffset + *relativeOffset, *length};
+}
+
+/// Binary search of the records, which OpenType requires sorted by glyph and non-overlapping.
+/// Only the records visited are read and validated; a malformed visited record ends the search.
+std::optional<SvgDocumentRecord> FindSvgDocumentRecord(const SvgTableIndex& index,
+                                                       std::uint16_t glyph,
+                                                       OpenTypeSvgGlyphLookupStats* stats) {
+  std::size_t low = 0;
+  std::size_t high = index.entryCount;
+  while (low < high) {
+    const std::size_t middle = low + (high - low) / 2;
+    if (stats != nullptr) {
+      ++stats->recordsRead;
+    }
+    const std::optional<SvgDocumentRecord> record = ReadSvgDocumentRecord(index, middle);
+    if (!record) {
+      return std::nullopt;
+    }
+    if (glyph < record->start) {
+      high = middle;
+    } else if (glyph > record->end) {
+      low = middle + 1;
+    } else {
+      return record;
+    }
+  }
+  return std::nullopt;
 }
 
 std::optional<std::vector<std::uint8_t>> DecodeDocumentBytes(std::span<const std::uint8_t> encoded,
@@ -153,7 +172,8 @@ std::optional<std::vector<std::uint8_t>> DecodeDocumentBytes(std::span<const std
 }  // namespace
 
 std::optional<OpenTypeSvgGlyphMetrics> QueryOpenTypeSvgGlyph(const FontManager& fontManager,
-                                                             FontHandle font, int glyphIndex) {
+                                                             FontHandle font, int glyphIndex,
+                                                             OpenTypeSvgGlyphLookupStats* stats) {
   if (!font || !fontManager.isTrustedFont(font) || glyphIndex < 0 ||
       glyphIndex > std::numeric_limits<std::uint16_t>::max()) {
     return std::nullopt;
@@ -162,28 +182,20 @@ std::optional<OpenTypeSvgGlyphMetrics> QueryOpenTypeSvgGlyph(const FontManager& 
   if (!index) {
     return std::nullopt;
   }
-  std::optional<std::uint16_t> previousEnd;
-  std::optional<OpenTypeSvgGlyphMetrics> result;
-  for (std::size_t recordIndex = 0; recordIndex < index->entryCount; ++recordIndex) {
-    const std::optional<SvgDocumentRecord> record =
-        ReadSvgDocumentRecord(*index, recordIndex, previousEnd);
-    if (!record) {
-      return std::nullopt;
-    }
-    previousEnd = record->end;
-    if (glyphIndex >= record->start && glyphIndex <= record->end) {
-      const auto document = index->table.subspan(record->offset, record->length);
-      result = OpenTypeSvgGlyphMetrics{
-          .font = font,
-          .glyphIndex = glyphIndex,
-          .unitsPerEm = index->unitsPerEm,
-          .documentOffset = record->offset,
-          .encodedLength = record->length,
-          .gzipEncoded = IsGzip(document),
-      };
-    }
+  const std::optional<SvgDocumentRecord> record =
+      FindSvgDocumentRecord(*index, static_cast<std::uint16_t>(glyphIndex), stats);
+  if (!record) {
+    return std::nullopt;
   }
-  return result;
+  const auto document = index->table.subspan(record->offset, record->length);
+  return OpenTypeSvgGlyphMetrics{
+      .font = font,
+      .glyphIndex = glyphIndex,
+      .unitsPerEm = index->unitsPerEm,
+      .documentOffset = record->offset,
+      .encodedLength = record->length,
+      .gzipEncoded = IsGzip(document),
+  };
 }
 
 std::optional<OpenTypeSvgGlyphDocument> DecodeOpenTypeSvgGlyph(
@@ -259,7 +271,7 @@ std::optional<OpenTypeSvgGlyphResolution> OpenTypeSvgGlyphSelector::resolveWithi
     return std::nullopt;
   }
   --distinctLeft_;
-  OpenTypeSvgGlyphResolution resolution = gResolver(registry, fontManager, font, glyphIndex);
+  OpenTypeSvgGlyphResolution resolution = gResolver(registry, fontManager, *metrics);
   workBytesLeft_ -= std::min(workBytesLeft_, resolution.workBytes);
   if (!resolution.eligible || resolution.unitsPerEm == 0) {
     return std::nullopt;

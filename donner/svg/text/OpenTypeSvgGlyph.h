@@ -50,29 +50,38 @@ struct OpenTypeSvgGlyphResolution {
 };
 
 /**
- * Resolves a located SVG glyph document. Implemented by the renderer layer, which owns the SVG
- * parser and the render-tree measurement the text layer cannot depend on.
+ * Resolves a located SVG glyph document, given the metadata \ref QueryOpenTypeSvgGlyph returned
+ * for it. Implemented by the renderer layer, which owns the SVG parser and the render-tree
+ * measurement the text layer cannot depend on.
  */
-using OpenTypeSvgGlyphResolverFn = OpenTypeSvgGlyphResolution (*)(Registry& registry,
-                                                                  const FontManager& fontManager,
-                                                                  FontHandle font, int glyphIndex);
+using OpenTypeSvgGlyphResolverFn = OpenTypeSvgGlyphResolution (*)(
+    Registry& registry, const FontManager& fontManager, const OpenTypeSvgGlyphMetrics& metrics);
 
 /// Maximum encoded or decoded bytes admitted for one embedded SVG glyph document.
 inline constexpr std::size_t kMaximumOpenTypeSvgGlyphDocumentBytes = 1024 * 1024;
 
+/// Work done by one \ref QueryOpenTypeSvgGlyph call, for tests that pin its cost.
+struct OpenTypeSvgGlyphLookupStats {
+  std::size_t recordsRead = 0;  ///< Document records read by the binary search.
+};
+
 /**
  * Locate a trusted font's SVG glyph document without copying or decompressing it.
  *
- * The complete SVG table header, document list, record ordering, record bounds and `head`
- * units-per-em value are validated before a result is returned.
+ * The SVG table header, the size of the document list and the `head` units-per-em value are
+ * validated, then the records, which OpenType requires sorted and non-overlapping, are binary
+ * searched. Each record read is validated, so a lookup reads at most 17 of the up to 65,535
+ * records. A table whose records are out of order can miss a glyph, never read outside the table.
  *
  * @param fontManager Owner of the validated font tables.
  * @param font Trusted font to inspect; untrusted document fonts are refused.
  * @param glyphIndex Glyph identifier to locate.
+ * @param stats Optional counters, incremented by this lookup.
  * @return Validated document metadata, or no value when absent or malformed.
  */
 [[nodiscard]] std::optional<OpenTypeSvgGlyphMetrics> QueryOpenTypeSvgGlyph(
-    const FontManager& fontManager, FontHandle font, int glyphIndex);
+    const FontManager& fontManager, FontHandle font, int glyphIndex,
+    OpenTypeSvgGlyphLookupStats* stats = nullptr);
 
 /**
  * Decode the document identified by previously admitted metadata.

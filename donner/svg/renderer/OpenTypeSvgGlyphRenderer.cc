@@ -319,24 +319,20 @@ struct DecodedGlyphDocument {
   std::size_t workBytes = 0;
 };
 
-DecodedGlyphDocument DecodeAndParseGlyphDocument(const FontManager& fontManager, FontHandle font,
-                                                 int glyphIndex) {
-  const std::optional<OpenTypeSvgGlyphMetrics> metrics =
-      QueryOpenTypeSvgGlyph(fontManager, font, glyphIndex);
-  if (!metrics) {
-    return {};
-  }
-  if (metrics->encodedLength > kMaximumOpenTypeSvgGlyphDocumentBytes) {
+/// Decode and parse the document \p metrics locates; the decode revalidates it against the font.
+DecodedGlyphDocument DecodeAndParseGlyphDocument(const FontManager& fontManager,
+                                                 const OpenTypeSvgGlyphMetrics& metrics) {
+  if (metrics.encodedLength > kMaximumOpenTypeSvgGlyphDocumentBytes) {
     return {.loaded = std::nullopt, .workBytes = 0};
   }
   const std::optional<OpenTypeSvgGlyphDocument> decoded =
-      DecodeOpenTypeSvgGlyph(fontManager, *metrics, kMaximumOpenTypeSvgGlyphDocumentBytes);
+      DecodeOpenTypeSvgGlyph(fontManager, metrics, kMaximumOpenTypeSvgGlyphDocumentBytes);
   if (!decoded) {
     return {.loaded = std::nullopt,
-            .workBytes = metrics->encodedLength + kMaximumOpenTypeSvgGlyphDocumentBytes};
+            .workBytes = metrics.encodedLength + kMaximumOpenTypeSvgGlyphDocumentBytes};
   }
   return {.loaded = ParseGlyphDocument(*decoded),
-          .workBytes = metrics->encodedLength + decoded->bytes.size()};
+          .workBytes = metrics.encodedLength + decoded->bytes.size()};
 }
 
 OpenTypeSvgGlyphDocumentCache& GlyphDocumentCache(Registry& registry) {
@@ -438,13 +434,20 @@ MeasuredGlyphInk MeasureGlyphInk(const LoadedGlyphDocument& loaded, bool hostStr
 /// Resolve without consulting the remembered resolutions. On success the parsed document is
 /// returned too, so a first draw need not parse it again.
 ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle font, int glyphIndex,
+                                   const OpenTypeSvgGlyphMetrics* known,
                                    std::optional<LoadedGlyphDocument>& outLoaded) {
   ResolvedGlyph resolved;
   const ScopedGlyphDocumentWork work;
   if (!work.entered()) {
     return resolved;
   }
-  DecodedGlyphDocument decoded = DecodeAndParseGlyphDocument(fontManager, font, glyphIndex);
+  const std::optional<OpenTypeSvgGlyphMetrics> metrics =
+      known != nullptr ? std::optional(*known)
+                       : QueryOpenTypeSvgGlyph(fontManager, font, glyphIndex);
+  if (!metrics) {
+    return resolved;
+  }
+  DecodedGlyphDocument decoded = DecodeAndParseGlyphDocument(fontManager, *metrics);
   resolved.resolution.workBytes = decoded.workBytes;
   if (!decoded.loaded) {
     return resolved;
@@ -465,15 +468,18 @@ ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle fo
   return resolved;
 }
 
+/// The remembered resolution of a glyph, resolving it first if needed. \p known, when given, is
+/// the glyph's located document and saves locating it again.
 const ResolvedGlyph& ResolvedGlyphFor(Registry& hostRegistry, const FontManager& fontManager,
-                                      FontHandle font, int glyphIndex) {
+                                      FontHandle font, int glyphIndex,
+                                      const OpenTypeSvgGlyphMetrics* known = nullptr) {
   OpenTypeSvgGlyphDocumentCache& cache = GlyphDocumentCache(hostRegistry);
   const std::uint64_t key = GlyphKey(font, glyphIndex);
   if (const auto found = cache.resolutions.find(key); found != cache.resolutions.end()) {
     return found->second;
   }
   std::optional<LoadedGlyphDocument> loaded;
-  ResolvedGlyph resolved = ResolveGlyphDocument(fontManager, font, glyphIndex, loaded);
+  ResolvedGlyph resolved = ResolveGlyphDocument(fontManager, font, glyphIndex, known, loaded);
   if (cache.resolutions.size() >= OpenTypeSvgGlyphLimits::kMaximumCachedResolutions) {
     cache.resolutions.clear();
   }
@@ -499,7 +505,7 @@ CachedGlyphDocument* GlyphDocumentForDraw(Registry& hostRegistry, const FontMana
                                        .decodeWork = metrics->encodedLength})) {
     return nullptr;
   }
-  DecodedGlyphDocument decoded = DecodeAndParseGlyphDocument(fontManager, font, glyphIndex);
+  DecodedGlyphDocument decoded = DecodeAndParseGlyphDocument(fontManager, *metrics);
   if (!decoded.loaded) {
     return nullptr;
   }
@@ -632,10 +638,17 @@ OpenTypeSvgGlyphResolution ResolveOpenTypeSvgGlyphDocument(Registry& hostRegistr
 
 namespace {
 
+OpenTypeSvgGlyphResolution ResolveLocatedGlyphDocument(Registry& hostRegistry,
+                                                       const FontManager& fontManager,
+                                                       const OpenTypeSvgGlyphMetrics& metrics) {
+  return ResolvedGlyphFor(hostRegistry, fontManager, metrics.font, metrics.glyphIndex, &metrics)
+      .resolution;
+}
+
 // Linking a renderer is what makes SVG glyphs drawable, so that is what makes them eligible.
 struct OpenTypeSvgGlyphResolverRegistrar {
   OpenTypeSvgGlyphResolverRegistrar() {
-    SetDefaultOpenTypeSvgGlyphResolver(&ResolveOpenTypeSvgGlyphDocument);
+    SetDefaultOpenTypeSvgGlyphResolver(&ResolveLocatedGlyphDocument);
   }
 };
 

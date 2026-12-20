@@ -57,8 +57,9 @@ struct PreparedOpenTypeSvgGlyph {
 /**
  * Resolve one glyph's SVG document: decode, parse, isolate the glyph element and bound its ink.
  *
- * The result is a function of the font bytes alone and is remembered on \p hostRegistry. This is
- * the resolver the text layer calls before any draw; see \ref OpenTypeSvgGlyphResolverFn.
+ * The result is a function of the font bytes alone and is remembered on \p hostRegistry. The
+ * resolver this library registers for the text layer (\ref OpenTypeSvgGlyphResolverFn) returns
+ * the same result, reusing the document the text layer already located.
  *
  * The document is parsed by the strict SVG parser in secure-static mode with no resource loader
  * and its own fixed resource budget, within \ref OpenTypeSvgGlyphLimits. A document is ineligible

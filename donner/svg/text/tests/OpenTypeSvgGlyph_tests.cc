@@ -173,7 +173,8 @@ private:
 int gResolverCalls = 0;
 std::size_t gResolverWorkBytes = 0;
 
-OpenTypeSvgGlyphResolution CountingResolver(Registry&, const FontManager&, FontHandle, int) {
+OpenTypeSvgGlyphResolution CountingResolver(Registry&, const FontManager&,
+                                            const OpenTypeSvgGlyphMetrics&) {
   ++gResolverCalls;
   return {.eligible = true, .unitsPerEm = 2048, .inkBounds = {}, .workBytes = gResolverWorkBytes};
 }
@@ -187,17 +188,40 @@ FontHandle LoadFontWithGlyphDocuments(FontManager& manager, std::uint16_t glyphs
       trust);
 }
 
-TEST(OpenTypeSvgGlyphTest, DocumentRecordCountIsBounded) {
-  constexpr std::uint16_t kRecordBound = 4096;
+TEST(OpenTypeSvgGlyphTest, LookupReadsLogarithmicallyManyRecords) {
+  // 65,535 is the largest count the uint16 entry count can hold; 5,000 is past the per-table
+  // record cap an earlier whole-table validation needed.
+  for (const std::uint16_t records : {std::uint16_t{5000}, std::uint16_t{65535}}) {
+    SCOPED_TRACE(testing::Message() << records << " records");
+    Registry registry;
+    FontManager manager(registry);
+    const FontHandle font = LoadFontWithGlyphDocuments(manager, records);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    for (const int glyph : {1, 5, records / 2, static_cast<int>(records)}) {
+      OpenTypeSvgGlyphLookupStats stats;
+      EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, glyph, &stats),
+                  testing::Optional(testing::Field(&OpenTypeSvgGlyphMetrics::glyphIndex, glyph)));
+      EXPECT_THAT(stats.recordsRead, testing::AllOf(testing::Ge(1u), testing::Le(17u)));
+    }
+    OpenTypeSvgGlyphLookupStats missing;
+    EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, records + 1, &missing),
+                testing::Eq(std::nullopt));
+    EXPECT_THAT(missing.recordsRead, testing::Le(17u));
+  }
+}
+
+TEST(OpenTypeSvgGlyphTest, MalformedVisitedRecordEndsTheLookup) {
+  std::vector<std::uint8_t> table = tests::SvgGlyphTableWithRecords(1, 3, kSmallGlyph);
+  // Invert the glyph range of the middle record, the first one a lookup reads.
+  constexpr std::size_t kMiddleRecord = 10 + 2 + 12;
+  table[kMiddleRecord + 1] = 9;
   Registry registry;
   FontManager manager(registry);
-  const FontHandle atBound = LoadFontWithGlyphDocuments(manager, kRecordBound);
-  const FontHandle pastBound = LoadFontWithGlyphDocuments(manager, kRecordBound + 1);
-  ASSERT_THAT(atBound, testing::Ne(FontHandle()));
-  ASSERT_THAT(pastBound, testing::Ne(FontHandle()));
-
-  EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, atBound, 5), testing::Optional(testing::_));
-  EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, pastBound, 5), testing::Eq(std::nullopt));
+  const FontHandle font = manager.loadFontData(
+      tests::WithSfntTable(LoadSvgGlyphFont(), "SVG ", table), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, 1), testing::Eq(std::nullopt));
+  EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, 3), testing::Eq(std::nullopt));
 }
 
 TEST(OpenTypeSvgGlyphTest, SelectorResolvesEachGlyphOnceAndOnlyForTrustedDocuments) {
