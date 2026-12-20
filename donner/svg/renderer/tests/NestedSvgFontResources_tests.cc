@@ -326,6 +326,26 @@ TEST(NestedSvgFontResourcesTest, UncachedBackendLayoutPublishesPendingFontDepend
   EXPECT_THAT(parsed->fontDependenciesForElement(label), IsEmpty());
 }
 
+TEST(NestedSvgFontResourcesTest, ElementsSharingClipTextEachDependOnItsFont) {
+  auto store = std::make_shared<CatalogEncodedFontStore>();
+  FontCatalog catalog(store);
+  ScopedDefaultProvider defaults(catalog);
+  auto parsed = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="70"><defs><clipPath id="clip"><text x="3" y="43" font-family="Inter" font-size="35">WiWmmm</text></clipPath></defs><rect id="a" width="160" height="70" clip-path="url(#clip)"/><rect id="b" width="160" height="70" clip-path="url(#clip)"/></svg>)svg");
+  ASSERT_TRUE(parsed.has_value());
+  Renderer renderer;
+  renderer.draw(*parsed);
+
+  const auto pending = parsed->registry().ctx().get<FontManager>().faceDependencies();
+  ASSERT_THAT(pending, SizeIs(1));
+  EXPECT_EQ(pending[0].family, "inter");
+  // The clip text is laid out once and shared, but both clipped elements wait for its font.
+  EXPECT_THAT(parsed->fontDependenciesForElement(*parsed->querySelector("#a")),
+              testing::ElementsAre(pending[0]));
+  EXPECT_THAT(parsed->fontDependenciesForElement(*parsed->querySelector("#b")),
+              testing::ElementsAre(pending[0]));
+}
+
 TEST(NestedSvgFontResourcesTest, MissingOffscreenRendererPreservesUnpreparedChildStatus) {
   auto parsed = ParseDocument(FilterSource());
   ASSERT_TRUE(parsed.has_value());
