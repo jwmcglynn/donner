@@ -2128,8 +2128,11 @@ void RenderWorker::syncPromotionsForRequest(const RenderRequest& request,
       !compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
   compositor_->setTightBoundedSegmentsEnabled(
       tightBoundedSegments_.load(std::memory_order_acquire));
+  // A drag kept in its owning tiles has no layer to cover it, yet its tiles present the frame.
+  const bool tilesCoverDesiredEntities =
+      !desiredPromotionIncomplete || compositor_->owningTilesDragCovers(desiredEntities);
   compositor_->setSkipMainComposeDuringSplit(CanSkipPreviewMainCompose(
-      request.dragPreview.has_value(), !desiredPromotionIncomplete, !desiredEntities.empty(),
+      request.dragPreview.has_value(), tilesCoverDesiredEntities, !desiredEntities.empty(),
       request.captureCpuSnapshot, request.overviewInfillOnly));
 }
 

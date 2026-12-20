@@ -1191,11 +1191,21 @@ public:
   /// `config().tightBoundedSegments` for convenience.
   [[nodiscard]] bool tightBoundedSegmentsEnabled() const { return config_.tightBoundedSegments; }
 
-  /// Allow `renderFrame()` to skip main-frame composition when split tiles provide presentation.
+  /// Allow `renderFrame()` to skip main-frame composition when tiles provide presentation: a split
+  /// around one promoted drag target, or an owning-tiles drag whose tile set is complete.
   /// The first complete main frame and pixel-identity verification still require composition.
   /// Callers must disable this before requesting a current CPU or texture snapshot; the retained
   /// main frame may otherwise describe an earlier document state or viewport.
   void setSkipMainComposeDuringSplit(bool skip) { skipMainComposeDuringSplit_ = skip; }
+
+  /// Whether \p entities is exactly the target of the current owning-tiles drag: an active drag
+  /// whose promotion was answered with \ref PromoteResult::OwningTilesRequired, so the entity moves
+  /// inside a compositing ancestor's tile and has no layer of its own.
+  /// @param entities Entities the caller wants presented from tiles.
+  [[nodiscard]] bool owningTilesDragCovers(const std::vector<Entity>& entities) const {
+    return entities.size() == 1u && owningTilesDragTarget_ != entt::null &&
+           entities.front() == owningTilesDragTarget_;
+  }
 
   /// Enumerate every cacheable unit (static segments + promoted layer
   /// bitmaps) interleaved in paint order. Each tile carries a
