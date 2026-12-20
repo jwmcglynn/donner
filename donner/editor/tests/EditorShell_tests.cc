@@ -11515,6 +11515,40 @@ TEST(EditorShellTest, InputFramesAdmitNoSamplePreview) {
               testing::Eq(GetEditorSampleCatalog().size()));
 }
 
+TEST(EditorShellTest, CompletedPreviewHoldsAdmissionUntilItsCardRegisters) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker completed preview admission test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  const bool submitted = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return worker.sampleThumbnailRenderStats().requested > 0u;
+  });
+  ASSERT_THAT(submitted, testing::IsTrue());
+  const bool finished =
+      tests::WaitUntil([&] { return worker.sampleThumbnailRenderStats().resultReady; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  ASSERT_THAT(
+      worker.sampleThumbnailRenderStats(),
+      testing::AllOf(testing::Field("requested", &SampleThumbnailRenderStats::requested, 1u),
+                     testing::Field("rendered", &SampleThumbnailRenderStats::rendered, 1u)));
+
+  // The result is consumed after this frame's cards were drawn, so its card is not registered yet.
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  EXPECT_THAT(worker.sampleThumbnailRenderStats(),
+              testing::Field("requested", &SampleThumbnailRenderStats::requested, 1u))
+      << "a finished preview must reach its card before the next preview is submitted";
+}
+
 TEST(EditorShellTest, InputFramesLeaveActiveSamplePreviewRunning) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Sample picker active preview input test",
