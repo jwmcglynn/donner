@@ -583,6 +583,30 @@ TEST_F(CompositorGoldenTest, PromotedEntityMatchesFullRender) {
                                     "compositor_promoted_matches_full");
 }
 
+// A translucent canvas background shows a second application as a darker frame, so this holds the
+// background to exactly one paint across the letterboxed canvas, both when the artwork composes
+// from one span and when its first element has its own layer.
+TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 10 10"
+         style="background-color: #0000ff80">
+      <rect id="target" x="2" y="2" width="4" height="4" fill="red" fill-opacity="0.5"/>
+      <circle cx="7" cy="7" r="2" fill="green"/>
+    </svg>
+  )svg");
+
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorController compositor(document, renderer_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_matches_full");
+
+  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_promoted_matches_full");
+}
+
 // Translation-only drag: composited fast path produces the same pixels as a
 // full re-render with the `transform` attribute updated. This is the core
 // fluid-drag invariant.

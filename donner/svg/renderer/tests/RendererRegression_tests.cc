@@ -389,6 +389,36 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFillsEmptyCanvasAndRespectsDi
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, RootBackgroundColorCoversLetterboxedCanvasOutsideViewBox) {
+  // The 2:1 viewBox maps to rows 16 to 48 of the 64x64 canvas; the canvas background is not
+  // limited to that band or to the viewBox origin.
+  SVGDocument document = instantiateSubtree(
+      R"svg(<rect x="-8" y="-8" width="4" height="4" fill="green"/>)svg", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("viewBox", "-10 -10 20 10");
+  document.svgElement().setAttribute("style", "background-color: #0000ff80");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 3), testing::ElementsAre(0, 0, 255, 128));
+  EXPECT_THAT(PixelAt(bitmap, 60, 60), testing::ElementsAre(0, 0, 255, 128));
+
+  SVGDocument expectedDocument = instantiateSubtree(R"svg(
+      <rect x="-10" y="-15" width="20" height="20" fill="#0000ff80"/>
+      <rect x="-8" y="-8" width="4" height="4" fill="green"/>)svg",
+                                                    {}, Vector2i(64, 64));
+  expectedDocument.svgElement().setAttribute("viewBox", "-10 -10 20 10");
+  const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_letterbox",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, BackgroundColorPresentationAttributeDoesNotPaint) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("background-color", "red");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(bitmap, RenderReferenceContract(""),
+                                       "root_background_attribute_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, NestedSvgBackgroundColorDoesNotPaintDocumentCanvas) {
   const auto bitmap = RenderReferenceContract(R"svg(
       <svg width="16" height="16" style="background-color: red"><circle r="2"/></svg>)svg");
