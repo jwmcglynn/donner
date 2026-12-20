@@ -497,8 +497,9 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsBoundedByTheRootFilterRegio
   EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
 }
 
-// A root whose conditional processing attributes evaluate to false is not rendered, like a root
-// with `display: none`, so it generates no box and propagates no canvas background. A root with
+// A root whose conditional processing attributes evaluate to false, or whose width is zero, is not
+// rendered, like a root with `display: none`, so it generates no box and propagates no canvas
+// background. A root with
 // `visibility: hidden` keeps its box, so its background still paints the canvas while its hidden
 // content does not.
 TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRendered) {
@@ -514,6 +515,7 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRender
            Case{"system_language", "systemLanguage", "zz", kRect, false},
            Case{"required_extensions", "requiredExtensions", "https://example.com/unsupported",
                 kRect, false},
+           Case{"zero_width", "width", "0", kRect, false},
            Case{"visibility_hidden", "visibility", "hidden", kRect, true},
            Case{"visibility_hidden_empty", "visibility", "hidden", "", true},
        }) {
@@ -522,9 +524,10 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRender
     document.svgElement().setAttribute("style", "background-color: #0000ff");
     document.svgElement().setAttribute(testCase.attribute, testCase.value);
 
-    // A root that renders nothing leaves no entities to traverse, which the interruptible draw
-    // (used by the compositor and editor) and the in-frame draw (used by atlas tiles) handle on
-    // their own paths, so each entry point is checked.
+    // A root that is not rendered leaves no entities to traverse. The whole-document draw then
+    // paints nothing, while the interruptible draw (used by the compositor and editor) and the
+    // in-frame draw (used by atlas tiles) have their own empty-document branches, so each entry
+    // point is checked.
     std::vector<std::pair<std::string, RendererBitmap>> renders;
     renders.emplace_back("draw", RenderDocumentWithBackend(document, ActiveRendererBackend()));
     std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
