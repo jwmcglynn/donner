@@ -55,6 +55,39 @@ stops mutation; the prior site being visible alone does not prove that a delayed
 cannot cut over. Manual promotion and rollback wait for unfinished automatic publication to be
 reconciled.
 
+When that evidence cannot prove the outcome, one bounded rule remains. GitHub Pages ends a
+deployment that takes longer than ten minutes, and every attempt of the pending run sent its
+request, if any, before that attempt completed. The next serialized publisher therefore clears
+`pending` once all of the following hold:
+
+1. Every attempt of the pending run has a `failure`, `cancelled` or `timed_out` conclusion. Any
+   other conclusion on any attempt, such as `startup_failure`, `skipped` or `stale`, keeps it
+   blocked.
+2. This publisher run started at least 24 hours (144 times the Pages limit) after the last of
+   those attempts completed, both times as GitHub reports them.
+3. Pages reports no active deployment for the pending run's build version: an empty status, a
+   terminal failed status, or `succeed` only when the verified prior was published under that
+   same version.
+4. Every other deployment handle that any attempt retained is one Pages reports as terminally
+   failed. An active, successful, unknown or unreadable status for such a handle keeps it blocked.
+   Every attempt's retained receipt and result are read directly, whether or not its other
+   evidence is complete, and each attempt's evidence must be known in full: either its artifact
+   was listed, downloaded against its digest and extracted completely, or GitHub's complete
+   artifact listing shows no unexpired evidence artifact for that attempt. A listing, download,
+   archive or file that cannot be read keeps it blocked, permanently if it never becomes readable;
+   a controlled recovery by the maintainer is then the remedy.
+5. The complete verified prior composition is the exact live site and the index is unchanged.
+
+Pages answers an empty status both for a build version it no longer tracks and for one it has
+never seen, so the status is corroboration, not proof. Safety rests on the documented limit with
+that margin and on the full live check against the verified prior. The publisher sends no Pages
+request and writes only the index. `recovery.json` then records
+`proof: pages-request-window-closed` with the reason the evidence was insufficient, the time the
+window closed and the Pages status. While the window is open, `recovery.json` stays
+`recovery-required` and names that time as `request_window_closes`. If a request did cut over
+after such a clearing, the live site would be that older complete signed composition, with the
+release roster as of that request, and the next publisher would stop on the live mismatch.
+
 API refusals report the method, endpoint without query parameters, HTTP status and bounded error
 details. Credential values are redacted and control characters escaped. A timeout is reported as
 an unknown outcome rather than a confirmed refusal; inspect retained publication evidence before
@@ -226,8 +259,10 @@ SHA-addressed status cannot prove that the latest artifact request has stopped. 
 fails with such an ID, the job records `recovery-required` and does not automatically request a
 rollback. Preserve the candidate, prior archive and receipts; confirm the current request is no
 longer in flight using Pages-side evidence before selecting a controlled recovery. Workflow
-conclusion, environment-deployment failure, elapsed time and an unchanged prior marker are not that
-evidence. Full live-content checks still gate successful publication. Automatic restoration is
+conclusion, environment-deployment failure and an unchanged prior marker are not that evidence.
+Elapsed time alone is not that evidence; the only time-based rule is the automatic request-window
+rule under Automatic development documentation, with all of its conditions.
+Full live-content checks still gate successful publication. Automatic restoration is
 limited to an unambiguous deployment identity; an exact live candidate may instead be adopted
 without another Pages request after its retained composition and source proofs are re-verified.
 

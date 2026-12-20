@@ -78,7 +78,7 @@ glyphs in visual (LTR) order, but the y values should be applied in DOM order pe
 
 ## Color Emoji (Phase 8) {#color-emoji}
 
-**Status:** Implemented (text-full only)
+**Status:** Implemented (CBDT/CBLC in text-full; trusted sbix PNGs in both tiers)
 **See also:** [0006-color_emoji.md](../0006-color_emoji.md)
 
 CBDT/CBLC color bitmap emoji support via FreeType. Enabled by adding libpng to the FreeType build
@@ -89,3 +89,8 @@ via `single_version_override` patches. Key components:
   as textured quads through its image pipeline
 - UTF-16 code unit indexing for per-character coordinate lists (matching SVG DOM)
 - Low surrogate coordinate consumption for supplementary characters
+
+Separately, both backends decode bounded PNG records and `dupe` chains from trusted, validated
+`sbix` tables. Unsupported overlay mode, JPEG/other graphic types, malformed records and duplicate
+cycles fail closed; scalable outlines remain the fallback. This does not implement COLR/CPAL, the
+OpenType SVG table, variable color fonts or `tech(color-sbix)` source selection.
