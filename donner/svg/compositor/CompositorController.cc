@@ -4369,10 +4369,12 @@ void CompositorController::noteRefusedPromotion(Entity entity, const PromoteResu
 
 void CompositorController::endOwningTilesDragUnlessContinuedBy(Entity entity,
                                                                InteractionHint interactionKind) {
-  // Some refusals return before the request is classified, so the drag must end here: only
-  // another active-drag request for the same entity continues it.
-  if (owningTilesDragTarget_ != entt::null &&
-      (owningTilesDragTarget_ != entity || interactionKind != InteractionHint::ActiveDrag)) {
+  // Some refusals return before the request is classified, so the drag must end here. A request
+  // for the target ends it unless it is another active drag; a request for another entity ends it
+  // only when that is an active drag, since a selection may be promoted alongside the drag.
+  const bool forTarget = owningTilesDragTarget_ == entity;
+  const bool activeDrag = interactionKind == InteractionHint::ActiveDrag;
+  if (owningTilesDragTarget_ != entt::null && forTarget != activeDrag) {
     endMaskedChildDrag();
   }
 }

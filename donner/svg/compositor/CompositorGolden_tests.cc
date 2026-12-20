@@ -5064,10 +5064,9 @@ TEST_F(CompositorGoldenTest, OwningTilesDragWithUnclassifiedPromotionPresentsCur
   Renderer freshRenderer;
   CompositorController fresh(freshDocument, freshRenderer, config);
   fresh.renderFrame(viewport_);
-  editor::tests::CompareBitmapToBitmap(ownerPayload(compositor, document),
-                                       ownerPayload(fresh, freshDocument),
-                                       "owning_tiles_unclassified_promotion_owner",
-                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      ownerPayload(compositor, document), ownerPayload(fresh, freshDocument),
+      "owning_tiles_unclassified_promotion_owner", editor::tests::PixelmatchIdentityParams());
 
   compositor.setSkipMainComposeDuringSplit(false);
   ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
