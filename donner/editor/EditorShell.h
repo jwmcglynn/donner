@@ -1497,15 +1497,18 @@ private:
   int sampleThumbnailRegistrationFrame_ = -1;  ///< ImGui frame owning the registration token.
   bool sampleThumbnailRegistrationAvailable_ =
       true;  ///< Whether that frame may attempt another card registration.
+  /// Cards whose packaged source was requested once; a pending source wakes the loop on arrival.
   VectorSet<std::size_t> sampleThumbnailSourceRequests_;
+  /// Presentation admission that must complete on the GPU before the next preview is submitted.
   std::optional<std::uint64_t> sampleThumbnailPresentationAdmission_;
   bool captureSampleThumbnailPixelsForTesting_ = false;
   std::size_t sampleThumbnailGenerationCursor_ = 0;
   std::optional<std::size_t> sampleThumbnailInFlightIndex_;
   bool samplePickerHasPresentedFrame_ = false;
   /// Set when the worker refused a thumbnail request because its runtime was
-  /// still initializing. Nothing else wakes the on-demand loop for that, so the
-  /// picker arms its own short idle retry. @see nextIdleWakeSeconds
+  /// still initializing, a source or registration is still pending, or an input
+  /// frame deferred owed previews. Nothing else wakes the on-demand loop for
+  /// those, so the picker arms its own short idle retry. @see nextIdleWakeSeconds
   bool sampleThumbnailRetryPending_ = false;
   VectorMap<std::string, std::optional<svg::RendererBitmap>> fontPreviewBitmaps_;
 #ifndef __EMSCRIPTEN__

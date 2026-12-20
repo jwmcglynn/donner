@@ -1321,7 +1321,7 @@ private:
   EditorWindowFonts editorFonts_;
   double lastBeginFrameMs_ = 0.0;
   float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
-  bool inputEventsConsumedThisFrame_ = false;
+  bool inputEventsConsumedThisFrame_ = false;  ///< Whether this frame began with queued input.
   std::optional<std::chrono::steady_clock::time_point> previousFrameBeginTime_;
   std::optional<std::chrono::steady_clock::time_point> previousFrameEndTime_;
   EditorWindowFrameTiming lastEndFrameTiming_;
@@ -1370,7 +1370,9 @@ private:
   void observeCompletedPresentationAdmission(
       const internal::PresentationSubmissionQueue::Fence& frame);
   internal::PresentationSubmissionQueue presentationSubmissions_;
+  /// Newest admission whose complete frame was observed GPU-complete.
   std::uint64_t lastFullyPresentedAdmissionSequence_ = 0;
+  /// Admission whose GPU completion wakes the event loop once.
   std::optional<std::uint64_t> pendingPresentationAdmissionWake_;
   bool presentationWasDeferred_ = false;
   bool forceUiPassFailureForTesting_ = false;

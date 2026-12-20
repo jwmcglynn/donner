@@ -7462,11 +7462,13 @@ void EditorShell::advanceVisiblePreviews() {
   if (auxiliaryPreviewWorkPaused()) {
     return;
   }
-  if (window_.inputEventsConsumedThisFrame()) {
-    suspendAuxiliaryPreviewGeneration();
-    return;
-  }
   if (internal::ShouldAdvanceSampleThumbnails(showSamplePicker_, samplePresentationPending_)) {
+    if (window_.inputEventsConsumedThisFrame()) {
+      // INVARIANT: An input frame submits no sample preview but leaves submitted work running (a
+      // foreground render preempts it); the retry wake brings a quiet frame once input stops.
+      sampleThumbnailRetryPending_ = !sampleThumbnailLaneDrained(SampleThumbnailRenderStats{});
+      return;
+    }
     ensureSampleThumbnails();
   } else if (!showSamplePicker_) {
     advanceFontPreviewGeneration();
@@ -7879,8 +7881,11 @@ void EditorShell::applySampleThumbnailRegistration(
   if (texture.contentAccepted) {
     sampleThumbnailReady_[index] = true;
     sampleThumbnailRegistrationPending_[index] = false;
+#ifdef DONNER_EDITOR_WGPU
+    // Only the GPU presentation path admits and completes submission fences.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
     window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
+#endif
   }
 }
 
