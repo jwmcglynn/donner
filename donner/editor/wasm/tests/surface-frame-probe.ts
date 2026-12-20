@@ -919,7 +919,9 @@ export function readCanvasActivity(owner: Worker): Promise<CanvasActivity> {
  * admitting new frames once three are pending. The GPU work itself is not delayed; only the
  * completion promises the app awaits are.
  */
-export async function holdCanvasCompletions(owner: Worker): Promise<{ release: () => Promise<void> }> {
+export async function holdCanvasCompletions(
+  owner: Worker,
+): Promise<{ release: () => Promise<void> }> {
   const armed = await owner.evaluate(() => {
     const scope = globalThis as ProbeGlobal;
     if (!scope.__donnerSurfaceFrameProbe?.installed) return false;

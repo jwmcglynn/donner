@@ -66,7 +66,11 @@ function fakeOwner(script) {
 
 test("a quiescent screenshot is accepted under one hold", async () => {
   const owner = fakeOwner([{}]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 1");
   assert.equal(passes.length, 1);
   assert.deepEqual(owner.log, ["hold 1", `shot timeout=${kHeldShotMs}`, "release 1"]);
@@ -77,7 +81,11 @@ test("a burst of writes across GPU waits never authorizes a screenshot", async (
     duringSettle: index % 2 ? "frames" : "canvasSubmits",
   }));
   const owner = fakeOwner([...burst, {}]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 17");
   assert.equal(owner.log.filter((line) => line.startsWith("shot")).length, 1);
   assert.equal(passes.filter((pass) => pass.holdExhausted).length, 2);
@@ -97,7 +105,11 @@ test("a canvas that never settles releases every hold without taking a screensho
 
 test("a screenshot during which a canvas frame arrives is retaken", async () => {
   const owner = fakeOwner([{ framesDuring: 1 }, { framesDuring: 1 }, {}]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 3");
   assert.deepEqual(passes.map((pass) => pass.held), [true, true, true]);
   assert.equal(owner.log.filter((line) => line.startsWith("hold")).length, 1);
@@ -122,7 +134,11 @@ test("a canvas that keeps presenting under the hold holds again and never passes
 test("frames that outrun one hold do not fail a capture that quiesces under the next", async () => {
   const script = Array.from({ length: kMaxCanvasQuiescencePasses }, () => ({ framesDuring: 1 }));
   const owner = fakeOwner([...script, {}]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, `image ${kMaxCanvasQuiescencePasses + 1}`);
   assert.equal(passes.filter((pass) => pass.holdExhausted).length, 1);
   assert.equal(owner.log.filter((line) => line.startsWith("hold")).length, 2);
@@ -132,7 +148,11 @@ test("a screenshot slower than the hold is retaken without one, with no wall dea
   // The screenshot takes far longer than a hold may last, as on a loaded runner. The first pass
   // gives up its hold; the retake has the rest of the stall guard and is accepted on activity.
   const owner = fakeOwner([{ screenshotMs: 12_000 }]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 2");
   assert.deepEqual(passes.map((pass) => pass.held), [true, false]);
   assert.deepEqual(owner.log.slice(0, 3), ["hold 1", `shot timeout=${kHeldShotMs}`, "release 1"]);
@@ -141,7 +161,11 @@ test("a screenshot slower than the hold is retaken without one, with no wall dea
 
 test("a frame during an unheld retake sends the next attempt back under a hold", async () => {
   const owner = fakeOwner([{ screenshotMs: 5000 }, { screenshotMs: 5000, framesDuring: 1 }, {}]);
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 3");
   assert.deepEqual(passes.map((pass) => pass.held), [true, false, true]);
 });
@@ -187,6 +211,15 @@ test("probe and capture failures propagate without a screenshot being scored", a
     }, failing.options),
     /screenshot failed/,
   );
+});
+
+test("a GPU failure during an unheld capture propagates immediately", async () => {
+  const owner = fakeOwner([{ screenshotMs: 5000 }, { settleError: "queue lost" }]);
+  await assert.rejects(
+    captureQuiescentCanvas(owner.probe, owner.capture, owner.options),
+    /queue lost/,
+  );
+  assert.deepEqual(owner.log, ["hold 1", `shot timeout=${kHeldShotMs}`, "release 1"]);
 });
 
 test("a capture result that reports its own timeout counts as a timed-out screenshot", async () => {
@@ -245,7 +278,11 @@ test("an owner that stops answering after the screenshot ends the hold instead o
   let reads = 0;
   const activity = owner.probe.activity;
   owner.probe.activity = () => (++reads === 1 ? new Promise(() => {}) : activity());
-  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  const { result, passes } = await captureQuiescentCanvas(
+    owner.probe,
+    owner.capture,
+    owner.options,
+  );
   assert.equal(result, "image 2");
   assert.equal(passes[0].activityUnanswered, true);
   assert.deepEqual(owner.log.filter((line) => !line.startsWith("shot")), [
