@@ -5224,7 +5224,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
     FastPathCounters compositorIncrease;
   };
   const auto render = [&](svg::compositor::InteractionHint interactionKind,
-                          Vector2d dragTranslation) {
+                          Vector2d dragTranslation, bool captureCpuSnapshot = false) {
     const FastPathCounters before = renderWorker.compositorFastPathCountersForTesting();
     RenderRequest request(renderer, document);
     request.version = ++version;
@@ -5236,6 +5236,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
         .translation = dragTranslation,
         .dragGeneration = interactionKind == svg::compositor::InteractionHint::ActiveDrag ? 1u : 0u,
     };
+    request.captureCpuSnapshot = captureCpuSnapshot;
     renderWorker.requestRender(request);
     Rendered rendered{.result = WaitForRenderResult(renderWorker)};
     rendered.compositorIncrease =
@@ -5275,11 +5276,37 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
     EXPECT_EQ(held.result->compositorRenderCount, 1);
     EXPECT_THAT(held.result->compositorFrameStats, TileCountsAre(1, 1, 0, 0))
         << "the held move rasterizes only the damage patch of its owning masked tile";
+    ASSERT_THAT(held.result->compositedPreview, ::testing::Optional(::testing::_));
+    EXPECT_THAT(held.result->compositedPreview->tiles, ::testing::Not(::testing::IsEmpty()));
+    EXPECT_EQ(held.result->compositorFrameStats.mainComposeCount, 0)
+        << "tiles present the held move, so composing the main frame as well is unused work";
   }
+
+  // A capture during the same drag reads the main frame, so it composes again from the tiles the
+  // held moves patched, and must equal a full redraw of the moved document.
+  const Rendered captured =
+      render(svg::compositor::InteractionHint::ActiveDrag, Vector2d(12.0, 0.0), true);
+  ASSERT_THAT(captured.result, ::testing::Optional(::testing::_));
+  EXPECT_EQ(captured.result->compositorFrameStats.mainComposeCount, 1);
+  ASSERT_THAT(captured.result->bitmap.pixels, ::testing::Not(::testing::IsEmpty()));
+  svg::Renderer referenceRenderer;
+  RenderWorker referenceRenderWorker;
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  RenderRequest referenceRequest(referenceRenderer, document);
+  referenceRequest.version = 1;
+  referenceRequest.documentGeneration = 1;
+  referenceRequest.captureCpuSnapshot = true;
+  referenceRenderWorker.requestRender(referenceRequest);
+  const auto reference = WaitForRenderResult(referenceRenderWorker);
+  ASSERT_THAT(reference, ::testing::Optional(::testing::_));
+  tests::CompareBitmapToBitmap(captured.result->bitmap, reference->bitmap,
+                               "masked_child_held_drag_capture", tests::PixelmatchIdentityParams());
 
   const Rendered release = render(svg::compositor::InteractionHint::Selection, Vector2d::Zero());
   ASSERT_THAT(release.result, ::testing::Optional(::testing::_));
   expectOwnCounters(release);
+  EXPECT_EQ(release.result->compositorFrameStats.mainComposeCount, 1)
+      << "the frame after the drag composes the main frame again";
 }
 
 // An iteration that renders the compositor twice reports both renders in its counters and tile

@@ -49,11 +49,12 @@ struct HeldFrame {
 /// in one more batch when the worker parks.
 constexpr HeldFrame kHeldFrames[] = {
     // Drawing damage directly into the replacement owner removes one texture share and one
-    // command batch per frame. The first crop is inside the opaque mask. Later crops still
-    // need two additional batches for masking.
-    {12.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 3}, 9},
-    {24.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 5}, 9},
-    {36.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 5}, 9},
+    // command batch per frame. Presenting the frame from its tiles, without also composing the
+    // main frame, removes one more batch. The first crop is inside the opaque mask. Later crops
+    // still need two additional batches for masking.
+    {12.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 2}, 9},
+    {24.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 4}, 9},
+    {36.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 4}, 9},
 };
 
 TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseline) {
@@ -77,6 +78,8 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
   svg::compositor::CompositorConfig config;
   config.deferFirstFrameWarmup = false;
   CompositorController compositor(document, renderer, config);
+  // The render worker presents a drag from tiles, and asks for no main frame beside them.
+  compositor.setSkipMainComposeDuringSplit(true);
   compositor.renderFrame(viewport, Transform2d());
   ASSERT_EQ(compositor.promoteEntity(target->entity(), InteractionHint::ActiveDrag),
             CompositorController::PromoteResult::OwningTilesRequired)
@@ -96,6 +99,7 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
     ASSERT_EQ(after.fastPathFrames - before.fastPathFrames, 1u)
         << "the held move must be a fast-path frame for its round trips to be the fast path's";
     ASSERT_FALSE(context.device->isDeviceLost());
+    EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 0);
     // Calls still held after the frame's last round trip go in one round trip of their own when
     // the worker parks, rather than waiting for the next frame.
     std::cout << "held move x=" << frame.x
