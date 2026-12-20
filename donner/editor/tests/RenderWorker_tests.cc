@@ -5224,7 +5224,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
     FastPathCounters compositorIncrease;
   };
   const auto render = [&](svg::compositor::InteractionHint interactionKind,
-                          Vector2d dragTranslation) {
+                          Vector2d dragTranslation, bool captureCpuSnapshot = false) {
     const FastPathCounters before = renderWorker.compositorFastPathCountersForTesting();
     RenderRequest request(renderer, document);
     request.version = ++version;
@@ -5236,6 +5236,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
         .translation = dragTranslation,
         .dragGeneration = interactionKind == svg::compositor::InteractionHint::ActiveDrag ? 1u : 0u,
     };
+    request.captureCpuSnapshot = captureCpuSnapshot;
     renderWorker.requestRender(request);
     Rendered rendered{.result = WaitForRenderResult(renderWorker)};
     rendered.compositorIncrease =
@@ -5275,11 +5276,93 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
     EXPECT_EQ(held.result->compositorRenderCount, 1);
     EXPECT_THAT(held.result->compositorFrameStats, TileCountsAre(1, 1, 0, 0))
         << "the held move rasterizes only the damage patch of its owning masked tile";
+    ASSERT_THAT(held.result->compositedPreview, ::testing::Optional(::testing::_));
+    EXPECT_THAT(held.result->compositedPreview->tiles, ::testing::Not(::testing::IsEmpty()));
+    EXPECT_EQ(held.result->compositorFrameStats.mainComposeCount, 0)
+        << "tiles present the held move, so composing the main frame as well is unused work";
   }
+
+  // A capture during the same drag reads the main frame, so it composes again from the tiles the
+  // held moves patched, and must equal a full redraw of the moved document.
+  const Rendered captured =
+      render(svg::compositor::InteractionHint::ActiveDrag, Vector2d(12.0, 0.0), true);
+  ASSERT_THAT(captured.result, ::testing::Optional(::testing::_));
+  EXPECT_EQ(captured.result->compositorFrameStats.mainComposeCount, 1);
+  ASSERT_THAT(captured.result->bitmap.pixels, ::testing::Not(::testing::IsEmpty()));
+  svg::Renderer referenceRenderer;
+  RenderWorker referenceRenderWorker;
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  RenderRequest referenceRequest(referenceRenderer, document);
+  referenceRequest.version = 1;
+  referenceRequest.documentGeneration = 1;
+  referenceRequest.captureCpuSnapshot = true;
+  referenceRenderWorker.requestRender(referenceRequest);
+  const auto reference = WaitForRenderResult(referenceRenderWorker);
+  ASSERT_THAT(reference, ::testing::Optional(::testing::_));
+  tests::CompareBitmapToBitmap(captured.result->bitmap, reference->bitmap,
+                               "masked_child_held_drag_capture", tests::PixelmatchIdentityParams());
 
   const Rendered release = render(svg::compositor::InteractionHint::Selection, Vector2d::Zero());
   ASSERT_THAT(release.result, ::testing::Optional(::testing::_));
   expectOwnCounters(release);
+  EXPECT_EQ(release.result->compositorFrameStats.mainComposeCount, 1)
+      << "the frame after the drag composes the main frame again";
+}
+
+// The geometry debug overlay draws one flat frame and asks for no interaction layers, so a drag
+// that otherwise stays in its owning tiles must still compose and present that frame.
+TEST(RenderWorkerTest, GeometryDebugOverlayPresentsAFlatFrameDuringAnOwningTilesDrag) {
+  svg::Renderer renderer;
+  renderer.setDebugGeometryOverlay(true);
+  const bool geometryOverlaySupported = renderer.debugGeometryOverlay();
+  renderer.setDebugGeometryOverlay(false);
+  if (!geometryOverlaySupported) {
+    GTEST_SKIP() << "The geometry debug overlay is unavailable in this configuration";
+  }
+  svg::SVGDocument document = svg::instantiateSubtree(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+      <g mask="url(#m)">
+        <rect x="4" y="4" width="56" height="56" fill="blue"/>
+        <rect id="target" x="8" y="8" width="24" height="20" fill="red"/>
+      </g>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity entity = target->entity();
+
+  RenderWorker renderWorker;
+  std::uint64_t version = 0;
+  const auto renderDrag = [&](double x) {
+    SetGraphicsElementTranslation(*target, Vector2d(x, 0.0));
+    RenderRequest request(renderer, document);
+    request.version = ++version;
+    request.documentGeneration = 1;
+    request.selectedEntity = entity;
+    request.dragPreview = RenderRequest::DragPreview{
+        .entity = entity,
+        .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
+        .translation = Vector2d(x, 0.0),
+        .dragGeneration = 1u,
+    };
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
+  };
+  ASSERT_THAT(renderDrag(0.0), ::testing::Optional(::testing::_));
+  ASSERT_THAT(renderDrag(0.0), ::testing::Optional(::testing::_));
+  const auto held = renderDrag(4.0);
+  ASSERT_THAT(held, ::testing::Optional(::testing::_));
+  ASSERT_EQ(held->compositorFrameStats.mainComposeCount, 0)
+      << "premise: without the overlay the held move is presented from tiles alone";
+
+  renderWorker.setGeometryDebugOverlayEnabled(true);
+  const auto debugHeld = renderDrag(8.0);
+  ASSERT_THAT(debugHeld, ::testing::Optional(::testing::_));
+  ASSERT_THAT(debugHeld->compositedPreview, ::testing::Optional(::testing::_));
+  ASSERT_EQ(debugHeld->compositedPreview->tiles.size(), 1u);
+  EXPECT_EQ(debugHeld->compositedPreview->tiles.front().id, "geometry-debug-flat");
 }
 
 // An iteration that renders the compositor twice reports both renders in its counters and tile

@@ -100,20 +100,22 @@ def codec_fingerprint(sources):
 def encoder_provenance(dependency_pins, module, encoder_source, codec_sources):
     """Extract versions from authoritative build pins, rejecting ambiguous edits."""
     woff2 = re.findall(
-        r'new_git_repository\(\s*name\s*=\s*"woff2",(.*?)\n\s*\)',
+        r'http_archive\(\s*name\s*=\s*"woff2",(.*?)\n\s*\)',
         Path(dependency_pins).read_text(encoding="utf-8"), re.DOTALL,
     )
     if len(woff2) != 1:
         raise ValueError("Expected one pinned WOFF2 repository")
-    commits = re.findall(r'\bcommit\s*=\s*"([a-f0-9]{40})"', woff2[0])
+    versions = re.findall(r'\bstrip_prefix\s*=\s*"woff2-([^"]+)"', woff2[0])
+    hashes = re.findall(r'\bsha256\s*=\s*"([a-f0-9]{64})"', woff2[0])
     brotli = re.findall(
         r'bazel_dep\(\s*name\s*=\s*"brotli",\s*version\s*=\s*"([^"]+)"(?:,\s*dev_dependency\s*=\s*True)?\s*\)',
         Path(module).read_text(encoding="utf-8"),
     )
-    if len(commits) != 1 or len(brotli) != 1:
+    if len(versions) != 1 or len(hashes) != 1 or len(brotli) != 1:
         raise ValueError("Missing or ambiguous encoder dependency pin")
     return {
-        "woff2_commit": commits[0],
+        "woff2_version": versions[0],
+        "woff2_archive_sha256": hashes[0],
         "brotli_module_version": brotli[0],
         "wrapper_sha256": sha256(Path(encoder_source).read_bytes()),
         "generator_sha256": sha256(Path(__file__).read_bytes()),

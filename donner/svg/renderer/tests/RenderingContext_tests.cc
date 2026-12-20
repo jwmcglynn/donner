@@ -9,9 +9,11 @@
 #include <unistd.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -833,6 +835,158 @@ TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSi
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
+}
+
+/// Total dynamic bytes retained by every computed clip path in \p registry, counting a path
+/// shared between records once.
+std::uint64_t RetainedClipGeometryBytes(Registry& registry) {
+  std::set<const Path*> counted;
+  std::uint64_t bytes = 0;
+  for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
+    for (const auto& clip : clips.clipPaths) {
+      if (counted.insert(clip.path.get()).second) {
+        bytes += clip.path->retainedBytes().value_or(0);
+      }
+    }
+  }
+  return bytes;
+}
+
+/// Number of clip records in \p registry whose path has \p commands commands.
+std::size_t ClipRecordsWithCommandCount(Registry& registry, std::size_t commands) {
+  std::size_t records = 0;
+  for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
+    for (const auto& clip : clips.clipPaths) {
+      records += clip.path->commands().size() == commands ? 1 : 0;
+    }
+  }
+  return records;
+}
+
+/// A `d` attribute value with \p segments unit line segments.
+std::string LongClipPathData(std::size_t segments) {
+  std::string data = "M0 0";
+  for (std::size_t i = 0; i < segments; ++i) {
+    data += "h1";
+  }
+  return data;
+}
+
+TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedElements) {
+  std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath></defs>";
+  for (int i = 0; i < 400; ++i) {
+    svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
+  }
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
+  // Every element keeps its clip: the geometry is stored once and referenced 400 times.
+  const auto source = document.querySelector("#big path");
+  ASSERT_TRUE(source.has_value());
+  const auto* sourcePath = source->entityHandle().try_get<ComputedPathComponent>();
+  ASSERT_THAT(sourcePath, NotNull());
+  EXPECT_EQ(ClipRecordsWithCommandCount(document.registry(), sourcePath->spline.commands().size()),
+            400u);
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()),
+            2 * sourcePath->spline.retainedBytes().value_or(0));
+}
+
+TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement) {
+  std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath>";
+  svg += "<clipPath id=\"outer\">";
+  for (int i = 0; i < 400; ++i) {
+    svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
+  }
+  svg +=
+      R"svg(</clipPath></defs><rect id="target" width="64" height="64" clip-path="url(#outer)"/>)svg";
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
+  // The element keeps its clip: one record per nested reference, all sharing one stored path.
+  const auto source = document.querySelector("#big path");
+  ASSERT_TRUE(source.has_value());
+  const auto* sourcePath = source->entityHandle().try_get<ComputedPathComponent>();
+  ASSERT_THAT(sourcePath, NotNull());
+  EXPECT_EQ(ClipRecordsWithCommandCount(document.registry(), sourcePath->spline.commands().size()),
+            400u);
+}
+
+TEST_F(RenderingContextTest, ClipUseInstancesWithOwnFontSizeKeepTheirOwnGeometry) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" font-size="16">
+      <defs>
+        <clipPath id="lightFirst">
+          <rect id="r" width="2em" height="2em"/>
+          <use href="#r" font-size="40"/>
+        </clipPath>
+        <clipPath id="useFirst">
+          <use href="#r" font-size="40"/>
+          <use href="#r" font-size="10"/>
+        </clipPath>
+        <clipPath id="otherUse"><use href="#r" font-size="20"/></clipPath>
+      </defs>
+      <rect id="a" width="200" height="200" clip-path="url(#lightFirst)"/>
+      <rect id="b" width="200" height="200" clip-path="url(#useFirst)"/>
+      <rect id="c" width="200" height="200" clip-path="url(#otherUse)"/>
+    </svg>
+  )svg");
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto widthsOf = [&](std::string_view selector) {
+    std::vector<double> widths;
+    const auto* clip =
+        document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
+    EXPECT_THAT(clip, NotNull());
+    if (clip) {
+      for (const auto& record : clip->clipPaths) {
+        widths.push_back(record.path->bounds().width());
+      }
+    }
+    return widths;
+  };
+  EXPECT_THAT(widthsOf("#a"),
+              ElementsAre(testing::DoubleNear(32.0, 1e-9), testing::DoubleNear(80.0, 1e-9)));
+  EXPECT_THAT(widthsOf("#b"),
+              ElementsAre(testing::DoubleNear(80.0, 1e-9), testing::DoubleNear(20.0, 1e-9)));
+  EXPECT_THAT(widthsOf("#c"), ElementsAre(testing::DoubleNear(40.0, 1e-9)));
+}
+
+TEST_F(RenderingContextTest, ClearingTheRenderTreeReleasesSharedClipGeometry) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs><clipPath id="clip"><path id="shape" d="M0 0h8v8z"/></clipPath></defs>
+      <rect id="a" width="64" height="64" clip-path="url(#clip)"/>
+      <rect id="b" width="64" height="64" clip-path="url(#clip)"/>
+    </svg>
+  )svg");
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto clipOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
+  };
+  ASSERT_THAT(clipOf("#a"), NotNull());
+  ASSERT_THAT(clipOf("#b"), NotNull());
+  ASSERT_THAT(clipOf("#a")->clipPaths, testing::SizeIs(1));
+  ASSERT_THAT(clipOf("#b")->clipPaths, testing::SizeIs(1));
+  EXPECT_EQ(clipOf("#a")->clipPaths.front().path, clipOf("#b")->clipPaths.front().path);
+  EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 1u);
+
+  context.invalidateRenderTree();
+  EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 0u);
 }
 
 TEST_F(RenderingContextTest, TemplateGradientInsideDefsRetainsInheritedStops) {

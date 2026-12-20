@@ -363,7 +363,7 @@ private:
     for (const PaintProperty property : kPaintProperties) {
       const std::optional<RcString> value = element.getAttribute(PaintPropertyName(property));
       if (value.has_value()) {
-        const ParsedPaint paint = ParseValuePaint(property, std::string_view(*value));
+        const ParsedPaint paint = parseValuePaint(property, std::string_view(*value));
         addUser(element, GradientReferenceKind::PresentationAttribute, property,
                 ReferenceForUser(element, property, paint));
       }
@@ -429,7 +429,7 @@ private:
     }
     for (const std::string& value : animated->values) {
       addUser(element, GradientReferenceKind::Animation, property,
-              ReferenceOf(ParseValuePaint(*property, value).paint));
+              ReferenceOf(parseValuePaint(*property, value).paint));
     }
   }
 
@@ -451,6 +451,31 @@ private:
     }
   }
 
+  /// Parses a paint attribute \p value for \p property. Constructing a property registry costs
+  /// more than parsing a typical paint value, so values that cannot reference a CSS variable reuse
+  /// one registry, with its paint properties reset before each parse.
+  ParsedPaint parseValuePaint(PaintProperty property, std::string_view value) {
+    // A value with a `var()` reference leaves deferred state in the registry beyond the paint
+    // property, so it gets a fresh registry. Every spelling of `var(`, escaped or not, contains
+    // `v`, `V` or a backslash.
+    if (value.find_first_of("vV\\") != std::string_view::npos) {
+      ++index_.paintParseRegistries_;
+      return ParseValuePaint(property, value);
+    }
+    if (!scratch_.has_value()) {
+      ++index_.paintParseRegistries_;
+      scratch_.emplace();
+    }
+    scratch_->registry.fill = scratch_->fill;
+    scratch_->registry.stroke = scratch_->stroke;
+    const ParseResult<bool> parsed =
+        scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
+    if (parsed.hasError() || !parsed.result()) {
+      return ParsedPaint{};
+    }
+    return ReadParsedPaint(scratch_->registry, property);
+  }
+
   /// Remember the id named by an unresolved same-document \p reference.
   void recordMissingId(const svg::Reference& reference) {
     const std::string_view id = reference.fragment();
@@ -463,8 +488,11 @@ private:
     for (const PendingReference& reference : pending_) {
       const auto found = index_.elementsByEntity_.find(reference.target);
       if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
-        index_.referencesByGradient_.emplace(found->first, index_.references_.size());
-        index_.referencesByElement_.emplace(reference.element.entity(), index_.references_.size());
+        index_.countReferenceKeyProbes(index_.referencesByGradient_, found->first);
+        index_.referencesByGradient_[found->first].push_back(index_.references_.size());
+        index_.countReferenceKeyProbes(index_.referencesByElement_, reference.element.entity());
+        index_.referencesByElement_[reference.element.entity()].push_back(
+            index_.references_.size());
         index_.references_.push_back(
             {reference.element, reference.kind, reference.property, found->second});
       }
@@ -483,8 +511,16 @@ private:
     }
   }
 
+  /// A registry reused across paint values, with the unset paint properties to restore.
+  struct ScratchRegistry {
+    svg::PropertyRegistry registry;                                    ///< Reused registry.
+    decltype(svg::PropertyRegistry::fill) fill = registry.fill;        ///< Unset `fill`.
+    decltype(svg::PropertyRegistry::stroke) stroke = registry.stroke;  ///< Unset `stroke`.
+  };
+
   PaintServerUsageIndex& index_;
   const svg::SVGDocument& document_;
+  std::optional<ScratchRegistry> scratch_;
   std::vector<PendingReference> pending_;
   std::vector<svg::Reference> pinnedReferences_;
   std::vector<svg::Reference> animationTargets_;
@@ -500,17 +536,14 @@ PaintServerUsageIndex::PaintServerUsageIndex(const svg::SVGDocument& document) {
 
 std::vector<GradientUser> PaintServerUsageIndex::directUsersOf(
     const svg::SVGElement& gradient) const {
-  std::vector<std::size_t> indices;
-  const auto [begin, end] = referencesByGradient_.equal_range(gradient.entity());
-  for (auto it = begin; it != end; ++it) {
-    indices.push_back(it->second);
-  }
-  // Report users in document order, which the multimap does not preserve.
-  std::sort(indices.begin(), indices.end());
   std::vector<GradientUser> result;
-  result.reserve(indices.size());
-  for (const std::size_t index : indices) {
-    result.push_back(references_[index]);
+  countReferenceKeyProbes(referencesByGradient_, gradient.entity());
+  if (const auto found = referencesByGradient_.find(gradient.entity());
+      found != referencesByGradient_.end()) {
+    result.reserve(found->second.size());
+    for (const std::size_t index : found->second) {
+      result.push_back(references_[index]);
+    }
   }
   return result;
 }
@@ -527,9 +560,12 @@ bool PaintServerUsageIndex::namesUnavailableId(std::string_view id) const {
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(
     const svg::SVGElement& element) const {
   std::vector<GradientUser> result;
-  const auto [begin, end] = referencesByElement_.equal_range(element.entity());
-  for (auto it = begin; it != end; ++it) {
-    result.push_back(references_[it->second]);
+  countReferenceKeyProbes(referencesByElement_, element.entity());
+  if (const auto found = referencesByElement_.find(element.entity());
+      found != referencesByElement_.end()) {
+    for (const std::size_t index : found->second) {
+      result.push_back(references_[index]);
+    }
   }
   return result;
 }

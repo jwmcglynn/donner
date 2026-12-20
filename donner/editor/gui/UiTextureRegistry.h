@@ -206,14 +206,24 @@ public:
   gpu::Result<UiTextureBinding> lookup(UiTextureId id) const;
 
   /**
+   * Resolves a registration for recording a UI draw. A successful lookup marks its exact
+   * generation as potentially in flight, even if the renderer later drops its binding cache.
+   *
+   * @param id Identifier carried by a draw command.
+   */
+  gpu::Result<UiTextureBinding> lookupForDraw(UiTextureId id);
+
+  /**
    * Retires the registration \p id names. Later lookups fail, and the slot is released after
    * \ref retirementFrames() calls to \ref advanceFrame. Fails closed exactly like \ref lookup,
    * except that retiring an already-retired registration is an error rather than a no-op so a
    * double release is reported at its source.
    *
    * @param id Identifier to retire.
+   * @param usedForDraw If supplied, receives whether this generation was resolved for a draw
+   *                    on successful retirement.
    */
-  gpu::Status retire(UiTextureId id);
+  gpu::Status retire(UiTextureId id, bool* usedForDraw = nullptr);
 
   /**
    * Advances one presentation frame and returns the identifiers whose retirement frames have
@@ -235,9 +245,10 @@ public:
 private:
   /// One registry slot. An unused slot has `alive` false and is on \ref freeSlots_.
   struct Slot {
-    uint32_t generation = 0;  //!< Generation of the registration in this slot; nonzero when used.
-    bool alive = false;       //!< Whether this slot holds a registration.
-    bool retired = false;     //!< Whether that registration is retired.
+    uint32_t generation = 0;   //!< Generation of the registration in this slot; nonzero when used.
+    bool alive = false;        //!< Whether this slot holds a registration.
+    bool retired = false;      //!< Whether that registration is retired.
+    bool usedForDraw = false;  //!< A recorded draw may still reference this generation.
     uint32_t framesSinceRetired = 0;  //!< Completed frames since \ref retire.
     UiTextureBinding binding;         //!< Registered view, extent and alpha interpretation.
   };

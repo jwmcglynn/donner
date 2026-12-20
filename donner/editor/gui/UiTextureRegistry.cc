@@ -58,6 +58,7 @@ gpu::Result<UiTextureId> UiTextureRegistry::registerTexture(const UiTextureDescr
     ++slot.generation;
     slot.alive = true;
     slot.retired = false;
+    slot.usedForDraw = false;
     slot.framesSinceRetired = 0;
     slot.binding = binding;
     return UiTextureId::CreateForRegistry(slotIndex, slot.generation);
@@ -109,13 +110,24 @@ gpu::Result<UiTextureBinding> UiTextureRegistry::lookup(UiTextureId id) const {
   return slot.result()->binding;
 }
 
-gpu::Status UiTextureRegistry::retire(UiTextureId id) {
+gpu::Result<UiTextureBinding> UiTextureRegistry::lookupForDraw(UiTextureId id) {
+  auto binding = lookup(id);
+  if (binding.hasResult()) {
+    slots_[id.slotIndex()].usedForDraw = true;
+  }
+  return binding;
+}
+
+gpu::Status UiTextureRegistry::retire(UiTextureId id, bool* usedForDraw) {
   gpu::Result<const Slot*> slot = resolveSlot(id, "retire");
   if (slot.hasError()) {
     return std::move(slot).error();
   }
 
   Slot& mutableSlot = slots_[id.slotIndex()];
+  if (usedForDraw != nullptr) {
+    *usedForDraw = mutableSlot.usedForDraw;
+  }
   mutableSlot.retired = true;
   mutableSlot.framesSinceRetired = 0;
   return gpu::OkStatus();

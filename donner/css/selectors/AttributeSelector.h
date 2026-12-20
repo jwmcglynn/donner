@@ -47,6 +47,55 @@ inline std::ostream& operator<<(std::ostream& os, AttrMatcher matcher) {
   UTILS_UNREACHABLE();
 }
 
+namespace details {
+
+/// Knuth-Morris-Pratt failure table for \p needle, comparing characters after \p fold.
+template <typename Fold>
+std::vector<std::size_t> BuildSubstringPrefixTable(std::string_view needle, Fold fold) {
+  std::vector<std::size_t> lps(needle.size(), 0);
+  std::size_t matched = 0;
+  for (std::size_t i = 1; i < needle.size(); ++i) {
+    const char ch = fold(needle[i]);
+    while (matched > 0 && fold(needle[matched]) != ch) {
+      matched = lps[matched - 1];
+    }
+    if (fold(needle[matched]) == ch) {
+      ++matched;
+    }
+    lps[i] = matched;
+  }
+  return lps;
+}
+
+/// Substring search whose work is linear in both lengths for every input, so the text bytes
+/// charged for an attribute substring match bound it. `std::string_view::find` can be quadratic in
+/// common standard library implementations for a repetitive haystack and a needle that almost
+/// matches at every offset. Characters are compared after \p fold, which is applied a bounded
+/// number of times per input character.
+template <typename Fold>
+bool ContainsLinear(std::string_view haystack, std::string_view needle, Fold fold) {
+  if (needle.empty()) {
+    return true;
+  }
+  const std::vector<std::size_t> lps = BuildSubstringPrefixTable(needle, fold);
+  std::size_t matched = 0;
+  for (const char raw : haystack) {
+    const char ch = fold(raw);
+    while (matched > 0 && fold(needle[matched]) != ch) {
+      matched = lps[matched - 1];
+    }
+    if (fold(needle[matched]) == ch) {
+      ++matched;
+      if (matched == needle.size()) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+}  // namespace details
+
 /**
  * Selectors which match against element attributes, such as `a[href^="https://"]` or `h1[title]`.
  *
@@ -217,43 +266,6 @@ private:
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
   }
 
-  static std::vector<std::size_t> buildCaseInsensitivePrefixTable(std::string_view needle) {
-    std::vector<std::size_t> lps(needle.size(), 0);
-    std::size_t matched = 0;
-    for (std::size_t i = 1; i < needle.size(); ++i) {
-      const char ch = toLowerAscii(needle[i]);
-      while (matched > 0 && toLowerAscii(needle[matched]) != ch) {
-        matched = lps[matched - 1];
-      }
-      if (toLowerAscii(needle[matched]) == ch) {
-        ++matched;
-      }
-      lps[i] = matched;
-    }
-    return lps;
-  }
-
-  static bool containsIgnoreCaseLinear(std::string_view haystack, std::string_view needle) {
-    if (needle.empty()) {
-      return true;
-    }
-    const std::vector<std::size_t> lps = buildCaseInsensitivePrefixTable(needle);
-    std::size_t matched = 0;
-    for (const char raw : haystack) {
-      const char ch = toLowerAscii(raw);
-      while (matched > 0 && toLowerAscii(needle[matched]) != ch) {
-        matched = lps[matched - 1];
-      }
-      if (toLowerAscii(needle[matched]) == ch) {
-        ++matched;
-        if (matched == needle.size()) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
   static bool substringMatches(const Matcher& m, const RcString& value,
                                SelectorTraversalBudget* traversalBudget) {
     if (m.value.size() > value.size() ||
@@ -262,9 +274,9 @@ private:
       return false;
     }
     if (m.caseInsensitive) {
-      return containsIgnoreCaseLinear(value, m.value);
+      return details::ContainsLinear(value, m.value, toLowerAscii);
     }
-    return StringUtils::Contains(value, m.value);
+    return details::ContainsLinear(value, m.value, [](char ch) { return ch; });
   }
 
   static bool eqMatches(const Matcher& m, const RcString& value,

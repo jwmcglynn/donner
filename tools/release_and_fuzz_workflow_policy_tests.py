@@ -106,7 +106,15 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
         self.assertIsNotNone(freetype_match)
         self.assertEqual(versions["freetype"], freetype_match.group(1).split(".bcr.", 1)[0])
 
-        for git_dep in ("imgui", "glfw"):
+        glfw_match = re.search(
+            r'archive_override\([^)]*module_name\s*=\s*"glfw"[^)]*strip_prefix\s*=\s*"glfw-([^"]+)"',
+            module_bazel,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(glfw_match)
+        self.assertEqual(versions["glfw"], glfw_match.group(1))
+
+        for git_dep in ("imgui",):
             commit_match = re.search(
                 r'git_override\([^)]*module_name\s*=\s*"%s"[^)]*commit\s*=\s*"([0-9a-f]+)"'
                 % git_dep,
@@ -117,6 +125,10 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
             self.assertTrue(commit_match.group(1).startswith(versions[git_dep]),
                             "%s: license %s does not match MODULE.bazel commit %s"
                             % (git_dep, versions[git_dep], commit_match.group(1)))
+
+        woff2_match = re.search(r'strip_prefix\s*=\s*"woff2-([^"]+)"', non_bcr)
+        self.assertIsNotNone(woff2_match)
+        self.assertEqual(versions["woff2"], woff2_match.group(1))
 
         # The checked-in Emscripten runtime license texts are copies from this release.
         emsdk_match = re.search(

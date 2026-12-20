@@ -596,7 +596,9 @@ TEST_F(PaintServerEditingTest, DescribeSelectionPaintResolvesTemplatesAndUnits) 
   EXPECT_EQ(viewport.gradient->radialGeometry, std::nullopt);
 }
 
-TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
+/// A gradient `g` used by `a`, by `c` (which shows a solid color through its inline style), and by
+/// enough other elements that indexing its users exceeds the traversal budget.
+std::string OverBudgetFanOutDocument() {
   std::string body = R"svg(<defs><linearGradient id="g">)svg" + std::string(kTwoStops) +
                      R"svg(</linearGradient></defs><rect id="a" width="40" height="40" )svg"
                      R"svg(fill="url(#g)"/><rect id="c" width="9" height="9" fill="url(#g)" )svg"
@@ -605,18 +607,30 @@ TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutIsReadOnly) {
   for (int i = 0; i < 34000; ++i) {
     body += R"svg(<rect fill="url(#g)"/>)svg";
   }
-  load(Document(body));
-  select({"a"});
+  return Document(body);
+}
 
+TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutClassifiesUsersAsUnknown) {
+  load(OverBudgetFanOutDocument());
+
+  select({"a"});
   EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).readOnlyReason,
               Optional(PaintReadOnlyReason::UsersUnknown));
+  // `c` shows a solid color, so it stays editable.
+  select({"c"});
+  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::Solid);
+}
+
+TEST_F(PaintServerEditingTest, SharingRuleOverBudgetFanOutRefusesSharedEditsAndKeepsTheGradient) {
+  load(OverBudgetFanOutDocument());
+
+  select({"a"});
   EXPECT_EQ(SetGradientStopColor(app_, PaintProperty::Fill, 0, kGreen), PaintEditResult::ReadOnly);
   EXPECT_FALSE(app_.flushFrame());
 
-  // `c` shows a solid color, so it stays editable. Dropping its presentation attribute removes
-  // one reference to `g`, but with users unknown the gradient is never deleted.
+  // Dropping `c`'s presentation attribute removes one reference to `g`, but with users unknown
+  // the gradient is never deleted.
   select({"c"});
-  EXPECT_EQ(ClassifySelectionPaint(app_, PaintProperty::Fill).kind, PaintKind::Solid);
   EXPECT_EQ(SetPaintType(app_, PaintProperty::Fill, PaintKind::None), PaintEditResult::Applied);
   EXPECT_TRUE(app_.flushFrame());
   EXPECT_EQ(attribute("c", "style"), "fill: none");
