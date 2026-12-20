@@ -731,9 +731,8 @@ void ResolveSpanWhitespaceBoundaries(Registry& registry, ComputedTextComponent& 
     }
     if (previous) {
       auto& before = text.spans[*previous];
-      before.boundaryWhiteSpace =
-          CommonAncestorWhiteSpace(registry, before.sourceEntity, span.sourceEntity,
-                                   text.boundaryAncestorSteps);
+      before.boundaryWhiteSpace = CommonAncestorWhiteSpace(
+          registry, before.sourceEntity, span.sourceEntity, text.boundaryAncestorSteps);
     }
     previous = i;
   }

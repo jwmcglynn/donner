@@ -1838,7 +1838,7 @@ TEST_F(TextSystemTest, SpanPositioningProbesAreLinearInCharactersAndAncestors) {
   }
   RecordProperty("positioningListProbes", std::to_string(computed.positioningListProbes));
   EXPECT_GT(computed.positioningListProbes, 0u);
-  EXPECT_LE(computed.positioningListProbes, 8 * (kLeafChars + ancestorsOfAllSpans));
+  EXPECT_LE(computed.positioningListProbes, 2 * (kLeafChars + ancestorsOfAllSpans));
 }
 
 TEST_F(TextSystemTest, SpanPositioningProbesAreLinearInSiblingSpans) {
