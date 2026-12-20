@@ -758,8 +758,8 @@ TEST_F(CompositorControllerTest, PixelIdentityVerificationRequiresMainComposeFor
   EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
 }
 
-/// Document with a masked group, whose child `#target` drags inside the group's tile, and a plain
-/// sibling `#other`.
+/// Document with a masked group, whose child `#target` drags inside the group's tile, and plain
+/// siblings `#other` and `#other2`.
 constexpr std::string_view kOwningTilesDragSvg = R"svg(
     <defs>
       <mask id="m"><rect width="64" height="64" fill="white" /></mask>
@@ -770,6 +770,7 @@ constexpr std::string_view kOwningTilesDragSvg = R"svg(
       <rect id="target" x="8" y="8" width="16" height="16" fill="red" />
     </g>
     <rect id="other" x="48" y="48" width="8" height="8" fill="green" />
+    <rect id="other2" x="48" y="4" width="8" height="8" fill="purple" />
   )svg";
 
 /// Starts an owning-tiles drag of `#target` with tile-only presentation requested, and renders
@@ -869,6 +870,33 @@ TEST_F(CompositorControllerTest, DragOfAnotherEntityEndsOwningTilesDrag) {
   compositor.renderFrame(viewport);
   EXPECT_FALSE(compositor.hasSplitStaticLayers());
   EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
+}
+
+TEST_F(CompositorControllerTest, SelectionAfterOwningTilesDragComposesWithoutASplit) {
+  SVGDocument document = makeDocument(kOwningTilesDragSvg, Vector2i(64, 64));
+  configureMockForCaching();
+  const RenderViewport viewport{Vector2d(64.0, 64.0)};
+  CompositorController compositor(document, renderer_);
+  StartOwningTilesDrag(compositor, document, viewport);
+  if (testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  // A selection of other entities leaves the earlier drag's target in place, but no active drag
+  // continues it, so only a split may keep the frame tile-only, and two layers are not a split.
+  for (const std::string_view id : {"#other", "#other2"}) {
+    auto element = document.querySelector(id);
+    ASSERT_THAT(element, testing::Optional(testing::_)) << id;
+    ASSERT_TRUE(
+        compositor.promoteEntity(element->unsafeEntityHandle().entity(), InteractionHint::Selection)
+            .promotedLayer())
+        << id;
+  }
+  compositor.renderFrame(viewport);
+  ASSERT_FALSE(compositor.hasSplitStaticLayers());
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1)
+      << "a frame with no held drag and no split composes the main frame";
 }
 
 TEST_F(CompositorControllerTest, PixelIdentityVerificationRequiresMainComposeForOwningTilesDrag) {
