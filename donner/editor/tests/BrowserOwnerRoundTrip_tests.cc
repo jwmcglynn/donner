@@ -92,6 +92,9 @@ TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseli
     SCOPED_TRACE(testing::Message() << "held move to x=" << frame.x);
     target->cast<svg::SVGGraphicsElement>().setTransform(
         Transform2d::Translate(Vector2d(frame.x, 0)));
+    // The render worker repeats the active-drag request on every held move.
+    ASSERT_EQ(compositor.promoteEntity(target->entity(), InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::OwningTilesRequired);
     const CompositorController::FastPathCounters before = compositor.fastPathCountersForTesting();
     context.takeRoundTrips();
     compositor.renderFrame(viewport, Transform2d());
