@@ -668,7 +668,7 @@ gpu::Status ImGuiRuntimeRenderer::recordCommand(const ImDrawCmd& command,
   }
 
   const UiTextureId textureId = UiTextureId::FromImTextureId(command.GetTexID());
-  gpu::Result<UiTextureBinding> binding = registry_->lookup(textureId);
+  gpu::Result<UiTextureBinding> binding = registry_->lookupForDraw(textureId);
   if (binding.hasError()) {
     return std::move(binding).error();
   }

@@ -1562,9 +1562,9 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
       if (securityStats) {
         ++securityStats->clipGeometryPathsPreflighted;
       }
-      const std::size_t commands = path->path.commands().size();
-      const std::size_t points = path->path.points().size();
-      const std::optional<std::size_t> retainedBytes = path->path.retainedBytes();
+      const std::size_t commands = path->path->commands().size();
+      const std::size_t points = path->path->points().size();
+      const std::optional<std::size_t> retainedBytes = path->path->retainedBytes();
       if (!retainedBytes.has_value() ||
           commands > std::numeric_limits<std::size_t>::max() - points ||
           !candidateBudget.reserve({.uniqueOutlines = 1,
@@ -1591,7 +1591,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     clip.clipPaths.reserve(shapeCount);
     for (const auto& path : clipPaths->clipPaths) {
       ClipPathShape shape;
-      shape.path = path.path;
+      shape.path = *path.path;
       // CSS basic shapes carry their own winding rule. Only SVG clip geometry can inherit
       // the referencing element's clip-rule property.
       const bool usesEvenOdd =

@@ -432,12 +432,15 @@ struct WgpuSurfaceRetryDecision {
   bool operator==(const WgpuSurfaceRetryDecision& other) const = default;
 };
 
+/// Most consecutive frames the event-driven loop requests for a presentation that keeps failing.
+inline constexpr unsigned kMaxConsecutivePresentationRetries = 3u;
+
 /// Bound retries so a permanently lost/device-fatal surface cannot turn the
 /// event-driven Wasm loop back into a hot spin.
 [[nodiscard]] constexpr WgpuSurfaceRetryDecision WgpuSurfaceRetryDecisionFor(
     WgpuSurfaceFailureKind failure, unsigned consecutiveFailures) noexcept {
-  constexpr unsigned kMaxConsecutiveRetries = 3u;
-  if (failure == WgpuSurfaceFailureKind::Fatal || consecutiveFailures >= kMaxConsecutiveRetries) {
+  if (failure == WgpuSurfaceFailureKind::Fatal ||
+      consecutiveFailures >= kMaxConsecutivePresentationRetries) {
     return {};
   }
   return WgpuSurfaceRetryDecision{
@@ -988,6 +991,8 @@ public:
   /// queue, and a tick already in flight can spend the request before the event
   /// lands.
   [[nodiscard]] bool hasQueuedInputEvents() const;
+  /// Whether this frame began with platform input queued for ImGui consumption.
+  [[nodiscard]] bool inputEventsConsumedThisFrame() const { return inputEventsConsumedThisFrame_; }
 
   /// Starts a new ImGui frame. Caller issues `ImGui::*` widget calls
   /// after this returns.
@@ -1123,6 +1128,16 @@ public:
   /// Last admitted presentation frame, independent of a backend device's submission serials.
   std::uint64_t presentationAdmissionSequence() const {
     return presentationSubmissions_.admissionSequence();
+  }
+  /// Last GPU-completed presentation admission, independent of backend submission serials.
+  std::uint64_t completedPresentationAdmissionSequence() const {
+    return lastFullyPresentedAdmissionSequence_;
+  }
+  /// Request one event-loop wake when @p admission is observed GPU-complete.
+  /// @param admission Admission sequence whose completion wakes the loop; replaces a prior request.
+  void requestWakeAfterPresentationAdmission(std::uint64_t admission) {
+    pendingPresentationAdmissionWake_ = admission;
+    unpresentedAdmissionWakes_ = 0;
   }
   /// Producer lifetime paired with an admission boundary sampled at worker-result polling.
   std::uint64_t presentationProducerGeneration() const { return presentationProducerGeneration_; }
@@ -1311,6 +1326,7 @@ private:
   EditorWindowFonts editorFonts_;
   double lastBeginFrameMs_ = 0.0;
   float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
+  bool inputEventsConsumedThisFrame_ = false;  ///< Whether this frame began with queued input.
   std::optional<std::chrono::steady_clock::time_point> previousFrameBeginTime_;
   std::optional<std::chrono::steady_clock::time_point> previousFrameEndTime_;
   EditorWindowFrameTiming lastEndFrameTiming_;
@@ -1356,7 +1372,21 @@ private:
   void declarePresentationTimeoutLoss(gpu::Device& device, std::chrono::milliseconds age);
   bool hasUsableFrameTarget(int width, int height);
   bool admitFrameSubmission(bool requestedReadback);
+  void observeCompletedPresentationAdmission(
+      const internal::PresentationSubmissionQueue::Fence& frame);
+  /// Wakes the loop when a frame at or after the pending admission wake completes without a full
+  /// presentation, at most internal::kMaxConsecutivePresentationRetries times in a row. The wake
+  /// stays pending, so a later full presentation still releases the waiter.
+  ///
+  /// @param frame Completed submission that was not fully presented.
+  void wakeForUnpresentedAdmission(const internal::PresentationSubmissionQueue::Fence& frame);
   internal::PresentationSubmissionQueue presentationSubmissions_;
+  /// Newest admission whose complete frame was observed GPU-complete.
+  std::uint64_t lastFullyPresentedAdmissionSequence_ = 0;
+  /// Admission whose GPU completion wakes the event loop once.
+  std::optional<std::uint64_t> pendingPresentationAdmissionWake_;
+  /// Consecutive wakes given to the pending admission by frames that were not fully presented.
+  unsigned unpresentedAdmissionWakes_ = 0;
   bool presentationWasDeferred_ = false;
   bool forceUiPassFailureForTesting_ = false;
   std::uint64_t coalescedPresentationFrames_ = 0;

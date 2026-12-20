@@ -68,3 +68,48 @@ export function firstClickBreakdown(timeline, { clickAt, completedAt, presentedA
     firstUsePipelineCompiles,
   };
 }
+
+/**
+ * Lists the drawing submissions of non-presenting devices that were on the GPU at a click. A
+ * device that acquired a surface frame presents; the others render offscreen, as the raster worker
+ * does for a sample preview.
+ *
+ * @param {Array<Array<string|number>>} timeline Queue timeline on the page clock.
+ * @param {number} clickAt Page-clock time of the click.
+ * @param {Record<string, number>} [seenSerials] Per device, the highest submission serial already
+ *     seen; a submission at or below it is left out.
+ * @returns {Array<{device: number, serial: number, draws: number, submittedAt: number,
+ *     completedAt: number}>} Submissions made at or before the click that completed after it, or
+ *     had not completed when the timeline was read (completedAt 0).
+ */
+export function offscreenSubmissionsAtClick(timeline, clickAt, seenSerials = {}) {
+  const presenting = new Set(timeline.filter((entry) => entry[0] === "a").map((entry) => entry[1]));
+  return timeline
+    .filter((entry) =>
+      entry[0] === "s" && !presenting.has(entry[1]) && Number(entry[4]) > 0
+      && Number(entry[2]) > (seenSerials[String(entry[1])] ?? 0) && Number(entry[5]) <= clickAt
+      && (Number(entry[6]) <= 0 || Number(entry[6]) > clickAt)
+    )
+    .map((entry) => ({
+      device: Number(entry[1]),
+      serial: Number(entry[2]),
+      draws: Number(entry[4]),
+      submittedAt: Number(entry[5]),
+      completedAt: Number(entry[6]),
+    }));
+}
+
+/**
+ * @param {Array<Array<string|number>>} timeline Queue timeline.
+ * @returns {Record<string, number>} Per non-presenting device, its highest submission serial.
+ */
+export function offscreenSubmissionSerials(timeline) {
+  const presenting = new Set(timeline.filter((entry) => entry[0] === "a").map((entry) => entry[1]));
+  const serials = {};
+  for (const entry of timeline) {
+    if (entry[0] === "s" && !presenting.has(entry[1])) {
+      serials[String(entry[1])] = Math.max(serials[String(entry[1])] ?? 0, Number(entry[2]));
+    }
+  }
+  return serials;
+}

@@ -4,10 +4,20 @@
 #include <utility>
 
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
+#include "donner/gpu/Device.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 
 namespace donner::editor {
+
+std::ostream& operator<<(std::ostream& os, UiTextureRegistrationStatus value) {
+  switch (value) {
+    case UiTextureRegistrationStatus::Accepted: return os << "Accepted";
+    case UiTextureRegistrationStatus::Pending: return os << "Pending";
+    case UiTextureRegistrationStatus::Refused: return os << "Refused";
+  }
+  return os << "UiTextureRegistrationStatus(" << static_cast<int>(value) << ")";
+}
 
 namespace {
 
@@ -41,28 +51,134 @@ UiTextureAlphaMode UiAlphaModeOf(svg::AlphaType alphaType) {
   return registered.result().imTextureId();
 }
 
+UiTextureRegistrationResult TryRegisterImportedSnapshot(
+    ImGuiRuntimeRenderer& renderer, const svg::RendererGeodeTextureSnapshot& snapshot,
+    const Vector2i& dimensions, UiTextureAlphaMode alphaMode, UiTextureBacking& backing) {
+  const gpu::TextureExport* exported = snapshot.textureExport();
+  if (exported == nullptr) {
+    return {};
+  }
+  if (!backing.texture.isValid()) {
+    gpu::Result<gpu::Texture> imported = renderer.device().registerTexture(*exported);
+    if (imported.hasError()) {
+      return {};
+    }
+    backing.texture = std::move(imported).result();
+  }
+  switch (renderer.device().textureSourceStatus(backing.texture)) {
+    case gpu::TextureSourceStatus::Pending: return {UiTextureRegistrationStatus::Pending, 0};
+    case gpu::TextureSourceStatus::Failed:
+      backing.texture = {};
+      backing.view = {};
+      return {};
+    case gpu::TextureSourceStatus::Ready: break;
+  }
+
+  const ImTextureID texture =
+      Register(renderer,
+               renderer.device().createTextureView(backing.texture,
+                                                   gpu::TextureViewDescriptor{"uiImported"}),
+               dimensions, alphaMode, &backing);
+  if (texture == 0) {
+    backing.texture = {};
+    backing.view = {};
+    return {};
+  }
+  return {UiTextureRegistrationStatus::Accepted, texture};
+}
+
+ImTextureID RegisterOrderedImportedSnapshot(ImGuiRuntimeRenderer& renderer,
+                                            const svg::RendererGeodeTextureSnapshot& snapshot,
+                                            const Vector2i& dimensions,
+                                            UiTextureAlphaMode alphaMode,
+                                            UiTextureBacking& backing) {
+  const gpu::TextureExport* exported = snapshot.textureExport();
+  if (exported == nullptr) {
+    return 0;
+  }
+  gpu::Result<gpu::Texture> imported = geode::RegisterOrderedTexture(renderer.device(), *exported);
+  if (imported.hasError()) {
+    return 0;
+  }
+  const ImTextureID texture =
+      Register(renderer,
+               renderer.device().createTextureView(imported.result(),
+                                                   gpu::TextureViewDescriptor{"uiImported"}),
+               dimensions, alphaMode, &backing);
+  if (texture != 0) {
+    backing.texture = std::move(imported).result();
+  }
+  return texture;
+}
+
 }  // namespace
 
 bool HasUiTextureRegistry() {
-  return CurrentUiTextureRegistry() != nullptr;
+  return CurrentUiTextureRegistry() != nullptr && CurrentImGuiRuntimeRenderer() != nullptr;
+}
+
+std::uint64_t CurrentUiTextureDeviceId() {
+  const ImGuiRuntimeRenderer* renderer = CurrentImGuiRuntimeRenderer();
+  return renderer != nullptr ? renderer->device().deviceId() : 0;
+}
+
+std::weak_ptr<const void> CurrentUiTextureRegistrationLifetime() {
+  const ImGuiRuntimeRenderer* renderer = CurrentImGuiRuntimeRenderer();
+  return renderer != nullptr ? renderer->retirementLifetime() : std::weak_ptr<const void>();
+}
+
+UiTextureRegistrationResult TryRegisterUiSnapshotTexture(
+    const svg::RendererTextureSnapshot& snapshot, UiTextureBacking* backing,
+    std::optional<UiTextureAlphaMode> alphaModeOverride) {
+  ImGuiRuntimeRenderer* renderer = CurrentImGuiRuntimeRenderer();
+  if (renderer == nullptr || backing == nullptr ||
+      snapshot.backend() != svg::RendererTextureSnapshotBackend::Geode) {
+    return {};
+  }
+
+  const auto& geodeSnapshot = static_cast<const svg::RendererGeodeTextureSnapshot&>(snapshot);
+  const Vector2i dimensions = geodeSnapshot.dimensions();
+  if (dimensions.x <= 0 || dimensions.y <= 0) {
+    return {};
+  }
+
+  const gpu::Texture* runtimeTexture = geodeSnapshot.runtimeTexture();
+  if (runtimeTexture == nullptr) {
+    return {};
+  }
+  const UiTextureAlphaMode alphaMode =
+      alphaModeOverride.value_or(UiAlphaModeOf(geodeSnapshot.alphaType()));
+  if (runtimeTexture->deviceId() == renderer->device().deviceId()) {
+    const ImTextureID texture =
+        Register(*renderer,
+                 renderer->device().createTextureView(*runtimeTexture,
+                                                      gpu::TextureViewDescriptor{"uiSnapshot"}),
+                 dimensions, alphaMode, backing);
+    return {
+        texture != 0 ? UiTextureRegistrationStatus::Accepted : UiTextureRegistrationStatus::Refused,
+        texture};
+  }
+
+  // Rendered on a different device than the interface is drawn on, so it reaches the interface
+  // only by being registered on the drawing device, from the export the snapshot took on its
+  // producer's thread. This thread never touches the producing device, which another thread may be
+  // rendering on; a snapshot that only borrows a frame target has no export and is refused.
+  return TryRegisterImportedSnapshot(*renderer, geodeSnapshot, dimensions, alphaMode, *backing);
 }
 
 ImTextureID RegisterUiSnapshotTexture(const svg::RendererTextureSnapshot& snapshot,
                                       UiTextureBacking* backing,
                                       std::optional<UiTextureAlphaMode> alphaModeOverride) {
   ImGuiRuntimeRenderer* renderer = CurrentImGuiRuntimeRenderer();
-  if (renderer == nullptr || snapshot.backend() != svg::RendererTextureSnapshotBackend::Geode) {
+  if (renderer == nullptr || backing == nullptr ||
+      snapshot.backend() != svg::RendererTextureSnapshotBackend::Geode) {
     return 0;
   }
 
   const auto& geodeSnapshot = static_cast<const svg::RendererGeodeTextureSnapshot&>(snapshot);
   const Vector2i dimensions = geodeSnapshot.dimensions();
-  if (dimensions.x <= 0 || dimensions.y <= 0) {
-    return 0;
-  }
-
   const gpu::Texture* runtimeTexture = geodeSnapshot.runtimeTexture();
-  if (runtimeTexture == nullptr) {
+  if (dimensions.x <= 0 || dimensions.y <= 0 || runtimeTexture == nullptr) {
     return 0;
   }
   const UiTextureAlphaMode alphaMode =
@@ -74,28 +190,7 @@ ImTextureID RegisterUiSnapshotTexture(const svg::RendererTextureSnapshot& snapsh
                     dimensions, alphaMode, backing);
   }
 
-  // Rendered on a different device than the interface is drawn on, so it reaches the interface
-  // only by being registered on the drawing device, from the export the snapshot took on its
-  // producer's thread. This thread never touches the producing device, which another thread may be
-  // rendering on; a snapshot that only borrows a frame target has no export and is refused.
-  const gpu::TextureExport* exported = geodeSnapshot.textureExport();
-  if (exported == nullptr) {
-    return 0;
-  }
-  gpu::Result<gpu::Texture> imported = geode::RegisterOrderedTexture(renderer->device(), *exported);
-  if (imported.hasError()) {
-    return 0;
-  }
-
-  const ImTextureID handle =
-      Register(*renderer,
-               renderer->device().createTextureView(imported.result(),
-                                                    gpu::TextureViewDescriptor{"uiImported"}),
-               dimensions, alphaMode, backing);
-  if (handle != 0) {
-    backing->texture = std::move(imported).result();
-  }
-  return handle;
+  return RegisterOrderedImportedSnapshot(*renderer, geodeSnapshot, dimensions, alphaMode, *backing);
 }
 
 bool RetireUiTexture(ImTextureID texture, UiTextureBacking* backing) {

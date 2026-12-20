@@ -88,7 +88,7 @@ std::optional<SimpleClipSource> ResolveSimpleClipSource(
       computed->clipPaths.front().layer != 0) {
     return std::nullopt;
   }
-  const Path& path = computed->clipPaths.front().path;
+  const Path& path = *computed->clipPaths.front().path;
   const std::optional<Transform2d> units = ClipUnitsTransform(owner, registry, instance);
   if (!SourceWithinOutlineBudget(path, maxVerbs, maxPoints, maxBytes) || !units.has_value()) {
     return std::nullopt;

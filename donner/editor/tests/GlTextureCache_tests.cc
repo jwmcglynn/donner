@@ -21,6 +21,23 @@
 namespace donner::editor {
 namespace {
 
+auto ThumbnailViewIs(ImTextureID texture, const Vector2d& uvBottomRight, bool contentAccepted,
+                     bool registrationPending, bool registrationFailed) {
+  using testing::AllOf;
+  using testing::Eq;
+  using testing::Field;
+  return AllOf(
+      Field("texture", &GlTextureCache::ThumbnailTextureView::texture, Eq(texture)),
+      Field("uvBottomRight", &GlTextureCache::ThumbnailTextureView::uvBottomRight,
+            Eq(uvBottomRight)),
+      Field("contentAccepted", &GlTextureCache::ThumbnailTextureView::contentAccepted,
+            Eq(contentAccepted)),
+      Field("registrationPending", &GlTextureCache::ThumbnailTextureView::registrationPending,
+            Eq(registrationPending)),
+      Field("registrationFailed", &GlTextureCache::ThumbnailTextureView::registrationFailed,
+            Eq(registrationFailed)));
+}
+
 class PayloadTextureSnapshot final : public svg::RendererTextureSnapshot {
 public:
   explicit PayloadTextureSnapshot(const Vector2i& dimensions) : dimensions_(dimensions) {}
@@ -627,6 +644,61 @@ RenderResult::CompositedPreview SingleSnapshotTilePreview(
   tile.textureSnapshot = std::move(snapshot);
   preview.tiles.push_back(std::move(tile));
   return preview;
+}
+
+TEST(GlTextureCacheTest, RefusedThumbnailSnapshotKeepsPreviousRegisteredView) {
+  const auto device = SharedGeodeDevice();
+  ASSERT_THAT(device, testing::NotNull());
+  ImGuiContext* context = ImGui::CreateContext();
+  std::unique_ptr<UiTextureRegistry> registry;
+  std::unique_ptr<ImGuiRuntimeRenderer> renderer =
+      InstallTestUiRenderer(device->runtimeDevice(), &registry);
+  ASSERT_THAT(renderer, testing::NotNull());
+
+  {
+    GlTextureCache cache(device);
+    int destructions = 0;
+    const auto first = cache.retainThumbnailTextureSnapshot(
+        7u, CreateCountingGeodeTextureSnapshot(device, &destructions));
+    ASSERT_THAT(first.texture, testing::Ne(ImTextureID{0}));
+    EXPECT_THAT(first, ThumbnailViewIs(first.texture, Vector2d(1.0, 1.0), true, false, false));
+
+    const auto refusedSnapshot = std::make_shared<PayloadTextureSnapshot>(Vector2i(1, 1));
+    const auto refused = cache.retainThumbnailTextureSnapshot(7u, refusedSnapshot);
+    EXPECT_THAT(refused, ThumbnailViewIs(first.texture, first.uvBottomRight, false, false, true));
+
+    const auto repeated = cache.retainThumbnailTextureSnapshot(7u, refusedSnapshot);
+    EXPECT_THAT(repeated, ThumbnailViewIs(first.texture, first.uvBottomRight, false, false, true))
+        << "One failed snapshot/UI-device generation must settle instead of spinning";
+
+    const auto recovered = cache.retainThumbnailTextureSnapshot(
+        7u, CreateCountingGeodeTextureSnapshot(device, &destructions));
+    EXPECT_THAT(recovered.contentAccepted, testing::IsTrue())
+        << "A replacement snapshot generation must receive its own registration attempt";
+    EXPECT_THAT(recovered.registrationPending, testing::IsFalse());
+    EXPECT_THAT(recovered.registrationFailed, testing::IsFalse());
+
+    const auto sameSnapshot = CreateCountingGeodeTextureSnapshot(device, &destructions);
+    renderer->uninstall();
+    const auto unavailable = cache.retainThumbnailTextureSnapshot(7u, sameSnapshot);
+    EXPECT_THAT(unavailable.registrationFailed, testing::IsTrue());
+
+    int failedDestructions = 0;
+    auto releasedFailure = CreateCountingGeodeTextureSnapshot(device, &failedDestructions);
+    EXPECT_THAT(cache.retainThumbnailTextureSnapshot(8u, releasedFailure).registrationFailed,
+                testing::IsTrue());
+    releasedFailure.reset();
+    EXPECT_EQ(failedDestructions, 1)
+        << "A terminal registration retains only weak snapshot identity";
+
+    renderer->install();
+    const auto newUiGeneration = cache.retainThumbnailTextureSnapshot(7u, sameSnapshot);
+    EXPECT_THAT(newUiGeneration.contentAccepted, testing::IsTrue())
+        << "A new UI renderer generation must retry the same snapshot";
+  }
+
+  renderer->uninstall();
+  ImGui::DestroyContext(context);
 }
 
 /// A retired snapshot keeps its backing through the safety window, then the owning context gives

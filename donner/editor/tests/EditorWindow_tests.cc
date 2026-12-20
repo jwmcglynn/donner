@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -4130,6 +4131,147 @@ TEST(EditorWindowTest, PendingGpuCompletionCoalescesUiFramesAtThree) {
   window.endFrame();
   EXPECT_EQ(documentDraws, 4) << "the newest frame must resume as soon as completion permits";
   EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Idle);
+}
+
+TEST(EditorWindowTest, CompletedPresentationAdmissionWakesBackgroundPreviewProgress) {
+  EditorWindow window(EditorWindowOptions{.title = "Presentation admission wake test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+
+  window.beginFrame();
+  window.endFrame();
+  const std::uint64_t admission = window.presentationAdmissionSequence();
+  ASSERT_GT(admission, 0u);
+  window.requestWakeAfterPresentationAdmission(admission);
+  const std::uint64_t wakes = window.wakeEventLoopRequestSerialForTesting();
+  EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Pending);
+  EXPECT_EQ(window.completedPresentationAdmissionSequence(), 0u);
+  EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakes);
+
+  completed = std::numeric_limits<std::uint64_t>::max();
+  EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Idle);
+  EXPECT_EQ(window.completedPresentationAdmissionSequence(), admission);
+  EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakes + 1u);
+}
+
+TEST(EditorWindowTest, OldProducerCompletionReleasesPreviewAdmissionWithoutPublishingDocument) {
+  EditorWindow window(EditorWindowOptions{.title = "Producer replacement admission test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  window.setPresentationFrameIdentity(/*frameId=*/7, /*captureId=*/11,
+                                      /*documentGeneration=*/13, /*frameVersion=*/17,
+                                      /*pointerX=*/0.0, /*pointerY=*/0.0,
+                                      /*mouseDown=*/false, /*dragging=*/false,
+                                      /*inputRepresented=*/false, /*viewportZoom=*/1.0);
+
+  window.beginFrame();
+  window.endFrame();
+  const std::uint64_t admission = window.presentationAdmissionSequence();
+  ASSERT_THAT(admission, testing::Gt(0u));
+  window.requestWakeAfterPresentationAdmission(admission);
+  const std::uint64_t wakes = window.wakeEventLoopRequestSerialForTesting();
+  const std::uint64_t oldProducer = window.presentationProducerGeneration();
+  window.clearLastFullyPresentedDocumentFrame();
+  ASSERT_THAT(window.presentationProducerGeneration(), testing::Gt(oldProducer));
+
+  completed = std::numeric_limits<std::uint64_t>::max();
+  EXPECT_THAT(window.pollDeferredPresentation(),
+              testing::Eq(EditorWindow::PresentationProgress::Idle));
+  EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Eq(admission));
+  EXPECT_THAT(window.wakeEventLoopRequestSerialForTesting(), testing::Eq(wakes + 1u));
+  EXPECT_THAT(window.lastFullyPresentedDocumentFrame(), testing::Eq(std::nullopt));
+}
+
+TEST(EditorWindowTest, PartialFrameCompletionWakesAPendingPresentationAdmission) {
+  EditorWindow window(EditorWindowOptions{.title = "Partial frame admission wake test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  // The document pass submits GPU work, so the frame is admitted even though its UI pass fails.
+  window.setWgpuUnderlayRenderCallback([](const EditorWindowWgpuRenderTarget&) {});
+  window.forceUiPassFailureForTesting(true);
+
+  window.beginFrame();
+  window.endFrame();
+  const std::uint64_t admission = window.presentationAdmissionSequence();
+  ASSERT_THAT(admission, testing::Gt(0u));
+  window.requestWakeAfterPresentationAdmission(admission);
+  const std::uint64_t wakes = window.wakeEventLoopRequestSerialForTesting();
+
+  // The admitted frame completes without a full presentation, so the admission stays pending, but
+  // the waiter still needs a frame to try again.
+  completed = std::numeric_limits<std::uint64_t>::max();
+  window.pollDeferredPresentation();
+  EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Lt(admission));
+  const std::uint64_t partialWakes = window.wakeEventLoopRequestSerialForTesting();
+  EXPECT_THAT(partialWakes, testing::Gt(wakes));
+
+  window.forceUiPassFailureForTesting(false);
+  window.beginFrame();
+  window.endFrame();
+  window.pollDeferredPresentation();
+  EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Ge(admission));
+  EXPECT_THAT(window.wakeEventLoopRequestSerialForTesting(), testing::Gt(partialWakes))
+      << "the full presentation must still release the waiter";
+}
+
+TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTimes) {
+  EditorWindow window(EditorWindowOptions{.title = "Bounded partial frame wake test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  window.setWgpuUnderlayRenderCallback([](const EditorWindowWgpuRenderTarget&) {});
+  window.forceUiPassFailureForTesting(true);
+  window.requestWakeAfterPresentationAdmission(window.presentationAdmissionSequence() + 1u);
+
+  // Every frame submits its document pass and fails its UI pass, so none is fully presented. Each
+  // completes only at the poll, so only completion wakes are counted.
+  std::uint64_t completionWakes = 0;
+  for (int frame = 0; frame < 5; ++frame) {
+    completed = 0;
+    window.beginFrame();
+    window.endFrame();
+    completed = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t before = window.wakeEventLoopRequestSerialForTesting();
+    window.pollDeferredPresentation();
+    completionWakes += window.wakeEventLoopRequestSerialForTesting() - before;
+  }
+  EXPECT_THAT(completionWakes, testing::AllOf(testing::Gt(0u), testing::Le(3u)))
+      << "a frame that never presents must not keep the event loop redrawing";
+}
+
+TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Input admission test", .initialWidth = 64, .initialHeight = 64, .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ImGui::GetIO().AddMousePosEvent(12.0f, 18.0f);
+  ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+
+  window.beginFrame();
+  EXPECT_THAT(window.inputEventsConsumedThisFrame(), testing::IsTrue());
+  window.endFrame();
+
+  window.beginFrame();
+  EXPECT_THAT(window.inputEventsConsumedThisFrame(), testing::IsFalse());
+  window.endFrame();
 }
 
 TEST(EditorWindowTest, APublishedManifestRetainsItsUiRegistrationUntilItsLastOwnerLeaves) {

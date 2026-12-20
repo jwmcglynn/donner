@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -152,6 +153,10 @@ public:
     return scopeResolutionCount_;
   }
 
+  /// Cached-scope entries examined by scope cache lookups so far, so a test can check that the
+  /// lookup cost per element does not grow with the document.
+  [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const { return scopeCacheProbes_; }
+
   /// Number of unique prefix bindings retained by cached scope maps.
   [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const { return cachedScopeBindings_; }
 
@@ -235,8 +240,8 @@ private:
 
     Entity current = entity;
     while (current != entt::null) {
-      if (const auto* it = scopeCache_.find(current); it != scopeCache_.end()) {
-        nearestCached = &it->second;
+      if (const auto* cachedScope = findCachedScope(current)) {
+        nearestCached = cachedScope;
         break;
       }
 
@@ -260,12 +265,21 @@ private:
       if (scopeCacheRejected_) {
         return EmptyScope();
       }
-      scopeCache_.insertOrAssign(pendingEntity, scope);
+      scopeCache_.insert_or_assign(pendingEntity, scope);
       ++scopeResolutionCount_;
     }
 
-    const auto* cached = scopeCache_.find(entity);
-    return cached != scopeCache_.end() ? cached->second : EmptyScope();
+    const auto* cached = findCachedScope(entity);
+    return cached != nullptr ? *cached : EmptyScope();
+  }
+
+  /// The cached scope for \p entity, or null if none is cached.
+  const std::shared_ptr<const ScopeMap>* findCachedScope(Entity entity) const {
+    if (scopeCache_.bucket_count() != 0) {
+      scopeCacheProbes_ += scopeCache_.bucket_size(scopeCache_.bucket(entity));
+    }
+    const auto it = scopeCache_.find(entity);
+    return it != scopeCache_.end() ? &it->second : nullptr;
   }
 
   /**
@@ -384,9 +398,10 @@ private:
    * (it is only added on first attribute access), so such an entry can outlive its entity. That
    * is safe rather than merely unlikely: removing a node from the tree already drops its
    * subtree, and entt bumps an entity's version when the id is released, so a recycled id is a
-   * different key and can never hit a stale entry.
+   * different key and can never hit a stale entry. It holds one entry per element, so lookups
+   * must not scan it.
    */
-  mutable VectorMap<Entity, std::shared_ptr<const ScopeMap>> scopeCache_;
+  mutable std::unordered_map<Entity, std::shared_ptr<const ScopeMap>> scopeCache_;
 
   std::size_t maximumCachedScopeBindings_ = kMaximumCachedScopeBindings;
   mutable std::size_t cachedScopeBindings_ = 0;
@@ -394,6 +409,9 @@ private:
 
   /// Counts entities whose scope was computed rather than read from \ref scopeCache_.
   mutable std::uint64_t scopeResolutionCount_ = 0;
+
+  /// Counts cached-scope entries examined by \ref findCachedScope.
+  mutable std::uint64_t scopeCacheProbes_ = 0;
 };
 
 }  // namespace donner::xml::components

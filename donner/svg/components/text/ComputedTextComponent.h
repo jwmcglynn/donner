@@ -470,6 +470,12 @@ struct ComputedTextComponent {
   std::unordered_map<entt::entity, std::shared_ptr<const FontMetrics>> textLengthOwnerFontMetrics;
   /// Contiguous computed-span range covered by each authored text owner.
   std::unordered_map<entt::entity, OwnerSpanRange> ownerSpanRanges;
+  /// Ancestor positioning-list probes made while building \ref spans. Diagnostic, not a stable
+  /// API: the count stays proportional to the characters plus the ancestors of each span.
+  std::size_t positioningListProbes = 0;
+  /// Ancestor steps taken while resolving \ref TextSpan::boundaryWhiteSpace. Diagnostic, not a
+  /// stable API: the count stays proportional to the ancestors of each adjacent span pair.
+  std::size_t boundaryAncestorSteps = 0;
 };
 
 }  // namespace donner::svg::components
