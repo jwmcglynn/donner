@@ -685,8 +685,8 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsInsideTheRootGroupEffects) {
                                style=")svg") +
              std::string(background) + testCase.rootEffects + "\">" + defs;
     };
-    SVGDocument document = parseDocument(rootOpen("background-color: #0000ff80; ") + content +
-                                         "</svg>");
+    SVGDocument document =
+        parseDocument(rootOpen("background-color: #0000ff80; ") + content + "</svg>");
 
     CompositorConfig config;
     config.complexityBucketing = false;
@@ -702,9 +702,9 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsInsideTheRootGroupEffects) {
 
     compositor.renderFrame(viewport_);
     const RendererBitmap composited = renderer_.takeSnapshot();
-    SVGDocument reference = parseDocument(
-        rootOpen("") + R"svg(<rect width="200" height="100" fill="#0000ff80"/>)svg" + content +
-        "</svg>");
+    SVGDocument reference =
+        parseDocument(rootOpen("") + R"svg(<rect width="200" height="100" fill="#0000ff80"/>)svg" +
+                      content + "</svg>");
     RendererDriver referenceDriver(renderer_);
     referenceDriver.draw(reference);
     editor::tests::CompareBitmapToBitmap(
