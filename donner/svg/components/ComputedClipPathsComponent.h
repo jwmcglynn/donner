@@ -1,6 +1,11 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/core/ClipRule.h"
@@ -16,8 +21,9 @@ namespace donner::svg::components {
 struct ComputedClipPathsComponent {
   /// Information about a specific shape within a clip path.
   struct ClipPath {
-    /// The path of the clip path.
-    Path path;
+    /// The path of the clip path, never null. Records copied from the same clip child share one
+    /// path, so a clip path referenced by many elements is stored once.
+    std::shared_ptr<const Path> path;
 
     /// Transform to the clip path from the parent entity.
     Transform2d parentFromEntity;
@@ -46,6 +52,16 @@ struct ComputedClipPathsComponent {
   uint64_t fontResourceRevision = 0;
   /// \ref FontManager::hostFontKey when this was prepared; a different key makes it stale.
   uint64_t hostFontKey = 0;
+};
+
+/**
+ * Clip geometry of one `<clipPath>` child, attached to the entity that owns the source geometry
+ * and shared by every \ref ComputedClipPathsComponent::ClipPath copied from it. A shape has one
+ * path; text has one path per glyph outline. Removed together with the computed clip paths.
+ */
+struct SharedClipGeometryComponent {
+  /// Shared paths in source order. Empty until the first clip record is copied from this entity.
+  std::vector<std::shared_ptr<const Path>> paths;
 };
 
 }  // namespace donner::svg::components

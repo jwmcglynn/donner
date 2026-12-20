@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -836,15 +837,30 @@ TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSi
   EXPECT_EQ(stats.stats().removeCount, 2u);
 }
 
-/// Total dynamic bytes retained by every computed clip path in \p registry.
+/// Total dynamic bytes retained by every computed clip path in \p registry, counting a path
+/// shared between records once.
 std::uint64_t RetainedClipGeometryBytes(Registry& registry) {
+  std::set<const Path*> counted;
   std::uint64_t bytes = 0;
   for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
     for (const auto& clip : clips.clipPaths) {
-      bytes += clip.path.retainedBytes().value_or(0);
+      if (counted.insert(clip.path.get()).second) {
+        bytes += clip.path->retainedBytes().value_or(0);
+      }
     }
   }
   return bytes;
+}
+
+/// Number of clip records in \p registry whose path has \p commands commands.
+std::size_t ClipRecordsWithCommandCount(Registry& registry, std::size_t commands) {
+  std::size_t records = 0;
+  for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
+    for (const auto& clip : clips.clipPaths) {
+      records += clip.path->commands().size() == commands ? 1 : 0;
+    }
+  }
+  return records;
 }
 
 /// A `d` attribute value with \p segments unit line segments.
@@ -869,6 +885,15 @@ TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedE
   context.instantiateRenderTree(false, warningSink_);
 
   EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
+  // Every element keeps its clip: the geometry is stored once and referenced 400 times.
+  const auto source = document.querySelector("#big path");
+  ASSERT_TRUE(source.has_value());
+  const auto* sourcePath = source->entityHandle().try_get<ComputedPathComponent>();
+  ASSERT_THAT(sourcePath, NotNull());
+  EXPECT_EQ(ClipRecordsWithCommandCount(document.registry(), sourcePath->spline.commands().size()),
+            400u);
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()),
+            2 * sourcePath->spline.retainedBytes().value_or(0));
 }
 
 TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement) {
@@ -886,6 +911,38 @@ TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement
   context.instantiateRenderTree(false, warningSink_);
 
   EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
+  // The element keeps its clip: one record per nested reference, all sharing one stored path.
+  const auto source = document.querySelector("#big path");
+  ASSERT_TRUE(source.has_value());
+  const auto* sourcePath = source->entityHandle().try_get<ComputedPathComponent>();
+  ASSERT_THAT(sourcePath, NotNull());
+  EXPECT_EQ(ClipRecordsWithCommandCount(document.registry(), sourcePath->spline.commands().size()),
+            400u);
+}
+
+TEST_F(RenderingContextTest, ClearingTheRenderTreeReleasesSharedClipGeometry) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs><clipPath id="clip"><path id="shape" d="M0 0h8v8z"/></clipPath></defs>
+      <rect id="a" width="64" height="64" clip-path="url(#clip)"/>
+      <rect id="b" width="64" height="64" clip-path="url(#clip)"/>
+    </svg>
+  )svg");
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto clipOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
+  };
+  ASSERT_THAT(clipOf("#a"), NotNull());
+  ASSERT_THAT(clipOf("#b"), NotNull());
+  ASSERT_THAT(clipOf("#a")->clipPaths, testing::SizeIs(1));
+  ASSERT_THAT(clipOf("#b")->clipPaths, testing::SizeIs(1));
+  EXPECT_EQ(clipOf("#a")->clipPaths.front().path, clipOf("#b")->clipPaths.front().path);
+  EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 1u);
+
+  context.invalidateRenderTree();
+  EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 0u);
 }
 
 TEST_F(RenderingContextTest, TemplateGradientInsideDefsRetainsInheritedStops) {

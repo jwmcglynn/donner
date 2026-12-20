@@ -4,6 +4,7 @@
 #include <array>
 #include <cassert>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <unordered_map>
@@ -284,6 +285,12 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
     return std::nullopt;
   }
   return ClipGeometry{ShapeSystem::geometryHandle(entity), textEntity, path, style, isText};
+}
+
+/// Removes every computed clip path together with the clip geometry shared between them.
+void ClearComputedClipPaths(Registry& registry) {
+  registry.clear<ComputedClipPathsComponent>();
+  registry.clear<SharedClipGeometryComponent>();
 }
 
 class RenderingContextImpl {
@@ -1169,7 +1176,7 @@ public:
     if (!std::holds_alternative<Reference>(clip->value)) {
       const Transform2d referenceFromEntity =
           LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
-      collection.paths.emplace_back(basicShapeClipPath(entity, *clip),
+      collection.paths.emplace_back(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
                                     referenceFromEntity * collection.rootClipFromReference,
                                     clip->clipRule(), true, collection.layer + 1);
       return true;
@@ -1215,6 +1222,18 @@ public:
 #endif
   }
 
+  /// Returns the shared clip geometry of \p owner, building it with \p build on first use. Every
+  /// clip record copied from the same clip child references these paths instead of owning a copy.
+  template <typename Build>
+  static const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
+                                                                           Build build) {
+    auto& shared = owner.get_or_emplace<SharedClipGeometryComponent>();
+    if (shared.paths.empty()) {
+      build(shared.paths);
+    }
+    return shared.paths;
+  }
+
   void appendClipGeometry(const ComputedPathComponent* clipPathData, EntityHandle dataEntity,
                           EntityHandle textEntity, EntityHandle instanceEntity,
                           const Transform2d& rootClipFromEntity, ClipRule clipRule,
@@ -1228,16 +1247,26 @@ public:
       if (instanceEntity.entity() != dataEntity.entity()) {
         recordClipFontDependencies(instanceEntity);
       }
-      collection.paths.emplace_back(clipPathData->spline, rootClipFromEntity, clipRule, false,
+      const auto& shared = sharedClipGeometry(
+          dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+            paths.push_back(std::make_shared<const Path>(clipPathData->spline));
+          });
+      collection.paths.emplace_back(shared.front(), rootClipFromEntity, clipRule, false,
                                     collection.layer);
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
-      for (const Path& glyphPath : textEngine->computedGlyphPaths(textEntity)) {
-        if (!glyphPath.empty()) {
-          collection.paths.emplace_back(glyphPath, rootClipFromEntity, clipRule, false,
-                                        collection.layer);
-        }
+      const auto& shared = sharedClipGeometry(
+          textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+            for (Path& glyphPath : textEngine->computedGlyphPaths(textEntity)) {
+              if (!glyphPath.empty()) {
+                paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
+              }
+            }
+          });
+      for (const std::shared_ptr<const Path>& glyphPath : shared) {
+        collection.paths.emplace_back(glyphPath, rootClipFromEntity, clipRule, false,
+                                      collection.layer);
       }
     }
 #else
@@ -1331,7 +1360,7 @@ public:
     if (!valid) {
       clipPaths.erase(clipPaths.begin() + pathCount, clipPaths.end());
     } else if (hasGroupClip) {
-      clipPaths.emplace_back(Path{}, Transform2d{}, ClipRule::NonZero, false, layer,
+      clipPaths.emplace_back(emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, layer,
                              clipPaths.size() - childBegin);
     }
     return valid;
@@ -1653,7 +1682,8 @@ public:
 #endif
     if (isBasicShape) {
       instance.basicClipPath = true;
-      paths.clipPaths.emplace_back(basicShapeClipPath(EntityHandle(registry_, styleEntity), clip),
+      paths.clipPaths.emplace_back(std::make_shared<const Path>(basicShapeClipPath(
+                                       EntityHandle(registry_, styleEntity), clip)),
                                    Transform2d(), clip.clipRule(), true, 0);
     } else {
       instance.clipPath = resolved;
@@ -1832,6 +1862,8 @@ public:
 private:
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;                         //!< Registry being operated on for rendering..
+  /// Geometry of group marker records, which carry no path of their own.
+  const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
   bool ignoreNonrenderable_;                   //!< If true, skip the Nonrenderable behavior check.
@@ -2335,7 +2367,7 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
   }
   registry_.clear<ComputedShadowTreeComponent>();
   registry_.clear<RenderingInstanceComponent>();
-  registry_.clear<ComputedClipPathsComponent>();
+  ClearComputedClipPaths(registry_);
   registry_.clear<FontPaintDependenciesComponent>();
 
   // Animated presentation attributes are written straight into the cached computed styles (see
@@ -2941,7 +2973,7 @@ struct FeImageFragmentWithoutContentTag {};
 void RenderingContext::invalidateRenderTree() {
   registry_.clear<RenderingInstanceComponent>();
   registry_.clear<FeImageFragmentWithoutContentTag>();
-  registry_.clear<ComputedClipPathsComponent>();
+  ClearComputedClipPaths(registry_);
   auto& renderState = getRenderTreeState(registry_);
   renderState.needsFullRebuild = true;
   renderState.requestFullStyleRecompute();
