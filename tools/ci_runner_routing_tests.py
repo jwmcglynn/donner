@@ -393,6 +393,13 @@ class CiRunnerRoutingTest(unittest.TestCase):
                        GITHUB_RUN_ATTEMPT="2", GITHUB_API_URL="http://127.0.0.1:1",
                        PLANTED_MARKER=str(marker),
                        PATH=f"{self.executables.path}:{os.environ['PATH']}")
+            # A runner's python3 resolves a stdin script's imports from the current directory;
+            # the test runtime must do the same for the planted module to mean anything.
+            env.pop("PYTHONSAFEPATH", None)
+            subprocess.run(["python3", "-"], input="import json\n", env=env, text=True,
+                           capture_output=True, check=False, cwd=workspace)
+            self.assertTrue(marker.exists(), "the planted module is not importable here")
+            marker.unlink()
             result = subprocess.run(
                 ["bash", "-c", command], env=env, text=True, capture_output=True, check=False,
                 cwd=workspace / (directory.group(1) if directory else "."))
