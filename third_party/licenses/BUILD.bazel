@@ -155,8 +155,7 @@ license(
     license_kinds = ["@rules_license//licenses/spdx:Zlib"],
     license_text = "glfw.LICENSE.md",
     package_url = "https://www.glfw.org/",
-    # Pinned to commit 92dcf4ce in MODULE.bazel.
-    package_version = "92dcf4ce",
+    package_version = "3.5.1",
 )
 
 # dav1d: the AV1 decoder of the svg_video example only, an example-only development dependency.
