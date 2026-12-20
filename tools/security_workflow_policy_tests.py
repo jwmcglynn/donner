@@ -4257,6 +4257,22 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn(runner, HOSTED_IMAGES)
         self.assertTrue(runner.startswith("ubuntu-"), runner)
 
+    def test_asan_frees_hosted_disk_before_restoring_its_disk_cache(self):
+        # The ASan build and its restored disk cache filled the hosted runner on four nights.
+        asan = _jobs(self.sanitizers)["asan"]
+        cleanup = _step_body(asan, "Free hosted runner disk")
+        self.assertIn("run: tools/ci/free_runner_disk.sh\n", cleanup)
+        for later in ("Install system dependencies", "Setup Bazel"):
+            self.assertLess(asan.index("- name: Free hosted runner disk"),
+                            asan.index("- name: %s" % later), later)
+        self.assertIn("disk-cache: ", _step_body(asan, "Setup Bazel"))
+        # Both phases leave their free space in the log, also when one ran out.
+        test = _step_body(asan, "Test //donner/... with ASan")
+        self.assertIn('          df -h /\n          exit "$failed"\n', test)
+        runner = _job_key(asan, "runs-on")
+        self.assertIn(runner, HOSTED_IMAGES)
+        self.assertTrue(runner.startswith("ubuntu-"), runner)
+
     def test_sanitizer_lanes_keep_their_scope_and_filters(self):
         # Exact lists: an extra or overriding flag in a lane fails too, and the order is pinned.
         filters = ["--build_tests_only", "--test_tag_filters=-fuzz_target,-ci-remote-gpu",
