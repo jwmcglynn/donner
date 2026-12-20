@@ -11,8 +11,8 @@ design's peer benchmarks:
   no higher than the best peer's plus 1 percent of one core; W8 with an adopted waiter within
   3 percent. Rates pass when Donner's rate times the margin reaches the best peer's, which is
   the same test as on the inverse times.
-- W6 against the plain serial loop: within 2 percent with zero workers, within 10 percent at one
-  worker.
+- W6 against the plain serial loop: within 2 percent with zero workers or threading compiled out,
+  and within 10 percent at one worker.
 - W7: Donner's scaling efficiency at 8 threads (its own 1-thread value over its 8-thread value,
   divided by 8; W8 against the serial walk) within 10 points of the best peer's. On Apple
   silicon a count above the performance cores is reported but not gated.
@@ -246,10 +246,11 @@ def idle_cpu(group: str, summaries: Mapping[str, Summary], confirmed: bool = Fal
 
 
 def against_serial(group: str, summaries: Mapping[str, Summary], confirmed: bool = False):
-    """W6: zero workers within 2 percent and one worker within 10 percent of the serial loop."""
+    """W6: inline modes within 2 percent and one worker within 10 percent of serial."""
     serial = summaries.get("serial")
     verdicts = []
-    for form, threshold in (("donner_zero_workers", 0.02), ("donner_one_worker", 0.10)):
+    for form, threshold in (("donner_zero_workers", 0.02), ("donner_compiled_out", 0.02),
+                            ("donner_one_worker", 0.10)):
         if serial is None or form not in summaries:
             continue
         donner = summaries[form]

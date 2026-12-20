@@ -2,7 +2,13 @@
 
 load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
-load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_cc_test")
+load(
+    "//build_defs:rules.bzl",
+    "donner_cc_binary",
+    "donner_cc_library",
+    "donner_cc_test",
+    "donner_threading_disabled_binary",
+)
 
 package(default_visibility = ["//visibility:private"])
 
@@ -59,6 +65,7 @@ donner_cc_library(
     name = "peer_workloads",
     srcs = ["PeerWorkloads.cc"],
     hdrs = ["PeerWorkloads.h"],
+    visibility = ["//donner/editor/wasm:__pkg__"],
 )
 
 # The peer benchmark: every workload on Donner and each available peer, one case per process
@@ -75,6 +82,15 @@ donner_cc_binary(
         "//donner/base/tasks:task_scheduler",
         "@google_benchmark//:benchmark",
     ],
+)
+
+# W6's real compiled-out cell. The wrapper and its linked benchmark are both runnable by
+# run_peer_bench; the case names distinguish this build from the runtime-zero-worker rows above.
+donner_threading_disabled_binary(
+    name = "task_scheduler_peer_bench_no_threads",
+    dep = ":task_scheduler_peer_bench",
+    tags = ["manual"],
+    testonly = True,
 )
 
 py_library(
@@ -102,6 +118,24 @@ py_test(
     name = "peer_bench_report_tests",
     size = "small",
     srcs = ["peer_bench_report_tests.py"],
+    deps = [
+        ":peer_bench_report",
+        ":run_peer_bench_lib",
+    ],
+)
+
+py_test(
+    name = "peer_bench_variant_tests",
+    size = "small",
+    srcs = ["peer_bench_variant_tests.py"],
+    args = [
+        "$(rootpath :task_scheduler_peer_bench_no_threads)",
+        "$(rootpath :task_scheduler_peer_bench)",
+    ],
+    data = [
+        ":task_scheduler_peer_bench",
+        ":task_scheduler_peer_bench_no_threads",
+    ],
     deps = [
         ":peer_bench_report",
         ":run_peer_bench_lib",

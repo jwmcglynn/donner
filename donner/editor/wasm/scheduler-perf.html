@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Donner scheduler performance workloads</title>
+<body>
+<pre id="status">running</pre>
+<script>
+  globalThis.DonnerSchedulerPerf = {
+    results: [], errors: [], progress: [], stderr: [], complete: null, exitStatus: null,
+  };
+  const schedulerPerfPhase = new URLSearchParams(location.search).get("phase") ?? "";
+  var Module = {
+    arguments: [`--phase=${schedulerPerfPhase}`],
+    print(text) {
+      console.log(text);
+      const progressPrefix = "DONNER_SCHEDULER_PERF_PROGRESS ";
+      if (text.startsWith(progressPrefix)) {
+        globalThis.DonnerSchedulerPerf.progress.push(text.slice(progressPrefix.length));
+        return;
+      }
+      const prefix = "DONNER_SCHEDULER_PERF ";
+      if (!text.startsWith(prefix)) return;
+      try {
+        const record = JSON.parse(text.slice(prefix.length));
+        if (record.type === "complete") globalThis.DonnerSchedulerPerf.complete = record;
+        else globalThis.DonnerSchedulerPerf.results.push(record);
+      } catch (error) {
+        globalThis.DonnerSchedulerPerf.errors.push(String(error));
+      }
+    },
+    printErr(text) {
+      console.error(text);
+      const stderr = globalThis.DonnerSchedulerPerf.stderr;
+      stderr.push(String(text).slice(0, 2048));
+      if (stderr.length > 256) stderr.shift();
+      if (text.startsWith("DONNER_SCHEDULER_PERF_ERROR ")) {
+        globalThis.DonnerSchedulerPerf.errors.push(text);
+      }
+    },
+    onAbort(reason) {
+      const message = `module aborted: ${reason}`;
+      globalThis.DonnerSchedulerPerf.stderr.push(message);
+      globalThis.DonnerSchedulerPerf.errors.push(message);
+    },
+    onExit(status) {
+      globalThis.DonnerSchedulerPerf.exitStatus = status;
+      if (status !== 0) {
+        const message = `module exited ${status}`;
+        globalThis.DonnerSchedulerPerf.stderr.push(message);
+        globalThis.DonnerSchedulerPerf.errors.push(message);
+      }
+    },
+  };
+</script>
+<script src="scheduler_perf_module.js"></script>
+</body>
+</html>

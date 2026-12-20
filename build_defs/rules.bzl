@@ -632,6 +632,26 @@ _donner_threading_disabled_test = rule(
     } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
+_donner_threading_disabled_binary = rule(
+    implementation = _donner_transitioned_executable_impl,
+    executable = True,
+    attrs = {
+        "dep": attr.label(
+            mandatory = True,
+            executable = True,
+            cfg = _threading_disabled_transition,
+        ),
+    },
+)
+
+def donner_threading_disabled_binary(name, dep, **kwargs):
+    """Wraps one executable built with Donner threading compiled out."""
+    _donner_threading_disabled_binary(
+        name = name,
+        dep = dep,
+        **kwargs
+    )
+
 def _declare_threading_disabled_variants(test_names):
     """Adds a `ci_no_threads_{name}` variant of each named test, built with threading compiled out.
 

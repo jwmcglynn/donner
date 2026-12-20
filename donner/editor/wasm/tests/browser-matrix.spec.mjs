@@ -276,7 +276,10 @@ test("graph browser targets declare each project and all imports used by its spe
   ]);
   const regular = readdirSync(testDirectory).filter((file) => file.endsWith(".spec.ts")
     && !require("./playwright.config.js").testIgnore.includes(file)
-    && !["browser-surface-recovery.spec.ts", "static-host-isolation.spec.ts"].includes(file));
+    && ![
+      "browser-surface-recovery.spec.ts",
+      "static-host-isolation.spec.ts",
+    ].includes(file));
   assert.deepEqual(projects.get("chromium-default").sort(), regular.sort());
 });
 
@@ -336,6 +339,56 @@ function assertPerformanceLane({ lane, tags, specFiles }) {
   assert.match(lane, /"DONNER_FIREFOX_ARCHIVE":/);
   assert.ok(lane.includes("\"prepare-browser-archives.js\""));
   assert.deepEqual(specFiles, ["browser-responsiveness.perf.ts"]);
+}
+
+const schedulerPerformancePhases = new Map([
+  ["scheduler_wasm_perf_test", "core"],
+  ["scheduler_wasm_perf_w5_external_test", "w5_external"],
+  ["scheduler_wasm_perf_w5_local_test", "w5_local"],
+]);
+
+function isSchedulerPerformanceLane(laneName) {
+  return schedulerPerformancePhases.has(laneName);
+}
+
+function assertSchedulerPerformanceLane({ lane, laneName, tags, specFiles }) {
+  assert.deepEqual(tags.sort(), [
+    "exclusive",
+    "launches-browser",
+    "manual",
+    "no-sandbox",
+    "perf",
+  ]);
+  assert.deepEqual(specFiles, ["scheduler-perf.spec.ts"]);
+  const defaultConfig = require("./playwright.config.js");
+  assert.equal(defaultConfig.testMatch, "**/*.spec.ts");
+  assert.ok(
+    specFiles.every((file) => !file.endsWith(".spec.ts") || defaultConfig.testIgnore.includes(file)),
+    "scheduler benchmarks require the phase and server supplied by their dedicated config",
+  );
+  assert.match(lane, /--config=\$\(rootpath :playwright\.scheduler-perf\.bazel\.config\.js\)/);
+  for (const input of [
+    "playwright.scheduler-perf.bazel.config.js",
+    "prepare-browser-archives.js",
+    "remote-webserver.mjs",
+    "scheduler-perf-report.mjs",
+    "//donner/editor/wasm:scheduler_perf_web_package",
+    "@playwright_chromium_mac_arm64//file",
+  ]) {
+    assert.ok(lane.includes(`"${input}"`), `scheduler perf lane is missing ${input}`);
+  }
+  assert.match(lane, /"DONNER_CHROMIUM_ARCHIVE":/);
+  assert.ok(
+    lane.includes(`"DONNER_SCHEDULER_PERF_PHASE": "${schedulerPerformancePhases.get(laneName)}"`),
+    `${laneName} must select its own scheduler workload phase`,
+  );
+  assert.match(lane, /"DONNER_WASM_PACKAGE_DIR":/);
+  assert.match(lane, /"DONNER_WASM_TEST_SERVER":/);
+  if (laneName === "scheduler_wasm_perf_test") {
+    assert.match(lane, /timeout = "long"/);
+  } else {
+    assert.match(lane, /timeout = "eternal"/);
+  }
 }
 
 function assertFontReferenceLane({ lane, tags, specFiles }) {
@@ -438,6 +491,8 @@ function assertBrowserLane(lane) {
   const { laneName, performanceLane, tags } = contract;
   if (performanceLane) {
     assertPerformanceLane(contract);
+  } else if (isSchedulerPerformanceLane(laneName)) {
+    assertSchedulerPerformanceLane(contract);
   } else if (laneName === "animation_preview_browser_test") {
     assertAnimationLane(contract, /--grep=animation\.preview\.plays/);
   } else if (laneName === "canvas_snapshot_browser_test") {
@@ -518,6 +573,9 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
       "docs_selector_browser_tests",
       "font_reference_probe",
       "optical_pill_browser_reference_test",
+      "scheduler_wasm_perf_test",
+      "scheduler_wasm_perf_w5_external_test",
+      "scheduler_wasm_perf_w5_local_test",
       "standalone_geode_browser_renderer_test",
     ],
     "every playwright_test lane must be named and checked; update this contract when one is added",
@@ -631,6 +689,25 @@ test("Bazel owns hermetic browser regression and manual performance lanes", () =
       assert.ok(
         lane.includes("\"//donner/svg/renderer/testdata:regressions/optical_pill_button.svg\""),
         "optical pill reference lane must carry the self-contained pill fixture",
+      );
+      continue;
+    }
+    if (isSchedulerPerformanceLane(laneName)) {
+      assert.ok(
+        lane.includes('"//donner/editor/wasm:scheduler_perf_web_package"'),
+        "scheduler perf must serve its standalone test-only package",
+      );
+      assert.ok(
+        lane.includes("--config=$(rootpath :playwright.scheduler-perf.bazel.config.js)"),
+        "scheduler perf must use its standalone Playwright config",
+      );
+      assert.ok(
+        !lane.includes(`"${editorPackage}"`),
+        "scheduler perf must not build or serve the production editor package",
+      );
+      assert.ok(
+        !lane.includes("DONNER_WASM_EXPECTED_HEADLESS_BACKEND"),
+        "scheduler perf does not select or probe a renderer backend",
       );
       continue;
     }

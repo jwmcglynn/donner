@@ -11,6 +11,147 @@ package(default_visibility = ["//visibility:public"])
 
 npm_link_all_packages(name = "node_modules")
 
+js_test(
+    name = "scheduler_perf_report_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = ["scheduler-perf-report.mjs"],
+    entry_point = "scheduler-perf-report.spec.mjs",
+    node_options = ["--test"],
+)
+
+# Informational browser measurements only: correctness and matrix completeness fail these targets,
+# while no measured duration or throughput is a pass/fail gate. The idle-gap workloads each run in
+# a separate browser process so their real 10,000-sample cells have independent progress evidence.
+playwright_bin.playwright_test(
+    name = "scheduler_wasm_perf_test",
+    size = "large",
+    timeout = "long",
+    args = [
+        "test",
+        "$(rootpath :scheduler-perf.spec.ts)",
+        "--config=$(rootpath :playwright.scheduler-perf.bazel.config.js)",
+    ],
+    copy_data_to_bin = False,
+    data = [
+        "browser-launch-probe.js",
+        "package.json",
+        "playwright.scheduler-perf.bazel.config.js",
+        "prepare-browser-archives.js",
+        "remote-webserver.mjs",
+        "scheduler-perf-report.mjs",
+        "scheduler-perf.spec.ts",
+        "test-timing.cjs",
+        ":node_modules/@playwright/test",
+        "//donner/editor/wasm:scheduler_perf_web_package",
+        "@playwright_chromium_mac_arm64//file",
+    ],
+    env = {
+        "CI": "1",
+        "DONNER_CHROMIUM_ARCHIVE": "$(rootpath @playwright_chromium_mac_arm64//file)",
+        "DONNER_SCHEDULER_PERF_PHASE": "core",
+        "DONNER_WASM_PACKAGE_DIR": "$(rootpath //donner/editor/wasm:scheduler_perf_web_package)",
+        "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
+    },
+    tags = [
+        "exclusive",
+        "launches-browser",
+        "manual",
+        "no-sandbox",
+        "perf",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
+)
+
+playwright_bin.playwright_test(
+    name = "scheduler_wasm_perf_w5_external_test",
+    size = "enormous",
+    timeout = "eternal",
+    args = [
+        "test",
+        "$(rootpath :scheduler-perf.spec.ts)",
+        "--config=$(rootpath :playwright.scheduler-perf.bazel.config.js)",
+    ],
+    copy_data_to_bin = False,
+    data = [
+        "browser-launch-probe.js",
+        "package.json",
+        "playwright.scheduler-perf.bazel.config.js",
+        "prepare-browser-archives.js",
+        "remote-webserver.mjs",
+        "scheduler-perf-report.mjs",
+        "scheduler-perf.spec.ts",
+        "test-timing.cjs",
+        ":node_modules/@playwright/test",
+        "//donner/editor/wasm:scheduler_perf_web_package",
+        "@playwright_chromium_mac_arm64//file",
+    ],
+    env = {
+        "CI": "1",
+        "DONNER_CHROMIUM_ARCHIVE": "$(rootpath @playwright_chromium_mac_arm64//file)",
+        "DONNER_SCHEDULER_PERF_PHASE": "w5_external",
+        "DONNER_WASM_PACKAGE_DIR": "$(rootpath //donner/editor/wasm:scheduler_perf_web_package)",
+        "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
+    },
+    tags = [
+        "exclusive",
+        "launches-browser",
+        "manual",
+        "no-sandbox",
+        "perf",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
+)
+
+playwright_bin.playwright_test(
+    name = "scheduler_wasm_perf_w5_local_test",
+    size = "enormous",
+    timeout = "eternal",
+    args = [
+        "test",
+        "$(rootpath :scheduler-perf.spec.ts)",
+        "--config=$(rootpath :playwright.scheduler-perf.bazel.config.js)",
+    ],
+    copy_data_to_bin = False,
+    data = [
+        "browser-launch-probe.js",
+        "package.json",
+        "playwright.scheduler-perf.bazel.config.js",
+        "prepare-browser-archives.js",
+        "remote-webserver.mjs",
+        "scheduler-perf-report.mjs",
+        "scheduler-perf.spec.ts",
+        "test-timing.cjs",
+        ":node_modules/@playwright/test",
+        "//donner/editor/wasm:scheduler_perf_web_package",
+        "@playwright_chromium_mac_arm64//file",
+    ],
+    env = {
+        "CI": "1",
+        "DONNER_CHROMIUM_ARCHIVE": "$(rootpath @playwright_chromium_mac_arm64//file)",
+        "DONNER_SCHEDULER_PERF_PHASE": "w5_local",
+        "DONNER_WASM_PACKAGE_DIR": "$(rootpath //donner/editor/wasm:scheduler_perf_web_package)",
+        "DONNER_WASM_TEST_SERVER": "$(rootpath :remote-webserver.mjs)",
+    },
+    tags = [
+        "exclusive",
+        "launches-browser",
+        "manual",
+        "no-sandbox",
+        "perf",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:aarch64",
+        "@platforms//os:macos",
+    ],
+)
+
 # Runs the JavaScript lint rules CodeFactor applies (see eslint.config.mjs) on every file
 # CodeFactor analyzes, so a finding fails `bazel test //...` before review. A JavaScript file
 # outside this package needs an entry here; tools/check_js_lint_coverage.py (Lint lane) fails

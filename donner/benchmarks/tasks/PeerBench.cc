@@ -23,8 +23,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tasks/AsyncTaskScope.h"
 #include "donner/base/tasks/Task.h"
 #include "donner/benchmarks/tasks/PeerAdapters.h"
@@ -122,6 +124,10 @@ struct LoopBody {
   }
 };
 
+/// Select direct calls in the W6 reference. Recursive lambdas can otherwise introduce
+/// out-of-line closure construction and an extra stack frame at every branch.
+struct SerialRecursion {};
+
 template <typename A>
 std::uint64_t ForkFib(A& adapter, int n, int cutoff) {
   if (gVisits != nullptr) {
@@ -133,11 +139,15 @@ std::uint64_t ForkFib(A& adapter, int n, int cutoff) {
   if (n <= cutoff) {
     return SerialFib(n);
   }
-  std::uint64_t a = 0;
-  std::uint64_t b = 0;
-  adapter.fork2([&] { a = ForkFib(adapter, n - 1, cutoff); },
-                [&] { b = ForkFib(adapter, n - 2, cutoff); });
-  return a + b;
+  if constexpr (std::is_same_v<A, SerialRecursion>) {
+    return ForkFib(adapter, n - 1, cutoff) + ForkFib(adapter, n - 2, cutoff);
+  } else {
+    std::uint64_t a = 0;
+    std::uint64_t b = 0;
+    adapter.fork2([&] { a = ForkFib(adapter, n - 1, cutoff); },
+                  [&] { b = ForkFib(adapter, n - 2, cutoff); });
+    return a + b;
+  }
 }
 
 constexpr double kTreeNodeNs = 50;
@@ -718,13 +728,14 @@ void W5LocalPush(benchmark::State& state, Peer peer, int threads, int samples) {
 // ------------------------------------------------------------------------------------------------
 // W6: single-thread overhead.
 
-enum class Overhead { Serial, ZeroWorkers, OneWorker };
+enum class Overhead { Serial, ZeroWorkers, OneWorker, CompiledOut };
 
 const char* OverheadName(Overhead mode) {
   switch (mode) {
     case Overhead::Serial: return "serial";
     case Overhead::ZeroWorkers: return "donner_zero_workers";
     case Overhead::OneWorker: return "donner_one_worker";
+    case Overhead::CompiledOut: return "donner_compiled_out";
   }
   return "?";
 }
@@ -735,36 +746,78 @@ void W6Loop(benchmark::State& state, Overhead mode) {
   reference(0, kLoopItems);
   std::vector<std::uint64_t> out(kLoopItems);
   const LoopBody body{&out, nullptr, 25};
+  bool valid = false;
   if (mode == Overhead::Serial) {
     for (auto _ : state) {
       body(0, kLoopItems);
+      benchmark::ClobberMemory();
     }
+    valid = Validate(state, out, expected, [&] { body(0, kLoopItems); });
   } else {
-    DonnerAdapter a(mode == Overhead::ZeroWorkers ? 0 : 1, /*adoptCaller=*/false);
+    const bool worker = mode == Overhead::OneWorker;
+    DonnerAdapter a(worker ? 1 : 0, /*adoptCaller=*/false);
+    if (a.scheduler().workerCount() != (worker ? 1u : 0u)) {
+      state.SkipWithError("W6 did not obtain the requested worker count");
+      return;
+    }
     for (auto _ : state) {
       a.parallelFor(kLoopItems, 256, body);
+      benchmark::ClobberMemory();
     }
+    valid = Validate(state, out, expected, [&] { a.parallelFor(kLoopItems, 256, body); });
   }
-  if (Matches(state, out, expected)) {
+  if (valid) {
     state.SetItemsProcessed(static_cast<std::int64_t>(state.iterations() * kLoopItems));
   }
 }
 
-void W6Fib(benchmark::State& state, Overhead mode, int cutoff) {
+/// Run one complete tree per iteration, then validate the recursion and its execution context
+/// in a separate pass. The submitting thread must stay out of the single worker's subtree.
+template <typename Run>
+void MeasureW6Fib(benchmark::State& state, int cutoff, bool worker, Run&& run) {
   std::uint64_t result = 0;
-  if (mode == Overhead::Serial) {
-    for (auto _ : state) {
-      result = SerialFib(kFibN);
-      benchmark::DoNotOptimize(result);
-    }
-  } else {
-    DonnerAdapter a(mode == Overhead::ZeroWorkers ? 0 : 1, /*adoptCaller=*/false);
-    for (auto _ : state) {
-      result = ForkFib(a, kFibN, cutoff);
-    }
+  for (auto _ : state) {
+    int n = kFibN;
+    benchmark::DoNotOptimize(n);
+    run([&](auto& adapter) { result = ForkFib(adapter, n, cutoff); });
+    benchmark::DoNotOptimize(result);
   }
-  if (result != SerialFib(kFibN)) {
-    state.SkipWithError("fib differs from the serial computation");
+  const std::uint64_t expected = SerialFib(kFibN);
+  if (result != expected) {
+    state.SkipWithError("timed Fibonacci result differs from the serial computation");
+    return;
+  }
+  Visits visits(0);
+  bool workerRoot = false;
+  {
+    ValidationPass counting(visits);
+    run([&](auto& adapter) {
+      workerRoot = tasks::TaskScheduler::IsCurrentThreadWorker();
+      result = ForkFib(adapter, kFibN, cutoff);
+    });
+  }
+  if (workerRoot != worker || result != expected || visits.calls() != FibCalls(kFibN, cutoff)) {
+    state.SkipWithError("W6 recursion ran on the wrong thread or visited the wrong call tree");
+    return;
+  }
+  state.counters["validated_calls"] = static_cast<double>(visits.calls());
+  state.counters["worker_root"] = workerRoot ? 1.0 : 0.0;
+}
+
+void W6Fib(benchmark::State& state, Overhead mode, int cutoff) {
+  if (mode == Overhead::Serial) {
+    SerialRecursion serial;
+    MeasureW6Fib(state, cutoff, false, [&](auto&& body) { body(serial); });
+    return;
+  }
+
+  const bool worker = mode == Overhead::OneWorker;
+  DonnerAdapter adapter(worker ? 1 : 0, /*adoptCaller=*/false);
+  if (worker) {
+    MeasureW6Fib(state, cutoff, true,
+                 [&](auto&& body) { adapter.submitFromOutside([&] { body(adapter); }); });
+  } else {
+    MeasureW6Fib(state, cutoff, false, [&](auto&& body) { body(adapter); });
   }
 }
 
@@ -924,7 +977,12 @@ void RegisterSingleThreadCases() {
                [=](benchmark::State& s) { W8Serial(s, elements, ns); });
     }
   }
-  for (const Overhead mode : {Overhead::Serial, Overhead::ZeroWorkers, Overhead::OneWorker}) {
+#if DONNER_THREADING_ENABLED
+  constexpr Overhead kModes[] = {Overhead::Serial, Overhead::ZeroWorkers, Overhead::OneWorker};
+#else
+  constexpr Overhead kModes[] = {Overhead::Serial, Overhead::CompiledOut};
+#endif
+  for (const Overhead mode : kModes) {
     Register(std::string("W6_loop/") + OverheadName(mode) + "/body_ns:25/grain:256",
              [=](benchmark::State& s) { W6Loop(s, mode); });
     for (const int cutoff : {0, 12}) {
@@ -943,27 +1001,29 @@ bool Registers(Peer peer, int threads) {
 
 void RegisterAll() {
   RegisterSingleThreadCases();
-  for (const int threads : ThreadCounts()) {
-    for (const Peer peer :
-         {Peer::Donner, Peer::Taskflow, Peer::Enki, Peer::Filament, Peer::ThreadPool}) {
-      if (!Registers(peer, threads)) {
-        continue;
+  if constexpr (DONNER_THREADING_ENABLED) {
+    for (const int threads : ThreadCounts()) {
+      for (const Peer peer :
+           {Peer::Donner, Peer::Taskflow, Peer::Enki, Peer::Filament, Peer::ThreadPool}) {
+        if (!Registers(peer, threads)) {
+          continue;
+        }
+        RegisterFlatCases(peer, threads);
       }
-      RegisterFlatCases(peer, threads);
-    }
-    for (const Peer peer : kForkPeers) {
-      if (!Registers(peer, threads)) {
-        continue;
+      for (const Peer peer : kForkPeers) {
+        if (!Registers(peer, threads)) {
+          continue;
+        }
+        RegisterForkCases(peer, threads);
       }
-      RegisterForkCases(peer, threads);
-    }
-    RegisterCoroutineCases(threads);
-    for (const Peer peer :
-         {Peer::Donner, Peer::DonnerNonWorker, Peer::Taskflow, Peer::Enki, Peer::Filament}) {
-      if (!Registers(peer, threads)) {
-        continue;
+      RegisterCoroutineCases(threads);
+      for (const Peer peer :
+           {Peer::Donner, Peer::DonnerNonWorker, Peer::Taskflow, Peer::Enki, Peer::Filament}) {
+        if (!Registers(peer, threads)) {
+          continue;
+        }
+        RegisterStyleCases(peer, threads);
       }
-      RegisterStyleCases(peer, threads);
     }
   }
 }

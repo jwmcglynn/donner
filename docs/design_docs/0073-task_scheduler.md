@@ -271,8 +271,10 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
   - [x] Adapters and workloads W1 to W8 (2 days):
         `//donner/benchmarks/tasks:task_scheduler_peer_bench`, one adapter per peer in
         `PeerAdapters.h` and the workloads in `PeerBench.cc`, each case checked against the serial
-        computation. Cells a peer cannot express are not registered; W6's compiled-out cell needs
-        S7's build setting.
+        computation. Cells a peer cannot express are not registered. W6's compiled-out cell is the
+        separately runnable `//donner/benchmarks/tasks:task_scheduler_peer_bench_no_threads`, built
+        through the threading-disabled product transition; `peer_bench_variant_tests` checks that
+        the existing report parser recognizes its distinct rows.
   - [x] The quiet-machine gate, a fresh process per repetition, the confirmation rule and the
         reporting script (1.25 days): `//donner/benchmarks/tasks:run_peer_bench`, with the
         statistics and acceptance rules in `peer_bench_report.py` and their tests in
@@ -294,8 +296,12 @@ milestone of [0072-css_cascade](0072-css_cascade.md); the scheduler lands first.
         cutoff 12, and W8 at 5,137 elements with the 5 us body, at 1, 2, 4 and 8 threads and the
         full count) and W6, about 260 cases: the whole registered matrix, near 1,000 cases with
         15 interleaved repetitions each and W5's 100 s processes, does not fit a quiet-machine
-        window. `run_peer_bench` runs the full matrix when given every case. The Wasm cells wait
-        on S5 and W6's compiled-out cell on S7.
+        window. `run_peer_bench` runs the full matrix when given every case. The test-only
+        `//donner/editor/wasm/tests:scheduler_wasm_perf_test` runs Donner's W1, W2 and W8 cells,
+        while `scheduler_wasm_perf_w5_external_test` and `scheduler_wasm_perf_w5_local_test` each
+        run one real 10,000-sample W5 cell. All three use the editor's two-worker scheduler in a
+        COOP/COEP browser and report 52 measurements across the three JSON attachments.
+        Native acceptance needs a quiet run of each platform's comparison set.
   - [x] Verify, before relying on them, that each peer builds in the repository's configuration
         (exceptions and RTTI off) and toolchains, as recorded per peer under
         [Peer benchmarks](#peer-benchmarks). Taskflow, enkiTS, Filament and libfork build and pass
@@ -1799,7 +1805,10 @@ on its own row, outside the comparison.
   thief. Each W5 process warms up with 100 untimed samples, about 1 s, in place of a warm-up
   iteration, which would take as long as the timed one.
 - **W6, single-thread overhead.** The W2 and W3 bodies with zero workers at run time, with
-  threading compiled out, and at 1 worker, against a plain serial loop.
+  threading compiled out, and at 1 worker, against the corresponding serial computation.
+  Fibonacci uses the requested cutoff in every mode. The serial reference calls both
+  branches directly. The one-worker run submits the root from a waiting thread. Each
+  case verifies its result and work count separately from timing.
 - **W7, scaling.** W2 (25 ns body), W3 and W8 at 1, 2, 4 and 8 participating threads and at the
   machine's full count. On Apple silicon, counts above the number of performance cores are
   reported but not gated.
@@ -1820,8 +1829,11 @@ burst, from `getrusage` (W5); peak resident memory per peer (W3 unbalanced).
 
 **Method.** All available peers and Donner build in one invocation at `-c opt` with the same
 compiler, standard library and flags, exceptions off for all of them, with each peer's own
-no-exceptions switch recorded with the results. The W6 compiled-out binary is built through the
-compiled-out configuration transition, so it is part of the same invocation. Each repetition of each
+no-exceptions switch recorded with the results. The W6 compiled-out binary is
+`//donner/benchmarks/tasks:task_scheduler_peer_bench_no_threads`, built through the compiled-out
+configuration transition, so it can be selected beside the ordinary binary in the same invocation.
+Pass either binary to `run_peer_bench --bench`; the compiled-out rows use the
+`donner_compiled_out` peer name and retain their own serial rows. Each repetition of each
 case launches a fresh process for that peer, which creates its pool outside the timed region, warms
 up, runs once and exits, so only one pool exists at a time and an idle peer's spinning workers
 cannot interfere. Thread counts are *participating threads*: pool workers plus the calling thread
@@ -1843,9 +1855,19 @@ sleep primitive each peer actually uses on each platform is recorded beside its 
 
 **Platforms.** Apple silicon macOS on a machine with at least 8 performance cores, and Linux
 AArch64 and Linux x86-64 on machines with at least 8 cores, with the hardware model, kernel,
-compiler and every peer's pin recorded beside the results. The editor's threaded Wasm build
-runs W1, W2, W5 and W8 for Donner only, in a cross-origin isolated headless browser, as
-information, not gated.
+compiler and every peer's pin recorded beside the results. The editor's threaded Wasm build runs
+W1, W2, W5 and W8 for Donner only through three manual targets in a cross-origin isolated headless
+browser: `//donner/editor/wasm/tests:scheduler_wasm_perf_test` covers W1, W2 and W8, and
+`//donner/editor/wasm/tests:scheduler_wasm_perf_w5_external_test` and
+`//donner/editor/wasm/tests:scheduler_wasm_perf_w5_local_test` each cover one W5 wake origin. Run all
+three to obtain the complete browser matrix. Each writes a phase-tagged JSON attachment to the perf
+test outputs. Each W5 target reports the median, p99 and maximum across all 10,000 samples
+and progress every 1,000 samples. The browser targets use the editor's requested two workers. A target
+fails only for an invalid computation, missing or wrong workload phase, wrong worker configuration,
+missing isolation, or a bounded hang; no duration or throughput is a correctness gate. The
+standalone browser module takes 15 in-process samples of each W1, W2 and W8 cell and one
+10,000-sample W5 run per W5 process. These informational samples do not substitute for the native
+driver's fresh-process, interleaved, quiet-machine acceptance method.
 
 **Acceptance.** Medians are compared per platform. The best peer is the best *available* peer,
 chosen per metric and per workload among the peers that built and ran on that platform,
@@ -1883,6 +1905,12 @@ protocol, a data structure or a default) until the threshold is met, or the miss
 Nothing is waived silently, and S6 is not done while a miss is in neither state. Peer numbers in
 this document come only from these runs or from cited sources, labelled as the source's own
 claim.
+
+For short W1 operations, each sample measures 4,096 tasks in groups of the selected size
+or 256 complete joins. Both W5 phases verify execution on a worker. The local-push case
+also verifies that the second branch runs before the first is released. Each phase records
+the browser version, the requested and actual worker count, and the complete case list.
+Store the three JSON attachments together so that a partial result is visible.
 
 ## Security / Privacy
 
@@ -2382,6 +2410,12 @@ that waits and runs nested work.
   same way.
 
 ## Open Questions
+
+- **W6 recursive overhead.** Does the single-worker scheduler need a lower-cost join when
+  the tree consists of tiny tasks? The two cutoffs exercise 1,346,268 and 6,764 join sites.
+  AArch64 diagnostics flag the zero-worker path at cutoff 0 and the one-worker path at
+  both cutoffs for profiling. Measure the width checks and scope lifetimes against direct
+  recursion. Confirm the ratios on a quiet host before changing the scheduler or its defaults.
 
 - **A coroutine fork.** `AsyncTaskScope` spawns closures and a `Task<T>` has one awaiter, so a
   coroutine can await only one child coroutine at a time and W3 has no Donner coroutine form.
