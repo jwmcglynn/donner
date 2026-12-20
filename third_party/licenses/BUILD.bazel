@@ -190,6 +190,100 @@ license(
     package_url = "https://github.com/pongasoft/emscripten-glfw",
 )
 
+# The runtime that Emscripten links statically into the editor's WebAssembly modules. No
+# dependency edge reaches it, so the notice lists it through EMSCRIPTEN_RUNTIME_LICENSES.
+# Each text is a byte-for-byte copy from the release named by _EMSCRIPTEN_VERSION, which
+# //tools:release_and_fuzz_workflow_policy_tests ties to the `emsdk` version in MODULE.bazel;
+# docs/updating_dependencies.md lists the upstream path of each file.
+_EMSCRIPTEN_VERSION = "5.0.5"
+
+_EMSCRIPTEN_URL = "https://github.com/emscripten-core/emscripten"
+
+license(
+    name = "emscripten",
+    package_name = "Emscripten",
+    license_kinds = [
+        "@rules_license//licenses/spdx:MIT",
+        "@rules_license//licenses/spdx:NCSA",
+    ],
+    license_text = "emscripten.LICENSE.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+license(
+    name = "musl",
+    package_name = "musl libc (Emscripten runtime)",
+    license_kinds = [
+        "@rules_license//licenses/spdx:MIT",
+        "@rules_license//licenses/spdx:BSD-2-Clause",
+    ],
+    license_text = "musl.COPYRIGHT.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+license(
+    name = "libcxx",
+    package_name = "libc++ (Emscripten runtime)",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+        "@rules_license//licenses/spdx:NCSA",
+        "@rules_license//licenses/spdx:MIT",
+    ],
+    license_text = "libcxx.LICENSE.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+license(
+    name = "libcxxabi",
+    package_name = "libc++abi (Emscripten runtime)",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+        "@rules_license//licenses/spdx:NCSA",
+        "@rules_license//licenses/spdx:MIT",
+    ],
+    license_text = "libcxxabi.LICENSE.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+license(
+    name = "compiler-rt",
+    package_name = "compiler-rt (Emscripten runtime)",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+        "@rules_license//licenses/spdx:NCSA",
+        "@rules_license//licenses/spdx:MIT",
+    ],
+    license_text = "compiler-rt.LICENSE.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+# libc++ compiles LLVM libc's number conversion code into its own archive.
+license(
+    name = "llvm-libc",
+    package_name = "LLVM libc (Emscripten runtime)",
+    license_kinds = [
+        "@rules_license//licenses/spdx:Apache-2.0",
+        "@rules_license//licenses/spdx:NCSA",
+    ],
+    license_text = "llvm-libc.LICENSE.txt",
+    package_url = _EMSCRIPTEN_URL,
+    package_version = _EMSCRIPTEN_VERSION,
+)
+
+EMSCRIPTEN_RUNTIME_LICENSES = [
+    ":emscripten",
+    ":musl",
+    ":libcxx",
+    ":libcxxabi",
+    ":compiler-rt",
+    ":llvm-libc",
+]
+
 # Roboto — UI font embedded in //donner/editor. Apache-2.0 per Google Fonts.
 license(
     name = "roboto",
@@ -367,6 +461,11 @@ donner_notice_file_auto(
     available_licenses = select({
         "//donner/editor/wasm:wasm_enabled": GEODE_EDITOR_LICENSES,
         "//conditions:default": ALL_KNOWN_LICENSES,
+    }),
+    # //donner/editor/wasm:editor_wasm_notice_tests keeps these in the WebAssembly editor's notice.
+    required_licenses = select({
+        "//donner/editor/wasm:wasm_enabled": EMSCRIPTEN_RUNTIME_LICENSES,
+        "//conditions:default": [],
     }),
     target = select({
         "//donner/editor/wasm:wasm_enabled": "//donner/editor/wasm:notice_inputs",

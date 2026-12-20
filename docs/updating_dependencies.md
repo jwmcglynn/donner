@@ -26,6 +26,27 @@ EnTT and brotli by fixed revisions; and woff2 by the commit `non_bcr_deps.bzl` n
 this rule; do not copy them, and ask the operator before adding a dependency that has no usable
 release.
 
+## Emscripten
+
+The editor's WebAssembly modules statically link the Emscripten runtime, and the editor's NOTICE
+carries its license texts. They are checked in under `third_party/licenses/` as copies from the
+Emscripten release that the `emsdk` module pins. When the `emsdk` version changes, replace each
+file with the new release's copy and update `_EMSCRIPTEN_VERSION` in
+`third_party/licenses/BUILD.bazel`:
+
+| File | Path in the Emscripten release |
+| --- | --- |
+| `emscripten.LICENSE.txt` | `LICENSE` |
+| `musl.COPYRIGHT.txt` | `system/lib/libc/musl/COPYRIGHT` |
+| `libcxx.LICENSE.txt` | `system/lib/libcxx/LICENSE.TXT` |
+| `libcxxabi.LICENSE.txt` | `system/lib/libcxxabi/LICENSE.TXT` |
+| `compiler-rt.LICENSE.txt` | `system/lib/compiler-rt/LICENSE.TXT` |
+| `llvm-libc.LICENSE.txt` | `system/lib/llvm-libc/LICENSE.TXT` |
+
+`//tools:release_and_fuzz_workflow_policy_tests` fails while the two versions differ, and
+`//donner/editor/wasm:editor_wasm_notice_tests` fails if the NOTICE loses one of the components.
+Check the release for runtime libraries that this list does not cover yet.
+
 ## clang-format
 
 The C++ formatter is clang-format from the PyPI `clang-format` wheels, one per supported platform

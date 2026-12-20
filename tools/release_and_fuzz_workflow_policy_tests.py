@@ -118,6 +118,15 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
                             "%s: license %s does not match MODULE.bazel commit %s"
                             % (git_dep, versions[git_dep], commit_match.group(1)))
 
+        # The checked-in Emscripten runtime license texts are copies from this release.
+        emsdk_match = re.search(
+            r'bazel_dep\(\s*name\s*=\s*"emsdk",\s*version\s*=\s*"([^"]+)"', module_bazel)
+        self.assertIsNotNone(emsdk_match)
+        emscripten_match = re.search(
+            r'(?m)^_EMSCRIPTEN_VERSION = "([^"]+)"$', _read("third_party/licenses/BUILD.bazel"))
+        self.assertIsNotNone(emscripten_match)
+        self.assertEqual(emscripten_match.group(1), emsdk_match.group(1).split(".bcr.", 1)[0])
+
         tracy_match = re.search(r'strip_prefix\s*=\s*"tracy-([^"]+)"', non_bcr)
         self.assertIsNotNone(tracy_match)
         self.assertEqual(versions["tracy"], "v" + tracy_match.group(1))
