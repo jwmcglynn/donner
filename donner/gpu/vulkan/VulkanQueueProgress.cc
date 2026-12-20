@@ -5,14 +5,21 @@
 
 namespace donner::gpu::vulkan {
 
+std::ostream& operator<<(std::ostream& os, const VulkanQueueProgressMarker& marker) {
+  return os << "queue#" << marker.queueOrdinal << " device=" << marker.deviceId
+            << " serial=" << marker.submissionSerial
+            << " command_buffer=" << marker.commandBufferIndex;
+}
+
 VulkanQueueProgress::VulkanQueueProgress(const VulkanApi& api, VkDevice device)
     : api_(api), device_(device), lastProgress_(std::chrono::steady_clock::now()) {}
 
 VulkanQueueProgress::~VulkanQueueProgress() {
-  for (const std::vector<VkEvent>* events : {&free_, &pending_}) {
-    for (VkEvent event : *events) {
-      api_.vkDestroyEvent(device_, event, nullptr);
-    }
+  for (VkEvent event : free_) {
+    api_.vkDestroyEvent(device_, event, nullptr);
+  }
+  for (const PendingEvent& pending : pending_) {
+    api_.vkDestroyEvent(device_, pending.event, nullptr);
   }
 }
 
@@ -44,7 +51,8 @@ void VulkanQueueProgress::releaseUnsubmitted(std::span<const VkEvent> events) {
   }
 }
 
-void VulkanQueueProgress::noteSubmitted(std::span<const VkEvent> events) {
+void VulkanQueueProgress::noteSubmitted(std::span<const VkEvent> events, uint64_t deviceId,
+                                        uint64_t submissionSerial) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (pending_.empty()) {
     // Nothing tracked was outstanding, so a stall in this work is measured from now rather than
@@ -52,21 +60,28 @@ void VulkanQueueProgress::noteSubmitted(std::span<const VkEvent> events) {
     // work a wait may be waiting for.
     noteProgressLocked();
   }
-  pending_.insert(pending_.end(), events.begin(), events.end());
+  for (std::size_t index = 0; index < events.size(); ++index) {
+    pending_.push_back(PendingEvent{
+        events[index], VulkanQueueProgressMarker{nextQueueOrdinal_++, deviceId, submissionSerial,
+                                                 static_cast<uint32_t>(index)}});
+  }
 }
 
-void VulkanQueueProgress::retire(std::span<const VkEvent> events) {
+void VulkanQueueProgress::retire(std::span<const VkEvent> events,
+                                 VulkanQueueRetirement retirement) {
   if (events.empty()) {
     return;
   }
   std::lock_guard<std::mutex> lock(mutex_);
   for (VkEvent event : events) {
-    if (const auto found = std::ranges::find(pending_, event); found != pending_.end()) {
-      // The submission completed before any wait saw this event set: that completion is
-      // progress, seen now.
-      *found = pending_.back();
-      pending_.pop_back();
-      noteProgressLocked();
+    const std::optional<VulkanQueueProgressMarker> marker = removePendingLocked(event);
+    if (marker && retirement == VulkanQueueRetirement::Completed) {
+      noteCompletedLocked(PendingEvent{event, *marker});
+    } else if (marker) {
+      if (!lastLossRetired_ || marker->queueOrdinal > lastLossRetired_->queueOrdinal) {
+        lastLossRetired_ = *marker;
+      }
+      ++lossRetiredCount_;
     }
     // The submission that set it has completed, so no pending command buffer refers to it.
     (void)api_.vkResetEvent(device_, event);
@@ -77,15 +92,49 @@ void VulkanQueueProgress::retire(std::span<const VkEvent> events) {
 std::chrono::steady_clock::time_point VulkanQueueProgress::observe() {
   std::lock_guard<std::mutex> lock(mutex_);
   for (size_t i = 0; i < pending_.size();) {
-    if (api_.vkGetEventStatus(device_, pending_[i]) == VK_EVENT_SET) {
+    if (api_.vkGetEventStatus(device_, pending_[i].event) == VK_EVENT_SET) {
+      noteCompletedLocked(pending_[i]);
       pending_[i] = pending_.back();
       pending_.pop_back();
-      noteProgressLocked();
     } else {
       ++i;
     }
   }
   return lastProgress_;
+}
+
+VulkanQueueProgressSnapshot VulkanQueueProgress::snapshot() {
+  (void)observe();
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto first = std::ranges::min_element(
+      pending_, {}, [](const PendingEvent& pending) { return pending.marker.queueOrdinal; });
+  return VulkanQueueProgressSnapshot{
+      .lastCompleted = lastCompleted_,
+      .firstPending = first != pending_.end()
+                          ? std::optional<VulkanQueueProgressMarker>(first->marker)
+                          : std::nullopt,
+      .lastLossRetired = lastLossRetired_,
+      .pendingCount = pending_.size(),
+      .lossRetiredCount = lossRetiredCount_,
+  };
+}
+
+void VulkanQueueProgress::noteCompletedLocked(const PendingEvent& pending) {
+  if (!lastCompleted_ || pending.marker.queueOrdinal > lastCompleted_->queueOrdinal) {
+    lastCompleted_ = pending.marker;
+  }
+  noteProgressLocked();
+}
+
+std::optional<VulkanQueueProgressMarker> VulkanQueueProgress::removePendingLocked(VkEvent event) {
+  const auto found = std::ranges::find(pending_, event, &PendingEvent::event);
+  if (found == pending_.end()) {
+    return std::nullopt;
+  }
+  const VulkanQueueProgressMarker marker = found->marker;
+  *found = pending_.back();
+  pending_.pop_back();
+  return marker;
 }
 
 void VulkanQueueProgress::noteProgressLocked() {

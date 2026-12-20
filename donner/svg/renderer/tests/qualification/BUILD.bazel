@@ -1,0 +1,48 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "working_set_drain_verdict",
+    testonly = True,
+    srcs = ["WorkingSetDrainVerdict.cc"],
+    hdrs = ["WorkingSetDrainVerdict.h"],
+    visibility = ["//donner/svg/renderer/tests/qualification:__pkg__"],
+    deps = ["//donner/svg/renderer/geode:geode_gpu_wait"],
+)
+
+donner_cc_test(
+    name = "working_set_drain_verdict_tests",
+    srcs = ["WorkingSetDrainVerdict_tests.cc"],
+    deps = [
+        ":working_set_drain_verdict",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Known to provoke native GPU resets on some devices. It is absent from normal CI through the
+# manual tag, runs one local process exclusively, and fails before device creation without all
+# three explicit environment guards in the test body.
+donner_cc_test(
+    name = "vulkan_working_set_qualification",
+    size = "enormous",
+    srcs = ["VulkanWorkingSetQualification_tests.cc"],
+    data = ["//:donner_splash.svg"],
+    tags = [
+        "exclusive",
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:linux"] + select({
+        "//donner/svg/renderer/geode:geode_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":working_set_drain_verdict",
+        "//donner/base:base_test_utils",
+        "//donner/gpu/vulkan:vulkan_device",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer/geode:geode_device",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

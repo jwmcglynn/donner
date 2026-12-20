@@ -20,6 +20,8 @@ import sys
 
 # Tests that must have the machine to themselves, by (BUILD file, target name), with the reason.
 REVIEWED_EXCLUSIVE = {
+    # Manual hardware qualification can reset a GPU. Run it only in isolation.
+    ("donner/svg/renderer/tests/qualification/BUILD.bazel", "vulkan_working_set_qualification"),
     # Wall-clock benchmarks: concurrent tests would distort the measurement. All are manual.
     ("donner/benchmarks/BUILD.bazel", "dom_lifetime_perf_capture"),
     ("third_party/tiny-skia-cpp/tests/benchmarks/BUILD.bazel", "filter_perf_regression_test"),

@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <vector>
@@ -18,6 +19,38 @@
 #include "donner/gpu/vulkan/VulkanLoader.h"
 
 namespace donner::gpu::vulkan {
+
+/// Identity of one command buffer in the shared Vulkan queue's accepted order.
+struct VulkanQueueProgressMarker {
+  uint64_t queueOrdinal = 0;        ///< Root-wide command-buffer order, starting at one.
+  uint64_t deviceId = 0;            ///< Process-unique runtime device, or zero for internal work.
+  uint64_t submissionSerial = 0;    ///< Runtime submission serial, or zero for internal work.
+  uint32_t commandBufferIndex = 0;  ///< Zero-based index within that submission.
+
+  bool operator==(const VulkanQueueProgressMarker&) const = default;
+};
+
+/// Ostream output operator. @param os Output stream. @param marker Marker to print.
+std::ostream& operator<<(std::ostream& os, const VulkanQueueProgressMarker& marker);
+
+/// Bounded evidence of normally completed, pending, and loss-retired queue work.
+struct VulkanQueueProgressSnapshot {
+  /// Highest queue ordinal observed to complete normally.
+  std::optional<VulkanQueueProgressMarker> lastCompleted;
+  /// Oldest submitted event lacking normal-completion observation or retirement.
+  std::optional<VulkanQueueProgressMarker> firstPending;
+  /// Highest queue ordinal retired after loss without normal completion evidence.
+  std::optional<VulkanQueueProgressMarker> lastLossRetired;
+  /// Submitted events lacking normal-completion observation or retirement.
+  std::size_t pendingCount = 0;
+  uint64_t lossRetiredCount = 0;  ///< Events removed without normal completion evidence.
+};
+
+/// Why accepted queue work is safe to stop tracking.
+enum class VulkanQueueRetirement : uint8_t {
+  Completed,   ///< Its event was set or its fence completed normally.
+  DeviceLost,  ///< Loss proves the work cannot execute again, not that it completed.
+};
 
 /**
  * When the one queue every runtime device over a Vulkan root submits to last made progress.
@@ -44,9 +77,10 @@ namespace donner::gpu::vulkan {
  * the first wait after such a stretch can run for up to its whole bound from that look even when
  * the queue stopped earlier. A wait that keeps looking sees each one within a step.
  *
- * Events are pooled. One goes back to the pool once the submission whose command buffer set it
- * has completed, and every event is destroyed with this object, which the root destroys before
- * its device. Thread-safe: each device over the root reaches it from its own thread.
+ * Events are pooled. Observing an event set removes it from pending evidence, but its submission
+ * retains the event until fence retirement returns it to the pool. Every event is destroyed with
+ * this object, which the root destroys before its device. Thread-safe: each device over the root
+ * reaches it from its own thread.
  */
 class VulkanQueueProgress {
 public:
@@ -76,25 +110,48 @@ public:
   /// Work accepted while none of the tracked work was outstanding starts the progress clock,
   /// whether or not it sets events. Call under the queue lock, so work is noted in queue order.
   /// @param events Events the accepted command buffers set, from \ref acquire.
-  void noteSubmitted(std::span<const VkEvent> events);
+  /// @param deviceId Runtime device identity, or zero for internal work.
+  /// @param submissionSerial Runtime serial, or zero for internal work.
+  void noteSubmitted(std::span<const VkEvent> events, uint64_t deviceId = 0,
+                     uint64_t submissionSerial = 0);
 
-  /// Takes back the events of a submission that has completed. Any not yet seen set count as
-  /// progress now.
-  /// @param events Events the completed submission's command buffers set.
-  void retire(std::span<const VkEvent> events);
+  /// Takes back accepted events, recording normal completion separately from loss retirement.
+  /// @param events Events the retired command buffers set.
+  /// @param retirement Why their native objects are safe to release.
+  void retire(std::span<const VkEvent> events,
+              VulkanQueueRetirement retirement = VulkanQueueRetirement::Completed);
 
   /// Looks for events set since the last look, and returns when the queue last made progress.
   std::chrono::steady_clock::time_point observe();
+
+  /// Current bounded progress evidence. Looks for newly set events first.
+  VulkanQueueProgressSnapshot snapshot();
 
 private:
   /// Records the current time as the queue's last progress. Requires \ref mutex_.
   void noteProgressLocked();
 
-  const VulkanApi& api_;          //!< Entry points of the root's device.
-  VkDevice device_;               //!< The root's device.
-  std::mutex mutex_;              //!< Guards everything below, and host access to every event.
-  std::vector<VkEvent> free_;     //!< Unset events ready for another command buffer.
-  std::vector<VkEvent> pending_;  //!< Submitted events not yet seen set.
+  /// One accepted command buffer whose event has not been observed set or retired.
+  struct PendingEvent {
+    VkEvent event = VK_NULL_HANDLE;
+    VulkanQueueProgressMarker marker;
+  };
+
+  /// Records normal completion evidence for \p pending. Requires the mutex.
+  void noteCompletedLocked(const PendingEvent& pending);
+
+  /// Removes \p event and returns its marker, or nullopt when already observed or retired.
+  std::optional<VulkanQueueProgressMarker> removePendingLocked(VkEvent event);
+
+  const VulkanApi& api_;               //!< Entry points of the root's device.
+  VkDevice device_;                    //!< The root's device.
+  std::mutex mutex_;                   //!< Guards everything below, and host access to every event.
+  std::vector<VkEvent> free_;          //!< Unset events ready for another command buffer.
+  std::vector<PendingEvent> pending_;  //!< Submitted events not yet returned to the pool.
+  uint64_t nextQueueOrdinal_ = 1;      //!< Next accepted command buffer's root-wide identity.
+  std::optional<VulkanQueueProgressMarker> lastCompleted_;
+  std::optional<VulkanQueueProgressMarker> lastLossRetired_;
+  uint64_t lossRetiredCount_ = 0;
   std::chrono::steady_clock::time_point lastProgress_;  //!< When the queue last made progress.
 };
 
