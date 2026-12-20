@@ -1,17 +1,16 @@
 # Text path reference images
 
-The two references below are generated independently with resvg 0.47.0, using the
-vendored SVG inputs and only the corpus `NotoSans-Regular.ttf` font. Donner output is never
-used to generate these references. The resvg suite compares `dy-with-tiny-coordinates` with
-its reference instead of the vendored PNG, which predates the current dy layout on a path, and
-`TextPathGeode_tests.cc` compares Geode's text-on-path rendering of both fixtures with them.
+The two independent resvg 0.47.0 images below use the corpus Noto Sans Regular face.
+`TextPathGeode_tests.cc` retains these 500×500 comparisons. The resvg suite itself
+compares `dy-with-tiny-coordinates` directly with the v0.50.0 release image. The
+only source change for that case is a link in the description.
 
 Font SHA-256: `6b04c8dd65af6b73eb4279472ed1580b29102d6496a377340e80a40cdb3b22c9`.
 
 | Case                           | SVG SHA-256                                                        | PNG SHA-256                                                        |
 | ------------------------------ | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
 | `tspan-with-relative-position` | `c751ba99bdc9e453507029cc0b3333b44c161542e821913009813525061c2670` | `fda4f9409e5b1cd52b3368157eca7ff5af20b438c68eb82b0e263b0cb33b8e83` |
-| `dy-with-tiny-coordinates`     | `396e4edd7ad7bde78ab0b64b1b06328853b78860065be0d3aac58096b4a7f4a0` | `518e1ba79b2d93a906aecf1d109fdb3362794b36fc2b7ac4df28cc4b80fa26a4` |
+| `dy-with-tiny-coordinates`     | `a9a2fa43177fd8e16a979074e3998956359b2e9b387d6c0bb330fdaae04946d4` | `518e1ba79b2d93a906aecf1d109fdb3362794b36fc2b7ac4df28cc4b80fa26a4` |
 
 Run these commands from the repository root:
 
@@ -32,7 +31,7 @@ comparison uses a 0.02 color threshold and allows 100 mismatched pixels.
 | Fixture | Current reference | Simple / full at current settings | Independent resvg v0.49.0 at 300×300, default settings | Independent resvg v0.49.0 at 500×500, default settings |
 | --- | --- | ---: | ---: | ---: |
 | `side=right` | Vendored resvg snapshot, 0.05 color threshold and 100-pixel limit | 63 / 64 | 2,245 / 2,250 | 7,387 / 7,398 |
-| `dy-with-tiny-coordinates` | resvg 0.47.0 | 70 / 71 | 100 / 102 | — |
+| `dy-with-tiny-coordinates` | resvg v0.50.0 at 300×300 | 100 / 99 | 100 / 102 | — |
 | `tspan-with-absolute-position` | Committed legacy golden | 25 / 30 | 135 / 138 | 183 / 179 |
 | `with-underline` | Committed legacy golden | 1 / 3 | 295 / 301 | 182 / 182 |
 
@@ -157,6 +156,47 @@ image are expected to fail.
 bazel test //donner/svg/renderer/tests:resvg_test_suite_default_text \
   //donner/svg/renderer/tests:resvg_test_suite_geode \
   --test_arg='--gtest_filter=TextTextPath/*complex*'
+```
+
+## Inline path precedence and invalid path fallback
+
+The v0.50.0 fixtures `with-path-and-xlink-href` and `with-invalid-path-and-xlink-href`
+reach the same curve. The first supplies a valid inline curve and a different linked path.
+The second needs its linked curve because the inline path is invalid. Both use the
+[SVG 2 textPath rules](https://www.w3.org/TR/SVG2/text.html#TextPathElement).
+
+Donner produces identical starts, ends, angles and images for the pair on each of the four
+renderer and text configurations. The release PNGs are also identical. Comparing the two
+engines at 300×300 gives 109 differing pixels on basic text and 108 on full text. For the
+17 ink-bearing glyphs with full shaping, the mean absolute centroid displacement along
+the tangent is 0.27 px on TinySkia and 0.28 px on Geode. The corresponding mean normal
+components are 0.09 and 0.10 px. The error follows the curve, consistent with the
+arc-length inversion difference measured for `closed-path`.
+
+`TextPathInlinePrecedenceAndInvalidFallbackHaveCanonicalPlacement` uses the same
+two cubic segments, string, font bytes and font size as the release pair.
+`hb-shape NotoSans-Regular.ttf 'Text along a svg path'` gives the 21 advances in
+the test at 1000 units per em. Running with `--features=-kern` adds 70 and 20
+units to the first two advances. Basic shaping applies those pair adjustments
+before the following glyph, while full shaping includes them in each advance.
+
+The two cubics have the same speed. The test integrates it with Simpson's rule
+and bisects the length integral for each glyph midpoint. It checks both coordinates
+and the tangent angle to 0.001 user units and degrees, respectively. This also
+detects a displacement along the correct curve. It compares both paths pixel
+for pixel and verifies the selected font against the original bytes.
+
+The shared regression image
+`donner-textPath-curve-precedence.png` comes from TinySkia with full text on renderer
+revision `bdd89a5ce465e590baef13c9004dce0b65801fdb` and the suite's Noto Sans font.
+
+To reproduce the shared image, temporarily remove only these two overrides. The
+comparisons to the vendored release PNGs are expected to fail. Check that the
+two actual PNGs have identical bytes before reviewing a replacement.
+
+```sh
+bazel test //donner/svg/renderer/tests:resvg_test_suite_max_text \
+  --test_arg='--gtest_filter=TextTextPath/*with_path_and_xlink_href*:TextTextPath/*with_invalid_path_and_xlink_href*'
 ```
 
 ## textPath/closed-path references
@@ -791,9 +831,9 @@ references are transparent. Under the comparator's checkerboard blending that
 background alone counts about 235,000 pixels. No resvg v0.49.0 reference fixes them: the
 upstream renderings at that release draw something different (see each row). The goldens are
 Donner renderings at commit `21c59c75`, made with the software renderer and simple text at
-default settings. Full text matches them within 1 pixel (0 on `coordinates-list`, 1 on each
-`with-path` row). On Geode, `coordinates-list` compares with its golden under the quarter-pixel
-edge coverage rule (see "Quarter-pixel quantized goldens"), and the two `with-path` rows compare at
+default settings. Full text matches them within 1 pixel (0 on `coordinates-list`, 1 on
+`with-path`). On Geode, `coordinates-list` compares with its golden under the quarter-pixel
+edge coverage rule (see "Quarter-pixel quantized goldens"), and `with-path` compares at
 default settings. A self-rendered golden cannot prove itself correct, so each row records the
 independent evidence.
 
@@ -823,19 +863,13 @@ left, and Donner differs from it by 245 pixels at 300x300.
 
 PNG SHA-256: `f036660ed5d2f21cbbedbbba1f04c8aa94f31cc33958a3dd63e5cf13bb52f5bb`.
 
-### `text/textPath/with-path` and `with-path-and-xlink-href`
+### `text/textPath/with-path`
 
-Both rows compare against `donner-textPath-with-path.png` (500x500). Their text follows the
-SVG 2 `path` attribute of `textPath`, which takes precedence over `href` (SVG 2, Text,
-"The 'path' attribute"), so the two files draw the same picture. Flattened onto white, Donner's
-rendering differs from each vendored PNG by 38 pixels (simple text) and 33 (full text), inside
-the default allowance. Rendered headless at 500x500 with the suite fonts, Chromium 151 and
-Firefox 153 both follow the `path` attribute over `href`, and differ from the golden by 47 and
-38 pixels at the suite's default settings, all on glyph edges (15 pixels between the two
-browsers). results.csv records Firefox passing the vendored PNGs and Chrome and Safari failing
-them; Chromium 151 passes, so the Chrome grade predates its `path` support. resvg v0.49.0 does
-not implement the attribute: its references draw only the guide path and frame, and results.csv
-records resvg failing both rows.
+This case compares against `donner-textPath-with-path.png` at 500×500. The original
+reference has an opaque background. Flattening onto white leaves 38 mismatches on the
+simple tier and 33 on the full tier. Headless Chromium 151 and Firefox 153 independently
+follow the SVG 2 `path` attribute and differ from the transparent reference by 47 and
+38 pixels respectively, all at glyph edges.
 
 PNG SHA-256: `8e17141e31f90ea34371c432c95e7aa5870d7e068c76eece8c8a2190fa85f2d7`.
 
@@ -1891,12 +1925,13 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-textPath-closed-path.png` | `5f3626753b794115604b30ade45817c59ff9764e3407163ed82699f42f9166ce` | textPath/closed-path references |
 | `donner-textPath-complex-geode.png` | `5f597294dfd38f17f0f13d87024563dcd53c4234268b3483b489820c03377815` | Vertical text after a closed textPath |
 | `donner-textPath-complex.png` | `727b4c35067495f15d346d0a4ae374b34fa9927ebc9155652a89577eccb46459` | Vertical text after a closed textPath |
+| `donner-textPath-curve-precedence.png` | `8b2c200653b074d391acb477598f28e0e00d9cf58a0be07b6c2a8d55c0e19a03` | Inline path precedence and invalid path fallback |
 | `donner-textPath-method=stretch.png` | `ba6c92599b34f0327da5a06536fa4b2f36d8487b83cab4138caa6be03f0e7626` | Donner-rendered textPath/method=stretch reference |
 | `donner-textPath-mixed-children-1.png` | `2ea922a8be96b59e9ed1950eae3bfcda2368710c80a8a6d4a24eb5db6d92a054` | Donner-rendered textPath continuation references |
 | `donner-textPath-mixed-children-2.png` | `15bb577cfdb17641732110e9ba2c3da36ec24b1761ee972d2e5881676fbd61a0` | Donner-rendered textPath/mixed-children-2 reference |
 | `donner-textPath-very-long-text.png` | `6392266f206470a9459514291d4b7b811f3a0b9d406c7fc2d81fdb3ded914021` | Donner-rendered textPath continuation references |
 | `donner-textPath-with-filter.png` | `93f1635326d9c48da16ef58d4d2cfe90e74bf49ae992428510e5ad7686308a9b` | Donner renderings of disputed rows |
-| `donner-textPath-with-path.png` | `8e17141e31f90ea34371c432c95e7aa5870d7e068c76eece8c8a2190fa85f2d7` | `text/textPath/with-path` and `with-path-and-xlink-href` |
+| `donner-textPath-with-path.png` | `8e17141e31f90ea34371c432c95e7aa5870d7e068c76eece8c8a2190fa85f2d7` | `text/textPath/with-path` |
 | `donner-textPath-writing-mode-tb.png` | `53f79bd0f51dea2d8499227ac55958e2e1bf3c32f5f124ad50018d4d95e88b1c` | Donner renderings of disputed rows |
 | `donner-tspan-with-filter.png` | `d6284e60ae8acdffaf356e55252bf9334f68bfaf9f0b827da9ddcda0711fe769` | Donner renderings of disputed rows |
 | `donner-xlink-to-an-external-file.png` | `400dc754087e84efd15a428ad9671bcc34f808eccd147cb59231bd4bcba41565` | Donner renderings of disputed rows |

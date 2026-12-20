@@ -1098,27 +1098,26 @@
       }
     },
     {
-      "id": "path-legacy-resvg",
+      "id": "curve-precedence-and-fallback",
       "paths": [
-        "text/textPath/dy-with-tiny-coordinates.svg"
+        "text/textPath/with-invalid-path-and-xlink-href.svg",
+        "text/textPath/with-path-and-xlink-href.svg"
       ],
       "kinds": [
         "shared_golden"
       ],
       "classification": "reference-disagreement",
-      "disposition": "Retain the independent text-path placement reference.",
+      "disposition": "Compare both forms with one image and check cubic positions, tangent angles and fallback pixel identity independently.",
       "evidence": [
-        "donner/svg/renderer/testdata/golden/README.md",
-        "https://github.com/jwmcglynn/donner/issues/1175"
+        "donner/svg/renderer/tests/RendererPublicApi_tests.cc",
+        "donner/svg/renderer/testdata/golden/README.md"
       ],
-      "removal_criteria": "Remove the override when the adjacent file encodes the same independent path placement.",
-      "reference_provenance": "resvg v0.47 reference with reproduction inputs recorded.",
+      "removal_criteria": "Return both comparisons to the upstream pair when its glyph placement matches the curve at default precision.",
+      "reference_provenance": "Donner full text on TinySkia produces identical 300 by 300 images for both release sources.",
       "max_threshold": 0.02,
       "max_pixels": 100,
-      "references_by_fixture": {
-        "text/textPath/dy-with-tiny-coordinates.svg": {
-          "shared_golden": "donner/svg/renderer/testdata/golden/resvg-dy-with-tiny-coordinates.png"
-        }
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-textPath-curve-precedence.png"
       }
     },
     {
@@ -1207,8 +1206,7 @@
     {
       "id": "path-attribute",
       "paths": [
-        "text/textPath/with-path.svg",
-        "text/textPath/with-path-and-xlink-href.svg"
+        "text/textPath/with-path.svg"
       ],
       "kinds": [
         "shared_golden"
