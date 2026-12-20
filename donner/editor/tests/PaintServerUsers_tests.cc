@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -170,6 +172,28 @@ TEST_F(PaintServerUsersTest, PinsGradientsNamedOutsideOneElement) {
   EXPECT_TRUE(index.pinned(element("inlineVariable")));
   EXPECT_TRUE(index.pinned(element("animated")));
   EXPECT_FALSE(index.pinned(element("plain")));
+}
+
+// Every user of a shared gradient adds an entry under the same key, so a reference table that
+// scans the entries for a key makes indexing quadratic in the number of users. Quadrupling the
+// users must not raise the entries examined per user.
+TEST_F(PaintServerUsersTest, ReferenceTableWorkPerUserDoesNotGrowWithSharedUsers) {
+  constexpr double kMaximumProbesPerUser = 8;
+  for (const int userCount : {500, 2000}) {
+    SCOPED_TRACE(::testing::Message() << userCount << " users");
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/>)svg";
+    for (int i = 0; i < userCount; ++i) {
+      source += R"svg(<rect width="1" height="1" fill="url(#g)"/>)svg";
+    }
+    load(source + "</svg>");
+
+    const PaintServerUsageIndex index(app_.document().document());
+    const std::uint64_t probes = index.referenceKeyProbesForTesting();
+    ASSERT_TRUE(index.complete());
+    EXPECT_EQ(index.directUsersOf(element("g")).size(), static_cast<std::size_t>(userCount));
+    EXPECT_LE(static_cast<double>(probes) / userCount, kMaximumProbesPerUser);
+  }
 }
 
 TEST_F(PaintServerUsersTest, HrefCycleMakesUsersIncomplete) {

@@ -463,7 +463,9 @@ private:
     for (const PendingReference& reference : pending_) {
       const auto found = index_.elementsByEntity_.find(reference.target);
       if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
+        index_.countReferenceKeyProbes(index_.referencesByGradient_, found->first);
         index_.referencesByGradient_.emplace(found->first, index_.references_.size());
+        index_.countReferenceKeyProbes(index_.referencesByElement_, reference.element.entity());
         index_.referencesByElement_.emplace(reference.element.entity(), index_.references_.size());
         index_.references_.push_back(
             {reference.element, reference.kind, reference.property, found->second});
@@ -501,6 +503,7 @@ PaintServerUsageIndex::PaintServerUsageIndex(const svg::SVGDocument& document) {
 std::vector<GradientUser> PaintServerUsageIndex::directUsersOf(
     const svg::SVGElement& gradient) const {
   std::vector<std::size_t> indices;
+  countReferenceKeyProbes(referencesByGradient_, gradient.entity());
   const auto [begin, end] = referencesByGradient_.equal_range(gradient.entity());
   for (auto it = begin; it != end; ++it) {
     indices.push_back(it->second);
@@ -527,6 +530,7 @@ bool PaintServerUsageIndex::namesUnavailableId(std::string_view id) const {
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(
     const svg::SVGElement& element) const {
   std::vector<GradientUser> result;
+  countReferenceKeyProbes(referencesByElement_, element.entity());
   const auto [begin, end] = referencesByElement_.equal_range(element.entity());
   for (auto it = begin; it != end; ++it) {
     result.push_back(references_[it->second]);

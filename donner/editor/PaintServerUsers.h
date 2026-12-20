@@ -127,6 +127,10 @@ public:
    */
   [[nodiscard]] bool complete() const { return complete_; }
 
+  /// Entries examined in the reference tables' buckets by inserts and lookups so far, so a test can
+  /// check that the work per reference does not grow with the number of references.
+  [[nodiscard]] std::uint64_t referenceKeyProbesForTesting() const { return referenceKeyProbes_; }
+
   /**
    * Whether a same-document reference or visible stylesheet selector names \p id. A new element
    * given that id would start receiving the reference or matching the selector, so generated ids
@@ -227,9 +231,18 @@ private:
   [[nodiscard]] std::vector<RuleDeclaration> matchedRuleDeclarations(
       const svg::SVGElement& element) const;
 
+  /// Adds the entries in the bucket of \p key in \p table to the probe count.
+  template <typename Table>
+  void countReferenceKeyProbes(const Table& table, Entity key) const {
+    if (table.bucket_count() != 0) {
+      referenceKeyProbes_ += table.bucket_size(table.bucket(key));
+    }
+  }
+
   std::vector<GradientUser> references_;
   std::unordered_multimap<Entity, std::size_t> referencesByGradient_;
   std::unordered_multimap<Entity, std::size_t> referencesByElement_;
+  mutable std::uint64_t referenceKeyProbes_ = 0;
   std::set<std::string, std::less<>> missingIds_;
   std::set<std::string, std::less<>> selectorIds_;
   std::set<std::string, std::less<>> caseInsensitiveSelectorIds_;
