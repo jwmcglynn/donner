@@ -617,7 +617,10 @@ TEST_F(RendererRegressionTests, EmbeddedSvgRootBackgroundIsNotPainted) {
     ParseWarningSink warnings;
     auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
                                               std::move(settings));
-    EXPECT_FALSE(parsed.hasError()) << parsed.error();
+    if (parsed.hasError()) {
+      ADD_FAILURE() << parsed.error();
+      return RendererBitmap();
+    }
     SVGDocument document = std::move(parsed.result());
     document.setCanvasSize(64, 64);
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
@@ -630,6 +633,8 @@ TEST_F(RendererRegressionTests, EmbeddedSvgRootBackgroundIsNotPainted) {
   };
   for (const Case& testCase : {
            Case{"image", "0 0 100 100", true},
+           // Painted with the traversal transform, this background would land outside the image
+           // clip, so the case pins the result rather than separating the two models.
            Case{"image_offset_view_box", "100 100 100 100", true},
            Case{"external_use", "0 0 100 100", false},
        }) {

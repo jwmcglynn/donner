@@ -5146,7 +5146,8 @@ void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement) {
   // A root hidden by an unusable filter renders nothing, so its group holds no background. The root
-  // of an SVG drawn through `<image>` does not paint its background yet (#3189).
+  // of an SVG drawn through `<image>` or an external `<use>` does not paint its background yet
+  // (#3189).
   if (filterHidesElement || drawingSubDocument_ ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
     return;
