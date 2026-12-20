@@ -69,9 +69,13 @@ request, if any, before that attempt completed. The next serialized publisher th
    terminal failed status, or `succeed` only when the verified prior was published under that
    same version.
 4. Every other deployment handle that any attempt retained is one Pages reports as terminally
-   failed. An active, successful, unknown or unreadable status for such a handle keeps it blocked,
-   and so does a retained receipt or result that cannot be read. Every attempt's retained files
-   are examined, whether or not its other evidence is complete.
+   failed. An active, successful, unknown or unreadable status for such a handle keeps it blocked.
+   Every attempt's retained receipt and result are read directly, whether or not its other
+   evidence is complete, and each attempt's evidence must be known in full: either its artifact
+   was listed, downloaded against its digest and extracted completely, or GitHub's complete
+   artifact listing shows no unexpired evidence artifact for that attempt. A listing, download,
+   archive or file that cannot be read keeps it blocked, permanently if it never becomes readable;
+   a controlled recovery by the maintainer is then the remedy.
 5. The complete verified prior composition is the exact live site and the index is unchanged.
 
 Pages answers an empty status both for a build version it no longer tracks and for one it has

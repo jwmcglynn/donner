@@ -15,6 +15,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 
 from tools import bcr_source
 from tools import docs_site as site
@@ -49,8 +51,17 @@ class _RequestWindowOpen(ValueError):
         self.closes = closes
 
 
+class _PendingEvidenceAbsent(ValueError):
+    """A complete artifact listing holds no unexpired evidence artifact for an attempt."""
+
+
 class PendingRecoveryBlocked(ValueError):
     """A pending Pages request whose terminality is not positively proven."""
+
+    # Whether the attempt's retained evidence is known in full: "fetched" when every file of its
+    # artifact was verified and extracted, "absent" when GitHub's complete listing holds no
+    # unexpired artifact for it, otherwise None (unknown).
+    evidence: str | None = None
 
     def __init__(self, message: str, *, reason: str, attempt: int | None,
                  deployment_id: str | None = None, pages_status: str | None = None):
@@ -365,7 +376,6 @@ def fetch_composition(reference: str, expected: str, work: Path) -> dict:
 
 
 def _extract_payload(archive: Path, output: Path) -> None:
-    import zipfile
     site.empty(output)
     total = 0
     with zipfile.ZipFile(archive) as zipped:
@@ -1176,9 +1186,15 @@ def _pending_artifact(run_id: int, attempt: int) -> dict:
                  and listing["total_count"] == len(artifacts),
                  "pending artifact listing is incomplete or malformed")
     name = f"docs-automatic-evidence-{attempt}"
-    selected = [item for item in artifacts
-                if item.get("name") == name and item.get("expired") is False]
-    site.require(len(selected) == 1, "pending automatic publication evidence is missing or ambiguous")
+    site.require(all(isinstance(item.get("name"), str) and type(item.get("expired")) is bool
+                     for item in artifacts),
+                 "pending artifact listing is incomplete or malformed")
+    named = [item for item in artifacts if item["name"] == name]
+    selected = [item for item in named if not item["expired"]]
+    if not selected:
+        # Only this well-formed, complete listing shows that no evidence can be retrieved.
+        raise _PendingEvidenceAbsent("pending automatic publication evidence is missing")
+    site.require(len(selected) == 1, "pending automatic publication evidence is ambiguous")
     artifact = selected[0]
     site.require(type(artifact.get("id")) is int and artifact["id"] > 0
                  and isinstance(artifact.get("digest"), str)
@@ -1193,8 +1209,14 @@ def _fetch_pending_evidence(run_id: int, attempt: int, work: Path) -> Path:
     archive = work / f"docs-automatic-evidence-{attempt}.zip"
     candidate._download_checked(artifact["id"], artifact["digest"].removeprefix("sha256:"),
                                 archive, download, "automatic publication evidence")
+    # The evidence directory appears only once every member has been extracted.
+    staging = work / "evidence.partial"
+    try:
+        _extract_payload(archive, staging)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as error:
+        raise ValueError("automatic publication evidence archive is unreadable") from error
     evidence = work / "evidence"
-    _extract_payload(archive, evidence)
+    staging.rename(evidence)
     return evidence
 
 
@@ -1260,8 +1282,11 @@ def _verify_pending_result(result: dict, record: dict, current: dict, snapshot: 
                  "pending publication stage evidence differs")
 
 
-def _pending_attempt_evidence(record: dict, current: dict, attempt: int, work: Path) -> Path:
+def _pending_attempt_evidence(record: dict, current: dict, attempt: int, work: Path,
+                              fetched: set[int] | None = None) -> Path:
     evidence = _fetch_pending_evidence(record["run_id"], attempt, work / f"attempt-{attempt}")
+    if fetched is not None:
+        fetched.add(attempt)
     if not (evidence / "preflight.json").is_file():
         _block_pending("pending automatic publication preflight evidence is missing",
                        reason="missing-preflight-evidence", attempt=attempt)
@@ -1311,11 +1336,12 @@ def _pending_pages_status(api, deployment_id: str, attempt: int) -> str:
 
 
 def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, origin: dict,
-                            attempt: int, work: Path, *, historical: bool) -> None:
+                            attempt: int, work: Path, *, historical: bool,
+                            fetched: set[int] | None = None) -> None:
     if origin.get("conclusion") not in {"failure", "cancelled", "timed_out"}:
         _block_pending("completed automatic run lacks a terminal failure conclusion",
                        reason="run-not-terminal-failure", attempt=attempt)
-    evidence = _pending_attempt_evidence(record, current, attempt, work)
+    evidence = _pending_attempt_evidence(record, current, attempt, work, fetched)
     receipt_path = evidence / "candidate-deployment.json"
     receipt = site.read_json(receipt_path) if receipt_path.exists() else None
     _block_ambiguous_sha_receipt(api, record, receipt, attempt)
@@ -1356,21 +1382,30 @@ def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, ori
 def _pending_attempt_blocks(api, record: dict, current: dict, snapshot: str,
                             origins: list[tuple[dict, int]],
                             work: Path) -> list[PendingRecoveryBlocked]:
-    """Returns, for every attempt, why its evidence cannot prove that its request has stopped."""
+    """Returns, for every attempt, why its evidence cannot prove that its request has stopped.
+
+    Each block records whether that attempt's retained evidence is known in full.
+    """
     blocks = []
+    fetched: set[int] = set()
     for origin, attempt in origins:
         try:
             _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work,
-                                    historical=attempt < origins[-1][1])
-        except PendingRecoveryBlocked as failure:
-            blocks.append(failure)
+                                    historical=attempt < origins[-1][1], fetched=fetched)
+            continue
+        except PendingRecoveryBlocked as error:
+            failure = error
         except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
                 subprocess.SubprocessError) as error:
             failure = PendingRecoveryBlocked(
                 "pending attempt evidence could not be verified",
                 reason="pending-attempt-evidence-unreadable", attempt=attempt)
             failure.__cause__ = error
-            blocks.append(failure)
+        if attempt in fetched:
+            failure.evidence = "fetched"
+        elif isinstance(failure.__cause__, _PendingEvidenceAbsent):
+            failure.evidence = "absent"
+        blocks.append(failure)
     return blocks
 
 
@@ -1407,10 +1442,17 @@ def _closed_pages_status(api, handle: str, prior_record: dict) -> str:
 
 
 def _attempt_retained_handles(record: dict, attempt: int, work: Path) -> list[object]:
-    """Lists every deployment handle, other than the build version, in an attempt's files."""
+    """Lists every deployment handle, other than the build version, in an attempt's files.
+
+    `recovery_deployment_id` is left out on purpose: that request republishes the verified prior,
+    so a late cutover of it leaves exactly the site the live check requires.
+    """
+    evidence = work / f"attempt-{attempt}" / "evidence"
+    site.require(evidence.is_dir() and not evidence.is_symlink(),
+                 "fetched attempt evidence is missing")
     handles = []
     for name in ("candidate-deployment.json", "result.json"):
-        path = work / f"attempt-{attempt}" / "evidence" / name
+        path = evidence / name
         if path.exists() or path.is_symlink():
             payload = site.read_json(path)
             if payload.get("deployment_id", record["workflow_commit"]) != record["workflow_commit"]:
@@ -1419,15 +1461,22 @@ def _attempt_retained_handles(record: dict, attempt: int, work: Path) -> list[ob
 
 
 def _require_retained_handles_failed(api, record: dict, origins: list[tuple[dict, int]],
-                                     work: Path) -> None:
+                                     blocks: list[PendingRecoveryBlocked], work: Path) -> None:
     """Blocks on any retained deployment handle that Pages does not report as terminally failed.
 
     This reads the retained files themselves, so a handle counts even when the attempt's other
-    evidence is missing or invalid. A file that cannot be read may hide one and blocks as well.
+    evidence is missing or invalid. An attempt whose evidence is not known in full (a listing,
+    download or extraction that failed, or a file that cannot be read) may hide a handle and
+    blocks as well. Only an attempt that GitHub's complete listing shows to have no unexpired
+    evidence artifact has no handle to examine.
     """
+    known = {block.attempt: block.evidence for block in blocks}
     for _, attempt in origins:
+        # An attempt without a block passed full verification, which fetched its evidence.
+        state = known.get(attempt, "fetched")
         try:
-            handles = _attempt_retained_handles(record, attempt, work)
+            site.require(state in {"fetched", "absent"}, "attempt evidence is not known in full")
+            handles = [] if state == "absent" else _attempt_retained_handles(record, attempt, work)
         except (ValueError, OSError):
             _block_pending("retained deployment evidence could not be read",
                            reason="pending-attempt-evidence-unreadable", attempt=attempt)
@@ -1436,11 +1485,11 @@ def _require_retained_handles_failed(api, record: dict, origins: list[tuple[dict
                     and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", handle))):
                 _block_pending("retained deployment handle is invalid",
                                reason="deployment-receipt-mismatch", attempt=attempt)
-            state = _pending_pages_status(api, handle, attempt)
-            if state not in TERMINAL_FAILED_DEPLOYMENT_STATES:
+            status = _pending_pages_status(api, handle, attempt)
+            if status not in TERMINAL_FAILED_DEPLOYMENT_STATES:
                 _block_pending("retained Pages deployment is not in a terminal failed state",
                                reason="pages-request-not-terminal-failure", attempt=attempt,
-                               deployment_id=handle, pages_status=state)
+                               deployment_id=handle, pages_status=status)
 
 
 def _closed_request_window(api, record: dict, prior_record: dict,
@@ -1465,7 +1514,7 @@ def _closed_request_window(api, record: dict, prior_record: dict,
     site.require(isinstance(handle, str) and bool(site.SHA.fullmatch(handle)),
                  "pending build version is invalid")
     # A deployment handle other than the build version must be known to have failed.
-    _require_retained_handles_failed(api, record, origins, work)
+    _require_retained_handles_failed(api, record, origins, blocks, work)
     return {"proof": "pages-request-window-closed", "unproven_reason": blocks[0].reason,
             "request_window_closed": closes.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "pages_status": _closed_pages_status(api, handle, prior_record)}

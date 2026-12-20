@@ -1,4 +1,6 @@
 """Publication authority, exact-input binding and truthful failure/recovery regressions."""
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -6,6 +8,7 @@ import shutil
 import tempfile
 import unittest
 from unittest import mock
+import zipfile
 
 from tools import docs_publish as publish
 from tools import docs_site as site
@@ -1640,9 +1643,11 @@ class DocsPublishTest(unittest.TestCase):
 
     def _reconcile_stale_sha_pending(self, name, *, started="2026-12-12T18:59:46Z", status="",
                                      origin_changes=None, shared_handle=False,
-                                     prior_live=True, evidence_error=None):
+                                     prior_live=True, listing=None, archive=b""):
         """Runs reconciliation for a legacy SHA-handle pending request whose run ended earlier.
 
+        With `listing` (an artifact listing, or an error to raise for it) the evidence comes
+        through the real artifact fetch, and `archive` is what the download returns.
         Returns the raised error (or the reconciled state), the activation mock and recovery.json.
         """
         shutil.rmtree(self.root / "recovery", ignore_errors=True)  # The fixture's fixed directory.
@@ -1674,6 +1679,10 @@ class DocsPublishTest(unittest.TestCase):
                 if isinstance(started, Exception):
                     raise started
                 return {"run_started_at": started} if started else {}
+            if "/artifacts?" in path:
+                if isinstance(listing, Exception):
+                    raise listing
+                return listing
             return origin
 
         def verify_live(expected_manifest, expected_marker):
@@ -1690,7 +1699,10 @@ class DocsPublishTest(unittest.TestCase):
         with mock.patch.object(publish, "_restore_composition", side_effect=restore_prior), \
              mock.patch.object(publish, "github_json", side_effect=metadata), \
              mock.patch.object(publish, "_fetch_pending_evidence",
-                               side_effect=evidence_error or fetch_evidence), \
+                               **({"side_effect": fetch_evidence} if listing is None
+                                  else {"wraps": publish._fetch_pending_evidence})), \
+             mock.patch.object(publish, "download",
+                               side_effect=lambda _, output: output.write_bytes(archive)), \
              mock.patch.object(publish, "_verify_retained_auto_source"), \
              mock.patch.object(publish, "_verify_retained_release"), \
              mock.patch.object(publish, "_source_order", return_value=True), \
@@ -1734,20 +1746,86 @@ class DocsPublishTest(unittest.TestCase):
                     "pages_status": status,
                 })
 
+    @staticmethod
+    def _evidence_archive(*members):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as zipped:
+            for name, payload in members:
+                zipped.writestr(name, payload if isinstance(payload, bytes)
+                                else site.canonical(payload))
+        return data.getvalue()
+
+    @staticmethod
+    def _evidence_listing(archive, *, count=1, **changes):
+        entry = {"name": "docs-automatic-evidence-1", "expired": False, "id": 21,
+                 "digest": "sha256:" + hashlib.sha256(archive).hexdigest(), **changes}
+        return {"artifacts": [entry] * count, "total_count": count}
+
     def test_expired_attempt_evidence_does_not_wedge_a_closed_pages_request_window(self):
-        missing = ValueError("pending automatic publication evidence is missing or ambiguous")
-        outcome, activate, recovery, current, _ = self._reconcile_stale_sha_pending(
-            "closed-no-evidence", evidence_error=missing)
-        self.assertEqual(outcome[0], "d" * 40)
-        self.assertNotIn("pending", outcome[1])
-        activate.assert_called_once()
-        self.assertEqual(recovery["proof"], "pages-request-window-closed")
-        self.assertEqual(recovery["unproven_reason"], "pending-attempt-evidence-unreadable")
+        # GitHub's complete listing shows that no evidence can be retrieved: expired, or none.
+        absent = (("expired", self._evidence_listing(b"", expired=True)),
+                  ("never-uploaded", {"artifacts": [], "total_count": 0}))
+        for name, listing in absent:
+            with self.subTest(name=name):
+                outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
+                    "closed-" + name, listing=listing)
+                self.assertEqual(outcome[0], "d" * 40)
+                self.assertNotIn("pending", outcome[1])
+                activate.assert_called_once()
+                self.assertEqual(recovery["proof"], "pages-request-window-closed")
+                self.assertEqual(recovery["unproven_reason"],
+                                 "pending-attempt-evidence-unreadable")
         outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
-            "open-no-evidence", evidence_error=missing, started="2026-12-12T18:59:45Z")
+            "open-no-evidence", listing=absent[0][1], started="2026-12-12T18:59:45Z")
         self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
         activate.assert_not_called()
         self.assertEqual(recovery["reason"], "pending-attempt-evidence-unreadable")
+
+    def test_closed_window_clears_from_fetched_evidence_that_names_only_the_build_version(self):
+        _, record, _, _, _ = self.pending_fixture()
+        handle = record["workflow_commit"]
+        archive = self._evidence_archive(
+            ("preflight.json", {"automatic": True}),
+            ("candidate-deployment.json", {"deployment_id": handle, "execution_commit": handle}),
+            ("result.json", {"status": "recovery-required"}))
+        outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
+            "fetched", listing=self._evidence_listing(archive), archive=archive)
+        self.assertEqual(outcome[0], "d" * 40)
+        activate.assert_called_once()
+        self.assertEqual(recovery["proof"], "pages-request-window-closed")
+
+    def test_closed_window_stays_blocked_while_attempt_evidence_is_not_known_in_full(self):
+        # A failed listing, download or extraction may hide a retained deployment handle.
+        result = ("result.json", {"status": "recovery-required"})
+        whole = self._evidence_archive(
+            result, ("candidate-deployment.json", {"deployment_id": "deployment-7"}))
+        # The second member is refused after the first has been written.
+        partial = self._evidence_archive(result, ("unsafe name.json", {}))
+        cases = (
+            ("listing-unreadable", OSError("listing read failed"), whole),
+            ("listing-truncated", {**self._evidence_listing(whole), "total_count": 101}, whole),
+            ("listing-expiry-malformed", self._evidence_listing(whole, expired=None), whole),
+            ("listing-name-malformed", {"artifacts": [{"expired": False}], "total_count": 1},
+             whole),
+            ("two-artifacts-one-name", self._evidence_listing(whole, count=2), whole),
+            ("artifact-identity-invalid", self._evidence_listing(whole, id=0), whole),
+            ("digest-mismatch", self._evidence_listing(b"other"), whole),
+            ("download-empty", self._evidence_listing(whole), b""),
+            ("archive-corrupt", self._evidence_listing(b"not a zip"), b"not a zip"),
+            ("extraction-partial", self._evidence_listing(partial), partial),
+        )
+        for name, listing, archive in cases:
+            with self.subTest(name=name):
+                outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
+                    name, listing=listing, archive=archive)
+                self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
+                activate.assert_not_called()
+                self.assertEqual(
+                    (recovery["status"], recovery["reason"], recovery["attempt"]),
+                    ("recovery-required", "pending-attempt-evidence-unreadable", 1))
+                self.assertNotIn("request_window_closes", recovery)
+                # Nothing from an incomplete extraction is left where evidence is read.
+                self.assertFalse((self.root / name / "attempt/attempt-1/evidence").exists())
 
     def test_sha_pending_stays_blocked_while_its_pages_request_could_still_cut_over(self):
         cases = (
@@ -1908,19 +1986,33 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(publish._pending_window_end(origins).isoformat(),
                          "2026-12-15T08:00:00+00:00")
         record, prior = {"workflow_commit": "b" * 40}, {"workflow_commit": "c" * 40}
-        failure = publish.PendingRecoveryBlocked(
-            "blocked", reason="missing-positive-pre-post-evidence", attempt=2)
+
+        def block(evidence):
+            failure = publish.PendingRecoveryBlocked(
+                "blocked", reason="missing-positive-pre-post-evidence", attempt=2)
+            failure.evidence = evidence
+            return failure
+
         self.api.call.return_value = {"status": ""}
         work = self.root / "window"
+        (work / "attempt-1/evidence").mkdir(parents=True)
         with mock.patch.object(publish, "github_json",
                                return_value={"run_started_at": "2026-12-16T00:00:00Z"}):
             proof = publish._closed_request_window(
-                self.api, record, prior, origins, [failure], work)
+                self.api, record, prior, origins, [block("absent")], work)
             self.assertEqual(
                 (proof["request_window_closed"], proof["unproven_reason"]),
                 ("2026-12-15T08:00:00Z", "missing-positive-pre-post-evidence"))
+            # Evidence that is not known in full, or was fetched but is not there, blocks.
+            for evidence in (None, "fetched", "unknown"):
+                with self.subTest(evidence=evidence), \
+                     self.assertRaises(publish.PendingRecoveryBlocked) as raised:
+                    publish._closed_request_window(
+                        self.api, record, prior, origins, [block(evidence)], work)
+                self.assertEqual((raised.exception.reason, raised.exception.attempt),
+                                 ("pending-attempt-evidence-unreadable", 2))
             # With no unproven attempt, or no attempt at all, there is nothing to conclude.
-            for attempts, blocks in ((origins, []), ([], [failure])):
+            for attempts, blocks in ((origins, []), ([], [block("absent")])):
                 with self.subTest(attempts=len(attempts), blocks=len(blocks)), \
                      self.assertRaisesRegex(ValueError, "no unproven pending attempt"):
                     publish._closed_request_window(
