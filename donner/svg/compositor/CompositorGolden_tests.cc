@@ -694,7 +694,7 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
   }
 }
 
-// A root with opacity and no filter, whose content is costly enough (a clipped child) that its
+// A root with opacity and no filter, whose content is costly enough (a pattern fill) that its
 // mandatory layer is a cached raster rather than a direct draw. This pins the current model: the
 // canvas background stays outside the root's opacity, so the layer keeps that opacity inside its
 // raster and the background corner stays opaque. Browsers disagree on this model; if it changes,
@@ -704,8 +704,12 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorOnCachedRootLayerWithOpacityAndN
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
          style="background-color: #0000ff; opacity: 0.5">
-      <defs><clipPath id="clip"><circle cx="50" cy="50" r="30"/></clipPath></defs>
-      <rect x="20" y="20" width="60" height="60" fill="red" clip-path="url(#clip)"/>
+      <defs>
+        <pattern id="tile" width="10" height="10" patternUnits="userSpaceOnUse">
+          <rect width="10" height="10" fill="red"/>
+        </pattern>
+      </defs>
+      <rect x="20" y="20" width="60" height="60" fill="url(#tile)"/>
     </svg>
   )svg");
 
@@ -766,9 +770,9 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorChangesWithStylesheetClassToggle
     if (promoted) {
       ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
     }
-    for (const Step& step : {Step{"b", "b", Pixel{0, 255, 0, 255}},
-                             Step{"a", "a", Pixel{0, 0, 255, 255}},
-                             Step{"none", "", Pixel{0, 0, 0, 0}}}) {
+    for (const Step& step :
+         {Step{"b", "b", Pixel{0, 255, 0, 255}}, Step{"a", "a", Pixel{0, 0, 255, 255}},
+          Step{"none", "", Pixel{0, 0, 0, 0}}}) {
       SCOPED_TRACE(step.name);
       // Warm the caches with the current class before the toggle.
       compositor.renderFrame(viewport_);
@@ -780,10 +784,9 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorChangesWithStylesheetClassToggle
       EXPECT_EQ(corner.g, step.expected.g) << corner;
       EXPECT_EQ(corner.b, step.expected.b) << corner;
       EXPECT_EQ(corner.a, step.expected.a) << corner;
-      ExpectCompositorMatchesFullRender(
-          compositor, renderer_, viewport_,
-          std::string("compositor_root_background_class_") + (promoted ? "promoted_" : "span_") +
-              step.name);
+      ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                        std::string("compositor_root_background_class_") +
+                                            (promoted ? "promoted_" : "span_") + step.name);
     }
   }
 }
