@@ -451,10 +451,29 @@ private:
     }
   }
 
-  /// Parses a paint attribute \p value for \p property.
+  /// Parses a paint attribute \p value for \p property. Constructing a property registry costs
+  /// more than parsing a typical paint value, so values that cannot reference a CSS variable reuse
+  /// one registry, with its paint properties reset before each parse.
   ParsedPaint parseValuePaint(PaintProperty property, std::string_view value) {
-    ++index_.paintParseRegistries_;
-    return ParseValuePaint(property, value);
+    // A value with a `var()` reference leaves deferred state in the registry beyond the paint
+    // property, so it gets a fresh registry. Every spelling of `var(`, escaped or not, contains
+    // `v`, `V` or a backslash.
+    if (value.find_first_of("vV\\") != std::string_view::npos) {
+      ++index_.paintParseRegistries_;
+      return ParseValuePaint(property, value);
+    }
+    if (!scratch_.has_value()) {
+      ++index_.paintParseRegistries_;
+      scratch_.emplace();
+    }
+    scratch_->registry.fill = scratch_->fill;
+    scratch_->registry.stroke = scratch_->stroke;
+    const ParseResult<bool> parsed =
+        scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
+    if (parsed.hasError() || !parsed.result()) {
+      return ParsedPaint{};
+    }
+    return ReadParsedPaint(scratch_->registry, property);
   }
 
   /// Remember the id named by an unresolved same-document \p reference.
@@ -492,8 +511,16 @@ private:
     }
   }
 
+  /// A registry reused across paint values, with the unset paint properties to restore.
+  struct ScratchRegistry {
+    svg::PropertyRegistry registry;                                    ///< Reused registry.
+    decltype(svg::PropertyRegistry::fill) fill = registry.fill;        ///< Unset `fill`.
+    decltype(svg::PropertyRegistry::stroke) stroke = registry.stroke;  ///< Unset `stroke`.
+  };
+
   PaintServerUsageIndex& index_;
   const svg::SVGDocument& document_;
+  std::optional<ScratchRegistry> scratch_;
   std::vector<PendingReference> pending_;
   std::vector<svg::Reference> pinnedReferences_;
   std::vector<svg::Reference> animationTargets_;
