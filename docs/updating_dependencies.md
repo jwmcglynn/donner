@@ -15,16 +15,16 @@ version comment (`uses: owner/action@<40-char-sha> # vX.Y.Z`), paired with
 `"helpers:pinGitHubActionDigestsToSemver"` in `renovate.json`. That prevents mutable-tag supply
 chain drift while keeping Renovate tracking SemVer releases rather than arbitrary upstream commits.
 
-A few older pins still name a commit: the `git_override` blocks for `bloaty`,
-`imgui` and `glfw` in `MODULE.bazel` and for `stb`, `imgui` and `glfw` in
-`examples/MODULE.bazel`, `woff2` and `bazel_clang_tidy` in `third_party/bazel/non_bcr_deps.bzl`,
-and the Google Fonts files in `third_party/google_fonts/fonts.bzl`. The CMake generator,
-`tools/cmake/gen_cmakelists.py`, also fetches every dependency by commit: googletest,
-nlohmann_json, zlib, rules_cc and pixelmatch-cpp17 by the commit recorded for the release
-`MODULE.bazel` selects, and the generator fails if `MODULE.bazel` moves to another release; absl,
-EnTT and brotli by fixed revisions; and woff2 by the commit `non_bcr_deps.bzl` names. These predate
-this rule; do not copy them, and ask the operator before adding a dependency that has no usable
-release.
+A few older pins still name a commit: the `git_override` blocks for `bloaty` and `imgui` in
+`MODULE.bazel` and for `stb` and `imgui` in `examples/MODULE.bazel`, `bazel_clang_tidy` in
+`third_party/bazel/non_bcr_deps.bzl`, and the Google Fonts files in
+`third_party/google_fonts/fonts.bzl`. The CMake generator, `tools/cmake/gen_cmakelists.py`, also
+fetches every dependency by commit: googletest, nlohmann_json, zlib, rules_cc and pixelmatch-cpp17
+by the commit recorded for the release `MODULE.bazel` selects, and the generator fails if
+`MODULE.bazel` moves to another release; absl, EnTT and brotli by fixed revisions; and woff2 by the
+commit of the release tag that `non_bcr_deps.bzl` fetches, and the generator fails if
+`non_bcr_deps.bzl` moves to another release. These predate this rule; do not copy them, and ask the
+operator before adding a dependency that has no usable release.
 
 ## clang-format
 

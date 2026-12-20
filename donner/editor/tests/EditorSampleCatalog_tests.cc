@@ -35,6 +35,16 @@ TEST(EditorSampleCatalog, HasStableUniqueAsciiIdsInDisplayOrder) {
   }
 }
 
+TEST(EditorSampleCatalog, PreviewWorkClassKeepsFilteredSplashesOutOfTheFirstGpuSlot) {
+  for (const EditorSample& sample : GetEditorSampleCatalog()) {
+    const bool filteredSplash = sample.id == "donner-splash" || sample.id == "geode-splash";
+    EXPECT_THAT(sample.previewWork,
+                testing::Eq(filteredSplash ? EditorSamplePreviewWork::FilterHeavy
+                                           : EditorSamplePreviewWork::Ordinary))
+        << sample.id;
+  }
+}
+
 TEST(EditorSampleCatalog, EntriesHaveTitlesAndSources) {
   for (const EditorSample& sample : GetEditorSampleCatalog()) {
     EXPECT_FALSE(sample.id.empty());

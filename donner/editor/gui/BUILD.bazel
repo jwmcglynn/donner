@@ -15,6 +15,8 @@ load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_tes
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["UiTextureRegistration.cc"])
+
 no_rust_dependency_audit_test(
     name = "native_editor_no_wgpu_archive_audit_test",
     required = ["//donner/editor:editor_impl"],

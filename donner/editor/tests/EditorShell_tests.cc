@@ -27,6 +27,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <ostream>
 #include <set>
 #include <string>
 #include <string_view>
@@ -61,6 +62,8 @@
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #ifdef DONNER_EDITOR_WGPU
+#include "donner/editor/gui/ImGuiRuntimeRenderer.h"
+#include "donner/editor/gui/UiTextureRegistry.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #endif
@@ -68,6 +71,37 @@
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::editor {
+
+void PrintTo(SampleThumbnailRenderOutcome outcome, std::ostream* os) {
+  switch (outcome) {
+    case SampleThumbnailRenderOutcome::Rendered: *os << "Rendered"; return;
+    case SampleThumbnailRenderOutcome::FontsPending: *os << "FontsPending"; return;
+    case SampleThumbnailRenderOutcome::ResourceLimit: *os << "ResourceLimit"; return;
+    case SampleThumbnailRenderOutcome::Cancelled: *os << "Cancelled"; return;
+    case SampleThumbnailRenderOutcome::ParseError: *os << "ParseError"; return;
+    case SampleThumbnailRenderOutcome::RenderError: *os << "RenderError"; return;
+    case SampleThumbnailRenderOutcome::RendererUnavailable: *os << "RendererUnavailable"; return;
+  }
+}
+
+void PrintTo(const SampleThumbnailRenderStats& stats, std::ostream* os) {
+  *os << "SampleThumbnailRenderStats{readbackCount=" << stats.readbackCount
+      << ", requested=" << stats.requested << ", started=" << stats.started
+      << ", completed=" << stats.completed << ", rendered=" << stats.rendered
+      << ", cancelled=" << stats.cancelled
+      << ", offscreenRendererCreations=" << stats.offscreenRendererCreations
+      << ", offscreenRendererConstructionStarts=" << stats.offscreenRendererConstructionStarts
+      << ", offscreenRendererConstructionBlocked=" << stats.offscreenRendererConstructionBlocked
+      << ", foregroundHandoffWaits=" << stats.foregroundHandoffWaits
+      << ", firstAttemptCompleted=" << stats.firstAttemptCompleted << ", pending=" << stats.pending
+      << ", active=" << stats.active << ", resultReady=" << stats.resultReady
+      << ", lastStageTimings={offscreenAcquireMs=" << stats.lastStageTimings.offscreenAcquireMs
+      << ", parseMs=" << stats.lastStageTimings.parseMs
+      << ", prepareMs=" << stats.lastStageTimings.prepareMs
+      << ", drawMs=" << stats.lastStageTimings.drawMs
+      << ", snapshotMs=" << stats.lastStageTimings.snapshotMs
+      << ", cancelLatencyMs=" << stats.lastStageTimings.cancelLatencyMs << "}}";
+}
 
 TEST(EditorShellFocusProjectionTest, SelectedOnlyReplicasDropOldHoleAndKeepOwnScale) {
   const std::array<std::optional<Box2d>, 2> stationary{std::nullopt, std::nullopt};
@@ -1096,12 +1130,12 @@ public:
     return shell.pendingFontPreviews_.size();
   }
 
-  static void PumpPickerPreviews(EditorShell& shell) {
+  static void PumpPickerPreviews(gui::EditorWindow& window, EditorShell& shell) {
+    window.pollIdleGpu();
     shell.prepareFrame();
-    shell.updateVisiblePreviewTasks();
-    shell.adoptCatalogFontResources();
-    shell.advanceVisiblePreviews();
-    shell.renderCoordinator_.renderWorker().runIdleWork(std::chrono::milliseconds(4));
+    window.beginFrame();
+    shell.runFrame();
+    window.endFrame();
   }
 
   static void AdvanceVisiblePreviews(EditorShell& shell) { shell.advanceVisiblePreviews(); }
@@ -1112,6 +1146,39 @@ public:
 
   static std::size_t RequestedAuxiliaryPreviewCount(const EditorShell& shell) {
     return shell.renderCoordinator_.renderWorker().sampleThumbnailRenderStats().requested;
+  }
+
+  static SampleThumbnailRenderStats SampleThumbnailStats(const EditorShell& shell) {
+    return shell.renderCoordinator_.renderWorker().sampleThumbnailRenderStats();
+  }
+
+  static const std::vector<bool>& SampleThumbnailRegistrationsPending(const EditorShell& shell) {
+    return shell.sampleThumbnailRegistrationPending_;
+  }
+
+  static const std::vector<bool>& SampleThumbnailRegistrationsFailed(const EditorShell& shell) {
+    return shell.sampleThumbnailRegistrationFailed_;
+  }
+
+  static std::optional<std::uint64_t> SampleThumbnailPresentationAdmission(
+      const EditorShell& shell) {
+    return shell.sampleThumbnailPresentationAdmission_;
+  }
+
+  static void BeginSampleThumbnailResult(EditorShell& shell, std::size_t index) {
+    shell.initializeSampleThumbnailSlots(GetEditorSampleCatalog().size());
+    shell.showSamplePicker_ = true;
+    shell.visibleSamplePreviewIndices_.insert(index);
+    shell.sampleThumbnailInFlightIndex_ = index;
+  }
+
+  static void HandleSampleThumbnailResult(EditorShell& shell, SampleThumbnailRenderResult result) {
+    result.taskGeneration = shell.previewTaskGeneration_;
+    shell.handleAuxiliaryPreviewResult(std::move(result));
+  }
+
+  static bool SampleThumbnailLaneDrained(const EditorShell& shell) {
+    return shell.sampleThumbnailLaneDrained(SampleThumbnailRenderStats{});
   }
 
   static std::size_t LayerThumbnailRefreshCount(const EditorShell& shell) {
@@ -1257,6 +1324,10 @@ public:
     shell.showSamplePicker_ = visible;
   }
 
+  static void CaptureSampleThumbnailPixelsForTesting(EditorShell& shell) {
+    shell.captureSampleThumbnailPixelsForTesting_ = true;
+  }
+
   static bool ShowSamplePicker(const EditorShell& shell) { return shell.showSamplePicker_; }
 
   static std::size_t SampleThumbnailCursor(const EditorShell& shell) {
@@ -1272,17 +1343,16 @@ public:
   }
 
   static std::size_t SampleThumbnailGeneratedCount(const EditorShell& shell) {
-    std::size_t count = 0;
-    for (const auto& bitmap : shell.sampleThumbnailBitmaps_) {
-      if (bitmap.has_value()) {
-        ++count;
-      }
-    }
-    return count;
+    return static_cast<std::size_t>(std::ranges::count(shell.sampleThumbnailReady_, true));
   }
 
-  static const std::optional<svg::RendererBitmap>& SampleThumbnailBitmap(const EditorShell& shell,
-                                                                         std::size_t index) {
+  static SamplePickerThumbnail SampleThumbnailForCard(EditorShell& shell, std::size_t index) {
+    bool registrationAvailable = true;
+    return shell.sampleThumbnailForCard(index, registrationAvailable);
+  }
+
+  static std::optional<svg::RendererBitmap> SampleThumbnailBitmap(const EditorShell& shell,
+                                                                  std::size_t index) {
     return shell.sampleThumbnailBitmaps_.at(index);
   }
 
@@ -2228,6 +2298,9 @@ public:
   }
 
   static GlTextureCache& ThumbnailTextures(EditorShell& shell) { return shell.thumbnailTextures_; }
+  static GlTextureCache& SampleThumbnailTextures(EditorShell& shell) {
+    return shell.sampleThumbnailTextures_;
+  }
 
   static std::shared_ptr<const svg::RendererTextureSnapshot> RenderProbeThumbnail(
       EditorShell& shell) {
@@ -3516,6 +3589,34 @@ TEST(EditorShellTest, FramesRetireReplacedLayerThumbnailSnapshots) {
   EXPECT_TRUE(retired.expired()) << "Normal editor frames must retire old layer thumbnails";
 }
 
+TEST(EditorShellTest, FramesRetireReplacedSampleThumbnailSnapshots) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& cache = EditorShellTestAccess::SampleThumbnailTextures(shell);
+  constexpr std::uint64_t kProbeKey = std::numeric_limits<std::uint64_t>::max();
+  std::weak_ptr<const svg::RendererTextureSnapshot> retired;
+  {
+    const auto first = EditorShellTestAccess::RenderProbeThumbnail(shell);
+    const auto second = EditorShellTestAccess::RenderProbeThumbnail(shell);
+    ASSERT_THAT(first, testing::NotNull());
+    ASSERT_THAT(second, testing::NotNull());
+    ASSERT_THAT(cache.retainThumbnailTextureSnapshot(kProbeKey, first).contentAccepted,
+                testing::IsTrue());
+    ASSERT_THAT(cache.retainThumbnailTextureSnapshot(kProbeKey, second).contentAccepted,
+                testing::IsTrue());
+    retired = first;
+  }
+  ASSERT_THAT(retired.expired(), testing::IsFalse());
+  for (int frame = 0; frame < 3; ++frame) {
+    RunShellFrame(window, shell);
+    EXPECT_THAT(retired.expired(), testing::IsFalse());
+  }
+  RunShellFrame(window, shell);
+  EXPECT_THAT(retired.expired(), testing::IsTrue());
+}
+
 TEST(EditorShellTest, AlphaMaskModeIsPartOfSnapshotRegistrationIdentity) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
@@ -3704,6 +3805,53 @@ TEST(EditorShellTest, SettledEmptyDocumentDoesNotBlockFontPreviews) {
   EditorShellTestAccess::RequestFontPreviews(shell, {"Bebas Neue"});
   EditorShellTestAccess::AdvanceFontPreviewGeneration(shell);
   EXPECT_GT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell), requestedBefore);
+}
+
+TEST(EditorShellTest, InputFramesLeaveActiveFontPreviewRunning) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+  RunShellFrame(window, shell);
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(2));
+  EditorShellTestAccess::PrepareSingleFontPreviewRequest(shell, "Bebas Neue");
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  const bool started = tests::WaitUntil([&] { return worker.sampleThumbnailRenderStats().active; });
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
+  ASSERT_THAT(started, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
+  const std::uint64_t cancelledBefore = worker.sampleThumbnailRenderStats().cancelled;
+
+  // Only the preview step runs inside the input frame, so no foreground render can preempt the
+  // preview and stand in for the guard.
+  ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+  window.beginFrame();
+  ASSERT_THAT(window.inputEventsConsumedThisFrame(), testing::IsTrue());
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  window.endFrame();
+
+  const bool finished =
+      tests::WaitUntil([&] { return !worker.sampleThumbnailRenderStats().active; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  EXPECT_THAT(worker.sampleThumbnailRenderStats(),
+              testing::Field("cancelled", &SampleThumbnailRenderStats::cancelled, cancelledBefore))
+      << "the sample picker's input guard must not reach format-bar font previews";
+  FormatBarFontPreview preview;
+  for (const tests::HangGuard guard; guard.active() && !preview.available();) {
+    EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+    preview = EditorShellTestAccess::FontPreviewForFamily(shell, "Bebas Neue");
+    if (!preview.available()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+  EXPECT_THAT(preview.available(), testing::IsTrue());
 }
 
 TEST(EditorShellTest, SidebarPresentationWakeTracksOnlyRenderableRasterDemand) {
@@ -11069,6 +11217,7 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
 
   // INVARIANT: Submitting the first picker frame alone must not rasterize previews. Startup
   // must show the carousel before sample raster work can delay it.
+  EditorShellTestAccess::CaptureSampleThumbnailPixelsForTesting(shell);
   EditorShellTestAccess::SetShowSamplePicker(shell, true);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), 0u);
 
@@ -11095,17 +11244,29 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
 
   std::size_t previousGeneratedCount = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
   ASSERT_LE(previousGeneratedCount, 1u);
-  ASSERT_TRUE(tests::WaitUntil([&] {
-    EditorShellTestAccess::PumpPickerPreviews(shell);
+  const bool allGenerated = tests::WaitUntil([&] {
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
     const auto count = EditorShellTestAccess::SampleThumbnailGeneratedCount(shell);
     EXPECT_LE(count, previousGeneratedCount + 1u)
         << "Only one bounded worker slot may publish a thumbnail at a time";
     previousGeneratedCount = count;
     return count == sampleCount;
-  })) << "Generated "
-      << previousGeneratedCount << " of " << sampleCount << " previews";
+  });
+  const SampleThumbnailRenderStats thumbnailStats =
+      EditorShellTestAccess::SampleThumbnailStats(shell);
+  ASSERT_THAT(allGenerated, testing::IsTrue())
+      << "Generated " << previousGeneratedCount << " of " << sampleCount
+      << " previews; stats=" << testing::PrintToString(thumbnailStats)
+      << ", admission=" << window.presentationAdmissionSequence()
+      << ", completedAdmission=" << window.completedPresentationAdmissionSequence()
+      << ", previewAdmission="
+      << testing::PrintToString(EditorShellTestAccess::SampleThumbnailPresentationAdmission(shell))
+      << ", registrationsPending="
+      << testing::PrintToString(EditorShellTestAccess::SampleThumbnailRegistrationsPending(shell))
+      << ", registrationsFailed="
+      << testing::PrintToString(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell));
 
-  EXPECT_TRUE(EditorShellTestAccess::ShowSamplePicker(shell));
+  EXPECT_THAT(EditorShellTestAccess::ShowSamplePicker(shell), testing::IsTrue());
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailSlotCount(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), sampleCount);
@@ -11113,15 +11274,21 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   // INVARIANT: Count differences at the identity threshold. Every pair must differ visibly.
   auto signalParams = tests::PixelmatchIdentityParams();
   signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
+  std::vector<svg::RendererBitmap> capturedThumbnails;
+  capturedThumbnails.reserve(sampleCount);
   for (std::size_t index = 0; index < sampleCount; ++index) {
-    const auto& bitmap = EditorShellTestAccess::SampleThumbnailBitmap(shell, index);
-    ASSERT_TRUE(bitmap.has_value()) << "Missing catalog thumbnail at index " << index;
-    ASSERT_FALSE(bitmap->empty()) << "Empty catalog thumbnail at index " << index;
+    std::optional<svg::RendererBitmap> bitmap =
+        EditorShellTestAccess::SampleThumbnailBitmap(shell, index);
+    ASSERT_THAT(bitmap, testing::Optional(testing::_))
+        << "Missing catalog thumbnail at index " << index;
+    ASSERT_THAT(bitmap->empty(), testing::IsFalse())
+        << "Empty catalog thumbnail at index " << index;
+    capturedThumbnails.push_back(std::move(*bitmap));
     for (std::size_t other = 0; other < index; ++other) {
-      const auto& prior = *EditorShellTestAccess::SampleThumbnailBitmap(shell, other);
       int changedPixels = -1;
-      tests::CompareBitmapToBitmap(*bitmap, prior, std::format("picker_{}_{}", index, other),
-                                   signalParams, &changedPixels);
+      tests::CompareBitmapToBitmap(capturedThumbnails.back(), capturedThumbnails[other],
+                                   std::format("picker_{}_{}", index, other), signalParams,
+                                   &changedPixels);
       EXPECT_GT(changedPixels, 0) << "Samples " << index << " and " << other
                                   << " reused the same preview pixels";
     }
@@ -11133,6 +11300,304 @@ TEST(EditorShellTest, SamplePickerAppearsBeforeGeneratingThumbnailsAcrossFrames)
   window.endFrame();
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailCursor(shell), sampleCount);
   EXPECT_EQ(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), sampleCount);
+}
+
+TEST(EditorShellTest, TerminalSampleThumbnailFailuresSettleTheVisibleCard) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+
+  for (const SampleThumbnailRenderOutcome outcome :
+       {SampleThumbnailRenderOutcome::ParseError,
+        SampleThumbnailRenderOutcome::RendererUnavailable}) {
+    SCOPED_TRACE(testing::PrintToString(outcome));
+    EditorShell shell(window, OptionsWithSource(kInitialSvg));
+    ASSERT_THAT(shell.valid(), testing::IsTrue());
+    EditorShellTestAccess::BeginSampleThumbnailResult(shell, 0u);
+    EditorShellTestAccess::HandleSampleThumbnailResult(
+        shell, SampleThumbnailRenderResult{
+                   .kind = AuxiliaryPreviewKind::Sample, .key = 0u, .outcome = outcome});
+
+    EXPECT_THAT(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell),
+                testing::ElementsAre(true, false, false, false, false, false));
+    EXPECT_THAT(EditorShellTestAccess::SampleThumbnailLaneDrained(shell), testing::IsTrue());
+  }
+}
+
+#ifdef DONNER_EDITOR_WGPU
+TEST(EditorShellTest, SampleThumbnailRecoveryRegistersOneCardPerFrame) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+
+  std::shared_ptr<const svg::RendererTextureSnapshot> snapshot =
+      EditorShellTestAccess::RenderProbeThumbnail(shell);
+  ASSERT_THAT(snapshot, testing::NotNull());
+  ImGuiRuntimeRenderer* original = CurrentImGuiRuntimeRenderer();
+  ASSERT_THAT(original, testing::NotNull());
+  struct RestoreUiRenderer {
+    ImGuiRuntimeRenderer* original;
+    ~RestoreUiRenderer() { original->install(); }
+  } restore{original};
+
+  original->uninstall();
+  for (const std::size_t index : {0u, 1u}) {
+    EditorShellTestAccess::BeginSampleThumbnailResult(shell, index);
+    EditorShellTestAccess::HandleSampleThumbnailResult(
+        shell, SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::Sample,
+                                           .key = index,
+                                           .outcome = SampleThumbnailRenderOutcome::Rendered,
+                                           .textureSnapshot = snapshot});
+    const SamplePickerThumbnail refused =
+        EditorShellTestAccess::SampleThumbnailForCard(shell, index);
+    EXPECT_THAT(refused.texture, testing::Eq(ImTextureID{0}));
+  }
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell),
+              testing::ElementsAre(true, true, false, false, false, false));
+
+  original->install();
+  window.beginFrame();
+  shell.runFrame();
+  window.endFrame();
+
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), testing::Eq(1u))
+      << "one picker frame may bind only one newly recovered card";
+}
+
+TEST(EditorShellTest, SampleThumbnailRegistrationRecoversAcrossUiRendererGenerations) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+
+  std::shared_ptr<const svg::RendererTextureSnapshot> snapshot =
+      EditorShellTestAccess::RenderProbeThumbnail(shell);
+  ASSERT_THAT(snapshot, testing::NotNull());
+  ImGuiRuntimeRenderer* original = CurrentImGuiRuntimeRenderer();
+  ASSERT_THAT(original, testing::NotNull());
+  struct RestoreUiRenderer {
+    ImGuiRuntimeRenderer* original;
+    ~RestoreUiRenderer() {
+      if (ImGuiRuntimeRenderer* current = CurrentImGuiRuntimeRenderer();
+          current != nullptr && current != original) {
+        current->uninstall();
+      }
+      original->install();
+    }
+  } restore{original};
+
+  EditorShellTestAccess::BeginSampleThumbnailResult(shell, 0u);
+  EditorShellTestAccess::HandleSampleThumbnailResult(
+      shell, SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::Sample,
+                                         .key = 0u,
+                                         .outcome = SampleThumbnailRenderOutcome::Rendered,
+                                         .textureSnapshot = snapshot});
+
+  original->uninstall();
+  const SamplePickerThumbnail refused = EditorShellTestAccess::SampleThumbnailForCard(shell, 0u);
+  EXPECT_THAT(refused.texture, testing::Eq(ImTextureID{0}));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell),
+              testing::ElementsAre(true, false, false, false, false, false));
+  const SamplePickerThumbnail repeated = EditorShellTestAccess::SampleThumbnailForCard(shell, 0u);
+  EXPECT_THAT(repeated.texture, testing::Eq(ImTextureID{0}));
+
+  original->install();
+  const SamplePickerThumbnail recovered = EditorShellTestAccess::SampleThumbnailForCard(shell, 0u);
+  ASSERT_THAT(recovered.texture, testing::Ne(ImTextureID{0}));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell),
+              testing::Each(false));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell), testing::Eq(1u));
+  EXPECT_THAT(
+      original->registry().lookup(UiTextureId::FromImTextureId(recovered.texture)).hasResult(),
+      testing::IsTrue());
+
+  window.beginFrame();
+  ImGui::GetForegroundDrawList()->AddImage(recovered.texture, ImVec2(8.0f, 8.0f),
+                                           ImVec2(24.0f, 24.0f));
+  window.endFrame();
+  const std::size_t retainedBeforeReplacement = original->retainedTextureBackingCountForTest();
+
+  original->uninstall();
+  auto replacementRegistry = std::make_unique<UiTextureRegistry>(original->device());
+  auto created = ImGuiRuntimeRenderer::Create(original->device(), *replacementRegistry,
+                                              gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(created.hasError(), testing::IsFalse());
+  std::unique_ptr<ImGuiRuntimeRenderer> replacement = std::move(created).result();
+  replacement->install();
+  const SamplePickerThumbnail replaced = EditorShellTestAccess::SampleThumbnailForCard(shell, 0u);
+  ASSERT_THAT(replaced.texture, testing::Ne(ImTextureID{0}));
+  EXPECT_THAT(
+      replacementRegistry->lookup(UiTextureId::FromImTextureId(replaced.texture)).hasResult(),
+      testing::IsTrue());
+  EXPECT_THAT(original->retainedTextureBackingCountForTest(),
+              testing::Eq(retainedBeforeReplacement + 1u))
+      << "the captured renderer must own the retired backing after replacement";
+  const std::size_t registrations = replacementRegistry->liveCount();
+  const SamplePickerThumbnail retained = EditorShellTestAccess::SampleThumbnailForCard(shell, 0u);
+  EXPECT_THAT(retained.texture, testing::Eq(replaced.texture));
+  EXPECT_THAT(replacementRegistry->liveCount(), testing::Eq(registrations));
+}
+#endif
+
+TEST(EditorShellTest, CancelledSampleThumbnailRemainsEligibleForRetry) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::BeginSampleThumbnailResult(shell, 0u);
+  EditorShellTestAccess::HandleSampleThumbnailResult(
+      shell, SampleThumbnailRenderResult{.kind = AuxiliaryPreviewKind::Sample,
+                                         .key = 0u,
+                                         .outcome = SampleThumbnailRenderOutcome::Cancelled});
+
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailRegistrationsFailed(shell),
+              testing::Each(false));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailLaneDrained(shell), testing::IsFalse());
+}
+
+TEST(EditorShellTest, InputFramesAdmitNoSamplePreview) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker input admission test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  RunShellFrame(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::VisibleSamplePreviewCount(shell),
+              testing::Eq(GetEditorSampleCatalog().size()));
+
+  // INVARIANT: A frame that consumes input submits no preview, so a press cannot queue background
+  // GPU work ahead of the document it opens. The worker's own request counter is the evidence.
+  for (int frame = 0; frame < 64; ++frame) {
+    ImGui::GetIO().AddMousePosEvent(2.0f + static_cast<float>(frame % 2), 2.0f);
+    ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    const SampleThumbnailRenderStats stats = EditorShellTestAccess::SampleThumbnailStats(shell);
+    ASSERT_THAT(stats.requested, testing::Eq(0u))
+        << "input frame " << frame
+        << " submitted a preview; stats=" << testing::PrintToString(stats);
+  }
+
+  const SampleThumbnailRenderStats idleStats = EditorShellTestAccess::SampleThumbnailStats(shell);
+  ASSERT_THAT(idleStats,
+              testing::AllOf(
+                  testing::Field("active", &SampleThumbnailRenderStats::active, false),
+                  testing::Field("pending", &SampleThumbnailRenderStats::pending, false),
+                  testing::Field("resultReady", &SampleThumbnailRenderStats::resultReady, false)));
+  ASSERT_THAT(EditorShellTestAccess::SampleThumbnailPresentationAdmission(shell),
+              testing::Eq(std::nullopt));
+  ASSERT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::_))
+      << "the last input frame deferred visible previews with no other preview wake outstanding";
+
+  // Model the demand-driven loop by treating a requested idle timer as due and otherwise
+  // requiring a new wake before drawing another frame.
+  std::uint64_t consumedWake = window.wakeEventLoopRequestSerialForTesting();
+  const bool settledWithoutInput = tests::WaitUntil([&] {
+    window.pollIdleGpu();
+    const std::uint64_t wake = window.wakeEventLoopRequestSerialForTesting();
+    if (wake != consumedWake || shell.nextIdleWakeSeconds().has_value()) {
+      consumedWake = wake;
+      shell.prepareFrame();
+      RunShellFrame(window, shell);
+    }
+    return EditorShellTestAccess::SampleThumbnailLaneDrained(shell);
+  });
+  ASSERT_THAT(settledWithoutInput, testing::IsTrue())
+      << "preview stats="
+      << testing::PrintToString(EditorShellTestAccess::SampleThumbnailStats(shell));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell),
+              testing::Eq(GetEditorSampleCatalog().size()));
+}
+
+TEST(EditorShellTest, CompletedPreviewHoldsAdmissionUntilItsCardRegisters) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker completed preview admission test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  const bool submitted = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return worker.sampleThumbnailRenderStats().requested > 0u;
+  });
+  ASSERT_THAT(submitted, testing::IsTrue());
+  const bool finished =
+      tests::WaitUntil([&] { return worker.sampleThumbnailRenderStats().resultReady; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  ASSERT_THAT(
+      worker.sampleThumbnailRenderStats(),
+      testing::AllOf(testing::Field("requested", &SampleThumbnailRenderStats::requested, 1u),
+                     testing::Field("rendered", &SampleThumbnailRenderStats::rendered, 1u)));
+
+  // The result is consumed after this frame's cards were drawn, so its card is not registered yet.
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  EXPECT_THAT(worker.sampleThumbnailRenderStats(),
+              testing::Field("requested", &SampleThumbnailRenderStats::requested, 1u))
+      << "a finished preview must reach its card before the next preview is submitted";
+
+  // Once frames register the card and its presentation completes, the next preview is admitted.
+  const bool admittedNext = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return worker.sampleThumbnailRenderStats().requested >= 2u;
+  });
+  EXPECT_THAT(admittedNext, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
+}
+
+TEST(EditorShellTest, InputFramesLeaveActiveSamplePreviewRunning) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker active preview input test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(2));
+  const bool started = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return worker.sampleThumbnailRenderStats().active;
+  });
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
+  ASSERT_THAT(started, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
+  const std::uint64_t cancelledBefore = worker.sampleThumbnailRenderStats().cancelled;
+
+  ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+  ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+  shell.prepareFrame();
+  RunShellFrame(window, shell);
+
+  const bool finished =
+      tests::WaitUntil([&] { return !worker.sampleThumbnailRenderStats().active; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  const SampleThumbnailRenderStats stats = worker.sampleThumbnailRenderStats();
+  EXPECT_THAT(
+      stats,
+      testing::AllOf(
+          testing::Field("cancelled", &SampleThumbnailRenderStats::cancelled, cancelledBefore),
+          testing::Field("resultReady", &SampleThumbnailRenderStats::resultReady, true)))
+      << "pointer motion must not cancel a preview that is already on the worker";
 }
 
 TEST(EditorShellTest, GeodeSplashSampleClickPublishesFirstDocumentFrame) {

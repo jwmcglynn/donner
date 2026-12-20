@@ -4,6 +4,9 @@ import { expect, type Page } from "@playwright/test";
 interface SampleThumbnailLaneStats {
   completed?: number;
   ready?: number;
+  visible?: number;
+  registrationPending?: number;
+  registrationFailed?: number;
   active?: boolean;
   pending?: boolean;
   resultReady?: boolean;
@@ -74,7 +77,9 @@ export async function expectSampleThumbnailsToSettle(
           const worker = state.__donnerWorkerStats;
           return {
             settled: !!stats && stats.drained === true && (stats.completed ?? 0) > 0
-              && (stats.ready ?? 0) > 0 && !stats.active && !stats.pending && !stats.resultReady,
+              && (stats.visible ?? 0) > 0 && stats.ready === stats.visible
+              && stats.registrationPending === 0 && stats.registrationFailed === 0
+              && !stats.active && !stats.pending && !stats.resultReady,
             sampleThumbnail: stats ?? null,
             worker: {
               completedResults: worker?.completedResults ?? 0,

@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include <cstdint>
+#include <ostream>
 #include <span>
 #include <string_view>
 
@@ -19,6 +21,15 @@ struct EditorSampleSource {
   bool request() const;
 };
 
+/// Relative GPU work expected for the card's first preview submission.
+enum class EditorSamplePreviewWork : std::uint8_t {
+  Ordinary,     ///< Preview that renders without filter effects.
+  FilterHeavy,  ///< Preview whose filters make its first submission expensive; admitted last.
+};
+
+/// Writes the enumerator name, for test diagnostics.
+std::ostream& operator<<(std::ostream& os, EditorSamplePreviewWork work);
+
 /// One built-in SVG document that can be loaded by editor UI surfaces.
 ///
 /// The application resource session owns backing bytes. Keep it alive while consuming sources.
@@ -26,6 +37,8 @@ struct EditorSample {
   std::string_view id;        ///< Stable ASCII identifier used by UI state and commands.
   std::string_view title;     ///< Human-readable sample-picker label.
   EditorSampleSource source;  ///< Deferred complete SVG document source.
+  EditorSamplePreviewWork previewWork =
+      EditorSamplePreviewWork::Ordinary;  ///< Immutable admission class for its preview.
 };
 
 /// Return the bounded, ordered set of built-in editor samples.

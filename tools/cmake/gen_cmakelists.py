@@ -325,6 +325,25 @@ _HARDCODED_FETCHCONTENT = {
 }
 
 
+# Bazel fetches WOFF2 as a release tag's source archive (third_party/bazel/non_bcr_deps.bzl);
+# CMake clones the commit that tag names, so the patch step runs in the decoder's own checkout.
+_WOFF2_RELEASE = ("v1.0.3", "4edca8e204ce91eb79a0d4064a3801c075bb971e")
+_WOFF2_ARCHIVE = re.compile(
+    r'http_archive\(\s*name\s*=\s*"woff2",[^)]*?'
+    r'urls\s*=\s*\["https://github\.com/google/woff2/archive/refs/tags/([^"/]+)\.tar\.gz"\]',
+    re.DOTALL,
+)
+
+
+def woff2_fetchcontent_commit(non_bcr_deps: str) -> str:
+    """Return the commit CMake clones for WOFF2, failing if Bazel fetches another release."""
+    match = _WOFF2_ARCHIVE.search(non_bcr_deps)
+    release = match.group(1) if match else None
+    if release != _WOFF2_RELEASE[0]:
+        raise RuntimeError(f"CMake commit pin for woff2 must be updated with {release}")
+    return _WOFF2_RELEASE[1]
+
+
 def _normalize_version(version: str, use_v_prefix: bool) -> str:
     """Normalize a MODULE.bazel version to a git tag.
 
@@ -1228,8 +1247,9 @@ def generate_root(output_dir: Path = Path(".")) -> None:
 
         f.write("# woff2 font decoding\n")
         f.write("set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING \"\" FORCE)\n")
-        module_versions = extract_versions_from_module_bazel()
-        woff2_commit = module_versions.get("woff2", "1f184d05566b3e25827a1f8e68eb82b9ccf54f3b")
+        woff2_commit = woff2_fetchcontent_commit(
+            (_find_module_bazel().parent / "third_party" / "bazel" / "non_bcr_deps.bzl").read_text()
+        )
         f.write(
             "FetchContent_Declare(woff2\n"
             "  GIT_REPOSITORY https://github.com/google/woff2.git\n"

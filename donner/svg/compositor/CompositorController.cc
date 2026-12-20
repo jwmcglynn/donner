@@ -1245,6 +1245,7 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     Entity entity, InteractionHint interactionKind) {
   Registry& registry = document().registry();
   noteActiveDragPromote(entity, interactionKind);
+  endOwningTilesDragUnlessContinuedBy(entity, interactionKind);
   if (const auto refusal = validatePromotionTarget(registry, entity)) {
     return *refusal;
   }
@@ -2575,6 +2576,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // Interaction promotes arrive between frames; more than one active-drag entity means a
   // multi-selection drag.
   const bool singleActiveDragThisFrame = activeDragPromotesSinceFrame_.size() <= 1;
+  owningTilesDragHeldThisFrame_ = activeDragPromotesContinueOwningTilesDrag();
   activeDragPromotesSinceFrame_.clear();
   const auto elapsedMsSince = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -4364,6 +4366,23 @@ void CompositorController::noteRefusedPromotion(Entity entity, const PromoteResu
     endMaskedChildDrag();
     owningTilesDragTarget_ = entity;
   }
+}
+
+void CompositorController::endOwningTilesDragUnlessContinuedBy(Entity entity,
+                                                               InteractionHint interactionKind) {
+  // Some refusals return before the request is classified, so the drag must end here. A request
+  // for the target ends it unless it is another active drag; a request for another entity ends it
+  // only when that is an active drag, since a selection may be promoted alongside the drag.
+  const bool forTarget = owningTilesDragTarget_ == entity;
+  const bool activeDrag = interactionKind == InteractionHint::ActiveDrag;
+  if (owningTilesDragTarget_ != entt::null && forTarget != activeDrag) {
+    endMaskedChildDrag();
+  }
+}
+
+bool CompositorController::activeDragPromotesContinueOwningTilesDrag() const {
+  return owningTilesDragTarget_ != entt::null && activeDragPromotesSinceFrame_.size() == 1u &&
+         activeDragPromotesSinceFrame_.front() == owningTilesDragTarget_;
 }
 
 void CompositorController::endOwningTilesDragOf(Entity entity) {

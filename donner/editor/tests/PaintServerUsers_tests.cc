@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -170,6 +172,89 @@ TEST_F(PaintServerUsersTest, PinsGradientsNamedOutsideOneElement) {
   EXPECT_TRUE(index.pinned(element("inlineVariable")));
   EXPECT_TRUE(index.pinned(element("animated")));
   EXPECT_FALSE(index.pinned(element("plain")));
+}
+
+// Every user of a shared gradient adds an entry under the same key, so a reference table that
+// scans the entries for a key makes indexing quadratic in the number of users. Quadrupling the
+// users must not raise the entries examined per user.
+TEST_F(PaintServerUsersTest, ReferenceTableWorkPerUserDoesNotGrowWithSharedUsers) {
+  constexpr double kMaximumProbesPerUser = 8;
+  for (const int userCount : {500, 2000}) {
+    SCOPED_TRACE(::testing::Message() << userCount << " users");
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/>)svg";
+    for (int i = 0; i < userCount; ++i) {
+      source += R"svg(<rect width="1" height="1" fill="url(#g)"/>)svg";
+    }
+    load(source + "</svg>");
+
+    const PaintServerUsageIndex index(app_.document().document());
+    const std::uint64_t probes = index.referenceKeyProbesForTesting();
+    ASSERT_TRUE(index.complete());
+    EXPECT_EQ(index.directUsersOf(element("g")).size(), static_cast<std::size_t>(userCount));
+    EXPECT_LE(static_cast<double>(probes) / userCount, kMaximumProbesPerUser);
+  }
+}
+
+// Constructing a property registry costs more than parsing a typical paint value, so indexing
+// must not construct one for every element with a paint attribute.
+TEST_F(PaintServerUsersTest, IndexingPaintAttributesDoesNotConstructARegistryPerElement) {
+  constexpr std::uint64_t kMaximumRegistries = 2;
+  for (const int userCount : {500, 2000}) {
+    SCOPED_TRACE(::testing::Message() << userCount << " users");
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/>)svg";
+    for (int i = 0; i < userCount; ++i) {
+      source += R"svg(<rect width="1" height="1" fill="url(#g)" stroke="none"/>)svg";
+    }
+    load(source + "</svg>");
+
+    const PaintServerUsageIndex index(app_.document().document());
+    EXPECT_LE(index.paintParseRegistriesForTesting(), kMaximumRegistries);
+    EXPECT_EQ(index.directUsersOf(element("g")).size(), static_cast<std::size_t>(userCount));
+  }
+}
+
+// Paint attribute values are parsed one after another, so each must be read on its own: an
+// invalid or keyword value must not report the paint of an earlier element.
+TEST_F(PaintServerUsersTest, EachPaintAttributeIsParsedIndependently) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <linearGradient id="g"/>
+    <linearGradient id="h"/>
+    <rect id="first" width="5" height="5" fill="url(#g)" stroke="url(#h)"/>
+    <rect id="invalid" width="5" height="5" fill="url(#" stroke="bogus"/>
+    <rect id="inherit" width="5" height="5" fill="inherit" stroke="none"/>
+    <rect id="fallback" width="5" height="5" fill="url(#h) red" stroke="url(#g)"/>
+    <rect id="variable" width="5" height="5" style="--p: url(#g)" fill="var(--p)"/>
+    <rect id="last" width="5" height="5" fill="red"/>
+  </svg>)svg");
+
+  EXPECT_THAT(
+      usersOf("g").users,
+      UnorderedElementsAre(User("first", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("fallback", GradientReferenceKind::PresentationAttribute, kStroke),
+                           User("variable", GradientReferenceKind::PresentationAttribute, kFill)));
+  EXPECT_THAT(
+      usersOf("h").users,
+      UnorderedElementsAre(User("first", GradientReferenceKind::PresentationAttribute, kStroke),
+                           User("fallback", GradientReferenceKind::PresentationAttribute, kFill)));
+}
+
+// Animation values are parsed one after another too, so an invalid value must not report the paint
+// of the value before it.
+TEST_F(PaintServerUsersTest, EachAnimatedPaintValueIsParsedIndependently) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <linearGradient id="g"/>
+    <linearGradient id="h"/>
+    <rect width="5" height="5">
+      <animate id="anim" attributeName="fill" values="url(#g);url(#;inherit;url(#h)" dur="1s"/>
+    </rect>
+  </svg>)svg");
+
+  EXPECT_THAT(usersOf("g").users,
+              ElementsAre(User("anim", GradientReferenceKind::Animation, kFill)));
+  EXPECT_THAT(usersOf("h").users,
+              ElementsAre(User("anim", GradientReferenceKind::Animation, kFill)));
 }
 
 TEST_F(PaintServerUsersTest, HrefCycleMakesUsersIncomplete) {

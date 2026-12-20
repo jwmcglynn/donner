@@ -64,7 +64,7 @@ class ModuleBazelExtractionTest(unittest.TestCase):
         # third_party/entt, so there's no bazel_dep/git_repository block to
         # read. The CMake FetchContent entry comes from _HARDCODED_FETCHCONTENT.
         required = ["googletest", "nlohmann_json", "zlib",
-                    "rules_cc", "pixelmatch-cpp17", "woff2", "sheenbidi"]
+                    "rules_cc", "pixelmatch-cpp17", "sheenbidi"]
         for dep in required:
             self.assertIn(dep, versions, f"Missing dep: {dep}")
 
@@ -78,12 +78,19 @@ class ModuleBazelExtractionTest(unittest.TestCase):
         self.assertIn("entt", g._HARDCODED_FETCHCONTENT,
                       "entt must have a hardcoded FetchContent entry")
 
-    def test_woff2_is_commit(self):
-        versions = g.extract_versions_from_module_bazel()
-        # woff2 uses commit = "1f184d05..." (new_git_repository)
-        import re
-        self.assertTrue(re.fullmatch(r"[0-9a-f]{40}", versions["woff2"]),
-                        f"Expected commit hash, got: {versions['woff2']}")
+    def test_woff2_follows_the_bazel_release_archive(self):
+        non_bcr = (g._find_module_bazel().parent / "third_party" / "bazel" /
+                   "non_bcr_deps.bzl").read_text()
+        self.assertRegex(g.woff2_fetchcontent_commit(non_bcr), r"^[0-9a-f]{40}$")
+
+    def test_woff2_rejects_another_release(self):
+        archive = ('http_archive(\n    name = "woff2",\n    urls = ["https://github.com/google/'
+                   'woff2/archive/refs/tags/%s.tar.gz"],\n)\n')
+        self.assertEqual(g.woff2_fetchcontent_commit(archive % g._WOFF2_RELEASE[0]),
+                         g._WOFF2_RELEASE[1])
+        for source in (archive % "v9.9.9", 'new_git_repository(name = "woff2")'):
+            with self.assertRaisesRegex(RuntimeError, "woff2 must be updated"):
+                g.woff2_fetchcontent_commit(source)
 
 
 class FetchContentExternalsTest(unittest.TestCase):

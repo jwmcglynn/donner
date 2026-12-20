@@ -19,6 +19,15 @@
 
 namespace donner::gpu {
 
+std::ostream& operator<<(std::ostream& os, TextureSourceStatus value) {
+  switch (value) {
+    case TextureSourceStatus::Pending: return os << "Pending";
+    case TextureSourceStatus::Ready: return os << "Ready";
+    case TextureSourceStatus::Failed: return os << "Failed";
+  }
+  return os << "TextureSourceStatus(" << static_cast<int>(value) << ")";
+}
+
 namespace {
 
 /// Builds a \ref GpuError with the given category and message.
@@ -2975,6 +2984,29 @@ Result<Texture> Device::registerTexture(const TextureExport& source) {
   SideTableSlot(textureRegistrations_, handle.slotIndex()) = TextureRegistration{
       std::make_shared<const details::TextureShareLease>(share), orderAfterSerial};
   return handle;
+}
+
+TextureSourceStatus Device::textureSourceStatus(const Texture& registration) {
+  DONNER_GPU_DEVICE_ENTRY();
+  if (isLost() || validateTextureHandleForBackend(registration).hasError()) {
+    return TextureSourceStatus::Failed;
+  }
+  const TextureRegistration* entry = textureRegistrationOf(registration.slotIndex());
+  if (entry == nullptr) {
+    return TextureSourceStatus::Ready;
+  }
+  const details::TextureShare& share = *entry->lease->share();
+  if (share.producerLost()) {
+    return TextureSourceStatus::Failed;
+  }
+  if (share.ordering() == SourceOrdering::SharedQueue) {
+    return TextureSourceStatus::Ready;
+  }
+  const std::optional<bool> settled = textureSourceState(*entry);
+  if (!settled.has_value()) {
+    return TextureSourceStatus::Pending;
+  }
+  return *settled ? TextureSourceStatus::Ready : TextureSourceStatus::Failed;
 }
 
 std::optional<bool> Device::textureSourceState(const TextureRegistration& entry) const {

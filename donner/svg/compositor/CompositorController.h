@@ -1191,11 +1191,22 @@ public:
   /// `config().tightBoundedSegments` for convenience.
   [[nodiscard]] bool tightBoundedSegmentsEnabled() const { return config_.tightBoundedSegments; }
 
-  /// Allow `renderFrame()` to skip main-frame composition when split tiles provide presentation.
+  /// Allow `renderFrame()` to skip main-frame composition when tiles provide presentation: a split
+  /// around one promoted drag target, or a frame whose only active-drag request since the previous
+  /// frame continued an owning-tiles drag, once its tile set is complete.
   /// The first complete main frame and pixel-identity verification still require composition.
   /// Callers must disable this before requesting a current CPU or texture snapshot; the retained
   /// main frame may otherwise describe an earlier document state or viewport.
   void setSkipMainComposeDuringSplit(bool skip) { skipMainComposeDuringSplit_ = skip; }
+
+  /// Whether \p entities is exactly the target of the current owning-tiles drag: an active drag
+  /// whose promotion was answered with \ref PromoteResult::OwningTilesRequired, so the entity moves
+  /// inside a compositing ancestor's tile and has no layer of its own.
+  /// @param entities Entities the caller wants presented from tiles.
+  [[nodiscard]] bool owningTilesDragCovers(const std::vector<Entity>& entities) const {
+    return entities.size() == 1u && owningTilesDragTarget_ != entt::null &&
+           entities.front() == owningTilesDragTarget_;
+  }
 
   /// Enumerate every cacheable unit (static segments + promoted layer
   /// bitmaps) interleaved in paint order. Each tile carries a
@@ -1340,8 +1351,15 @@ private:
   /// Track the owning-tiles drag target from a refused promotion of @p entity.
   void noteRefusedPromotion(Entity entity, const PromoteResult& refusal,
                             InteractionHint interactionKind);
+  /// Whether the active-drag promotions since the previous frame continue the owning-tiles drag:
+  /// its target is the only entity promoted with an active-drag hint.
+  [[nodiscard]] bool activeDragPromotesContinueOwningTilesDrag() const;
   /// End the owning-tiles drag when @p entity is its target.
   void endOwningTilesDragOf(Entity entity);
+  /// End the owning-tiles drag when this promotion request replaces it: any hint but an active
+  /// drag for its target, or an active drag of another entity. Runs before any refusal, so a
+  /// request refused before it is classified ends the drag too.
+  void endOwningTilesDragUnlessContinuedBy(Entity entity, InteractionHint interactionKind);
   /// Drop the held-drag state after a structural remap, re-rendering an owner rebuilt from pieces.
   void remapMaskedChildDrag(const std::unordered_map<Entity, Entity>& remap);
   /// Texture bytes held by the masked-child drag pieces.
@@ -2043,9 +2061,11 @@ private:
 
   /// Entity under an active drag whose promotion was answered with
   /// `PromoteResult::OwningTilesRequired`: it moves inside a compositing ancestor's tile rather
-  /// than in a layer of its own. Replaced by the next such drag of another entity; cleared when the
-  /// same entity is promoted with any other answer or hint, is demoted, or when layers are reset
-  /// or remapped.
+  /// than in a layer of its own. Cleared when this entity is requested with any other hint or its
+  /// active-drag request gets any other answer, when an active drag of another entity is
+  /// requested, when it is demoted, or when layers are reset or remapped. A selection of another
+  /// entity alongside the drag, or a frame with no promotion request at all, leaves it in place;
+  /// such a frame does not continue the drag, so \ref owningTilesDragHeldThisFrame_ stays false.
   Entity owningTilesDragTarget_ = entt::null;
 
   /// Unmasked pieces of a masked owner layer, rasterized around a held-drag child. Each held frame
@@ -2084,6 +2104,10 @@ private:
   Entity maskedChildDragRefused_ = entt::null;
   /// Entities promoted with an active-drag hint since the last frame.
   std::vector<Entity> activeDragPromotesSinceFrame_;
+  /// Whether the current frame continues the owning-tiles drag: its target, and no other entity,
+  /// was promoted with an active-drag hint since the previous frame. Only such a frame may be
+  /// presented from tiles without a split.
+  bool owningTilesDragHeldThisFrame_ = false;
 };
 
 }  // namespace donner::svg::compositor

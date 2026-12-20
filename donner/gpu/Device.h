@@ -8,6 +8,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +31,16 @@
 namespace donner::gpu {
 
 class CommandEncoder;
+
+/// Nonblocking readiness of a registered texture's producer work.
+enum class TextureSourceStatus : uint8_t {
+  Pending,  //!< Producer work is still in flight.
+  Ready,    //!< Consumer work may sample the texture now.
+  Failed,   //!< A device was lost, the producer failed, or the registration is invalid.
+};
+
+/// Stream a texture source status for diagnostics. @param os Output stream. @param value Status.
+std::ostream& operator<<(std::ostream& os, TextureSourceStatus value);
 
 namespace details {
 
@@ -586,6 +597,18 @@ public:
    * @param source Token from the producer's \ref exportTexture.
    */
   Result<Texture> registerTexture(const TextureExport& source);
+
+  /**
+   * Reports whether work naming \p registration may be submitted without waiting.
+   *
+   * A locally owned texture or an import ordered on a shared queue is ready immediately.
+   * Invalid registrations and terminal producer or device failures report
+   * \ref TextureSourceStatus::Failed. This query distinguishes pending work from failure
+   * and never waits for the producer.
+   *
+   * @param registration Live texture of this device.
+   */
+  [[nodiscard]] TextureSourceStatus textureSourceStatus(const Texture& registration);
 
   /**
    * Waits until work naming \p registration may be submitted, the budget runs out, or either

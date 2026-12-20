@@ -195,6 +195,28 @@ TEST_F(UiTextureRegistryTest, LookupRefusesAnIdentifierWhoseSlotWasReused) {
               IsBinding(gpu::TextureViewRef(second), 8u, 4u, UiTextureAlphaMode::Premultiplied));
 }
 
+TEST_F(UiTextureRegistryTest, OnlyDrawLookupsMarkTheCurrentGenerationInFlight) {
+  const auto view = makeView(device_, "retirement");
+  const auto first = registerView(view, UiTextureAlphaMode::Premultiplied);
+  ASSERT_THAT(first, gpu::HasResult());
+  ASSERT_THAT(registry_.lookupForDraw(first.result()), gpu::HasResult());
+  bool used = false;
+  ASSERT_THAT(registry_.retire(first.result(), &used), gpu::IsOk());
+  EXPECT_THAT(used, testing::IsTrue());
+  for (uint32_t frame = 0; frame < registry_.retirementFrames(); ++frame) {
+    registry_.advanceFrame();
+  }
+
+  const auto next = registerView(view, UiTextureAlphaMode::Premultiplied);
+  ASSERT_THAT(next, gpu::HasResult());
+  ASSERT_THAT(next.result().slotIndex(), Eq(first.result().slotIndex()));
+  EXPECT_THAT(registry_.lookupForDraw(first.result()),
+              gpu::IsGpuError(GpuErrorType::InvalidHandle));
+  ASSERT_THAT(registry_.lookup(next.result()), gpu::HasResult());
+  ASSERT_THAT(registry_.retire(next.result(), &used), gpu::IsOk());
+  EXPECT_THAT(used, testing::IsFalse());
+}
+
 TEST_F(UiTextureRegistryTest, LookupRefusesARetiredRegistrationImmediately) {
   const gpu::TextureView view = makeView(device_, "thumbnail");
 

@@ -1188,4 +1188,63 @@ TEST_F(SelectorTests, WildcardAttributeAndCaseInsensitiveSubstringRespectBudget)
   }
 }
 
+TEST_F(SelectorTests, CaseSensitiveSubstringMatchHandlesRepetitiveText) {
+  // A repetitive value and a needle that almost matches at every offset, admitted by the default
+  // budget.
+  constexpr std::size_t kValueBytes = 256 * 1024;
+  constexpr std::size_t kNeedleBytes = 128 * 1024;
+
+  FakeElement rect("rect");
+  rect.setAttribute("data-blob", RcString(std::string(kValueBytes, 'a')));
+  auto parsed = SelectorParser::Parse("[data-blob*='" + std::string(kNeedleBytes, 'a') + "b']");
+  ASSERT_THAT(parsed, NoParseError());
+
+  SelectorTraversalBudget budget;
+  SelectorMatchOptions<FakeElement> options;
+  options.traversalBudget = &budget;
+  EXPECT_FALSE(parsed.result().matches(rect, options).matched);
+  EXPECT_FALSE(budget.rejected());
+
+  // The same search still finds a needle that is present, at the end of the value.
+  rect.setAttribute("data-blob", RcString(std::string(kValueBytes, 'a') + "b"));
+  EXPECT_TRUE(parsed.result().matches(rect, options).matched);
+  EXPECT_FALSE(budget.rejected());
+}
+
+/// Character folds performed by one failed search of `a...a` for `a...ab`, the input that makes a
+/// restarting search compare the whole needle at every offset.
+std::size_t SubstringSearchFolds(std::size_t valueBytes, std::size_t needleBytes) {
+  std::size_t folds = 0;
+  const std::string value(valueBytes, 'a');
+  const std::string needle = std::string(needleBytes, 'a') + "b";
+  EXPECT_FALSE(css::details::ContainsLinear(value, needle, [&folds](char ch) {
+    ++folds;
+    return ch;
+  }));
+  return folds;
+}
+
+TEST(AttributeSubstringSearch, WorkIsLinearInValueAndNeedleLength) {
+  // The search folds each value character and each needle character a fixed number of times. A
+  // search that restarts at every offset needs about 4096 x 2048 comparisons for the first input.
+  EXPECT_LE(SubstringSearchFolds(4096, 2048), 8u * (4096 + 2049));
+  EXPECT_LE(SubstringSearchFolds(8192, 4096), 8u * (8192 + 4097));
+  EXPECT_LE(SubstringSearchFolds(65536, 32768), 8u * (65536 + 32769));
+}
+
+TEST(AttributeSubstringSearch, FindsNeedlesAtEveryPosition) {
+  const auto identity = [](char ch) { return ch; };
+  const auto lower = [](char ch) {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+  };
+  EXPECT_TRUE(css::details::ContainsLinear("abcabd", "", identity));
+  EXPECT_TRUE(css::details::ContainsLinear("abcabd", "abc", identity));
+  EXPECT_TRUE(css::details::ContainsLinear("abcabd", "abd", identity));
+  EXPECT_TRUE(css::details::ContainsLinear("aabaabaac", "aabaac", identity));
+  EXPECT_FALSE(css::details::ContainsLinear("abcabd", "abe", identity));
+  EXPECT_FALSE(css::details::ContainsLinear("ab", "abc", identity));
+  EXPECT_FALSE(css::details::ContainsLinear("abcabd", "ABD", identity));
+  EXPECT_TRUE(css::details::ContainsLinear("abcabd", "ABD", lower));
+}
+
 }  // namespace donner::css::parser

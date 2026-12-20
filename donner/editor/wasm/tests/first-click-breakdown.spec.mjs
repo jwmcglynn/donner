@@ -3,7 +3,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { firstClickBreakdown } from "./first-click-breakdown.mjs";
+import {
+  firstClickBreakdown,
+  offscreenSubmissionsAtClick,
+  offscreenSubmissionSerials,
+} from "./first-click-breakdown.mjs";
 
 test("the backlog is the last pre-click submission's completion and handoff what follows", () => {
   const timeline = [
@@ -82,4 +86,24 @@ test("pipeline entries without a compile time leave the compiling count unknown"
     presentedAt: 200,
   });
   assert.equal(breakdown.pipelinesCompilingAtClick, null);
+});
+
+test("a new offscreen drawing submission on the GPU at the click is a collision", () => {
+  const timeline = [
+    ["a", 3, 5],
+    ["s", 3, 1, 1, 58, 80, 400],
+    ["s", 5, 1, 1, 3, 20, 300],
+    ["s", 5, 2, 1, 3, 90, 250],
+    ["s", 5, 3, 1, 3, 95, 0],
+    ["s", 5, 4, 1, 3, 40, 60],
+    ["s", 5, 5, 1, 3, 130, 260],
+    ["s", 6, 1, 1, 0, 70, 500],
+  ];
+  assert.deepEqual(offscreenSubmissionSerials(timeline.slice(0, 3)), { 5: 1 });
+  assert.deepEqual(offscreenSubmissionsAtClick(timeline, 100, { 5: 1 }), [
+    { device: 5, serial: 2, draws: 3, submittedAt: 90, completedAt: 250 },
+    { device: 5, serial: 3, draws: 3, submittedAt: 95, completedAt: 0 },
+  ]);
+  assert.equal(offscreenSubmissionsAtClick(timeline, 100).length, 3);
+  assert.deepEqual(offscreenSubmissionsAtClick(timeline, 10), []);
 });
