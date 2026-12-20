@@ -64,8 +64,8 @@ struct DocumentFacts {
   bool hasTextPaths = false;
 };
 
-/// `feImage` fragment instances are recreated by every draw and only a full rebuild retires them,
-/// so documents that have them keep the full rebuild.
+/// An unchanged frame can keep an `feImage` fragment branch and its raster. A full rebuild
+/// retires the branch, so the next draw must prepare it before reusing its pixels.
 bool HasFeImageShadowTrees(const Registry& registry) {
   for (const auto& [entity, shadow] : registry.view<const ComputedShadowTreeComponent>().each()) {
     if (shadow.findOffscreenShadow(ShadowBranchType::OffscreenFeImage).has_value()) {

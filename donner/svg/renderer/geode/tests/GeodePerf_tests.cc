@@ -401,38 +401,94 @@ constexpr std::string_view kFeImageFragmentSvg = R"SVG(
 </svg>
 )SVG";
 
-/// An `feImage` fragment raster stays on the GPU: neither the first frame nor an unchanged frame
-/// reads it back to the CPU. The readback counter belongs to the device, so it also sees the
-/// offscreen pass that renders the fragment.
-TEST_F(GeodePerfTest, FeImageFragment_RasterIsNotReadBack) {
-  auto device = sharedDevice();
-  ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(kFeImageFragmentSvg, sink);
-  ASSERT_THAT(parsed.hasError(), testing::IsFalse()) << parsed.error().reason;
-  SVGDocument document = std::move(parsed.result());
+/// An element filtered by an `feImage` of an external SVG document.
+constexpr std::string_view kFeImageSvgDocumentSvg =
+    R"SVG(
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+  <defs>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
+      <feImage href=")SVG"
+    "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 20 "
+    "20%22%3E%3Crect x=%222%22 y=%223%22 width=%2216%22 height=%2214%22 "
+    R"SVG(fill=%22%2336c%22/%3E%3C/svg%3E"/>
+    </filter>
+  </defs>
+  <rect x="4" y="4" width="92" height="92" fill="#eee" filter="url(#f)"/>
+</svg>
+)SVG";
 
-  RendererGeode renderer(device);
+struct FeImageFrameWork {
   int offscreenRenders = 0;
-  renderer.setOffscreenCreationHookForTesting([&] { ++offscreenRenders; });
-  (void)device->consumeReadbackStats();
-  for (int frame = 1; frame <= 3; ++frame) {
-    SCOPED_TRACE(testing::Message() << "frame " << frame);
-    offscreenRenders = 0;
-    renderer.draw(document);
-    const geode::GeodeCounters c = renderer.lastFrameTimings().counters;
-    printCounters("FeImageFragment", c);
-    EXPECT_THAT(offscreenRenders, testing::Eq(1)) << "Premise: the frame renders the fragment";
-    EXPECT_THAT(c.submits, testing::Ge(1u)) << "the host frame submitted its filter output";
-    if (frame > 1) {
-      EXPECT_THAT(c.textureCreates, testing::Eq(1u))
-          << "the only warm allocation is the offscreen fragment target";
-      EXPECT_THAT(c.submits, testing::Eq(2u)) << "one submission each for the fragment and host";
-    }
-    EXPECT_THAT(device->consumeReadbackStats().count, testing::Eq(0))
-        << "the fragment raster was read back to the CPU";
+  std::uint64_t textureCreates = 0;
+  std::uint64_t submits = 0;
+  std::uint64_t cacheHits = 0;
+  std::uint64_t cacheMisses = 0;
+  int readbacks = 0;
+
+  friend bool operator==(const FeImageFrameWork&, const FeImageFrameWork&) = default;
+};
+
+void PrintTo(const FeImageFrameWork& work, std::ostream* os) {
+  *os << "{offscreenRenders=" << work.offscreenRenders << ", textureCreates=" << work.textureCreates
+      << ", submits=" << work.submits << ", cacheHits=" << work.cacheHits
+      << ", cacheMisses=" << work.cacheMisses << ", readbacks=" << work.readbacks << "}";
+}
+
+/// Fragment and SVG-document `feImage` rasters stay on the GPU and are retained across unchanged
+/// draws. The device readback counter includes offscreen renderers sharing it.
+TEST_F(GeodePerfTest, FeImagePreparedRaster_UnchangedDrawReusesGpuTexture) {
+  for (const auto& [name, source] : std::array<std::pair<std::string_view, std::string_view>, 2>{
+           {{"fragment", kFeImageFragmentSvg}, {"svg_document", kFeImageSvgDocumentSvg}}}) {
+    SCOPED_TRACE(name);
+    auto device = sharedDevice();
+    ASSERT_THAT(device, testing::NotNull()) << "GeodeDevice::CreateHeadless failed";
+    ParseWarningSink sink = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(source, sink);
+    ASSERT_THAT(parsed.hasError(), testing::IsFalse()) << parsed.error().reason;
+    SVGDocument document = std::move(parsed.result());
+
+    RendererGeode renderer(device);
+    int offscreenRenders = 0;
+    renderer.setOffscreenCreationHookForTesting([&] { ++offscreenRenders; });
+    (void)device->consumeReadbackStats();
+    const RendererFilterPreparationBudget* preparation = renderer.filterPreparationBudget();
+    ASSERT_THAT(preparation, testing::NotNull());
+    const auto drawFrame = [&]() {
+      offscreenRenders = 0;
+      renderer.draw(document);
+      const geode::GeodeCounters c = renderer.lastFrameTimings().counters;
+      return FeImageFrameWork{
+          .offscreenRenders = offscreenRenders,
+          .textureCreates = c.textureCreates,
+          .submits = c.submits,
+          .cacheHits = preparation->cacheHits(),
+          .cacheMisses = preparation->cacheMisses(),
+          .readbacks = device->consumeReadbackStats().count,
+      };
+    };
+
+    const FeImageFrameWork cold = drawFrame();
+    printCounters("FeImagePreparedRaster/cold", renderer.lastFrameTimings().counters);
+    // The first draw and a resized canvas also allocate the host target and filter scratch.
+    EXPECT_THAT(cold, testing::Eq(FeImageFrameWork{1, 6, 2, 0, 1, 0}));
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{0, 0, 1, 1, 0, 0}));
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{0, 0, 1, 1, 0, 0}));
+
+    std::optional<SVGElement> image = document.querySelector("feImage");
+    ASSERT_THAT(image, testing::Optional(testing::_));
+    image->setAttribute("preserveAspectRatio", "none");
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{1, 1, 2, 0, 1, 0}))
+        << "an feImage edit must prepare exactly one replacement texture";
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{0, 0, 1, 1, 0, 0}))
+        << "the settled edit must reuse its replacement texture";
+
+    document.setCanvasSize(200, 200);
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{1, 6, 2, 0, 1, 0}))
+        << "a changed canvas scale must prepare exactly one raster for the new pixel window";
+    EXPECT_THAT(drawFrame(), testing::Eq(FeImageFrameWork{0, 0, 1, 1, 0, 0}))
+        << "the settled scale must reuse its replacement texture";
+    EXPECT_THAT(test::CountNonTransparentPixels(renderer.takeSnapshot()), testing::Gt(0u));
   }
-  EXPECT_THAT(test::CountNonTransparentPixels(renderer.takeSnapshot()), testing::Gt(0u));
 }
 
 TEST_F(GeodePerfTest, OffscreenCountersReturnToOwnerAtEndFrame) {

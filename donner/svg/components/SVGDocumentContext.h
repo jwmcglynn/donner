@@ -203,6 +203,9 @@ public:
   /// Mark the backing document state as mutated.
   void bumpMutationRevision() const { getSharedDocumentState()->bumpMutationRevision(); }
 
+  /// Non-owning lifetime identity for caches that must not retain the document.
+  [[nodiscard]] std::weak_ptr<const void> documentIdentity() const { return documentState_; }
+
   /// Current mutation revision of the backing document.
   std::uint64_t mutationRevision() const { return getSharedDocumentState()->revision(); }
 

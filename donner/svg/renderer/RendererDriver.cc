@@ -87,6 +87,10 @@
 
 namespace donner::svg {
 
+using renderer_detail::RendererFilterImageCacheKey;
+using renderer_detail::RendererFilterImageDocumentRevision;
+using renderer_detail::RendererFilterPreparedImage;
+
 struct RendererDriverTextFrameCache {
   struct Group {
     components::ComputedTextComponent text;
@@ -2016,6 +2020,73 @@ std::optional<std::uint64_t> BoundedRgbaBytes(Vector2i size) {
   return pixels * 4u;
 }
 
+RendererFilterImageDocumentRevision FilterImageDocumentRevision(const Registry& registry) {
+  const auto& context = registry.ctx().get<components::SVGDocumentContext>();
+  const auto* resources = registry.ctx().find<components::ResourceManagerContext>();
+#ifdef DONNER_TEXT_ENABLED
+  const auto* fonts = registry.ctx().find<FontManager>();
+#endif
+  return RendererFilterImageDocumentRevision{
+      .document = context.documentIdentity(),
+      .mutation = context.mutationRevision(),
+#ifdef DONNER_TEXT_ENABLED
+      .fonts = fonts ? fonts->fontResourceRevision() : 0,
+      .hostFonts = fonts ? fonts->hostFontKey() : 0,
+#endif
+      .resources = resources != nullptr ? resources->cacheGeneration() : 0,
+  };
+}
+
+// A viewBox-less source can be drawn at several occurrence sizes in one frame. The renderer
+// changes its canvas for layout, which advances the document revision without editing the
+// artwork. Only coalesce adjacent renderer-owned viewport changes. A different revision, even
+// one produced by an explicit setCanvasSize from the caller, starts a new content generation.
+struct FilterImageOccurrenceViewport {
+  std::uint64_t contentRevision;
+  std::uint64_t viewportRevision;
+};
+
+std::uint64_t FilterImageContentRevision(const Registry& registry, std::uint64_t current) {
+  const auto* occurrence = registry.ctx().find<FilterImageOccurrenceViewport>();
+  return occurrence && occurrence->viewportRevision == current ? occurrence->contentRevision
+                                                               : current;
+}
+
+void SetFilterImageSourceRevision(RendererFilterImageCacheKey& key, const Registry& registry) {
+  key.source = FilterImageDocumentRevision(registry);
+  key.source.mutation = FilterImageContentRevision(registry, key.source.mutation);
+  key.sourceIdentity =
+      entt::to_integral(registry.ctx().get<components::SVGDocumentContext>().rootEntity);
+}
+
+std::vector<RendererFilterImageDocumentRevision> ActiveFilterImageDocumentRevisions(
+    const std::shared_ptr<std::vector<const DocumentState*>>& active) {
+  std::vector<RendererFilterImageDocumentRevision> result;
+  if (active == nullptr) {
+    return result;
+  }
+  result.reserve(active->size());
+  for (const DocumentState* document : *active) {
+    if (document != nullptr) {
+      result.push_back(FilterImageDocumentRevision(document->registry()));
+    }
+  }
+  return result;
+}
+
+void ApplyPreparedFilterImage(const RendererFilterPreparedImage& prepared,
+                              components::filter_primitive::Image& image) {
+  image.imageData = prepared.pixels;
+  image.imageTexture = prepared.texture;
+  image.imageWidth = prepared.width;
+  image.imageHeight = prepared.height;
+}
+
+RendererFilterPreparedImage PreparedFilterImage(const components::filter_primitive::Image& image) {
+  return RendererFilterPreparedImage{image.imageData, image.imageTexture, image.imageWidth,
+                                     image.imageHeight};
+}
+
 /// Canvas-pixel window that a same-document feImage reference is rasterized into, together with
 /// the actual raster pixel extent (which may be scaled down from \ref size to stay within the
 /// frame's filter preparation image-byte budget).
@@ -3146,6 +3217,8 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       RenderSnapshotRecorder recorder(snapshot, renderer_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
+      snapshotDriver.preparedFilterImageDependencyObservations_ =
+          preparedFilterImageDependencyObservations_;
       snapshotDriver.drawPreparedDocument(document, viewport, surfaceFromCanvas);
     }
     if (snapshot.fontPayloadLimitExceeded()) {
@@ -3230,6 +3303,8 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
 
   RenderSnapshotRecorder recorder(snapshot, renderer_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
+  snapshotDriver.preparedFilterImageDependencyObservations_ =
+      preparedFilterImageDependencyObservations_;
   snapshotDriver.drawPreparedDocument(document);
   return snapshot;
 }
@@ -3632,6 +3707,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   if (cancelled()) {
     return false;
   }
+  const bool ownsCacheWrites = beginPreparedFilterImageCacheWrites();
   // Snapshot the entity slice [firstEntity, lastEntity] and pre-resolve filter graphs before the
   // main traversal, for the same reason as `draw()`: `preRenderFeImageFragments` mutates
   // `RenderingInstanceComponent` storage (emplace + sort inside `createFeImageShadowTree`), which
@@ -3645,6 +3721,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   prepareFilterGraphs(registry, rangeEntities);
 
   if (cancelled()) {
+    finishPreparedFilterImageCacheWrites(/*commit=*/false, ownsCacheWrites);
     return false;
   }
 
@@ -3785,6 +3862,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
     subtreeMarkers_.pop_back();
   }
+  finishPreparedFilterImageCacheWrites(completed, ownsCacheWrites);
   return completed;
 }
 
@@ -4259,6 +4337,127 @@ void RendererDriver::adoptPreparedFilterRaster(RendererInterface& offscreen,
   image.imageWidth = snapshot->dimensions().x;
   image.imageHeight = snapshot->dimensions().y;
   image.imageTexture = std::shared_ptr<const RendererTextureSnapshot>(std::move(charged), snapshot);
+}
+
+std::optional<RendererFilterPreparedImage> RendererDriver::findPreparedFilterImage(
+    const RendererFilterImageCacheKey& key) {
+  if (preparedFilterImageCacheWrites_ != nullptr) {
+    const auto pending =
+        std::ranges::find_if(*preparedFilterImageCacheWrites_,
+                             [&](const auto& entry) { return entry.key.matches(key); });
+    if (pending != preparedFilterImageCacheWrites_->end()) {
+      return pending->image;
+    }
+  }
+  return filterPreparationBudget_->findCachedImage(key);
+}
+
+void RendererDriver::stagePreparedFilterImage(RendererFilterImageCacheKey key,
+                                              RendererFilterPreparedImage image,
+                                              std::uint64_t bytes) {
+  if (preparedFilterImageCacheWrites_ == nullptr) {
+    filterPreparationBudget_->storeCachedImage(std::move(key), std::move(image), bytes);
+    return;
+  }
+  if (auto existing =
+          std::ranges::find_if(*preparedFilterImageCacheWrites_,
+                               [&](const auto& entry) { return entry.key.matches(key); });
+      existing != preparedFilterImageCacheWrites_->end()) {
+    *existing = PreparedFilterImageCacheWrite{std::move(key), std::move(image), bytes};
+  } else {
+    preparedFilterImageCacheWrites_->push_back(
+        PreparedFilterImageCacheWrite{std::move(key), std::move(image), bytes});
+  }
+}
+
+bool RendererDriver::beginPreparedFilterImageCacheWrites() {
+  if (preparedFilterImageCacheWrites_ != nullptr) {
+    return false;
+  }
+  ownedPreparedFilterImageCacheWrites_.clear();
+  preparedFilterImageCacheWrites_ = &ownedPreparedFilterImageCacheWrites_;
+  return true;
+}
+
+void RendererDriver::finishPreparedFilterImageCacheWrites(bool commit, bool ownsCacheWrites) {
+  if (!ownsCacheWrites) {
+    return;
+  }
+  UTILS_RELEASE_ASSERT(preparedFilterImageCacheWrites_ == &ownedPreparedFilterImageCacheWrites_);
+  if (commit) {
+    for (PreparedFilterImageCacheWrite& entry : ownedPreparedFilterImageCacheWrites_) {
+      filterPreparationBudget_->storeCachedImage(std::move(entry.key), std::move(entry.image),
+                                                 entry.bytes);
+    }
+  }
+  ownedPreparedFilterImageCacheWrites_.clear();
+  preparedFilterImageCacheWrites_ = nullptr;
+}
+
+bool RendererDriver::reusePreparedFilterImage(const RendererFilterImageCacheKey& key,
+                                              components::filter_primitive::Image& image) {
+  const std::optional<RendererFilterPreparedImage> cached = findPreparedFilterImage(key);
+  if (!cached.has_value()) {
+    return false;
+  }
+  observePreparedFilterImageDocument(key.source.document);
+  ApplyPreparedFilterImage(*cached, image);
+  return true;
+}
+
+void RendererDriver::publishPreparedFilterImage(RendererFilterImageCacheKey key,
+                                                const components::filter_primitive::Image& image,
+                                                std::uint64_t bytes) {
+  if (image.hasPreparedImage()) {
+    stagePreparedFilterImage(std::move(key), PreparedFilterImage(image), bytes);
+  }
+}
+
+bool RendererDriver::beginPreparedFilterImageDependencyObservation(
+    PreparedFilterImageDependencyObservation& observation) {
+  const bool ownsObservations = preparedFilterImageDependencyObservations_ == nullptr;
+  if (ownsObservations) {
+    ownedPreparedFilterImageDependencyObservations_.clear();
+    preparedFilterImageDependencyObservations_ = &ownedPreparedFilterImageDependencyObservations_;
+  }
+  preparedFilterImageDependencyObservations_->push_back(&observation);
+  return ownsObservations;
+}
+
+void RendererDriver::finishPreparedFilterImageDependencyObservation(
+    PreparedFilterImageDependencyObservation& observation, bool ownsObservations) {
+  UTILS_RELEASE_ASSERT(preparedFilterImageDependencyObservations_ != nullptr);
+  UTILS_RELEASE_ASSERT(!preparedFilterImageDependencyObservations_->empty());
+  UTILS_RELEASE_ASSERT(preparedFilterImageDependencyObservations_->back() == &observation);
+  preparedFilterImageDependencyObservations_->pop_back();
+  if (ownsObservations) {
+    UTILS_RELEASE_ASSERT(preparedFilterImageDependencyObservations_->empty());
+    ownedPreparedFilterImageDependencyObservations_.clear();
+    preparedFilterImageDependencyObservations_ = nullptr;
+  }
+}
+
+void RendererDriver::finishPreparedFilterImageCandidate(
+    PreparedFilterImageDependencyObservation& observation, bool ownsObservations,
+    RendererFilterImageCacheKey key, const components::filter_primitive::Image& image,
+    std::uint64_t bytes) {
+  finishPreparedFilterImageDependencyObservation(observation, ownsObservations);
+  if (!observation.cannotReuse) {
+    publishPreparedFilterImage(std::move(key), image, bytes);
+  }
+}
+
+void RendererDriver::observePreparedFilterImageDocument(const std::weak_ptr<const void>& document) {
+  if (preparedFilterImageDependencyObservations_ == nullptr) {
+    return;
+  }
+  for (PreparedFilterImageDependencyObservation* observation :
+       *preparedFilterImageDependencyObservations_) {
+    if (observation != nullptr && (observation->rootDocument.owner_before(document) ||
+                                   document.owner_before(observation->rootDocument))) {
+      observation->cannotReuse = true;
+    }
+  }
 }
 
 const components::RenderingInstanceComponent* RendererDriver::beginPreparingFilterEntity(
@@ -6020,6 +6219,11 @@ bool RendererDriver::beginSubDocumentFontTraversal(const SVGDocumentHandle& chil
     activeFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
     visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
   }
+  if (child) {
+    // The handle already carries the same weak identity as SVGDocumentContext. Avoid
+    // consulting a child registry before entering its document access scope.
+    observePreparedFilterImageDocument(child);
+  }
   if (!child || &child->registry() == &hostRegistry ||
       externalUseStyleWork_->isRegistryActive(child->registry()) ||
       VectorContains(*activeFontSubDocuments_, child.get()) ||
@@ -6371,7 +6575,13 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   const Vector2i occurrenceViewport(ClampViewportDimension(viewportBounds.width()),
                                     ClampViewportDimension(viewportBounds.height()));
   if (ctx.canvasSize != occurrenceViewport) {
+    const auto before = ctx.mutationRevision();
+    const auto content = FilterImageContentRevision(subRegistry, before);
     subDocument.setCanvasSize(occurrenceViewport.x, occurrenceViewport.y);
+    const auto after = ctx.mutationRevision();
+    if (after == before + 1) {
+      subRegistry.ctx().insert_or_assign(FilterImageOccurrenceViewport{content, after});
+    }
     subRegistry.clear<components::ComputedViewBoxComponent>();
     subRegistry.clear<components::ComputedSizedElementComponent>();
   }
@@ -6722,6 +6932,78 @@ void RendererDriver::setSubDocumentContextPaint(
   renderCtx.setInitialContextPaint(contextFill, contextStroke);
 }
 
+void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
+                                           components::filter_primitive::Image& image,
+                                           RendererFilterImageCacheKey cacheKey,
+                                           Vector2i targetSize, std::uint64_t imageBytes,
+                                           Registry& hostRegistry, Entity hostEntity) {
+  {
+    // Key lookup and consumption of a hit must see the same revision. Leave the access
+    // scope before asking the backend to allocate an offscreen target.
+    const auto access = subDocument.writeAccess();
+    SetFilterImageSourceRevision(cacheKey, subDocument.registry());
+    if (reusePreparedFilterImage(cacheKey, image)) {
+      image.svgSubDocument.reset();
+      return;
+    }
+  }
+
+  auto offscreen = renderer_.createOffscreenInstance();
+  if (!offscreen) {
+    if (verbose_) {
+      std::cerr << "[preRenderSvgFeImages] Backend does not support offscreen rendering\n";
+    }
+    return;
+  }
+
+  PreparedFilterImageDependencyObservation dependencyObservation{.rootDocument =
+                                                                     cacheKey.source.document};
+  const bool ownsDependencyObservations =
+      beginPreparedFilterImageDependencyObservation(dependencyObservation);
+
+  RenderViewport viewport;
+  viewport.size = Vector2d(targetSize.x, targetSize.y);
+  viewport.devicePixelRatio = 1.0;
+  offscreen->beginFrame(viewport);
+
+  RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
+  subDriver.renderingSize_ = targetSize;
+  subDriver.filterPreparationBudget_ = filterPreparationBudget_;
+  subDriver.preparedFilterImageCacheWrites_ = preparedFilterImageCacheWrites_;
+  subDriver.preparedFilterImageDependencyObservations_ = preparedFilterImageDependencyObservations_;
+  subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
+  subDriver.securityStats_ = securityStats_;
+  (void)fontCollectionCache();
+  subDriver.fontCollectionCache_ = fontCollectionCache_;
+  if (!activeFontSubDocuments_) {
+    activeFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
+    visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
+  }
+  subDriver.activeFontSubDocuments_ = activeFontSubDocuments_;
+  subDriver.visitedFontSubDocuments_ = visitedFontSubDocuments_;
+  {
+    // Allocation can yield to an editor. Bind publication to the revision actually rendered,
+    // under the same reentrant access as drawSubDocument. A canvas-only layout update has its
+    // own occurrence dimensions in the key. Other changes during drawing preclude reuse.
+    const auto access = subDocument.writeAccess();
+    SetFilterImageSourceRevision(cacheKey, subDocument.registry());
+    subDriver.drawSubDocument(subDocument, Box2d::FromXYWH(0.0, 0.0, targetSize.x, targetSize.y),
+                              image.preserveAspectRatio, Transform2d(), hostRegistry, hostEntity);
+    const auto rendered = cacheKey.source;
+    SetFilterImageSourceRevision(cacheKey, subDocument.registry());
+    if (!rendered.matches(cacheKey.source)) {
+      dependencyObservation.cannotReuse = true;
+    }
+  }
+  offscreen->endFrame();
+  adoptPreparedFilterRaster(*offscreen, image, imageBytes, hostRegistry);
+  finishPreparedFilterImageCandidate(dependencyObservation, ownsDependencyObservations,
+                                     std::move(cacheKey), image, imageBytes);
+
+  // Clear the sub-document pointer since we've now rendered to pixels.
+  image.svgSubDocument.reset();
+}
+
 void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, Registry& registry,
                                           Entity hostEntity) {
   for (auto& node : filterGraph.nodes) {
@@ -6756,40 +7038,19 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
     }
     const Vector2i targetSize = *fittedSize;
 
-    // Create an independent offscreen renderer to render the sub-document.
-    auto offscreen = renderer_.createOffscreenInstance();
-    if (!offscreen) {
-      if (verbose_) {
-        std::cerr << "[preRenderSvgFeImages] Backend does not support offscreen rendering\n";
-      }
-      continue;
-    }
-
-    RenderViewport viewport;
-    viewport.size = Vector2d(targetSize.x, targetSize.y);
-    viewport.devicePixelRatio = 1.0;
-    offscreen->beginFrame(viewport);
-
-    RendererDriver subDriver(*offscreen, verbose_, nullptr, externalUseStyleWork_, warningSink_);
-    subDriver.renderingSize_ = targetSize;
-    subDriver.filterPreparationBudget_ = filterPreparationBudget_;
-    subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
-    subDriver.securityStats_ = securityStats_;
-    (void)fontCollectionCache();
-    subDriver.fontCollectionCache_ = fontCollectionCache_;
-    if (!activeFontSubDocuments_) {
-      activeFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
-      visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
-    }
-    subDriver.activeFontSubDocuments_ = activeFontSubDocuments_;
-    subDriver.visitedFontSubDocuments_ = visitedFontSubDocuments_;
-    subDriver.drawSubDocument(subDoc, Box2d::FromXYWH(0.0, 0.0, targetSize.x, targetSize.y),
-                              imageNode->preserveAspectRatio, Transform2d(), registry, hostEntity);
-    offscreen->endFrame();
-    adoptPreparedFilterRaster(*offscreen, *imageNode, *imageBytes, registry);
-
-    // Clear the sub-document pointer since we've now rendered to pixels.
-    imageNode->svgSubDocument.reset();
+    RendererFilterImageCacheKey cacheKey{
+        .kind = RendererFilterImageCacheKey::Kind::SvgDocument,
+        .textureCompositing = renderer_.supportsTextureSnapshotCompositing(),
+        .host = FilterImageDocumentRevision(registry),
+        .hostIdentity = entt::to_integral(hostEntity),
+        .rasterSize = targetSize,
+        .windowSize = targetSize,
+        .userToPixelScale = filterGraph.userToPixelScale,
+        .preserveAspectRatio = imageNode->preserveAspectRatio,
+        .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
+    };
+    materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
+                          registry, hostEntity);
   }
 }
 
@@ -6860,6 +7121,26 @@ std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity
   return subEntities;
 }
 
+// A cached raster replaces drawing, not the construction of the fragment's style and
+// instance tree. A full rebuild can discard the offscreen branch without changing the
+// document revision. Let the ordinary preparation path rebuild it on the next draw.
+std::optional<std::uint64_t> PreparedFragmentRoot(const Registry& registry, Entity host,
+                                                  Entity target) {
+  if (registry.all_of<components::RenderingInstanceComponent>(target)) {
+    return entt::to_integral(target);
+  }
+  if (const auto* shadow = registry.try_get<components::ComputedShadowTreeComponent>(host)) {
+    for (const auto& branch : shadow->branches) {
+      if (branch.branchType == components::ShadowBranchType::OffscreenFeImage &&
+          branch.lightTarget == target && branch.shadowRoot() != entt::null &&
+          registry.all_of<components::RenderingInstanceComponent>(branch.shadowRoot())) {
+        return entt::to_integral(branch.shadowRoot());
+      }
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<std::pair<Entity, Entity>> ResolveFeImageSliceRange(
     Registry& registry, Entity hostEntity, Entity targetEntity, bool verbose,
     const std::function<bool(Registry&, Entity)>& reserveShadowTree) {
@@ -6902,6 +7183,48 @@ void RendererDriver::renderFeImageFragmentNode(
     return;
   }
 
+  const double rasterScaleX =
+      static_cast<double>(window.rasterSize.x) / static_cast<double>(window.size.x);
+  const double rasterScaleY =
+      static_cast<double>(window.rasterSize.y) / static_cast<double>(window.size.y);
+  imageNode.fragmentUserFromPixel = Transform2d::Scale(1.0 / rasterScaleX, 1.0 / rasterScaleY) *
+                                    Transform2d::Translate(window.offset.x, window.offset.y) *
+                                    canvasFromDocument.inverse();
+  if (filterRegion.has_value()) {
+    imageNode.fragmentRegionTopLeft = Vector2d(filterRegion->topLeft.x, filterRegion->topLeft.y);
+  }
+
+  std::vector<std::uint64_t> activeFragments;
+  activeFragments.reserve(feImageFragmentGuard_->size());
+  for (entt::id_type entity : *feImageFragmentGuard_) {
+    activeFragments.push_back(static_cast<std::uint64_t>(entity));
+  }
+  const auto documentRevision = FilterImageDocumentRevision(registry);
+  RendererFilterImageCacheKey cacheKey{
+      .kind = RendererFilterImageCacheKey::Kind::Fragment,
+      .textureCompositing = renderer_.supportsTextureSnapshotCompositing(),
+      .host = documentRevision,
+      .source = documentRevision,
+      .hostIdentity = entt::to_integral(hostEntity),
+      .sourceIdentity = entt::to_integral(targetEntity),
+      .fragmentRoot = PreparedFragmentRoot(registry, hostEntity, targetEntity),
+      .rasterSize = window.rasterSize,
+      .windowOffset = window.offset,
+      .windowSize = window.size,
+      .sourceUserFromPixel = *imageNode.fragmentUserFromPixel,
+      .userToPixelScale = filterGraph.userToPixelScale,
+      .preserveAspectRatio = imageNode.preserveAspectRatio,
+      .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
+      .activeFragments = std::move(activeFragments),
+  };
+  // External <use> lends its inherited paints to this document without changing its revision.
+  // The same target can have a different fill even in the next occurrence of this frame.
+  const bool occurrenceStyled = registry.ctx().contains<components::ExternalUseStyleContext>();
+  if (!occurrenceStyled && reusePreparedFilterImage(cacheKey, imageNode)) {
+    imageNode.fragmentId = RcString();
+    return;
+  }
+
   auto offscreen = renderer_.createOffscreenInstance();
   if (!offscreen) {
     return;
@@ -6920,6 +7243,13 @@ void RendererDriver::renderFeImageFragmentNode(
     return;
   }
 
+  // Publish with the resolved root, never the missing identity used for a cold lookup.
+  cacheKey.fragmentRoot = entt::to_integral(sliceRange->first);
+  PreparedFilterImageDependencyObservation dependencyObservation{
+      .rootDocument = cacheKey.source.document, .cannotReuse = occurrenceStyled};
+  const bool ownsDependencyObservations =
+      beginPreparedFilterImageDependencyObservation(dependencyObservation);
+
   RenderViewport viewport;
   viewport.size = Vector2d(window.rasterSize.x, window.rasterSize.y);
   viewport.devicePixelRatio = 1.0;
@@ -6930,26 +7260,17 @@ void RendererDriver::renderFeImageFragmentNode(
   subDriver.feImageFragmentGuard_ = feImageFragmentGuard_;
   subDriver.feImageFragmentDepth_ = feImageFragmentDepth_ + 1;
   subDriver.filterPreparationBudget_ = filterPreparationBudget_;
+  subDriver.preparedFilterImageCacheWrites_ = preparedFilterImageCacheWrites_;
+  subDriver.preparedFilterImageDependencyObservations_ = preparedFilterImageDependencyObservations_;
   subDriver.clipGeometryCopyBudget_ = clipGeometryCopyBudget_;
   subDriver.securityStats_ = securityStats_;
   (void)fontCollectionCache();
   subDriver.fontCollectionCache_ = fontCollectionCache_;
 
-  const double rasterScaleX =
-      static_cast<double>(window.rasterSize.x) / static_cast<double>(window.size.x);
-  const double rasterScaleY =
-      static_cast<double>(window.rasterSize.y) / static_cast<double>(window.size.y);
   subDriver.surfaceFromCanvasTransform_ =
       Transform2d::Translate(-window.offset.x, -window.offset.y) *
       Transform2d::Scale(rasterScaleX, rasterScaleY);
   subDriver.drawSurfaceSize_ = window.rasterSize;
-
-  imageNode.fragmentUserFromPixel = Transform2d::Scale(1.0 / rasterScaleX, 1.0 / rasterScaleY) *
-                                    Transform2d::Translate(window.offset.x, window.offset.y) *
-                                    canvasFromDocument.inverse();
-  if (filterRegion.has_value()) {
-    imageNode.fragmentRegionTopLeft = Vector2d(filterRegion->topLeft.x, filterRegion->topLeft.y);
-  }
 
   const std::vector<Entity> subEntities =
       CollectRenderingSlice(registry, sliceRange->first, sliceRange->second);
@@ -6961,6 +7282,8 @@ void RendererDriver::renderFeImageFragmentNode(
 
   offscreen->endFrame();
   adoptPreparedFilterRaster(*offscreen, imageNode, *imageBytes, registry);
+  finishPreparedFilterImageCandidate(dependencyObservation, ownsDependencyObservations,
+                                     std::move(cacheKey), imageNode, *imageBytes);
   VectorEraseValue(*feImageFragmentGuard_, entityId);
   imageNode.fragmentId = RcString();
 }
