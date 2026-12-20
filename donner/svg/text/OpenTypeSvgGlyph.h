@@ -11,6 +11,7 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/resources/FontManager.h"
 
 namespace donner::svg {
@@ -141,7 +142,11 @@ public:
 
   /// Each glyph this selector has decided on, in the order of its first selection. Selecting
   /// them again in this order, with the same fonts, makes the same decisions.
-  [[nodiscard]] std::span<const std::pair<FontHandle, int>> selectionOrder() const {
+  ///
+  /// The view aliases the selector's own storage: it is valid only while the selector lives, and
+  /// only until the next call to \ref select, which can append a glyph and reallocate it.
+  [[nodiscard]] std::span<const std::pair<FontHandle, int>> selectionOrder() const
+      UTILS_LIFETIME_BOUND {
     return order_;
   }
 
