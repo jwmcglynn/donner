@@ -292,16 +292,58 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn(".github/actions/pr-trust/classify.sh", prefix)
         self.assertIn(".github/actions/re-turnstile", prefix)
         self.assertIn("tools/ci/github_rate_limit.py", prefix)
-        self.assertIn("turnstile.py verify-rerun", prefix)
         self.assertIn("TURNSTILE_PRIORITY_LABEL: ci:priority", prefix)
         self.assertIn("TURNSTILE_AUTO_PRIORITY_PREFIXES", prefix)
-        self.assertNotIn("needs.gatekeeper.outputs", prefix)
         self.assertNotIn("TURNSTILE_CLASS", prefix)
+        # Both steps run on every rerun attempt and are the job's first steps.
+        self.assertEqual(2, prefix.count("        if: github.run_attempt > 1\n"))
+        self.assertEqual(2, prefix.count("      - name:"))
+        before = job[job.index("    steps:\n") + len("    steps:\n"):trusted]
+        self.assertFalse([line for line in before.splitlines()
+                          if not line.lstrip().startswith("#")], before)
+        self.assertEqual(["actions/checkout"], re.findall(r"uses: ([^@\s]+)", prefix))
+        self.assertIn("          path: rerun-admission\n", prefix)
+        self.assertIn("          persist-credentials: false\n", prefix)
+        # Nothing inherited from the earlier attempt or written by the pull request reaches the
+        # decision: only the job token, fixed pool settings and the runner's own environment.
+        for context in ("needs.", "steps.", "github.event", "github.head_ref", "inputs.",
+                        "vars.", "secrets."):
+            self.assertNotIn(context, prefix)
+        self.assertEqual(["${{ github.token }}"], re.findall(r"\$\{\{.*?\}\}", prefix))
+        # The verifier and the classifier it starts resolve modules from the trusted checkout,
+        # never from the workspace an earlier job left behind.
+        self.assertIn("        working-directory: rerun-admission\n", prefix)
         run_lines = [line.strip() for line in prefix.splitlines()
                      if line.lstrip().startswith("run:")]
-        self.assertFalse(any(re.search(r"\b(?:bazel|bazelisk)\b|llm-bazel-wrap", line,
-                                       re.IGNORECASE)
-                             for line in run_lines), run_lines)
+        self.assertEqual(
+            ["run: python3 -I .github/actions/re-turnstile/turnstile.py verify-rerun"], run_lines)
+
+    def test_rerun_admission_checks_the_pool_the_turnstile_admits_to(self):
+        wait = self._job_body("linux-self-hosted-turnstile").split(
+            "        uses: ./.github/actions/re-turnstile\n", 1)[1]
+        verify = self._job_body("linux-self-hosted").split(
+            "      - name: Revalidate rerun admission", 1)[1].split("      - name:", 1)[0]
+
+        def setting(text, key):
+            found = re.search(r"^ +%s: (?:>-\n((?: {12}.*\n)+)|(.*)\n)" % re.escape(key), text,
+                              re.MULTILINE)
+            self.assertIsNotNone(found, key)
+            return " ".join((found.group(1) or found.group(2)).split())
+
+        for name, variable in (("lane", "TURNSTILE_LANE"), ("pool", "TURNSTILE_POOL"),
+                               ("pool-workflows", "TURNSTILE_POOL_WORKFLOWS"),
+                               ("capacity", "TURNSTILE_CAPACITY"),
+                               ("heavy-capacity", "TURNSTILE_HEAVY_CAPACITY"),
+                               ("turnstile-job", "TURNSTILE_JOB"),
+                               ("priority-label", "TURNSTILE_PRIORITY_LABEL"),
+                               ("auto-priority-prefixes", "TURNSTILE_AUTO_PRIORITY_PREFIXES"),
+                               ("token", "TURNSTILE_TOKEN")):
+            with self.subTest(name=name):
+                self.assertTrue(setting(wait, name))
+                self.assertEqual(setting(wait, name), setting(verify, variable))
+        # The settings the hosted wait leaves at their defaults stay at them here too.
+        self.assertNotIn("TURNSTILE_POOL_UPSTREAM", verify)
+        self.assertNotIn("TURNSTILE_PRIORITY:", verify)
 
     def test_darwin_work_runs_in_the_trusted_linux_job_or_the_hosted_mac_job(self):
         self.assertIn("outputs.unified_macos != 'true'", self._job_body("macos").split("steps:", 1)[0])

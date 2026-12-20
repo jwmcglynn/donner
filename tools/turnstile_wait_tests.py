@@ -6,6 +6,7 @@ Every workflow in the repository shares one hourly API budget with this loop, so
 requests per poll and the spacing between polls are part of its contract.
 """
 
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -33,6 +34,12 @@ def _load_turnstile():
 
 turnstile = _load_turnstile()
 rate = turnstile.rate
+
+
+def _at(attempt, seconds=0):
+    """An Actions API time `seconds` into workflow attempt `attempt`; attempts are an hour apart."""
+    moment = datetime(2026, 1, 1, attempt, tzinfo=timezone.utc) + timedelta(seconds=seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class FakeClock:
@@ -63,10 +70,13 @@ class FakeActions:
         self.on_request = None
         self.own_jobs = None
         self.own_job_pages = {}
+        self.own_run = {}  # Overrides for this run's own record.
 
     def _own_run_response(self, path):
         if path == f"actions/runs/{_ME}":
-            return {"workflow_id": _MAIN}
+            attempt = self.runs.get(_ME, (1, None))[0]
+            return {"workflow_id": _MAIN, "run_attempt": attempt,
+                    "run_started_at": _at(attempt), **self.own_run}
         listing = f"actions/runs/{_ME}/jobs?filter=all&per_page=100"
         if path == listing or path.startswith(listing + "&page="):
             page = int(path.split("&page=")[1]) if "&page=" in path else 1
@@ -816,23 +826,46 @@ class RerunVerificationTests(unittest.TestCase):
         self.logged = []
 
     @staticmethod
-    def _turnstile_job(attempt, cls="light"):
-        return {"id": 901, "name": _LANE + "-turnstile", "status": "completed",
+    def _turnstile_job(attempt, cls="light", *, ran=None):
+        """The turnstile job listed under `attempt`.
+
+        `ran` is the attempt whose wait it records. A targeted rerun lists the wait of an earlier
+        attempt again under the new one, as a new record created when the rerun began.
+        """
+        ran = attempt if ran is None else ran
+        return {"id": 900 + attempt, "name": _LANE + "-turnstile", "status": "completed",
                 "conclusion": "success", "run_attempt": attempt,
+                "created_at": _at(attempt, 205 if ran == attempt else 11),
+                "started_at": _at(ran, 207), "completed_at": _at(ran, 235),
                 "steps": [{"name": "Wait for Linux self-hosted lane (RE admission class: %s)" % cls,
                            "status": "completed", "conclusion": "success"}]}
 
-    def _verify(self, api, *, attempt=2, cls="light"):
-        api.own_jobs = {"total_count": 2,
-                        "jobs": [self._turnstile_job(1),
-                                 {"id": 902, "name": _LANE, "status": "in_progress",
-                                  "run_attempt": attempt}]}
-        waiter = turnstile.Turnstile(
+    @staticmethod
+    def _pool_job(attempt):
+        return {"id": 950 + attempt, "name": _LANE, "status": "in_progress",
+                "run_attempt": attempt, "created_at": _at(attempt, 4),
+                "started_at": _at(attempt, 6), "completed_at": None}
+
+    def _waiter(self, api, *, attempt=2, cls="light"):
+        return turnstile.Turnstile(
             _environ(GITHUB_RUN_ATTEMPT=str(attempt), TURNSTILE_HEAVY_CAPACITY="2",
                      TURNSTILE_CLASS=cls, TURNSTILE_JOB=_LANE + "-turnstile"),
             api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
             log=self.logged.append, rerun_trust=lambda: True)
-        return waiter.verify_rerun()
+
+    def _verify(self, api, *, attempt=2, cls="light"):
+        api.own_jobs = {"total_count": 2,
+                        "jobs": [self._turnstile_job(1), self._pool_job(attempt)]}
+        return self._waiter(api, attempt=attempt, cls=cls).verify_rerun()
+
+    def _verify_history(self, api, jobs, *, attempt):
+        api.own_jobs = {"total_count": len(jobs), "jobs": jobs}
+        return self._waiter(api, attempt=attempt).verify_rerun()
+
+    def _full_pool(self, attempt):
+        runs = {100 + index: (1, "in_progress") for index in range(4)}
+        runs[_ME] = (attempt, "in_progress")
+        return FakeActions(self.clock, runs)
 
     def test_missing_or_nonpositive_attempt_does_not_count_as_initial_admission(self):
         for value in (None, "0", "-1"):
@@ -853,24 +886,120 @@ class RerunVerificationTests(unittest.TestCase):
         self.assertEqual(self.clock.slept, [])
 
     def test_whole_workflow_rerun_accepts_same_attempt_admission(self):
-        api = FakeActions(self.clock, {_ME: (2, "in_progress")})
-        api.own_jobs = {"total_count": 2,
-                        "jobs": [self._turnstile_job(2),
-                                 {"id": 902, "name": _LANE, "status": "in_progress", "run_attempt": 2}]}
-        waiter = turnstile.Turnstile(
-            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
-                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
-            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
-            log=self.logged.append, rerun_trust=lambda: True)
-        self.assertEqual(waiter.verify_rerun(), 0)
+        # The hosted turnstile of this attempt already admitted the run against the same pool.
+        api = self._full_pool(2)
+        jobs = [self._turnstile_job(1), self._turnstile_job(2), self._pool_job(2)]
+        self.assertEqual(self._verify_history(api, jobs, attempt=2), 0)
         self.assertEqual(self.clock.slept, [])
+        self.assertIn("has current admission", self.logged[-1])
+
+    def test_recorded_rerun_of_failed_jobs_is_not_current_admission(self):
+        # The all-attempt job listing of a real "Re-run failed jobs" attempt of this workflow,
+        # reduced to the fields the verifier reads, while the rerun pool job is executing. The
+        # jobs that were not run again are listed a second time under attempt 2: new ids, the
+        # times of their first execution, and a creation time after the rerun began.
+        def job(job_id, attempt, name, created, started, completed, conclusion="success"):
+            return {"id": job_id, "run_attempt": attempt, "name": name, "status": "completed",
+                    "conclusion": conclusion, "created_at": created, "started_at": started,
+                    "completed_at": completed}
+
+        wait = {"steps": [{"name": "Wait for Linux self-hosted lane (RE admission class: heavy)",
+                           "status": "completed", "conclusion": "success"}]}
+        day = "2026-12-14T19:"
+        jobs = [
+            job(151937922000, 1, "gatekeeper", day + "11:27Z", day + "11:29Z", day + "11:59Z"),
+            job(151938328010, 1, "determine-targets", day + "12:00Z", day + "12:02Z",
+                day + "14:50Z"),
+            job(151940423702, 1, _LANE + "-turnstile", day + "14:51Z", day + "14:53Z",
+                day + "15:21Z") | wait,
+            job(151940427567, 1, "linux", day + "14:51Z", day + "14:51Z", day + "14:51Z",
+                "skipped"),
+            job(151940801762, 1, _LANE, day + "15:21Z", day + "15:23Z", day + "24:21Z",
+                "failure"),
+            {"id": 151948482004, "run_attempt": 2, "name": _LANE, "status": "in_progress",
+             "conclusion": None, "created_at": day + "25:46Z", "started_at": day + "25:48Z",
+             "completed_at": None},
+            job(151948482096, 2, "gatekeeper", day + "25:46Z", day + "11:29Z", day + "11:59Z"),
+            job(151948483085, 2, "determine-targets", day + "25:46Z", day + "12:02Z",
+                day + "14:50Z"),
+            job(151948484970, 2, "linux", day + "25:46Z", day + "25:46Z", day + "14:51Z",
+                "skipped"),
+            job(151948576324, 2, _LANE + "-turnstile", day + "25:53Z", day + "14:53Z",
+                day + "15:21Z") | wait,
+        ]
+        api = self._full_pool(2)
+        api.own_run = {"run_started_at": day + "25:42Z"}
+        self.assertEqual(self._verify_history(api, jobs, attempt=2), 1)
+        self.assertEqual(self.clock.slept, [])
+        self.assertIn("rerun not admitted; 4/4 pool slots held", self.logged[-1])
+        self.assertFalse([line for line in self.logged if "current admission" in line])
+
+        # Two heavy holders leave room for a light run only: the inherited class is heavy.
+        api = FakeActions(self.clock, {100: (1, "in_progress"), 101: (1, "in_progress"),
+                                       _ME: (2, "in_progress")})
+        api.own_run = {"run_started_at": day + "25:42Z"}
+        self.assertEqual(self._verify_history(api, jobs, attempt=2), 1)
+        self.assertIn("rerun not admitted; 2/4 pool slots held", self.logged[-1])
+
+        api = FakeActions(self.clock, {100: (1, "in_progress"), _ME: (2, "in_progress")})
+        api.own_run = {"run_started_at": day + "25:42Z"}
+        self.assertEqual(self._verify_history(api, jobs, attempt=2), 0)
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_carried_turnstile_record_rechecks_capacity_on_every_targeted_rerun(self):
+        # Attempt 1 waited; attempts 2 and 3 each reran only the pool job.
+        jobs = [self._turnstile_job(1), self._turnstile_job(2, ran=1),
+                self._turnstile_job(3, ran=1), self._pool_job(3)]
+        self.assertEqual(self._verify_history(self._full_pool(3), jobs, attempt=3), 1)
+        self.assertIn("rerun not admitted", self.logged[-1])
+        self.assertEqual(self.clock.slept, [])
+        api = FakeActions(self.clock, {_ME: (3, "in_progress")})
+        self.assertEqual(self._verify_history(api, jobs, attempt=3), 0)
+        self.assertEqual(self.clock.slept, [10])
+
+    def test_targeted_rerun_after_a_whole_workflow_rerun_rechecks_capacity(self):
+        # Attempt 2 reran everything and waited again; attempt 3 reran only the pool job.
+        jobs = [self._turnstile_job(1), self._turnstile_job(2), self._turnstile_job(3, ran=2),
+                self._pool_job(3)]
+        self.assertEqual(self._verify_history(self._full_pool(3), jobs, attempt=3), 1)
+        self.assertIn("rerun not admitted", self.logged[-1])
+
+    def test_turnstile_record_without_proof_of_this_attempt_rechecks_capacity(self):
+        for problem in ("started before the attempt", "created after it started", "no start",
+                        "malformed creation"):
+            with self.subTest(problem=problem):
+                current = self._turnstile_job(2)
+                if problem == "started before the attempt":
+                    current.update(created_at=_at(1, 205), started_at=_at(1, 207),
+                                   completed_at=_at(1, 235))
+                elif problem == "created after it started":
+                    current["created_at"] = _at(2, 208)
+                elif problem == "no start":
+                    del current["started_at"]
+                else:
+                    current["created_at"] = "2026-01-01 02:03:25"
+                self.logged.clear()
+                jobs = [self._turnstile_job(1), current, self._pool_job(2)]
+                self.assertEqual(self._verify_history(self._full_pool(2), jobs, attempt=2), 1)
+                self.assertIn("rerun not admitted", self.logged[-1])
+
+    def test_unreadable_or_stale_attempt_start_fails_closed(self):
+        jobs = [self._turnstile_job(1), self._turnstile_job(2), self._pool_job(2)]
+        for own_run in ({"run_started_at": None}, {"run_started_at": "yesterday"},
+                        {"run_attempt": 1}, {"run_attempt": 3}, {"run_attempt": "2"}):
+            with self.subTest(own_run=own_run):
+                api = FakeActions(self.clock, {_ME: (2, "in_progress")})
+                api.own_run = own_run
+                self.logged.clear()
+                self.assertEqual(self._verify_history(api, jobs, attempt=2), 1)
+                self.assertIn("missing or stale run attempt start", self.logged[-1])
+                self.assertEqual(self.clock.slept, [])
 
     def _paged_jobs(self, admitted_attempt, count=102):
         api = FakeActions(self.clock, {_ME: (3, "in_progress")})
         jobs = [{"id": i, "name": "lint", "status": "completed", "run_attempt": 1}
                 for i in range(1, count - 1)]
-        jobs.extend([self._turnstile_job(admitted_attempt),
-                     {"id": 902, "name": _LANE, "status": "in_progress", "run_attempt": 3}])
+        jobs.extend([self._turnstile_job(admitted_attempt), self._pool_job(3)])
         api.own_job_pages = {
             offset // 100 + 1: {"total_count": count, "jobs": jobs[offset:offset + 100]}
             for offset in range(0, count, 100)
@@ -931,23 +1060,13 @@ class RerunVerificationTests(unittest.TestCase):
     def test_unreadable_own_attempt_metadata_fails_closed(self):
         api = FakeActions(self.clock, {_ME: (2, "in_progress")})
         api.own_jobs = rate.ApiError("jobs", 502, "unavailable")
-        waiter = turnstile.Turnstile(
-            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
-                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
-            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
-            log=self.logged.append, rerun_trust=lambda: True)
-        self.assertEqual(waiter.verify_rerun(), 1)
+        self.assertEqual(self._waiter(api).verify_rerun(), 1)
         self.assertEqual(self.clock.slept, [])
 
     def test_missing_current_pool_job_metadata_fails_closed(self):
         api = FakeActions(self.clock, {_ME: (2, "in_progress")})
         api.own_jobs = {"total_count": 1, "jobs": [self._turnstile_job(1)]}
-        waiter = turnstile.Turnstile(
-            _environ(GITHUB_RUN_ATTEMPT="2", TURNSTILE_HEAVY_CAPACITY="2",
-                     TURNSTILE_CLASS="light", TURNSTILE_JOB=_LANE + "-turnstile"),
-            api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
-            log=self.logged.append, rerun_trust=lambda: True)
-        self.assertEqual(waiter.verify_rerun(), 1)
+        self.assertEqual(self._waiter(api).verify_rerun(), 1)
         self.assertEqual(self.clock.slept, [])
 
     def test_untrusted_targeted_rerun_refuses_before_api_access(self):
