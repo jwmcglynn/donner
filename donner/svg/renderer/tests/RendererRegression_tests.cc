@@ -541,10 +541,11 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsBelowADefaultRegionRootFilt
 
 // The Chromium reading above covers only the default objectBoundingBox region that browsers were
 // measured on. A root filter with an explicit objectBoundingBox region, or a root mask with its
-// default objectBoundingBox region, keeps the spec model: the background is inside the root group,
-// so it is filtered or masked inside the region and removed outside it. These cases pin that. Each
-// document holds only the resource it uses, and the mask content matches the root's content, so
-// neither changes the root's bounding box (16 to 32).
+// default objectBoundingBox region, keeps the spec model: the background is inside the root group.
+// The filter case shows the background filtered inside its region and removed outside it. The mask
+// case shows the background is masked (it is not painted below the mask); its mask content matches
+// the root's content, so it does not test the mask region itself. Each document holds only the
+// resource it uses, so neither changes the root's bounding box (16 to 32).
 TEST_F(RendererRegressionTests, RootBackgroundColorStaysInsideOtherObjectBoundingBoxRegions) {
   constexpr std::string_view kContent =
       R"svg(<rect x="16" y="16" width="16" height="16" fill="green"/>)svg";

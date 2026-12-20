@@ -17,9 +17,9 @@ lowering path.
   background from `background-color` (CSS Compositing 1 section 8.3). Covered by the resvg row
   `filters/filter/on-the-root-svg` (`ResvgUbMarkerOracleTests.FilterOnRootSvg`) and
   `RendererRegressionTests.RootBackgroundColorIsInsideTheRootGroupEffects`. One exception follows
-  Chromium, matching Firefox and WebKit as measured, because the spec is ambiguous there: a single `filter: url()` reference whose filter
-  region keeps the default objectBoundingBox units and extent leaves the canvas background
-  unfiltered, while the root's content is filtered
+  Chromium, matching Firefox and WebKit as measured, because the spec is ambiguous there: a single
+  `filter: url()` reference whose filter region keeps the default objectBoundingBox units and
+  extent leaves the canvas background unfiltered, while the root's content is filtered
   (`RendererRegressionTests.RootBackgroundColorIsBelowADefaultRegionRootFilterReference`).
 - The resvg test suite passes on both backends, excluding documented skips for unimplemented features and known bugs (see the skip list in `donner/svg/renderer/tests/resvg_test_suite.cc`).
 
