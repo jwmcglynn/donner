@@ -84,7 +84,9 @@
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/editor/XmlAutocomplete.h"
 #include "donner/editor/gui/EditorWindow.h"
+#ifdef DONNER_EDITOR_WGPU
 #include "donner/editor/gui/UiTextureRegistration.h"
+#endif
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -7564,12 +7566,14 @@ void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
 }
 
 bool EditorShell::sampleThumbnailPresentationPending() {
+#ifdef DONNER_EDITOR_WGPU
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
       return true;
     }
     sampleThumbnailPresentationAdmission_.reset();
   }
+#endif
   const bool registrationPending =
       std::ranges::any_of(visibleSamplePreviewIndices_, [this](std::size_t index) {
         return index < sampleThumbnailRegistrationPending_.size() &&
@@ -7817,9 +7821,13 @@ bool& EditorShell::sampleThumbnailRegistrationAvailableForCurrentFrame() {
   const int frame = ImGui::GetFrameCount();
   if (sampleThumbnailRegistrationFrame_ != frame) {
     sampleThumbnailRegistrationFrame_ = frame;
+#ifdef DONNER_EDITOR_WGPU
     sampleThumbnailRegistrationAvailable_ =
         !sampleThumbnailPresentationAdmission_.has_value() ||
         window_.completedPresentationAdmissionSequence() >= *sampleThumbnailPresentationAdmission_;
+#else
+    sampleThumbnailRegistrationAvailable_ = true;
+#endif
   }
   return sampleThumbnailRegistrationAvailable_;
 }
