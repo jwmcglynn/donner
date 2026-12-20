@@ -172,7 +172,8 @@ public:
    * image of the document, so when the root has a canvas background (CSS
    * `background-color` on the outermost `<svg>`), that background fills the
    * whole canvas and the image covers the canvas plus any painted geometry
-   * beyond it. Such an image is returned even when the root has no painted
+   * beyond it. As in a full render, the background is painted inside the root's
+   * own opacity, filter, clip-path and mask (CSS Compositing 1 section 8.3). Such an image is returned even when the root has no painted
    * content. Descendant elements never show the canvas background.
    *
    * The element's owning document is prepared for rendering under write access

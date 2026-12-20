@@ -4536,6 +4536,11 @@ TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot
   editor::tests::CompareBitmapToBitmap(render("background-color: blue", kRing, ""),
                                        render("", backed, ""), "element-image-root-background",
                                        editor::tests::PixelmatchIdentityParams());
+  // The background is inside the root's own effects, as in a full render.
+  editor::tests::CompareBitmapToBitmap(
+      render("background-color: blue; opacity: 0.5; filter: invert(1)", kRing, ""),
+      render("opacity: 0.5; filter: invert(1)", backed, ""),
+      "element-image-root-background-group-effects", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       render("background-color: blue", kRing, "#ring"), render("", kRing, "#ring"),
       "element-image-descendant-backdrop", editor::tests::PixelmatchIdentityParams());

@@ -338,8 +338,9 @@ public:
 
   /**
    * Canvas rectangle, in canvas coordinates, of the root background that an entity range
-   * beginning at @p firstEntity paints before its entities. Empty when the range begins below the
-   * root or the root paints no background.
+   * beginning at @p firstEntity paints into the root element group. The root's own effects may
+   * reduce what reaches the output. Empty when the range begins below the root or the root paints
+   * no background.
    *
    * @param registry Registry holding the document.
    * @param firstEntity First entity of the range.
@@ -912,10 +913,14 @@ private:
   void syncFilterPreparationStats();
   bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
                                     bool filterHidesElement);
+  /// Paints the canvas background as the first draw of the root element group when @p entity is
+  /// the root, inside its pushed opacity, mask, clip-path and filter layers, then restores the
+  /// entity's transform and @p paint.
+  void paintRootGroupBackground(Registry& registry, Entity entity,
+                                const components::RenderingInstanceComponent& instance,
+                                const PaintParams& paint);
 
   Entity deferredRootOpacityEntity_ = entt::null;
-  /// The root entity while the current entity range painted the canvas background, else null.
-  Entity rangeCanvasBackgroundEntity_ = entt::null;
   double deferredRootOpacity_ = 1.0;
 
   /// Filter graphs resolved and pre-rendered by \ref prepareFilterGraphs. Keyed by the entity

@@ -1432,17 +1432,18 @@ css::RGBA ResolvedCurrentColor(const PropertyRegistry& properties) {
   return properties.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
 }
 
-/// The canvas background a range paints before its entities: its color and its rectangle in canvas
-/// coordinates.
+/// The canvas background painted into the root element group: its color and its rectangle in
+/// canvas coordinates.
 struct RootCanvasBackground {
   css::RGBA color;
   Box2d canvasRect;
 };
 
-/// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. It is painted
-/// once in canvas coordinates, outside the root's viewBox transform, filter and opacity. A range
-/// beginning at a descendant (a layer, mask or thumbnail) retains its transparent backdrop and
-/// has no value here.
+/// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
+/// section 8.3 paints it into the root element group, so it is drawn as the root's first paint,
+/// inside the root's opacity, mask, clip-path and filter layers, in canvas coordinates rather than
+/// the root's viewBox user space. A range beginning at a descendant (a layer, mask or thumbnail)
+/// retains its transparent backdrop and has no value here.
 std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& registry,
                                                                 Entity first = entt::null) {
   const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
@@ -1471,8 +1472,8 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
   return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
 }
 
-/// Paints the canvas background of a range that begins at @p first. Returns the root entity when
-/// it painted, else null.
+/// Paints the canvas background when @p first is the root (or null, for a document with no rendered
+/// entities). Returns the root entity when it painted, else null.
 Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
                            const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
   const std::optional<RootCanvasBackground> background =
@@ -1489,8 +1490,9 @@ Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
   return registry.ctx().get<components::SVGDocumentContext>().rootEntity;
 }
 
-/// Extends the scanned bounds of a range by the canvas background that drawPreparedEntityRange
-/// paints when the range begins at the root. Unknown bounds stay unknown.
+/// Extends the scanned bounds of a range by the canvas background that the root paints when the
+/// range begins at the root. The root's effects can only shrink that area, so the union stays a
+/// superset. Unknown bounds stay unknown.
 std::optional<Box2d> WithRootBackgroundBounds(Registry& registry, Entity firstEntity,
                                               const Transform2d& surfaceFromCanvas,
                                               const std::optional<Box2d>& scanned, bool unknown) {
@@ -3419,7 +3421,6 @@ void RendererDriver::drawPreparedDocument(SVGDocument& document, const RenderVie
 
   renderer_.beginFrame(viewport);
   syncFilterPreparationStats();
-  PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
 
   // Snapshot the entities we intend to traverse BEFORE the filter-graph pre-pass, so that shadow
   // entities created by feImage pre-rendering don't get picked up by the main traversal view.
@@ -3767,10 +3768,7 @@ bool RendererDriver::pushRangeEntityIsolatedLayer(Entity entity,
   const double opacity = filterHidesElement ? 0.0 : style.properties()->opacity.get().value();
   const MixBlendMode blendMode = style.properties()->mixBlendMode.get().value();
   const Isolation isolation = style.properties()->isolation.get().value();
-  // A range that painted the canvas background holds it outside the root's opacity, so that
-  // opacity cannot be handed to the caller to apply to the whole raster.
-  if (entity == deferredRootOpacityEntity_ && entity != rangeCanvasBackgroundEntity_ &&
-      !filterHidesElement && blendMode == MixBlendMode::Normal && opacity > 0.0 && opacity < 1.0) {
+  if (entity == deferredRootOpacityEntity_ && !filterHidesElement && blendMode == MixBlendMode::Normal && opacity > 0.0 && opacity < 1.0) {
     deferredRootOpacity_ = opacity;
     return false;
   }
@@ -3807,8 +3805,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     return false;
   }
 
-  rangeCanvasBackgroundEntity_ =
-      PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, firstEntity);
   RenderingInstanceView view(registry, rangeEntities);
 
   // Advance to the first entity.
@@ -3893,6 +3889,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
+    if (!filterHidesElement) {
+      paintRootGroupBackground(registry, entity, instance, paint);
+    }
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4935,6 +4934,9 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
 
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
+    if (!filterHidesElement) {
+      paintRootGroupBackground(registry, entity, instance, paint);
+    }
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5123,6 +5125,16 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
     popEndedSubtrees(localDeferred, entity);
   }
+}
+
+void RendererDriver::paintRootGroupBackground(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
+    const PaintParams& paint) {
+  if (PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
+    return;
+  }
+  renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+  renderer_.setPaint(paint);
 }
 
 std::optional<Box2d> RendererDriver::CanvasBackgroundRect(Registry& registry, Entity firstEntity) {

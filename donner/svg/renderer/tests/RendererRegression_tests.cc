@@ -410,6 +410,93 @@ TEST_F(RendererRegressionTests, RootBackgroundColorCoversLetterboxedCanvasOutsid
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Compositing 1 section 8.3 paints the canvas background into the root element group, and the
+// root's filter, clip-path, mask and opacity then apply to the group. Each case compares against
+// an independent document that draws the background as an ordinary canvas-sized rectangle inside
+// the same root group; user-space regions keep that rectangle from changing any effect region.
+TEST_F(RendererRegressionTests, RootBackgroundColorIsInsideTheRootGroupEffects) {
+  constexpr std::string_view kDefs = R"svg(<defs>
+      <filter id="invert" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feColorMatrix type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+      </filter>
+      <clipPath id="clip"><rect width="32" height="32"/></clipPath>
+      <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="32" height="32" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* effects;
+    // Background pixel (48, 48) with the background inside the group, checked so a model change
+    // cannot pass by matching an equally wrong reference. Alpha below 255 marks opacity.
+    bool expectInverted;
+    bool expectTransparent;
+    bool expectTranslucent;
+  };
+  for (const Case& testCase : {
+           Case{"opacity", "opacity: 0.5", false, false, true},
+           Case{"filter_function", "filter: invert(1)", true, false, false},
+           Case{"filter_function_with_opacity", "opacity: 0.5; filter: invert(1)", true, false,
+                true},
+           Case{"filter_reference", "filter: url(#invert)", true, false, false},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; filter: url(#invert)", true, false,
+                true},
+           Case{"clip_path", "clip-path: url(#clip)", false, true, false},
+           Case{"mask", "mask: url(#mask)", false, true, false},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(kDefs, {}, Vector2i(64, 64));
+    document.svgElement().setAttribute(
+        "style", std::string("background-color: #0000ff; ") + testCase.effects);
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    const auto background = PixelAt(bitmap, 48, 48);
+    if (testCase.expectTransparent) {
+      EXPECT_THAT(background, testing::ElementsAre(0, 0, 0, 0));
+    } else {
+      EXPECT_EQ(background[0], testCase.expectInverted ? 255 : 0);
+      EXPECT_EQ(background[1], testCase.expectInverted ? 255 : 0);
+      EXPECT_EQ(background[2], testCase.expectInverted ? 0 : 255);
+      if (testCase.expectTranslucent) {
+        EXPECT_GT(background[3], 0);
+        EXPECT_LT(background[3], 255);
+      } else {
+        EXPECT_EQ(background[3], 255);
+      }
+    }
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        std::string(R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg") + std::string(kDefs),
+        {}, Vector2i(64, 64));
+    expectedDocument.svgElement().setAttribute("style", testCase.effects);
+    const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, expected, std::string("root_background_group_effects_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A root `filter: url()` with the default objectBoundingBox region bounds the root group by the
+// root's own bounding box (its content), so the canvas background is filtered inside that region
+// and removed outside it, as the filter region bounds the filter result.
+TEST_F(RendererRegressionTests, RootBackgroundColorIsBoundedByTheRootFilterRegion) {
+  SVGDocument document = instantiateSubtree(R"svg(<defs>
+        <filter id="invert">
+          <feColorMatrix type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+        </filter>
+      </defs>
+      <rect x="16" y="16" width="16" height="16" fill="green"/>)svg",
+                                            {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "background-color: #0000ff; filter: url(#invert)");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  // The region is the content box grown by 10 percent on each side: 14.4 to 33.6.
+  EXPECT_THAT(PixelAt(bitmap, 15, 15), testing::ElementsAre(255, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 32, 15), testing::ElementsAre(255, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+}
+
 // Only the `background-color` longhand paints the canvas; the `background` shorthand is not
 // supported, so a document that uses it renders no canvas background.
 TEST_F(RendererRegressionTests, BackgroundShorthandDoesNotPaint) {
