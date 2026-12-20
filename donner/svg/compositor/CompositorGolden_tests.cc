@@ -676,6 +676,8 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
     config.dynamicImmediateStaticSpans = false;
     config.mandatoryHintScope = testCase.scope;
     CompositorController compositor(document, renderer_, config);
+    // The first frame draws the document flat while it fills the caches; the second composes them.
+    compositor.renderFrame(viewport_);
     ExpectCompositorMatchesFullRender(
         compositor, renderer_, viewport_,
         std::string("compositor_root_background_root_opacity_") + testCase.name);
