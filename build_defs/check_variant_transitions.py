@@ -34,6 +34,9 @@ REVIEWED_SITES = {
         "Wasm product profiles; compile sharing applies to native platforms only.",
     ("donner/editor/wasm/editor_wasm_transition.bzl", "_editor_wasm_geode_transition"):
         "Wasm editor package; compile sharing applies to native platforms only.",
+    ("donner/editor/wasm/editor_wasm_transition.bzl", "_editor_wasm_package_transition"):
+        "Wasm editor package on the Emscripten platform; compile sharing applies to native "
+        "platforms only.",
     ("donner/svg/renderer/wasm/geode_browser_test_transition.bzl", "_geode_browser_test_transition"):
         "Wasm browser test package; compile sharing applies to native platforms only.",
     ("donner/svg/renderer/wasm/geode_browser_test_transition.bzl", "_enable_text"):
