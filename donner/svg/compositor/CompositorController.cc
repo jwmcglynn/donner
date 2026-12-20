@@ -1245,6 +1245,7 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     Entity entity, InteractionHint interactionKind) {
   Registry& registry = document().registry();
   noteActiveDragPromote(entity, interactionKind);
+  endOwningTilesDragUnlessContinuedBy(entity, interactionKind);
   if (const auto refusal = validatePromotionTarget(registry, entity)) {
     return *refusal;
   }
@@ -4363,6 +4364,16 @@ void CompositorController::noteRefusedPromotion(Entity entity, const PromoteResu
   } else if (owningTilesDragTarget_ != entity) {
     endMaskedChildDrag();
     owningTilesDragTarget_ = entity;
+  }
+}
+
+void CompositorController::endOwningTilesDragUnlessContinuedBy(Entity entity,
+                                                               InteractionHint interactionKind) {
+  // Some refusals return before the request is classified, so the drag must end here: only
+  // another active-drag request for the same entity continues it.
+  if (owningTilesDragTarget_ != entt::null &&
+      (owningTilesDragTarget_ != entity || interactionKind != InteractionHint::ActiveDrag)) {
+    endMaskedChildDrag();
   }
 }
 

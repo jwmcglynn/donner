@@ -1352,6 +1352,9 @@ private:
                             InteractionHint interactionKind);
   /// End the owning-tiles drag when @p entity is its target.
   void endOwningTilesDragOf(Entity entity);
+  /// End the owning-tiles drag unless this promotion request continues it: an active drag of the
+  /// same entity. Runs before any refusal, so a request refused before it is classified ends it too.
+  void endOwningTilesDragUnlessContinuedBy(Entity entity, InteractionHint interactionKind);
   /// Drop the held-drag state after a structural remap, re-rendering an owner rebuilt from pieces.
   void remapMaskedChildDrag(const std::unordered_map<Entity, Entity>& remap);
   /// Texture bytes held by the masked-child drag pieces.
@@ -2053,9 +2056,10 @@ private:
 
   /// Entity under an active drag whose promotion was answered with
   /// `PromoteResult::OwningTilesRequired`: it moves inside a compositing ancestor's tile rather
-  /// than in a layer of its own. Replaced by the next such drag of another entity; cleared when the
-  /// same entity is promoted with any other answer or hint, is demoted, or when layers are reset
-  /// or remapped.
+  /// than in a layer of its own. Replaced by the next such drag of another entity; cleared when
+  /// any other promotion is requested (another entity, or this one with another hint), when this
+  /// entity's active-drag request gets any other answer, when it is demoted, or when layers are
+  /// reset or remapped.
   Entity owningTilesDragTarget_ = entt::null;
 
   /// Unmasked pieces of a masked owner layer, rasterized around a held-drag child. Each held frame
