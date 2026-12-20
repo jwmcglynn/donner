@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <array>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -833,6 +834,58 @@ TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSi
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
+}
+
+/// Total dynamic bytes retained by every computed clip path in \p registry.
+std::uint64_t RetainedClipGeometryBytes(Registry& registry) {
+  std::uint64_t bytes = 0;
+  for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
+    for (const auto& clip : clips.clipPaths) {
+      bytes += clip.path.retainedBytes().value_or(0);
+    }
+  }
+  return bytes;
+}
+
+/// A `d` attribute value with \p segments unit line segments.
+std::string LongClipPathData(std::size_t segments) {
+  std::string data = "M0 0";
+  for (std::size_t i = 0; i < segments; ++i) {
+    data += "h1";
+  }
+  return data;
+}
+
+TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedElements) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath></defs>";
+  for (int i = 0; i < 400; ++i) {
+    svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
+  }
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
+}
+
+TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement) {
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath>";
+  svg += "<clipPath id=\"outer\">";
+  for (int i = 0; i < 400; ++i) {
+    svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
+  }
+  svg += R"svg(</clipPath></defs><rect id="target" width="64" height="64" clip-path="url(#outer)"/>)svg";
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  EXPECT_LE(RetainedClipGeometryBytes(document.registry()), 64ull * 1024 * 1024);
 }
 
 TEST_F(RenderingContextTest, TemplateGradientInsideDefsRetainsInheritedStops) {
