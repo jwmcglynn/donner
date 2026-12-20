@@ -3890,9 +3890,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
-    if (!filterHidesElement) {
-      paintRootGroupBackground(registry, entity, instance, paint);
-    }
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4935,9 +4933,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
 
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
-    if (!filterHidesElement) {
-      paintRootGroupBackground(registry, entity, instance, paint);
-    }
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5130,8 +5126,10 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
-    const PaintParams& paint) {
-  if (PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
+    const PaintParams& paint, bool filterHidesElement) {
+  // A root hidden by an unusable filter renders nothing, so its group holds no background.
+  if (filterHidesElement ||
+      PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
     return;
   }
   renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
