@@ -4507,8 +4507,8 @@ TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFra
   EXPECT_FALSE(budget->rejected());
 }
 
-/// An element image of the document root shows the canvas background behind the cropped content;
-/// an image of a descendant keeps its transparent backdrop.
+/// An element image of the document root is an image of the document, so it spans the canvas and
+/// shows its background; an image of a descendant keeps its content crop and transparent backdrop.
 TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot) {
   constexpr std::string_view kRing =
       R"svg(<rect id="ring" x="4" y="4" width="8" height="8" fill="none" stroke="red"/>)svg";
@@ -4531,14 +4531,11 @@ TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot
     return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(36, 36)).bitmap());
   };
 
-  // The ring's stroked bounds are 3.5 to 12.5, which is the crop of each image below.
   const std::string backed =
-      std::string(
-          R"svg(<g id="backed"><rect x="3.5" y="3.5" width="9" height="9" fill="blue"/>)svg") +
-      std::string(kRing) + "</g>";
-  editor::tests::CompareBitmapToBitmap(
-      render("background-color: blue", kRing, ""), render("", backed, "#backed"),
-      "element-image-root-background", editor::tests::PixelmatchIdentityParams());
+      std::string(R"svg(<rect width="16" height="16" fill="blue"/>)svg") + std::string(kRing);
+  editor::tests::CompareBitmapToBitmap(render("background-color: blue", kRing, ""),
+                                       render("", backed, ""), "element-image-root-background",
+                                       editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       render("background-color: blue", kRing, "#ring"), render("", kRing, "#ring"),
       "element-image-descendant-backdrop", editor::tests::PixelmatchIdentityParams());
