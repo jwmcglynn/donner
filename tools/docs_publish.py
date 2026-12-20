@@ -1406,15 +1406,54 @@ def _closed_pages_status(api, handle: str, prior_record: dict) -> str:
     return status
 
 
+def _attempt_retained_handles(record: dict, attempt: int, work: Path) -> list[object]:
+    """Lists every deployment handle, other than the build version, in an attempt's files."""
+    handles = []
+    for name in ("candidate-deployment.json", "result.json"):
+        path = work / f"attempt-{attempt}" / "evidence" / name
+        if path.exists() or path.is_symlink():
+            payload = site.read_json(path)
+            if payload.get("deployment_id", record["workflow_commit"]) != record["workflow_commit"]:
+                handles.append(payload["deployment_id"])
+    return handles
+
+
+def _require_retained_handles_failed(api, record: dict, origins: list[tuple[dict, int]],
+                                     work: Path) -> None:
+    """Blocks on any retained deployment handle that Pages does not report as terminally failed.
+
+    This reads the retained files themselves, so a handle counts even when the attempt's other
+    evidence is missing or invalid. A file that cannot be read may hide one and blocks as well.
+    """
+    for _, attempt in origins:
+        try:
+            handles = _attempt_retained_handles(record, attempt, work)
+        except (ValueError, OSError):
+            _block_pending("retained deployment evidence could not be read",
+                           reason="pending-attempt-evidence-unreadable", attempt=attempt)
+        for handle in handles:
+            if not (isinstance(handle, str)
+                    and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", handle))):
+                _block_pending("retained deployment handle is invalid",
+                               reason="deployment-receipt-mismatch", attempt=attempt)
+            state = _pending_pages_status(api, handle, attempt)
+            if state not in TERMINAL_FAILED_DEPLOYMENT_STATES:
+                _block_pending("retained Pages deployment is not in a terminal failed state",
+                               reason="pages-request-not-terminal-failure", attempt=attempt,
+                               deployment_id=handle, pages_status=state)
+
+
 def _closed_request_window(api, record: dict, prior_record: dict,
                            origins: list[tuple[dict, int]],
-                           blocks: list[PendingRecoveryBlocked]) -> dict:
+                           blocks: list[PendingRecoveryBlocked], work: Path) -> dict:
     """Shows from GitHub's own clock and Pages status that the pending run cannot cut over.
 
     Every attempt sent its request, if any, before that attempt completed, and this run started
     after the Pages deployment limit had passed many times over. Both times come from GitHub.
-    `blocks` holds every attempt whose evidence left its request unproven.
+    `blocks` holds every attempt whose evidence left its request unproven. Raises
+    PendingRecoveryBlocked for a retained deployment handle that is not known to have failed.
     """
+    site.require(bool(origins) and bool(blocks), "no unproven pending attempt to examine")
     closes = _pending_window_end(origins)
     run_id, attempt = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")
     site.require(all(re.fullmatch(r"[0-9]+", value, re.ASCII) for value in (run_id, attempt)),
@@ -1425,11 +1464,8 @@ def _closed_request_window(api, record: dict, prior_record: dict,
     handle = record.get("workflow_commit")
     site.require(isinstance(handle, str) and bool(site.SHA.fullmatch(handle)),
                  "pending build version is invalid")
-    # A deployment handle other than the build version must not be active either.
-    site.require(all(block.deployment_id in (None, handle) or block.pages_status == ""
-                     or block.pages_status in TERMINAL_FAILED_DEPLOYMENT_STATES
-                     for block in blocks),
-                 "Pages still reports an active or unexplained deployment")
+    # A deployment handle other than the build version must be known to have failed.
+    _require_retained_handles_failed(api, record, origins, work)
     return {"proof": "pages-request-window-closed", "unproven_reason": blocks[0].reason,
             "request_window_closed": closes.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "pages_status": _closed_pages_status(api, handle, prior_record)}
@@ -1459,13 +1495,15 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     blocks = _pending_attempt_blocks(api, record, current, snapshot, origins, work)
     if blocks:
         try:
-            proof = _closed_request_window(api, record, prior_record, origins, blocks)
+            proof = _closed_request_window(api, record, prior_record, origins, blocks, work)
         except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
                 subprocess.SubprocessError) as error:
+            # A retained handle that still blocks is named itself, not the first unproven attempt.
+            failure = error if isinstance(error, PendingRecoveryBlocked) else blocks[0]
             _write_pending_recovery_required(
-                work, snapshot, current, pending, record, blocks[0],
+                work, snapshot, current, pending, record, failure,
                 error.closes if isinstance(error, _RequestWindowOpen) else None)
-            raise blocks[0] from None
+            raise failure from None
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
     _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")

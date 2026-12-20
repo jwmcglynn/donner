@@ -68,8 +68,10 @@ request, if any, before that attempt completed. The next serialized publisher th
 3. Pages reports no active deployment for the pending run's build version: an empty status, a
    terminal failed status, or `succeed` only when the verified prior was published under that
    same version.
-4. No attempt's evidence names another deployment handle that Pages still reports as active or
-   successful. Every attempt is examined, not only the first unproven one.
+4. Every other deployment handle that any attempt retained is one Pages reports as terminally
+   failed. An active, successful, unknown or unreadable status for such a handle keeps it blocked,
+   and so does a retained receipt or result that cannot be read. Every attempt's retained files
+   are examined, whether or not its other evidence is complete.
 5. The complete verified prior composition is the exact live site and the index is unchanged.
 
 Pages answers an empty status both for a build version it no longer tracks and for one it has

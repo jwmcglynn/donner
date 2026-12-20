@@ -1779,9 +1779,32 @@ class DocsPublishTest(unittest.TestCase):
                 self.assertEqual(recovery.get("request_window_closes"),
                                  "2026-12-12T18:59:46Z" if name == "window-open" else None)
 
-    def test_closed_window_stays_blocked_while_any_attempt_names_an_active_deployment(self):
-        for state, cleared in (("updating_pages", False), ("deployment_failed", True)):
-            with self.subTest(state=state):
+    def test_closed_window_stays_blocked_while_any_attempt_retains_an_unfailed_handle(self):
+        # Each case: Pages status of the rerun's handle, how the rerun's retained files differ, and
+        # the recovery reason (None when the pending record clears).
+        blocked = "pages-request-not-terminal-failure"
+        cases = (
+            ("active", "updating_pages", {}, blocked),
+            ("failed", "deployment_failed", {}, None),
+            # The handle counts even when the attempt's other evidence is missing or invalid.
+            ("active-without-result", "updating_pages", {"result.json": None}, blocked),
+            ("succeeded-without-result", "succeed", {"result.json": None}, blocked),
+            ("failed-without-result", "deployment_failed", {"result.json": None}, None),
+            ("active-with-unbound-receipt", "updating_pages",
+             {"candidate-deployment.json": {"deployment_id": "deployment-7"}}, blocked),
+            ("active-handle-in-result-only", "updating_pages",
+             {"candidate-deployment.json": None,
+              "result.json": {"deployment_id": "deployment-7"}}, blocked),
+            ("status-unreadable", OSError("status read failed"), {"result.json": None},
+             "pages-status-unreadable"),
+            ("status-empty", "", {"result.json": None}, "pages-status-malformed"),
+            ("handle-invalid", "deployment_failed",
+             {"candidate-deployment.json": {"deployment_id": 7}}, "deployment-receipt-mismatch"),
+            ("receipt-unreadable", "deployment_failed",
+             {"candidate-deployment.json": b"{"}, "pending-attempt-evidence-unreadable"),
+        )
+        for name, state, changes, reason in cases:
+            with self.subTest(name=name):
                 shutil.rmtree(self.root / "recovery", ignore_errors=True)
                 current, record, origin, marker, restore = self.pending_fixture()
                 handle = record["workflow_commit"]
@@ -1799,7 +1822,8 @@ class DocsPublishTest(unittest.TestCase):
                              "execution_commit": handle, "run_id": record["run_id"],
                              "attempt": 2},
                          "result.json": self.pending_result(
-                             current, record, "request-accepted", attempt=2)}
+                             current, record, "request-accepted", attempt=2),
+                         **changes}
                 restore_pair, verify_site_pair, verify_live_pair, _ = (
                     self._abandoned_pending_mocks(current, record, marker, restore, {}))
 
@@ -1812,8 +1836,10 @@ class DocsPublishTest(unittest.TestCase):
                 def fetch_evidence(run_id, attempt, work):
                     evidence = work / "evidence"
                     evidence.mkdir(parents=True, exist_ok=True)
-                    for name, payload in (first if attempt == 1 else rerun).items():
-                        (evidence / name).write_bytes(site.canonical(payload))
+                    for filename, payload in (first if attempt == 1 else rerun).items():
+                        if payload is not None:
+                            (evidence / filename).write_bytes(
+                                payload if isinstance(payload, bytes) else site.canonical(payload))
                     return evidence
 
                 def metadata(path):
@@ -1823,9 +1849,15 @@ class DocsPublishTest(unittest.TestCase):
                         return {"run_attempt": 2}
                     return {**origin, "run_attempt": int(path.rsplit("/", 1)[-1])}
 
-                self.api.call.side_effect = lambda endpoint: {
-                    "status": state if endpoint.endswith("/deployment-7") else ""}
-                work = self.root / ("rerun-" + state)
+                def pages_status(endpoint):
+                    if not endpoint.endswith("/deployment-7"):
+                        return {"status": ""}
+                    if isinstance(state, Exception):
+                        raise state
+                    return {"status": state}
+
+                self.api.call.side_effect = pages_status
+                work = self.root / ("rerun-" + name)
                 with mock.patch.object(publish, "_restore_composition", side_effect=restore_prior), \
                      mock.patch.object(publish, "github_json", side_effect=metadata), \
                      mock.patch.object(publish, "_fetch_pending_evidence",
@@ -1845,15 +1877,20 @@ class DocsPublishTest(unittest.TestCase):
                         outcome = error
                 self.api.call.side_effect = None
                 recovery = site.read_json(work / "recovery.json")
-                if cleared:
+                if reason is None:
                     self.assertEqual(outcome[0], "d" * 40)
                     activate.assert_called_once()
                     self.assertEqual(recovery["proof"], "pages-request-window-closed")
-                else:
-                    self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
-                    activate.assert_not_called()
-                    self.assertEqual(recovery["status"], "recovery-required")
-                    self.assertEqual(recovery["reason"], "ambiguous-sha-pages-handle")
+                    continue
+                self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
+                activate.assert_not_called()
+                self.assertEqual(recovery["status"], "recovery-required")
+                # The record names the attempt and handle that keep it blocked.
+                self.assertEqual((recovery["reason"], recovery["attempt"]), (reason, 2))
+                if reason == blocked:
+                    self.assertEqual(
+                        (recovery["deployment_id"], recovery["unbound_pages_status"]),
+                        ("deployment-7", state))
 
     def test_closed_pages_request_window_never_clears_pending_unless_the_prior_is_live(self):
         outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
@@ -1864,30 +1901,30 @@ class DocsPublishTest(unittest.TestCase):
         activate.assert_not_called()
         self.assertIsNone(recovery)
 
-    def test_pages_request_window_is_measured_from_the_last_attempt_and_other_handles(self):
+    def test_pages_request_window_is_measured_from_the_last_attempt(self):
         first = {"conclusion": "failure", "updated_at": "2026-12-11T18:59:46Z"}
         rerun = {"conclusion": "cancelled", "updated_at": "2026-12-14T08:00:00Z"}
-        self.assertEqual(
-            publish._pending_window_end([(first, 1), (rerun, 2)]).isoformat(),
-            "2026-12-15T08:00:00+00:00")
+        origins = [(first, 1), (rerun, 2)]
+        self.assertEqual(publish._pending_window_end(origins).isoformat(),
+                         "2026-12-15T08:00:00+00:00")
         record, prior = {"workflow_commit": "b" * 40}, {"workflow_commit": "c" * 40}
+        failure = publish.PendingRecoveryBlocked(
+            "blocked", reason="missing-positive-pre-post-evidence", attempt=2)
         self.api.call.return_value = {"status": ""}
-        for state, cleared in (("", True), ("deployment_cancelled", True), (None, False),
-                               ("updating_pages", False), ("succeed", False)):
-            with self.subTest(state=state), \
-                 mock.patch.object(publish, "github_json",
-                                   return_value={"run_started_at": "2026-12-16T00:00:00Z"}):
-                failure = publish.PendingRecoveryBlocked(
-                    "blocked", reason="pages-request-not-terminal-failure", attempt=2,
-                    deployment_id="deployment-7", pages_status=state)
-                if cleared:
-                    proof = publish._closed_request_window(
-                        self.api, record, prior, [(first, 1), (rerun, 2)], [failure])
-                    self.assertEqual(proof["request_window_closed"], "2026-12-15T08:00:00Z")
-                else:
-                    with self.assertRaisesRegex(ValueError, "active or unexplained"):
-                        publish._closed_request_window(
-                            self.api, record, prior, [(first, 1), (rerun, 2)], [failure])
+        work = self.root / "window"
+        with mock.patch.object(publish, "github_json",
+                               return_value={"run_started_at": "2026-12-16T00:00:00Z"}):
+            proof = publish._closed_request_window(
+                self.api, record, prior, origins, [failure], work)
+            self.assertEqual(
+                (proof["request_window_closed"], proof["unproven_reason"]),
+                ("2026-12-15T08:00:00Z", "missing-positive-pre-post-evidence"))
+            # With no unproven attempt, or no attempt at all, there is nothing to conclude.
+            for attempts, blocks in ((origins, []), ([], [failure])):
+                with self.subTest(attempts=len(attempts), blocks=len(blocks)), \
+                     self.assertRaisesRegex(ValueError, "no unproven pending attempt"):
+                    publish._closed_request_window(
+                        self.api, record, prior, attempts, blocks, work)
 
     def test_unreadable_non_sha_status_records_recovery_required_without_writes(self):
         current, record, origin, marker, restore = self.pending_fixture()
