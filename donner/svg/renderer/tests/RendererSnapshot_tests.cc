@@ -21,6 +21,7 @@
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/tests/ParserTestUtils.h"
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 #include "embed_resources/PublicSansFont.h"
 #include "embed_resources/RobotoFont.h"
@@ -407,6 +408,46 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   driver.draw(snapshot);
   text.spans.clear();
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::Geometry), 0u);
+}
+
+TEST(RendererSnapshotTests, TextRootGlyphSelectionIsSharedOnlyWithinAFontDomain) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Two group draws of one text root share its SVG glyph selection when recorded. Replay shares a
+  // rebuilt selection between them only when their faces were captured into a font domain;
+  // without one, each draw replays in a temporary registry of its own.
+  const auto replayedSelectors = [](std::size_t maximumCapturedFontBytes) {
+    ::testing::NiceMock<MockRendererInterface> renderer;
+    RenderSnapshot snapshot;
+    {
+      RenderSnapshotRecorder recorder(snapshot, renderer, maximumCapturedFontBytes);
+      Registry source;
+      components::ComputedTextComponent text;
+      TextParams params;
+      params.svgGlyphSelector = std::make_shared<OpenTypeSvgGlyphSelector>();
+      recorder.drawText(source, text, params);
+      recorder.drawText(source, text, params);
+    }
+    std::vector<std::shared_ptr<OpenTypeSvgGlyphSelector>> selectors;
+    EXPECT_CALL(renderer, drawText(_, _, _))
+        .Times(2)
+        .WillRepeatedly(
+            [&](Registry&, const components::ComputedTextComponent&, const TextParams& params) {
+              selectors.push_back(params.svgGlyphSelector);
+            });
+    RendererDriver driver(renderer);
+    driver.draw(snapshot);
+    return selectors;
+  };
+
+  const auto captured = replayedSelectors(RenderSnapshot::kMaximumCapturedFontBytes);
+  ASSERT_THAT(captured, testing::SizeIs(2));
+  EXPECT_THAT(captured[0], testing::NotNull());
+  EXPECT_THAT(captured[1], testing::Eq(captured[0]));
+
+  const auto refused = replayedSelectors(0);
+  ASSERT_THAT(refused, testing::SizeIs(2));
+  EXPECT_THAT(refused[0], testing::IsNull());
+  EXPECT_THAT(refused[1], testing::IsNull());
 }
 
 TEST(RendererSnapshotTests, DecorationMetadataReplaysConcurrentlyWithoutSourceBudget) {

@@ -2898,25 +2898,38 @@ std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
   return cached->runs.empty() ? textEngine.layout(text, ToTextLayoutParams(params)) : cached->runs;
 }
 
+/// Whether the renderers try the glyphs of run \p runIndex for SVG artwork: a visible span, no
+/// stretched text path, and a font that renders at the run's size.
+bool RendererTriesSvgGlyphsOfRun(TextEngine& textEngine,
+                                 const components::ComputedTextComponent& text, const TextRun& run,
+                                 size_t runIndex) {
+  return run.font != FontHandle() && !run.stretchedTextPath &&
+         (runIndex >= text.spans.size() ||
+          text.spans[runIndex].visibility == Visibility::Visible) &&
+         CanRenderTextRun(textEngine.isBitmapOnly(run.font),
+                          textEngine.scaleForPixelHeight(run.font, run.usedFontSizePx));
+}
+
 /**
  * Choose the SVG glyphs of a whole text root in glyph order, visiting the glyphs the renderers
  * visit, so that drawing the root in several effect groups makes the choices one draw of the root
- * makes, under one set of per-root caps.
+ * makes, under one set of per-root caps. Stops between runs once \p shouldCancel reports
+ * cancellation; the draw that follows is cancelled too.
  */
 std::shared_ptr<OpenTypeSvgGlyphSelector> SelectTextRootSvgGlyphs(
     Registry& registry, TextEngine& textEngine, const components::ComputedTextComponent& text,
-    std::span<const TextRun> runs) {
+    std::span<const TextRun> runs, const std::function<bool()>& shouldCancel) {
   auto selector = std::make_shared<OpenTypeSvgGlyphSelector>();
   const auto* fonts = registry.ctx().find<FontManager>();
   if (fonts == nullptr) {
     return selector;
   }
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+    if (shouldCancel && shouldCancel()) {
+      break;
+    }
     const TextRun& run = runs[runIndex];
-    if (run.font == FontHandle() || run.stretchedTextPath ||
-        (runIndex < text.spans.size() && text.spans[runIndex].visibility != Visibility::Visible) ||
-        !CanRenderTextRun(textEngine.isBitmapOnly(run.font),
-                          textEngine.scaleForPixelHeight(run.font, run.usedFontSizePx))) {
+    if (!RendererTriesSvgGlyphsOfRun(textEngine, text, run, runIndex)) {
       continue;
     }
     for (const TextGlyph& glyph : run.glyphs) {
@@ -2938,7 +2951,8 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   const std::vector<TextRun> runs =
       TextRootRuns(registry, textEngine, textRootHandle, text, params);
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
-  preparedRoot.svgGlyphs = SelectTextRootSvgGlyphs(registry, textEngine, text, runs);
+  preparedRoot.svgGlyphs =
+      SelectTextRootSvgGlyphs(registry, textEngine, text, runs, params.shouldCancel);
 
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     Entity owner = entt::null;

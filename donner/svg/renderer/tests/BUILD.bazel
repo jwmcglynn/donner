@@ -623,6 +623,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/resources:font_manager",
         "//donner/svg/tests:parser_test_utils",
+        "//donner/svg/text:open_type_svg_glyph",
         "//donner/svg/text:text_tier_test_utils",
         "//third_party/public-sans",
         "//third_party/roboto",

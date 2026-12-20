@@ -698,7 +698,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
               LoadPreparedTextFonts(*prepared, value, fontManager, domain);
               params.preparedTextDraw = std::move(prepared);
             }
-            if (value.svgGlyphRoot) {
+            if (value.svgGlyphRoot && value.fontDomain) {
               params.svgGlyphSelector =
                   ReplaySvgGlyphRoot(value, textRegistry, fontManager, domain, replayFonts);
             }
@@ -721,8 +721,9 @@ struct RenderSnapshot::Impl {
   SnapshotResourceMapper resourceMapper{resourceRegistry};
   std::vector<RenderCommand> commands;
 #ifdef DONNER_TEXT_ENABLED
-  /// Number of each text root whose shared SVG glyph selection was recorded. The selections are
-  /// kept so that their addresses stay distinct for as long as the snapshot is recorded.
+  /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
+  /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
+  /// address in the map.
   std::unordered_map<const OpenTypeSvgGlyphSelector*, size_t> svgGlyphRoots;
   std::vector<std::shared_ptr<const OpenTypeSvgGlyphSelector>> recordedSvgGlyphRoots;
 #endif
@@ -1097,9 +1098,11 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
     command.params.preparedTextDraw = std::move(prepared);
   }
   command.params.svgGlyphSelector = nullptr;
-  if (params.svgGlyphSelector) {
+  if (params.svgGlyphSelector && command.fontDomain) {
     // The selection names source-registry fonts. Record its order with captured faces once per
     // root, and let every group draw of the root share the selection replay rebuilds from it.
+    // Without a font domain each replayed draw gets a temporary registry of its own, whose font
+    // entities mean nothing to another draw, so such a draw keeps a selection of its own.
     auto& roots = snapshot_.impl_->svgGlyphRoots;
     const auto [root, inserted] = roots.try_emplace(params.svgGlyphSelector.get(),
                                                     snapshot_.impl_->recordedSvgGlyphRoots.size());
