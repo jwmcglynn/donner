@@ -1079,6 +1079,73 @@ class RerunVerificationTests(unittest.TestCase):
         self.assertEqual(waiter.verify_rerun(), 1)
         self.assertEqual(api.requests, 0)
 
+    def test_every_refusal_is_annotated_with_the_recourse(self):
+        annotation = "::error title=Rerun admission refused::" + turnstile.RERUN_REFUSED
+        self.assertIn("Rerun the whole workflow", turnstile.RERUN_REFUSED)
+        with tempfile.TemporaryDirectory() as directory:
+            summary = Path(directory) / "summary"
+
+            def waiter(api, *, trusted=True, **extra):
+                return turnstile.Turnstile(
+                    _environ(**{"TURNSTILE_HEAVY_CAPACITY": "2",
+                                "TURNSTILE_JOB": _LANE + "-turnstile",
+                                "GITHUB_STEP_SUMMARY": str(summary), **extra}),
+                    api, sleep=self.clock.sleep, clock=self.clock, jitter=lambda: 0,
+                    log=self.logged.append, rerun_trust=lambda: trusted)
+
+            history = {"total_count": 2, "jobs": [self._turnstile_job(1), self._pool_job(2)]}
+            full = self._full_pool(2)
+            full.own_jobs = history
+            unlisted = FakeActions(self.clock, {_ME: (2, "in_progress")})
+            unlisted.own_jobs = {"total_count": 1, "jobs": [self._turnstile_job(1)]}
+            refusals = {
+                "invalid attempt": waiter(None, GITHUB_RUN_ATTEMPT="0"),
+                "untrusted": waiter(full, trusted=False, GITHUB_RUN_ATTEMPT="2"),
+                "full pool": waiter(full, GITHUB_RUN_ATTEMPT="2"),
+                "metadata": waiter(unlisted, GITHUB_RUN_ATTEMPT="2"),
+            }
+            for count, (name, refused) in enumerate(refusals.items(), start=1):
+                with self.subTest(name=name):
+                    self.logged.clear()
+                    self.assertEqual(refused.verify_rerun(), 1)
+                    self.assertEqual([annotation],
+                                     [line for line in self.logged if line.startswith("::")])
+                    self.assertTrue(self.logged[-1].startswith("turnstile: "), self.logged)
+                    self.assertEqual(
+                        ["Rerun admission refused. " + turnstile.RERUN_REFUSED] * count,
+                        summary.read_text(encoding="utf-8").splitlines())
+
+            # An admitted rerun, and a summary file that cannot be written, annotate nothing more.
+            self.logged.clear()
+            free = FakeActions(self.clock, {_ME: (2, "in_progress")})
+            free.own_jobs = history
+            self.assertEqual(waiter(free, GITHUB_RUN_ATTEMPT="2").verify_rerun(), 0)
+            self.assertFalse([line for line in self.logged if line.startswith("::")])
+            self.assertEqual(len(refusals), len(summary.read_text(encoding="utf-8").splitlines()))
+            self.logged.clear()
+            blocked = waiter(full, GITHUB_RUN_ATTEMPT="2", GITHUB_STEP_SUMMARY=directory)
+            self.assertEqual(blocked.verify_rerun(), 1)
+            self.assertEqual([annotation], [line for line in self.logged if line.startswith("::")])
+
+    def test_classifier_interpreters_get_no_module_path_from_the_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            seen = Path(directory) / "seen"
+            classifier = Path(directory) / "pr-trust" / "classify.sh"
+            classifier.parent.mkdir()
+            classifier.write_text(
+                'env | grep "^PYTHON" | sort > "$SEEN"\n'
+                'printf "trusted_pr=true\\nrenovate_pr=false\\n" > "$GITHUB_OUTPUT"\n',
+                encoding="utf-8")
+            original = turnstile._HERE
+            turnstile._HERE = Path(directory) / "re-turnstile"
+            self.addCleanup(setattr, turnstile, "_HERE", original)
+            environ = {"PATH": os.environ["PATH"], "SEEN": str(seen), "PYTHONPATH": directory,
+                       "PYTHONSTARTUP": "/startup.py", "PYTHONHOME": directory,
+                       "PYTHONUSERBASE": directory}
+            self.assertTrue(turnstile.rerun_trusted(environ))
+            self.assertEqual(["PYTHONNOUSERSITE=1"],
+                             seen.read_text(encoding="utf-8").splitlines())
+
     def test_rerun_trust_uses_the_canonical_operator_pr_classifier(self):
         with tempfile.TemporaryDirectory() as directory:
             event_path = Path(directory) / "event.json"

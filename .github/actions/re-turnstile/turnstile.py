@@ -68,6 +68,11 @@ STATUSES = ("queued", "in_progress", "requested", "waiting", "pending")
 PAGE_SIZE = 100
 
 
+# What a refused rerun shows on the run page, beside the reason in the step log.
+RERUN_REFUSED = ("Pool admission could not be confirmed for this rerun, so the job stopped before "
+                 "checkout. Rerun the whole workflow: it waits for a pool slot on a hosted runner.")
+
+
 def _log(message: str) -> None:
     # Flushed, so a long wait shows each poll in the live job log rather than at exit.
     print(message, flush=True)
@@ -132,8 +137,12 @@ def rerun_trusted(environ: Mapping[str, str]) -> bool:
         return False
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "trust-output"
-        trusted_env = dict(environ)
+        # The classifier starts interpreters of its own: the runner's environment gives them no
+        # module path, startup file or user site directory.
+        trusted_env = {name: value for name, value in environ.items()
+                       if not name.startswith("PYTHON")}
         trusted_env.update({
+            "PYTHONNOUSERSITE": "1",
             "ACTOR": environ.get("GITHUB_ACTOR") or "",
             "EVENT_NAME": environ.get("GITHUB_EVENT_NAME") or "",
             "REPOSITORY": environ.get("GITHUB_REPOSITORY") or "",
@@ -179,6 +188,7 @@ class Turnstile:
         # dependent job reads. The default keeps the gating lanes' fail-open behavior.
         self.fail_closed = environ.get("TURNSTILE_TIMEOUT_RESULT") == "skip"
         self.output = environ.get("GITHUB_OUTPUT") if self.fail_closed else None
+        self.summary = environ.get("GITHUB_STEP_SUMMARY")
         self.explicit_priority = int(environ.get("TURNSTILE_PRIORITY") or "0")
         self.priority_label = (environ.get("TURNSTILE_PRIORITY_LABEL") or "").strip()
         self.auto_priority_prefixes = tuple(
@@ -498,16 +508,14 @@ class Turnstile:
     def verify_rerun(self) -> int:
         """Fail closed unless this attempt was admitted or two fresh snapshots have capacity."""
         if self.attempt < 1:
-            self.log("turnstile: missing or invalid run attempt")
-            return 1
+            return self._refuse("missing or invalid run attempt")
         if self.attempt == 1:
             self.log("turnstile: initial workflow attempt uses the hosted prerequisite")
             return 0
         try:
             if not self.rerun_trust():
-                self.log("turnstile: targeted rerun is not a trusted operator pull request; "
-                         "refusing")
-                return 1
+                return self._refuse("targeted rerun is not a trusted operator pull request; "
+                                    "refusing")
             own_jobs = self._all_own_jobs()
             if not self._current_pool_job_listed(own_jobs):
                 raise rate.ApiError(self._url(f"actions/runs/{self.me}/jobs"), 200,
@@ -537,16 +545,26 @@ class Turnstile:
                 return self._rerun_blocked(second)
         except (rate.ApiError, rate.RateLimited, KeyError, OSError, TypeError, ValueError,
                 subprocess.SubprocessError) as error:
-            self.log(f"turnstile: rerun admission metadata unavailable ({error}); refusing")
-            return 1
+            return self._refuse(f"rerun admission metadata unavailable ({error}); refusing")
         self.log(f"turnstile: rerun confirmed {second['occupancy']}/{self.capacity} pool slots "
                  "held, proceeding")
         return 0
 
     def _rerun_blocked(self, decision: dict) -> int:
         blockers = ", ".join(decision.get("blockers") or []) or "occupied capacity"
-        self.log(f"turnstile: rerun not admitted; {decision['occupancy']}/{self.capacity} pool "
-                 f"slots held by {blockers}; rerun the whole workflow to wait off-pool")
+        return self._refuse(f"rerun not admitted; {decision['occupancy']}/{self.capacity} pool "
+                            f"slots held by {blockers}; rerun the whole workflow to wait off-pool")
+
+    def _refuse(self, reason: str) -> int:
+        """Fail the rerun: an annotation and a summary line with the recourse, then the reason."""
+        self.log(f"::error title=Rerun admission refused::{RERUN_REFUSED}")
+        if self.summary:
+            try:
+                with open(self.summary, "a", encoding="utf-8") as summary:
+                    summary.write(f"Rerun admission refused. {RERUN_REFUSED}\n")
+            except OSError:
+                pass
+        self.log(f"turnstile: {reason}")
         return 1
 
     def now(self) -> float:
