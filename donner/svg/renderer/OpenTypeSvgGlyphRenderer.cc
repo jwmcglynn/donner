@@ -794,6 +794,17 @@ bool DrawPreparedOpenTypeSvgGlyph(RendererInterface& renderer,
   return drawn;
 }
 
+OpenTypeSvgGlyphContextPaint TextRunSvgGlyphContextPaint(
+    const OpenTypeSvgGlyphContextPaint& element, const components::ComputedTextComponent& text,
+    std::size_t runIndex) {
+  if (runIndex >= text.spans.size() || !text.spans[runIndex].hasComputedPaint) {
+    return element;
+  }
+  const auto& span = text.spans[runIndex];
+  return {
+      .fill = span.resolvedFill, .stroke = span.resolvedStroke, .currentColor = span.currentColor};
+}
+
 Transform2d OpenTypeSvgGlyphPlacementTransform(const TextGlyph& glyph) {
   return Transform2d::Scale(glyph.stretchScaleX, glyph.stretchScaleY) *
          Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
@@ -813,7 +824,8 @@ std::shared_ptr<const PreparedOpenTypeSvgGlyph> OpenTypeSvgGlyphTextCache::prepa
     const OpenTypeSvgGlyphContextPaint& contextPaint, RendererTextMaterializationBudget& textBudget,
     const std::function<bool()>& shouldCancel) {
   if (Cancelled(shouldCancel) ||
-      selector_.select(hostRegistry, fontManager, font, glyphIndex) == nullptr) {
+      (sharedSelector_ ? *sharedSelector_ : ownSelector_)
+              .select(hostRegistry, fontManager, font, glyphIndex) == nullptr) {
     return nullptr;
   }
   const std::uint32_t fontId = static_cast<std::uint32_t>(font.entity());

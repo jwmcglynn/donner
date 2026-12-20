@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -137,6 +138,30 @@ inline std::vector<std::uint8_t> SvgGlyphTableWithRecords(std::uint16_t firstGly
     AppendBe32(result, static_cast<std::uint32_t>(source.size()));
   }
   result.insert(result.end(), source.begin(), source.end());
+  return result;
+}
+
+/// An `SVG ` table with one record for each of \p documents, for glyphs \p firstGlyph onward.
+inline std::vector<std::uint8_t> SvgGlyphTableWithDocuments(
+    std::uint16_t firstGlyph, std::span<const std::string> documents) {
+  std::vector<std::uint8_t> result;
+  AppendBe16(result, 0u);
+  AppendBe32(result, 10u);
+  AppendBe32(result, 0u);
+  const auto count = static_cast<std::uint16_t>(documents.size());
+  AppendBe16(result, count);
+  std::uint32_t offset = 2u + 12u * count;
+  for (std::uint16_t record = 0; record < count; ++record) {
+    const auto glyph = static_cast<std::uint16_t>(firstGlyph + record);
+    AppendBe16(result, glyph);
+    AppendBe16(result, glyph);
+    AppendBe32(result, offset);
+    AppendBe32(result, static_cast<std::uint32_t>(documents[record].size()));
+    offset += static_cast<std::uint32_t>(documents[record].size());
+  }
+  for (const std::string& document : documents) {
+    result.insert(result.end(), document.begin(), document.end());
+  }
   return result;
 }
 

@@ -78,6 +78,7 @@
 #include "donner/svg/renderer/ImageSampling.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
 #endif
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -101,6 +102,10 @@ struct RendererDriverTextFrameCache {
   struct Root {
     std::unordered_map<Entity, Group> groups;
     Box2d elementBounds;
+#ifdef DONNER_TEXT_ENABLED
+    /// SVG glyph choices of the whole root, made in glyph order before any group draws.
+    std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphs;
+#endif
     bool prepared = false;
   };
 
@@ -2893,6 +2898,36 @@ std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
   return cached->runs.empty() ? textEngine.layout(text, ToTextLayoutParams(params)) : cached->runs;
 }
 
+/**
+ * Choose the SVG glyphs of a whole text root in glyph order, visiting the glyphs the renderers
+ * visit, so that drawing the root in several effect groups makes the choices one draw of the root
+ * makes, under one set of per-root caps.
+ */
+std::shared_ptr<OpenTypeSvgGlyphSelector> SelectTextRootSvgGlyphs(
+    Registry& registry, TextEngine& textEngine, const components::ComputedTextComponent& text,
+    std::span<const TextRun> runs) {
+  auto selector = std::make_shared<OpenTypeSvgGlyphSelector>();
+  const auto* fonts = registry.ctx().find<FontManager>();
+  if (fonts == nullptr) {
+    return selector;
+  }
+  for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+    const TextRun& run = runs[runIndex];
+    if (run.font == FontHandle() || run.stretchedTextPath ||
+        (runIndex < text.spans.size() && text.spans[runIndex].visibility != Visibility::Visible) ||
+        !CanRenderTextRun(textEngine.isBitmapOnly(run.font),
+                          textEngine.scaleForPixelHeight(run.font, run.usedFontSizePx))) {
+      continue;
+    }
+    for (const TextGlyph& glyph : run.glyphs) {
+      if (glyph.glyphIndex != 0) {
+        (void)selector->select(registry, *fonts, GlyphFont(run, glyph), glyph.glyphIndex);
+      }
+    }
+  }
+  return selector;
+}
+
 void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
                      components::ComputedTextComponent& text, const TextParams& params,
                      RendererDriverTextFrameCache::Root& preparedRoot,
@@ -2903,6 +2938,7 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   const std::vector<TextRun> runs =
       TextRootRuns(registry, textEngine, textRootHandle, text, params);
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
+  preparedRoot.svgGlyphs = SelectTextRootSvgGlyphs(registry, textEngine, text, runs);
 
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     Entity owner = entt::null;
@@ -2959,6 +2995,7 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
     group.stylesResolved = true;
   }
   textParams.preparedTextDraw = group.prepared;
+  textParams.svgGlyphSelector = preparedRoot.svgGlyphs;
   renderer.drawText(registry, group.text, textParams);
   return true;
 }

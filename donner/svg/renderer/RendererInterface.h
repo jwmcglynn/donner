@@ -47,6 +47,7 @@ namespace donner::svg {
 
 class SVGDocument;
 struct PreparedTextDraw;
+class OpenTypeSvgGlyphSelector;
 
 /**
  * Describes the viewport for a render pass.
@@ -1290,6 +1291,11 @@ struct TextParams {
   std::optional<double> lineHeightPx;
   /// Borrowed for the synchronous draw only. Snapshot commands must not retain this predicate.
   std::function<bool()> shouldCancel;
+  /// SVG glyph choices of the whole text root, when the driver draws the root's spans in several
+  /// effect groups. It has already selected every glyph of the root in glyph order, so each group
+  /// draw sees the same choices, under the same per-root caps, as a single draw of the root.
+  /// Null when this draw covers the whole root.
+  std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphSelector;
 };
 
 /**

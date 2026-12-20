@@ -375,19 +375,6 @@ struct TinyColorGlyphOccurrence {
 
 using TinyColorGlyphRun = std::vector<std::optional<TinyColorGlyphOccurrence>>;
 
-OpenTypeSvgGlyphContextPaint TinySvgGlyphContextPaint(const PaintParams& paint,
-                                                      const components::ComputedTextComponent& text,
-                                                      std::size_t runIndex) {
-  OpenTypeSvgGlyphContextPaint result{
-      .fill = paint.fill, .stroke = paint.stroke, .currentColor = paint.currentColor};
-  if (runIndex < text.spans.size() && text.spans[runIndex].hasComputedPaint) {
-    result.fill = text.spans[runIndex].resolvedFill;
-    result.stroke = text.spans[runIndex].resolvedStroke;
-    result.currentColor = text.spans[runIndex].currentColor;
-  }
-  return result;
-}
-
 enum class TinyColorGlyphResult {
   NoColorResource,
   Queued,
@@ -3762,8 +3749,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
-  // One cache per text root: SVG glyph documents are chosen under the text root's work caps.
-  OpenTypeSvgGlyphTextCache svgGlyphs;
+  // SVG glyph documents are chosen under the text root's work caps, across every effect group of
+  // the root when the driver supplies the root's selection.
+  OpenTypeSvgGlyphTextCache svgGlyphs(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
 
@@ -3784,8 +3772,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
-    const OpenTypeSvgGlyphContextPaint svgGlyphContext =
-        TinySvgGlyphContextPaint(paint_, text, runIndex);
+    const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
+        {.fill = paint_.fill, .stroke = paint_.stroke, .currentColor = paint_.currentColor}, text,
+        runIndex);
     // Outline glyph paths for this run, collected so fill and stroke can be painted as two
     // whole-run passes in `paint-order`, with the text chunk each one belongs to.
     TinyRunGlyphPaths runGlyphPaths(

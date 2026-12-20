@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <utility>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Transform.h"
@@ -26,6 +27,18 @@ struct OpenTypeSvgGlyphContextPaint {
   components::ResolvedPaintServer stroke = PaintServer::None();  ///< Host computed stroke.
   css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);              ///< Host computed color property.
 };
+
+/**
+ * Context paint of the glyphs of one text run: the span's own computed fill, stroke and color when
+ * the span has them, including an explicit `none`, otherwise the text element's.
+ *
+ * @param element Paint of the text element.
+ * @param text Text whose spans align with its runs.
+ * @param runIndex Index of the run.
+ */
+[[nodiscard]] OpenTypeSvgGlyphContextPaint TextRunSvgGlyphContextPaint(
+    const OpenTypeSvgGlyphContextPaint& element, const components::ComputedTextComponent& text,
+    std::size_t runIndex);
 
 /// Bounds every embedded SVG glyph document is held to. A document past any of them is
 /// ineligible, and its glyph keeps the bitmap or outline the face supplies.
@@ -97,6 +110,11 @@ void RunInsideOpenTypeSvgGlyphDocumentForTesting(const std::function<void()>& wo
 /// Prepared SVG glyphs of one text root, chosen under the text root's deterministic work caps.
 class OpenTypeSvgGlyphTextCache {
 public:
+  /// @param sharedSelector Selection of the whole text root to use instead of a selector of this
+  ///     cache's own, or null. Shared ownership keeps it alive for the draw.
+  explicit OpenTypeSvgGlyphTextCache(std::shared_ptr<OpenTypeSvgGlyphSelector> sharedSelector = {})
+      : sharedSelector_(std::move(sharedSelector)) {}
+
   /// Return a prepared glyph, or null when the glyph is not drawn from an SVG document.
   /// @param renderer Host renderer.
   /// @param hostRegistry Text document registry.
@@ -117,7 +135,8 @@ public:
 private:
   using Key = std::tuple<std::uint32_t, int, double, double, double, double, double, std::uint32_t,
                          std::uint64_t, std::uint64_t>;
-  OpenTypeSvgGlyphSelector selector_;
+  OpenTypeSvgGlyphSelector ownSelector_;
+  std::shared_ptr<OpenTypeSvgGlyphSelector> sharedSelector_;
   std::map<Key, std::shared_ptr<const PreparedOpenTypeSvgGlyph>> entries_;
 };
 

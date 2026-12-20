@@ -225,6 +225,7 @@ donner_perf_sensitive_cc_library(
     ] + select({
         ":text_enabled": [
             ":placed_text_geometry",
+            "//donner/svg/text:open_type_svg_glyph",
             "//donner/svg/text:text_engine",
         ],
         "//conditions:default": [],

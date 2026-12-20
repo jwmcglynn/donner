@@ -200,7 +200,9 @@ struct IntegratedGlyphRender {
   Box2d inkBounds;
 };
 
-IntegratedGlyphRender RenderIntegratedGlyph(std::string_view text, std::string_view glyphDocument) {
+/// Draw \p text, whose `ColorTest` family is the face \p fontBytes, and measure `#probe`.
+IntegratedGlyphRender RenderIntegratedGlyphWithFont(std::string_view text,
+                                                    std::vector<std::uint8_t> fontBytes) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">)svg" +
@@ -215,7 +217,6 @@ IntegratedGlyphRender RenderIntegratedGlyph(std::string_view text, std::string_v
   auto& manager = registry.ctx().contains<FontManager>()
                       ? registry.ctx().get<FontManager>()
                       : registry.ctx().emplace<FontManager>(registry);
-  std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, glyphDocument);
   css::FontFaceSource fontSource;
   fontSource.kind = css::FontFaceSource::Kind::Data;
   fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(fontBytes));
@@ -241,6 +242,10 @@ IntegratedGlyphRender RenderIntegratedGlyph(std::string_view text, std::string_v
   EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
   return IntegratedGlyphRender{.bitmap = renderer->takeSnapshot(),
                                .inkBounds = textElementApi.inkBoundingBox()};
+}
+
+IntegratedGlyphRender RenderIntegratedGlyph(std::string_view text, std::string_view glyphDocument) {
+  return RenderIntegratedGlyphWithFont(text, FontWithGlyphDocument(5, glyphDocument));
 }
 
 constexpr std::string_view kFullEmCurrentColorGlyph = R"svg(
@@ -296,6 +301,30 @@ TEST(OpenTypeSvgGlyphRendererTest, SvgGlyphCurrentColorComesFromItsTspan) {
   editor::tests::CompareBitmapToBitmap(
       editor::tests::CropBitmap(rendered.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
       SolidPatch({0, 0, 255, 255}), "svg_glyph_tspan_current_color",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ContextStrokeOfASpanWithoutStrokeIsNone) {
+  constexpr std::string_view kContextStrokeGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048" fill="context-stroke"/>
+    </svg>)svg";
+  const IntegratedGlyphRender spanWithoutStroke = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  stroke="red"><tspan stroke="none">😀</tspan></text>)svg",
+      kContextStrokeGlyph);
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(spanWithoutStroke.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "svg_glyph_span_without_stroke",
+      editor::tests::PixelmatchIdentityParams());
+
+  const IntegratedGlyphRender spanWithStroke = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  stroke="red"><tspan stroke="blue">😀</tspan></text>)svg",
+      kContextStrokeGlyph);
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(spanWithStroke.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "svg_glyph_span_stroke",
       editor::tests::PixelmatchIdentityParams());
 }
 
@@ -816,6 +845,55 @@ TEST(OpenTypeSvgGlyphRendererTest, DocumentBytesAreBounded) {
       ResolveGlyphSource(DocumentWithBytes(kMaximumOpenTypeSvgGlyphDocumentBytes + 1));
   EXPECT_THAT(overBound.eligible, testing::IsFalse());
   EXPECT_THAT(overBound.workBytes, testing::Eq(0u)) << "an oversized document is never read";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SpanEffectGroupsShareTheTextRootsGlyphSelection) {
+  // Glyphs 5 to 9 each have a document of the largest admitted size. Resolving one spends twice
+  // its bytes, so a text root draws its first four distinct glyphs from documents and the fifth
+  // as an outline.
+  std::vector<std::string> documents;
+  for (int glyph = 5; glyph <= 9; ++glyph) {
+    const std::string head =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph)svg" + std::to_string(glyph) +
+        R"svg("><rect y="-2048" width="2048" height="2048" fill="lime"/><!--)svg";
+    documents.push_back(
+        head +
+        std::string(kMaximumOpenTypeSvgGlyphDocumentBytes - head.size() - kPaddedTail.size(), ' ') +
+        std::string(kPaddedTail));
+    ASSERT_THAT(documents.back().size(), testing::Eq(kMaximumOpenTypeSvgGlyphDocumentBytes));
+  }
+  const auto font = [&] {
+    return tests::WithSfntTable(LoadSvgGlyphRendererFont(), "SVG ",
+                                tests::SvgGlyphTableWithDocuments(5, documents));
+  };
+  // U+1F600, U+1F601, U+1F603, U+1F90C and U+1F90F are glyphs 5 to 9 of the face.
+  const auto scene = [](std::string_view firstSpanAttributes) {
+    return R"svg(<defs><clipPath id="all"><rect width="128" height="48"/></clipPath></defs>
+                 <text id="probe" x="4 28 52 76 100" y="36" font-family="ColorTest"
+                       font-size="20"><tspan )svg" +
+           std::string(firstSpanAttributes) + R"svg(>😀</tspan>😁😃🤌🤏</text>)svg";
+  };
+  // The clipped span is drawn in an effect group of its own, apart from the rest of the text.
+  const IntegratedGlyphRender grouped =
+      RenderIntegratedGlyphWithFont(scene(R"svg(clip-path="url(#all)")svg"), font());
+  const IntegratedGlyphRender single = RenderIntegratedGlyphWithFont(scene(""), font());
+
+  const auto at = [](const RendererBitmap& bitmap, int x) {
+    return editor::tests::CropBitmap(bitmap, Vector2i(x, 24), Vector2i(4, 4));
+  };
+  for (const auto* rendered : {&single, &grouped}) {
+    const char* name = rendered == &single ? "single" : "grouped";
+    editor::tests::CompareBitmapToBitmap(at(rendered->bitmap, 12), SolidPatch({0, 255, 0, 255}),
+                                         std::string("first_glyph_from_its_document_") + name,
+                                         editor::tests::PixelmatchIdentityParams());
+    const RendererBitmap fifth = at(rendered->bitmap, 108);
+    EXPECT_THAT(fifth.pixels, testing::Ne(SolidPatch({0, 255, 0, 255}).pixels))
+        << name << ": the fifth distinct glyph is past the text root's document bytes";
+  }
+  editor::tests::CompareBitmapToBitmap(at(grouped.bitmap, 108), at(single.bitmap, 108),
+                                       "grouped_fifth_glyph_matches_single_draw",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(grouped.inkBounds, testing::Eq(single.inkBounds));
 }
 
 TEST(OpenTypeSvgGlyphRendererTest, CompressedDocumentIsBoundedByItsDecodedBytes) {

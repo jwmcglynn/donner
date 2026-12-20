@@ -11826,8 +11826,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
-  // One cache per text root: SVG glyph documents are chosen under the text root's work caps.
-  OpenTypeSvgGlyphTextCache svgGlyphCache;
+  // SVG glyph documents are chosen under the text root's work caps, across every effect group of
+  // the root when the driver supplies the root's selection.
+  OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
     if (run.font == FontHandle()) {
@@ -11978,12 +11979,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
-    const css::RGBA svgGlyphCurrentColor =
-        runIndex < text.spans.size() && text.spans[runIndex].hasComputedPaint
-            ? text.spans[runIndex].currentColor
-            : currentColor;
-    const OpenTypeSvgGlyphContextPaint svgGlyphContext{
-        .fill = fillServer, .stroke = *strokeServer, .currentColor = svgGlyphCurrentColor};
+    // The span's own computed paint, an explicit `none` included, as on the CPU renderer.
+    const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
+        {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
+        text, runIndex);
     std::optional<PreparedColorGlyphRun> colorGlyphs =
         PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
                              scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
