@@ -1441,8 +1441,9 @@ struct RootCanvasBackground {
 
 /// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
 /// section 8.3 paints it into the root element group, so it is drawn as the root's first paint,
-/// inside the root's opacity, mask, clip-path and filter layers, in canvas coordinates rather than
-/// the root's viewBox user space. A range beginning at a descendant (a layer, mask or thumbnail)
+/// inside the root's opacity, mask, clip-path and filter layers (except a default-region filter
+/// reference; see RootBackgroundIsBelowFilter), in canvas coordinates rather than the root's
+/// viewBox user space. A range beginning at a descendant (a layer, mask or thumbnail)
 /// retains its transparent backdrop and has no value here.
 std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& registry,
                                                                 Entity first = entt::null) {
@@ -1472,6 +1473,32 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
     return std::nullopt;
   }
   return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
+}
+
+/// Whether the canvas background is painted below the root's filter rather than inside it. That
+/// holds only for a single `filter: url()` reference whose filter region keeps the default
+/// objectBoundingBox units and extent. Compositing 1 section 8.3 puts the background inside the
+/// root group, but such a region is a fraction of the root's object bounding box, and CSS Masking's
+/// mapping for an element with a layout box could instead read that box as the viewport. With the
+/// spec ambiguous there, Donner follows Chromium, which (like Firefox and WebKit, as measured)
+/// leaves the background unfiltered. The background stays inside the root's opacity, clip-path and
+/// mask either way, as the spec describes; no measured browser applies root opacity to it. The
+/// region counts as default when its computed values equal the defaults, so `x="-10%"` qualifies
+/// while the equivalent `x="-0.1"` keeps the spec model.
+bool RootBackgroundIsBelowFilter(Registry& registry,
+                                 const components::RenderingInstanceComponent& instance) {
+  const auto* reference = instance.resolvedFilter.has_value()
+                              ? std::get_if<ResolvedReference>(&*instance.resolvedFilter)
+                              : nullptr;
+  const auto* filter =
+      reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+  if (!filter) {
+    return false;
+  }
+  const components::ComputedFilterComponent defaults;
+  return filter->filterUnits == FilterUnits::ObjectBoundingBox && filter->x == defaults.x &&
+         filter->y == defaults.y && filter->width == defaults.width &&
+         filter->height == defaults.height;
 }
 
 /// Sets a flag for the guard's lifetime and then restores its previous value, so nested scopes and
@@ -3906,9 +3933,12 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
 
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/true);
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
-    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement);
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/false);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4949,9 +4979,12 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
 
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/true);
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
-    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement);
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/false);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5144,11 +5177,14 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
-    const PaintParams& paint, bool filterHidesElement) {
+    const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
   // A root hidden by an unusable filter renders nothing, so its group holds no background. The root
   // of an SVG drawn through `<image>` or an external `<use>` does not paint its background yet
-  // (#3189).
-  if (filterHidesElement || drawingSubDocument_ ||
+  // (#3189). Each traversal calls this once below the filter layers and once inside them; only the
+  // call matching RootBackgroundIsBelowFilter paints.
+  if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
+      filterHidesElement || drawingSubDocument_ ||
+      belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
     return;
   }

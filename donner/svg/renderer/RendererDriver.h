@@ -919,10 +919,14 @@ private:
                                     bool filterHidesElement);
   /// Paints the canvas background as the first draw of the root element group when @p entity is
   /// the root, inside its pushed opacity, mask, clip-path and filter layers, then restores the
-  /// entity's transform and @p paint. Paints nothing when @p filterHidesElement is set.
+  /// entity's transform and @p paint. Paints nothing when @p filterHidesElement is set. Called once
+  /// before the filter layers are pushed, with @p belowFilter set, and once after; a root whose
+  /// filter is a `url()` reference with the default objectBoundingBox region paints in the first
+  /// call (following Chromium, as the spec is ambiguous there), every other root in the second.
   void paintRootGroupBackground(Registry& registry, Entity entity,
                                 const components::RenderingInstanceComponent& instance,
-                                const PaintParams& paint, bool filterHidesElement);
+                                const PaintParams& paint, bool filterHidesElement,
+                                bool belowFilter);
 
   Entity deferredRootOpacityEntity_ = entt::null;
   double deferredRootOpacity_ = 1.0;
