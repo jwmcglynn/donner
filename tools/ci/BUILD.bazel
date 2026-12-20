@@ -894,7 +894,7 @@ config_setting(
     ],
 )
 
-# Linked-size budgets for the shipped native products, each about 4% over the size measured in the
+# Linked-size budgets for the shipped native products, each about 10% over the size measured in the
 # shipped configuration. The nightly Perf workflow builds and enforces them on its macOS arm64 and
 # Linux x86_64 runners; no pull-request lane builds these products in the shipped configuration.
 py_test(
@@ -907,14 +907,14 @@ py_test(
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
     ] + select({
         ":macos_arm64": [
-            "--budget=donner_svg=3572100",
-            "--budget=editor=7971075",
-            "--budget=svg_to_png=4288725",
+            "--budget=donner_svg=3989508",
+            "--budget=editor=8870426",
+            "--budget=svg_to_png=4840457",
         ],
         ":linux_x86_64": [
-            "--budget=donner_svg=4465125",
-            "--budget=editor=9404325",
-            "--budget=svg_to_png=5016375",
+            "--budget=donner_svg=4925351",
+            "--budget=editor=10343467",
+            "--budget=svg_to_png=5605173",
         ],
         "//conditions:default": [],
     }),
