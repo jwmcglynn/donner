@@ -494,7 +494,8 @@ donner_variant_cc_test(
 
 donner_cc_test(
     name = "open_type_svg_glyph_cache_tests",
-    # Each bound needs its cache filled: about 30 s in an unoptimized build.
+    # Each bound needs its cache filled. Every case stays under 10 s in an unoptimized build; the
+    # longer timeout leaves room for sanitizer builds.
     size = "small",
     timeout = "moderate",
     srcs = ["OpenTypeSvgGlyphCache_tests.cc"],

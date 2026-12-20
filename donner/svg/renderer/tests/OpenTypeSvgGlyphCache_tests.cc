@@ -59,11 +59,20 @@ OpenTypeSvgGlyphContextPaint BlackGlyphContext() {
 }
 
 /// A shared glyph document with a square for each of glyphs 1 through \p glyphs, after
-/// \p extraElements unreferenced squares that only add retained style and geometry.
-std::string SharedGlyphDocument(int glyphs, std::size_t extraElements = 0) {
+/// \p extraElements unreferenced squares that only add retained style and geometry, and one
+/// unreferenced square whose dash list holds \p dashEntries lengths when that is nonzero.
+std::string SharedGlyphDocument(int glyphs, std::size_t extraElements = 0,
+                                std::size_t dashEntries = 0) {
   std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg">)svg";
   for (std::size_t element = 0; element < extraElements; ++element) {
     source += R"svg(<rect x="1" y="2" width="3" height="4" style="fill: red; stroke: blue"/>)svg";
+  }
+  if (dashEntries != 0) {
+    source += R"svg(<rect width="3" height="4" stroke-dasharray=")svg";
+    for (std::size_t entry = 0; entry < dashEntries; ++entry) {
+      source += "1 ";
+    }
+    source += R"svg("/>)svg";
   }
   for (int glyph = 1; glyph <= glyphs; ++glyph) {
     source += "<rect id=\"glyph" + std::to_string(glyph) + R"svg(" width="8" height="8"/>)svg";
@@ -103,12 +112,13 @@ TEST(OpenTypeSvgGlyphRendererTest, HostKeepsAtMostTheDocumentBoundOfParsedDocume
 
 TEST(OpenTypeSvgGlyphRendererTest, HostKeepsParsedDocumentsWithinTheRetainedByteBound) {
   constexpr int kGlyphs = 22;
-  // About 3.7 KB each, so a document retains about 3.7 MB, under every per-document bound.
-  constexpr std::size_t kExtraElements = 1000;
+  // About 138 bytes each, so a document retains about 3.6 MB, under every per-document bound. One
+  // long dash list retains as much as a thousand styled squares at a fraction of the parsing.
+  constexpr std::size_t kDashEntries = 26000;
   SVGDocument document = MakeHostDocument();
   Registry& registry = document.registry();
   FontManager& fontManager = HostFontManager(registry);
-  const std::string source = SharedGlyphDocument(kGlyphs, kExtraElements);
+  const std::string source = SharedGlyphDocument(kGlyphs, 0, kDashEntries);
   ASSERT_THAT(source.size(), testing::Lt(std::size_t{1024 * 1024}));
   const FontHandle font = LoadSharedDocumentFont(fontManager, kGlyphs, source);
   ASSERT_THAT(font, testing::Ne(FontHandle()));
