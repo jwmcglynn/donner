@@ -363,7 +363,7 @@ private:
     for (const PaintProperty property : kPaintProperties) {
       const std::optional<RcString> value = element.getAttribute(PaintPropertyName(property));
       if (value.has_value()) {
-        const ParsedPaint paint = ParseValuePaint(property, std::string_view(*value));
+        const ParsedPaint paint = parseValuePaint(property, std::string_view(*value));
         addUser(element, GradientReferenceKind::PresentationAttribute, property,
                 ReferenceForUser(element, property, paint));
       }
@@ -429,7 +429,7 @@ private:
     }
     for (const std::string& value : animated->values) {
       addUser(element, GradientReferenceKind::Animation, property,
-              ReferenceOf(ParseValuePaint(*property, value).paint));
+              ReferenceOf(parseValuePaint(*property, value).paint));
     }
   }
 
@@ -449,6 +449,12 @@ private:
     } else {
       recordMissingId(*reference);
     }
+  }
+
+  /// Parses a paint attribute \p value for \p property.
+  ParsedPaint parseValuePaint(PaintProperty property, std::string_view value) {
+    ++index_.paintParseRegistries_;
+    return ParseValuePaint(property, value);
   }
 
   /// Remember the id named by an unresolved same-document \p reference.

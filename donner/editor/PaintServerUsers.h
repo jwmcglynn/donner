@@ -131,6 +131,12 @@ public:
   /// check that the work per reference does not grow with the number of references.
   [[nodiscard]] std::uint64_t referenceKeyProbesForTesting() const { return referenceKeyProbes_; }
 
+  /// Property registries constructed to parse paint attribute values while building the index,
+  /// so a test can check that parsing does not construct one per element.
+  [[nodiscard]] std::uint64_t paintParseRegistriesForTesting() const {
+    return paintParseRegistries_;
+  }
+
   /**
    * Whether a same-document reference or visible stylesheet selector names \p id. A new element
    * given that id would start receiving the reference or matching the selector, so generated ids
@@ -245,6 +251,7 @@ private:
   std::unordered_map<Entity, std::vector<std::size_t>> referencesByGradient_;
   std::unordered_map<Entity, std::vector<std::size_t>> referencesByElement_;
   mutable std::uint64_t referenceKeyProbes_ = 0;
+  std::uint64_t paintParseRegistries_ = 0;
   std::set<std::string, std::less<>> missingIds_;
   std::set<std::string, std::less<>> selectorIds_;
   std::set<std::string, std::less<>> caseInsensitiveSelectorIds_;
