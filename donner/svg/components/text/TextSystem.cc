@@ -763,6 +763,7 @@ public:
     computed_.spans.clear();
     computed_.textLengthOwnerFontSizes.clear();
     computed_.ownerSpanRanges.clear();
+    computed_.positioningListProbes = 0;
 
     collectConditionalProcessingContext();
     collectSpans(rootHandle_, 0, false, InheritedLanguage(registry_, rootHandle_.entity()));
@@ -850,6 +851,7 @@ private:
                                            LengthListMember member, Entity& owner) const {
     Entity current = handle.entity();
     while (current != entt::null) {
+      ++computed_.positioningListProbes;
       const auto* positioning = registry_.try_get<TextPositioningComponent>(current);
       if (positioning && !registry_.any_of<TextPathComponent>(current)) {
         const auto& values = positioning->*member;

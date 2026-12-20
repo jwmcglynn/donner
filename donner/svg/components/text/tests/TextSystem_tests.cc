@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <string>
+#include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
@@ -1771,6 +1773,70 @@ TEST_F(TextSystemTest, CssWhiteSpaceCollapsesAfterPreservedBreak) {
   const auto& spans = document.registry().get<ComputedTextComponent>(entity).spans;
   EXPECT_THAT(spans,
               testing::ElementsAre(TextSpanTextIs(""), TextSpanTextIs("A\n"), TextSpanTextIs("B")));
+}
+
+TEST_F(TextSystemTest, PositionListsResolvePerCharacterAcrossNestedSpans) {
+  auto document = ParseAndCompute(
+      "<svg xmlns='http://www.w3.org/2000/svg'><text id='t' x='1 2 3 4 5 6'>"
+      "<tspan id='a' x='10'>AB</tspan><tspan id='b'>CD<tspan id='c' x='20'>EF</tspan></tspan>G"
+      "</text></svg>");
+  const auto entityOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  const Entity text = entityOf("#t");
+  const auto& spans = document.registry().get<ComputedTextComponent>(text).spans;
+  ASSERT_THAT(spans,
+              testing::ElementsAre(TextSpanTextIs(""), TextSpanTextIs("AB"), TextSpanTextIs("CD"),
+                                   TextSpanTextIs("EF"), TextSpanTextIs("G")));
+
+  // Each character takes the nearest ancestor list that still has an entry at that ancestor's
+  // running character offset, so one span can mix owners.
+  EXPECT_THAT(spans[1].xList,
+              testing::ElementsAre(OptionalLengthValueIs(10.0), OptionalLengthValueIs(2.0)));
+  EXPECT_THAT(spans[1].xListOwners, testing::ElementsAre(entityOf("#a"), text));
+  EXPECT_THAT(spans[2].xList,
+              testing::ElementsAre(OptionalLengthValueIs(3.0), OptionalLengthValueIs(4.0)));
+  EXPECT_THAT(spans[2].xListOwners, testing::ElementsAre(text, text));
+  EXPECT_THAT(spans[3].xList,
+              testing::ElementsAre(OptionalLengthValueIs(20.0), OptionalLengthValueIs(6.0)));
+  EXPECT_THAT(spans[3].xListOwners, testing::ElementsAre(entityOf("#c"), text));
+  EXPECT_THAT(spans[4].xList, testing::ElementsAre(NoLengthValue()));
+  EXPECT_THAT(spans[4].xListOwners, testing::ElementsAre(Entity(entt::null)));
+}
+
+TEST_F(TextSystemTest, SpanPositioningProbesAreLinearInCharactersAndAncestors) {
+  constexpr size_t kDepth = 100;
+  constexpr size_t kLeafChars = 2000;
+
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><text id='t' x='5'>";
+  for (size_t i = 0; i < kDepth; ++i) {
+    source += "<tspan>";
+  }
+  source.append(kLeafChars, 'a');
+  for (size_t i = 0; i < kDepth; ++i) {
+    source += "</tspan>";
+  }
+  source += "</text></svg>";
+
+  auto document = ParseAndCompute(source);
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  // The root's empty first chunk, then one span per chain element with the text in the last.
+  ASSERT_THAT(computed.spans, SizeIs(1 + kDepth));
+  EXPECT_THAT(computed.spans[1].xList, IsEmpty());
+  ASSERT_THAT(computed.spans.back().xList, SizeIs(kLeafChars));
+  EXPECT_THAT(computed.spans.back().xList.front(), OptionalLengthValueIs(5.0));
+  EXPECT_THAT(computed.spans.back().xList.back(), NoLengthValue());
+
+  // Each span may visit its ancestors a fixed number of times, and each character may be visited
+  // a fixed number of times. Probing every ancestor for every character is 4 x 2000 x 101 probes
+  // for the last span alone, far above this allowance.
+  size_t ancestorsOfAllSpans = 0;
+  for (size_t pathLength = 1; pathLength <= kDepth + 1; ++pathLength) {
+    ancestorsOfAllSpans += pathLength;
+  }
+  EXPECT_GT(computed.positioningListProbes, 0u);
+  EXPECT_LE(computed.positioningListProbes, 8 * (kLeafChars + ancestorsOfAllSpans));
 }
 
 }  // namespace donner::svg::components
