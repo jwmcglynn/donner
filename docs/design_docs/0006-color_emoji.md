@@ -2,10 +2,12 @@
 
 **Status:** Implemented
 
-CBDT/CBLC color bitmap emoji rendering shipped for the `text_full` tier: `FontManager` accepts
-bitmap-only fonts, `TextBackendFull` extracts BGRA bitmaps via FreeType
-(`FT_Load_Glyph(FT_LOAD_COLOR)`), and both `RendererTinySkia` and `RendererGeode` draw them as
-scaled images. COLR/CPAL and the SVG glyph table remain unimplemented (out of scope, see below).
+CBDT/CBLC color bitmap emoji rendering ships in the `text_full` tier: `FontManager` accepts
+bitmap-only fonts and `TextBackendFull` extracts BGRA bitmaps through FreeType. Both text tiers also
+decode a bounded subset of trusted OpenType `sbix` tables: PNG strikes and bounded `dupe` chains.
+`RendererTinySkia` and `RendererGeode` place these resources in glyph and `paint-order`, scale them
+through the image path, and use a scalable outline instead when a bitmap cannot be placed on a
+stretched text path. COLR/CPAL and the SVG glyph table remain unimplemented in this design state.
 See [text/0052-3-rtl_and_complex_scripts.md](text/0052-3-rtl_and_complex_scripts.md#color-emoji) for the
 current implementation summary and test coverage; the rest of this document is the original design
 proposal, kept for rationale (git history has the full text if this summary is later trimmed).
@@ -14,30 +16,43 @@ proposal, kept for rationale (git history has the full text if this summary is l
 
 Enable rendering of color emoji in SVG `<text>` elements, targeting fonts that use the CBDT/CBLC (Color Bitmap Data Table) format, such as Noto Color Emoji.
 
-## Current State
+## Current Implementation
 
-- **FontManager** uses stb_truetype (`stbtt_InitFont`) to parse all fonts. stb_truetype only supports `glyf`-based (outline) fonts and fails on CBDT-only fonts like NotoColorEmoji.ttf.
-- When `stbtt_InitFont` fails, the font is rejected entirely — no `FontHandle` is returned. The font family falls back to Public Sans, and emoji codepoints render as `.notdef` (missing glyph).
-- FreeType (available in text-full builds) *can* load CBDT fonts and extract the embedded PNG bitmaps, but it never gets the chance because FontManager rejects the font first.
+- `FontManager` retains accepted bitmap-only faces for the full backend and validated trusted sfnt
+  tables for both backends.
+- `TextBackendFull` extracts CBDT/CBLC strikes through `FT_LOAD_COLOR`. Both backends use
+  `SbixGlyph` for trusted `sbix` PNG records and bounded `dupe` resolution.
+- The `sbix` reader rejects overlay mode, JPEG and other unsupported graphic types, malformed or
+  oversized tables/images, duplicate cycles and chains deeper than its bound. Rejection falls back
+  to a scalable outline when the face supplies one; otherwise the glyph contributes no bitmap.
+- Text inside a `clipPath` clips with the scalable contour of a glyph that paints a bitmap.
+- `tech(color-sbix)` remains parse-only. The font format working does not yet make CSS source
+  technology hints select or skip a source.
 
 ## Font Format Landscape
 
 Color emoji fonts use one of four table formats:
 
-| Format | Data Type | Used By | FreeType Support |
+| Format | Data Type | Used By | Donner support |
 |--------|-----------|---------|-----------------|
-| **CBDT/CBLC** | Embedded PNG bitmaps | Noto Color Emoji, older Android | Yes (`FT_GLYPH_FORMAT_BITMAP`) |
-| **COLR/CPAL** v0 | Layered color vector glyphs | Windows emoji, Twemoji | Partial (v0 via FreeType layers API) |
-| **COLR** v1 | Gradient/transform-extended vectors | Google Fonts (newer) | Yes (FreeType 2.13+) |
-| **SVG** table | Embedded SVG documents per glyph | Firefox emoji, Adobe fonts | No (must parse SVG directly) |
+| **CBDT/CBLC** | Embedded PNG bitmaps | Noto Color Emoji, older Android | Full tier through FreeType |
+| **sbix** | Embedded bitmap strikes and duplicate records | Apple-platform color fonts | Shared bounded PNG decoder |
+| **COLR/CPAL** v0 | Layered color vector glyphs | Windows emoji, Twemoji | Not implemented here |
+| **COLR** v1 | Gradient/transform-extended vectors | Google Fonts (newer) | Not implemented here |
+| **SVG** table | Embedded SVG documents per glyph | Firefox emoji, Adobe fonts | Not implemented here |
 
-**This design targets CBDT/CBLC only**, which is the format used by the resvg test suite's NotoColorEmoji.ttf. COLR and SVG table support are future work.
+The original implementation targeted CBDT/CBLC. The shipped follow-through adds only the bounded
+trusted `sbix` subset described above; COLR and SVG table support remain separate work.
 
 ## Design
 
-### Scope: text-full builds only
+### Original Scope: text-full CBDT/CBLC
 
-Color emoji requires FreeType for bitmap extraction. Simple text builds (stb_truetype only) cannot support CBDT fonts. The feature is gated behind `DONNER_TEXT_FULL`.
+CBDT/CBLC extraction requires FreeType and stays gated behind `DONNER_TEXT_FULL`. The simple tier
+does not decode CBDT/CBLC, but it does share the trusted `sbix` PNG path.
+
+The architecture below records the original CBDT proposal. Current interfaces are documented by
+`TextBackend.h` and [0010-text_rendering.md](0010-text_rendering.md).
 
 ### Architecture Changes
 
@@ -115,7 +130,8 @@ CBDT fonts contain bitmap strikes at fixed sizes (e.g., 128px for NotoColorEmoji
 
 - **COLR/CPAL** (layered color vectors): Requires iterating color layers via `FT_Get_Color_Glyph_Layer` and rendering each layer with its palette color. Future work.
 - **SVG table**: Requires an SVG parser to render per-glyph SVG documents. Complex, future work.
-- **Simple text builds**: CBDT requires FreeType. Simple text (stb_truetype only) will continue to fall back to the fallback font for emoji codepoints.
+- **Simple-tier CBDT/CBLC**: CBDT requires FreeType. The simple tier supports only the separate
+  trusted `sbix` PNG subset.
 - **Emoji sequences**: ZWJ sequences (e.g., family emoji) require HarfBuzz cluster mapping, which is already handled by the shaping pipeline. The rendering change is per-glyph.
 
 ### Test Coverage
@@ -124,12 +140,20 @@ Resvg test suite tests that exercise emoji:
 - `e-text-027.svg`: Four emoji with Noto Color Emoji (CBDT)
 - `e-text-028.svg`: Emoji with Noto Color Emoji, font-size variation
 - `e-text-029.svg`: Emoji with Noto Color Emoji, different codepoints
+- `text/color-font/sbix.svg`: trusted CFF outline plus sbix PNG strike, exercised in simple, full
+  and Geode lanes
+
+Focused `SbixGlyph` tests cover PNG admission, premultiplication, strike selection, `dupe` bounds,
+origins and malformed/unsupported fallback. `BitmapGlyphPaintOrderTest` covers same-face outline and
+bitmap ordering, fill/stroke order, transforms, budgets, stretched-path outline fallback and the
+scalable contours of text clips.
 
 ### Migration / Rollout
 
-1. FontManager change is backward-compatible — bitmap-only fonts are only usable in text-full builds.
+1. FontManager's bitmap-only faces remain full-tier; trusted scalable faces with supported sbix
+   strikes are usable in both tiers.
 2. No API changes — emoji rendering is automatic when the font is available.
-3. Feature flag: gated behind existing `DONNER_TEXT_FULL` define.
+3. The CBDT/CBLC path is gated by `DONNER_TEXT_FULL`; the shared sbix subset has no full-tier gate.
 
 ### Estimated Complexity
 

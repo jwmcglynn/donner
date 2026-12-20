@@ -1,4 +1,8 @@
-"""Exercises sanitizer workflow commands to keep replacement allocators out."""
+"""Exercises the Sanitizers workflow's test commands.
+
+Runs each step's script against a recording Bazel stand-in to check that replacement allocators
+stay out of the sanitizer lanes, and that a red phase never skips a later one.
+"""
 
 import ast
 import json
@@ -15,7 +19,62 @@ from test_executable_fixtures import ExecutableFixtureDirectory
 from tools import test_timing
 
 
-class SanitizerAllocatorIsolationTest(unittest.TestCase):
+# The exit code Bazel reports when a build succeeds and a test fails.
+TESTS_FAILED = 3
+
+
+def _steps(job):
+    """A job's steps, each from its `- name:` line to the next step."""
+    return ["- " + step for step in job.split("\n      - ")[1:]]
+
+
+def _jobs(workflow):
+    """Each job's text, keyed by job ID."""
+    parts = re.split(r"(?m)^  ([A-Za-z0-9_-]+):\n", workflow.split("\njobs:\n", 1)[1])
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+def _step_name(step):
+    return re.match(r"- name: (.*)\n", step).group(1)
+
+
+def _test_steps(job):
+    """The steps of a job that run Bazel tests."""
+    return [step for step in _steps(job) if "bazelisk test" in step]
+
+
+def later_step_problems(workflow):
+    """How a red test step could skip a later test step of its job.
+
+    A step that fails makes GitHub skip the steps after it, unless their `if:` says otherwise. So
+    each test step after a job's first must run whenever the first one started, which also keeps
+    it from running after a failed setup step or in a cancelled job.
+    """
+    problems = []
+    for job_name, job in sorted(_jobs(workflow).items()):
+        steps = _test_steps(job)
+        for step in steps:
+            if re.search(r"(?m)^        continue-on-error:", step):
+                problems.append("%s: '%s' sets continue-on-error, which would hide a red phase"
+                                % (job_name, _step_name(step)))
+        if len(steps) < 2:
+            continue
+        first = re.search(r"(?m)^        id: (\S+)$", steps[0])
+        if not first:
+            problems.append("%s: '%s' has no id for later steps to test"
+                            % (job_name, _step_name(steps[0])))
+            continue
+        required = ("        if: ${{ !cancelled() && steps.%s.outcome != 'skipped' }}\n"
+                    % first.group(1))
+        problems.extend("%s: '%s' does not run after a red '%s'"
+                        % (job_name, _step_name(step), _step_name(steps[0]))
+                        for step in steps[1:] if required not in step)
+    return problems
+
+
+class SanitizerWorkflowFixture(unittest.TestCase):
+    """Runs the workflow's step scripts against a Bazel stand-in that records its commands."""
+
     @classmethod
     def setUpClass(cls):
         resolver = runfiles.Create()
@@ -40,13 +99,22 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
             "with open(os.environ['CAPTURE_COMMANDS'], 'a', encoding='utf-8') as output:\n"
             "    output.write(json.dumps(sys.argv[1:]) + '\\n')\n"
             "if sys.argv[1] == 'query':\n"
-            "    print('\\n'.join(json.loads(os.environ['QUERY_SUITES'])[sys.argv[-1]]))\n",
+            "    print('\\n'.join(json.loads(os.environ['QUERY_SUITES'])[sys.argv[-1]]))\n"
+            "if sys.argv[1] == 'test':\n"
+            "    with open(os.environ['CAPTURE_COMMANDS'], encoding='utf-8') as recorded:\n"
+            "        ordinal = sum(json.loads(line)[0] == 'test' for line in recorded)\n"
+            "    if str(ordinal) in os.environ.get('FAIL_TEST_COMMANDS', '').split(','):\n"
+            "        sys.exit(%d)\n" % TESTS_FAILED,
             encoding="utf-8",
         )
         cls.executables.write_python_entry("bazelisk", cls.fixture_bin / "bazelisk_fixture.py")
 
-    def _commands(self, sanitizer):
-        marker = f"      - name: Test //donner/... with {sanitizer}\n"
+    def _run_step(self, name, failing=()):
+        """(exit code, Bazel test commands) of one step's script.
+
+        `failing` holds the 1-based positions of the test commands that report failed tests.
+        """
+        marker = f"      - name: {name}\n"
         self.assertIn(marker, self.workflow)
         step = self.workflow.split(marker, 1)[1].split("\n      - ", 1)[0]
         run_marker = "        run: |\n"
@@ -63,7 +131,8 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
             capture = root / "commands.jsonl"
             query_suites = {f"tests({name})": self._expand_suite(name) for name in self.suites}
             environment = dict(os.environ, CAPTURE_COMMANDS=str(capture),
-                               QUERY_SUITES=json.dumps(query_suites))
+                               QUERY_SUITES=json.dumps(query_suites), RUNNER_TEMP=str(root),
+                               FAIL_TEST_COMMANDS=",".join(str(position) for position in failing))
             environment["PATH"] = str(self.fixture_bin) + os.pathsep + environment["PATH"]
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", script],
@@ -74,9 +143,15 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
                 check=False,
                 timeout=test_timing.STALL_GUARD_SECONDS,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            commands = [json.loads(line) for line in capture.read_text(encoding="utf-8").splitlines()]
-            return [command for command in commands if command[0] == "test"]
+            # Each run has its own scratch directory; give it one name in every run's commands.
+            recorded = capture.read_text(encoding="utf-8").replace(str(root), "<runner-temp>")
+            commands = [json.loads(line) for line in recorded.splitlines()]
+            return result.returncode, [command for command in commands if command[0] == "test"]
+
+    def _commands(self, sanitizer):
+        status, commands = self._run_step(f"Test //donner/... with {sanitizer}")
+        self.assertEqual(status, 0)
+        return commands
 
     @classmethod
     def _expand_suite(cls, label):
@@ -86,6 +161,8 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
             return [label]
         return [target for member in cls.suites[label] for target in cls._expand_suite(member)]
 
+
+class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
     @classmethod
     def _selects(cls, arguments, target):
         patterns = [argument for argument in arguments if re.match(r"^-?//", argument)]
@@ -156,6 +233,52 @@ class SanitizerAllocatorIsolationTest(unittest.TestCase):
             for target in ("//donner/svg/parser:parser_tests", "//donner/gpu:gpu_tests"):
                 with self.subTest(sanitizer=sanitizer, target=target):
                     self.assertEqual(sum(self._selects(command, target) for command in commands), 1)
+
+
+class SanitizerPhaseContinuationTest(SanitizerWorkflowFixture):
+    """A red phase fails its job, and every other phase of that night's run still executes."""
+
+    def test_every_phase_of_a_step_runs_when_another_one_is_red(self):
+        phases = 0
+        for job_name, job in _jobs(self.workflow).items():
+            for step in _test_steps(job):
+                name = _step_name(step)
+                status, green = self._run_step(name)
+                self.assertEqual(status, 0, name)
+                phases += len(green)
+                positions = range(1, len(green) + 1)
+                for failing in sorted({(position,) for position in positions} | {tuple(positions)}):
+                    with self.subTest(job=job_name, step=name, failing=failing):
+                        status, commands = self._run_step(name, failing)
+                        self.assertEqual(commands, green)
+                        self.assertEqual(status, TESTS_FAILED)
+        # ASan: the leak-checked suite and the no-leak suites. UBSan: the suite and three corpora.
+        self.assertEqual(phases, 6)
+
+    def test_later_test_steps_run_after_a_red_step(self):
+        self.assertEqual(later_step_problems(self.workflow), [])
+
+    def test_weakened_step_conditions_are_rejected(self):
+        condition = "        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' }}\n"
+        self.assertEqual(self.workflow.count(condition), 1)
+        replay = "'Replay untrusted-input fuzzer corpora with UBSan' does not run after a red"
+        weakened = {
+            "no condition": (self.workflow.replace(condition, ""), replay),
+            "success only": (self.workflow.replace(condition, "        if: success()\n"), replay),
+            "runs after a failed setup": (
+                self.workflow.replace(condition, "        if: always()\n"), replay),
+            "first step loses its id": (
+                self.workflow.replace("        id: ubsan\n", ""), "has no id for later steps"),
+            "red phase hidden": (
+                self.workflow.replace("        id: ubsan\n",
+                                      "        id: ubsan\n        continue-on-error: true\n"),
+                "sets continue-on-error"),
+        }
+        for name, (workflow, expected) in weakened.items():
+            with self.subTest(weakened=name):
+                self.assertNotEqual(workflow, self.workflow)
+                problems = later_step_problems(workflow)
+                self.assertTrue(any(expected in problem for problem in problems), problems)
 
 
 if __name__ == "__main__":

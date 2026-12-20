@@ -236,15 +236,18 @@ std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine,
   }
   const std::size_t bytes = metrics->rgbaBytes;
   if (bytes > std::numeric_limits<std::size_t>::max() / 2u ||
-      !budget.reserve({.uniqueOutlines = 1, .bytes = bytes * 2u})) {
+      !budget.reserve({.bytes = bytes * 2u})) {
     rejected = true;
     return std::nullopt;
   }
   auto bitmap = textEngine.bitmapGlyph(font, glyphIndex, scale, *metrics, bytes);
-  if (!bitmap) {
-    budget.reject();
+  if (bitmap && !budget.reserve({.uniqueOutlines = 1})) {
     rejected = true;
+    return std::nullopt;
   }
+  textEngine.recordBitmapGlyphDecodeResult(
+      *metrics, bitmap ? TextEngine::BitmapGlyphDecodeResult::Decoded
+                       : TextEngine::BitmapGlyphDecodeResult::Unavailable);
   return bitmap;
 }
 

@@ -1,5 +1,7 @@
 #include "donner/svg/SVGTextElement.h"
 
+#include <utility>
+
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 
@@ -15,7 +17,15 @@ SVGTextElement SVGTextElement::CreateOn(EntityHandle handle) {
 }
 
 std::vector<Path> SVGTextElement::convertToPath() const {
-  return computedGlyphPaths();
+  // Both export APIs must refuse the same incomplete text. The geometry-only path list
+  // remains available to the renderer for clipping individual scalable glyphs.
+  auto glyphs = computedGlyphOutlines();
+  std::vector<Path> paths;
+  paths.reserve(glyphs.size());
+  for (auto& glyph : glyphs) {
+    paths.push_back(std::move(glyph.path));
+  }
+  return paths;
 }
 
 std::vector<TextGlyphOutline> SVGTextElement::convertToOutlineGlyphs() const {

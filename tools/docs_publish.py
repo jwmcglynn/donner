@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import http.client
 import json
 import os
@@ -14,6 +15,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
+import zlib
 
 from tools import bcr_source
 from tools import docs_site as site
@@ -34,10 +37,31 @@ TERMINAL_FAILED_DEPLOYMENT_STATES = frozenset({
     "deployment_failed", "deployment_content_failed", "deployment_cancelled", "deployment_lost",
 })
 PUBLICATION_EVIDENCE_SCHEMA = 1
+# GitHub Pages ends any deployment that takes longer than ten minutes. A request from a run that
+# finished this long ago (144 times that limit) can no longer cut over, whatever its retained
+# evidence says.
+PAGES_REQUEST_WINDOW_SECONDS = 24 * 60 * 60
+
+
+class _RequestWindowOpen(ValueError):
+    """The bounded Pages request window of a pending run has not closed yet."""
+
+    def __init__(self, closes: str):
+        super().__init__("pending Pages request window is still open")
+        self.closes = closes
+
+
+class _PendingEvidenceAbsent(ValueError):
+    """A complete artifact listing holds no unexpired evidence artifact for an attempt."""
 
 
 class PendingRecoveryBlocked(ValueError):
     """A pending Pages request whose terminality is not positively proven."""
+
+    # Whether the attempt's retained evidence is known in full: "fetched" when every file of its
+    # artifact was verified and extracted, "absent" when GitHub's complete listing holds no
+    # unexpired artifact for it, otherwise None (unknown).
+    evidence: str | None = None
 
     def __init__(self, message: str, *, reason: str, attempt: int | None,
                  deployment_id: str | None = None, pages_status: str | None = None):
@@ -352,7 +376,6 @@ def fetch_composition(reference: str, expected: str, work: Path) -> dict:
 
 
 def _extract_payload(archive: Path, output: Path) -> None:
-    import zipfile
     site.empty(output)
     total = 0
     with zipfile.ZipFile(archive) as zipped:
@@ -1163,9 +1186,15 @@ def _pending_artifact(run_id: int, attempt: int) -> dict:
                  and listing["total_count"] == len(artifacts),
                  "pending artifact listing is incomplete or malformed")
     name = f"docs-automatic-evidence-{attempt}"
-    selected = [item for item in artifacts
-                if item.get("name") == name and item.get("expired") is False]
-    site.require(len(selected) == 1, "pending automatic publication evidence is missing or ambiguous")
+    site.require(all(isinstance(item.get("name"), str) and type(item.get("expired")) is bool
+                     for item in artifacts),
+                 "pending artifact listing is incomplete or malformed")
+    named = [item for item in artifacts if item["name"] == name]
+    selected = [item for item in named if not item["expired"]]
+    if not selected:
+        # Only this well-formed, complete listing shows that no evidence can be retrieved.
+        raise _PendingEvidenceAbsent("pending automatic publication evidence is missing")
+    site.require(len(selected) == 1, "pending automatic publication evidence is ambiguous")
     artifact = selected[0]
     site.require(type(artifact.get("id")) is int and artifact["id"] > 0
                  and isinstance(artifact.get("digest"), str)
@@ -1180,8 +1209,14 @@ def _fetch_pending_evidence(run_id: int, attempt: int, work: Path) -> Path:
     archive = work / f"docs-automatic-evidence-{attempt}.zip"
     candidate._download_checked(artifact["id"], artifact["digest"].removeprefix("sha256:"),
                                 archive, download, "automatic publication evidence")
+    # The evidence directory appears only once every member has been extracted.
+    staging = work / "evidence.partial"
+    try:
+        _extract_payload(archive, staging)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as error:
+        raise ValueError("automatic publication evidence archive is unreadable") from error
     evidence = work / "evidence"
-    _extract_payload(archive, evidence)
+    staging.rename(evidence)
     return evidence
 
 
@@ -1247,8 +1282,11 @@ def _verify_pending_result(result: dict, record: dict, current: dict, snapshot: 
                  "pending publication stage evidence differs")
 
 
-def _pending_attempt_evidence(record: dict, current: dict, attempt: int, work: Path) -> Path:
+def _pending_attempt_evidence(record: dict, current: dict, attempt: int, work: Path,
+                              fetched: set[int] | None = None) -> Path:
     evidence = _fetch_pending_evidence(record["run_id"], attempt, work / f"attempt-{attempt}")
+    if fetched is not None:
+        fetched.add(attempt)
     if not (evidence / "preflight.json").is_file():
         _block_pending("pending automatic publication preflight evidence is missing",
                        reason="missing-preflight-evidence", attempt=attempt)
@@ -1298,11 +1336,12 @@ def _pending_pages_status(api, deployment_id: str, attempt: int) -> str:
 
 
 def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, origin: dict,
-                            attempt: int, work: Path, *, historical: bool) -> None:
+                            attempt: int, work: Path, *, historical: bool,
+                            fetched: set[int] | None = None) -> None:
     if origin.get("conclusion") not in {"failure", "cancelled", "timed_out"}:
         _block_pending("completed automatic run lacks a terminal failure conclusion",
                        reason="run-not-terminal-failure", attempt=attempt)
-    evidence = _pending_attempt_evidence(record, current, attempt, work)
+    evidence = _pending_attempt_evidence(record, current, attempt, work, fetched)
     receipt_path = evidence / "candidate-deployment.json"
     receipt = site.read_json(receipt_path) if receipt_path.exists() else None
     _block_ambiguous_sha_receipt(api, record, receipt, attempt)
@@ -1340,26 +1379,155 @@ def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, ori
                        deployment_id=deployment_id, pages_status=state)
 
 
-def _verify_pending_cannot_cut_over(api, record: dict, current: dict, snapshot: str,
-                                    origins: list[tuple[dict, int]], work: Path) -> None:
+def _pending_attempt_blocks(api, record: dict, current: dict, snapshot: str,
+                            origins: list[tuple[dict, int]],
+                            work: Path) -> list[PendingRecoveryBlocked]:
+    """Returns, for every attempt, why its evidence cannot prove that its request has stopped.
+
+    Each block records whether that attempt's retained evidence is known in full.
+    """
+    blocks = []
+    fetched: set[int] = set()
     for origin, attempt in origins:
         try:
             _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work,
-                                    historical=attempt < origins[-1][1])
-        except PendingRecoveryBlocked:
-            raise
+                                    historical=attempt < origins[-1][1], fetched=fetched)
+            continue
+        except PendingRecoveryBlocked as error:
+            failure = error
         except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
                 subprocess.SubprocessError) as error:
-            raise PendingRecoveryBlocked(
+            failure = PendingRecoveryBlocked(
                 "pending attempt evidence could not be verified",
-                reason="pending-attempt-evidence-unreadable", attempt=attempt) from error
+                reason="pending-attempt-evidence-unreadable", attempt=attempt)
+            failure.__cause__ = error
+        if attempt in fetched:
+            failure.evidence = "fetched"
+        elif isinstance(failure.__cause__, _PendingEvidenceAbsent):
+            failure.evidence = "absent"
+        blocks.append(failure)
+    return blocks
+
+
+def _github_time(value: object) -> datetime.datetime:
+    site.require(isinstance(value, str) and bool(re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value, re.ASCII)),
+        "invalid GitHub timestamp")
+    return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=datetime.timezone.utc)
+
+
+def _pending_window_end(origins: list[tuple[dict, int]]) -> datetime.datetime:
+    """Returns when the last request any attempt of the pending run could have sent expires."""
+    site.require(bool(origins) and all(
+        origin.get("conclusion") in {"failure", "cancelled", "timed_out"}
+        for origin, _ in origins), "pending run lacks a terminal failure conclusion")
+    finished = max(_github_time(origin.get("updated_at")) for origin, _ in origins)
+    return finished + datetime.timedelta(seconds=PAGES_REQUEST_WINDOW_SECONDS)
+
+
+def _closed_pages_status(api, handle: str, prior_record: dict) -> str:
+    """Reads a status that is consistent with no request under `handle` still running."""
+    response = api.call(store.REPO + "/pages/deployments/" + handle)
+    status = response.get("status") if isinstance(response, dict) else None
+    site.require(isinstance(status, str), "pending Pages status is missing or malformed")
+    # Pages answers an empty status for a build version it no longer tracks and for one it has
+    # never seen, so this only corroborates the closed window; it rules out a reported active
+    # deployment. A success can only belong to the verified live prior when that prior was
+    # published under the same handle.
+    site.require(status == "" or status in TERMINAL_FAILED_DEPLOYMENT_STATES
+                 or (status == "succeed" and prior_record.get("workflow_commit") == handle),
+                 "Pages still reports an active or unexplained deployment")
+    return status
+
+
+def _attempt_retained_handles(record: dict, attempt: int, work: Path) -> list[object]:
+    """Lists every deployment handle, other than the build version, in an attempt's files.
+
+    `recovery_deployment_id` is left out on purpose: that request republishes the verified prior,
+    so a late cutover of it leaves exactly the site the live check requires.
+    """
+    evidence = work / f"attempt-{attempt}" / "evidence"
+    site.require(evidence.is_dir() and not evidence.is_symlink(),
+                 "fetched attempt evidence is missing")
+    handles = []
+    for name in ("candidate-deployment.json", "result.json"):
+        path = evidence / name
+        if path.exists() or path.is_symlink():
+            payload = site.read_json(path)
+            if payload.get("deployment_id", record["workflow_commit"]) != record["workflow_commit"]:
+                handles.append(payload["deployment_id"])
+    return handles
+
+
+def _require_retained_handles_failed(api, record: dict, origins: list[tuple[dict, int]],
+                                     blocks: list[PendingRecoveryBlocked], work: Path) -> None:
+    """Blocks on any retained deployment handle that Pages does not report as terminally failed.
+
+    This reads the retained files themselves, so a handle counts even when the attempt's other
+    evidence is missing or invalid. An attempt whose evidence is not known in full (a listing,
+    download or extraction that failed, or a file that cannot be read) may hide a handle and
+    blocks as well. Only an attempt that GitHub's complete listing shows to have no unexpired
+    evidence artifact has no handle to examine.
+    """
+    known = {block.attempt: block.evidence for block in blocks}
+    for _, attempt in origins:
+        # An attempt without a block passed full verification, which fetched its evidence.
+        state = known.get(attempt, "fetched")
+        try:
+            site.require(state in {"fetched", "absent"}, "attempt evidence is not known in full")
+            handles = [] if state == "absent" else _attempt_retained_handles(record, attempt, work)
+        except (ValueError, OSError):
+            _block_pending("retained deployment evidence could not be read",
+                           reason="pending-attempt-evidence-unreadable", attempt=attempt)
+        for handle in handles:
+            if not (isinstance(handle, str)
+                    and bool(re.fullmatch(r"[A-Za-z0-9-]{1,128}", handle))):
+                _block_pending("retained deployment handle is invalid",
+                               reason="deployment-receipt-mismatch", attempt=attempt)
+            status = _pending_pages_status(api, handle, attempt)
+            if status not in TERMINAL_FAILED_DEPLOYMENT_STATES:
+                _block_pending("retained Pages deployment is not in a terminal failed state",
+                               reason="pages-request-not-terminal-failure", attempt=attempt,
+                               deployment_id=handle, pages_status=status)
+
+
+def _closed_request_window(api, record: dict, prior_record: dict,
+                           origins: list[tuple[dict, int]],
+                           blocks: list[PendingRecoveryBlocked], work: Path) -> dict:
+    """Shows from GitHub's own clock and Pages status that the pending run cannot cut over.
+
+    Every attempt sent its request, if any, before that attempt completed, and this run started
+    after the Pages deployment limit had passed many times over. Both times come from GitHub.
+    `blocks` holds every attempt whose evidence left its request unproven. Raises
+    PendingRecoveryBlocked for a retained deployment handle that is not known to have failed.
+    """
+    site.require(bool(origins) and bool(blocks), "no unproven pending attempt to examine")
+    closes = _pending_window_end(origins)
+    run_id, attempt = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    site.require(all(re.fullmatch(r"[0-9]+", value, re.ASCII) for value in (run_id, attempt)),
+                 "publication run identity is missing")
+    this_run = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
+    if _github_time(this_run.get("run_started_at")) < closes:
+        raise _RequestWindowOpen(closes.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    handle = record.get("workflow_commit")
+    site.require(isinstance(handle, str) and bool(site.SHA.fullmatch(handle)),
+                 "pending build version is invalid")
+    # A deployment handle other than the build version must be known to have failed.
+    _require_retained_handles_failed(api, record, origins, blocks, work)
+    return {"proof": "pages-request-window-closed", "unproven_reason": blocks[0].reason,
+            "request_window_closed": closes.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "pages_status": _closed_pages_status(api, handle, prior_record)}
 
 
 def _write_pending_recovery_required(work: Path, snapshot: str, current: dict, pending: str,
-                                     record: dict, failure: PendingRecoveryBlocked) -> None:
+                                     record: dict, failure: PendingRecoveryBlocked,
+                                     window_closes: str | None = None) -> None:
     evidence = {"status": "recovery-required", "reason": failure.reason,
                 "candidate": pending, "current": current["current"],
                 "snapshot_commit": snapshot, "run_id": record["run_id"]}
+    if window_closes is not None:
+        evidence["request_window_closes"] = window_closes
     if failure.attempt is not None:
         evidence["attempt"] = failure.attempt
     if failure.deployment_id is not None:
@@ -1372,11 +1540,19 @@ def _write_pending_recovery_required(work: Path, snapshot: str, current: dict, p
 def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str, record: dict,
                                  prior_record: dict, origins: list[tuple[dict, int]],
                                  work: Path) -> tuple[str, dict]:
-    try:
-        _verify_pending_cannot_cut_over(api, record, current, snapshot, origins, work)
-    except PendingRecoveryBlocked as failure:
-        _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
-        raise
+    proof: dict = {}
+    blocks = _pending_attempt_blocks(api, record, current, snapshot, origins, work)
+    if blocks:
+        try:
+            proof = _closed_request_window(api, record, prior_record, origins, blocks, work)
+        except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+                subprocess.SubprocessError) as error:
+            # A retained handle that still blocks is named itself, not the first unproven attempt.
+            failure = error if isinstance(error, PendingRecoveryBlocked) else blocks[0]
+            _write_pending_recovery_required(
+                work, snapshot, current, pending, record, failure,
+                error.closes if isinstance(error, _RequestWindowOpen) else None)
+            raise failure from None
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
     _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
@@ -1386,7 +1562,8 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     activation.mkdir()
     tip = _activate(api, snapshot, activation, desired)
     _write_control(work.parent / "recovery.json", {"status": "cleared",
-        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip})
+        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip,
+        **proof})
     return tip, desired
 
 

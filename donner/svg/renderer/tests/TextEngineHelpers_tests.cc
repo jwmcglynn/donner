@@ -907,6 +907,51 @@ protected:
   RendererTinySkia renderer_;
 };
 
+TEST_F(TinySkiaBitmapAdmissionTest, GeometryRevisionTracksDecodeChangesAndBoundedEviction) {
+  TextEngine& engine = registry_.ctx().get<TextEngine>();
+  using Result = TextEngine::BitmapGlyphDecodeResult;
+  const auto metrics = [this](float scale) {
+    return TextBackend::BitmapGlyphMetrics{.font = font_,
+                                           .glyphIndex = 1,
+                                           .width = 1,
+                                           .height = 1,
+                                           .rgbaBytes = 4,
+                                           .scale = 1.0,
+                                           .requestedScale = scale};
+  };
+  const auto first = metrics(1.0f);
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(first), testing::Eq(std::nullopt));
+  engine.recordBitmapGlyphDecodeResult(first, Result::Unavailable);
+  const auto unavailable = engine.bitmapGlyphDecodeRevision();
+  engine.recordBitmapGlyphDecodeResult(first, Result::Unavailable);
+  EXPECT_THAT(engine.bitmapGlyphDecodeRevision(), testing::Eq(unavailable));
+  engine.recordBitmapGlyphDecodeResult(first, Result::Decoded);
+  EXPECT_THAT(engine.bitmapGlyphDecodeRevision(), testing::Gt(unavailable));
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(first), testing::Optional(Result::Decoded));
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(metrics(2.0f)), testing::Eq(std::nullopt));
+
+  constexpr int kCapacity = 64 * 1024;
+  for (int index = 2; index <= kCapacity; ++index) {
+    engine.recordBitmapGlyphDecodeResult(metrics(static_cast<float>(index)), Result::Decoded);
+  }
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(first), testing::Optional(Result::Decoded));
+  engine.recordBitmapGlyphDecodeResult(metrics(kCapacity + 1.0f), Result::Decoded);
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(first), testing::Eq(std::nullopt));
+  EXPECT_THAT(engine.bitmapGlyphDecodeResult(metrics(2.0f)), testing::Optional(Result::Decoded));
+}
+
+TEST_F(TinySkiaBitmapAdmissionTest, FailedResourceAdmissionCannotSelectBitmapGeometry) {
+  TextEngine& engine = registry_.ctx().get<TextEngine>();
+  RendererTextMaterializationBudget budget({.uniqueOutlines = 0, .bytes = 8});
+  const auto revision = engine.bitmapGlyphDecodeRevision();
+  bool rejected = false;
+  EXPECT_CALL(*backend_, bitmapGlyph(font_, 1, 1.0f, _, 4u)).WillOnce(testing::Return(bitmap()));
+  EXPECT_THAT(AdmitBitmapGlyph(engine, font_, 1, 1.0f, budget, rejected),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(rejected, testing::IsTrue());
+  EXPECT_THAT(engine.bitmapGlyphDecodeRevision(), testing::Eq(revision));
+}
+
 TEST_F(TinySkiaBitmapAdmissionTest, ExhaustedBudgetRejectsBeforeBitmapDecode) {
   EXPECT_CALL(*backend_, bitmapGlyph(_, _, _)).Times(0);
   EXPECT_CALL(*backend_, bitmapGlyph(_, _, _, _, _)).Times(0);
@@ -933,19 +978,19 @@ TEST_F(TinySkiaBitmapAdmissionTest, UnsupportedBitmapMetadataDoesNotRejectLaterG
   EXPECT_EQ(stats.textMaterializationBytes, 8u);
 }
 
-TEST_F(TinySkiaBitmapAdmissionTest, FailedBoundedDecodeStopsBeforeLaterGlyphs) {
+TEST_F(TinySkiaBitmapAdmissionTest, FailedBoundedDecodeAllowsLaterGlyphs) {
   EXPECT_CALL(*backend_, bitmapGlyph(_, _, _)).Times(0);
   EXPECT_CALL(*backend_, bitmapGlyphMetrics(font_, 1, 1.0f)).Times(1);
-  EXPECT_CALL(*backend_, bitmapGlyphMetrics(font_, 2, _)).Times(0);
+  EXPECT_CALL(*backend_, bitmapGlyphMetrics(font_, 2, 1.0f)).Times(1);
   EXPECT_CALL(*backend_, bitmapGlyph(font_, 1, 1.0f, _, 4u))
       .WillOnce(testing::Return(std::nullopt));
-  EXPECT_CALL(*backend_, bitmapGlyph(font_, 2, _, _, _)).Times(0);
-  drawWithByteLimit(8);
+  EXPECT_CALL(*backend_, bitmapGlyph(font_, 2, 1.0f, _, 4u)).WillOnce(testing::Return(bitmap()));
+  drawWithByteLimit(16);
   const RendererResourceStats stats = renderer_.resourceStats();
-  EXPECT_THAT(stats.textMaterializationBudgetRejected, testing::IsTrue());
-  EXPECT_THAT(stats.drawBudgetRejected, testing::IsTrue());
+  EXPECT_THAT(stats.textMaterializationBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(stats.drawBudgetRejected, testing::IsFalse());
   EXPECT_EQ(stats.textUniqueOutlines, 1u);
-  EXPECT_EQ(stats.textMaterializationBytes, 8u);
+  EXPECT_EQ(stats.textMaterializationBytes, 16u);
 }
 
 TEST_F(TinySkiaBitmapAdmissionTest, OnlyAdmittedGlyphDecodesAtExactAggregateLimit) {

@@ -1258,7 +1258,7 @@ public:
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
           sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            for (Path& glyphPath : textEngine->computedGlyphPaths(textEntity)) {
+            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity)) {
               if (!glyphPath.empty()) {
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
