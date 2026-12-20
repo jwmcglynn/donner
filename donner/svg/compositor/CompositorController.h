@@ -1192,7 +1192,8 @@ public:
   [[nodiscard]] bool tightBoundedSegmentsEnabled() const { return config_.tightBoundedSegments; }
 
   /// Allow `renderFrame()` to skip main-frame composition when tiles provide presentation: a split
-  /// around one promoted drag target, or an owning-tiles drag whose tile set is complete.
+  /// around one promoted drag target, or a frame whose only active-drag request since the previous
+  /// frame continued an owning-tiles drag, once its tile set is complete.
   /// The first complete main frame and pixel-identity verification still require composition.
   /// Callers must disable this before requesting a current CPU or texture snapshot; the retained
   /// main frame may otherwise describe an earlier document state or viewport.
@@ -2060,7 +2061,8 @@ private:
   /// than in a layer of its own. Cleared when this entity is requested with any other hint or its
   /// active-drag request gets any other answer, when an active drag of another entity is
   /// requested, when it is demoted, or when layers are reset or remapped. A selection of another
-  /// entity alongside the drag leaves it in place.
+  /// entity alongside the drag, or a request that promotes nothing, leaves it in place; such a
+  /// frame does not continue the drag, so \ref owningTilesDragHeldThisFrame_ stays false.
   Entity owningTilesDragTarget_ = entt::null;
 
   /// Unmasked pieces of a masked owner layer, rasterized around a held-drag child. Each held frame
@@ -2099,6 +2101,10 @@ private:
   Entity maskedChildDragRefused_ = entt::null;
   /// Entities promoted with an active-drag hint since the last frame.
   std::vector<Entity> activeDragPromotesSinceFrame_;
+  /// Whether the current frame continues the owning-tiles drag: its target, and no other entity,
+  /// was promoted with an active-drag hint since the previous frame. Only such a frame may be
+  /// presented from tiles without a split.
+  bool owningTilesDragHeldThisFrame_ = false;
 };
 
 }  // namespace donner::svg::compositor

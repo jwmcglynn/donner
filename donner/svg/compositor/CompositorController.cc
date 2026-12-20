@@ -2576,6 +2576,10 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // Interaction promotes arrive between frames; more than one active-drag entity means a
   // multi-selection drag.
   const bool singleActiveDragThisFrame = activeDragPromotesSinceFrame_.size() <= 1;
+  owningTilesDragHeldThisFrame_ =
+      singleActiveDragThisFrame && owningTilesDragTarget_ != entt::null &&
+      std::ranges::find(activeDragPromotesSinceFrame_, owningTilesDragTarget_) !=
+          activeDragPromotesSinceFrame_.end();
   activeDragPromotesSinceFrame_.clear();
   const auto elapsedMsSince = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
