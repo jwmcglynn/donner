@@ -524,7 +524,7 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
 /// Returns true if the transformed AABB should be skipped because it falls
 /// outside the render target or because it's below the sub-pixel visible
 /// threshold. Device-pixel coordinates assumed.
-bool ShouldCullDeviceBox(const Box2d& deviceBox, const Vector2i& renderingSize) {
+bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
   const double minX = deviceBox.topLeft.x;
   const double minY = deviceBox.topLeft.y;
   const double maxX = deviceBox.bottomRight.x;
@@ -532,9 +532,10 @@ bool ShouldCullDeviceBox(const Box2d& deviceBox, const Vector2i& renderingSize) 
 
   // Viewport culling: entire box is beyond one of the four edges, with a
   // one-device-pixel slack to tolerate floating-point drift at the boundary.
-  if (maxX < -kViewportCullSlackDevicePx || maxY < -kViewportCullSlackDevicePx ||
-      minX > renderingSize.x + kViewportCullSlackDevicePx ||
-      minY > renderingSize.y + kViewportCullSlackDevicePx) {
+  if (maxX < renderingBounds.topLeft.x - kViewportCullSlackDevicePx ||
+      maxY < renderingBounds.topLeft.y - kViewportCullSlackDevicePx ||
+      minX > renderingBounds.bottomRight.x + kViewportCullSlackDevicePx ||
+      minY > renderingBounds.bottomRight.y + kViewportCullSlackDevicePx) {
     return true;
   }
 
@@ -3392,6 +3393,36 @@ void RendererDriver::drawEntityRangeIntoCurrentFrame(Registry& registry, Entity 
   resetFrameEffectState();
 }
 
+bool RendererDriver::drawEntityRangeIntoCurrentFrameInterruptibly(
+    Registry& registry, Entity firstEntity, Entity lastEntity, const RenderViewport& viewport,
+    const Transform2d& surfaceFromCanvas, const Box2d& cullingBounds,
+    const std::function<bool()>& shouldCancel) {
+  const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
+                                                                            registry);
+  const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry);
+  textFrameCache_->clearFrame();
+  const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
+  components::ScopedFontResourceRender fontRenderScope(registry);
+  resetOwnedSecurityBudgets();
+  renderingSize_ = CheckedRenderingSize(viewport);
+  surfaceFromCanvasTransform_ = surfaceFromCanvas;
+  const std::optional<Box2d> savedCullingBounds = std::exchange(cullingBounds_, cullingBounds);
+
+  syncFilterPreparationStats();
+  allowDamageMaskElisionInRange_ = damageMaskElisionEnabled_ && viewport.devicePixelRatio == 1.0 &&
+                                   renderer_.supportsTextureSnapshotCompositing();
+  const bool completed = drawPreparedEntityRange(registry, firstEntity, lastEntity, shouldCancel);
+  allowDamageMaskElisionInRange_ = false;
+  cullingBounds_ = savedCullingBounds;
+  fontRenderScope.finish(completed);
+  surfaceFromCanvasTransform_ = Transform2d();
+  fontCollectionCache_.reset();
+  activeFontSubDocuments_.reset();
+  visitedFontSubDocuments_.reset();
+  resetFrameEffectState();
+  return completed;
+}
+
 bool RendererDriver::drawUnderEntityMaskIntoCurrentFrame(Registry& registry, Entity maskedEntity,
                                                          const RenderViewport& viewport,
                                                          const Transform2d& surfaceFromCanvas,
@@ -3481,7 +3512,7 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
       registry, instance, components::ShapeSystem::geometryHandle(instance.styleHandle(registry)),
       style, ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
       surfaceFromCanvasTransform_);
-  return bounds.has_value() && ShouldCullDeviceBox(*bounds, cullingSurfaceSize());
+  return bounds.has_value() && ShouldCullDeviceBox(*bounds, cullingSurfaceBounds());
 }
 
 namespace {
@@ -4602,7 +4633,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceSize());
+          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
         }
       }
     }
@@ -4760,7 +4791,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceSize());
+          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
         }
       }
     }
@@ -5151,15 +5182,21 @@ const components::MaskComponent* UserSpaceMaskForProof(const components::Resolve
              : nullptr;
 }
 
-std::optional<Box2d> DamageMaskInteriorViewport(const Vector2d& size, const Box2d& region,
+bool ValidDamageMaskInteriorInputs(const Box2d& cullingBounds, const Box2d& region,
+                                   const Transform2d& surfaceFromHost) {
+  return SafeMaskProofTransform(surfaceFromHost) && SafeMaskProofPoint(cullingBounds.topLeft) &&
+         SafeMaskProofPoint(cullingBounds.bottomRight) && cullingBounds.width() > 0 &&
+         cullingBounds.height() > 0 && SafeMaskProofPoint(region.topLeft) &&
+         SafeMaskProofPoint(region.bottomRight);
+}
+
+std::optional<Box2d> DamageMaskInteriorViewport(const Box2d& cullingBounds, const Box2d& region,
                                                 const Transform2d& surfaceFromHost) {
-  if (!SafeMaskProofTransform(surfaceFromHost) || !SafeMaskProofPoint(size) || size.x <= 0 ||
-      size.y <= 0 || !SafeMaskProofPoint(region.topLeft) ||
-      !SafeMaskProofPoint(region.bottomRight)) {
+  if (!ValidDamageMaskInteriorInputs(cullingBounds, region, surfaceFromHost)) {
     return std::nullopt;
   }
   const Vector2d margin(kMaskInteriorMargin, kMaskInteriorMargin);
-  const Box2d target(Vector2d::Zero() - margin, size + margin);
+  const Box2d target(cullingBounds.topLeft - margin, cullingBounds.bottomRight + margin);
   const Vector2d regionMin = surfaceFromHost.transformPosition(region.topLeft);
   const Vector2d regionMax = surfaceFromHost.transformPosition(region.bottomRight);
   return regionMin.x < target.topLeft.x && regionMin.y < target.topLeft.y &&
@@ -5212,10 +5249,9 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
   const auto region = MaskRegionBounds(instance.dataHandle(registry), *maskStyle, shapeBounds);
   const Transform2d surfaceFromHost =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
-  const auto target = region
-                          ? DamageMaskInteriorViewport(Vector2d(renderingSize_.x, renderingSize_.y),
-                                                       *region, surfaceFromHost)
-                          : std::nullopt;
+  const auto target =
+      region ? DamageMaskInteriorViewport(cullingSurfaceBounds(), *region, surfaceFromHost)
+             : std::nullopt;
   if (!target) {
     return false;
   }
@@ -5425,16 +5461,18 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // Save and override surfaceFromCanvasTransform for pattern content rendering. The tile is its
-  // own surface, so a fragment raster window's culling extent does not apply to it.
+  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
+  // owner frame's damage rectangle describes the content visible inside the tile.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   const std::optional<Vector2i> savedDrawSurfaceSize =
       std::exchange(drawSurfaceSize_, std::nullopt);
+  const std::optional<Box2d> savedCullingBounds = std::exchange(cullingBounds_, std::nullopt);
   surfaceFromCanvasTransform_ = placement->patternContentFromPatternTile;
   renderPatternTileContents(view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead);
 
   surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
   drawSurfaceSize_ = savedDrawSurfaceSize;
+  cullingBounds_ = savedCullingBounds;
 
   renderer_.endPatternTile(forStroke, spanSlot);
 }

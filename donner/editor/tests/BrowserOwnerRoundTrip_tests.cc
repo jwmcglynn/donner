@@ -47,11 +47,12 @@ struct HeldFrame {
 /// ride along with the next round trip, and the 9 still held after a frame's last round trip go
 /// in one more batch when the worker parks.
 constexpr HeldFrame kHeldFrames[] = {
-    // Disjoint clip paths need no mask texture. The first crop also lies entirely inside the
-    // owner's opaque mask. A later crop first allocates the mask resources it still needs.
-    {12.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 4}, 9},
-    {24.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 9},
-    {36.0, {.resourceCreation = 0, .resourceSharing = 2, .commandBatch = 6}, 9},
+    // Drawing damage directly into the replacement owner removes one texture share and one
+    // command batch per frame. The first crop is inside the opaque mask. Later crops still
+    // need two additional batches for masking.
+    {12.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 3}, 9},
+    {24.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 5}, 9},
+    {36.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 5}, 9},
 };
 
 TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseline) {

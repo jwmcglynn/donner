@@ -29,6 +29,7 @@
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg::compositor {
@@ -692,6 +693,47 @@ public:
   int maskPasses = 0;
 };
 
+TEST(CompositorGeodeSplashTest, DamagePatchUsesLocalPatternBoundsThenRestoresOwnerBounds) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">
+        <defs><pattern id="tile" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="8" fill="blue"/>
+        </pattern></defs>
+        <g id="owner"><rect x="104" y="104" width="32" height="32" fill="url(#tile)"/></g>
+        <rect id="outside" x="8" y="8" width="16" height="16" fill="red"/>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(160, 160);
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto owner = document.querySelector("#owner");
+  const auto outside = document.querySelector("#outside");
+  ASSERT_THAT(owner, testing::Optional(testing::_));
+  ASSERT_THAT(outside, testing::Optional(testing::_));
+  Registry& registry = document.registry();
+  const Entity first = owner->unsafeEntityHandle().entity();
+  const Entity last = registry.get<components::RenderingInstanceComponent>(first).subtreeLastEntity;
+  const RenderViewport viewport{Vector2d(160, 160)};
+  RendererGeode renderer;
+  RendererDriver driver(renderer);
+  driver.drawEntityRange(registry, first, last, viewport, Transform2d());
+  const RendererBitmap expected = renderer.takeSnapshot();
+
+  // Both the tile content and the following sibling are near the origin. The former must
+  // render in its own coordinate system and the latter must be culled in owner coordinates.
+  const Box2d damage(Vector2d(100, 100), Vector2d(140, 140));
+  driver.setConservativeEarlyLeafCulling(true);
+  renderer.beginFrame(viewport);
+  const bool finished = driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+      registry, first, outside->unsafeEntityHandle().entity(), viewport, Transform2d(), damage, {});
+  renderer.endFrame();
+  ASSERT_THAT(finished, testing::IsTrue());
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected, "damage_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCases) {
   struct Case {
     const char* label;
@@ -762,97 +804,112 @@ TEST(CompositorGeodeSplashTest, DamageMaskProofMatchesFullMaskAndRejectsUnsafeCa
   }
 }
 
-TEST(CompositorGeodeSplashTest, MaskedCrystalFaceDragRepaintsOwningTileBeforeRelease) {
+void ExpectMaskedDragRepaintsOwner(const char* selector) {
+  SCOPED_TRACE(selector);
   const donner::tests::RequiredRunfile source =
       donner::tests::ReadRequiredRunfile("geode_splash.svg");
   DONNER_REQUIRE_RUNFILE(source);
-  for (const char* selector :
-       {"#central-crown-face-2", "#central-crown-face-3", "#central-silhouette"}) {
-    ParseWarningSink warnings = ParseWarningSink::Disabled();
-    auto parsed = parser::SVGParser::ParseSVG(source.contents, warnings);
-    ASSERT_FALSE(parsed.hasError());
-    SVGDocument document = std::move(parsed.result());
-    document.setCanvasSize(1536, 1024);
-    auto referenceParsed = parser::SVGParser::ParseSVG(source.contents, warnings);
-    ASSERT_FALSE(referenceParsed.hasError());
-    SVGDocument referenceDocument = std::move(referenceParsed.result());
-    referenceDocument.setCanvasSize(1536, 1024);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source.contents, warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(1536, 1024);
+  auto referenceParsed = parser::SVGParser::ParseSVG(source.contents, warnings);
+  ASSERT_THAT(referenceParsed.hasError(), testing::IsFalse());
+  SVGDocument referenceDocument = std::move(referenceParsed.result());
+  referenceDocument.setCanvasSize(1536, 1024);
 
-    Renderer renderer;
-    CompositorConfig config;
-    config.deferFirstFrameWarmup = false;
-    CompositorController compositor(document, renderer, config);
-    RenderViewport viewport;
-    viewport.size = Vector2d(1536, 1024);
-    viewport.devicePixelRatio = 1.0;
+  std::unique_ptr<geode::GeodeDevice> createdDevice = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(createdDevice, testing::NotNull());
+  std::shared_ptr<geode::GeodeDevice> device(std::move(createdDevice));
+  RendererGeode renderer(device);
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  CompositorController compositor(document, renderer, config);
+  RenderViewport viewport;
+  viewport.size = Vector2d(1536, 1024);
+  viewport.devicePixelRatio = 1.0;
+  compositor.renderFrame(viewport);
+  const auto owner = document.querySelector("#cavity-artwork");
+  const auto target = document.querySelector(selector);
+  const auto referenceTarget = referenceDocument.querySelector(selector);
+  ASSERT_THAT(owner, testing::Optional(testing::_));
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(referenceTarget, testing::Optional(testing::_));
+  const Entity ownerEntity = owner->unsafeEntityHandle().entity();
+  const CompositorLayer* ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  ASSERT_THAT(ownerLayer->textureSnapshot(), testing::NotNull());
+  const Vector2i ownerDims = ownerLayer->textureSnapshot()->dimensions();
+  EXPECT_LT(static_cast<std::int64_t>(ownerDims.x) * ownerDims.y,
+            static_cast<std::int64_t>(viewport.size.x * viewport.size.y) / 4)
+      << "The masked cavity must use conservative source bounds";
+  const std::uint64_t ownerGeneration = ownerLayer->generation();
+  // These faces sit inside clipped crystals, so a held drag cannot rebuild the cavity from
+  // pieces (see `MaskedChildDragSkipsPiecesWhenSplitWouldChangeCompositing`) and patches only
+  // its damage in the owner.
+  EXPECT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
+      CompositorController::PromoteResult::OwningTilesRequired)
+      << selector << " stays inside the shared cavity mask";
+
+  // Several held moves, each patched from the previous one, must track a full re-raster of the
+  // final position without rebuilding the document's render tree.
+  for (const double x : {4.0, 8.0, 12.0}) {
+    target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(x, 0)));
+    const CompositorController::FastPathCounters before = compositor.fastPathCountersForTesting();
+    const std::uint64_t submittedBefore = device->runtimeDevice().lastSubmittedSerial();
     compositor.renderFrame(viewport);
-    const auto owner = document.querySelector("#cavity-artwork");
-    const auto target = document.querySelector(selector);
-    const auto referenceTarget = referenceDocument.querySelector(selector);
-    ASSERT_TRUE(owner.has_value());
-    ASSERT_TRUE(target.has_value());
-    ASSERT_TRUE(referenceTarget.has_value());
-    const Entity ownerEntity = owner->unsafeEntityHandle().entity();
-    const CompositorLayer* ownerLayer = compositor.findLayerForTest(ownerEntity);
-    ASSERT_NE(ownerLayer, nullptr);
-    ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
-    const Vector2i ownerDims = ownerLayer->textureSnapshot()->dimensions();
-    EXPECT_LT(static_cast<std::int64_t>(ownerDims.x) * ownerDims.y,
-              static_cast<std::int64_t>(viewport.size.x * viewport.size.y) / 4)
-        << "The masked cavity must use conservative source bounds, not a full-canvas tile";
-    const std::uint64_t ownerGeneration = ownerLayer->generation();
-    // These faces sit inside clipped crystals, so a held drag cannot rebuild the cavity from
-    // pieces (see `MaskedChildDragSkipsPiecesWhenSplitWouldChangeCompositing`) and patches only
-    // its damage in the owner.
-    EXPECT_EQ(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
-                                       InteractionHint::ActiveDrag),
-              CompositorController::PromoteResult::OwningTilesRequired)
-        << selector << " stays inside the shared cavity mask";
-
-    // Several held moves, each patched from the previous one, must track a full re-raster of the
-    // final position without rebuilding the document's render tree.
-    for (const double x : {4.0, 8.0, 12.0}) {
-      target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(x, 0)));
-      const CompositorController::FastPathCounters before = compositor.fastPathCountersForTesting();
-      compositor.renderFrame(viewport);
-      const CompositorController::FastPathCounters& after = compositor.fastPathCountersForTesting();
-      EXPECT_EQ(after.fastPathFrames, before.fastPathFrames + 1)
-          << selector << " held move to x=" << x << " must not rebuild the render tree";
-      EXPECT_EQ(after.slowPathFramesWithDirty, before.slowPathFramesWithDirty) << selector;
-      EXPECT_EQ(compositor.lastRenderFrameStats().damagePatchTileCount, 1) << selector;
-    }
-    referenceTarget->cast<SVGGraphicsElement>().setTransform(
-        Transform2d::Translate(Vector2d(12, 0)));
-    ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation()) << selector;
-    ownerLayer = compositor.findLayerForTest(ownerEntity);
-    ASSERT_NE(ownerLayer, nullptr);
-    std::cerr << "[GEODE-CAVITY] " << selector << " tile=" << ownerDims.x << "x" << ownerDims.y
-              << " owner_raster_ms=" << ownerLayer->lastRasterizeMs()
-              << " cached_frame_ms=" << compositor.lastRenderFrameStats().cachedRasterizeMs << "\n";
-    EXPECT_GT(ownerLayer->generation(), ownerGeneration)
-        << selector << " must update its owning masked tile while the pointer is held";
+    const CompositorController::FastPathCounters& after = compositor.fastPathCountersForTesting();
+    EXPECT_EQ(after.fastPathFrames, before.fastPathFrames + 1)
+        << selector << " held move to x=" << x << " must not rebuild the render tree";
+    EXPECT_EQ(after.slowPathFramesWithDirty, before.slowPathFramesWithDirty) << selector;
     EXPECT_EQ(compositor.lastRenderFrameStats().damagePatchTileCount, 1) << selector;
-    EXPECT_LT(compositor.lastRenderFrameStats().damagePatchGeometryDraws, 400u)
-        << selector << " must cull unrelated cavity facets from the damage render";
-    Renderer freshOwnerRenderer;
-    CompositorController freshOwner(referenceDocument, freshOwnerRenderer, config);
-    freshOwner.renderFrame(viewport);
-    const auto referenceOwner = referenceDocument.querySelector("#cavity-artwork");
-    ASSERT_TRUE(referenceOwner.has_value());
-    const CompositorLayer* freshOwnerLayer =
-        freshOwner.findLayerForTest(referenceOwner->unsafeEntityHandle().entity());
-    ASSERT_NE(freshOwnerLayer, nullptr);
-    ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
-    ASSERT_NE(freshOwnerLayer->textureSnapshot(), nullptr);
-    EXPECT_EQ(ownerLayer->canvasOffset(), freshOwnerLayer->canvasOffset());
-    editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(),
-                                         freshOwnerLayer->textureSnapshot()->takeSnapshot(),
-                                         std::string(selector) + "_damage_patch_vs_full_owner",
-                                         editor::tests::PixelmatchIdentityParams());
-    // EditorShellTest.GeodeMaskedCrystalFacesChangePixelsDuringHeldDrags proves visible first and
-    // second held-frame motion. Here the exact owner texture must match a full re-raster even
-    // though the incremental path draws only the changed rectangle.
+    EXPECT_THAT(device->runtimeDevice().lastSubmittedSerial() - submittedBefore, testing::Eq(2u))
+        << selector << " damage patch and final composition must each submit once";
   }
+  referenceTarget->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(12, 0)));
+  ASSERT_THAT(compositor.hasCompleteTileSetForPresentation(), testing::IsTrue()) << selector;
+  ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  std::cerr << "[GEODE-CAVITY] " << selector << " tile=" << ownerDims.x << "x" << ownerDims.y
+            << " owner_raster_ms=" << ownerLayer->lastRasterizeMs()
+            << " cached_frame_ms=" << compositor.lastRenderFrameStats().cachedRasterizeMs << "\n";
+  EXPECT_GT(ownerLayer->generation(), ownerGeneration)
+      << selector << " must update its owning masked tile while the pointer is held";
+  EXPECT_EQ(compositor.lastRenderFrameStats().damagePatchTileCount, 1) << selector;
+  EXPECT_LT(compositor.lastRenderFrameStats().damagePatchGeometryDraws, 400u)
+      << selector << " must cull unrelated cavity facets from the damage render";
+  Renderer freshOwnerRenderer;
+  CompositorController freshOwner(referenceDocument, freshOwnerRenderer, config);
+  freshOwner.renderFrame(viewport);
+  const auto referenceOwner = referenceDocument.querySelector("#cavity-artwork");
+  ASSERT_THAT(referenceOwner, testing::Optional(testing::_));
+  const CompositorLayer* freshOwnerLayer =
+      freshOwner.findLayerForTest(referenceOwner->unsafeEntityHandle().entity());
+  ASSERT_THAT(freshOwnerLayer, testing::NotNull());
+  ASSERT_THAT(ownerLayer->textureSnapshot(), testing::NotNull());
+  ASSERT_THAT(freshOwnerLayer->textureSnapshot(), testing::NotNull());
+  EXPECT_THAT(ownerLayer->canvasOffset(), testing::Eq(freshOwnerLayer->canvasOffset()));
+  editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(),
+                                       freshOwnerLayer->textureSnapshot()->takeSnapshot(),
+                                       std::string(selector) + "_damage_patch_vs_full_owner",
+                                       editor::tests::PixelmatchIdentityParams());
+  // EditorShellTest.GeodeMaskedChildrenUpdateCanvasThroughTwoHeldMoves proves visible first and
+  // second held-frame motion. Here the exact owner texture must match a full re-raster even
+  // though the incremental path draws only the changed rectangle.
+}
+
+TEST(CompositorGeodeSplashTest, MaskedCrystalFaceDragRepaintsOwningTileBeforeRelease) {
+  ExpectMaskedDragRepaintsOwner("#central-crown-face-2");
+}
+
+TEST(CompositorGeodeSplashTest, MaskedAdjacentFaceDragRepaintsOwningTileBeforeRelease) {
+  ExpectMaskedDragRepaintsOwner("#central-crown-face-3");
+}
+
+TEST(CompositorGeodeSplashTest, MaskedSilhouetteDragRepaintsOwningTileBeforeRelease) {
+  ExpectMaskedDragRepaintsOwner("#central-silhouette");
 }
 
 // Renders `source` with `selector` translated by `translation` in a fresh compositor, through
@@ -884,6 +941,108 @@ RendererBitmap FreshOwnerTexture(std::string_view source, const char* ownerSelec
   }
   *canvasOffset = layer->canvasOffset();
   return layer->textureSnapshot()->takeSnapshot();
+}
+
+TEST(CompositorGeodeSplashTest, CancelledDamagePatchRetainsOwnerAndRecoversExactly) {
+  const donner::tests::RequiredRunfile source =
+      donner::tests::ReadRequiredRunfile("geode_splash.svg");
+  DONNER_REQUIRE_RUNFILE(source);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source.contents, warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(1536, 1024);
+
+  // Readback counters belong to the device. A pooled device can still include
+  // snapshots taken by earlier tests, so start this observation on its own device.
+  auto created = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(created, testing::NotNull());
+  std::shared_ptr<geode::GeodeDevice> device(std::move(created));
+  RendererGeode renderer(device);
+  CancellationToken cancellation;
+  bool cancellationArmed = false;
+  std::uint64_t observedDamageDraws = 0;
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  bool cancelOnYield = false;
+  config.yieldBetweenTiles = [&] {
+    if (cancelOnYield && observedDamageDraws > 0) {
+      cancellation.cancel();
+    }
+  };
+  config.damageCancellationHookForTesting = [&](std::uint64_t geometryDraws) {
+    observedDamageDraws = std::max(observedDamageDraws, geometryDraws);
+    if (cancellationArmed && geometryDraws > 0) {
+      cancellation.cancel();
+    }
+  };
+  CompositorController compositor(document, renderer, config);
+  const RenderViewport viewport{Vector2d(1536, 1024)};
+  ASSERT_THAT(compositor.renderFrame(viewport, cancellation), testing::IsTrue());
+
+  const auto owner = document.querySelector("#cavity-artwork");
+  const auto target = document.querySelector("#central-crown-face-3");
+  ASSERT_THAT(owner, testing::Optional(testing::_));
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity ownerEntity = owner->unsafeEntityHandle().entity();
+  const CompositorLayer* ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  ASSERT_THAT(ownerLayer->textureSnapshot(), testing::NotNull());
+  const std::uint64_t generationBefore = ownerLayer->generation();
+  const std::shared_ptr<const RendererTextureSnapshot> payloadBefore =
+      ownerLayer->textureSnapshot();
+  ASSERT_THAT(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag),
+      testing::Eq(CompositorController::PromoteResult::OwningTilesRequired));
+
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(4, 0)));
+  cancellationArmed = true;
+  EXPECT_THAT(compositor.renderFrame(viewport, cancellation), testing::IsFalse());
+  EXPECT_THAT(observedDamageDraws, testing::Gt(0u));
+  ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  EXPECT_THAT(ownerLayer->generation(), testing::Eq(generationBefore));
+  EXPECT_THAT(ownerLayer->textureSnapshot(), testing::Eq(payloadBefore));
+  EXPECT_THAT(compositor.lastRenderFrameStats().cachedTileCount, testing::Eq(0));
+  EXPECT_THAT(compositor.lastRenderFrameStats().immediateTileCount, testing::Eq(0));
+  EXPECT_THAT(compositor.lastRenderFrameStats().damagePatchTileCount, testing::Eq(0));
+  EXPECT_THAT(compositor.lastRenderFrameStats().damagePatchGeometryDraws, testing::Eq(0u));
+  EXPECT_THAT(compositor.lastRenderFrameStats().textureAllocationFailureCount, testing::Eq(0));
+
+  cancellation.reset();
+  cancellationArmed = false;
+  observedDamageDraws = 0;
+  ASSERT_THAT(compositor.renderFrame(viewport, cancellation), testing::IsTrue());
+  ASSERT_THAT(compositor.hasCompleteTileSetForPresentation(), testing::IsTrue());
+  ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  ASSERT_THAT(ownerLayer->textureSnapshot(), testing::NotNull());
+  EXPECT_THAT(ownerLayer->generation(), testing::Gt(generationBefore));
+  EXPECT_THAT(renderer.consumeReadbackStats().count, testing::Eq(0));
+
+  Vector2d referenceOffset;
+  const RendererBitmap reference =
+      FreshOwnerTexture(source.contents, "#cavity-artwork", "#central-crown-face-3", Vector2d(4, 0),
+                        viewport, &referenceOffset);
+  EXPECT_THAT(ownerLayer->canvasOffset(), testing::Eq(referenceOffset));
+  editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(), reference,
+                                       "cancelled_damage_patch_recovery",
+                                       editor::tests::PixelmatchIdentityParams());
+  // Cancellation delivered by the post-install yield still leaves a completed tile.
+  const auto recovered = ownerLayer->textureSnapshot();
+  const auto recoveredGeneration = ownerLayer->generation();
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(8, 0)));
+  observedDamageDraws = 0;
+  cancelOnYield = true;
+  ASSERT_THAT(compositor.renderFrame(viewport, cancellation), testing::IsFalse());
+  ownerLayer = compositor.findLayerForTest(ownerEntity);
+  ASSERT_THAT(ownerLayer, testing::NotNull());
+  EXPECT_THAT(ownerLayer->generation(), testing::Gt(recoveredGeneration));
+  ASSERT_THAT(ownerLayer->textureSnapshot(), testing::NotNull());
+  EXPECT_THAT(ownerLayer->textureSnapshot(), testing::Ne(recovered));
+  EXPECT_THAT(compositor.lastRenderFrameStats().damagePatchTileCount, testing::Eq(1));
+  EXPECT_THAT(compositor.lastRenderFrameStats().cachedTileCount, testing::Eq(1));
+  EXPECT_THAT(compositor.lastRenderFrameStats().immediateTileCount, testing::Eq(0));
 }
 
 struct HeldMaskedDragResult {

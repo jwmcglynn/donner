@@ -2398,6 +2398,21 @@ void CompositorController::renderFrame(const RenderViewport& viewport,
   recoverFailedExclusivePromotion();
 }
 
+bool CompositorController::rasterizeDirtyLayer(
+    CompositorLayer& layer, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
+    const std::vector<DirtyEntityInvalidation>& dirtyInvalidations) {
+  if (tryPatchDirtyLayer(layer, viewport, surfaceFromCanvas, dirtyInvalidations)) {
+    // A yield after installation can cancel the frame, but this tile is already complete.
+    return true;
+  }
+  if (isCancelled() || lastRenderFrameStats_.textureAllocationFailureCount != 0) {
+    return false;
+  }
+  const auto generation = layer.generation();
+  rasterizeLayer(layer, viewport, surfaceFromCanvas);
+  return layer.generation() != generation || !isCancelled();
+}
+
 bool CompositorController::tryPatchDirtyLayer(
     CompositorLayer& layer, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
     const std::vector<DirtyEntityInvalidation>& dirtyInvalidations) {
@@ -3171,13 +3186,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         if (isCancelled()) {
           return;
         }
-        const bool patched =
-            tryPatchDirtyLayer(layer, viewport, surfaceFromCanvas, dirtyInvalidationSnapshot);
-        if (!patched) {
-          if (lastRenderFrameStats_.textureAllocationFailureCount != 0) {
-            return;
-          }
-          rasterizeLayer(layer, viewport, surfaceFromCanvas);
+        if (!rasterizeDirtyLayer(layer, viewport, surfaceFromCanvas, dirtyInvalidationSnapshot)) {
+          return;
         }
         if (layer.isImmediate()) {
           lastRenderFrameStats_.immediateRasterizeMs += layer.lastRasterizeMs();
