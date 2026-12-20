@@ -497,6 +497,50 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsBoundedByTheRootFilterRegio
   EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
 }
 
+// A root whose conditional processing attributes evaluate to false is not rendered, like a root
+// with `display: none`, so it generates no box and propagates no canvas background. A root with
+// `visibility: hidden` keeps its box, so its background still paints the canvas while its hidden
+// content does not.
+TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRendered) {
+  struct Case {
+    const char* name;
+    const char* attribute;
+    const char* value;
+    const char* content;
+    bool expectBackground;
+  };
+  constexpr const char* kRect = R"svg(<rect width="16" height="16" fill="green"/>)svg";
+  for (const Case& testCase : {
+           Case{"system_language", "systemLanguage", "zz", kRect, false},
+           Case{"required_extensions", "requiredExtensions", "https://example.com/unsupported",
+                kRect, false},
+           Case{"visibility_hidden", "visibility", "hidden", kRect, true},
+           Case{"visibility_hidden_empty", "visibility", "hidden", "", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(testCase.content, {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("style", "background-color: #0000ff");
+    document.svgElement().setAttribute(testCase.attribute, testCase.value);
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    // (8, 8) is inside the green rect, which never paints: the root is either not rendered or
+    // hidden. (48, 48) is canvas background only.
+    const std::array<uint8_t, 4> expected = testCase.expectBackground
+                                                ? std::array<uint8_t, 4>{0, 0, 255, 255}
+                                                : std::array<uint8_t, 4>{0, 0, 0, 0};
+    EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAreArray(expected));
+    EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAreArray(expected));
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        testCase.expectBackground ? R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg" : "",
+        {}, Vector2i(64, 64));
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend()),
+        std::string("root_background_rendered_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Only the `background-color` longhand paints the canvas; the `background` shorthand is not
 // supported, so a document that uses it renders no canvas background.
 TEST_F(RendererRegressionTests, BackgroundShorthandDoesNotPaint) {
