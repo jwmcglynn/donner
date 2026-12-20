@@ -240,8 +240,10 @@ private:
   }
 
   std::vector<GradientUser> references_;
-  std::unordered_multimap<Entity, std::size_t> referencesByGradient_;
-  std::unordered_multimap<Entity, std::size_t> referencesByElement_;
+  /// Indices into \ref references_ in document order, keyed by entity. One entry per key, so
+  /// adding a user of a shared gradient does not scan the gradient's other users.
+  std::unordered_map<Entity, std::vector<std::size_t>> referencesByGradient_;
+  std::unordered_map<Entity, std::vector<std::size_t>> referencesByElement_;
   mutable std::uint64_t referenceKeyProbes_ = 0;
   std::set<std::string, std::less<>> missingIds_;
   std::set<std::string, std::less<>> selectorIds_;
