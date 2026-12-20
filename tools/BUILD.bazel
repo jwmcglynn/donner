@@ -1123,7 +1123,11 @@ py_test(
     data = [
         "//:.github/actions/pr-trust/action.yml",
         "//:.github/actions/pr-trust/classify.sh",
+        "//:.github/actions/re-turnstile/action.yml",
+        "//:.github/actions/re-turnstile/admission.py",
+        "//:.github/actions/re-turnstile/turnstile.py",
         "//:.github/workflows/main.yml",
+        "//tools/ci:github_rate_limit.py",
     ],
     imports = ["."],
     deps = ["@rules_python//python/runfiles"],
