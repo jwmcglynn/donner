@@ -73,7 +73,7 @@ type ProbeGlobal = typeof globalThis & {
     claimed: boolean;
   };
   __donnerSurfaceFrameProbeGpuDelay?: CanvasGpuDelayState;
-  /** Waits until the GPU has run every canvas write, with none submitted meanwhile. */
+  /** Samples canvas activity on both sides of one GPU queue completion. */
   __donnerSurfaceFrameProbeSettle?: () => Promise<CanvasSettleResult>;
   /**
    * Test-only fault injection: when set, the next self-check consumes it and writes one more canvas
@@ -89,12 +89,11 @@ type ProbeGlobal = typeof globalThis & {
 
 /** One wait for the GPU to finish the canvas writes submitted so far. */
 export interface CanvasSettleResult {
-  /** Canvas-writing submissions counted when the GPU had run all of them. */
+  /** Activity when the queue completion was requested. */
+  before: { canvasSubmits: number; frames: number };
+  /** Activity when the queue completion was observed. */
   canvasSubmits: number;
-  /** Canvas frames acquired by then. */
   frames: number;
-  /** Queue completions awaited: more than one when a frame was submitted during a wait. */
-  rounds: number;
 }
 
 /**
@@ -372,18 +371,11 @@ function installInWorker(): boolean {
     // Recorded in the worker as the wait begins, with no round trip that a fast GPU could outrun.
     const armedDelay = scope.__donnerSurfaceFrameProbeGpuDelay;
     if (armedDelay !== undefined && armedDelay.pending > 0) armedDelay.settleSawPending = true;
-    // A round that saw a new canvas frame or write cannot vouch for that write's GPU work, so wait again.
-    for (let rounds = 1; rounds <= 16; ++rounds) {
-      const queue = scope.__donnerSurfaceFrameProbeQueue;
-      if (queue === undefined) throw new Error("the probe has not observed a canvas write");
-      const submits = state.canvasSubmits;
-      const frames = state.frames;
-      await onSubmittedWorkDone.call(queue);
-      if (state.canvasSubmits === submits && state.frames === frames) {
-        return { canvasSubmits: submits, frames, rounds };
-      }
-    }
-    throw new Error("canvas writes kept arriving while waiting for the GPU to finish them");
+    const queue = scope.__donnerSurfaceFrameProbeQueue;
+    if (queue === undefined) throw new Error("the probe has not observed a canvas write");
+    const before = { canvasSubmits: state.canvasSubmits, frames: state.frames };
+    await onSubmittedWorkDone.call(queue);
+    return { before, canvasSubmits: state.canvasSubmits, frames: state.frames };
   };
 
   let pendingCanvasSubmit = 0;
@@ -888,9 +880,8 @@ export interface CanvasGpuDelayReport {
 }
 
 /**
- * Wait in \p owner until the GPU has finished every canvas write submitted so far, with no new
- * canvas write submitted while waiting. Uses the browser's own queue completion, not the app's
- * (possibly held) completion promise.
+ * Sample activity across one browser queue completion, independent of the app's held completions.
+ * The capture gate owns the deadline and rejects any pass with activity during this wait.
  */
 export function settleCanvasWrites(owner: Worker): Promise<CanvasSettleResult> {
   return owner.evaluate(async () => {
