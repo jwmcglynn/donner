@@ -30,7 +30,6 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
-#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -1440,24 +1439,6 @@ struct RootCanvasBackground {
   Box2d canvasRect;
 };
 
-/// Whether the root generates a box. A root with `display: none`, or whose conditional processing
-/// attributes evaluate to false (SVG 2 conditional processing), is not rendered, so it has no
-/// background to propagate to the canvas. `visibility: hidden` keeps the box and its background.
-bool RootGeneratesBox(Registry& registry, Entity root, const PropertyRegistry& properties) {
-  if (properties.display.get() == Display::None) {
-    return false;
-  }
-  const auto* conditional = registry.try_get<components::ConditionalProcessingComponent>(root);
-  if (conditional == nullptr) {
-    return true;
-  }
-  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  components::ConditionalProcessingContext context;
-  context.userLanguages = documentContext.userLanguages;
-  context.supportedExtensions = documentContext.supportedExtensions;
-  return components::EvaluateConditionalProcessing(*conditional, context);
-}
-
 /// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
 /// section 8.3 paints it into the root element group, so it is drawn as the root's first paint,
 /// inside the root's opacity, mask, clip-path and filter layers, in canvas coordinates rather than
@@ -1474,7 +1455,7 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
     return std::nullopt;
   }
   const auto& properties = *style->properties();
-  if (!properties.backgroundColor.isSpecified() || !RootGeneratesBox(registry, root, properties)) {
+  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
     return std::nullopt;
   }
   const auto color =
@@ -1491,8 +1472,8 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
   return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
 }
 
-/// Paints the canvas background when @p first is the root (or null, for a document with no rendered
-/// entities). Returns the root entity when it painted, else null.
+/// Paints the canvas background when @p first is the root. Returns the root entity when it painted,
+/// else null.
 Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
                            const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
   const std::optional<RootCanvasBackground> background =
@@ -3371,7 +3352,9 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
   if (mainEntities.empty()) {
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
-    PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
+    // No rendered entities means the root itself is not rendered (`display: none`, a false
+    // conditional processing attribute, or a zero width or height), so it has no box and no
+    // canvas background to paint.
     renderer_.endFrame();
     fontRenderScope.finish();
   } else {
@@ -3538,8 +3521,8 @@ void RendererDriver::drawDocumentIntoCurrentFrame(SVGDocument& document,
 
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
+  // A root that is not rendered has no box and no canvas background; see drawInterruptibly.
   if (mainEntities.empty()) {
-    PaintRootBackground(renderer_, document.registry(), surfaceFromCanvas);
     return;
   }
 
