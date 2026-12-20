@@ -1073,6 +1073,31 @@
       }
     },
     {
+      "id": "vertical-closed-path-continuation",
+      "paths": [
+        "text/textPath/complex.svg"
+      ],
+      "kinds": [
+        "geode_golden",
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Check the vertical continuation against SVG 2 geometry and compare rendered pixels on each backend.",
+      "evidence": [
+        "donner/svg/renderer/tests/TextEngineScripted_tests.cc",
+        "donner/svg/renderer/tests/resvg_test_suite.cc",
+        "donner/svg/renderer/testdata/golden/README.md"
+      ],
+      "removal_criteria": "Compare directly with the release image when it resumes trailing text from the adjusted endpoint of the closed loop.",
+      "reference_provenance": "Donner basic text renders the release fixture at 300 by 300 on TinySkia and Geode. The scripted checks establish the endpoint and orientation independently.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-textPath-complex.png",
+        "geode_golden": "donner/svg/renderer/testdata/golden/donner-textPath-complex-geode.png"
+      }
+    },
+    {
       "id": "path-legacy-resvg",
       "paths": [
         "text/textPath/dy-with-tiny-coordinates.svg"

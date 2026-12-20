@@ -125,6 +125,40 @@ compare the alpha ≥ 128 black ink against `with-path` after expanding each und
 mask by one pixel on each axis. The same fixture path, string, font, and size are used for
 both renders.
 
+## Vertical text after a closed textPath
+
+The resvg v0.50.0 pair for `text/textPath/complex.svg` has a negative start offset on a
+closed circle. The last three characters, `スト。`, follow the closing `</textPath>` tag.
+[SVG 2 text on a path](https://www.w3.org/TR/SVG2/text.html#TextPathLayoutRules) places
+them at the path endpoint adjusted by the start offset. From there they advance vertically.
+The release image instead continues them around the right side of the circle.
+
+`VerticalPostTextPathCursorClosedLoopUsesAdjustedEndpoint` checks the continuation on
+a square with known lengths. `VerticalTextPathOrientsUprightGlyphOppositeTheTangent`
+checks both axis directions. The two 300×300 images below guard against rendering
+regressions. The scripted tests provide the independent geometry checks.
+
+- `donner-textPath-complex.png` comes from the basic text tier on TinySkia.
+- `donner-textPath-complex-geode.png` comes from the basic text tier on Geode with
+  software Vulkan. Cross-backend edge coverage exceeds the default comparison allowance.
+
+Both tiers use the corresponding renderer reference. With the polygon coverage
+change in place, TinySkia differs by 3 pixels with basic text and 56 with full text.
+Geode on software Vulkan differs by 0 and 56 pixels respectively. All four use the
+default comparison limit of 100 pixels.
+
+Both are the actual images from the comparison against the release pair on renderer
+revision `bdd89a5ce465e590baef13c9004dce0b65801fdb`. To reproduce them, remove just
+the `complex.svg` override under `TextTextPath`, then run the command below. Inspect
+the two `actual_*.png` files in the test outputs. The comparisons against the release
+image are expected to fail.
+
+```sh
+bazel test //donner/svg/renderer/tests:resvg_test_suite_default_text \
+  //donner/svg/renderer/tests:resvg_test_suite_geode \
+  --test_arg='--gtest_filter=TextTextPath/*complex*'
+```
+
 ## textPath/closed-path references
 
 `donner-textPath-closed-path.png` is Donner's own rendering of the unchanged corpus
@@ -1855,6 +1889,8 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-tb-and-punctuation.png` | `808ecdad9093a3ae53788d51c85da384f842eee74ba6bf439c80e035e4caf6b7` | Donner-rendered references |
 | `donner-text-em-and-ex-coordinates.png` | `0afa9c4a34bd92adde5aaaaa6c08e26dd7d3f243e71c4399b3cf75241274b094` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-textPath-closed-path.png` | `5f3626753b794115604b30ade45817c59ff9764e3407163ed82699f42f9166ce` | textPath/closed-path references |
+| `donner-textPath-complex-geode.png` | `5f597294dfd38f17f0f13d87024563dcd53c4234268b3483b489820c03377815` | Vertical text after a closed textPath |
+| `donner-textPath-complex.png` | `727b4c35067495f15d346d0a4ae374b34fa9927ebc9155652a89577eccb46459` | Vertical text after a closed textPath |
 | `donner-textPath-method=stretch.png` | `ba6c92599b34f0327da5a06536fa4b2f36d8487b83cab4138caa6be03f0e7626` | Donner-rendered textPath/method=stretch reference |
 | `donner-textPath-mixed-children-1.png` | `2ea922a8be96b59e9ed1950eae3bfcda2368710c80a8a6d4a24eb5db6d92a054` | Donner-rendered textPath continuation references |
 | `donner-textPath-mixed-children-2.png` | `15bb577cfdb17641732110e9ba2c3da36ec24b1761ee972d2e5881676fbd61a0` | Donner-rendered textPath/mixed-children-2 reference |

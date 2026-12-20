@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 237 files listed in resvg-v0.50.0.sha256 (174 PNGs, each 300x300, and 63 SVGs) are
+The 239 files listed in resvg-v0.50.0.sha256 (175 PNGs, each 300x300, and 64 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -171,12 +171,10 @@ SVG is upstream's; its PNG is the snapshot's, renamed.
 
   tests/filters/filter-functions/drop-shadow-function-comma-separated.svg
 
-resvg v0.50.0 also edits the SVGs of five more vendored tests. Each edit is correct, but the
+resvg v0.50.0 also edits the SVGs of four more vendored tests. Each edit is correct, but the
 row does not compare at default settings against the release's reference, so the vendored SVG
 and PNG deliberately stay as they are until the cause is known.
 
-  tests/text/textPath/complex.svg: quotes `'Mplus 1p'`, and the reference becomes a rendering
-    instead of the UB marker image; its vertical run differs (#2600).
   tests/text/textPath/with-path-and-xlink-href.svg and with-invalid-path-and-xlink-href.svg:
     make `xlink:href` resolvable, so `path` precedence and the fallback to `href` are tested;
     glyph-edge differences along the run (#2601).
