@@ -254,6 +254,36 @@ TEST(BitmapGlyphPaintOrderTest, UnrenderableSbixPngFallsBackToScalableOutline) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(BitmapGlyphPaintOrderTest, TextClipUsesScalableContoursEvenWhenTheGlyphPaintsABitmap) {
+  constexpr std::string_view kSingle = R"svg(
+    <defs><clipPath id="cut"><text x="12" y="80">A</text></clipPath></defs>
+    <rect width="96" height="96" fill="lime" clip-path="url(#cut)"/>)svg";
+  constexpr std::string_view kMixed = R"svg(
+    <defs><clipPath id="cut"><text x="4" y="68" font-size="36"
+        transform="rotate(-10 48 48)">BA</text></clipPath></defs>
+    <rect width="96" height="96" fill="lime" clip-path="url(#cut)"/>)svg";
+  constexpr std::string_view kWithoutA = R"svg(
+    <defs><clipPath id="cut"><text x="4" y="68" font-size="36"
+        transform="rotate(-10 48 48)">B</text></clipPath></defs>
+    <rect width="96" height="96" fill="lime" clip-path="url(#cut)"/>)svg";
+  const RendererBitmap single = RenderScene(kSingle, /*includeSbix=*/false).bitmap;
+  const RendererBitmap mixed = RenderScene(kMixed, /*includeSbix=*/false).bitmap;
+  auto measure = editor::tests::PixelmatchIdentityParams();
+  measure.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int singleInk = -1;
+  int addedInk = -1;
+  editor::tests::CompareBitmapToBitmap(single, RenderScene("").bitmap, "sbix_single_clip_signal",
+                                       measure, &singleInk);
+  editor::tests::CompareBitmapToBitmap(mixed, RenderScene(kWithoutA).bitmap,
+                                       "sbix_mixed_clip_signal", measure, &addedInk);
+  ASSERT_THAT(singleInk, testing::Gt(100));
+  ASSERT_THAT(addedInk, testing::Gt(10));
+  editor::tests::CompareBitmapToBitmap(RenderScene(kSingle).bitmap, single, "sbix_scalable_clip",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderScene(kMixed).bitmap, mixed, "sbix_mixed_clip",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(BitmapGlyphPaintOrderTest, SameFaceOutlineAndSbixKeepGlyphOrder) {
   const SceneRender outlineThenBitmap =
       RenderScene(R"(<text id="probe" x="16" y="80" dx="0 -37.5">BA</text>)", true, "#probe");
