@@ -266,12 +266,24 @@ std::optional<Entity> SelectGlyphEntity(SVGDocument& document, int glyphIndex) {
   return instance.entityHandle().entity();
 }
 
-/// True when any bound refused part of the glyph document. The parser keeps going past a refused
-/// attribute or stylesheet, so a document with one is incomplete and is never drawn.
+/// True when any bound refused part of the glyph document: its resource budget, its parsed
+/// payload, or a stylesheet's rule or declaration caps. The parsers keep going past what they
+/// refuse, so such a document is incomplete and is never drawn.
 bool GlyphDocumentRefused(SVGDocument& document,
                           const components::DocumentResourceFamilyBudget& budget) {
-  const auto* payload = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
-  return budget.securityStats().rejected || (payload && payload->securityStats().rejected);
+  Registry& registry = document.registry();
+  const auto* payload = registry.ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget.securityStats().rejected || (payload && payload->securityStats().rejected)) {
+    return true;
+  }
+  const auto sheets = registry.view<const components::StylesheetComponent>();
+  return std::ranges::any_of(sheets, [&](Entity entity) {
+    const auto& component = sheets.get<const components::StylesheetComponent>(entity);
+    return component.stylesheet.securityStats().rejected ||
+           std::ranges::any_of(component.importedStylesheets, [](const css::Stylesheet& sheet) {
+             return sheet.securityStats().rejected;
+           });
+  });
 }
 
 std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocument& decoded) {

@@ -742,6 +742,36 @@ TEST(OpenTypeSvgGlyphRendererTest, ElementCountIsBounded) {
               testing::IsFalse());
 }
 
+/// A glyph document whose stylesheet has \p rules rules, ahead of the glyph's square.
+std::string DocumentWithStyleRules(std::size_t rules) {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><style>)svg";
+  for (std::size_t rule = 0; rule < rules; ++rule) {
+    source += ".c" + std::to_string(rule) + "{fill:red}";
+  }
+  return source + R"svg(</style><rect id="glyph5" width="8" height="8"/></svg>)svg";
+}
+
+/// A glyph document whose one style rule has \p declarations declarations.
+std::string DocumentWithStyleDeclarations(std::size_t declarations) {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><style>rect{)svg";
+  for (std::size_t declaration = 0; declaration < declarations; ++declaration) {
+    source += "fill:red;";
+  }
+  return source + R"svg(}</style><rect id="glyph5" width="8" height="8"/></svg>)svg";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest,
+     StylesheetPastItsRuleOrDeclarationBoundMakesTheDocumentIneligible) {
+  // The CSS parser keeps 4,096 rules of a stylesheet and 4,096 declarations of a rule and drops
+  // the rest, so a sheet past either bound would be applied incomplete. Today the parsed payload
+  // preflight refuses such a sheet first, since it counts up to 512 bytes per source byte against
+  // the 4 MiB bound; the stylesheet check keeps the outcome if that estimate changes.
+  EXPECT_THAT(ResolveGlyphSource(DocumentWithStyleRules(64)).eligible, testing::IsTrue());
+  EXPECT_THAT(ResolveGlyphSource(DocumentWithStyleDeclarations(64)).eligible, testing::IsTrue());
+  EXPECT_THAT(ResolveGlyphSource(DocumentWithStyleRules(4097)).eligible, testing::IsFalse());
+  EXPECT_THAT(ResolveGlyphSource(DocumentWithStyleDeclarations(4097)).eligible, testing::IsFalse());
+}
+
 /// A glyph document whose deepest element, a square, is at \p depth; the root is at depth one.
 std::string DocumentWithDepth(std::size_t depth) {
   std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg";
