@@ -583,9 +583,10 @@ TEST_F(CompositorGoldenTest, PromotedEntityMatchesFullRender) {
                                     "compositor_promoted_matches_full");
 }
 
-// A translucent canvas background shows a second application as a darker frame, so this holds the
-// background to exactly one paint across the letterboxed canvas, both when the artwork composes
-// from one span and when its first element has its own layer.
+// A translucent canvas background shows a second application as a darker frame and a missing one
+// as a lighter frame, so parity with the full render holds it to one paint across the letterboxed
+// canvas, both when the artwork composes without layers and when its first element has its own
+// layer.
 TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 10 10"
@@ -605,6 +606,84 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
   ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
   ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
                                     "compositor_root_background_promoted_matches_full");
+}
+
+// The span that begins at the root carries the canvas background, so its cached tile covers the
+// canvas even when the span's own content is a small box (which would otherwise crop the tile)
+// or lies wholly outside the canvas (which would otherwise store an empty placeholder).
+TEST_F(CompositorGoldenTest, RootBackgroundColorFillsCachedSpanBeyondItsContent) {
+  struct Case {
+    const char* name;
+    const char* leadingRect;
+  };
+  for (const Case& testCase :
+       {Case{"small", R"svg(<rect x="10" y="10" width="10" height="10" fill="red"/>)svg"},
+        Case{"off_canvas", R"svg(<rect x="-60" y="10" width="10" height="10" fill="red"/>)svg"}}) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                               style="background-color: #0000ff80">)svg") +
+        testCase.leadingRect +
+        R"svg(<rect id="target" x="120" y="40" width="40" height="40" fill="green"/></svg>)svg");
+    const auto target = document.querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    CompositorController compositor(document, renderer_, config);
+    ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_cached_span_") + testCase.name);
+  }
+}
+
+// Root opacity applies to the root's content, not to the canvas background. A layer that begins at
+// the root holds both, so its opacity cannot be applied to the whole layer at compose time.
+TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="background-color: #0000ff80; opacity: 0.5">
+      <rect x="20" y="20" width="60" height="60" fill="red"/>
+    </svg>
+  )svg");
+
+  CompositorController compositor(document, renderer_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_root_opacity");
+
+  ASSERT_TRUE(compositor.promoteEntity(document.svgElement().unsafeEntityHandle().entity()));
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_root_opacity_promoted");
+}
+
+// Changing the root background on a live document repaints the canvas on the next composited
+// frame, with a layer active and without one.
+TEST_F(CompositorGoldenTest, RootBackgroundColorChangeRepaintsTheCanvas) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="background-color: #0000ff80">
+      <rect x="10" y="10" width="10" height="10" fill="red"/>
+      <rect id="target" x="120" y="40" width="40" height="40" fill="green"/>
+    </svg>
+  )svg");
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  document.svgElement().setAttribute(xml::XMLQualifiedNameRef("style"),
+                                     "background-color: #00ff0080");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_changed");
+
+  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+  compositor.renderFrame(viewport_);
+  document.svgElement().setAttribute(xml::XMLQualifiedNameRef("style"), "");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_removed_with_layer");
 }
 
 // Translation-only drag: composited fast path produces the same pixels as a
