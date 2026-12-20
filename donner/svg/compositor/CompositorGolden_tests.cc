@@ -722,6 +722,68 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsInsideTheRootGroupEffects) {
   }
 }
 
+// A root `filter: url()` with the default objectBoundingBox filter region is the one root effect
+// where Donner follows Chromium, because the spec is ambiguous about that region for the canvas
+// background: the background stays below the filter, unfiltered, while the root's opacity still
+// applies to it. The filter takes a mandatory layer for the root, so the background is part of
+// that layer's cached raster. The reference draws the background as a canvas-sized rectangle below
+// a group carrying the same filter and opacity, whose bounding box is the root's.
+TEST_F(CompositorGoldenTest, RootBackgroundColorIsBelowADefaultRegionRootFilterReference) {
+  struct Case {
+    const char* name;
+    const char* opacity;
+  };
+  for (const Case& testCase : {
+           Case{"filter_reference", ""},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; "},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string defs = R"svg(<defs>
+          <filter id="invert">
+            <feColorMatrix type="matrix"
+                values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+          </filter>
+        </defs>)svg";
+    const std::string content = R"svg(<rect x="20" y="20" width="60" height="60" fill="red"/>)svg";
+    const std::string svgOpen =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100")svg";
+    SVGDocument document = parseDocument(
+        svgOpen + R"svg( style="background-color: #0000ff80; )svg" + testCase.opacity +
+        R"svg(filter: url(#invert)">)svg" + defs + content + "</svg>");
+
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    config.mandatoryHintScope = MandatoryHintScope::All;
+    CompositorController compositor(document, renderer_, config);
+    // The first frame draws the document flat while it fills the caches; the second composes them.
+    compositor.renderFrame(viewport_);
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_below_default_filter_") + testCase.name);
+
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    SVGDocument reference = parseDocument(
+        svgOpen + ">" + defs + R"svg(<g style=")svg" + testCase.opacity +
+        R"svg("><rect width="200" height="100" fill="#0000ff80"/><g filter="url(#invert)">)svg" +
+        content + "</g></g></svg>");
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(reference);
+    editor::tests::CompareBitmapToBitmap(
+        composited, renderer_.takeSnapshot(),
+        std::string("compositor_root_background_below_default_filter_reference_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    ASSERT_NE(layer, nullptr);
+    EXPECT_FALSE(layer->isImmediate());
+    EXPECT_TRUE(layer->hasRenderablePayload());
+  }
+}
+
 // A root with opacity and no filter, whose content is costly enough (a pattern fill) that its
 // mandatory layer is a cached raster rather than a direct draw. The canvas background is inside
 // the root group (Compositing 1 section 8.3), so the root opacity is deferred to the layer and

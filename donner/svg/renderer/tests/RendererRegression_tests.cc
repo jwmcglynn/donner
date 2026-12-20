@@ -477,24 +477,112 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsInsideTheRootGroupEffects) 
   }
 }
 
-// A root `filter: url()` with the default objectBoundingBox region bounds the root group by the
-// root's own bounding box (its content), so the canvas background is filtered inside that region
-// and removed outside it, as the filter region bounds the filter result.
-TEST_F(RendererRegressionTests, RootBackgroundColorIsBoundedByTheRootFilterRegion) {
-  SVGDocument document = instantiateSubtree(R"svg(<defs>
+// A root `filter: url()` whose filter region keeps the default objectBoundingBox units and extent
+// is the one root effect where Compositing 1 section 8.3 is ambiguous for the canvas background:
+// the region is a fraction of the root's object bounding box, and CSS Masking's mapping for an
+// element with a layout box could instead read that box as the viewport. Donner follows Chromium
+// there, which leaves the background unfiltered while the root's content is filtered; the
+// background stays inside the root's opacity. The reference draws the background as a canvas-sized
+// rectangle below a group that carries the same filter and opacity, whose bounding box is the
+// root's.
+TEST_F(RendererRegressionTests, RootBackgroundColorIsBelowADefaultRegionRootFilterReference) {
+  constexpr std::string_view kDefs = R"svg(<defs>
         <filter id="invert">
           <feColorMatrix type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
         </filter>
-      </defs>
-      <rect x="16" y="16" width="16" height="16" fill="green"/>)svg",
-                                            {}, Vector2i(64, 64));
-  document.svgElement().setAttribute("style", "background-color: #0000ff; filter: url(#invert)");
-  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
-  // The region is the content box grown by 10 percent on each side: 14.4 to 33.6.
-  EXPECT_THAT(PixelAt(bitmap, 15, 15), testing::ElementsAre(255, 255, 0, 255));
-  EXPECT_THAT(PixelAt(bitmap, 32, 15), testing::ElementsAre(255, 255, 0, 255));
-  EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAre(0, 0, 0, 0));
-  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+      </defs>)svg";
+  constexpr std::string_view kContent =
+      R"svg(<rect x="16" y="16" width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* opacity;
+    bool expectTranslucent;
+  };
+  for (const Case& testCase : {
+           Case{"filter_reference", "", false},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; ", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document =
+        instantiateSubtree(std::string(kDefs) + std::string(kContent), {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("style", std::string("background-color: #0000ff; ") +
+                                                    testCase.opacity + "filter: url(#invert)");
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    // Outside the region (14.4 to 33.6), inside it beside the content, and far from it, the
+    // background stays its unfiltered blue. The content itself is inverted.
+    for (const auto& [x, y] : {std::pair{2, 2}, std::pair{15, 15}, std::pair{48, 48}}) {
+      SCOPED_TRACE(testing::Message() << "pixel " << x << "," << y);
+      const auto background = PixelAt(bitmap, x, y);
+      EXPECT_EQ(background[0], 0);
+      EXPECT_EQ(background[1], 0);
+      EXPECT_EQ(background[2], 255);
+      if (testCase.expectTranslucent) {
+        EXPECT_GT(background[3], 0);
+        EXPECT_LT(background[3], 255);
+      } else {
+        EXPECT_EQ(background[3], 255);
+      }
+    }
+    const auto content = PixelAt(bitmap, 24, 24);
+    EXPECT_EQ(content[0], 255);
+    EXPECT_EQ(content[2], 255);
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        std::string(kDefs) + R"svg(<g style=")svg" + testCase.opacity +
+            R"svg("><rect width="64" height="64" fill="#0000ff"/><g filter="url(#invert)">)svg" +
+            std::string(kContent) + "</g></g>",
+        {}, Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, expected, std::string("root_background_below_default_filter_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The Chromium reading above covers only the default objectBoundingBox region that browsers were
+// measured on. A root filter with an explicit objectBoundingBox region, or a root mask with its
+// default objectBoundingBox region, keeps the spec model: the background is inside the root group,
+// so it is filtered or masked inside the region and removed outside it. These cases pin that. Each
+// document holds only the resource it uses, and the mask content matches the root's content, so
+// neither changes the root's bounding box (16 to 32).
+TEST_F(RendererRegressionTests, RootBackgroundColorStaysInsideOtherObjectBoundingBoxRegions) {
+  constexpr std::string_view kContent =
+      R"svg(<rect x="16" y="16" width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* defs;
+    const char* effect;
+  };
+  for (const Case& testCase : {
+           Case{"explicit_filter_region", R"svg(<defs>
+                  <filter id="invert" x="-0.5" y="-0.5" width="2" height="2">
+                    <feColorMatrix type="matrix"
+                        values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+                  </filter>
+                </defs>)svg",
+                "filter: url(#invert)"},
+           Case{"default_mask_region", R"svg(<defs>
+                  <mask id="mask"><rect x="16" y="16" width="16" height="16" fill="white"/></mask>
+                </defs>)svg",
+                "mask: url(#mask)"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(std::string(testCase.defs) + std::string(kContent),
+                                              {}, Vector2i(64, 64));
+    document.svgElement().setAttribute(
+        "style", std::string("background-color: #0000ff; ") + testCase.effect);
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    if (std::string_view(testCase.name) == "explicit_filter_region") {
+      // Inside the region (8 to 40) and beside the content, the background is inverted.
+      EXPECT_THAT(PixelAt(bitmap, 10, 10), testing::ElementsAre(255, 255, 0, 255));
+    } else {
+      // The mask keeps only the content area, so the background beside it is masked away.
+      EXPECT_THAT(PixelAt(bitmap, 10, 10), testing::ElementsAre(0, 0, 0, 0));
+      EXPECT_THAT(PixelAt(bitmap, 20, 20), testing::ElementsAre(0, 128, 0, 255));
+    }
+    EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  }
 }
 
 // A root whose conditional processing attributes evaluate to false is not rendered, like a root
