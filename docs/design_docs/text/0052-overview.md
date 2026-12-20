@@ -11,9 +11,9 @@
 
 Donner ships a two-tier text stack:
 
-1. **Base text** (`text`) — stb_truetype-based shaping/layout for common SVG text, including
+1. **Base text** (`text`): stb_truetype-based shaping/layout for common SVG text, including
    bounded trusted `sbix` and OpenType SVG color glyphs.
-2. **Full text** (`text_full`) — HarfBuzz + FreeType for complex scripts, bitmap emoji,
+2. **Full text** (`text_full`): HarfBuzz + FreeType for complex scripts, bitmap emoji,
    WOFF2, and native OpenType shaping.
 
 Both tiers share a single `TextEngine` with pluggable backends

@@ -16,7 +16,7 @@ Two-tier build-time text stack:
 - **Full tier** (`text_full`, `--config=text-full`): HarfBuzz OpenType shaping (GSUB/GPOS),
   FreeType glyph outlines, WOFF2/Brotli, CBDT/CBLC color emoji, and the shared trusted `sbix` and
   OpenType SVG paths, plus cursive detection and native small-caps. Adds HarfBuzz + FreeType +
-  woff2 (~500–800 KB).
+  woff2 (~500-800 KB).
 
 Both tiers share a single `TextEngine` with a pluggable `TextBackend` interface
 (`TextBackendSimple` / `TextBackendFull`). Layout, positioning, chunking, text-anchor, textLength,
