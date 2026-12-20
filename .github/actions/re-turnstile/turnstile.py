@@ -50,7 +50,7 @@ import time
 from collections.abc import Callable, Mapping
 
 _HERE = Path(__file__).absolute().parent
-# The action runs from a full checkout of this repository, which also holds the shared helper.
+# Every caller's checkout holds the shared helper too: the rerun step's sparse checkout names it.
 sys.path.insert(0, str(_HERE.parents[2] / "tools" / "ci"))
 import github_rate_limit as rate  # noqa: E402
 
