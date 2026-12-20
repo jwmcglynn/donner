@@ -79,6 +79,31 @@ private:
   std::shared_ptr<BlockingSnapshotState> state_;
 };
 
+class TestTextureSnapshot final : public svg::RendererTextureSnapshot {
+public:
+  svg::RendererTextureSnapshotBackend backend() const override {
+    return svg::RendererTextureSnapshotBackend::Geode;
+  }
+  Vector2i dimensions() const override { return Vector2i(48, 36); }
+  svg::AlphaType alphaType() const override { return svg::AlphaType::Premultiplied; }
+};
+
+/// Publishes a GPU snapshot without any readback or completion wait.
+class SnapshotPreviewRenderer : public svg::tests::MockRendererInterface {
+public:
+  explicit SnapshotPreviewRenderer(std::shared_ptr<BlockingSnapshotState> state)
+      : state_(std::move(state)) {}
+
+  bool supportsTextureSnapshotCompositing() const override { return true; }
+  std::shared_ptr<const svg::RendererTextureSnapshot> takeTextureSnapshot() override {
+    state_->entered.store(true, std::memory_order_release);
+    return std::make_shared<TestTextureSnapshot>();
+  }
+
+private:
+  std::shared_ptr<BlockingSnapshotState> state_;
+};
+
 /// Releases a \ref BlockingSnapshotState when the test ends, including on an early `ASSERT`, so
 /// the worker can join. Declare it after the `RenderWorker` so it runs first.
 class ScopedSnapshotRelease {
@@ -193,6 +218,99 @@ SampleThumbnailRenderRequest ThumbnailRequest(std::uint64_t key, std::string_vie
       .dimensions = dimensions,
       .nativeRenderer = &nativeRenderer,
   };
+}
+
+TEST(SampleThumbnailAsyncTest, GpuPreviewPublishesWithoutReadbackOrProducerWait) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  const auto completion = std::make_shared<BlockingSnapshotState>();
+  std::unique_ptr<svg::RendererInterface> renderer =
+      std::make_unique<NiceMock<SnapshotPreviewRenderer>>(completion);
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce(Return(ByMove(std::move(renderer))));
+
+  RenderWorker worker;
+  const ScopedSnapshotRelease releaseAtEnd(completion);
+  SampleThumbnailRenderRequest request = ThumbnailRequest(50u, kRedSvg, thumbnailRoot);
+  request.requireTextureSnapshot = true;
+  ASSERT_THAT(worker.requestSampleThumbnail(std::move(request)), testing::IsTrue());
+  ASSERT_THAT(WaitUntil([&] { return completion->entered.load(std::memory_order_acquire); }),
+              testing::IsTrue());
+  std::optional<SampleThumbnailRenderResult> result = WaitForThumbnailResult(worker);
+  ASSERT_THAT(result, testing::Optional(testing::_));
+  EXPECT_THAT(result->outcome, testing::Eq(SampleThumbnailRenderOutcome::Rendered));
+  EXPECT_THAT(result->textureSnapshot, testing::NotNull());
+  EXPECT_THAT(result->bitmap.empty(), testing::IsTrue());
+  EXPECT_THAT(worker.sampleThumbnailRenderStats().readbackCount, testing::Eq(0u));
+}
+
+TEST(SampleThumbnailAsyncTest, GpuPreviewSnapshotRefusalIsTerminalWithoutCpuFallback) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  class RefusingPreviewRenderer : public svg::tests::MockRendererInterface {
+  public:
+    bool supportsTextureSnapshotCompositing() const override { return true; }
+  };
+  auto renderer = std::make_unique<NiceMock<RefusingPreviewRenderer>>();
+  EXPECT_CALL(*renderer, takeTextureSnapshot()).WillOnce(Return(nullptr));
+  EXPECT_CALL(*renderer, takeSnapshot()).Times(0);
+  EXPECT_CALL(*renderer, takeSnapshotInterruptibly(testing::_)).Times(0);
+  std::unique_ptr<svg::RendererInterface> offscreen = std::move(renderer);
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce(Return(ByMove(std::move(offscreen))));
+
+  RenderWorker worker;
+  SampleThumbnailRenderRequest request = ThumbnailRequest(51u, kRedSvg, thumbnailRoot);
+  request.requireTextureSnapshot = true;
+  ASSERT_THAT(worker.requestSampleThumbnail(std::move(request)), testing::IsTrue());
+  std::optional<SampleThumbnailRenderResult> result = WaitForThumbnailResult(worker);
+  ASSERT_THAT(result, testing::Optional(testing::_));
+  EXPECT_THAT(result->outcome, testing::Eq(SampleThumbnailRenderOutcome::RendererUnavailable));
+  EXPECT_THAT(result->textureSnapshot, testing::IsNull());
+  EXPECT_THAT(result->bitmap.empty(), testing::IsTrue());
+  EXPECT_THAT(worker.sampleThumbnailRenderStats().readbackCount, testing::Eq(0u));
+}
+
+TEST(SampleThumbnailAsyncTest, ForegroundRenderDoesNotWaitForPreviewUiConsumption) {
+  NiceMock<svg::tests::MockRendererInterface> thumbnailRoot;
+  const auto completion = std::make_shared<BlockingSnapshotState>();
+  std::unique_ptr<svg::RendererInterface> previewRenderer =
+      std::make_unique<NiceMock<SnapshotPreviewRenderer>>(completion);
+  EXPECT_CALL(thumbnailRoot, createOffscreenInstance())
+      .WillOnce(Return(ByMove(std::move(previewRenderer))));
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(kBlueSvg, warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse()) << parsed.error();
+  svg::SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 48);
+  svg::Renderer documentRenderer;
+
+  RenderWorker worker;
+  const ScopedSnapshotRelease releaseAtEnd(completion);
+  SampleThumbnailRenderRequest request = ThumbnailRequest(50u, kRedSvg, thumbnailRoot);
+  request.requireTextureSnapshot = true;
+  ASSERT_THAT(worker.requestSampleThumbnail(std::move(request)), testing::IsTrue());
+  // The preview is finished and unconsumed before the document arrives. A document that arrives
+  // earlier cancels the preview instead, which is a different contract.
+  ASSERT_THAT(WaitUntil([&] { return worker.sampleThumbnailRenderStats().resultReady; }),
+              testing::IsTrue());
+
+  RenderRequest mainRequest(documentRenderer, document);
+  mainRequest.version = 3u;
+  mainRequest.documentGeneration = 3u;
+  mainRequest.rasterViewport = EditorRasterViewport{
+      .documentRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 48.0),
+      .outputSizePx = Vector2i(64, 48),
+      .semanticCanvasSizePx = Vector2i(64, 48),
+      .outputFromDocument = Transform2d(),
+  };
+  worker.requestRender(mainRequest);
+  const std::optional<RenderResult> mainResult = PollForResult([&] { return worker.pollResult(); });
+
+  ASSERT_THAT(mainResult, testing::Optional(testing::_));
+  EXPECT_THAT(mainResult->version, testing::Eq(3u));
+  std::optional<SampleThumbnailRenderResult> preview = WaitForThumbnailResult(worker);
+  ASSERT_THAT(preview, testing::Optional(testing::_));
+  EXPECT_THAT(preview->outcome, testing::Eq(SampleThumbnailRenderOutcome::Rendered));
 }
 
 TEST(SampleThumbnailAsyncTest, MainDocumentPreemptsThumbnailDuringSnapshotReadback) {

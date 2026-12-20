@@ -9,8 +9,14 @@ namespace donner::editor {
 namespace {
 const std::array<EditorSample, 6>& CatalogStorage() {
   static const std::array<EditorSample, 6> samples = {{
-      {"donner-splash", "Donner Splash", {embedded::kEditorSplashSvg}},
-      {"geode-splash", "Geode Splash", {embedded::kEditorGeodeSplashSvg}},
+      {"donner-splash",
+       "Donner Splash",
+       {embedded::kEditorSplashSvg},
+       EditorSamplePreviewWork::FilterHeavy},
+      {"geode-splash",
+       "Geode Splash",
+       {embedded::kEditorGeodeSplashSvg},
+       EditorSamplePreviewWork::FilterHeavy},
       {"basic-shapes", "Basic Shapes", {embedded::kBasicShapesSvg}},
       {"text-style", "Text and Style", {embedded::kTextStyleSvg}},
       {"gradients-clip", "Gradients and Clip", {embedded::kGradientsClipSvg}},
@@ -33,6 +39,14 @@ bool EditorSampleSource::request() const {
 #else
   return static_cast<bool>(resource.load());
 #endif
+}
+
+std::ostream& operator<<(std::ostream& os, EditorSamplePreviewWork work) {
+  switch (work) {
+    case EditorSamplePreviewWork::Ordinary: return os << "Ordinary";
+    case EditorSamplePreviewWork::FilterHeavy: return os << "FilterHeavy";
+  }
+  return os << "EditorSamplePreviewWork(" << static_cast<int>(work) << ")";
 }
 
 std::span<const EditorSample> GetEditorSampleCatalog() noexcept {
