@@ -1233,7 +1233,7 @@ public:
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
-      for (const Path& glyphPath : textEngine->computedGlyphPaths(textEntity)) {
+      for (const Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity)) {
         if (!glyphPath.empty()) {
           collection.paths.emplace_back(glyphPath, rootClipFromEntity, clipRule, false,
                                         collection.layer);
