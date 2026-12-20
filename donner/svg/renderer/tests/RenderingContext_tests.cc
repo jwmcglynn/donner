@@ -923,6 +923,47 @@ TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement
             400u);
 }
 
+TEST_F(RenderingContextTest, ClipUseInstancesWithOwnFontSizeKeepTheirOwnGeometry) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" font-size="16">
+      <defs>
+        <clipPath id="lightFirst">
+          <rect id="r" width="2em" height="2em"/>
+          <use href="#r" font-size="40"/>
+        </clipPath>
+        <clipPath id="useFirst">
+          <use href="#r" font-size="40"/>
+          <use href="#r" font-size="10"/>
+        </clipPath>
+        <clipPath id="otherUse"><use href="#r" font-size="20"/></clipPath>
+      </defs>
+      <rect id="a" width="200" height="200" clip-path="url(#lightFirst)"/>
+      <rect id="b" width="200" height="200" clip-path="url(#useFirst)"/>
+      <rect id="c" width="200" height="200" clip-path="url(#otherUse)"/>
+    </svg>
+  )svg");
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  const auto widthsOf = [&](std::string_view selector) {
+    std::vector<double> widths;
+    const auto* clip =
+        document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
+    EXPECT_THAT(clip, NotNull());
+    if (clip) {
+      for (const auto& record : clip->clipPaths) {
+        widths.push_back(record.path->bounds().width());
+      }
+    }
+    return widths;
+  };
+  EXPECT_THAT(widthsOf("#a"),
+              ElementsAre(testing::DoubleNear(32.0, 1e-9), testing::DoubleNear(80.0, 1e-9)));
+  EXPECT_THAT(widthsOf("#b"),
+              ElementsAre(testing::DoubleNear(80.0, 1e-9), testing::DoubleNear(20.0, 1e-9)));
+  EXPECT_THAT(widthsOf("#c"), ElementsAre(testing::DoubleNear(40.0, 1e-9)));
+}
+
 TEST_F(RenderingContextTest, ClearingTheRenderTreeReleasesSharedClipGeometry) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
