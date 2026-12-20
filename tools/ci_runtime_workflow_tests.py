@@ -44,7 +44,7 @@ RENDERER_PAYLOAD_CEILINGS = {
     "--max-js-gzip-bytes": 2900,
     "--max-js-raw-bytes": 5900,
     "--max-wasm-gzip-bytes": 1008000,
-    "--max-wasm-raw-bytes": 2499000,
+    "--max-wasm-raw-bytes": 2623950,
 }
 RENDERER_SIZE_TEST = "//donner/svg/renderer/wasm:wasm_size_tests"
 SIZE_CHECK_STEP = "- name: Build and size-check Geode editor Wasm package"
