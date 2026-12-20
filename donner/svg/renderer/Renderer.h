@@ -168,6 +168,13 @@ public:
    * shows the element's own artwork rather than how it happens to be clipped in
    * context.
    *
+   * The document root is the exception: an image of the root element is an
+   * image of the document, so when the root has a canvas background (CSS
+   * `background-color` on the outermost `<svg>`), that background fills the
+   * whole canvas and the image covers the canvas plus any painted geometry
+   * beyond it. Such an image is returned even when the root has no painted
+   * content. Descendant elements never show the canvas background.
+   *
    * The element's owning document is prepared for rendering under write access
    * for this isolated draw, then its pending render invalidation state is
    * restored so previews do not consume dirty flags needed by another renderer.
@@ -179,9 +186,11 @@ public:
    * @param element Element whose subtree should be rasterized.
    * @param sizePx Maximum image dimensions in device pixels. Both axes must be
    *   positive; otherwise an empty image is returned.
-   * @return The rendered image with a transparent background, or an empty
-   *   \ref RendererImage when the element has no renderable geometry or the
-   *   inputs are degenerate.
+   * @return The rendered image, with a transparent background except for the
+   *   root's canvas background described above. Returns an empty
+   *   \ref RendererImage when the element has no renderable geometry (and, for
+   *   the root, no canvas background), when its painted bounds are not finite,
+   *   or when the inputs are degenerate.
    */
   [[nodiscard]] RendererImage renderElement(SVGElement element, Vector2i sizePx);
 
