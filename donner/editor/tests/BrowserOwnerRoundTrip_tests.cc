@@ -45,16 +45,17 @@ struct HeldFrame {
 /// explain why. Ownership, loss and completion queries are absent: the browser side publishes
 /// that state, so a held frame reads it without a round trip. Buffer, texture, texture-view and
 /// sampler creation, buffer writes, bind group construction and destruction are absent too: they
-/// ride along with the next round trip, and the 9 still held after a frame's last round trip go
+/// ride along with the next round trip, and any still held after a frame's last round trip go
 /// in one more batch when the worker parks.
 constexpr HeldFrame kHeldFrames[] = {
     // Drawing damage directly into the replacement owner removes one texture share and one
     // command batch per frame. Presenting the frame from its tiles, without also composing the
-    // main frame, removes one more batch. The first crop is inside the opaque mask. Later crops
-    // still need two additional batches for masking.
-    {12.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 2}, 9},
-    {24.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 4}, 9},
-    {36.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 4}, 9},
+    // main frame, removes two more batches and the 9 calls the compose left held at the frame's
+    // end. The first crop is inside the opaque mask. Later crops still need two additional
+    // batches for masking.
+    {12.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 1}, 0},
+    {24.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 3}, 0},
+    {36.0, {.resourceCreation = 0, .resourceSharing = 1, .commandBatch = 3}, 0},
 };
 
 TEST(BrowserOwnerRoundTripTest, MaskedChildHeldDragFrameMatchesTheRecordedBaseline) {
