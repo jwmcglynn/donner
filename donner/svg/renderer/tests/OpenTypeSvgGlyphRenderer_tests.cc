@@ -1,0 +1,840 @@
+#include "donner/svg/renderer/OpenTypeSvgGlyphRenderer.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/Transform.h"
+#include "donner/base/tests/Runfiles.h"
+#include "donner/css/FontFace.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
+#include "donner/svg/text/tests/SfntTableTestUtils.h"
+
+namespace donner::svg {
+namespace {
+
+std::vector<std::uint8_t> LoadSvgGlyphRendererFont() {
+  const std::string filename = Runfiles::instance().Rlocation(
+      "third_party/resvg-test-suite/fonts/case-scoped/text/color-font/svg-font/"
+      "TwitterColorEmoji.subset.ttf");
+  std::ifstream input(filename, std::ios::binary);
+  return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input),
+                                   std::istreambuf_iterator<char>());
+}
+
+SVGDocument MakeHostDocument() {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"/>)svg", warnings);
+  EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+  return std::move(parsed.result());
+}
+
+OpenTypeSvgGlyphContextPaint SolidGlyphContext(const css::RGBA& fill) {
+  return OpenTypeSvgGlyphContextPaint{
+      .fill = PaintServer::Solid(css::Color(fill)),
+      .stroke = PaintServer::None(),
+      .currentColor = fill,
+  };
+}
+
+OpenTypeSvgGlyphContextPaint SolidGlyphContext(const css::RGBA& fill, const css::RGBA& stroke,
+                                               const css::RGBA& currentColor) {
+  return OpenTypeSvgGlyphContextPaint{
+      .fill = PaintServer::Solid(css::Color(fill)),
+      .stroke = PaintServer::Solid(css::Color(stroke)),
+      .currentColor = currentColor,
+  };
+}
+
+// A constant reference, with no comparison or alpha conversion in the fixture.
+RendererBitmap SolidPatch(std::array<std::uint8_t, 4> color) {
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(4, 4);
+  expected.rowBytes = 16;
+  for (int i = 0; i < 16; ++i) {
+    expected.pixels.insert(expected.pixels.end(), color.begin(), color.end());
+  }
+  return expected;
+}
+
+/// The suite's emoji face with its SVG table replaced by one document for \p glyphIndex.
+std::vector<std::uint8_t> FontWithGlyphDocument(int glyphIndex, std::string_view source) {
+  return tests::WithSfntTable(LoadSvgGlyphRendererFont(), "SVG ",
+                              tests::SvgGlyphTable(static_cast<std::uint16_t>(glyphIndex), source));
+}
+
+std::string_view AsText(const std::vector<std::uint8_t>& bytes) {
+  return std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+}
+
+FontManager& HostFontManager(Registry& registry) {
+  return registry.ctx().contains<FontManager>() ? registry.ctx().get<FontManager>()
+                                                : registry.ctx().emplace<FontManager>(registry);
+}
+
+/// Resolve glyph 5 of a trusted face whose only SVG document is \p source.
+OpenTypeSvgGlyphResolution ResolveGlyphSource(std::string_view source) {
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle font =
+      fontManager.loadFontData(FontWithGlyphDocument(5, source), FontDataTrust::Trusted);
+  if (!font) {
+    ADD_FAILURE() << "Could not load the SVG glyph font";
+    return {};
+  }
+  return ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5);
+}
+
+RendererBitmap RenderGlyphDocument(std::string_view source,
+                                   const OpenTypeSvgGlyphContextPaint& contextPaint) {
+  const std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, source);
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  auto& fontManager = registry.ctx().contains<FontManager>()
+                          ? registry.ctx().get<FontManager>()
+                          : registry.ctx().emplace<FontManager>(registry);
+  const FontHandle font = fontManager.loadFontData(fontBytes, FontDataTrust::Trusted);
+  if (!font) {
+    ADD_FAILURE() << "Could not load the SVG glyph font";
+    return {};
+  }
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  if (!renderer) {
+    ADD_FAILURE() << "Renderer unavailable";
+    return {};
+  }
+  RendererTextMaterializationBudget budget;
+  renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+  const auto prepared = PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0,
+                                                Transform2d(), contextPaint, budget);
+  if (!prepared) {
+    ADD_FAILURE() << "Could not prepare the SVG glyph";
+    return {};
+  }
+  TextGlyph glyph;
+  glyph.xPosition = 16.0;
+  glyph.yPosition = 80.0;
+  if (!DrawPreparedOpenTypeSvgGlyph(*renderer, *prepared, OpenTypeSvgGlyphPlacementTransform(glyph),
+                                    1.0)) {
+    ADD_FAILURE() << "Could not draw the SVG glyph";
+    return {};
+  }
+  renderer->endFrame();
+  return renderer->takeSnapshot();
+}
+
+RendererBitmap OverlappingGlyphs(std::string_view elements) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+            <g font-family="Letters, ColorTest" font-size="64" fill="black">)svg" +
+      std::string(elements) + "</g></svg>";
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Could not parse the overlapping glyph control: " << parsed.error();
+    return {};
+  }
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  auto& manager = registry.ctx().contains<FontManager>()
+                      ? registry.ctx().get<FontManager>()
+                      : registry.ctx().emplace<FontManager>(registry);
+
+  const auto addFamily = [&](const char* name, std::vector<std::uint8_t> bytes) {
+    css::FontFaceSource source;
+    source.kind = css::FontFaceSource::Kind::Data;
+    source.payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
+    source.trusted = true;
+    css::FontFace face;
+    face.familyName = RcString(name);
+    face.sources.push_back(std::move(source));
+    manager.addFontFace(face);
+  };
+  std::ifstream letters(
+      Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf"),
+      std::ios::binary);
+  addFamily("Letters", {std::istreambuf_iterator<char>(letters), std::istreambuf_iterator<char>()});
+  // An opaque square covers the ordinary T when painted in second position.
+  constexpr std::string_view kSquare = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+        <rect x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+      </svg>)svg";
+  addFamily("ColorTest", FontWithGlyphDocument(5, kSquare));
+  auto renderer = CreateActiveRendererInstance();
+  if (!renderer) {
+    ADD_FAILURE() << "Renderer unavailable";
+    return {};
+  }
+  (void)renderer->consumeReadbackStats();
+  RendererDriver(*renderer).draw(document);
+  EXPECT_THAT(renderer->resourceStats().textGlyphOccurrences, testing::Eq(2u));
+  EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
+  return renderer->takeSnapshot();
+}
+
+struct IntegratedGlyphRender {
+  RendererBitmap bitmap;
+  Box2d inkBounds;
+};
+
+IntegratedGlyphRender RenderIntegratedGlyph(std::string_view text, std::string_view glyphDocument) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">)svg" +
+      std::string(text) + "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Could not parse the SVG glyph integration scene: " << parsed.error();
+    return {};
+  }
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  auto& manager = registry.ctx().contains<FontManager>()
+                      ? registry.ctx().get<FontManager>()
+                      : registry.ctx().emplace<FontManager>(registry);
+  std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, glyphDocument);
+  css::FontFaceSource fontSource;
+  fontSource.kind = css::FontFaceSource::Kind::Data;
+  fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(fontBytes));
+  fontSource.trusted = true;
+  css::FontFace face;
+  face.familyName = "ColorTest";
+  face.sources.push_back(std::move(fontSource));
+  manager.addFontFace(face);
+
+  const std::optional<SVGElement> textElement = document.querySelector("#probe");
+  if (!textElement) {
+    ADD_FAILURE() << "SVG glyph integration scene has no #probe text";
+    return {};
+  }
+  const SVGTextElement textElementApi = textElement->cast<SVGTextElement>();
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  if (!renderer) {
+    ADD_FAILURE() << "Renderer unavailable";
+    return {};
+  }
+  (void)renderer->consumeReadbackStats();
+  RendererDriver(*renderer).draw(document);
+  EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
+  return IntegratedGlyphRender{.bitmap = renderer->takeSnapshot(),
+                               .inkBounds = textElementApi.inkBoundingBox()};
+}
+
+constexpr std::string_view kFullEmCurrentColorGlyph = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+    <rect x="0" y="-2048" width="2048" height="2048" fill="currentColor"/>
+  </svg>)svg";
+
+TEST(OpenTypeSvgGlyphRendererTest, TextInkBoundsAreExactlyTheGlyphsInk) {
+  // 1024 by 512 design units in a 2048-unit em at 64 px: 32 by 16 px, with no padding.
+  constexpr std::string_view kPartialGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="256" y="-1536" width="1024" height="512" fill="currentColor"/>
+    </svg>)svg";
+  const IntegratedGlyphRender rendered = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  color="lime">😀</text>)svg",
+      kPartialGlyph);
+
+  EXPECT_THAT(rendered.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(rendered.bitmap, Vector2i(38, 38), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_ink_bounds_rendered",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(rendered.bitmap, Vector2i(38, 52), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "svg_glyph_ink_bounds_outside",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, InkOutsideTheEmSquareIsBoundedAndDrawn) {
+  constexpr std::string_view kOverflowGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="-512" y="-2560" width="3072" height="3072" fill="currentColor"/>
+    </svg>)svg";
+  const IntegratedGlyphRender rendered = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
+                  color="lime">😀</text>)svg",
+      kOverflowGlyph);
+
+  EXPECT_THAT(rendered.inkBounds, testing::Eq(Box2d::FromXYWH(16, 16, 96, 96)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(rendered.bitmap, Vector2i(20, 20), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_overflow_rendered",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SvgGlyphCurrentColorComesFromItsTspan) {
+  const IntegratedGlyphRender rendered = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  color="red"><tspan color="blue">😀</tspan></text>)svg",
+      kFullEmCurrentColorGlyph);
+
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(rendered.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "svg_glyph_tspan_current_color",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ColorAndOutlinePaintInTheSameOrderAsSeparateElements) {
+  const auto lastColor = OverlappingGlyphs(R"(<text x="16 16" y="80">T😀</text>)");
+  const auto lastOutline = OverlappingGlyphs(R"(<text x="16 16" y="80">😀T</text>)");
+  const auto colorReference =
+      OverlappingGlyphs(R"(<text x="16" y="80">T</text><text x="16" y="80">😀</text>)");
+  const auto outlineReference =
+      OverlappingGlyphs(R"(<text x="16" y="80">😀</text><text x="16" y="80">T</text>)");
+  editor::tests::CompareBitmapToBitmap(lastColor, colorReference, "svg_glyph_over_outline",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(lastOutline, outlineReference, "outline_over_svg_glyph",
+                                       editor::tests::PixelmatchIdentityParams());
+  // Both samples lie inside the T's top bar and the overlapping square.
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(colorReference, Vector2i(21, 35), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_front", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(outlineReference, Vector2i(21, 35), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 255}), "svg_glyph_back", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ContextPaintUsesUserAgentDefaultsAndAuthorOverrides) {
+  constexpr std::string_view kInheritedFill = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048"/>
+    </svg>)svg";
+  constexpr std::string_view kContextStroke = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048" fill="context-stroke"/>
+    </svg>)svg";
+  constexpr std::string_view kInheritedStroke = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="256" y="-1792" width="1536" height="1536" fill="none" stroke-width="256"/>
+    </svg>)svg";
+  constexpr std::string_view kAuthoredStroke = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="256" y="-1792" width="1536" height="1536" fill="none" stroke="blue"
+            stroke-width="128"/>
+    </svg>)svg";
+  constexpr std::string_view kAuthorOverride = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <style>:root { fill: #ff0000; }</style>
+      <rect x="0" y="-2048" width="2048" height="2048"/>
+    </svg>)svg";
+  constexpr std::string_view kCurrentColor = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048" fill="currentColor"/>
+    </svg>)svg";
+  constexpr std::string_view kAuthorColor = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <style>:root { color: #00ffff; }</style>
+      <rect x="0" y="-2048" width="2048" height="2048" fill="currentColor"/>
+    </svg>)svg";
+  const OpenTypeSvgGlyphContextPaint context = SolidGlyphContext(
+      css::RGBA(0, 255, 0, 255), css::RGBA(0, 0, 255, 255), css::RGBA(255, 0, 255, 255));
+  const auto center = [](const RendererBitmap& bitmap) {
+    return editor::tests::CropBitmap(bitmap, Vector2i(40, 40), Vector2i(4, 4));
+  };
+  editor::tests::CompareBitmapToBitmap(center(RenderGlyphDocument(kInheritedFill, context)),
+                                       SolidPatch({0, 255, 0, 255}), "svg_glyph_context_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(center(RenderGlyphDocument(kContextStroke, context)),
+                                       SolidPatch({0, 0, 255, 255}), "svg_glyph_context_stroke",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(RenderGlyphDocument(kInheritedStroke, context), Vector2i(22, 40),
+                                Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "svg_glyph_inherited_stroke",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(
+          RenderGlyphDocument(kAuthoredStroke, SolidGlyphContext(css::RGBA(0, 255, 0, 255))),
+          Vector2i(22, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "svg_glyph_authored_stroke",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(center(RenderGlyphDocument(kAuthorOverride, context)),
+                                       SolidPatch({255, 0, 0, 255}), "svg_glyph_author_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(center(RenderGlyphDocument(kCurrentColor, context)),
+                                       SolidPatch({255, 0, 255, 255}), "svg_glyph_current_color",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(center(RenderGlyphDocument(kAuthorColor, context)),
+                                       SolidPatch({0, 255, 255, 255}), "svg_glyph_author_color",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, PreparesBackendNativePayloadAndDrawsAtBaseline) {
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  auto& fontManager = registry.ctx().contains<FontManager>()
+                          ? registry.ctx().get<FontManager>()
+                          : registry.ctx().emplace<FontManager>(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+  (void)renderer->consumeReadbackStats();
+  const std::optional<PreparedOpenTypeSvgGlyph> prepared = PrepareOpenTypeSvgGlyph(
+      *renderer, registry, fontManager, font, /*glyphIndex=*/5,
+      /*pixelEmSize=*/64.0, Transform2d(), SolidGlyphContext(css::RGBA(0, 0, 0, 255)), budget);
+  ASSERT_THAT(prepared, testing::Optional(testing::_));
+  EXPECT_THAT(prepared->targetRect.bottomRight.y, testing::Gt(5.0))
+      << "the emoji descends below its OpenType baseline";
+  if (ActiveRendererBackend() == RendererBackend::Geode) {
+    EXPECT_THAT(prepared->image.textureSnapshot(), testing::NotNull());
+    EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0));
+  } else {
+    EXPECT_THAT(prepared->image.textureSnapshot(), testing::IsNull());
+  }
+  TextGlyph glyph;
+  glyph.xPosition = 16.0;
+  glyph.yPosition = 80.0;
+  EXPECT_THAT(DrawPreparedOpenTypeSvgGlyph(*renderer, *prepared,
+                                           OpenTypeSvgGlyphPlacementTransform(glyph), 1.0),
+              testing::IsTrue());
+  renderer->endFrame();
+  // The face is a circle filled with #FFCC4D. This crop is above its eyes.
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(renderer->takeSnapshot(), Vector2i(46, 38), Vector2i(4, 4)),
+      SolidPatch({255, 204, 77, 255}), "svg_glyph_baseline",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, RasterExtentTracksNontrivialDeviceScaleAndPhase) {
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  auto& fontManager = registry.ctx().contains<FontManager>()
+                          ? registry.ctx().get<FontManager>()
+                          : registry.ctx().emplace<FontManager>(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  const Transform2d deviceFromGlyph = Transform2d::Scale(1.5) * Transform2d::Translate(0.25, 0.5);
+  const std::optional<PreparedOpenTypeSvgGlyph> prepared =
+      PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0, deviceFromGlyph,
+                              SolidGlyphContext(css::RGBA(0, 0, 0, 255)), budget);
+  ASSERT_THAT(prepared, testing::Optional(testing::_));
+  EXPECT_THAT(prepared->image.dimensions().x, testing::Gt(90));
+  EXPECT_THAT(prepared->image.dimensions().y, testing::Gt(90));
+  EXPECT_THAT(prepared->targetRect.bottomRight.y, testing::Gt(5.0));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, InterruptibleTextStopsInsideAGlyphAndCanBeDrawnAgain) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96">
+        <text x="8" y="70" font-size="32" font-family="ColorTest">😀😃</text>
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  auto& manager = registry.ctx().contains<FontManager>()
+                      ? registry.ctx().get<FontManager>()
+                      : registry.ctx().emplace<FontManager>(registry);
+  css::FontFaceSource source;
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = std::make_shared<const std::vector<std::uint8_t>>(LoadSvgGlyphRendererFont());
+  source.trusted = true;
+  css::FontFace face;
+  face.familyName = "ColorTest";
+  face.sources.push_back(std::move(source));
+  manager.addFontFace(face);
+
+  auto renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererDriver driver(*renderer);
+  const RenderViewport viewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0};
+  // Ignore captures made by earlier tests on the shared device.
+  (void)renderer->consumeReadbackStats();
+  // Only cancel inside the glyph path, once the glyph image has been reserved. A single positive
+  // poll must survive later cleanup.
+  bool interrupted = false;
+  const auto stopDuringGlyph = [&] {
+    if (!interrupted && renderer->resourceStats().textMaterializationBytes > 0) {
+      interrupted = true;
+      return true;
+    }
+    return false;
+  };
+  EXPECT_THAT(driver.drawInterruptibly(document, viewport, Transform2d(), stopDuringGlyph),
+              testing::IsFalse());
+  EXPECT_THAT(interrupted, testing::IsTrue());
+  EXPECT_THAT(renderer->resourceStats().textMaterializationBudgetRejected, testing::IsFalse());
+  EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
+  const auto cancelled = renderer->takeSnapshot();
+  ASSERT_THAT(cancelled.dimensions, testing::Eq(Vector2i(96, 96)));
+  RendererBitmap transparent;
+  transparent.dimensions = Vector2i(96, 96);
+  transparent.rowBytes = 96 * 4;
+  transparent.pixels.resize(96 * transparent.rowBytes);
+  editor::tests::CompareBitmapToBitmap(cancelled, transparent, "svg_glyph_cancelled",
+                                       editor::tests::PixelmatchIdentityParams());
+  (void)renderer->consumeReadbackStats();
+  EXPECT_THAT(driver.drawInterruptibly(document, viewport, Transform2d(), {}), testing::IsTrue());
+  EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(renderer->takeSnapshot(), Vector2i(22, 48), Vector2i(4, 4)),
+      SolidPatch({255, 204, 77, 255}), "svg_glyph_retry",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, CancellationPublishesNoPayload) {
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  auto& fontManager = registry.ctx().contains<FontManager>()
+                          ? registry.ctx().get<FontManager>()
+                          : registry.ctx().emplace<FontManager>(registry);
+  const FontHandle font =
+      fontManager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  const OpenTypeSvgGlyphContextPaint context = SolidGlyphContext(css::RGBA(0, 0, 0, 255));
+  EXPECT_THAT(PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0,
+                                      Transform2d(), context, budget, [] { return true; }),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0,
+                                      Transform2d(), context, budget),
+              testing::Optional(testing::_))
+      << "a cancelled operation must not persist its callback into the cached document";
+}
+
+/// Render a 300 by 300 scene in the suite's 200-unit view box with the unmodified emoji face.
+RendererBitmap RenderSuiteScaleScene(std::string_view body) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" viewBox="0 0 200 200")svg"
+      R"svg( font-family="ColorTest" font-size="20">)svg" +
+      std::string(body) + "</svg>";
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Could not parse the scene: " << parsed.error();
+    return {};
+  }
+  SVGDocument document = std::move(parsed.result());
+  css::FontFaceSource fontSource;
+  fontSource.kind = css::FontFaceSource::Kind::Data;
+  fontSource.payload =
+      std::make_shared<const std::vector<std::uint8_t>>(LoadSvgGlyphRendererFont());
+  fontSource.trusted = true;
+  css::FontFace face;
+  face.familyName = "ColorTest";
+  face.sources.push_back(std::move(fontSource));
+  HostFontManager(document.registry()).addFontFace(face);
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  if (!renderer) {
+    ADD_FAILURE() << "Renderer unavailable";
+    return {};
+  }
+  RendererDriver(*renderer).draw(document);
+  return renderer->takeSnapshot();
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, GlyphImageEqualsItsArtworkDrawnInTheHostDocument) {
+  // Glyph 6 has one-pixel features at this size, which expose any sub-pixel phase error between
+  // the glyph image and artwork rasterized in place.
+  Registry registry;
+  FontManager manager(registry);
+  const FontHandle font = manager.loadFontData(LoadSvgGlyphRendererFont(), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  const auto metrics = QueryOpenTypeSvgGlyph(manager, font, 6);
+  ASSERT_THAT(metrics, testing::Optional(testing::_));
+  const auto decoded = DecodeOpenTypeSvgGlyph(manager, *metrics);
+  ASSERT_THAT(decoded, testing::Optional(testing::_));
+  std::string artwork(AsText(decoded->bytes));
+  constexpr std::string_view kRootStart =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph6">)svg";
+  constexpr std::string_view kRootEnd = "</svg>";
+  ASSERT_THAT(artwork, testing::StartsWith(kRootStart));
+  ASSERT_THAT(artwork, testing::EndsWith(kRootEnd));
+  artwork = artwork.substr(kRootStart.size(), artwork.size() - kRootStart.size() - kRootEnd.size());
+
+  // One em is 20 user units of 2048 design units.
+  const RendererBitmap inPlace = RenderSuiteScaleScene(
+      R"svg(<g transform="translate(100.3 100.6) scale(0.009765625)">)svg" + artwork + "</g>");
+  const RendererBitmap asGlyph =
+      RenderSuiteScaleScene(R"svg(<text x="100.3" y="100.6">😁</text>)svg");
+  RendererBitmap blank;
+  blank.dimensions = Vector2i(300, 300);
+  blank.rowBytes = 300 * 4;
+  blank.pixels.resize(300 * blank.rowBytes);
+  auto measure = editor::tests::PixelmatchIdentityParams();
+  measure.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int inkPixels = -1;
+  editor::tests::CompareBitmapToBitmap(inPlace, blank, "svg_glyph_inline_signal", measure,
+                                       &inkPixels);
+  ASSERT_THAT(inkPixels, testing::Gt(500));
+  // Byte-exact on the software renderer. The GPU renderer resolves the glyph image with its own
+  // multisample coverage, so it gets the suite's default comparison.
+  editor::tests::CompareBitmapToBitmap(asGlyph, inPlace, "svg_glyph_equals_inline",
+                                       ActiveRendererBackend() == RendererBackend::Geode
+                                           ? editor::tests::BitmapGoldenCompareParams{}
+                                           : editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, InternalStyleAndReferencesDraw) {
+  constexpr std::string_view kGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <style>#allowed { fill: #00ff00; }</style>
+      <defs><rect id="allowed" x="0" y="-2048" width="2048" height="2048"/></defs>
+      <use href="#allowed"/>
+    </svg>)svg";
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(
+          RenderGlyphDocument(kGlyph, SolidGlyphContext(css::RGBA(0, 0, 0, 255))), Vector2i(46, 46),
+          Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_style", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ExternalReferencesLoadNothingAndAddNoInk) {
+  // Neither reference can be fetched: the glyph document has no resource loader.
+  constexpr std::string_view kGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <style>@import url("https://invalid.example/glyph.css");</style>
+      <use href="https://invalid.example/glyph.svg#shape"/>
+      <rect x="512" y="-1024" width="512" height="512" fill="lime"/>
+    </svg>)svg";
+  const OpenTypeSvgGlyphResolution resolution = ResolveGlyphSource(kGlyph);
+  ASSERT_THAT(resolution.eligible, testing::IsTrue());
+  EXPECT_THAT(resolution.inkBounds, testing::Optional(Box2d::FromXYWH(512, -1024, 512, 512)));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, OnlyTheGlyphsOwnElementOfASharedDocumentIsDrawn) {
+  // The root carries no glyph id, so the glyph is its `glyph5` element alone, drawn through a
+  // reference. The sibling glyph covers the whole em and must contribute nothing.
+  constexpr std::string_view kShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs><rect id="square" width="1024" height="1024"/></defs>
+      <g id="glyph5" fill="lime"><use href="#square" x="512" y="-1536"/></g>
+      <g id="glyph6"><rect x="0" y="-2048" width="2048" height="2048" fill="red"/></g>
+    </svg>)svg";
+  const OpenTypeSvgGlyphResolution resolution = ResolveGlyphSource(kShared);
+  ASSERT_THAT(resolution.eligible, testing::IsTrue());
+  EXPECT_THAT(resolution.inkBounds, testing::Optional(Box2d::FromXYWH(512, -1536, 1024, 1024)));
+
+  const RendererBitmap bitmap =
+      RenderGlyphDocument(kShared, SolidGlyphContext(css::RGBA(0, 0, 0, 255)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(46, 46), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_shared_own",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(20, 70), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "svg_glyph_shared_sibling", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, DocumentWithoutTheGlyphsElementIsIneligible) {
+  EXPECT_THAT(ResolveGlyphSource(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph7">
+      <rect x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+    </svg>)svg")
+                  .eligible,
+              testing::IsFalse());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, GlyphThatDrawsNothingIsEligibleWithoutInk) {
+  const OpenTypeSvgGlyphResolution resolution = ResolveGlyphSource(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5"><defs/></svg>)svg");
+  EXPECT_THAT(resolution.eligible, testing::IsTrue());
+  EXPECT_THAT(resolution.inkBounds, testing::Eq(std::nullopt));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ForbiddenOrUnboundableContentMakesTheGlyphIneligible) {
+  struct Case {
+    const char* name;
+    const char* content;
+  };
+  // Each sits beside a full-em square that would otherwise make the glyph eligible.
+  const Case cases[] = {
+      {"text", R"svg(<text x="0" y="0">A</text>)svg"},
+      {"nested text", R"svg(<g><defs><text id="t">😀</text></defs></g>)svg"},
+      {"script", R"svg(<script>ignored()</script>)svg"},
+      {"link", R"svg(<a href="https://invalid.example/"><rect width="8" height="8"/></a>)svg"},
+      {"foreignObject", R"svg(<foreignObject width="8" height="8"/>)svg"},
+      {"switch", R"svg(<switch><rect width="8" height="8"/></switch>)svg"},
+      {"font", R"svg(<font/>)svg"},
+      {"view", R"svg(<view id="v"/>)svg"},
+      {"external image",
+       R"svg(<image href="https://invalid.example/glyph.png" width="8" height="8"/>)svg"},
+      {"embedded image",
+       R"svg(<image width="8" height="8" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E"/>)svg"},
+      {"filter", R"svg(<filter id="f"><feGaussianBlur stdDeviation="64"/></filter>
+                       <rect width="8" height="8" filter="url(#f)"/>)svg"},
+      {"non-scaling stroke",
+       R"svg(<rect width="8" height="8" stroke="red" vector-effect="non-scaling-stroke"/>)svg"},
+      {"malformed", R"svg(<rect width="8" height="8">)svg"},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg"
+        R"svg(<rect x="0" y="-2048" width="2048" height="2048" fill="lime"/>)svg" +
+        std::string(testCase.content) + "</svg>";
+    SVGDocument document = MakeHostDocument();
+    Registry& registry = document.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const FontHandle font =
+        fontManager.loadFontData(FontWithGlyphDocument(5, source), FontDataTrust::Trusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    EXPECT_THAT(ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5).eligible,
+                testing::IsFalse());
+
+    std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    ASSERT_THAT(renderer, testing::NotNull());
+    RendererTextMaterializationBudget budget;
+    renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+    EXPECT_THAT(
+        PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, 64.0, Transform2d(),
+                                SolidGlyphContext(css::RGBA(0, 0, 0, 255)), budget),
+        testing::Eq(std::nullopt));
+    renderer->endFrame();
+  }
+}
+
+/// A glyph document of exactly \p elements elements: the root and that many less one squares.
+std::string DocumentWithElements(std::size_t elements) {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg";
+  for (std::size_t element = 1; element < elements; ++element) {
+    source += R"svg(<rect width="8" height="8"/>)svg";
+  }
+  return source + "</svg>";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ElementCountIsBounded) {
+  const OpenTypeSvgGlyphResolution atBound =
+      ResolveGlyphSource(DocumentWithElements(OpenTypeSvgGlyphLimits::kMaximumElements));
+  EXPECT_THAT(atBound.eligible, testing::IsTrue());
+  EXPECT_THAT(atBound.inkBounds, testing::Optional(Box2d::FromXYWH(0, 0, 8, 8)));
+  EXPECT_THAT(ResolveGlyphSource(DocumentWithElements(OpenTypeSvgGlyphLimits::kMaximumElements + 1))
+                  .eligible,
+              testing::IsFalse());
+}
+
+/// A glyph document whose deepest element, a square, is at \p depth; the root is at depth one.
+std::string DocumentWithDepth(std::size_t depth) {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg";
+  for (std::size_t level = 2; level < depth; ++level) {
+    source += "<g>";
+  }
+  source += R"svg(<rect width="8" height="8"/>)svg";
+  for (std::size_t level = 2; level < depth; ++level) {
+    source += "</g>";
+  }
+  return source + "</svg>";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ElementDepthIsBounded) {
+  EXPECT_THAT(
+      ResolveGlyphSource(DocumentWithDepth(OpenTypeSvgGlyphLimits::kMaximumElementDepth)).eligible,
+      testing::IsTrue());
+  EXPECT_THAT(
+      ResolveGlyphSource(DocumentWithDepth(OpenTypeSvgGlyphLimits::kMaximumElementDepth + 1))
+          .eligible,
+      testing::IsFalse());
+}
+
+constexpr std::string_view kPaddedHead =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5"><rect width="8" height="8"/><!--)svg";
+constexpr std::string_view kPaddedTail = "--></svg>";
+
+/// A glyph document padded with spaces inside a comment to exactly \p bytes.
+std::string DocumentWithBytes(std::size_t bytes) {
+  return std::string(kPaddedHead) +
+         std::string(bytes - kPaddedHead.size() - kPaddedTail.size(), ' ') +
+         std::string(kPaddedTail);
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, DocumentBytesAreBounded) {
+  const OpenTypeSvgGlyphResolution atBound =
+      ResolveGlyphSource(DocumentWithBytes(kMaximumOpenTypeSvgGlyphDocumentBytes));
+  EXPECT_THAT(atBound.eligible, testing::IsTrue());
+  EXPECT_THAT(atBound.workBytes, testing::Eq(2 * kMaximumOpenTypeSvgGlyphDocumentBytes));
+
+  const OpenTypeSvgGlyphResolution overBound =
+      ResolveGlyphSource(DocumentWithBytes(kMaximumOpenTypeSvgGlyphDocumentBytes + 1));
+  EXPECT_THAT(overBound.eligible, testing::IsFalse());
+  EXPECT_THAT(overBound.workBytes, testing::Eq(0u)) << "an oversized document is never read";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, CompressedDocumentIsBoundedByItsDecodedBytes) {
+  const auto compressed = [](std::size_t decodedBytes) {
+    return tests::GzipWithSpaceRun(
+        kPaddedHead, decodedBytes - kPaddedHead.size() - kPaddedTail.size(), kPaddedTail);
+  };
+  const std::vector<std::uint8_t> atBound = compressed(kMaximumOpenTypeSvgGlyphDocumentBytes);
+  ASSERT_THAT(atBound.size(), testing::Lt(kMaximumOpenTypeSvgGlyphDocumentBytes / 64));
+  const OpenTypeSvgGlyphResolution resolved = ResolveGlyphSource(AsText(atBound));
+  EXPECT_THAT(resolved.eligible, testing::IsTrue());
+  EXPECT_THAT(resolved.inkBounds, testing::Optional(Box2d::FromXYWH(0, 0, 8, 8)));
+  EXPECT_THAT(resolved.workBytes,
+              testing::Eq(atBound.size() + kMaximumOpenTypeSvgGlyphDocumentBytes));
+
+  const std::vector<std::uint8_t> overBound = compressed(kMaximumOpenTypeSvgGlyphDocumentBytes + 1);
+  const OpenTypeSvgGlyphResolution refused = ResolveGlyphSource(AsText(overBound));
+  EXPECT_THAT(refused.eligible, testing::IsFalse());
+  EXPECT_THAT(refused.workBytes,
+              testing::Eq(overBound.size() + kMaximumOpenTypeSvgGlyphDocumentBytes))
+      << "a refused decode is charged as if it had produced a full document";
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, GlyphImageDimensionIsBounded) {
+  // A full-em-wide, eight-unit-tall bar. Its image is the scaled ink plus one pixel a side.
+  constexpr std::string_view kBar = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-8" width="2048" height="8" fill="lime"/>
+    </svg>)svg";
+  SVGDocument document = MakeHostDocument();
+  Registry& registry = document.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle font =
+      fontManager.loadFontData(FontWithGlyphDocument(5, kBar), FontDataTrust::Trusted);
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, testing::NotNull());
+  RendererTextMaterializationBudget budget;
+  const OpenTypeSvgGlyphContextPaint context = SolidGlyphContext(css::RGBA(0, 0, 0, 255));
+  const double atBound = OpenTypeSvgGlyphLimits::kMaximumRasterDimension - 2.0;
+  renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+  const std::optional<PreparedOpenTypeSvgGlyph> widest = PrepareOpenTypeSvgGlyph(
+      *renderer, registry, fontManager, font, 5, atBound, Transform2d(), context, budget);
+  ASSERT_THAT(widest, testing::Optional(testing::_));
+  EXPECT_THAT(widest->image.dimensions().x,
+              testing::Eq(OpenTypeSvgGlyphLimits::kMaximumRasterDimension));
+  EXPECT_THAT(PrepareOpenTypeSvgGlyph(*renderer, registry, fontManager, font, 5, atBound + 1.0,
+                                      Transform2d(), context, budget),
+              testing::Eq(std::nullopt));
+  renderer->endFrame();
+}
+
+}  // namespace
+}  // namespace donner::svg

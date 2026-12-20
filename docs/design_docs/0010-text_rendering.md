@@ -11,10 +11,12 @@
 Two-tier build-time text stack:
 
 - **Base tier** (`text`): stb_truetype font loading, kern-table kerning, glyph outlines,
-  `@font-face`, and bounded PNG strikes from trusted `sbix` tables. No new dependencies (~55 KB).
+  `@font-face`, bounded PNG strikes from trusted `sbix` tables, and bounded secure-static OpenType
+  SVG glyphs from trusted faces. No new dependencies (~55 KB).
 - **Full tier** (`text_full`, `--config=text-full`): HarfBuzz OpenType shaping (GSUB/GPOS),
-  FreeType glyph outlines, WOFF2/Brotli, CBDT/CBLC color emoji, the shared trusted `sbix` subset,
-  cursive detection and native small-caps. Adds HarfBuzz + FreeType + woff2 (~500–800 KB).
+  FreeType glyph outlines, WOFF2/Brotli, CBDT/CBLC color emoji, and the shared trusted `sbix` and
+  OpenType SVG paths, plus cursive detection and native small-caps. Adds HarfBuzz + FreeType +
+  woff2 (~500–800 KB).
 
 Both tiers share a single `TextEngine` with a pluggable `TextBackend` interface
 (`TextBackendSimple` / `TextBackendFull`). Layout, positioning, chunking, text-anchor, textLength,
@@ -162,6 +164,11 @@ or unit tests.
   property not implemented *(tests pass due to threshold fuzziness)*
 - [x] Trusted `sbix` PNG strikes and bounded `dupe` chains (both tiers); overlay mode, JPEG and
   other unsupported records fail closed to a scalable outline when one exists
+- [x] OpenType SVG glyph documents (both tiers): bounded XML/gzip decode, secure-static parsing,
+  internal styles/references, solid context paint and backend-native offscreen composition
+- [ ] OpenType SVG context opacity, context-value stroke metrics, paint-server context values,
+  image content, filters, markers, non-scaling strokes and stretched-text-path resources; these use
+  the next color format or the scalable outline instead
 
 ### Text on a Path (`<textPath>`)
 

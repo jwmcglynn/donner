@@ -1034,6 +1034,7 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                                                  command.fontDomain.has_value());
   command.params = params;
   command.params.fontFaces = {};
+  command.params.shouldCancel = {};
   command.params.textRootEntity = entt::null;
   command.fontFaces.assign(params.fontFaces.begin(), params.fontFaces.end());
 #ifdef DONNER_TEXT_ENABLED

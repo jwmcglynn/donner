@@ -209,23 +209,23 @@ void registerFontsFromDirectory(SVGDocument& document, const std::filesystem::pa
  *
  * @param options Parser options of the host document.
  * @param resourceFamily Resource budget the host document shares with its sub-documents.
- * @param fontsDir Directory of the test fonts.
+ * @param fontDirs Ordered directories of the test fonts.
  */
 SVGDocument::SvgParseCallback SvgParseCallbackWithTestFonts(
     const parser::SVGParser::Options& options,
     const std::shared_ptr<components::DocumentResourceFamilyBudget>& resourceFamily,
-    const std::filesystem::path& fontsDir) {
+    const std::vector<std::filesystem::path>& fontDirs) {
   parser::SVGParser::Options subOptions = options;
   // Image resources are independent documents, even when the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
-  return [subOptions, resourceFamily, fontsDir](
+  return [subOptions, resourceFamily, fontDirs](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
     SVGDocument::Settings subSettings;
     subSettings.processingMode = ProcessingMode::SecureStatic;
     subSettings.resourceFamilyBudget = resourceFamily;
     subSettings.svgParseCallback =
-        SvgParseCallbackWithTestFonts(subOptions, resourceFamily, fontsDir);
+        SvgParseCallbackWithTestFonts(subOptions, resourceFamily, fontDirs);
     const std::string_view source(reinterpret_cast<const char*>(svgContent.data()),
                                   svgContent.size());
     auto result = parser::SVGParser::ParseSVG(source, warnings, subOptions, std::move(subSettings));
@@ -234,7 +234,9 @@ SVGDocument::SvgParseCallback SvgParseCallbackWithTestFonts(
       return std::nullopt;
     }
     SVGDocument document = std::move(result.result());
-    registerFontsFromDirectory(document, fontsDir);
+    for (const auto& dir : fontDirs) {
+      registerFontsFromDirectory(document, dir);
+    }
     return document.handle();
   };
 }
@@ -1012,7 +1014,8 @@ std::optional<std::filesystem::path> resolveTestFontsDirectory(
 
 SVGDocument ImageComparisonTestFixture::loadSVG(
     const char* filename, const std::optional<std::filesystem::path>& resourceDir,
-    std::unique_ptr<ResourceLoaderInterface> resourceLoader, std::string_view fontDirRelative) {
+    std::unique_ptr<ResourceLoaderInterface> resourceLoader, std::string_view fontDirRelative,
+    bool includeDefaultFonts) {
   std::ifstream file(filename);
   EXPECT_TRUE(file) << "Failed to open file: " << filename;
   if (!file) {
@@ -1038,15 +1041,20 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
         std::filesystem::path(filename));
   }
   // SVG images see the test fonts too, as they would see the fonts installed on a system.
-  const std::optional<std::filesystem::path> fontsDir =
-      resolveTestFontsDirectory(resourceDir, fontDirRelative);
-  if (fontsDir) {
+  std::vector<std::filesystem::path> fontDirs;
+  if (const auto scoped = resolveTestFontsDirectory(resourceDir, fontDirRelative)) {
+    fontDirs.push_back(*scoped);
+    if (includeDefaultFonts && !fontDirRelative.empty()) {
+      if (const auto defaults = resolveTestFontsDirectory(resourceDir, {})) {
+        fontDirs.push_back(*defaults);
+      }
+    }
     settings.resourceFamilyBudget = std::make_shared<components::DocumentResourceFamilyBudget>(
         components::DocumentResourceFamilyBudget::Limits{
             .parsedPayloadBytes = options.maximumParsedPayloadSize,
         });
     settings.svgParseCallback =
-        SvgParseCallbackWithTestFonts(options, settings.resourceFamilyBudget, *fontsDir);
+        SvgParseCallbackWithTestFonts(options, settings.resourceFamilyBudget, fontDirs);
   }
 
   ParseWarningSink disabled = ParseWarningSink::Disabled();
@@ -1060,8 +1068,8 @@ SVGDocument ImageComparisonTestFixture::loadSVG(
   TrustDocumentFontFacesForTesting(document);
 
   // If a resource directory is provided, load any fonts from its fonts/ subdirectory.
-  if (fontsDir) {
-    registerFontsFromDirectory(document, *fontsDir);
+  for (const auto& dir : fontDirs) {
+    registerFontsFromDirectory(document, dir);
   }
 
   return document;

@@ -1598,11 +1598,11 @@ std::optional<hb_position_t> SynthesizedVerticalOrigin(hb_font_t* parent,
       admission.manager.sfntTable(admission.handle, "VORG")) {
     return std::nullopt;
   }
-  const auto* hhea = static_cast<const TT_HoriHeader*>(FT_Get_Sfnt_Table(face, FT_SFNT_HHEA));
-  if (!hhea || hhea->Ascender <= 0) {
+  const int ascent = SynthesizedVerticalOriginAscent(admission.manager, admission.handle);
+  if (ascent <= 0) {
     return std::nullopt;
   }
-  const FT_Pos origin = FT_MulFix(hhea->Ascender, face->size->metrics.y_scale);
+  const FT_Pos origin = FT_MulFix(ascent, face->size->metrics.y_scale);
   return origin > 0 && origin <= std::numeric_limits<hb_position_t>::max()
              ? std::optional(static_cast<hb_position_t>(origin))
              : std::nullopt;

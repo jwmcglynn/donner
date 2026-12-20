@@ -1288,6 +1288,8 @@ struct TextParams {
   bool bidiPlaintext = false;
   /// Resolved CSS `line-height` in pixels when explicitly specified (not `normal`).
   std::optional<double> lineHeightPx;
+  /// Borrowed for the synchronous draw only. Snapshot commands must not retain this predicate.
+  std::function<bool()> shouldCancel;
 };
 
 /**

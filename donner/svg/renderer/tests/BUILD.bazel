@@ -460,6 +460,58 @@ donner_cc_test(
     ],
 )
 
+donner_variant_cc_test(
+    name = "open_type_svg_glyph_renderer_tests",
+    dep = ":open_type_svg_glyph_renderer_tests_impl",
+    named_variants = [
+        {
+            "name": "default_text",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "false",
+        },
+        {
+            "name": "max",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "true",
+        },
+        {
+            "name": "geode",
+            "backend": "geode",
+            "text": "true",
+            "text_full": "false",
+        },
+        {
+            "name": "geode_max",
+            "backend": "geode",
+            "text": "true",
+            "text_full": "true",
+        },
+    ],
+    opens_gpu_device = True,
+)
+
+donner_cc_test(
+    name = "open_type_svg_glyph_renderer_tests_impl",
+    srcs = ["OpenTypeSvgGlyphRenderer_tests.cc"],
+    data = ["//third_party/resvg-test-suite:fonts"],
+    tags = ["manual"],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base:gtest_timeout_main",
+        "//donner/base:runfiles",
+        "//donner/css:core",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:open_type_svg_glyph_renderer",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/resources:font_manager",
+        "//donner/svg/text:sfnt_table_test_utils",
+    ],
+)
+
 donner_cc_test(
     name = "renderer_regression_tests",
     srcs = ["RendererRegression_tests.cc"],
@@ -1332,6 +1384,12 @@ donner_variant_cc_test(
             "text": "true",
             "text_full": "false",
         },
+        {
+            "name": "max",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "true",
+        },
     ],
     opens_gpu_device = True,
 )
@@ -1351,7 +1409,9 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/text:sfnt_table_test_utils",
         "//donner/svg/text:text_engine",
+        "//donner/svg/text:text_tier",
     ],
 )
 

@@ -39,6 +39,7 @@
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererTinySkiaCache.h"
 #ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/renderer/OpenTypeSvgGlyphRenderer.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
@@ -312,72 +313,9 @@ std::optional<TextBackend::BitmapGlyph> AdmitTinyBitmapGlyph(
   return bitmap;
 }
 
-enum class TinyBitmapGlyphResult {
-  NoResource,
-  Prepared,
-  Aborted,
-};
-
-TinyBitmapGlyphResult PrepareTinyBitmapGlyph(
-    TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph, const GlyphFaceScale& face,
-    RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
-    std::optional<TextBackend::BitmapGlyph>& result) {
-  if (run.stretchedTextPath) {
-    return TinyBitmapGlyphResult::NoResource;
-  }
-  const float glyphScale = face.scale * glyph.fontSizeScale;
-  result = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale,
-                                materializationBudget, drawBudget);
-  if (drawBudget.rejected()) {
-    return TinyBitmapGlyphResult::Aborted;
-  }
-  return result ? TinyBitmapGlyphResult::Prepared : TinyBitmapGlyphResult::NoResource;
-}
-
 void FillTinyTextRun(tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_skia::Path> glyphs,
                      const tiny_skia::Paint& paint, const tiny_skia::Transform& transform,
                      const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget);
-
-template <typename MakeBitmapPaint>
-void PaintTinyTextRunWithBitmapGlyphs(
-    tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_skia::Path> paths,
-    std::span<const std::size_t> outlineGlyphIndices,
-    std::vector<std::optional<TextBackend::BitmapGlyph>>& bitmaps,
-    std::span<const TextGlyph> glyphs, const std::optional<tiny_skia::Paint>& fillPaint,
-    const tiny_skia::Transform& fillTransform, const tiny_skia::Mask* mask,
-    const RendererDrawBudget& drawBudget, double opacity, const Transform2d& deviceFromLocal,
-    MakeBitmapPaint&& makeBitmapPaint) {
-  const auto drawBitmapRange = [&](std::size_t first, std::size_t end) {
-    for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
-      auto& bitmap = bitmaps[glyphIndex];
-      if (!bitmap) {
-        continue;
-      }
-      const Transform2d deviceFromBitmap =
-          ComputeDeviceFromBitmapGlyph(glyphs[glyphIndex], *bitmap, deviceFromLocal);
-      auto maybePixmap = tiny_skia::Pixmap::fromVec(
-          std::move(bitmap->rgbaPixels), tiny_skia::IntSize(static_cast<uint32_t>(bitmap->width),
-                                                            static_cast<uint32_t>(bitmap->height)));
-      if (!maybePixmap) {
-        continue;
-      }
-      // Strikes use the same resampling choice as an ordinary image with `image-rendering: auto`.
-      tiny_skia::PixmapPaint paint = makeBitmapPaint();
-      paint.opacity = NarrowToFloat(opacity);
-      paint.blendMode = tiny_skia::BlendMode::SourceOver;
-      tiny_skia::Painter::drawPixmap(pixmap, 0, 0, maybePixmap->view(), paint,
-                                     toTinyTransform(deviceFromBitmap), mask);
-    }
-    return true;
-  };
-  const auto drawOutline = [&](std::size_t outline) {
-    if (fillPaint) {
-      FillTinyTextRun(pixmap, paths.subspan(outline, 1), *fillPaint, fillTransform, mask,
-                      drawBudget);
-    }
-  };
-  (void)PaintTextGlyphFillInOrder(glyphs.size(), outlineGlyphIndices, drawBitmapRange, drawOutline);
-}
 
 /**
  * Charges the dash work of a text run's glyph paths through \p reserve, the whole run at once, as
@@ -428,6 +366,118 @@ void FillTinyTextRun(tiny_skia::MutablePixmapView& pixmap, std::span<const tiny_
     tiny_skia::Painter::fillPath(pixmap, glyph, paint, tiny_skia::FillRule::Winding, transform,
                                  mask);
   }
+}
+
+struct TinyColorGlyphOccurrence {
+  std::shared_ptr<const PreparedOpenTypeSvgGlyph> svg;
+  std::optional<TextBackend::BitmapGlyph> bitmap;
+};
+
+using TinyColorGlyphRun = std::vector<std::optional<TinyColorGlyphOccurrence>>;
+
+OpenTypeSvgGlyphContextPaint TinySvgGlyphContextPaint(const PaintParams& paint,
+                                                      const components::ComputedTextComponent& text,
+                                                      std::size_t runIndex) {
+  OpenTypeSvgGlyphContextPaint result{
+      .fill = paint.fill, .stroke = paint.stroke, .currentColor = paint.currentColor};
+  if (runIndex < text.spans.size() && text.spans[runIndex].hasComputedPaint) {
+    result.fill = text.spans[runIndex].resolvedFill;
+    result.stroke = text.spans[runIndex].resolvedStroke;
+    result.currentColor = text.spans[runIndex].currentColor;
+  }
+  return result;
+}
+
+enum class TinyColorGlyphResult {
+  NoColorResource,
+  Queued,
+  Aborted,
+};
+
+TinyColorGlyphResult PrepareTinyColorGlyph(
+    RendererInterface& renderer, Registry& registry, FontManager& fontManager,
+    TextEngine& textEngine, const TextRun& run, const TextGlyph& glyph, const GlyphFaceScale& face,
+    float spanFontSizePx, std::size_t glyphIndex, const Transform2d& deviceFromLocal,
+    const OpenTypeSvgGlyphContextPaint& contextPaint,
+    RendererTextMaterializationBudget& materializationBudget, RendererDrawBudget& drawBudget,
+    const std::function<bool()>& shouldCancel, OpenTypeSvgGlyphTextCache& svgGlyphs,
+    TinyColorGlyphRun& colorGlyphs) {
+  if (run.stretchedTextPath) {
+    return TinyColorGlyphResult::NoColorResource;
+  }
+  const Transform2d localFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph);
+  auto prepared =
+      svgGlyphs.prepare(renderer, registry, fontManager, face.font, glyph.glyphIndex,
+                        spanFontSizePx * glyph.fontSizeScale, localFromGlyph * deviceFromLocal,
+                        contextPaint, materializationBudget, shouldCancel);
+  if (shouldCancel && shouldCancel()) {
+    return TinyColorGlyphResult::Aborted;
+  }
+  if (prepared) {
+    colorGlyphs[glyphIndex] =
+        TinyColorGlyphOccurrence{.svg = std::move(prepared), .bitmap = std::nullopt};
+    return TinyColorGlyphResult::Queued;
+  }
+
+  const float glyphScale = face.scale * glyph.fontSizeScale;
+  auto bitmap = AdmitTinyBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale,
+                                     materializationBudget, drawBudget);
+  if (drawBudget.rejected()) {
+    return TinyColorGlyphResult::Aborted;
+  }
+  if (bitmap) {
+    colorGlyphs[glyphIndex] = TinyColorGlyphOccurrence{.svg = nullptr, .bitmap = std::move(bitmap)};
+    return TinyColorGlyphResult::Queued;
+  }
+  return TinyColorGlyphResult::NoColorResource;
+}
+
+template <typename MakeBitmapPaint>
+void PaintTinyTextRunWithColorGlyphs(
+    RendererInterface& renderer, tiny_skia::MutablePixmapView& pixmap,
+    std::span<const tiny_skia::Path> paths, std::span<const std::size_t> outlineGlyphIndices,
+    TinyColorGlyphRun& colorGlyphs, std::span<const TextGlyph> glyphs,
+    const std::optional<tiny_skia::Paint>& fillPaint, const tiny_skia::Transform& fillTransform,
+    const tiny_skia::Mask* mask, const RendererDrawBudget& drawBudget, double opacity,
+    const Transform2d& deviceFromLocal, MakeBitmapPaint&& makeBitmapPaint) {
+  const auto drawResources = [&](std::size_t first, std::size_t end) {
+    for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
+      std::optional<TinyColorGlyphOccurrence>& color = colorGlyphs[glyphIndex];
+      if (!color) {
+        continue;
+      }
+      const TextGlyph& glyph = glyphs[glyphIndex];
+      if (color->svg) {
+        if (opacity > 0.0) {
+          (void)DrawPreparedOpenTypeSvgGlyph(renderer, *color->svg,
+                                             OpenTypeSvgGlyphPlacementTransform(glyph), opacity);
+        }
+        continue;
+      }
+      TextBackend::BitmapGlyph& bitmap = *color->bitmap;
+      auto maybePixmap = tiny_skia::Pixmap::fromVec(
+          std::move(bitmap.rgbaPixels), tiny_skia::IntSize(static_cast<uint32_t>(bitmap.width),
+                                                           static_cast<uint32_t>(bitmap.height)));
+      if (!maybePixmap) {
+        continue;
+      }
+      const Transform2d deviceFromBitmap =
+          ComputeDeviceFromBitmapGlyph(glyph, bitmap, deviceFromLocal);
+      tiny_skia::PixmapPaint bitmapPaint = makeBitmapPaint();
+      bitmapPaint.opacity = NarrowToFloat(opacity);
+      bitmapPaint.blendMode = tiny_skia::BlendMode::SourceOver;
+      tiny_skia::Painter::drawPixmap(pixmap, 0, 0, maybePixmap->view(), bitmapPaint,
+                                     toTinyTransform(deviceFromBitmap), mask);
+    }
+    return true;
+  };
+  const auto drawOutline = [&](std::size_t outline) {
+    if (fillPaint) {
+      FillTinyTextRun(pixmap, paths.subspan(outline, 1), *fillPaint, fillTransform, mask,
+                      drawBudget);
+    }
+  };
+  (void)PaintTextGlyphFillInOrder(glyphs.size(), outlineGlyphIndices, drawResources, drawOutline);
 }
 
 /// One path per text chunk, holding every contour of that chunk's glyph paths; chunks without
@@ -3712,6 +3762,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, textMaterializationBudget_->remainingDecorationWork());
+  // One cache per text root: SVG glyph documents are chosen under the text root's work caps.
+  OpenTypeSvgGlyphTextCache svgGlyphs;
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
 
@@ -3732,6 +3784,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
+    const OpenTypeSvgGlyphContextPaint svgGlyphContext =
+        TinySvgGlyphContextPaint(paint_, text, runIndex);
     // Outline glyph paths for this run, collected so fill and stroke can be painted as two
     // whole-run passes in `paint-order`, with the text chunk each one belongs to.
     TinyRunGlyphPaths runGlyphPaths(
@@ -3842,7 +3896,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     drawDecorations(kDecorationLinesBeneathText);
 
-    std::vector<std::optional<TextBackend::BitmapGlyph>> bitmapGlyphs(run.glyphs.size());
+    // Outline paths are collected before the run's fill and stroke passes. Queue color
+    // resources at the corresponding outline boundary so a later glyph can cover an earlier one.
+    TinyColorGlyphRun colorGlyphs(run.glyphs.size());
     std::vector<std::size_t> outlineGlyphIndices;
     outlineGlyphIndices.reserve(run.glyphs.size());
     for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
@@ -3854,22 +3910,20 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
 
-      // A supported color glyph resource replaces the ordinary outline. Query and materialize it
-      // first even when the face also has CFF or glyf outlines (as sbix fonts normally do).
-      const TinyBitmapGlyphResult bitmapResult =
-          PrepareTinyBitmapGlyph(textEngine, run, glyph, face, *textMaterializationBudget_,
-                                 *drawBudget_, bitmapGlyphs[glyphIndex]);
-      if (bitmapResult == TinyBitmapGlyphResult::Aborted) {
+      const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
+          *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
+          deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
+          params.shouldCancel, svgGlyphs, colorGlyphs);
+      if (colorResult == TinyColorGlyphResult::Aborted) {
         return;
       }
-      if (bitmapResult == TinyBitmapGlyphResult::Prepared) {
+      if (colorResult == TinyColorGlyphResult::Queued) {
         continue;
       }
 
       // Placed outline in document space (outline -> stretch -> translate ->
       // rotate). Shared with RendererGeode via PlacedTextGeometry so the two
-      // backends cannot drift on placement. Empty for bitmap-only fonts and
-      // outline-less glyphs.
+      // backends cannot drift on placement. Empty for bitmap-only / outline-less glyphs.
       Path glyphPath;
       if (!face.bitmapOnly) {
         bool hasComplexity = false;
@@ -3902,8 +3956,8 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     // glyph by glyph; the stroke is painted per text chunk, below.
     auto pixmapView = currentPixmapView();
     const auto drawRunFill = [&]() {
-      PaintTinyTextRunWithBitmapGlyphs(
-          pixmapView, runGlyphPaths.fill(), outlineGlyphIndices, bitmapGlyphs, run.glyphs,
+      PaintTinyTextRunWithColorGlyphs(
+          *this, pixmapView, runGlyphPaths.fill(), outlineGlyphIndices, colorGlyphs, run.glyphs,
           spanFillPaint, toTinyTransform(deviceFromLocalTransform_), mask, *drawBudget_,
           spanOpacity, deviceFromLocalTransform_, [&] {
             return makePixmapPaint(currentPixmap(),

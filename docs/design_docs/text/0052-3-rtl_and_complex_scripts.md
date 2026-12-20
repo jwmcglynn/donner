@@ -78,7 +78,8 @@ glyphs in visual (LTR) order, but the y values should be applied in DOM order pe
 
 ## Color Emoji (Phase 8) {#color-emoji}
 
-**Status:** Implemented (CBDT/CBLC in text-full; trusted sbix PNGs in both tiers)
+**Status:** Implemented (CBDT/CBLC in text-full; trusted sbix PNGs and bounded OpenType SVG glyphs
+in both tiers)
 **See also:** [0006-color_emoji.md](../0006-color_emoji.md)
 
 CBDT/CBLC color bitmap emoji support via FreeType. Enabled by adding libpng to the FreeType build
@@ -92,5 +93,14 @@ via `single_version_override` patches. Key components:
 
 Separately, both backends decode bounded PNG records and `dupe` chains from trusted, validated
 `sbix` tables. Unsupported overlay mode, JPEG/other graphic types, malformed records and duplicate
-cycles fail closed; scalable outlines remain the fallback. This does not implement COLR/CPAL, the
-OpenType SVG table, variable color fonts or `tech(color-sbix)` source selection.
+cycles fail closed; scalable outlines remain the fallback.
+
+Both renderers also parse and draw bounded OpenType SVG glyph documents. Secure-static child
+documents keep internal styles and references, load nothing external, and inherit supported solid
+context paint. A document with profile-forbidden content, an `image`, or ink that cannot be
+bounded without rendering is refused as a whole. An eligible SVG document has priority over
+sbix/CBDT and the outline; absence or refusal continues to the next representation. Geode keeps
+the offscreen result GPU-resident. The simple tier retains its trusted-font-only policy. Context
+opacity, context-value stroke metrics, paint-server context values, image content, stretched
+text paths, COLR/CPAL, variable color fonts and `tech(color-SVG)`/`tech(color-sbix)` source
+selection remain outside this support.

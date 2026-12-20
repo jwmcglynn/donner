@@ -6,6 +6,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
@@ -29,6 +32,27 @@ StretchedTextPath MeasurePath(const Path& path) {
   const bool linear = commands.size() == 2u && commands[0].verb == Path::Verb::MoveTo &&
                       commands[1].verb == Path::Verb::LineTo;
   return StretchedTextPath{std::move(measured), std::move(ends), 0.0, false, linear};
+}
+
+TEST(PlacedTextGeometryTest, InterleavesSvgBitmapAndOutlineGlyphOccurrences) {
+  constexpr std::array<std::string_view, 5> kResources = {"svg-0", "", "bitmap-2", "", "svg-4"};
+  constexpr std::array<std::size_t, 2> kOutlineGlyphIndices = {1u, 3u};
+  std::vector<std::string> painted;
+
+  const bool completed = PaintTextGlyphFillInOrder(
+      kResources.size(), kOutlineGlyphIndices,
+      [&](std::size_t first, std::size_t end) {
+        for (std::size_t glyph = first; glyph < end; ++glyph) {
+          if (!kResources[glyph].empty()) {
+            painted.emplace_back(kResources[glyph]);
+          }
+        }
+        return true;
+      },
+      [&](std::size_t outline) { painted.push_back(outline == 0u ? "outline-1" : "outline-3"); });
+
+  EXPECT_THAT(completed, testing::IsTrue());
+  EXPECT_THAT(painted, ElementsAre("svg-0", "outline-1", "bitmap-2", "outline-3", "svg-4"));
 }
 
 TEST(PlacedTextGeometryTest, StretchWarpsCurvedOutlineControlPointsAcrossPathTurn) {

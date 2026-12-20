@@ -65,8 +65,10 @@ load (see below). For CJK, Arabic, or emoji text, see the shaping tier below.
 **The shaping tier.** The default build shapes text with stb_truetype: one code point maps to one
 glyph through the font's cmap, with `kern`-table kerning and nothing else. No GSUB/GPOS means no
 ligatures, no mark positioning, no cursive joining, and no contextual substitution. Complex-script
-shaping (Arabic, Indic), OpenType features, WOFF2 web fonts, and color-emoji bitmap glyphs are
-available only in the HarfBuzz tier, built with `--config=text-full`. Under the default build, a
+shaping (Arabic, Indic), general OpenType features and WOFF2 web fonts are available only in the
+HarfBuzz tier, built with `--config=text-full`. Both tiers render bounded trusted sbix and OpenType
+SVG color glyphs; the HarfBuzz tier additionally renders CBDT/CBLC bitmap glyphs. Under the default
+build, a
 code point the resolved font cannot map becomes `.notdef` (glyph 0), and Donner silently skips it
 rather than drawing a tofu box, so unsupported scripts render as empty space.
 

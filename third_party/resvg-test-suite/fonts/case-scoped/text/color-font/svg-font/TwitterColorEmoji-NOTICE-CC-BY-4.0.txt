@@ -1,0 +1,17 @@
+Twitter Color Emoji SVGinOT font and embedded Twemoji artwork
+
+Copyright (c) 2022 Brad Erickson
+Copyright (c) 2022 Twitter, Inc.
+
+Licensed under the Creative Commons Attribution 4.0 International License:
+https://creativecommons.org/licenses/by/4.0/
+
+The complete legal terms are available at:
+https://creativecommons.org/licenses/by/4.0/legalcode
+
+Attribution: Twitter Color Emoji SVGinOT Font by Brad Erickson, built from the Twitter Emoji for
+Everyone artwork by Twitter, Inc.
+
+This repository redistributes the unmodified subset published in the resvg v0.50.0 source archive.
+The separate TwitterColorEmoji-LICENSE-MIT.txt notice applies to the font-building code, not to the
+font or artwork covered by this notice.

@@ -34,10 +34,10 @@ The matrix has 4,140 rows in 17 ledgers:
 | --------------------- | ----- | ---------------------------------------------------------------------- |
 | `conformant`          | 1,782 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 538   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 540   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 827   | Not implemented.                                                       |
-| `not-applicable`      | 361   | Outside what a script-free XML renderer must do, with a stated reason. |
+| `not-applicable`      | 359   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
 
@@ -559,13 +559,13 @@ Per ledger:
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 70        | 9           | 24        | 68               | 1                | 0        | 0                    | 6      | 97    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 128          | 15                    | 21        | 8           | 10        | 4                | 3                | 2        | 1                    | 1      | 37    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 142          | 5                     | 112       | 8           | 261       | 23               | 1                | 14       | 5                    | 71     | 305   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 16        | 12          | 63        | 22               | 2                | 3        | 3                    | 8      | 80    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 18        | 12          | 63        | 20               | 2                | 3        | 3                    | 9      | 81    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 114          | 14                    | 25        | 17          | 155       | 30               | 0                | 0        | 4                    | 13     | 180   |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 78           | 5                     | 17        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 53    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 16          | 102       | 45               | 5                | 1        | 1                    | 10     | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,782        | 344                   | 538       | 210         | 827       | 361              | 45               | 33       | 35                   | 196    | 1,344 |
+| **Total**                                                                     | 4,140 | 1,782        | 344                   | 540       | 210         | 827       | 359              | 45               | 33       | 35                   | 197    | 1,345 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -1042,7 +1042,7 @@ have asserting tests.
 ### Text and font properties
 
 Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows: 142 `conformant`, 5
-`conformant-untested`, 112 `partial`, 8 `divergent`, 261 `missing`, 23 `not-applicable`, 1
+`conformant-untested`, 113 `partial`, 8 `divergent`, 260 `missing`, 23 `not-applicable`, 1
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
@@ -1062,7 +1062,7 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 | `feat:uax9/application-scope`, `prop:direction`, `val:direction/rtl`                                                                         | partial          | high         | M to L  | The bidi scope defect.                                                                                                                                                |
 | `prop:unicode-bidi`, `val:unicode-bidi/embed`, `val:unicode-bidi/isolate`, `feat:uax9/HL3-css-embedding-controls`                            | partial          | medium       | M to L  | Parsed; consumed only as an override on the `text` element.                                                                                                           |
 | `prop:font-variant`, `prop:font-variant-ligatures`, `prop:font-feature-settings`, `prop:font-variation-settings`                             | partial, missing | medium       | M       | `font-variant` is one enum with the CSS 2.1 values; no feature or variation control.                                                                                  |
-| `feat:font-format/colr-v0`, `feat:font-format/colr-v1`, `feat:font-format/cbdt`, `feat:font-format/sbix`, `feat:font-format/variable-fonts`, `feat:font-format/woff2` | missing, partial | medium       | S to XL | No COLR; CBDT/CBLC is full-tier and host-font-only, while trusted sbix PNG/dupe strikes work in both tiers; document variable fonts draw at the default instance; WOFF2 is full-tier only. |
+| `feat:font-format/colr-v0`, `feat:font-format/colr-v1`, `feat:font-format/cbdt`, `feat:font-format/sbix`, `feat:font-format/svg-table`, `feat:font-format/variable-fonts`, `feat:font-format/woff2` | missing, partial | medium       | S to XL | No COLR; CBDT/CBLC is full-tier and host-font-only. Trusted sbix PNG/dupe strikes and bounded secure-static OpenType SVG glyphs work in both tiers (trusted faces only in the simple tier), with the SVG profile gaps recorded in the ledger; document variable fonts draw at the default instance; WOFF2 is full-tier only. |
 | `feat:css-fonts-4/default-features`, `feat:font-format/kern-gpos-gsub`, `feat:uax9/shaping-with-reordering`                                  | partial          | medium       | L       | The basic backend has no GSUB or GPOS: no ligatures, no joining, no mark positioning.                                                                                 |
 | `prop:line-height`, `feat:css-text-3/line-breaking-uax14`, `prop:word-break`, `prop:text-align`                                              | missing          | medium       | M to L  | No line height, Unicode line breaking or alignment property.                                                                                                          |
 | `prop:text-transform`, `val:text-transform/uppercase`, `val:text-transform/lowercase`, `val:text-transform/capitalize`                       | partial, missing | medium       | M       | Two of six keywords; case mapping is missing.                                                                                                                         |
@@ -1076,7 +1076,7 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 ### Styling chapter and its properties
 
 Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 119 `conformant`, 137
-`conformant-untested`, 16 `partial`, 12 `divergent`, 63 `missing`, 22 `not-applicable`, 2
+`conformant-untested`, 18 `partial`, 12 `divergent`, 63 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 3 `legacy`.
 
 160 of the rows are registration cross-checks, which is why 137 rows are `conformant-untested`. The
