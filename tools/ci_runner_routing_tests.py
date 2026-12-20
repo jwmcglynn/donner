@@ -288,7 +288,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertLess(trusted, verify)
         self.assertLess(verify, candidate)
         prefix = job[trusted:candidate]
-        self.assertIn("if: github.run_attempt > 1", prefix)
+        self.assertIn("if: github.run_attempt != '1'", prefix)
         self.assertIn("ref: refs/heads/main", prefix)
         self.assertIn(".github/actions/pr-trust/classify.sh", prefix)
         self.assertIn(".github/actions/re-turnstile", prefix)
@@ -297,7 +297,7 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn("TURNSTILE_AUTO_PRIORITY_PREFIXES", prefix)
         self.assertNotIn("TURNSTILE_CLASS", prefix)
         # Both steps run on every rerun attempt and are the job's first steps.
-        self.assertEqual(2, prefix.count("        if: github.run_attempt > 1\n"))
+        self.assertEqual(2, prefix.count("        if: github.run_attempt != '1'\n"))
         self.assertEqual(2, prefix.count("      - name:"))
         before = job[job.index("    steps:\n") + len("    steps:\n"):trusted]
         self.assertFalse([line for line in before.splitlines()

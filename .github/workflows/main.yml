@@ -397,7 +397,7 @@ jobs:
       # inside that checkout in isolated mode so the runner's existing workspace supplies no module.
       # A whole-workflow rerun carries a wait from its own attempt and exits immediately.
       - name: Checkout trusted rerun admission code
-        if: github.run_attempt > 1
+        if: github.run_attempt != '1'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/heads/main
@@ -413,7 +413,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Revalidate rerun admission
-        if: github.run_attempt > 1
+        if: github.run_attempt != '1'
         timeout-minutes: 5
         shell: bash
         working-directory: rerun-admission
