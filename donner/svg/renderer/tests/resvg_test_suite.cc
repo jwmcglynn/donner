@@ -1382,6 +1382,8 @@ INSTANTIATE_TEST_SUITE_P(
                          .withFontDirectory("fonts/case-scoped/text/color-font/cbdt")
                          .onlyTextFull()
                          .withReason("CBDT color bitmap glyphs require FreeType (text-full)")},
+                    {"sbix.svg",
+                     Params().withFontDirectory("fonts/case-scoped/text/color-font/sbix")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);

@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5364,
-    "comment_lines": 543,
+    "lines": 5376,
+    "comment_lines": 547,
     "multiline_runs": 65,
     "longest_run": 194,
     "run_expressions": 12,
@@ -169,10 +169,10 @@
       "longest_if": 116
     },
     ".github/workflows/sanitizers.yml": {
-      "lines": 209,
-      "comment_lines": 15,
+      "lines": 221,
+      "comment_lines": 19,
       "multiline_runs": 3,
-      "longest_run": 14,
+      "longest_run": 16,
       "run_expressions": 0,
       "longest_if": 70
     },

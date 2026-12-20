@@ -117,7 +117,8 @@ public:
    * Convert this text element to positioned glyph outlines, one \ref donner::Path per glyph.
    *
    * Useful for custom rendering, export to path-only formats, or computing text geometry without
-   * the full rendering pipeline.
+   * the full rendering pipeline. Returns an empty vector if any painted glyph needs a
+   * resource that paths cannot represent. Spaces still contribute to glyph positioning.
    */
   std::vector<Path> convertToPath() const;
 
@@ -126,7 +127,9 @@ public:
    * each glyph. Unlike \ref convertToPath, this retains the per-glyph painting source (the
    * `<text>`, `<tspan>`, `<a>`, or `<textPath>` whose computed style colors the glyph), so callers
    * can preserve per-span paint when the geometry is detached from the text tree. See
-   * \ref donner::svg::TextGlyphOutline.
+   * \ref donner::svg::TextGlyphOutline. Returns no outlines when any rendered glyph in the text
+   * needs a resource that outlines cannot represent. Whitespace and other glyphs with no
+   * painted geometry do not prevent conversion.
    */
   std::vector<TextGlyphOutline> convertToOutlineGlyphs() const;
 

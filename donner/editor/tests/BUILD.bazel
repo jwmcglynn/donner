@@ -1911,6 +1911,9 @@ donner_cc_test(
 donner_cc_test(
     name = "text_outline_tests",
     srcs = ["TextToOutlines_tests.cc"],
+    data = [
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX.otf",
+    ],
     defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
         "//conditions:default": [],
@@ -1920,6 +1923,8 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/base",
+        "//donner/base:runfiles",
+        "//donner/css",
         "//donner/editor:async_svg_document",
         "//donner/editor:command_queue",
         "//donner/editor:editor_app",
@@ -1928,6 +1933,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:font_manager",
         "@com_google_gtest//:gtest_main",
     ],
 )
