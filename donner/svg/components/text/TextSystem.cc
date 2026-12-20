@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
-#include "donner/base/VectorMap.h"
 #include "donner/base/VectorSet.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -499,39 +498,6 @@ Entity findApplicableTextPathEntity(Registry& registry, Entity entity, bool& out
   return entt::null;
 }
 
-using EntityOffsetMap = VectorMap<Entity, size_t>;
-
-/// Resolves rotations from the nearest authored list, indexed across that element's subtree.
-void resolveInheritedRotations(EntityHandle handle, size_t charCount,
-                               const EntityOffsetMap& subtreeCharOffsets,
-                               SmallVector<double, 1>& rotations) {
-  Registry& registry = *handle.registry();
-  Entity current = handle.entity();
-  while (current != entt::null) {
-    const auto* positioning = registry.try_get<TextPositioningComponent>(current);
-    if (positioning && !registry.any_of<TextPathComponent>(current) &&
-        !positioning->rotateDegrees.empty()) {
-      const auto& values = positioning->rotateDegrees;
-      const size_t startIndex = std::min(subtreeCharOffsets.valueOr(current, 0), values.size() - 1);
-      const size_t valueCount = std::min(charCount, values.size() - startIndex);
-      for (size_t ci = 0; ci < valueCount; ++ci) {
-        rotations.push_back(values[startIndex + ci]);
-      }
-      return;
-    }
-
-    if (registry.any_of<TextRootComponent>(current)) {
-      return;
-    }
-
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
-    if (!tree) {
-      return;
-    }
-    current = tree->parent();
-  }
-}
-
 }  // namespace
 
 namespace {
@@ -847,36 +813,80 @@ private:
     });
   }
 
-  std::optional<Lengthd> findAncestorValue(EntityHandle handle, size_t charIndex,
-                                           LengthListMember member, Entity& owner) const {
+  /// One element on the path from the text root to the span being materialized.
+  struct SpanAncestor {
+    Entity entity;
+    /// Characters already emitted by visible spans inside this element's subtree.
+    size_t charOffset = 0;
+  };
+
+  /// Makes \ref spanAncestors_ the path from the text root to \p handle, keeping the character
+  /// offsets of the elements both paths share. Spans arrive in document order, so an element that
+  /// leaves the path is never entered again and its offset can be dropped.
+  void enterSpanAncestors(EntityHandle handle) {
+    leafFirstScratch_.clear();
     Entity current = handle.entity();
     while (current != entt::null) {
-      ++computed_.positioningListProbes;
-      const auto* positioning = registry_.try_get<TextPositioningComponent>(current);
-      if (positioning && !registry_.any_of<TextPathComponent>(current)) {
-        const auto& values = positioning->*member;
-        const size_t startIndex = entitySubtreeCharOffset_.valueOr(current, 0);
-        if (startIndex < values.size() && charIndex < values.size() - startIndex) {
-          owner = current;
-          return values[startIndex + charIndex];
-        }
-      }
-
+      leafFirstScratch_.push_back(current);
       if (registry_.any_of<TextRootComponent>(current)) {
         break;
       }
-
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
       if (!tree) {
         break;
       }
       current = tree->parent();
     }
-    return std::nullopt;
+
+    const size_t depth = leafFirstScratch_.size();
+    size_t shared = 0;
+    while (shared < spanAncestors_.size() && shared < depth &&
+           spanAncestors_[shared].entity == leafFirstScratch_[depth - 1 - shared]) {
+      ++shared;
+    }
+    spanAncestors_.erase(spanAncestors_.begin() + static_cast<std::ptrdiff_t>(shared),
+                         spanAncestors_.end());
+    for (size_t i = shared; i < depth; ++i) {
+      spanAncestors_.push_back(SpanAncestor{leafFirstScratch_[depth - 1 - i]});
+    }
+    computed_.positioningListProbes += depth;
   }
 
-  void populatePositionLists(EntityHandle handle, size_t charCount,
-                             ComputedTextComponent::TextSpan& span) const {
+  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none.
+  const TextPositioningComponent* authoredPositioning(Entity entity) const {
+    return registry_.any_of<TextPathComponent>(entity)
+               ? nullptr
+               : registry_.try_get<TextPositioningComponent>(entity);
+  }
+
+  /// Fills one positioning list for the current span. Each character takes its value from the
+  /// nearest ancestor whose authored list still has an entry for it. An ancestor's list covers a
+  /// prefix of the span, so one pass over the ancestors visits each character once.
+  void fillPositionList(LengthListMember member, SmallVector<std::optional<Lengthd>, 1>& values,
+                        SmallVector<Entity, 1>& owners) const {
+    const size_t charCount = values.size();
+    size_t filled = 0;
+    for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend() && filled < charCount;
+         ++it) {
+      ++computed_.positioningListProbes;
+      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
+      if (!positioning) {
+        continue;
+      }
+      const auto& authored = positioning->*member;
+      if (it->charOffset >= authored.size()) {
+        continue;
+      }
+      const size_t covered = std::min(charCount, authored.size() - it->charOffset);
+      for (size_t charIndex = filled; charIndex < covered; ++charIndex) {
+        values[charIndex] = authored[it->charOffset + charIndex];
+        owners[charIndex] = it->entity;
+      }
+      filled = std::max(filled, covered);
+    }
+  }
+
+  void populatePositionLists(size_t charCount, ComputedTextComponent::TextSpan& span) const {
     span.xList.resize(charCount);
     span.yList.resize(charCount);
     span.dxList.resize(charCount);
@@ -889,38 +899,42 @@ private:
     std::fill(span.yListOwners.begin(), span.yListOwners.end(), entt::null);
     std::fill(span.dxListOwners.begin(), span.dxListOwners.end(), entt::null);
     std::fill(span.dyListOwners.begin(), span.dyListOwners.end(), entt::null);
-    for (size_t charIndex = 0; charIndex < charCount; ++charIndex) {
-      span.xList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::x,
-                                                span.xListOwners[charIndex]);
-      span.yList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::y,
-                                                span.yListOwners[charIndex]);
-      span.dxList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dx,
-                                                 span.dxListOwners[charIndex]);
-      span.dyList[charIndex] = findAncestorValue(handle, charIndex, &TextPositioningComponent::dy,
-                                                 span.dyListOwners[charIndex]);
+    fillPositionList(&TextPositioningComponent::x, span.xList, span.xListOwners);
+    fillPositionList(&TextPositioningComponent::y, span.yList, span.yListOwners);
+    fillPositionList(&TextPositioningComponent::dx, span.dxList, span.dxListOwners);
+    fillPositionList(&TextPositioningComponent::dy, span.dyList, span.dyListOwners);
+  }
+
+  /// Resolves rotations from the nearest authored list, indexed across that element's subtree.
+  void resolveInheritedRotations(size_t charCount, SmallVector<double, 1>& rotations) const {
+    for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend(); ++it) {
+      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
+      if (!positioning || positioning->rotateDegrees.empty()) {
+        continue;
+      }
+      const auto& values = positioning->rotateDegrees;
+      const size_t startIndex = std::min(it->charOffset, values.size() - 1);
+      const size_t valueCount = std::min(charCount, values.size() - startIndex);
+      for (size_t ci = 0; ci < valueCount; ++ci) {
+        rotations.push_back(values[startIndex + ci]);
+      }
+      return;
     }
   }
 
-  void populateRotations(EntityHandle handle, const TextPositioningComponent& positioning,
-                         bool applyPositioning, size_t charCount,
-                         ComputedTextComponent::TextSpan& span) const {
+  void populateRotations(const TextPositioningComponent& positioning, bool applyPositioning,
+                         size_t charCount, ComputedTextComponent::TextSpan& span) const {
     if (applyPositioning && !positioning.rotateDegrees.empty()) {
       span.rotateList.assign(positioning.rotateDegrees.begin(), positioning.rotateDegrees.end());
       return;
     }
 
-    resolveInheritedRotations(handle, charCount, entitySubtreeCharOffset_, span.rotateList);
+    resolveInheritedRotations(charCount, span.rotateList);
   }
 
-  void advanceSubtreeOffsets(EntityHandle handle, size_t charCount) {
-    Entity current = handle.entity();
-    while (current != entt::null) {
-      entitySubtreeCharOffset_[current] += charCount;
-      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
-      if (!tree || tree->parent() == entt::null) {
-        break;
-      }
-      current = tree->parent();
+  void advanceSubtreeOffsets(size_t charCount) {
+    for (SpanAncestor& ancestor : spanAncestors_) {
+      ancestor.charOffset += charCount;
     }
   }
 
@@ -955,13 +969,14 @@ private:
     const bool isTextPath = pending.handle.all_of<TextPathComponent>();
     const bool applyPositioning = pending.applyElementPositioning && !isTextPath;
     const size_t charCount = countCodepoints(pending.text);
-    populatePositionLists(pending.handle, charCount, span);
+    enterSpanAncestors(pending.handle);
+    populatePositionLists(charCount, span);
     span.startsNewChunk = !isTextPath && !span.xList.empty() &&
                           (span.xList.front().has_value() || span.yList.front().has_value());
 
     const auto& positioning = pending.handle.get<TextPositioningComponent>();
-    populateRotations(pending.handle, positioning, applyPositioning, charCount, span);
-    advanceSubtreeOffsets(pending.handle, charCount);
+    populateRotations(positioning, applyPositioning, charCount, span);
+    advanceSubtreeOffsets(charCount);
 
     span.sourceEntity = pending.handle.entity();
     populateTextPath(pending.handle, span);
@@ -991,7 +1006,8 @@ private:
   Registry& registry_;
   EntityHandle rootHandle_;
   ComputedTextComponent& computed_;
-  EntityOffsetMap entitySubtreeCharOffset_;
+  std::vector<SpanAncestor> spanAncestors_;  //!< Text root first, current span's element last.
+  std::vector<Entity> leafFirstScratch_;     //!< Reused by \ref enterSpanAncestors.
   std::vector<PendingTextSpan> pendingSpans_;
   std::vector<RcString> userLanguages_;
   std::vector<RcString> supportedExtensions_;
