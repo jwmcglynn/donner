@@ -410,6 +410,18 @@ TEST_F(RendererRegressionTests, RootBackgroundColorCoversLetterboxedCanvasOutsid
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Only the `background-color` longhand paints the canvas; the `background` shorthand is not
+// supported, so a document that uses it renders no canvas background.
+TEST_F(RendererRegressionTests, BackgroundShorthandDoesNotPaint) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "background: blue");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 60), testing::ElementsAre(0, 0, 0, 0));
+  editor::tests::CompareBitmapToBitmap(bitmap, RenderReferenceContract(""),
+                                       "root_background_shorthand_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, BackgroundColorPresentationAttributeDoesNotPaint) {
   SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
   document.svgElement().setAttribute("background-color", "red");

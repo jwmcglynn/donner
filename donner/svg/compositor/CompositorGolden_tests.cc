@@ -694,6 +694,100 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
   }
 }
 
+// A root with opacity and no filter, whose content is costly enough (a clipped child) that its
+// mandatory layer is a cached raster rather than a direct draw. This pins the current model: the
+// canvas background stays outside the root's opacity, so the layer keeps that opacity inside its
+// raster and the background corner stays opaque. Browsers disagree on this model; if it changes,
+// flip kBackgroundAlpha and the layer opacity expectation together.
+TEST_F(CompositorGoldenTest, RootBackgroundColorOnCachedRootLayerWithOpacityAndNoFilter) {
+  constexpr uint8_t kBackgroundAlpha = 255;
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="background-color: #0000ff; opacity: 0.5">
+      <defs><clipPath id="clip"><circle cx="50" cy="50" r="30"/></clipPath></defs>
+      <rect x="20" y="20" width="60" height="60" fill="red" clip-path="url(#clip)"/>
+    </svg>
+  )svg");
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  // The first frame draws the document flat while it fills the caches; the second composes them.
+  compositor.renderFrame(viewport_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_cached_root_layer_no_filter");
+
+  const CompositorLayer* layer =
+      compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+  ASSERT_NE(layer, nullptr);
+  EXPECT_FALSE(layer->isImmediate());
+  EXPECT_TRUE(layer->hasRenderablePayload());
+  EXPECT_EQ(layer->opacity(), 1.0);
+
+  compositor.renderFrame(viewport_);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+  const Pixel corner = getPixel(composited, 2, 2);
+  EXPECT_EQ(corner.a, kBackgroundAlpha) << corner;
+  EXPECT_EQ(corner.b, 255) << corner;
+  EXPECT_EQ(corner.r, 0) << corner;
+}
+
+// A stylesheet rule that sets the root background takes effect when a class toggle selects it,
+// and the next composited frame repaints the canvas, both from the cached root span and with a
+// promoted layer active.
+TEST_F(CompositorGoldenTest, RootBackgroundColorChangesWithStylesheetClassToggle) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" class="a">
+      <style>
+        svg.a { background-color: #0000ff }
+        svg.b { background-color: #00ff00 }
+      </style>
+      <rect x="10" y="10" width="10" height="10" fill="red"/>
+      <rect id="target" x="120" y="40" width="40" height="40" fill="white"/>
+    </svg>
+  )svg");
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  struct Step {
+    const char* name;
+    const char* className;
+    Pixel expected;
+  };
+  for (const bool promoted : {false, true}) {
+    SCOPED_TRACE(promoted ? "promoted" : "span");
+    if (promoted) {
+      ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    }
+    for (const Step& step : {Step{"b", "b", Pixel{0, 255, 0, 255}},
+                             Step{"a", "a", Pixel{0, 0, 255, 255}},
+                             Step{"none", "", Pixel{0, 0, 0, 0}}}) {
+      SCOPED_TRACE(step.name);
+      // Warm the caches with the current class before the toggle.
+      compositor.renderFrame(viewport_);
+      compositor.renderFrame(viewport_);
+      document.svgElement().setAttribute(xml::XMLQualifiedNameRef("class"), step.className);
+      compositor.renderFrame(viewport_);
+      const Pixel corner = getPixel(renderer_.takeSnapshot(), 2, 2);
+      EXPECT_EQ(corner.r, step.expected.r) << corner;
+      EXPECT_EQ(corner.g, step.expected.g) << corner;
+      EXPECT_EQ(corner.b, step.expected.b) << corner;
+      EXPECT_EQ(corner.a, step.expected.a) << corner;
+      ExpectCompositorMatchesFullRender(
+          compositor, renderer_, viewport_,
+          std::string("compositor_root_background_class_") + (promoted ? "promoted_" : "span_") +
+              step.name);
+    }
+  }
+}
+
 // Changing the root background on a live document repaints the canvas on the next composited
 // frame, with a layer active and without one.
 TEST_F(CompositorGoldenTest, RootBackgroundColorChangeRepaintsTheCanvas) {
