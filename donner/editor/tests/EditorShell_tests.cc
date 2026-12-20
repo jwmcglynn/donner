@@ -3807,6 +3807,53 @@ TEST(EditorShellTest, SettledEmptyDocumentDoesNotBlockFontPreviews) {
   EXPECT_GT(EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell), requestedBefore);
 }
 
+TEST(EditorShellTest, InputFramesLeaveActiveFontPreviewRunning) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(
+      window,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
+  ASSERT_TRUE(shell.valid());
+  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
+  RunShellFrame(window, shell);
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(2));
+  EditorShellTestAccess::PrepareSingleFontPreviewRequest(shell, "Bebas Neue");
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  const bool started = tests::WaitUntil([&] { return worker.sampleThumbnailRenderStats().active; });
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
+  ASSERT_THAT(started, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
+  const std::uint64_t cancelledBefore = worker.sampleThumbnailRenderStats().cancelled;
+
+  // Only the preview step runs inside the input frame, so no foreground render can preempt the
+  // preview and stand in for the guard.
+  ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+  window.beginFrame();
+  ASSERT_THAT(window.inputEventsConsumedThisFrame(), testing::IsTrue());
+  EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+  window.endFrame();
+
+  const bool finished =
+      tests::WaitUntil([&] { return !worker.sampleThumbnailRenderStats().active; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  EXPECT_THAT(worker.sampleThumbnailRenderStats(),
+              testing::Field("cancelled", &SampleThumbnailRenderStats::cancelled, cancelledBefore))
+      << "the sample picker's input guard must not reach format-bar font previews";
+  FormatBarFontPreview preview;
+  for (const tests::HangGuard guard; guard.active() && !preview.available();) {
+    EditorShellTestAccess::AdvanceVisiblePreviews(shell);
+    preview = EditorShellTestAccess::FontPreviewForFamily(shell, "Bebas Neue");
+    if (!preview.available()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+  EXPECT_THAT(preview.available(), testing::IsTrue());
+}
+
 TEST(EditorShellTest, SidebarPresentationWakeTracksOnlyRenderableRasterDemand) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Sidebar presentation wake policy",
@@ -11437,13 +11484,77 @@ TEST(EditorShellTest, InputFramesAdmitNoSamplePreview) {
         << " submitted a preview; stats=" << testing::PrintToString(stats);
   }
 
-  const bool admittedWhenQuiet = tests::WaitUntil([&] {
+  const SampleThumbnailRenderStats idleStats = EditorShellTestAccess::SampleThumbnailStats(shell);
+  ASSERT_THAT(idleStats,
+              testing::AllOf(
+                  testing::Field("active", &SampleThumbnailRenderStats::active, false),
+                  testing::Field("pending", &SampleThumbnailRenderStats::pending, false),
+                  testing::Field("resultReady", &SampleThumbnailRenderStats::resultReady, false)));
+  ASSERT_THAT(EditorShellTestAccess::SampleThumbnailPresentationAdmission(shell),
+              testing::Eq(std::nullopt));
+  ASSERT_THAT(shell.nextIdleWakeSeconds(), testing::Optional(testing::_))
+      << "the last input frame deferred visible previews with no other preview wake outstanding";
+
+  // Model the demand-driven loop by treating a requested idle timer as due and otherwise
+  // requiring a new wake before drawing another frame.
+  std::uint64_t consumedWake = window.wakeEventLoopRequestSerialForTesting();
+  const bool settledWithoutInput = tests::WaitUntil([&] {
+    window.pollIdleGpu();
+    const std::uint64_t wake = window.wakeEventLoopRequestSerialForTesting();
+    if (wake != consumedWake || shell.nextIdleWakeSeconds().has_value()) {
+      consumedWake = wake;
+      shell.prepareFrame();
+      RunShellFrame(window, shell);
+    }
+    return EditorShellTestAccess::SampleThumbnailLaneDrained(shell);
+  });
+  ASSERT_THAT(settledWithoutInput, testing::IsTrue())
+      << "preview stats="
+      << testing::PrintToString(EditorShellTestAccess::SampleThumbnailStats(shell));
+  EXPECT_THAT(EditorShellTestAccess::SampleThumbnailGeneratedCount(shell),
+              testing::Eq(GetEditorSampleCatalog().size()));
+}
+
+TEST(EditorShellTest, InputFramesLeaveActiveSamplePreviewRunning) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker active preview input test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::seconds(2));
+  const bool started = tests::WaitUntil([&] {
     shell.prepareFrame();
     RunShellFrame(window, shell);
-    return EditorShellTestAccess::SampleThumbnailStats(shell).requested > 0u;
+    return worker.sampleThumbnailRenderStats().active;
   });
-  ASSERT_THAT(admittedWhenQuiet, testing::IsTrue())
-      << "a quiet frame must admit the deferred preview";
+  worker.setSampleThumbnailRenderDelayForTesting(std::chrono::milliseconds(0));
+  ASSERT_THAT(started, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
+  const std::uint64_t cancelledBefore = worker.sampleThumbnailRenderStats().cancelled;
+
+  ImGui::GetIO().AddMousePosEvent(2.0f, 2.0f);
+  ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+  shell.prepareFrame();
+  RunShellFrame(window, shell);
+
+  const bool finished =
+      tests::WaitUntil([&] { return !worker.sampleThumbnailRenderStats().active; });
+  ASSERT_THAT(finished, testing::IsTrue());
+  const SampleThumbnailRenderStats stats = worker.sampleThumbnailRenderStats();
+  EXPECT_THAT(
+      stats,
+      testing::AllOf(
+          testing::Field("cancelled", &SampleThumbnailRenderStats::cancelled, cancelledBefore),
+          testing::Field("resultReady", &SampleThumbnailRenderStats::resultReady, true)))
+      << "pointer motion must not cancel a preview that is already on the worker";
 }
 
 TEST(EditorShellTest, GeodeSplashSampleClickPublishesFirstDocumentFrame) {
