@@ -7327,7 +7327,8 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
       sampleThumbnailTextureSnapshots_[index] = std::move(result.textureSnapshot);
       sampleThumbnailReady_[index] = false;
-      sampleThumbnailRegistrationPending_[index] = false;
+      // The card draws before this poll, so the payload waits for the next frame's registration.
+      sampleThumbnailRegistrationPending_[index] = true;
       sampleThumbnailRegistrationFailed_[index] = false;
       samplePreviewIdentities_.insertOrAssign(
           index, PreviewFontIdentity{.resourceRevision = result.fontResourceRevision,
@@ -7569,6 +7570,8 @@ bool EditorShell::sampleThumbnailPresentationPending() {
 #ifdef DONNER_EDITOR_WGPU
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
+      // The admission wake brings the next frame; a timer would only spin while frames stall.
+      sampleThumbnailRetryPending_ = false;
       return true;
     }
     sampleThumbnailPresentationAdmission_.reset();
