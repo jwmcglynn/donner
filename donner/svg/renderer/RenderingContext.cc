@@ -1224,13 +1224,30 @@ public:
 
   /// Returns the shared clip geometry of \p owner, building it with \p build on first use. Every
   /// clip record copied from the same clip child references these paths instead of owning a copy.
+  /// The faces consulted by the build are recorded again for each later reuse, so every element
+  /// clipped by shared text depends on its fonts.
   template <typename Build>
-  static const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
-                                                                            Build build) {
+  const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
+                                                                     Build build) {
     auto& shared = owner.get_or_emplace<SharedClipGeometryComponent>();
-    if (shared.paths.empty()) {
+#ifdef DONNER_TEXT_ENABLED
+    auto* fontManager = registry_.ctx().find<FontManager>();
+    if (!shared.built) {
+      std::optional<FontManager::DependencyCapture> capture;
+      if (fontManager) {
+        capture.emplace(*fontManager, shared.fontDependencies);
+      }
       build(shared.paths);
+      shared.built = true;
+    } else if (fontManager) {
+      fontManager->recordDependencies(shared.fontDependencies);
     }
+#else
+    if (!shared.built) {
+      build(shared.paths);
+      shared.built = true;
+    }
+#endif
     return shared.paths;
   }
 

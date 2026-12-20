@@ -60,8 +60,13 @@ struct ComputedClipPathsComponent {
  * path; text has one path per glyph outline. Removed together with the computed clip paths.
  */
 struct SharedClipGeometryComponent {
-  /// Shared paths in source order. Empty until the first clip record is copied from this entity.
+  /// Shared paths in source order, built when the first clip record is copied from this entity.
   std::vector<std::shared_ptr<const Path>> paths;
+  /// Faces consulted while building \ref paths. Every element whose clip reuses the paths depends
+  /// on them too.
+  std::vector<FontFaceDependency> fontDependencies;
+  /// True once \ref paths has been built, even when it is empty.
+  bool built = false;
 };
 
 }  // namespace donner::svg::components
