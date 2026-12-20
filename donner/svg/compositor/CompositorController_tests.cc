@@ -840,10 +840,12 @@ TEST_F(CompositorControllerTest, SelectionRefusedBeforeClassificationEndsOwningT
   // The pending style write refuses the request before it is classified.
   auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
   target->setAttribute("fill", "green");
-  ASSERT_EQ(
-      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection),
-      CompositorController::PromoteResult::OwningTilesRequired);
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  EXPECT_FALSE(compositor.owningTilesDragCovers({targetEntity}))
+      << "the selection request ends the drag before its refusal";
   compositor.renderFrame(viewport);
   EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1)
       << "the first frame after the drag composes the main frame";
@@ -861,12 +863,17 @@ TEST_F(CompositorControllerTest, DragOfAnotherEntityEndsOwningTilesDrag) {
 
   // The other entity's request is refused before it is classified, so no layer of its own
   // provides a split, and the earlier drag's target must not keep the frame tile-only.
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
   auto other = document.querySelector("#other");
   ASSERT_THAT(other, testing::Optional(testing::_));
   other->setAttribute("fill", "orange");
   ASSERT_FALSE(
       compositor.promoteEntity(other->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
           .promotedLayer());
+  EXPECT_FALSE(compositor.owningTilesDragCovers({targetEntity}))
+      << "an active drag of another entity ends the drag before its refusal";
   compositor.renderFrame(viewport);
   EXPECT_FALSE(compositor.hasSplitStaticLayers());
   EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
