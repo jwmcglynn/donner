@@ -463,8 +463,11 @@ private:
     for (const PendingReference& reference : pending_) {
       const auto found = index_.elementsByEntity_.find(reference.target);
       if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
-        index_.referencesByGradient_.emplace(found->first, index_.references_.size());
-        index_.referencesByElement_.emplace(reference.element.entity(), index_.references_.size());
+        index_.countReferenceKeyProbes(index_.referencesByGradient_, found->first);
+        index_.referencesByGradient_[found->first].push_back(index_.references_.size());
+        index_.countReferenceKeyProbes(index_.referencesByElement_, reference.element.entity());
+        index_.referencesByElement_[reference.element.entity()].push_back(
+            index_.references_.size());
         index_.references_.push_back(
             {reference.element, reference.kind, reference.property, found->second});
       }
@@ -500,17 +503,14 @@ PaintServerUsageIndex::PaintServerUsageIndex(const svg::SVGDocument& document) {
 
 std::vector<GradientUser> PaintServerUsageIndex::directUsersOf(
     const svg::SVGElement& gradient) const {
-  std::vector<std::size_t> indices;
-  const auto [begin, end] = referencesByGradient_.equal_range(gradient.entity());
-  for (auto it = begin; it != end; ++it) {
-    indices.push_back(it->second);
-  }
-  // Report users in document order, which the multimap does not preserve.
-  std::sort(indices.begin(), indices.end());
   std::vector<GradientUser> result;
-  result.reserve(indices.size());
-  for (const std::size_t index : indices) {
-    result.push_back(references_[index]);
+  countReferenceKeyProbes(referencesByGradient_, gradient.entity());
+  if (const auto found = referencesByGradient_.find(gradient.entity());
+      found != referencesByGradient_.end()) {
+    result.reserve(found->second.size());
+    for (const std::size_t index : found->second) {
+      result.push_back(references_[index]);
+    }
   }
   return result;
 }
@@ -527,9 +527,12 @@ bool PaintServerUsageIndex::namesUnavailableId(std::string_view id) const {
 std::vector<GradientUser> PaintServerUsageIndex::referencesFrom(
     const svg::SVGElement& element) const {
   std::vector<GradientUser> result;
-  const auto [begin, end] = referencesByElement_.equal_range(element.entity());
-  for (auto it = begin; it != end; ++it) {
-    result.push_back(references_[it->second]);
+  countReferenceKeyProbes(referencesByElement_, element.entity());
+  if (const auto found = referencesByElement_.find(element.entity());
+      found != referencesByElement_.end()) {
+    for (const std::size_t index : found->second) {
+      result.push_back(references_[index]);
+    }
   }
   return result;
 }
