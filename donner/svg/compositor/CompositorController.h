@@ -1351,6 +1351,9 @@ private:
   /// Track the owning-tiles drag target from a refused promotion of @p entity.
   void noteRefusedPromotion(Entity entity, const PromoteResult& refusal,
                             InteractionHint interactionKind);
+  /// Whether the active-drag promotions since the previous frame continue the owning-tiles drag:
+  /// its target is the only entity promoted with an active-drag hint.
+  [[nodiscard]] bool activeDragPromotesContinueOwningTilesDrag() const;
   /// End the owning-tiles drag when @p entity is its target.
   void endOwningTilesDragOf(Entity entity);
   /// End the owning-tiles drag when this promotion request replaces it: any hint but an active

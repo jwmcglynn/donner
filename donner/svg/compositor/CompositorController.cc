@@ -2576,10 +2576,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // Interaction promotes arrive between frames; more than one active-drag entity means a
   // multi-selection drag.
   const bool singleActiveDragThisFrame = activeDragPromotesSinceFrame_.size() <= 1;
-  owningTilesDragHeldThisFrame_ =
-      singleActiveDragThisFrame && owningTilesDragTarget_ != entt::null &&
-      std::ranges::find(activeDragPromotesSinceFrame_, owningTilesDragTarget_) !=
-          activeDragPromotesSinceFrame_.end();
+  owningTilesDragHeldThisFrame_ = activeDragPromotesContinueOwningTilesDrag();
   activeDragPromotesSinceFrame_.clear();
   const auto elapsedMsSince = [](std::chrono::steady_clock::time_point start) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
@@ -4381,6 +4378,11 @@ void CompositorController::endOwningTilesDragUnlessContinuedBy(Entity entity,
   if (owningTilesDragTarget_ != entt::null && forTarget != activeDrag) {
     endMaskedChildDrag();
   }
+}
+
+bool CompositorController::activeDragPromotesContinueOwningTilesDrag() const {
+  return owningTilesDragTarget_ != entt::null && activeDragPromotesSinceFrame_.size() == 1u &&
+         activeDragPromotesSinceFrame_.front() == owningTilesDragTarget_;
 }
 
 void CompositorController::endOwningTilesDragOf(Entity entity) {
