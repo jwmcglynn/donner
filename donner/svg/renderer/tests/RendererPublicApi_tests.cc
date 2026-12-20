@@ -4507,6 +4507,36 @@ TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFra
   EXPECT_FALSE(budget->rejected());
 }
 
+/// An element image of the document root shows the canvas background behind the cropped content;
+/// an image of a descendant keeps its transparent backdrop.
+TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot) {
+  constexpr std::string_view kRing =
+      R"svg(<rect id="ring" x="4" y="4" width="8" height="8" fill="none" stroke="red"/>)svg";
+  const auto render = [&](std::string_view rootStyle, std::string_view body,
+                          std::string_view selector) {
+    SVGDocument document = ParseDocument(
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" style=")svg") +
+        std::string(rootStyle) + "\">" + std::string(body) + "</svg>");
+    const std::optional<SVGElement> element = document.querySelector(selector);
+    EXPECT_TRUE(element.has_value());
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(36, 36)).bitmap());
+  };
+
+  // The ring's stroked bounds are 3.5 to 12.5, which is the crop of each image below.
+  const std::string backed =
+      std::string(
+          R"svg(<g id="backed"><rect x="3.5" y="3.5" width="9" height="9" fill="blue"/>)svg") +
+      std::string(kRing) + "</g>";
+  editor::tests::CompareBitmapToBitmap(
+      render("background-color: blue", kRing, "svg"), render("", backed, "#backed"),
+      "element-image-root-background", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      render("background-color: blue", kRing, "#ring"), render("", kRing, "#ring"),
+      "element-image-descendant-backdrop", editor::tests::PixelmatchIdentityParams());
+}
+
 /// A finite path whose world bounds overflow to NaN under a shear produces no element image instead
 /// of sizing the image from a NaN extent.
 TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {
