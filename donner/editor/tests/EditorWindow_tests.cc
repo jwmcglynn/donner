@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -4216,13 +4217,45 @@ TEST(EditorWindowTest, PartialFrameCompletionWakesAPendingPresentationAdmission)
   completed = std::numeric_limits<std::uint64_t>::max();
   window.pollDeferredPresentation();
   EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Lt(admission));
-  EXPECT_THAT(window.wakeEventLoopRequestSerialForTesting(), testing::Gt(wakes));
+  const std::uint64_t partialWakes = window.wakeEventLoopRequestSerialForTesting();
+  EXPECT_THAT(partialWakes, testing::Gt(wakes));
 
   window.forceUiPassFailureForTesting(false);
   window.beginFrame();
   window.endFrame();
   window.pollDeferredPresentation();
   EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Ge(admission));
+  EXPECT_THAT(window.wakeEventLoopRequestSerialForTesting(), testing::Gt(partialWakes))
+      << "the full presentation must still release the waiter";
+}
+
+TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTimes) {
+  EditorWindow window(EditorWindowOptions{.title = "Bounded partial frame wake test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  window.setWgpuUnderlayRenderCallback([](const EditorWindowWgpuRenderTarget&) {});
+  window.forceUiPassFailureForTesting(true);
+  window.requestWakeAfterPresentationAdmission(window.presentationAdmissionSequence() + 1u);
+
+  // Every frame submits its document pass and fails its UI pass, so none is fully presented. Each
+  // completes only at the poll, so only completion wakes are counted.
+  std::uint64_t completionWakes = 0;
+  for (int frame = 0; frame < 5; ++frame) {
+    completed = 0;
+    window.beginFrame();
+    window.endFrame();
+    completed = std::numeric_limits<std::uint64_t>::max();
+    const std::uint64_t before = window.wakeEventLoopRequestSerialForTesting();
+    window.pollDeferredPresentation();
+    completionWakes += window.wakeEventLoopRequestSerialForTesting() - before;
+  }
+  EXPECT_THAT(completionWakes, testing::AllOf(testing::Gt(0u), testing::Le(3u)))
+      << "a frame that never presents must not keep the event loop redrawing";
 }
 
 TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
