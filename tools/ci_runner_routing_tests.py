@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import textwrap
@@ -278,6 +279,175 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn("outputs.use_self_hosted_linux != 'true'", admission)
         self.assertIn("outputs.use_self_hosted_linux == 'true'", turnstile)
         self.assertIn("outputs.use_self_hosted_linux == 'true'", self_hosted)
+
+    def test_rerun_admission_is_base_pinned_and_precedes_candidate_checkout(self):
+        job = self._job_body("linux-self-hosted")
+        remove = job.index("      - name: Remove any earlier rerun admission checkout")
+        trusted = job.index("      - name: Checkout trusted rerun admission code")
+        verify = job.index("      - name: Revalidate rerun admission")
+        candidate = job.index("      - name: Checkout\n")
+        self.assertLess(remove, trusted)
+        self.assertLess(trusted, verify)
+        self.assertLess(verify, candidate)
+        # A persistent runner can still hold the directory from a refused rerun. It is removed
+        # before the checkout action can read a repository configuration or hook from it.
+        self.assertEqual(
+            "      - name: Remove any earlier rerun admission checkout\n"
+            "        if: github.run_attempt != '1'\n"
+            "        shell: bash\n"
+            "        run: rm -rf -- \"$GITHUB_WORKSPACE/rerun-admission\"\n\n", job[remove:trusted])
+        prefix = job[remove:candidate]
+        self.assertIn("if: github.run_attempt != '1'", prefix)
+        self.assertIn("ref: refs/heads/main", prefix)
+        self.assertIn(".github/actions/pr-trust/classify.sh", prefix)
+        self.assertIn(".github/actions/re-turnstile", prefix)
+        self.assertIn("tools/ci/github_rate_limit.py", prefix)
+        self.assertIn("TURNSTILE_PRIORITY_LABEL: ci:priority", prefix)
+        self.assertIn("TURNSTILE_AUTO_PRIORITY_PREFIXES", prefix)
+        self.assertNotIn("TURNSTILE_CLASS", prefix)
+        # The three steps run on every rerun attempt and are the job's first steps.
+        self.assertEqual(3, prefix.count("        if: github.run_attempt != '1'\n"))
+        self.assertEqual(3, prefix.count("      - name:"))
+        before = job[job.index("    steps:\n") + len("    steps:\n"):remove]
+        self.assertFalse([line for line in before.splitlines()
+                          if not line.lstrip().startswith("#")], before)
+        self.assertEqual(["actions/checkout"], re.findall(r"uses: ([^@\s]+)", prefix))
+        self.assertIn("          path: rerun-admission\n", prefix)
+        self.assertIn("          persist-credentials: false\n", prefix)
+        # The steps read no expression but the job token, and every setting they pass is fixed.
+        # The job's own environment is still present: it carries target selection values from
+        # prerequisite jobs, under names the verifier and the classifier never read.
+        job_env = job[:job.index("    steps:\n")].split("    env:\n", 1)[1]
+        for name in re.findall(r"^      ([A-Za-z0-9_]+):", job_env, re.MULTILINE):
+            self.assertNotRegex(name, r"^(TURNSTILE_|GITHUB_|PYTHON|ACTOR$|EVENT_NAME$|"
+                                      r"REPOSITORY$|TRIGGERING_ACTOR$|PATH$|HOME$)")
+        for context in ("needs.", "steps.", "github.event", "github.head_ref", "inputs.",
+                        "vars.", "secrets."):
+            self.assertNotIn(context, prefix)
+        self.assertEqual(["${{ github.token }}"], re.findall(r"\$\{\{.*?\}\}", prefix))
+        # The verifier and the classifier it starts resolve modules from the trusted checkout,
+        # never from the workspace an earlier job left behind.
+        self.assertIn("        working-directory: rerun-admission\n", prefix)
+        run_lines = [line.strip() for line in prefix.splitlines()
+                     if line.lstrip().startswith("run:")]
+        self.assertEqual(
+            ["run: rm -rf -- \"$GITHUB_WORKSPACE/rerun-admission\"",
+             "run: python3 -I .github/actions/re-turnstile/turnstile.py verify-rerun"], run_lines)
+
+    def test_rerun_admission_checks_the_pool_the_turnstile_admits_to(self):
+        wait = self._job_body("linux-self-hosted-turnstile").split(
+            "        uses: ./.github/actions/re-turnstile\n", 1)[1]
+        verify = self._job_body("linux-self-hosted").split(
+            "      - name: Revalidate rerun admission", 1)[1].split("      - name:", 1)[0]
+
+        def setting(text, key):
+            found = re.search(r"^ +%s: (?:>-\n((?: {12}.*\n)+)|(.*)\n)" % re.escape(key), text,
+                              re.MULTILINE)
+            self.assertIsNotNone(found, key)
+            return " ".join((found.group(1) or found.group(2)).split())
+
+        for name, variable in (("lane", "TURNSTILE_LANE"), ("pool", "TURNSTILE_POOL"),
+                               ("pool-workflows", "TURNSTILE_POOL_WORKFLOWS"),
+                               ("capacity", "TURNSTILE_CAPACITY"),
+                               ("heavy-capacity", "TURNSTILE_HEAVY_CAPACITY"),
+                               ("turnstile-job", "TURNSTILE_JOB"),
+                               ("priority-label", "TURNSTILE_PRIORITY_LABEL"),
+                               ("auto-priority-prefixes", "TURNSTILE_AUTO_PRIORITY_PREFIXES"),
+                               ("token", "TURNSTILE_TOKEN")):
+            with self.subTest(name=name):
+                self.assertTrue(setting(wait, name))
+                self.assertEqual(setting(wait, name), setting(verify, variable))
+        # The settings the hosted wait leaves at their defaults stay at them here too.
+        self.assertNotIn("TURNSTILE_POOL_UPSTREAM", verify)
+        self.assertNotIn("TURNSTILE_PRIORITY:", verify)
+
+    def _run_rerun_admission(self, *, triggering_actor):
+        """Runs the rerun admission step as the workflow writes it, in a runner-like workspace.
+
+        The workspace holds exactly what the step's sparse checkout fetches, under the checkout's
+        path, beside a module that an earlier job's checkout could have left at its root. A second
+        module sits on a module path named by the environment. The Actions API is unreachable, so
+        a trusted rerun gets as far as its first request. Returns the step's result and the names
+        of the planted modules that ran.
+        """
+        job = self._job_body("linux-self-hosted")
+        checkout, step = job.split("      - name: Checkout trusted rerun admission code\n", 1)[
+            1].split("      - name: Checkout\n", 1)[0].split(
+                "      - name: Revalidate rerun admission\n", 1)
+        sparse = re.search(r"          sparse-checkout: \|\n((?: {12}\S.*\n)+)", checkout)
+        self.assertIsNotNone(sparse, checkout)
+        path = re.search(r"^          path: (\S+)$", checkout, re.MULTILINE).group(1)
+        directory = re.search(r"^        working-directory: (\S+)$", step, re.MULTILINE)
+        command = re.search(r"^        run: (.+)$", step, re.MULTILINE).group(1)
+        settings = dict(re.findall(r"^          (TURNSTILE_[A-Z_]+): (?!>-)\"?([^\"\n]+)\"?$", step,
+                                   re.MULTILINE))
+        self.assertEqual("${{ github.token }}", settings.pop("TURNSTILE_TOKEN"))
+
+        resolver = runfiles.Create()
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "workspace"
+            for entry in sparse.group(1).split():
+                source = Path(resolver.Rlocation("donner/" + entry))
+                target = workspace / path / entry
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if source.is_dir():
+                    shutil.copytree(source, target)
+                else:
+                    shutil.copy(source, target)
+            module_path = Path(temporary) / "module-path"
+            module_path.mkdir()
+            markers = {"workspace": Path(temporary) / "workspace-module-ran",
+                       "module path": Path(temporary) / "module-path-module-ran"}
+            for name, holder in (("workspace", workspace), ("module path", module_path)):
+                (holder / "json.py").write_text("open(%r, 'w').close()\n" % str(markers[name]),
+                                                   encoding="utf-8")
+            event_path = Path(temporary) / "event.json"
+            event_path.write_text(json.dumps({"sender": {"login": "jwmcglynn"}, "pull_request": {
+                "user": {"login": "jwmcglynn"},
+                "head": {"repo": {"full_name": "jwmcglynn/donner"}},
+                "base": {"repo": {"full_name": "jwmcglynn/donner"}, "ref": "main"},
+            }}), encoding="utf-8")
+            env = dict(os.environ, **settings, TURNSTILE_TOKEN="test",
+                       GITHUB_ACTOR="jwmcglynn", GITHUB_TRIGGERING_ACTOR=triggering_actor,
+                       GITHUB_EVENT_NAME="pull_request", GITHUB_REPOSITORY="jwmcglynn/donner",
+                       GITHUB_EVENT_PATH=str(event_path), GITHUB_RUN_ID="7",
+                       GITHUB_RUN_ATTEMPT="2", GITHUB_API_URL="http://127.0.0.1:1",
+                       PYTHONPATH=str(module_path),
+                       PATH=f"{self.executables.path}:{os.environ['PATH']}")
+            # A runner's python3 resolves a stdin script's imports from the current directory and
+            # from the module path; the test runtime must do the same for the planted modules to
+            # mean anything.
+            env.pop("PYTHONSAFEPATH", None)
+            for name, start in (("workspace", workspace), ("module path", Path(temporary))):
+                subprocess.run(["python3", "-"], input="import json\n", env=env, text=True,
+                               capture_output=True, check=False, cwd=start)
+                self.assertTrue(markers[name].exists(),
+                                "the %s module is not importable here" % name)
+                markers[name].unlink()
+            result = subprocess.run(
+                ["bash", "-c", command], env=env, text=True, capture_output=True, check=False,
+                cwd=workspace / (directory.group(1) if directory else "."))
+            return result, [name for name, marker in markers.items() if marker.exists()]
+
+    def test_rerun_admission_runs_from_its_sparse_checkout_alone(self):
+        result, planted_ran = self._run_rerun_admission(triggering_actor="jwmcglynn")
+        self.assertEqual([], planted_ran, "a module outside the trusted checkout was imported")
+        self.assertEqual((1, ""), (result.returncode, result.stderr), result.stdout)
+        # The classifier trusted the rerun, so the verifier went on to the unreachable API.
+        self.assertRegex(result.stdout, r"^::error title=Rerun admission refused::Pool admission "
+                                        r"could not be confirmed for this rerun, .* Rerun the "
+                                        r"whole workflow: .*\n"
+                                        r"turnstile: rerun admission metadata unavailable "
+                                        r"\(GET http://127\.0\.0\.1:1/repos/jwmcglynn/donner/"
+                                        r"actions/runs/7/jobs failed: .*\); refusing\n$")
+
+    def test_rerun_admission_refuses_a_rerun_by_another_actor(self):
+        result, planted_ran = self._run_rerun_admission(triggering_actor="collaborator")
+        self.assertEqual([], planted_ran, "a module outside the trusted checkout was imported")
+        self.assertEqual((1, ""), (result.returncode, result.stderr), result.stdout)
+        self.assertRegex(result.stdout, r"^::error title=Rerun admission refused::.*\n"
+                                        r"turnstile: targeted rerun is not a trusted operator pull "
+                                        r"request; refusing\n$")
 
     def test_darwin_work_runs_in_the_trusted_linux_job_or_the_hosted_mac_job(self):
         self.assertIn("outputs.unified_macos != 'true'", self._job_body("macos").split("steps:", 1)[0])

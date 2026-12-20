@@ -53,6 +53,10 @@ jobs:
         with:
           persist-credentials: false
 
+      # The build and its restored disk cache do not fit beside the runner's preinstalled tools.
+      - name: Free hosted runner disk
+        run: tools/ci/free_runner_disk.sh
+
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
         with:
@@ -96,6 +100,7 @@ jobs:
             --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \
             --nobuild_event_json_file_path_conversion \
             //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests || failed=$?
+          df -h /
           exit "$failed"
 
       - name: Collect sanitizer failure diagnostics

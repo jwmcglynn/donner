@@ -35,7 +35,7 @@ See docs/design_docs/0018-bcr_release.md for the fuller picture of what ships on
 BCR versus what stays behind `git_override`.
 """
 
-load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository", "new_git_repository")
+load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 def _non_bcr_deps_impl(mctx):
@@ -49,13 +49,17 @@ def _non_bcr_deps_impl(mctx):
     )
 
     # WOFF2 text support. Gated on //donner/svg/renderer:text_full_enabled.
-    new_git_repository(
+    #
+    # The release tag's source archive, pinned by its SHA-256. Its `brotli` submodule is empty;
+    # the decoder builds against the `brotli` module instead.
+    http_archive(
         name = "woff2",
         build_file = "//third_party:BUILD.woff2",
-        commit = "fb9c3379f2605b10f3e8f1d9636664ab5576775c",
+        sha256 = "d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3",
+        strip_prefix = "woff2-1.0.3",
         patches = ["//third_party:woff2_bounded_decode.patch"],
         patch_args = ["-p1"],
-        remote = "https://github.com/google/woff2.git",
+        urls = ["https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz"],
     )
 
     # HarfBuzz text shaping. Gated on //donner/svg/renderer:text_full_enabled.

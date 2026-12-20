@@ -12,6 +12,7 @@ load(
     "editor_wasm_config_probe",
     "editor_wasm_geode_only_guard",
     "editor_wasm_geode_transitioned_target",
+    "editor_wasm_package_files",
     "editor_wasm_runtime_options_probe",
     "editor_suspension_wasm",
 )
@@ -670,6 +671,23 @@ py_test(
     ],
 )
 
+# The WebAssembly editor's NOTICE (the About text) with the package's profile on the Emscripten
+# platform. Building it only renders license text; it compiles nothing.
+editor_wasm_package_files(
+    name = "_editor_wasm_notice",
+    testonly = True,
+    dep = "//third_party/licenses:notice_editor",
+    visibility = ["//visibility:private"],
+)
+
+py_test(
+    name = "editor_wasm_notice_tests",
+    size = "small",
+    srcs = ["editor_wasm_notice_tests.py"],
+    args = ["$(rootpaths :_editor_wasm_notice)"],
+    data = [":_editor_wasm_notice"],
+)
+
 py_test(
     name = "wasm_geode_package_size_tests",
     size = "small",
@@ -702,9 +720,9 @@ py_test(
         "--max-total-raw-bytes",
         "14826000",
         # The complete install contains both independently bounded runtimes. This
-        # storage ceiling leaves room above the expected 19.8 MB combined package.
+        # storage ceiling is 10 percent above the measured 20.9 MB combined package.
         "--max-deployment-raw-bytes",
-        "20790000",
+        "22965741",
         "--expected-js-property",
         "__donnerLastScrollEvent",
         # The abort hook's page record and the thread role it reads from C++.

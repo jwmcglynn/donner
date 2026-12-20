@@ -393,6 +393,13 @@ REPOSITORY_VARIABLES = {
                 "the evaluation reaches that job; it never gates (continue-on-error)."),
 }
 
+# Run attributes a condition may read, with the value used in every scenario and why.
+RUN_CONTEXT = {
+    "github.run_attempt": (
+        "1", "Lanes are compared on a first attempt. A rerun adds only the pool admission check "
+             "that precedes the self-hosted job's checkout."),
+}
+
 # Job results and outputs of the advisory shadow lane's prerequisites, with the value used in every
 # scenario and why. The shadow lane never gates, so these only decide whether it is evaluated.
 SHADOW_LANE_CONTEXT = {
@@ -755,7 +762,7 @@ def _context(scenario):
             return []
         if name == "github.event.deleted":
             return False
-        for reviewed in (STEP_OUTPUTS, REPOSITORY_VARIABLES, SHADOW_LANE_CONTEXT,
+        for reviewed in (STEP_OUTPUTS, REPOSITORY_VARIABLES, RUN_CONTEXT, SHADOW_LANE_CONTEXT,
                          HOSTED_EDITOR_SELECTION_CONTEXT):
             if name in reviewed:
                 return reviewed[name][0]

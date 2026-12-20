@@ -97,7 +97,8 @@ def write_catalog_fixture(root):
     (root / "request.json").write_text(json.dumps(request), encoding="utf-8")
     (root / "pins.json").write_text(json.dumps(pins), encoding="utf-8")
     (root / "deps.bzl").write_text(
-        'new_git_repository(\n name = "woff2",\n commit = "' + "a" * 40 + '",\n)\n',
+        'http_archive(\n name = "woff2",\n sha256 = "' + "a" * 64 +
+        '",\n strip_prefix = "woff2-1.0.3",\n)\n',
         encoding="utf-8",
     )
     (root / "MODULE.bazel").write_text(
@@ -262,14 +263,15 @@ class CatalogGeneratorTest(unittest.TestCase):
             deps = root / "deps.bzl"
             module = root / "MODULE.bazel"
             source = root / "encoder.cc"
-            block = 'new_git_repository(\n name = "woff2",\n commit = "' + "a" * 40 + '",\n)\n'
+            block = ('http_archive(\n name = "woff2",\n sha256 = "' + "a" * 64 +
+                     '",\n strip_prefix = "woff2-1.0.3",\n)\n')
             deps.write_text(block, encoding="utf-8")
             module.write_text('bazel_dep(name = "brotli", version = "1.2.0")\n', encoding="utf-8")
             source.write_text("int main() {}\n", encoding="utf-8")
             sources = [{"name": "encoder.cc", "path": str(source)}]
-            self.assertEqual(
-                encoder_provenance(deps, module, source, sources)["woff2_commit"], "a" * 40,
-            )
+            provenance = encoder_provenance(deps, module, source, sources)
+            self.assertEqual(provenance["woff2_version"], "1.0.3")
+            self.assertEqual(provenance["woff2_archive_sha256"], "a" * 64)
             module.write_text(
                 'bazel_dep(name = "brotli", version = "1.2.1", dev_dependency = True)\n',
                 encoding="utf-8",

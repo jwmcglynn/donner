@@ -50,6 +50,13 @@ double MillisecondsSince(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
+#ifdef DONNER_EDITOR_WGPU
+bool SameLifetimeOwner(const std::weak_ptr<const void>& first,
+                       const std::weak_ptr<const void>& second) {
+  return !first.owner_before(second) && !second.owner_before(first);
+}
+#endif
+
 // Cheap content fingerprint for a thumbnail bitmap, used to decide whether a
 // per-row thumbnail texture must be re-uploaded. FNV-1a over the valid pixel
 // rows (honoring rowBytes) plus the dimensions. A collision only costs a missed
@@ -666,6 +673,7 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
     return ThumbnailTextureView{
         .texture = ToImTextureId(entry.texture),
         .uvBottomRight = entry.uvBottomRight,
+        .contentAccepted = true,
     };
   }
 
@@ -681,6 +689,12 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   }
   std::shared_ptr<const void> lifetime;
   const NativeTextureHandle textureId = registerSnapshotTexture(*uploadedSnapshot, &lifetime);
+  if (textureId == 0) {
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+    };
+  }
   if (entry.texture != 0) {
     RetiredSnapshotBatch retiredSnapshots;
     retiredSnapshots.push_back(RetiredSnapshot{
@@ -694,6 +708,8 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   const Vector2i allocationDimensions = uploadedSnapshot->allocationDimensions();
   entry.textureSnapshot = std::move(uploadedSnapshot);
   entry.uiTextureLifetime = std::move(lifetime);
+  entry.uiDeviceId = CurrentUiTextureDeviceId();
+  entry.uiRendererLifetime = CurrentUiTextureRegistrationLifetime();
   entry.texture = textureId;
   entry.width = bitmap.dimensions.x;
   entry.height = bitmap.dimensions.y;
@@ -714,30 +730,78 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   return ThumbnailTextureView{
       .texture = ToImTextureId(entry.texture),
       .uvBottomRight = entry.uvBottomRight,
+      .contentAccepted = true,
   };
 }
 
-GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnapshot(
-    std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
-    bool alphaMask) {
 #ifdef DONNER_EDITOR_WGPU
-  CachedTextureEntry& entry = thumbnailTextures_[key];
-  if (textureSnapshot == entry.textureSnapshot && entry.texture != 0 &&
-      entry.alphaMask == alphaMask) {
-    return ThumbnailTextureView{
-        .texture = ToImTextureId(entry.texture),
-        .uvBottomRight = entry.uvBottomRight,
-    };
-  }
+bool GlTextureCache::thumbnailUiGenerationMatches(const CachedTextureEntry& entry) const {
+  return entry.uiDeviceId == CurrentUiTextureDeviceId() &&
+         SameLifetimeOwner(entry.uiRendererLifetime, CurrentUiTextureRegistrationLifetime());
+}
 
-  std::shared_ptr<const void> lifetime;
-  const NativeTextureHandle textureId =
-      textureSnapshot != nullptr ? registerSnapshotTexture(*textureSnapshot, &lifetime, alphaMask)
-                                 : 0;
-  if (textureId == 0) {
-    return {};
-  }
+bool GlTextureCache::installedThumbnailMatches(
+    const CachedTextureEntry& entry,
+    const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+    bool alphaMask) const {
+  return entry.texture != 0 && entry.textureSnapshot == textureSnapshot &&
+         entry.alphaMask == alphaMask && thumbnailUiGenerationMatches(entry);
+}
 
+bool GlTextureCache::pendingThumbnailMatches(
+    const CachedTextureEntry::PendingThumbnailRegistration& pending,
+    const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+    bool alphaMask) const {
+  return pending.identitySnapshot() == textureSnapshot &&
+         pending.uiDeviceId == CurrentUiTextureDeviceId() &&
+         SameLifetimeOwner(pending.uiRendererLifetime, CurrentUiTextureRegistrationLifetime()) &&
+         pending.alphaMask == alphaMask;
+}
+
+void GlTextureCache::discardStaleThumbnailRegistration(CachedTextureEntry& entry) {
+  releaseImGuiTexture(entry.texture);
+  entry.uiTextureLifetime.reset();
+  entry.texture = 0;
+  entry.textureSnapshot.reset();
+  entry.uiDeviceId = 0;
+  entry.uiRendererLifetime.reset();
+  entry.width = 0;
+  entry.height = 0;
+  entry.allocatedWidth = 0;
+  entry.allocatedHeight = 0;
+  entry.uvBottomRight = Vector2d(1.0, 1.0);
+}
+
+GlTextureCache::CachedTextureEntry::PendingThumbnailRegistration&
+GlTextureCache::preparePendingThumbnailRegistration(
+    CachedTextureEntry& entry,
+    const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot, bool alphaMask) {
+  const std::uint64_t uiDeviceId = CurrentUiTextureDeviceId();
+  const std::weak_ptr<const void> uiRendererLifetime = CurrentUiTextureRegistrationLifetime();
+  const auto sameUiRenderer = [&](const CachedTextureEntry::PendingThumbnailRegistration& pending) {
+    return SameLifetimeOwner(pending.uiRendererLifetime, uiRendererLifetime);
+  };
+  const std::shared_ptr<const svg::RendererTextureSnapshot> pendingSnapshot =
+      entry.pendingThumbnailRegistration != nullptr
+          ? entry.pendingThumbnailRegistration->identitySnapshot()
+          : nullptr;
+  if (entry.pendingThumbnailRegistration == nullptr || pendingSnapshot != textureSnapshot ||
+      entry.pendingThumbnailRegistration->uiDeviceId != uiDeviceId ||
+      !sameUiRenderer(*entry.pendingThumbnailRegistration) ||
+      entry.pendingThumbnailRegistration->alphaMask != alphaMask) {
+    entry.pendingThumbnailRegistration =
+        std::make_shared<CachedTextureEntry::PendingThumbnailRegistration>();
+    entry.pendingThumbnailRegistration->snapshot = textureSnapshot;
+    entry.pendingThumbnailRegistration->uiDeviceId = uiDeviceId;
+    entry.pendingThumbnailRegistration->uiRendererLifetime = uiRendererLifetime;
+    entry.pendingThumbnailRegistration->alphaMask = alphaMask;
+  }
+  return *entry.pendingThumbnailRegistration;
+}
+
+GlTextureCache::ThumbnailTextureView GlTextureCache::installThumbnailTextureSnapshot(
+    CachedTextureEntry& entry, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
+    bool alphaMask, NativeTextureHandle texture, std::shared_ptr<const void> lifetime) {
   if (entry.texture != 0) {
     RetiredSnapshotBatch retiredSnapshots;
     retiredSnapshots.push_back(RetiredSnapshot{
@@ -750,7 +814,9 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
   }
 
   entry.uiTextureLifetime = std::move(lifetime);
-  entry.texture = textureId;
+  entry.uiDeviceId = CurrentUiTextureDeviceId();
+  entry.uiRendererLifetime = CurrentUiTextureRegistrationLifetime();
+  entry.texture = texture;
   entry.textureSnapshot = std::move(textureSnapshot);
   entry.identity = CompositedTileTextureIdentity{};
   entry.uploadedGeneration = 0;
@@ -760,10 +826,102 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
   entry.allocatedWidth = entry.width;
   entry.allocatedHeight = entry.height;
   entry.uvBottomRight = Vector2d(1.0, 1.0);
+  entry.pendingThumbnailRegistration.reset();
   return ThumbnailTextureView{
       .texture = ToImTextureId(entry.texture),
       .uvBottomRight = entry.uvBottomRight,
+      .contentAccepted = true,
   };
+}
+#endif
+
+bool GlTextureCache::thumbnailTextureSnapshotNeedsRegistration(
+    std::uint64_t key, const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+    bool alphaMask) const {
+#ifdef DONNER_EDITOR_WGPU
+  if (textureSnapshot == nullptr) {
+    return false;
+  }
+  const CachedTextureEntry* entry = thumbnailTextures_.findValue(key);
+  if (entry == nullptr) {
+    return true;
+  }
+  if (installedThumbnailMatches(*entry, textureSnapshot, alphaMask)) {
+    return false;
+  }
+  const auto& pending = entry->pendingThumbnailRegistration;
+  if (pending == nullptr) {
+    return true;
+  }
+  const bool pendingCurrent = pendingThumbnailMatches(*pending, textureSnapshot, alphaMask);
+  return !pendingCurrent || !pending->failed;
+#else
+  (void)key;
+  (void)textureSnapshot;
+  (void)alphaMask;
+  return false;
+#endif
+}
+
+GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnapshot(
+    std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
+    bool alphaMask) {
+#ifdef DONNER_EDITOR_WGPU
+  CachedTextureEntry& entry = thumbnailTextures_[key];
+  if (installedThumbnailMatches(entry, textureSnapshot, alphaMask)) {
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+        .contentAccepted = true,
+    };
+  }
+
+  if (entry.texture != 0 && !thumbnailUiGenerationMatches(entry)) {
+    discardStaleThumbnailRegistration(entry);
+  }
+
+  auto& pending = preparePendingThumbnailRegistration(entry, textureSnapshot, alphaMask);
+  if (pending.failed || textureSnapshot == nullptr) {
+    if (!pending.failed) {
+      pending.fail();
+    }
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+        .registrationFailed = true,
+    };
+  }
+  const UiTextureRegistrationResult registration = TryRegisterUiSnapshotTexture(
+      *textureSnapshot, &pending.backing,
+      alphaMask ? std::optional(UiTextureAlphaMode::AlphaMask) : std::nullopt);
+  if (registration.status == UiTextureRegistrationStatus::Pending) {
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+        .registrationPending = true,
+    };
+  }
+  if (registration.status == UiTextureRegistrationStatus::Refused) {
+    pending.fail();
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+        .registrationFailed = true,
+    };
+  }
+  const NativeTextureHandle textureId = registration.texture;
+  std::shared_ptr<const void> lifetime =
+      retainSnapshotTextureRegistration(textureId, std::move(pending.backing));
+  if (lifetime == nullptr) {
+    pending.fail();
+    return ThumbnailTextureView{
+        .texture = ToImTextureId(entry.texture),
+        .uvBottomRight = entry.uvBottomRight,
+        .registrationFailed = true,
+    };
+  }
+  return installThumbnailTextureSnapshot(entry, std::move(textureSnapshot), alphaMask, textureId,
+                                         std::move(lifetime));
 #else
   (void)key;
   (void)textureSnapshot;
@@ -919,28 +1077,40 @@ GlTextureCache::NativeTextureHandle GlTextureCache::registerSnapshotTexture(
     const svg::RendererTextureSnapshot& snapshot, std::shared_ptr<const void>* lifetime,
     bool alphaMask) {
   UiTextureBacking backing;
-  const NativeTextureHandle handle = RegisterUiSnapshotTexture(
+  const UiTextureRegistrationResult registration = TryRegisterUiSnapshotTexture(
       snapshot, &backing, alphaMask ? std::optional(UiTextureAlphaMode::AlphaMask) : std::nullopt);
+  if (registration.status != UiTextureRegistrationStatus::Accepted) {
+    return 0;
+  }
+  const NativeTextureHandle handle = registration.texture;
+  *lifetime = retainSnapshotTextureRegistration(handle, std::move(backing));
+  return *lifetime != nullptr ? handle : 0;
+}
+
+std::shared_ptr<const void> GlTextureCache::retainSnapshotTextureRegistration(
+    NativeTextureHandle handle, UiTextureBacking backing) {
   auto* renderer = CurrentImGuiRuntimeRenderer();
   if (handle == 0 || renderer == nullptr) {
-    return 0;
+    return nullptr;
   }
   const auto owner = renderer->retirementLifetime();
   auto lease = std::shared_ptr<UiTextureBacking>(
       new UiTextureBacking(std::move(backing)), [handle, renderer, owner](UiTextureBacking* value) {
         if (!owner.expired()) {
           const auto id = UiTextureId::FromImTextureId(handle);
-          if (renderer->registry().retire(id).hasResult() &&
-              CurrentImGuiRuntimeRenderer() == renderer) {
+          bool usedForDraw = false;
+          if (renderer->registry().retire(id, &usedForDraw).hasResult() &&
+              (usedForDraw || CurrentImGuiRuntimeRenderer() == renderer)) {
+            // Retain recorded draws through the captured renderer even after replacement.
+            // An uninstalled renderer has no use for a registration it never drew.
             renderer->retainTextureBackingUntilReleased(id, std::move(value->texture),
                                                         std::move(value->view));
           }
         }
         delete value;
       });
-  *lifetime = lease;
   registeredBackings_[handle] = lease;
-  return handle;
+  return lease;
 }
 
 std::shared_ptr<svg::RendererGeodeTextureSnapshot> GlTextureCache::uploadBitmapToWgpu(

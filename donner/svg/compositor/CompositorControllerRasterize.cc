@@ -1980,8 +1980,15 @@ bool CompositorController::frameTargetRefused() const {
 }
 
 bool CompositorController::canSkipMainCompose(const RenderViewport& viewport) const {
+  // An owning-tiles drag repaints its target inside an ancestor's tile, so no promoted layer
+  // marks a split. Its tiles still present a frame that continues the drag once every paint-order
+  // slot has a payload. A target left in place by a selection of other entities is not held.
+  const bool owningTilesPresentFrame = owningTilesDragHeldThisFrame_ &&
+                                       owningTilesDragTarget_ != entt::null &&
+                                       hasCompleteTileSetForPresentation();
+  const bool tilesPresentFrame = hasSplitStaticLayers() || owningTilesPresentFrame;
   // A slot presented directly after budget strikes has no tile: only the composed frame shows it.
-  return skipMainComposeDuringSplit_ && hasSplitStaticLayers() && mainRendererHasCachedFrame_ &&
+  return skipMainComposeDuringSplit_ && tilesPresentFrame && mainRendererHasCachedFrame_ &&
          !config_.verifyPixelIdentity &&
          !hasBudgetDirectSlot(BitmapDimensionsForViewport(viewport));
 }

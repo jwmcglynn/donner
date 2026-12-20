@@ -71,16 +71,18 @@ async function raceUntil(work, untilMs, now) {
   }
 }
 
+/** @typedef {{ canvasSubmits: number, frames: number }} Activity */
+
 /**
  * Take one screenshot of a quiescent editor canvas.
  *
  * @template T
  * @param {{
  *   hold: () => Promise<{ release: () => Promise<void> }>,
- *   settle: () => Promise<{ canvasSubmits: number, frames: number }>,
- *   activity: () => Promise<{ canvasSubmits: number, frames: number }>,
- * }} probe The canvas owner: hold its completions, wait until the GPU has run every canvas write
- *   (resolving with the activity counters at that point), and read the counters.
+ *   settle: () => Promise<Activity & { before: Activity }>,
+ *   activity: () => Promise<Activity>,
+ * }} probe The canvas owner: hold its completions, sample activity across one GPU queue
+ *   completion, and read the counters after the screenshot.
  * @param {(timeoutMs: number) => Promise<T>} capture Takes one screenshot within `timeoutMs`.
  * @param {{
  *   untilMs: number,
@@ -142,17 +144,14 @@ async function runPass(gate, record, bounds) {
   const { probe, now } = gate;
   record.startedEpochMs = Date.now();
   gate.passes.push(record);
-  let settled;
-  try {
-    settled = await raceUntil(probe.settle(), bounds.settleUntilMs, now);
-  } catch (error) {
-    // Without a hold, canvas writes can keep arriving for longer than the settle waits. The next
-    // attempt holds again, and a failure that is not about new frames recurs there.
-    if (record.held) throw error;
-    record.settleError = String(error);
+  const settled = await raceUntil(probe.settle(), bounds.settleUntilMs, now);
+  if (settled === null) return { outcome: "settle" };
+  record.before = settled.before;
+  // A queue completion only covers writes submitted before the wait began.
+  if (activityChanged(settled.before, settled)) {
+    record.after = settled;
     return { outcome: "activity" };
   }
-  if (settled === null) return { outcome: "settle" };
   record.settled = settled;
   record.settledEpochMs = Date.now();
   const timeoutMs = bounds.captureUntilMs - now();
@@ -175,10 +174,14 @@ async function runPass(gate, record, bounds) {
     return { outcome: "settle" };
   }
   record.after = after;
-  if (after.canvasSubmits !== settled.canvasSubmits || after.frames !== settled.frames) {
+  if (activityChanged(settled, after)) {
     return { outcome: "activity" };
   }
   return { outcome: "accepted", result };
+}
+
+function activityChanged(before, after) {
+  return before.canvasSubmits !== after.canvasSubmits || before.frames !== after.frames;
 }
 
 /** Retake the screenshot without a hold, after a held one outlasted its hold. */
@@ -248,15 +251,15 @@ async function captureUnderHold(gate) {
  * model holds.
  */
 function recordExhaustedHold(gate, passesBeforeHold, heldAtMs) {
-  const held = gate.passes.slice(passesBeforeHold).filter((pass) => pass.settled && pass.after);
+  const held = gate.passes.slice(passesBeforeHold).filter((pass) => pass.before && pass.after);
   const first = held[0];
   const last = held.at(-1);
   gate.passes.push({
     holdExhausted: true,
     heldMs: Math.round(gate.now() - heldAtMs),
-    framesAdmitted: last && first ? last.after.frames - first.settled.frames : null,
+    framesAdmitted: last && first ? last.after.frames - first.before.frames : null,
     canvasSubmitsAdmitted: last && first
-      ? last.after.canvasSubmits - first.settled.canvasSubmits
+      ? last.after.canvasSubmits - first.before.canvasSubmits
       : null,
   });
 }

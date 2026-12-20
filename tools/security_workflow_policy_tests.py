@@ -3699,7 +3699,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                         "          renovate-pr: ${{ needs.gatekeeper.outputs.renovate_pr }}\n"
                         "          download-outputs: minimal\n\n")
         checkout_match = re.search(
-            r"    steps:\n      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
+            r"      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
             r"        with:\n          persist-credentials: false\n\n"
             r"      - name: Record target selection\n",
             files[main],
@@ -4254,6 +4254,22 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn("cache-save: ${{ github.event_name != 'pull_request' && "
                       "github.ref == 'refs/heads/main' }}", setup)
         runner = _job_key(ubsan, "runs-on")
+        self.assertIn(runner, HOSTED_IMAGES)
+        self.assertTrue(runner.startswith("ubuntu-"), runner)
+
+    def test_asan_frees_hosted_disk_before_restoring_its_disk_cache(self):
+        # The ASan build and its restored disk cache filled the hosted runner on four nights.
+        asan = _jobs(self.sanitizers)["asan"]
+        cleanup = _step_body(asan, "Free hosted runner disk")
+        self.assertIn("run: tools/ci/free_runner_disk.sh\n", cleanup)
+        for later in ("Install system dependencies", "Setup Bazel"):
+            self.assertLess(asan.index("- name: Free hosted runner disk"),
+                            asan.index("- name: %s" % later), later)
+        self.assertIn("disk-cache: ", _step_body(asan, "Setup Bazel"))
+        # Both phases leave their free space in the log, also when one ran out.
+        test = _step_body(asan, "Test //donner/... with ASan")
+        self.assertIn('          df -h /\n          exit "$failed"\n', test)
+        runner = _job_key(asan, "runs-on")
         self.assertIn(runner, HOSTED_IMAGES)
         self.assertTrue(runner.startswith("ubuntu-"), runner)
 

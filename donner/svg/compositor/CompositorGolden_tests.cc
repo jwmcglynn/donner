@@ -4918,6 +4918,161 @@ TEST_F(CompositorGoldenTest, SelectionToActiveDragDoesNotAdvanceUnchangedTileGen
   EXPECT_TRUE(sawTargetLayer);
 }
 
+// A drag kept inside its owning tiles is presented from those tiles, so its held frames must not
+// also compose the main frame. The owner's tile must still equal a full redraw on every held
+// frame, and the first frame that composes again must equal a full redraw of the document.
+TEST_F(CompositorGoldenTest, OwningTilesHeldDragSkipsMainComposeAndMatchesFullRender) {
+  constexpr std::string_view kSource = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+  <rect width="200" height="100" fill="white"/>
+  <defs>
+    <mask id="m">
+      <rect x="20" y="10" width="160" height="80" fill="white"/>
+      <circle cx="100" cy="50" r="24" fill="#808080"/>
+    </mask>
+  </defs>
+  <g id="owner" mask="url(#m)">
+    <rect x="30" y="20" width="140" height="60" fill="blue"/>
+    <rect id="target" x="50" y="30" width="30" height="30" fill="red"/>
+    <circle cx="124" cy="50" r="18" fill="lime"/>
+  </g>
+  <rect x="150" y="64" width="40" height="30" fill="orange"/>
+</svg>
+  )svg";
+  const auto ownerPayload = [](CompositorController& compositor, SVGDocument& document,
+                               Vector2d* canvasOffset) {
+    const auto owner = document.querySelector("#owner");
+    EXPECT_TRUE(owner.has_value());
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(owner->unsafeEntityHandle().entity());
+    EXPECT_THAT(layer, testing::NotNull());
+    if (layer == nullptr) {
+      return RendererBitmap{};
+    }
+    *canvasOffset = layer->canvasOffset();
+    return layer->textureSnapshot() != nullptr ? layer->textureSnapshot()->takeSnapshot()
+                                               : layer->bitmap();
+  };
+
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  SVGDocument document = parseDocument(kSource);
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  CompositorController compositor(document, renderer_, config);
+  compositor.setSkipMainComposeDuringSplit(true);
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport_);
+
+  for (const double x : {6.0, 12.0, 18.0}) {
+    SCOPED_TRACE(testing::Message() << "held move to x=" << x);
+    const Transform2d moved = Transform2d::Translate(Vector2d(x, 0.0));
+    target->cast<SVGGraphicsElement>().setTransform(moved);
+    ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::OwningTilesRequired);
+    compositor.renderFrame(viewport_);
+    ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+    EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 0);
+
+    SVGDocument freshDocument = parseDocument(kSource);
+    freshDocument.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(moved);
+    Renderer freshRenderer;
+    CompositorController fresh(freshDocument, freshRenderer, config);
+    fresh.renderFrame(viewport_);
+    Vector2d heldOffset;
+    Vector2d freshOffset;
+    const RendererBitmap held = ownerPayload(compositor, document, &heldOffset);
+    const RendererBitmap reference = ownerPayload(fresh, freshDocument, &freshOffset);
+    EXPECT_THAT(heldOffset, testing::Eq(freshOffset));
+    editor::tests::CompareBitmapToBitmap(
+        held, reference, "owning_tiles_held_owner_x" + std::to_string(static_cast<int>(x)),
+        editor::tests::PixelmatchIdentityParams());
+  }
+
+  // A selection request ends the drag, so the next frame composes the main frame again even
+  // though tile-only presentation is still requested.
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "owning_tiles_drag_after_held_frames");
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
+}
+
+// An active-drag request refused before it is classified (here by a pending style write) is
+// still answered with owning tiles and continues the drag, so the frame may skip the main compose.
+// The tiles it presents must then be current: the owner's tile equals a full redraw of the edited
+// document.
+TEST_F(CompositorGoldenTest, OwningTilesDragWithUnclassifiedPromotionPresentsCurrentTiles) {
+  constexpr std::string_view kSource = R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+  <rect width="200" height="100" fill="white"/>
+  <defs>
+    <mask id="m">
+      <rect x="20" y="10" width="160" height="80" fill="white"/>
+      <circle cx="100" cy="50" r="24" fill="#808080"/>
+    </mask>
+  </defs>
+  <g id="owner" mask="url(#m)">
+    <rect x="30" y="20" width="140" height="60" fill="blue"/>
+    <rect id="target" x="50" y="30" width="30" height="30" fill="red"/>
+    <circle cx="124" cy="50" r="18" fill="lime"/>
+  </g>
+</svg>
+  )svg";
+  const auto ownerPayload = [](CompositorController& compositor, SVGDocument& document) {
+    const auto owner = document.querySelector("#owner");
+    EXPECT_TRUE(owner.has_value());
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(owner->unsafeEntityHandle().entity());
+    EXPECT_THAT(layer, testing::NotNull());
+    if (layer == nullptr) {
+      return RendererBitmap{};
+    }
+    return layer->textureSnapshot() != nullptr ? layer->textureSnapshot()->takeSnapshot()
+                                               : layer->bitmap();
+  };
+  const Transform2d moved = Transform2d::Translate(Vector2d(12.0, 0.0));
+
+  CompositorConfig config;
+  config.deferFirstFrameWarmup = false;
+  SVGDocument document = parseDocument(kSource);
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+  const Entity targetEntity = target->unsafeEntityHandle().entity();
+  CompositorController compositor(document, renderer_, config);
+  compositor.setSkipMainComposeDuringSplit(true);
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport_);
+
+  target->cast<SVGGraphicsElement>().setTransform(moved);
+  target->setAttribute("fill", "green");
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport_);
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+
+  SVGDocument freshDocument = parseDocument(kSource);
+  auto freshTarget = freshDocument.querySelector("#target");
+  ASSERT_TRUE(freshTarget.has_value());
+  freshTarget->cast<SVGGraphicsElement>().setTransform(moved);
+  freshTarget->setAttribute("fill", "green");
+  Renderer freshRenderer;
+  CompositorController fresh(freshDocument, freshRenderer, config);
+  fresh.renderFrame(viewport_);
+  editor::tests::CompareBitmapToBitmap(
+      ownerPayload(compositor, document), ownerPayload(fresh, freshDocument),
+      "owning_tiles_unclassified_promotion_owner", editor::tests::PixelmatchIdentityParams());
+
+  compositor.setSkipMainComposeDuringSplit(false);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "owning_tiles_unclassified_promotion_frame");
+}
+
 // A drag-release `SetTransformCommand` mutation must NOT trigger a full
 // `prepareDocumentForRendering` rebuild - that tears down every RIC and
 // every `ComputedShadowTreeComponent`, then recomputes styles / paint /
