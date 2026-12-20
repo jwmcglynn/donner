@@ -567,6 +567,85 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRender
   }
 }
 
+// An SVG document drawn through `<image>` or an external `<use>` does not paint its own root
+// background yet (#3189), while the outer document's root background still paints. Each case is
+// compared with the same host whose embedded document has no background.
+TEST_F(RendererRegressionTests, EmbeddedSvgRootBackgroundIsNotPainted) {
+  class EmbeddedSvgLoader final : public ResourceLoaderInterface {
+  public:
+    explicit EmbeddedSvgLoader(std::string svg) : bytes_(svg.begin(), svg.end()) {}
+
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      if (url != "embedded.svg") {
+        return ResourceLoaderError::NotFound;
+      }
+      return bytes_;
+    }
+
+  private:
+    std::vector<uint8_t> bytes_;
+  };
+
+  const auto embeddedSvg = [](std::string_view viewBox, bool withBackground) {
+    return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="100")svg") +
+           R"svg( height="100" viewBox=")svg" + std::string(viewBox) + "\"" +
+           (withBackground ? R"svg( style="background-color: red")svg" : "") +
+           R"svg(><rect x="100" y="100" width="10" height="10" fill="green"/></svg>)svg";
+  };
+  const auto dataUrl = [](std::string_view source) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    std::string result = "data:image/svg+xml,";
+    for (const unsigned char value : source) {
+      result += '%';
+      result += kHex[value >> 4];
+      result += kHex[value & 15];
+    }
+    return result;
+  };
+  const auto render = [&](std::string_view viewBox, bool image, bool withBackground) {
+    const std::string embedded = embeddedSvg(viewBox, withBackground);
+    const std::string reference =
+        image ? R"svg(<image width="32" height="32" href=")svg" + dataUrl(embedded) + R"svg("/>)svg"
+              : std::string(R"svg(<use href="embedded.svg#root"/>)svg");
+    const std::string hostSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg"
+        R"svg( style="background-color: blue">)svg" +
+        reference + "</svg>";
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<EmbeddedSvgLoader>(embedded);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_FALSE(parsed.hasError()) << parsed.error();
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    const char* viewBox;
+    bool image;
+  };
+  for (const Case& testCase : {
+           Case{"image", "0 0 100 100", true},
+           Case{"image_offset_view_box", "100 100 100 100", true},
+           Case{"external_use", "0 0 100 100", false},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap bitmap = render(testCase.viewBox, testCase.image, true);
+    // (20, 20) is inside the embedded document's area and outside its green artwork, so only the
+    // outer document's blue background reaches it.
+    EXPECT_THAT(PixelAt(bitmap, 20, 20), testing::ElementsAre(0, 0, 255, 255));
+    EXPECT_THAT(PixelAt(bitmap, 60, 60), testing::ElementsAre(0, 0, 255, 255));
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, render(testCase.viewBox, testCase.image, false),
+        std::string("embedded_svg_root_background_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Only the `background-color` longhand paints the canvas; the `background` shorthand is not
 // supported, so a document that uses it renders no canvas background.
 TEST_F(RendererRegressionTests, BackgroundShorthandDoesNotPaint) {
