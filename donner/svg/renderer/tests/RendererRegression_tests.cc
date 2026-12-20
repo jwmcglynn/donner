@@ -497,11 +497,10 @@ TEST_F(RendererRegressionTests, RootBackgroundColorIsBoundedByTheRootFilterRegio
   EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
 }
 
-// A root whose conditional processing attributes evaluate to false, or whose width is zero, is not
-// rendered, like a root with `display: none`, so it generates no box and propagates no canvas
-// background. A root with
-// `visibility: hidden` keeps its box, so its background still paints the canvas while its hidden
-// content does not.
+// A root whose conditional processing attributes evaluate to false is not rendered, like a root
+// with `display: none`, so it generates no box and propagates no canvas background. Donner does not
+// render a zero-size root either, so it paints no background. A root with `visibility: hidden`
+// keeps its box, so its background still paints the canvas while its hidden content does not.
 TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRendered) {
   struct Case {
     const char* name;

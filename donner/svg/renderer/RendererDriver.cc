@@ -1455,6 +1455,8 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
     return std::nullopt;
   }
   const auto& properties = *style->properties();
+  // A root with `display: none` has no rendering instance and never reaches here; the check is
+  // kept so the function stays correct on its own.
   if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
     return std::nullopt;
   }
@@ -3353,8 +3355,8 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
     // No rendered entities means the root itself is not rendered (`display: none`, a false
-    // conditional processing attribute, or a zero width or height), so it has no box and no
-    // canvas background to paint.
+    // conditional processing attribute, or a zero width or height, which Donner does not render),
+    // so there is no canvas background to paint.
     renderer_.endFrame();
     fontRenderScope.finish();
   } else {
