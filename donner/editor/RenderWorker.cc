@@ -402,6 +402,16 @@ bool CanSkipPreviewMainCompose(bool hasPreview, bool promotionComplete, bool has
          !overviewInfillOnly;
 }
 
+/// Whether tiles present every desired entity: a promoted layer covers each, or the one entity is
+/// dragged inside its owning tiles, which has no layer to cover it.
+bool TilesCoverDesiredEntities(const svg::compositor::CompositorController& compositor,
+                               const std::vector<Entity>& interactionLayerRoots,
+                               const std::vector<Entity>& desiredEntities) {
+  return desiredEntities.empty() ||
+         compositor.interactionLayersCover(interactionLayerRoots, desiredEntities) ||
+         compositor.owningTilesDragCovers(desiredEntities);
+}
+
 bool CanPublishCompositorTiles(const svg::compositor::CompositorController* compositor) {
   // An earlier tile can succeed before a later allocation fails. Keep the prior presentation
   // until every nonempty paint-order slot has a tile payload from the current raster.
@@ -2123,14 +2133,12 @@ void RenderWorker::syncPromotionsForRequest(const RenderRequest& request,
       compositor_->markPromotedLayerDirty(entity);
     }
   }
-  const bool desiredPromotionIncomplete =
-      !desiredEntities.empty() &&
-      !compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
   compositor_->setTightBoundedSegmentsEnabled(
       tightBoundedSegments_.load(std::memory_order_acquire));
   compositor_->setSkipMainComposeDuringSplit(CanSkipPreviewMainCompose(
-      request.dragPreview.has_value(), !desiredPromotionIncomplete, !desiredEntities.empty(),
-      request.captureCpuSnapshot, request.overviewInfillOnly));
+      request.dragPreview.has_value(),
+      TilesCoverDesiredEntities(*compositor_, compositorEntities_, desiredEntities),
+      !desiredEntities.empty(), request.captureCpuSnapshot, request.overviewInfillOnly));
 }
 
 bool RenderWorker::executeRenderPass(
