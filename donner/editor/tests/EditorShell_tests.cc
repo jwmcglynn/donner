@@ -11547,6 +11547,15 @@ TEST(EditorShellTest, CompletedPreviewHoldsAdmissionUntilItsCardRegisters) {
   EXPECT_THAT(worker.sampleThumbnailRenderStats(),
               testing::Field("requested", &SampleThumbnailRenderStats::requested, 1u))
       << "a finished preview must reach its card before the next preview is submitted";
+
+  // Once frames register the card and its presentation completes, the next preview is admitted.
+  const bool admittedNext = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return worker.sampleThumbnailRenderStats().requested >= 2u;
+  });
+  EXPECT_THAT(admittedNext, testing::IsTrue())
+      << "stats=" << testing::PrintToString(worker.sampleThumbnailRenderStats());
 }
 
 TEST(EditorShellTest, InputFramesLeaveActiveSamplePreviewRunning) {
