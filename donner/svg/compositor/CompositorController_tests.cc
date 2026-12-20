@@ -817,8 +817,8 @@ TEST_F(CompositorControllerTest, OwningTilesDragComposesWhenItsTileSetIsIncomple
   ASSERT_THAT(target, testing::Optional(testing::_));
   *failSnapshots = true;
   target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(8.0, 0.0)));
-  ASSERT_EQ(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
-                                     InteractionHint::ActiveDrag),
+  const Entity entity = target->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(entity, InteractionHint::ActiveDrag),
             CompositorController::PromoteResult::OwningTilesRequired);
   compositor.renderFrame(viewport);
   ASSERT_FALSE(compositor.hasCompleteTileSetForPresentation());
