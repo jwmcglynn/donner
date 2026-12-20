@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <ostream>
 #include <string>
 #include <utility>
 
@@ -13,6 +14,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGTSpanElement.h"
@@ -1190,6 +1192,67 @@ TEST(SVGParser, NestedElementsConsumeTextChunksButNotDescriptiveChunks) {
         EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
       }
     }
+  }
+}
+
+namespace {
+
+/// Per-element lookup probes in the parser's per-element tables, after parsing \p elementCount
+/// sibling elements.
+struct ParseLookupProbes {
+  double payloadReservationsPerElement = 0;  //!< ParsedPayloadResourceBudget lookups.
+  double namespaceScopesPerElement = 0;      //!< XMLNamespaceContext scope cache lookups.
+};
+
+std::ostream& operator<<(std::ostream& os, const ParseLookupProbes& probes) {
+  return os << "{payloadReservationsPerElement=" << probes.payloadReservationsPerElement
+            << ", namespaceScopesPerElement=" << probes.namespaceScopesPerElement << "}";
+}
+
+ParseLookupProbes CountParseLookupProbes(int elementCount) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">)";
+  for (int i = 0; i < elementCount; ++i) {
+    source += R"(<rect width="1" height="1" fill="red"/>)";
+  }
+  source += "</svg>";
+
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(result, NoParseError());
+  if (result.hasError()) {
+    return {};
+  }
+  const Registry& registry = result.result().registry();
+  const double elements = static_cast<double>(elementCount);
+  return {
+      .payloadReservationsPerElement =
+          static_cast<double>(registry.ctx()
+                                  .get<components::ParsedPayloadResourceBudget>()
+                                  .lookupProbesForTesting()) /
+          elements,
+      .namespaceScopesPerElement =
+          static_cast<double>(registry.ctx()
+                                  .get<xml::components::XMLNamespaceContext>()
+                                  .scopeCacheProbesForTesting()) /
+          elements,
+  };
+}
+
+}  // namespace
+
+// Each element owns one entry in these tables, so a lookup that scans them makes parsing
+// quadratic. Quadrupling the document must not raise the per-element lookup cost.
+TEST(SVGParser, PerElementTableLookupsDoNotGrowWithTheDocument) {
+  constexpr double kMaximumProbesPerElement = 8;
+  for (const int elementCount : {500, 2000}) {
+    SCOPED_TRACE(testing::Message() << elementCount << " elements");
+    EXPECT_THAT(CountParseLookupProbes(elementCount),
+                AllOf(testing::Field("payloadReservationsPerElement",
+                                     &ParseLookupProbes::payloadReservationsPerElement,
+                                     testing::Le(kMaximumProbesPerElement)),
+                      testing::Field("namespaceScopesPerElement",
+                                     &ParseLookupProbes::namespaceScopesPerElement,
+                                     testing::Le(kMaximumProbesPerElement))));
   }
 }
 

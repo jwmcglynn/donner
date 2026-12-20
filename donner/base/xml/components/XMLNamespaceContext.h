@@ -152,6 +152,10 @@ public:
     return scopeResolutionCount_;
   }
 
+  /// Cached-scope entries examined by scope cache lookups so far, so a test can check that the
+  /// lookup cost per element does not grow with the document.
+  [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const { return scopeCacheProbes_; }
+
   /// Number of unique prefix bindings retained by cached scope maps.
   [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const { return cachedScopeBindings_; }
 
@@ -235,8 +239,8 @@ private:
 
     Entity current = entity;
     while (current != entt::null) {
-      if (const auto* it = scopeCache_.find(current); it != scopeCache_.end()) {
-        nearestCached = &it->second;
+      if (const auto* cachedScope = findCachedScope(current)) {
+        nearestCached = cachedScope;
         break;
       }
 
@@ -264,8 +268,17 @@ private:
       ++scopeResolutionCount_;
     }
 
-    const auto* cached = scopeCache_.find(entity);
-    return cached != scopeCache_.end() ? cached->second : EmptyScope();
+    const auto* cached = findCachedScope(entity);
+    return cached != nullptr ? *cached : EmptyScope();
+  }
+
+  /// The cached scope for \p entity, or null if none is cached.
+  const std::shared_ptr<const ScopeMap>* findCachedScope(Entity entity) const {
+    const auto* it = scopeCache_.find(entity);
+    scopeCacheProbes_ += it != scopeCache_.end()
+                             ? static_cast<std::uint64_t>(it - scopeCache_.begin()) + 1
+                             : scopeCache_.size();
+    return it != scopeCache_.end() ? &it->second : nullptr;
   }
 
   /**
@@ -394,6 +407,9 @@ private:
 
   /// Counts entities whose scope was computed rather than read from \ref scopeCache_.
   mutable std::uint64_t scopeResolutionCount_ = 0;
+
+  /// Counts cached-scope entries examined by \ref findCachedScope.
+  mutable std::uint64_t scopeCacheProbes_ = 0;
 };
 
 }  // namespace donner::xml::components

@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 
@@ -79,7 +80,7 @@ public:
     if (index >= reservations_.size()) {
       return false;
     }
-    const std::size_t previous = reservations_[index].valueOr(entity, 0);
+    const std::size_t previous = reservedBytes(reservations_[index], entity);
     if (previous > stats_.retainedBytes) {
       return false;
     }
@@ -105,7 +106,7 @@ public:
 
     const std::size_t index = static_cast<std::size_t>(category);
     auto& categoryReservations = reservations_[index];
-    const std::size_t previous = categoryReservations.valueOr(entity, 0);
+    const std::size_t previous = reservedBytes(categoryReservations, entity);
     if (bytes > previous) {
       const std::size_t additional = bytes - previous;
       if (family_ &&
@@ -175,6 +176,10 @@ public:
 
   /// Current category accounting and cumulative rejection state.
   const SecurityStats& securityStats() const { return stats_; }
+
+  /// Reservation entries examined by reservation lookups so far, so a test can check that the
+  /// lookup cost per element does not grow with the document.
+  [[nodiscard]] std::uint64_t lookupProbesForTesting() const { return lookupProbes_; }
 
   /// Estimate dynamic representation bytes retained by parsed SVG attributes.
   static std::optional<std::size_t> estimateAttributeBytes(std::size_t sourceBytes,
@@ -259,6 +264,16 @@ public:
   }
 
 private:
+  using Reservations = VectorMap<Entity, std::size_t>;
+
+  std::size_t reservedBytes(const Reservations& reservations, Entity entity) const {
+    const auto* it = reservations.find(entity);
+    lookupProbes_ += it != reservations.end()
+                         ? static_cast<std::uint64_t>(it - reservations.begin()) + 1
+                         : reservations.size();
+    return it != reservations.end() ? it->second : 0;
+  }
+
   std::size_t& categoryBytes(Category category) {
     switch (category) {
       case Category::Attribute: return stats_.attributeBytes;
@@ -271,7 +286,8 @@ private:
   Limits limits_;
   SecurityStats stats_;
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
-  std::array<VectorMap<Entity, std::size_t>, 3> reservations_;
+  std::array<Reservations, 3> reservations_;
+  mutable std::uint64_t lookupProbes_ = 0;
 };
 
 }  // namespace donner::svg::components
