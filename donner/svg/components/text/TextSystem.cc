@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
-#include "donner/base/VectorSet.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
@@ -688,24 +687,38 @@ Entity TextParent(Registry& registry, Entity entity) {
   return tree ? tree->parent() : entt::null;
 }
 
+size_t TextDepth(Registry& registry, Entity entity, size_t& steps) {
+  size_t depth = 0;
+  for (; entity != entt::null; entity = TextParent(registry, entity)) {
+    ++depth;
+    ++steps;
+  }
+  return depth;
+}
+
+/// White-space policy of the nearest common ancestor of \p first and \p second, found by lifting
+/// the deeper entity to the other's depth and then stepping both up together.
 WhiteSpace CommonAncestorWhiteSpace(Registry& registry, Entity first, Entity second,
                                     size_t& steps) {
-  VectorSet<Entity> ancestors;
-  for (Entity entity = first; entity != entt::null; entity = TextParent(registry, entity)) {
-    // `VectorSet` searches its storage linearly before inserting.
-    steps += ancestors.size() + 1;
-    ancestors.insert(entity);
+  size_t firstDepth = TextDepth(registry, first, steps);
+  size_t secondDepth = TextDepth(registry, second, steps);
+  for (; firstDepth > secondDepth; --firstDepth, ++steps) {
+    first = TextParent(registry, first);
   }
-  for (Entity entity = second; entity != entt::null; entity = TextParent(registry, entity)) {
-    steps += ancestors.size();
-    if (ancestors.contains(entity)) {
-      const auto* style = registry.try_get<ComputedStyleComponent>(entity);
-      return style && style->properties()
-                 ? style->properties()->whiteSpace.getOr(WhiteSpace::Normal)
-                 : WhiteSpace::Normal;
-    }
+  for (; secondDepth > firstDepth; --secondDepth, ++steps) {
+    second = TextParent(registry, second);
   }
-  return WhiteSpace::Normal;
+  while (first != second) {
+    first = TextParent(registry, first);
+    second = TextParent(registry, second);
+    ++steps;
+  }
+  if (first == entt::null) {
+    return WhiteSpace::Normal;
+  }
+  const auto* style = registry.try_get<ComputedStyleComponent>(first);
+  return style && style->properties() ? style->properties()->whiteSpace.getOr(WhiteSpace::Normal)
+                                      : WhiteSpace::Normal;
 }
 
 void ResolveSpanWhitespaceBoundaries(Registry& registry, ComputedTextComponent& text) {
