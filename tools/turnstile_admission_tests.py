@@ -392,19 +392,46 @@ class RunClassTests(unittest.TestCase):
                                  admission.run_class(payload, _TURNSTILE_JOB))
 
 
+def _attempt_time(attempt, seconds=0):
+    """An Actions API time `seconds` into workflow attempt `attempt`; attempts are an hour apart."""
+    return "2026-01-01T%02d:%02d:%02dZ" % (attempt, seconds // 60, seconds % 60)
+
+
+def _attempt_started(attempt):
+    return datetime(2026, 1, 1, attempt, tzinfo=timezone.utc).timestamp()
+
+
 class AttemptAdmissionTests(unittest.TestCase):
     """A rerun inherits only admission proved by its own workflow attempt."""
 
     @staticmethod
-    def _payload(attempt, cls="light", *, total_count=1):
+    def _job(attempt, cls="light", *, ran=None):
+        """The turnstile job listed under `attempt`, recording the wait attempt `ran` performed.
+
+        A rerun that does not wait again lists the earlier wait under the new attempt: a record
+        created when the rerun began, with the earlier execution's times.
+        """
+        ran = attempt if ran is None else ran
         turnstile = _turnstile("completed", cls, "completed")
-        turnstile.update({"conclusion": "success", "run_attempt": attempt})
+        turnstile.update({"conclusion": "success", "run_attempt": attempt,
+                          "created_at": _attempt_time(attempt, 205 if ran == attempt else 11),
+                          "started_at": _attempt_time(ran, 207),
+                          "completed_at": _attempt_time(ran, 235)})
         turnstile["steps"][-1]["conclusion"] = "success"
-        return {"total_count": total_count, "jobs": [turnstile]}
+        return turnstile
+
+    @classmethod
+    def _payload(cls, attempt, demand="light", *, total_count=1, ran=None):
+        return {"total_count": total_count, "jobs": [cls._job(attempt, demand, ran=ran)]}
+
+    @staticmethod
+    def _class(payload, attempt):
+        return admission.attempt_admission_class(payload, _TURNSTILE_JOB, attempt,
+                                                 _attempt_started(attempt))
 
     def test_same_attempt_success_with_matching_class_is_admitted(self):
         self.assertTrue(admission.attempt_admitted(
-            self._payload(2), _TURNSTILE_JOB, 2, admission.LIGHT))
+            self._payload(2), _TURNSTILE_JOB, 2, admission.LIGHT, _attempt_started(2)))
 
     def test_inherited_or_mismatched_admission_is_not_current(self):
         cases = (
@@ -415,7 +442,43 @@ class AttemptAdmissionTests(unittest.TestCase):
         for payload, attempt, cls in cases:
             with self.subTest(payload=payload, attempt=attempt, cls=cls):
                 self.assertFalse(admission.attempt_admitted(
-                    payload, _TURNSTILE_JOB, attempt, cls))
+                    payload, _TURNSTILE_JOB, attempt, cls, _attempt_started(attempt)))
+
+    def test_wait_carried_into_a_rerun_attempt_is_not_current(self):
+        for ran in (1, 2):
+            with self.subTest(ran=ran):
+                payload = self._payload(3, "heavy", ran=ran)
+                self.assertIsNone(self._class(payload, 3))
+                self.assertEqual(admission.HEAVY, admission.inherited_admission_class(
+                    payload, _TURNSTILE_JOB, 3))
+        self.assertEqual(admission.HEAVY, self._class(self._payload(3, "heavy"), 3))
+
+    def test_current_admission_needs_every_time_to_place_the_wait_in_the_attempt(self):
+        started = _attempt_started(2)
+        changes = (
+            # Each signal alone: the wait predates the attempt, or the record postdates the wait.
+            {"created_at": _attempt_time(1, 205), "started_at": _attempt_time(1, 207),
+             "completed_at": _attempt_time(1, 235)},
+            {"created_at": _attempt_time(2, 208)},
+            {"completed_at": _attempt_time(2, 206)},
+            {"created_at": None}, {"started_at": None}, {"completed_at": None},
+            {"started_at": "2026-01-01 02:03:27"}, {"created_at": 1767232800},
+        )
+        for change in changes:
+            with self.subTest(change=change):
+                payload = self._payload(2)
+                payload["jobs"][0].update(change)
+                self.assertIsNone(admission.attempt_admission_class(
+                    payload, _TURNSTILE_JOB, 2, started))
+        for unknown in (None, "", "2026-01-01T02:00:00Z", True):
+            with self.subTest(attempt_started=unknown):
+                self.assertIsNone(admission.attempt_admission_class(
+                    self._payload(2), _TURNSTILE_JOB, 2, unknown))
+        # A wait that starts in the second the attempt does still belongs to it.
+        payload = self._payload(2)
+        payload["jobs"][0].update(created_at=_attempt_time(2), started_at=_attempt_time(2))
+        self.assertEqual(admission.LIGHT, admission.attempt_admission_class(
+            payload, _TURNSTILE_JOB, 2, started))
 
     def test_missing_duplicate_or_incomplete_metadata_fails_closed(self):
         duplicate = self._payload(2)
@@ -432,27 +495,27 @@ class AttemptAdmissionTests(unittest.TestCase):
         for payload in cases:
             with self.subTest(payload=payload):
                 self.assertFalse(admission.attempt_admitted(
-                    payload, _TURNSTILE_JOB, 2, admission.LIGHT))
+                    payload, _TURNSTILE_JOB, 2, admission.LIGHT, _attempt_started(2)))
+                self.assertIsNone(admission.inherited_admission_class(
+                    payload, _TURNSTILE_JOB, 3))
 
     def test_skipped_or_failed_wait_step_cannot_authorize_the_attempt(self):
         for conclusion in ("skipped", "failure", "cancelled", None):
             with self.subTest(conclusion=conclusion):
                 payload = self._payload(2)
                 payload["jobs"][0]["steps"][-1]["conclusion"] = conclusion
-                self.assertIsNone(admission.attempt_admission_class(
-                    payload, _TURNSTILE_JOB, 2))
+                self.assertIsNone(self._class(payload, 2))
 
         for name in ("Wait (RE admission class: medium)",
                      "Wait (RE admission class: ${{ steps.classify.outputs.class }})"):
             with self.subTest(name=name):
                 payload = self._payload(2)
                 payload["jobs"][0]["steps"][-1]["name"] = name
-                self.assertIsNone(admission.attempt_admission_class(
-                    payload, _TURNSTILE_JOB, 2))
+                self.assertIsNone(self._class(payload, 2))
 
     def test_targeted_rerun_inherits_only_the_latest_exact_successful_wait(self):
-        first = self._payload(1, "heavy")["jobs"][0]
-        skipped = self._payload(2, "light")["jobs"][0]
+        first = self._job(1, "heavy")
+        skipped = self._job(2, "light")
         skipped["steps"][-1]["conclusion"] = "skipped"
         payload = {"total_count": 2, "jobs": [first, skipped]}
         self.assertIsNone(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3))
@@ -461,6 +524,22 @@ class AttemptAdmissionTests(unittest.TestCase):
         self.assertEqual(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3),
                          admission.HEAVY)
         payload["jobs"][0]["steps"][-1]["conclusion"] = "failure"
+        self.assertIsNone(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3))
+
+    def test_targeted_rerun_reads_its_own_carried_wait_before_an_earlier_attempt(self):
+        # Attempt 2 reran everything as a light run; attempt 3 reran only the pool job.
+        jobs = [self._job(1, "heavy"), self._job(2, "light"), self._job(3, "light", ran=2)]
+        payload = {"total_count": 3, "jobs": jobs}
+        self.assertEqual(admission.LIGHT, admission.inherited_admission_class(
+            payload, _TURNSTILE_JOB, 3))
+        # Until the listing shows the carried record, the latest earlier attempt answers.
+        earlier = {"total_count": 2, "jobs": jobs[:2]}
+        self.assertEqual(admission.LIGHT, admission.inherited_admission_class(
+            earlier, _TURNSTILE_JOB, 3))
+        # A record of a later attempt is never read.
+        self.assertEqual(admission.HEAVY, admission.inherited_admission_class(
+            payload, _TURNSTILE_JOB, 1))
+        jobs[2]["steps"][-1]["conclusion"] = "failure"
         self.assertIsNone(admission.inherited_admission_class(payload, _TURNSTILE_JOB, 3))
 
 

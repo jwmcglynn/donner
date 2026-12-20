@@ -3699,7 +3699,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                         "          renovate-pr: ${{ needs.gatekeeper.outputs.renovate_pr }}\n"
                         "          download-outputs: minimal\n\n")
         checkout_match = re.search(
-            r"    steps:\n      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
+            r"      - name: Checkout\n        uses: actions/checkout@[0-9a-f]{40} # v[0-9.]+\n"
             r"        with:\n          persist-credentials: false\n\n"
             r"      - name: Record target selection\n",
             files[main],

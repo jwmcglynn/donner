@@ -14,7 +14,8 @@ For targets that need their NOTICE to follow the actual dependency graph,
 `donner_notice_file_auto` walks the target's `deps` graph with a lightweight
 aspect, collects normalized dependency keys (external repo names plus local
 `//third_party/...` package names), and selects matching `license()` rules
-from a provided catalog.
+from a provided catalog. Its `required_licenses` are added unconditionally, for
+runtime libraries a toolchain links in without any dependency edge.
 
 `donner_closure_notice_file` is the strict form for a shipped product. It walks
 the product's configured closure (dependencies, headers, sources, embedded
@@ -194,6 +195,13 @@ def _donner_notice_file_auto_impl(ctx):
                 seen[label] = True
                 selected.append(target)
 
+    # The toolchain links these in without a `deps` edge, so no dependency key can select them.
+    for target in ctx.attr.required_licenses:
+        label = str(target[LicenseInfo].label)
+        if label not in seen:
+            seen[label] = True
+            selected.append(target)
+
     return _write_notice_outputs(ctx, ctx.attr.variant, selected)
 
 donner_notice_file = rule(
@@ -237,6 +245,12 @@ donner_notice_file_auto = rule(
             doc = "Catalog of license() targets that may match the inspected dependency graph.",
             providers = [LicenseInfo],
             mandatory = True,
+        ),
+        "required_licenses": attr.label_list(
+            doc = ("license() targets that the notice always carries, for components the " +
+                   "toolchain links into the product without a dependency edge (a statically " +
+                   "linked language runtime, for example)."),
+            providers = [LicenseInfo],
         ),
         "_render": attr.label(
             default = "//tools:render_notice",

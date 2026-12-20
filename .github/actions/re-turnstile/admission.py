@@ -147,13 +147,18 @@ def pool_state(jobs_payload, pool, upstream=(), now=None, grace_seconds=0.0):
     return CLEAR
 
 
-def _completed_at(job):
-    """A job's completion time in epoch seconds, or None when it is missing or malformed."""
+def api_time(value):
+    """An Actions API time in epoch seconds, or None when it is missing or malformed."""
     try:
-        moment = datetime.strptime(job.get("completed_at") or "", "%Y-%m-%dT%H:%M:%SZ")
+        moment = datetime.strptime(value or "", "%Y-%m-%dT%H:%M:%SZ")
     except (TypeError, ValueError):
         return None
     return moment.replace(tzinfo=timezone.utc).timestamp()
+
+
+def _completed_at(job):
+    """A job's completion time in epoch seconds, or None when it is missing or malformed."""
+    return api_time(job.get("completed_at"))
 
 
 def upstream_state(jobs_payload, upstream, now, grace_seconds):
@@ -406,12 +411,29 @@ def complete_attempt_jobs(jobs_payload):
     return isinstance(jobs, list) and isinstance(total, int) and total == len(jobs)
 
 
-def attempt_admission_class(jobs_payload, turnstile_job, attempt):
-    """Demand class admitted by the exact successful wait step of one workflow attempt.
+def ran_in_attempt(job, attempt_started):
+    """Whether a job record is an execution of its own attempt, not one carried into it.
 
-    A targeted job rerun inherits successful prerequisites from an older attempt. Those jobs stay
-    in the `filter=all` Actions listing, so an unqualified success is not current authorization.
-    Missing, duplicate, incomplete, skipped, or failed metadata returns no class.
+    A rerun lists every job it does not run again as a new record of the new attempt: a new id
+    and the new run_attempt, with the steps, conclusion, start and completion times of the
+    earlier execution. Only the record's creation time is new. So `run_attempt` alone cannot tell
+    a wait that admitted this attempt from one that an earlier attempt performed. A record proves
+    an execution of its attempt only when it started no earlier than the attempt did
+    (`attempt_started`, epoch seconds) and was created before it started. Missing or malformed
+    times prove nothing.
+    """
+    created, started, completed = (api_time(job.get(key))
+                                   for key in ("created_at", "started_at", "completed_at"))
+    if type(attempt_started) not in (int, float) or None in (created, started, completed):
+        return False
+    return attempt_started <= started and created <= started <= completed
+
+
+def _attempt_wait(jobs_payload, turnstile_job, attempt):
+    """(job, class) of the one successful wait listed under an attempt, or None.
+
+    The record may be an execution of that attempt or one carried into it (see ran_in_attempt).
+    Missing, duplicate, incomplete, skipped, or failed metadata returns None.
     """
     if not complete_attempt_jobs(jobs_payload):
         return None
@@ -430,25 +452,47 @@ def attempt_admission_class(jobs_payload, turnstile_job, attempt):
     marker = markers[0]
     if marker.get("status") != "completed" or marker.get("conclusion") != "success":
         return None
-    return _exact_marker_class(markers)
+    cls = _exact_marker_class(markers)
+    return None if cls is None else (job, cls)
 
 
-def attempt_admitted(jobs_payload, turnstile_job, attempt, expected_class):
+def attempt_admission_class(jobs_payload, turnstile_job, attempt, attempt_started):
+    """Demand class admitted by a successful wait that one workflow attempt itself performed.
+
+    A targeted job rerun inherits successful prerequisites from an older attempt. Those jobs stay
+    in the `filter=all` Actions listing under the older attempt and are listed again under the
+    new one, so a success is current authorization only when its record ran in this attempt
+    (see ran_in_attempt). Anything else returns no class.
+    """
+    found = _attempt_wait(jobs_payload, turnstile_job, attempt)
+    if found is None or not ran_in_attempt(found[0], attempt_started):
+        return None
+    return found[1]
+
+
+def attempt_admitted(jobs_payload, turnstile_job, attempt, expected_class, attempt_started):
     """Whether this exact attempt admitted `expected_class`."""
-    return attempt_admission_class(jobs_payload, turnstile_job, attempt) == expected_class
+    return attempt_admission_class(jobs_payload, turnstile_job, attempt,
+                                   attempt_started) == expected_class
 
 
 def inherited_admission_class(jobs_payload, turnstile_job, attempt):
-    """Most recent exact successful turnstile class before a targeted rerun attempt."""
+    """Demand class of the successful wait that a targeted rerun attempt inherited.
+
+    Read from the most recent attempt, up to and including this one, that lists the turnstile
+    job: this attempt's carried record once the listing shows it, otherwise the latest earlier
+    attempt. Only that one attempt is read, so a later skipped or failed wait is never passed
+    over in favor of an older success.
+    """
     if not complete_attempt_jobs(jobs_payload):
         return None
     attempts = sorted({job.get("run_attempt") for job in jobs_payload.get("jobs") or []
                        if isinstance(job, dict)
                        and is_pool_job(job.get("name"), [turnstile_job])
                        and type(job.get("run_attempt")) is int
-                       and 0 < job["run_attempt"] < attempt}, reverse=True)
-    return (attempt_admission_class(jobs_payload, turnstile_job, attempts[0])
-            if attempts else None)
+                       and 0 < job["run_attempt"] <= attempt}, reverse=True)
+    found = _attempt_wait(jobs_payload, turnstile_job, attempts[0]) if attempts else None
+    return None if found is None else found[1]
 
 
 def _rank(run_id, priority):

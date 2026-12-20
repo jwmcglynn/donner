@@ -57,6 +57,46 @@ def editor_wasm_geode_transitioned_target(name, **kwargs):
     )
     _editor_wasm_geode_transitioned_target(name = name, **kwargs)
 
+_WASM_PLATFORM_OPTIONS = {
+    "//command_line_option:compiler": "emscripten",
+    "//command_line_option:cpu": "wasm",
+    "//command_line_option:custom_malloc": "@emsdk//emscripten_toolchain:malloc",
+    "//command_line_option:dynamic_mode": "off",
+    "//command_line_option:platforms": ["@emsdk//:platform_wasm"],
+}
+
+def _editor_wasm_package_transition_impl(settings, _attr):
+    options = wasm_profile_options(settings, "editor-wasm")
+    options.update(_WASM_PLATFORM_OPTIONS)
+    return options
+
+# The package's profile on the Emscripten platform, which `wasm_cc_binary` otherwise selects only
+# for the linked module. Raw because compile sharing applies to native platforms only;
+# build_defs/check_variant_transitions.py lists it as reviewed.
+_editor_wasm_package_transition = transition(
+    implementation = _editor_wasm_package_transition_impl,
+    inputs = WASM_OPTION_INPUTS,
+    outputs = WASM_OPTION_OUTPUTS + _WASM_PLATFORM_OPTIONS.keys(),
+)
+
+_editor_wasm_package_files = rule(
+    implementation = _editor_wasm_geode_transitioned_target_impl,
+    attrs = {
+        "dep": attr.label(cfg = _editor_wasm_package_transition, mandatory = True),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+    doc = ("Provides a dependency's files built with the editor package's profile on the " +
+           "Emscripten platform, for targets that exist only there."),
+)
+
+def editor_wasm_package_files(name, **kwargs):
+    kwargs["target_compatible_with"] = (
+        kwargs.get("target_compatible_with", []) + _GEODE_REQUIRES_THREADING_COMPAT
+    )
+    _editor_wasm_package_files(name = name, **kwargs)
+
 def _select_editor_suspension(_settings, attr):
     return {_BROWSER_MANAGED_SUSPENSION: attr.browser_managed_suspension}
 
