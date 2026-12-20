@@ -2061,8 +2061,8 @@ private:
   /// than in a layer of its own. Cleared when this entity is requested with any other hint or its
   /// active-drag request gets any other answer, when an active drag of another entity is
   /// requested, when it is demoted, or when layers are reset or remapped. A selection of another
-  /// entity alongside the drag, or a request that promotes nothing, leaves it in place; such a
-  /// frame does not continue the drag, so \ref owningTilesDragHeldThisFrame_ stays false.
+  /// entity alongside the drag, or a frame with no promotion request at all, leaves it in place;
+  /// such a frame does not continue the drag, so \ref owningTilesDragHeldThisFrame_ stays false.
   Entity owningTilesDragTarget_ = entt::null;
 
   /// Unmasked pieces of a masked owner layer, rasterized around a held-drag child. Each held frame
