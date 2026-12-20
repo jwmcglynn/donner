@@ -34,7 +34,12 @@ function fakeOwner(script) {
       if (settleError) throw new Error(settleError);
       if (settleMs === Infinity) return new Promise(() => {});
       clock.ms += settleMs;
-      return { ...counters };
+      const before = { ...counters };
+      if (current().duringSettle) {
+        ++counters[current().duringSettle];
+        ++step;
+      }
+      return { ...counters, before };
     },
     activity: async () => ({ ...counters }),
   };
@@ -65,6 +70,29 @@ test("a quiescent screenshot is accepted under one hold", async () => {
   assert.equal(result, "image 1");
   assert.equal(passes.length, 1);
   assert.deepEqual(owner.log, ["hold 1", `shot timeout=${kHeldShotMs}`, "release 1"]);
+});
+
+test("a burst of writes across GPU waits never authorizes a screenshot", async () => {
+  const burst = Array.from({ length: 16 }, (_, index) => ({
+    duringSettle: index % 2 ? "frames" : "canvasSubmits",
+  }));
+  const owner = fakeOwner([...burst, {}]);
+  const { result, passes } = await captureQuiescentCanvas(owner.probe, owner.capture, owner.options);
+  assert.equal(result, "image 17");
+  assert.equal(owner.log.filter((line) => line.startsWith("shot")).length, 1);
+  assert.equal(passes.filter((pass) => pass.holdExhausted).length, 2);
+  assert.equal(owner.log.at(-1), "release 3");
+});
+
+test("a canvas that never settles releases every hold without taking a screenshot", async () => {
+  const owner = fakeOwner([{ settleMs: 100, duringSettle: "frames" }]);
+  await assert.rejects(
+    captureQuiescentCanvas(owner.probe, owner.capture, owner.options),
+    /no quiescent canvas screenshot/,
+  );
+  assert.equal(owner.log.filter((line) => line.startsWith("shot")).length, 0);
+  assert.equal(owner.log.length % 2, 0);
+  assert.ok(owner.clock.ms >= owner.options.untilMs - kMinHeldScreenshotMs);
 });
 
 test("a screenshot during which a canvas frame arrives is retaken", async () => {
