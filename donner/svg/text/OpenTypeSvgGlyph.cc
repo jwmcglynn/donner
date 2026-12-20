@@ -249,6 +249,7 @@ const OpenTypeSvgGlyphResolution* OpenTypeSvgGlyphSelector::select(Registry& reg
       static_cast<std::uint32_t>(glyphIndex);
   const auto [entry, inserted] = seen_.try_emplace(key);
   if (inserted) {
+    order_.emplace_back(font, glyphIndex);
     entry->second = resolveWithinAllowance(registry, fontManager, font, glyphIndex);
   }
   return entry->second ? &*entry->second : nullptr;

@@ -525,6 +525,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:open_type_svg_glyph_renderer",
+        "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:sfnt_table_test_utils",

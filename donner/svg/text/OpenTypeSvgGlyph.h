@@ -4,7 +4,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -137,6 +139,12 @@ public:
                                                          const FontManager& fontManager,
                                                          FontHandle font, int glyphIndex);
 
+  /// Each glyph this selector has decided on, in the order of its first selection. Selecting
+  /// them again in this order, with the same fonts, makes the same decisions.
+  [[nodiscard]] std::span<const std::pair<FontHandle, int>> selectionOrder() const {
+    return order_;
+  }
+
 private:
   /// Whether \p font is trusted and carries an `SVG ` table, remembered for the last font asked.
   bool fontHasDocuments(const FontManager& fontManager, FontHandle font);
@@ -148,6 +156,7 @@ private:
                                                                    FontHandle font, int glyphIndex);
 
   std::unordered_map<std::uint64_t, std::optional<OpenTypeSvgGlyphResolution>> seen_;
+  std::vector<std::pair<FontHandle, int>> order_;
   std::size_t distinctLeft_ = kMaximumDistinctGlyphs;
   std::size_t workBytesLeft_ = kMaximumWorkBytes;
   FontHandle tableFont_;

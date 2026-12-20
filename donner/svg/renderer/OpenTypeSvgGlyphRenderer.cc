@@ -95,22 +95,30 @@ private:
   bool entered_;
 };
 
-components::ResolvedPaintServer SupportedContextPaint(
-    const components::ResolvedPaintServer& paint) {
-  if (std::holds_alternative<PaintServer::None>(paint) ||
-      std::holds_alternative<PaintServer::Solid>(paint)) {
+/// A host paint as the glyph document can use it: a solid color, with `currentColor` resolved
+/// against the host's color so that the glyph's own `color` cannot change it, or no paint.
+components::ResolvedPaintServer SupportedContextPaint(const components::ResolvedPaintServer& paint,
+                                                      const css::RGBA& hostColor) {
+  const auto solid = [&](const css::Color& color) {
+    return components::ResolvedPaintServer(
+        PaintServer::Solid(css::Color(color.resolve(hostColor, 1.0f))));
+  };
+  if (std::holds_alternative<PaintServer::None>(paint)) {
     return paint;
   }
+  if (const auto* color = std::get_if<PaintServer::Solid>(&paint)) {
+    return solid(color->color);
+  }
   const auto& reference = std::get<components::PaintResolvedReference>(paint);
-  return reference.fallback
-             ? components::ResolvedPaintServer(PaintServer::Solid(*reference.fallback))
-             : components::ResolvedPaintServer(PaintServer::None());
+  return reference.fallback ? solid(*reference.fallback)
+                            : components::ResolvedPaintServer(PaintServer::None());
 }
 
 OpenTypeSvgGlyphContextPaint SupportedGlyphContextPaint(const OpenTypeSvgGlyphContextPaint& paint) {
-  return OpenTypeSvgGlyphContextPaint{.fill = SupportedContextPaint(paint.fill),
-                                      .stroke = SupportedContextPaint(paint.stroke),
-                                      .currentColor = paint.currentColor};
+  return OpenTypeSvgGlyphContextPaint{
+      .fill = SupportedContextPaint(paint.fill, paint.currentColor),
+      .stroke = SupportedContextPaint(paint.stroke, paint.currentColor),
+      .currentColor = paint.currentColor};
 }
 
 std::uint64_t ContextPaintIdentity(const components::ResolvedPaintServer& paint,

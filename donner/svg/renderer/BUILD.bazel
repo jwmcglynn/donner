@@ -190,6 +190,7 @@ donner_perf_sensitive_cc_library(
         ":text_enabled": [
             ":placed_text_geometry",
             "//donner/svg/resources:font_manager",
+            "//donner/svg/text:open_type_svg_glyph",
             "//donner/svg/text:text_engine",
         ],
         "//conditions:default": [],

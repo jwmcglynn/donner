@@ -25,6 +25,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontManager.h"
@@ -200,9 +201,11 @@ struct IntegratedGlyphRender {
   Box2d inkBounds;
 };
 
-/// Draw \p text, whose `ColorTest` family is the face \p fontBytes, and measure `#probe`.
+/// Draw \p text, whose `ColorTest` family is the face \p fontBytes, and measure `#probe`. With
+/// \p throughSnapshot, the document is recorded into a render snapshot that is then replayed.
 IntegratedGlyphRender RenderIntegratedGlyphWithFont(std::string_view text,
-                                                    std::vector<std::uint8_t> fontBytes) {
+                                                    std::vector<std::uint8_t> fontBytes,
+                                                    bool throughSnapshot = false) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">)svg" +
@@ -238,7 +241,13 @@ IntegratedGlyphRender RenderIntegratedGlyphWithFont(std::string_view text,
     return {};
   }
   (void)renderer->consumeReadbackStats();
-  RendererDriver(*renderer).draw(document);
+  if (throughSnapshot) {
+    RendererDriver driver(*renderer);
+    const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+    driver.draw(snapshot);
+  } else {
+    RendererDriver(*renderer).draw(document);
+  }
   EXPECT_THAT(renderer->consumeReadbackStats().count, testing::Eq(0u));
   return IntegratedGlyphRender{.bitmap = renderer->takeSnapshot(),
                                .inkBounds = textElementApi.inkBoundingBox()};
@@ -325,6 +334,33 @@ TEST(OpenTypeSvgGlyphRendererTest, ContextStrokeOfASpanWithoutStrokeIsNone) {
   editor::tests::CompareBitmapToBitmap(
       editor::tests::CropBitmap(spanWithStroke.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
       SolidPatch({0, 0, 255, 255}), "svg_glyph_span_stroke",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, CurrentColorContextPaintIsTheHostsColor) {
+  constexpr std::string_view kContextFillGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048" color="blue" fill="context-fill"/>
+    </svg>)svg";
+  constexpr std::string_view kContextStrokeGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="0" y="-2048" width="2048" height="2048" color="blue" fill="context-stroke"/>
+    </svg>)svg";
+  const IntegratedGlyphRender fill = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  color="red" fill="currentColor">😀</text>)svg",
+      kContextFillGlyph);
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(fill.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
+      SolidPatch({255, 0, 0, 255}), "svg_glyph_context_fill_current_color",
+      editor::tests::PixelmatchIdentityParams());
+  const IntegratedGlyphRender stroke = RenderIntegratedGlyph(
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  color="red" stroke="currentColor">😀</text>)svg",
+      kContextStrokeGlyph);
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(stroke.bitmap, Vector2i(40, 40), Vector2i(4, 4)),
+      SolidPatch({255, 0, 0, 255}), "svg_glyph_context_stroke_current_color",
       editor::tests::PixelmatchIdentityParams());
 }
 
@@ -877,12 +913,17 @@ TEST(OpenTypeSvgGlyphRendererTest, SpanEffectGroupsShareTheTextRootsGlyphSelecti
   const IntegratedGlyphRender grouped =
       RenderIntegratedGlyphWithFont(scene(R"svg(clip-path="url(#all)")svg"), font());
   const IntegratedGlyphRender single = RenderIntegratedGlyphWithFont(scene(""), font());
+  // Replay loads its own faces, so the recorded selection must carry over to them.
+  const IntegratedGlyphRender replayed = RenderIntegratedGlyphWithFont(
+      scene(R"svg(clip-path="url(#all)")svg"), font(), /*throughSnapshot=*/true);
 
   const auto at = [](const RendererBitmap& bitmap, int x) {
     return editor::tests::CropBitmap(bitmap, Vector2i(x, 24), Vector2i(4, 4));
   };
-  for (const auto* rendered : {&single, &grouped}) {
-    const char* name = rendered == &single ? "single" : "grouped";
+  for (const auto* rendered : {&single, &grouped, &replayed}) {
+    const char* name = rendered == &single    ? "single"
+                       : rendered == &grouped ? "grouped"
+                                              : "replayed";
     editor::tests::CompareBitmapToBitmap(at(rendered->bitmap, 12), SolidPatch({0, 255, 0, 255}),
                                          std::string("first_glyph_from_its_document_") + name,
                                          editor::tests::PixelmatchIdentityParams());
@@ -892,6 +933,9 @@ TEST(OpenTypeSvgGlyphRendererTest, SpanEffectGroupsShareTheTextRootsGlyphSelecti
   }
   editor::tests::CompareBitmapToBitmap(at(grouped.bitmap, 108), at(single.bitmap, 108),
                                        "grouped_fifth_glyph_matches_single_draw",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(at(replayed.bitmap, 108), at(single.bitmap, 108),
+                                       "replayed_fifth_glyph_matches_single_draw",
                                        editor::tests::PixelmatchIdentityParams());
   EXPECT_THAT(grouped.inkBounds, testing::Eq(single.inkBounds));
 }
