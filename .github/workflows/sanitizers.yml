@@ -83,17 +83,20 @@ jobs:
         run: |
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
           mkdir -p "${diag_root}/asan-main" "${diag_root}/asan-no-leaks"
+          # A red phase must not skip the next one: run both, then fail if either failed.
+          failed=0
           python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:asan_exclusions -- \
             bazelisk test --config=hosted-asan-cache --config=asan-lane \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-main/bep.json" \
             --nobuild_event_json_file_path_conversion \
-            -- //donner/... -//donner/svg/renderer/geode/...
+            -- //donner/... -//donner/svg/renderer/geode/... || failed=$?
           bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \
             --nobuild_event_json_file_path_conversion \
-            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests
+            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests || failed=$?
+          exit "$failed"
 
       - name: Collect sanitizer failure diagnostics
         if: failure()
@@ -124,9 +127,11 @@ jobs:
     environment:
       name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
       deployment: false
-    # Keep the suite within 120 minutes and leave time for setup and the corpus replay.
+    # Keep the suite within 120 minutes and leave time for setup, the corpus replay and failure
+    # diagnostics. The replay also runs after a suite that hit its own limit, and a job that
+    # reaches this one is cancelled before it uploads diagnostics.
     # A cold run completed the suite after 118 minutes, then hit the old shared deadline.
-    timeout-minutes: 130
+    timeout-minutes: 140
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -160,6 +165,7 @@ jobs:
           download-outputs: minimal
 
       - name: Test //donner/... with UBSan
+        id: ubsan
         timeout-minutes: 120
         run: |
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
@@ -171,22 +177,28 @@ jobs:
             --nobuild_event_json_file_path_conversion \
             -- //donner/...
 
+      # Runs after a red UBSan suite too, and replays every corpus variant before failing.
+      # Its own limit turns an overrun into a step failure, which still uploads diagnostics.
       - name: Replay untrusted-input fuzzer corpora with UBSan
+        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' }}
+        timeout-minutes: 15
         run: |
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
           mkdir -p "${diag_root}/ubsan-corpus" "${diag_root}/ubsan-corpus-text-full" "${diag_root}/ubsan-corpus-geode"
+          failed=0
           bazelisk test --config=ubsan-corpus \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/ubsan-corpus/bep.json" \
-            --nobuild_event_json_file_path_conversion //...
+            --nobuild_event_json_file_path_conversion //... || failed=$?
           bazelisk test --config=ubsan-corpus-text-full \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/ubsan-corpus-text-full/bep.json" \
-            --nobuild_event_json_file_path_conversion //...
+            --nobuild_event_json_file_path_conversion //... || failed=$?
           bazelisk test --config=ubsan-corpus-geode \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/ubsan-corpus-geode/bep.json" \
-            --nobuild_event_json_file_path_conversion //...
+            --nobuild_event_json_file_path_conversion //... || failed=$?
+          exit "$failed"
 
       - name: Collect sanitizer failure diagnostics
         if: failure()
