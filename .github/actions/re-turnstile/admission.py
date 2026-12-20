@@ -361,6 +361,16 @@ def _marker_class(markers):
     return LIGHT if found and found.group(1) == LIGHT else HEAVY
 
 
+def _exact_marker_class(markers):
+    """A valid explicit light/heavy class, or None for ambiguous and malformed markers."""
+    if len(markers) != 1:
+        return None
+    found = _CLASS_PATTERN.search(markers[0]["name"])
+    if not found or found.group(1) not in {LIGHT, HEAVY}:
+        return None
+    return found.group(1)
+
+
 def _phase(jobs, markers):
     """WAITING until the turnstile job, or every marker (wait) step in it, has completed."""
     if all(job.get("status") == "completed" for job in jobs):
@@ -385,6 +395,60 @@ def run_class(jobs_payload, turnstile_job):
         return HEAVY, None
     markers = _marker_steps(jobs)
     return _marker_class(markers), _phase(jobs, markers)
+
+
+def complete_attempt_jobs(jobs_payload):
+    """Whether an all-attempt jobs response proves it contains every advertised job."""
+    if not isinstance(jobs_payload, dict):
+        return False
+    jobs = jobs_payload.get("jobs")
+    total = jobs_payload.get("total_count")
+    return isinstance(jobs, list) and isinstance(total, int) and total == len(jobs)
+
+
+def attempt_admission_class(jobs_payload, turnstile_job, attempt):
+    """Demand class admitted by the exact successful wait step of one workflow attempt.
+
+    A targeted job rerun inherits successful prerequisites from an older attempt. Those jobs stay
+    in the `filter=all` Actions listing, so an unqualified success is not current authorization.
+    Missing, duplicate, incomplete, skipped, or failed metadata returns no class.
+    """
+    if not complete_attempt_jobs(jobs_payload):
+        return None
+    jobs = [job for job in jobs_payload.get("jobs") or []
+            if isinstance(job, dict)
+            and is_pool_job(job.get("name"), [turnstile_job])
+            and job.get("run_attempt") == attempt]
+    if len(jobs) != 1:
+        return None
+    job = jobs[0]
+    if job.get("status") != "completed" or job.get("conclusion") != "success":
+        return None
+    markers = _marker_steps(jobs)
+    if len(markers) != 1:
+        return None
+    marker = markers[0]
+    if marker.get("status") != "completed" or marker.get("conclusion") != "success":
+        return None
+    return _exact_marker_class(markers)
+
+
+def attempt_admitted(jobs_payload, turnstile_job, attempt, expected_class):
+    """Whether this exact attempt admitted `expected_class`."""
+    return attempt_admission_class(jobs_payload, turnstile_job, attempt) == expected_class
+
+
+def inherited_admission_class(jobs_payload, turnstile_job, attempt):
+    """Most recent exact successful turnstile class before a targeted rerun attempt."""
+    if not complete_attempt_jobs(jobs_payload):
+        return None
+    attempts = sorted({job.get("run_attempt") for job in jobs_payload.get("jobs") or []
+                       if isinstance(job, dict)
+                       and is_pool_job(job.get("name"), [turnstile_job])
+                       and type(job.get("run_attempt")) is int
+                       and 0 < job["run_attempt"] < attempt}, reverse=True)
+    return (attempt_admission_class(jobs_payload, turnstile_job, attempts[0])
+            if attempts else None)
 
 
 def _rank(run_id, priority):

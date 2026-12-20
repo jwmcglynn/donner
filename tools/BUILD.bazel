@@ -1180,6 +1180,7 @@ py_test(
     size = "small",
     srcs = ["turnstile_wait_tests.py"],
     data = [
+        "//:.github/actions/pr-trust/classify.sh",
         "//:.github/actions/re-turnstile/action.yml",
         "//:.github/actions/re-turnstile/admission.py",
         "//:.github/actions/re-turnstile/turnstile.py",

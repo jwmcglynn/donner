@@ -27,6 +27,11 @@ runs and exhausted the budget for unrelated steps. The loop now:
 
 The safety deadline is unchanged: past it the turnstile proceeds (fail-open) rather than block.
 Inputs arrive through TURNSTILE_* environment variables set by action.yml.
+
+`turnstile.py verify-rerun` is the fail-closed, one-shot counterpart used as the first step of a
+rerun pool job. A whole-workflow rerun may use a successful turnstile from the same attempt. A
+targeted job rerun has only an inherited success, so it must observe free capacity twice before it
+does any remote-execution work. It never loops on the constrained runner.
 """
 
 from __future__ import annotations
@@ -36,7 +41,9 @@ import math
 import os
 from pathlib import Path
 import random
+import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping
 
@@ -116,15 +123,41 @@ def class_settings(environ: Mapping[str, str], lane: str) -> tuple[int | None, s
             job or lane + "-turnstile")
 
 
+def rerun_trusted(environ: Mapping[str, str]) -> bool:
+    """Re-run the canonical base-pinned PR trust classifier for this targeted rerun."""
+    classifier = _HERE.parent / "pr-trust" / "classify.sh"
+    if not classifier.is_file():
+        return False
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "trust-output"
+        trusted_env = dict(environ)
+        trusted_env.update({
+            "ACTOR": environ.get("GITHUB_ACTOR") or "",
+            "EVENT_NAME": environ.get("GITHUB_EVENT_NAME") or "",
+            "REPOSITORY": environ.get("GITHUB_REPOSITORY") or "",
+            "TRIGGERING_ACTOR": environ.get("GITHUB_TRIGGERING_ACTOR") or "",
+            "GITHUB_OUTPUT": str(output),
+        })
+        result = subprocess.run(["bash", str(classifier)], env=trusted_env, check=False,
+                                capture_output=True, text=True)
+        if result.returncode != 0 or not output.is_file():
+            return False
+        values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines()
+                      if "=" in line)
+        return values.get("trusted_pr") == "true" and values.get("renovate_pr") == "false"
+
+
 class Turnstile:
     def __init__(self, environ: Mapping[str, str], client, *,
                  sleep: Callable[[float], None] = time.sleep,
                  clock: Callable[[], float] = time.time,
                  jitter: Callable[[], float] = lambda: random.uniform(0, 4),
-                 log: Callable[[str], None] = _log) -> None:
+                 log: Callable[[str], None] = _log,
+                 rerun_trust: Callable[[], bool] | None = None) -> None:
         self.api = environ.get("GITHUB_API_URL") or "https://api.github.com"
         self.repo = environ["GITHUB_REPOSITORY"]
         self.me = int(environ["GITHUB_RUN_ID"])
+        self.attempt = int(environ.get("GITHUB_RUN_ATTEMPT", "0"))
         self.lane = environ["TURNSTILE_LANE"]
         names = (environ.get("TURNSTILE_POOL") or "").split() or [self.lane]
         self.pool = names
@@ -154,6 +187,7 @@ class Turnstile:
         self.clock = clock
         self.jitter = jitter
         self.log = log
+        self.rerun_trust = rerun_trust or (lambda: rerun_trusted(environ))
         # run id -> run attempt whose pool jobs have all finished.
         self.finished: dict[int, int] = {}
         self.run_meta: dict[int, dict] = {}
@@ -405,6 +439,101 @@ class Turnstile:
                             "turnstile_job": self.turnstile_job})
         return request
 
+    def _attempt_page(self, url: str, offset: int, expected: int | None) -> tuple[int, list]:
+        """Require one full page or the exact final remainder from the same job history."""
+        body = self.client.get_json(url)
+        count = body.get("total_count") if isinstance(body, dict) else None
+        if type(count) is not int or count < 0 or (expected is not None and count != expected):
+            raise rate.ApiError(url, 200, "invalid or changing rerun job count")
+        rows = body.get("jobs")
+        if not isinstance(rows, list) or len(rows) != min(PAGE_SIZE, count - offset):
+            raise rate.ApiError(url, 200, "incomplete rerun job page")
+        return count, rows
+
+    def _all_own_jobs(self) -> dict:
+        """Collect current and previous attempts before deriving the admitted class."""
+        url = self._url(f"actions/runs/{self.me}/jobs?filter=all&per_page={PAGE_SIZE}")
+        total, rows = self._attempt_page(url, 0, None)
+        jobs = list(rows)
+        for offset in range(PAGE_SIZE, total, PAGE_SIZE):
+            page_url = f"{url}&page={offset // PAGE_SIZE + 1}"
+            _, rows = self._attempt_page(page_url, offset, total)
+            jobs.extend(rows)
+
+        # A repeated job across page boundaries would hide an omitted row even if the
+        # advertised count still matched. Require distinct job IDs before trusting the list.
+        ids = {job["id"] for job in jobs if isinstance(job, dict)
+               and type(job.get("id")) is int and job["id"] > 0}
+        history = {"total_count": total, "jobs": jobs}
+        if len(ids) != total or not admission.complete_attempt_jobs(history):
+            raise rate.ApiError(url, 200, "incomplete or duplicate rerun job metadata")
+        return history
+
+    def _current_pool_job_listed(self, jobs_payload: dict) -> bool:
+        """Whether this running attempt is itself represented in the all-attempt listing."""
+        return any(
+            isinstance(job, dict)
+            and admission.is_pool_job(job.get("name"), self.pool)
+            and job.get("run_attempt") == self.attempt
+            and job.get("status") in ({"in_progress"} | admission._PENDING_STATES)
+            for job in jobs_payload.get("jobs") or []
+        )
+
+    def _rerun_decision(self, workflow_ids: list[int]) -> dict:
+        return admission.decide(self.request(self.candidates(workflow_ids)))
+
+    def verify_rerun(self) -> int:
+        """Fail closed unless this attempt was admitted or two fresh snapshots have capacity."""
+        if self.attempt < 1:
+            self.log("turnstile: missing or invalid run attempt")
+            return 1
+        if self.attempt == 1:
+            self.log("turnstile: initial workflow attempt uses the hosted prerequisite")
+            return 0
+        try:
+            if not self.rerun_trust():
+                self.log("turnstile: targeted rerun is not a trusted operator pull request; "
+                         "refusing")
+                return 1
+            own_jobs = self._all_own_jobs()
+            if not self._current_pool_job_listed(own_jobs):
+                raise rate.ApiError(self._url(f"actions/runs/{self.me}/jobs"), 200,
+                                    "current pool job missing from rerun metadata")
+            current_class = admission.attempt_admission_class(
+                own_jobs, self.turnstile_job, self.attempt)
+            if current_class is not None:
+                self.log(f"turnstile: workflow attempt {self.attempt} has current admission")
+                return 0
+            inherited_class = admission.inherited_admission_class(
+                own_jobs, self.turnstile_job, self.attempt)
+            if inherited_class is None:
+                raise rate.ApiError(self._url(f"actions/runs/{self.me}/jobs"), 200,
+                                    "prior successful turnstile wait is missing")
+            self.run_class = inherited_class
+            workflow_ids = self.workflow_ids()
+            first = self._rerun_decision(workflow_ids)
+            if not first["admit"]:
+                return self._rerun_blocked(first)
+            self.log(f"turnstile: rerun sees {first['occupancy']}/{self.capacity} pool slots held; "
+                     f"confirming in {int(self.confirm)}s")
+            self._poll_wait(self.confirm)
+            second = self._rerun_decision(workflow_ids)
+            if not second["admit"]:
+                return self._rerun_blocked(second)
+        except (rate.ApiError, rate.RateLimited, KeyError, OSError, TypeError, ValueError,
+                subprocess.SubprocessError) as error:
+            self.log(f"turnstile: rerun admission metadata unavailable ({error}); refusing")
+            return 1
+        self.log(f"turnstile: rerun confirmed {second['occupancy']}/{self.capacity} pool slots "
+                 "held, proceeding")
+        return 0
+
+    def _rerun_blocked(self, decision: dict) -> int:
+        blockers = ", ".join(decision.get("blockers") or []) or "occupied capacity"
+        self.log(f"turnstile: rerun not admitted; {decision['occupancy']}/{self.capacity} pool "
+                 f"slots held by {blockers}; rerun the whole workflow to wait off-pool")
+        return 1
+
     def now(self) -> float:
         """GitHub's time, from the last response's Date header, which the upstream grace compares
         with GitHub's job timestamps; the local clock when no response carried one."""
@@ -548,7 +677,12 @@ class Turnstile:
 
 def main(environ: Mapping[str, str] = os.environ) -> int:
     client = rate.ApiClient(environ["TURNSTILE_TOKEN"])
-    return Turnstile(environ, client).run()
+    turnstile = Turnstile(environ, client)
+    if sys.argv[1:] == ["verify-rerun"]:
+        return turnstile.verify_rerun()
+    if len(sys.argv) != 1:
+        return 2
+    return turnstile.run()
 
 
 if __name__ == "__main__":
