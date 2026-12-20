@@ -68,9 +68,10 @@ std::vector<std::size_t> BuildSubstringPrefixTable(std::string_view needle, Fold
 }
 
 /// Substring search whose work is linear in both lengths for every input, so the text bytes
-/// charged for an attribute substring match bound it. `std::string_view::find` is quadratic for
-/// a repetitive haystack and a needle that almost matches at every offset. Characters are
-/// compared after \p fold, which is applied a bounded number of times per input character.
+/// charged for an attribute substring match bound it. `std::string_view::find` can be quadratic in
+/// common standard library implementations for a repetitive haystack and a needle that almost
+/// matches at every offset. Characters are compared after \p fold, which is applied a bounded
+/// number of times per input character.
 template <typename Fold>
 bool ContainsLinear(std::string_view haystack, std::string_view needle, Fold fold) {
   if (needle.empty()) {
