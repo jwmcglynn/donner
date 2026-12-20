@@ -393,8 +393,9 @@ jobs:
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
       # A targeted rerun inherits successful prerequisite jobs from an older attempt. Revalidate
-      # before candidate checkout or any Bazel work, using only current main's admission code. A
-      # whole-workflow rerun carries a turnstile success from its own attempt and exits immediately.
+      # before candidate checkout or any Bazel work, using only current main's admission code, run
+      # inside that checkout in isolated mode so the runner's existing workspace supplies no module.
+      # A whole-workflow rerun carries a wait from its own attempt and exits immediately.
       - name: Checkout trusted rerun admission code
         if: github.run_attempt > 1
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -415,6 +416,7 @@ jobs:
         if: github.run_attempt > 1
         timeout-minutes: 5
         shell: bash
+        working-directory: rerun-admission
         env:
           TURNSTILE_LANE: linux-self-hosted
           TURNSTILE_POOL: linux-self-hosted
@@ -428,7 +430,7 @@ jobs:
             tools/security_workflow_policy_tests.py
           TURNSTILE_TOKEN: ${{ github.token }}
           TURNSTILE_CONFIRM_SECONDS: "10"
-        run: python3 rerun-admission/.github/actions/re-turnstile/turnstile.py verify-rerun
+        run: python3 -I .github/actions/re-turnstile/turnstile.py verify-rerun
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -29,9 +29,11 @@ The safety deadline is unchanged: past it the turnstile proceeds (fail-open) rat
 Inputs arrive through TURNSTILE_* environment variables set by action.yml.
 
 `turnstile.py verify-rerun` is the fail-closed, one-shot counterpart used as the first step of a
-rerun pool job. A whole-workflow rerun may use a successful turnstile from the same attempt. A
-targeted job rerun has only an inherited success, so it must observe free capacity twice before it
-does any remote-execution work. It never loops on the constrained runner.
+rerun pool job. A whole-workflow rerun may use a successful turnstile that its own attempt
+performed. A targeted job rerun has only an inherited success, which the Actions API lists again
+under the new attempt, so the verifier tells the two apart by when the wait ran (see
+admission.ran_in_attempt). The inherited case must observe free capacity twice before it does any
+remote-execution work. It never loops on the constrained runner.
 """
 
 from __future__ import annotations
@@ -469,6 +471,17 @@ class Turnstile:
             raise rate.ApiError(url, 200, "incomplete or duplicate rerun job metadata")
         return history
 
+    def _attempt_started(self) -> float:
+        """When this workflow attempt began, by GitHub's clock, in epoch seconds."""
+        url = self._url(f"actions/runs/{self.me}")
+        run = self.client.get_json(url)
+        started = None
+        if isinstance(run, dict) and run.get("run_attempt") == self.attempt:
+            started = admission.api_time(run.get("run_started_at"))
+        if started is None:
+            raise rate.ApiError(url, 200, "missing or stale run attempt start")
+        return started
+
     def _current_pool_job_listed(self, jobs_payload: dict) -> bool:
         """Whether this running attempt is itself represented in the all-attempt listing."""
         return any(
@@ -500,7 +513,7 @@ class Turnstile:
                 raise rate.ApiError(self._url(f"actions/runs/{self.me}/jobs"), 200,
                                     "current pool job missing from rerun metadata")
             current_class = admission.attempt_admission_class(
-                own_jobs, self.turnstile_job, self.attempt)
+                own_jobs, self.turnstile_job, self.attempt, self._attempt_started())
             if current_class is not None:
                 self.log(f"turnstile: workflow attempt {self.attempt} has current admission")
                 return 0
@@ -508,7 +521,9 @@ class Turnstile:
                 own_jobs, self.turnstile_job, self.attempt)
             if inherited_class is None:
                 raise rate.ApiError(self._url(f"actions/runs/{self.me}/jobs"), 200,
-                                    "prior successful turnstile wait is missing")
+                                    "successful turnstile wait is missing")
+            self.log(f"turnstile: workflow attempt {self.attempt} inherited its {inherited_class} "
+                     "admission from an earlier attempt; checking pool capacity")
             self.run_class = inherited_class
             workflow_ids = self.workflow_ids()
             first = self._rerun_decision(workflow_ids)
