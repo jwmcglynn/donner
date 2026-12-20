@@ -1897,7 +1897,7 @@ TEST_F(TextSystemTest, BoundaryWhiteSpaceStepsAreLinearInAncestorsOfAdjacentSpan
   EXPECT_THAT(firstSibling, TextSpanTextIs("a"));
   EXPECT_THAT(firstSibling.boundaryWhiteSpace, testing::Optional(WhiteSpace::Pre));
   EXPECT_THAT(lastSibling, TextSpanTextIs("a"));
-  EXPECT_EQ(lastSibling.boundaryWhiteSpace, std::nullopt);
+  EXPECT_THAT(lastSibling.boundaryWhiteSpace, Eq(std::nullopt));
 
   // Each adjacent pair may walk the ancestors of both spans a fixed number of times. Collecting one
   // span's ancestors into a linearly searched set costs about kDepth x kDepth / 2 per pair.
