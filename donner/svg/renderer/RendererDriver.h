@@ -903,6 +903,8 @@ private:
                                     bool filterHidesElement);
 
   Entity deferredRootOpacityEntity_ = entt::null;
+  /// The root entity while the current entity range painted the canvas background, else null.
+  Entity rangeCanvasBackgroundEntity_ = entt::null;
   double deferredRootOpacity_ = 1.0;
 
   /// Filter graphs resolved and pre-rendered by \ref prepareFilterGraphs. Keyed by the entity
