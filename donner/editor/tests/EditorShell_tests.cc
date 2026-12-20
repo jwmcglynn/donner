@@ -41,6 +41,7 @@
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
 #include "donner/editor/EditorShellPresentation.h"
+#include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/FillStrokeWidget.h"
 #include "donner/editor/ImGuiInternalIncludes.h"
 #include "donner/editor/InMemoryClipboard.h"
@@ -1019,6 +1020,30 @@ public:
 
   static EditorApp& App(EditorShell& shell) { return shell.app_; }
   static const EditorApp& App(const EditorShell& shell) { return shell.app_; }
+#ifdef DONNER_EDITOR_WGPU
+  static svg::RendererReadbackStats PeekIconRendererReadbacks(const EditorShell& shell) {
+    return shell.directOverlayRenderer_ != nullptr
+               ? shell.directOverlayRenderer_->peekReadbackStats()
+               : svg::RendererReadbackStats{};
+  }
+#ifndef __EMSCRIPTEN__
+  static void InitializeDeferredNativeCursors(EditorShell& shell) {
+    shell.initializeDeferredNativeCursors();
+  }
+  static bool NativeCursorsValid(const EditorShell& shell) {
+    return shell.rotateCursorSet_.valid();
+  }
+  static bool NativeCursorFirstPresentationObserved(const EditorShell& shell) {
+    return shell.nativeCursorFirstPresentationObserved_;
+  }
+  static bool ApplyNativeSelectCursor(EditorShell& shell) {
+    return shell.rotateCursorSet_.setSelectCursor();
+  }
+  static std::optional<EditorCursorVariant> ActiveNativeCursor(const EditorShell& shell) {
+    return shell.rotateCursorSet_.activeCursor();
+  }
+#endif
+#endif
   static std::size_t PendingHistoryActionCount(const EditorShell& shell) {
     return shell.pendingHistoryActions_.size();
   }
@@ -2875,7 +2900,9 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
   EXPECT_EQ(document.currentFrameVersion(), v0 + 1u);
 
   while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
-    EditorShellTestAccess::SetPreviewStart(shell, PreviewSteadyClockSeconds());
+    // The test supplies all scheduled ticks. Drain presentation and cursor setup without
+    // advancing the GIF by the wall time these tasks take on the host.
+    shell.setNextFrameKind(EditorFrameKind::Event);
     RunShellFrame(window, shell);
   }
   ASSERT_TRUE(EditorShellTestAccess::PreviewInputReady(shell));
@@ -3417,6 +3444,50 @@ TEST(EditorShellTest, HiddenWindowShellConstructsAndRunsFrames) {
 }
 
 #ifdef DONNER_EDITOR_WGPU
+#ifndef __EMSCRIPTEN__
+TEST(EditorShellTest, EmbeddedIconsStayGpuResidentThroughFirstFrame) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+
+  const EmbeddedSvgIconCacheStats bootCache = GetEmbeddedSvgIconCacheStats();
+  EXPECT_GT(bootCache.entries, 0u);
+  EXPECT_GT(bootCache.gpuAtlases, 0u);
+  EXPECT_GT(bootCache.gpuBytes, 0u);
+  EXPECT_EQ(bootCache.cpuBytes, 0u);
+  EXPECT_EQ(EditorShellTestAccess::PeekIconRendererReadbacks(shell).count, 0);
+  EXPECT_THAT(EditorShellTestAccess::NativeCursorsValid(shell), testing::IsFalse());
+  EXPECT_THAT(EditorShellTestAccess::ApplyNativeSelectCursor(shell), testing::IsFalse())
+      << "the first interaction keeps the platform's standard arrow until custom art is ready";
+
+  RunShellFrame(window, shell);
+  EXPECT_EQ(EditorShellTestAccess::PeekIconRendererReadbacks(shell).count, 0);
+
+  const tests::HangGuard guard;
+  while (!EditorShellTestAccess::NativeCursorFirstPresentationObserved(shell) && guard.active()) {
+    RunShellFrame(window, shell);
+    EXPECT_EQ(EditorShellTestAccess::PeekIconRendererReadbacks(shell).count, 0);
+  }
+  ASSERT_THAT(EditorShellTestAccess::NativeCursorFirstPresentationObserved(shell),
+              testing::IsTrue());
+  ASSERT_THAT(window.lastFullyPresentedDocumentFrame(), testing::Optional(testing::_));
+  EXPECT_THAT(EditorShellTestAccess::NativeCursorsValid(shell), testing::IsFalse());
+
+  RunShellFrame(window, shell);
+  EXPECT_EQ(EditorShellTestAccess::PeekIconRendererReadbacks(shell).count, 1);
+  ASSERT_THAT(EditorShellTestAccess::NativeCursorsValid(shell), testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::ApplyNativeSelectCursor(shell), testing::IsTrue());
+  const std::optional<EditorCursorVariant> active =
+      EditorShellTestAccess::ActiveNativeCursor(shell);
+  ASSERT_THAT(active, testing::Optional(testing::_));
+  EXPECT_EQ(active->kind, EditorCursor::Select);
+  EXPECT_EQ(active->corner, SelectionTransformCorner::TopLeft);
+}
+#endif
+
 TEST(EditorShellTest, FramesRetireReplacedLayerThumbnailSnapshots) {
   gui::EditorWindow window = MakeHiddenWindow();
   ASSERT_TRUE(window.valid());
@@ -3443,6 +3514,27 @@ TEST(EditorShellTest, FramesRetireReplacedLayerThumbnailSnapshots) {
   }
   RunShellFrame(window, shell);
   EXPECT_TRUE(retired.expired()) << "Normal editor frames must retire old layer thumbnails";
+}
+
+TEST(EditorShellTest, AlphaMaskModeIsPartOfSnapshotRegistrationIdentity) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "WGPU hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  auto& cache = EditorShellTestAccess::ThumbnailTextures(shell);
+  const auto snapshot = EditorShellTestAccess::RenderProbeThumbnail(shell);
+  ASSERT_THAT(snapshot, testing::NotNull());
+  constexpr std::uint64_t kProbeKey = std::numeric_limits<std::uint64_t>::max() - 1u;
+  const auto artwork = cache.retainThumbnailTextureSnapshot(kProbeKey, snapshot,
+                                                            /*alphaMask=*/false);
+  const auto mask = cache.retainThumbnailTextureSnapshot(kProbeKey, snapshot,
+                                                         /*alphaMask=*/true);
+  EXPECT_NE(artwork.texture, 0u);
+  EXPECT_NE(mask.texture, 0u);
+  EXPECT_NE(artwork.texture, mask.texture);
+  EXPECT_EQ(cache.presentationResourceStats().pendingRetiredTextures, 1);
 }
 
 TEST(EditorShellTest, UiRuntimeProducersUseFramebufferDevice) {
@@ -4303,6 +4395,12 @@ TEST(EditorShellTest, CursorSetAppliesToolTableCursorsByIdentity) {
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
   ASSERT_TRUE(shell.valid());
   RotateCursorSet& cursorSet = EditorShellTestAccess::CursorSet(shell);
+#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+  const tests::HangGuard guard;
+  while (!cursorSet.valid() && guard.active()) {
+    RunShellFrame(window, shell);
+  }
+#endif
   ASSERT_TRUE(cursorSet.valid());
 
   for (EditorCursor cursor : kEditorCursors) {
@@ -8715,7 +8813,7 @@ TEST(EditorShellTest, SecondShellReusesAtlasFontsWithoutRenaming) {
 #ifdef DONNER_EDITOR_WGPU
 // INVARIANT: The constructor must not submit to the worker-owned device. UI-device submits
 // also come from icon rasterization, so they cannot identify cursor work alone.
-TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
+TEST(EditorShellTest, CursorRasterizationUsesOnlyTheUiDevice) {
   gui::EditorWindow window = MakeHiddenWindow();
   if (!window.valid()) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
@@ -8727,11 +8825,27 @@ TEST(EditorShellTest, ConstructionRasterizesCursorsOnTheUiDevice) {
   {
     EditorShell shell(window, OptionsWithSource(kInitialSvg));
     ASSERT_TRUE(shell.valid());
+#ifndef __EMSCRIPTEN__
+    ASSERT_THAT(EditorShellTestAccess::RotateCursorSetValid(shell), testing::IsFalse());
+    // Complete a UI-only frame. Running the document renderer here would legitimately
+    // advance the worker device and make this ownership test ambiguous.
+    window.beginFrame();
+    window.endFrame();
+    const tests::HangGuard guard;
+    while (!window.lastFullyPresentedDocumentFrame().has_value() && guard.active()) {
+      window.pollIdleGpu();
+    }
+    ASSERT_THAT(window.lastFullyPresentedDocumentFrame(), testing::Optional(testing::_));
+    EditorShellTestAccess::InitializeDeferredNativeCursors(shell);
+    EXPECT_THAT(EditorShellTestAccess::RotateCursorSetValid(shell), testing::IsFalse());
+    EditorShellTestAccess::InitializeDeferredNativeCursors(shell);
+    EXPECT_EQ(EditorShellTestAccess::PeekIconRendererReadbacks(shell).count, 1);
+#endif
     ASSERT_TRUE(EditorShellTestAccess::RotateCursorSetValid(shell));
   }
 
   EXPECT_EQ(window.geodeDevice()->runtimeDevice().lastSubmittedSerial(), primaryBefore)
-      << "construction rendered on the render worker's device from the UI thread";
+      << "cursor setup rendered on the render worker's device from the UI thread";
 }
 #endif
 

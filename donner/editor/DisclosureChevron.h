@@ -9,13 +9,11 @@
 /// for expanded) are used so the mask can be blitted with the sanctioned
 /// `AddImage` path rather than a rotated quad.
 
-#include <optional>
 #include <vector>
 
 #include "donner/base/Vector2.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
-#include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::editor {
 
@@ -23,11 +21,8 @@ namespace donner::editor {
 /// scaled down at draw time.
 inline constexpr int kDisclosureChevronRasterSizePx = 32;
 
-/// Cached white-mask bitmap for the disclosure chevron in the given state
-/// (right-pointing when collapsed, down-pointing when expanded), or
-/// `std::nullopt` if rendering failed. Rendered lazily on first use.
-[[nodiscard]] const std::optional<svg::RendererBitmap>& CachedDisclosureChevronBitmap(
-    bool expanded);
+/// Backend-native chevron raster used by live UI presentation.
+[[nodiscard]] EmbeddedSvgIconRasterPtr CachedDisclosureChevronRaster(bool expanded);
 
 /// Stable texture-cache key suffix (0 collapsed, 1 expanded) so callers upload
 /// and reuse the two chevron masks as distinct textures.
@@ -39,9 +34,9 @@ inline constexpr int kDisclosureChevronRasterSizePx = 32;
 [[nodiscard]] std::vector<EmbeddedSvgIconRequest> DisclosureChevronPrewarmRequests();
 
 /// Blit an already-uploaded chevron @p texture centered at @p center within a
-/// @p sizePx square, tinted @p tint. The texture's valid payload UV range is
-/// `[0, uvBottomRight]`.
-void DrawDisclosureChevron(ImDrawList* drawList, ImTextureID texture, const Vector2d& uvBottomRight,
-                           const ImVec2& center, float sizePx, ImU32 tint);
+/// @p sizePx square, tinted @p tint. The texture's valid payload UV range is supplied explicitly.
+void DrawDisclosureChevron(ImDrawList* drawList, ImTextureID texture, const Vector2d& uvTopLeft,
+                           const Vector2d& uvBottomRight, const ImVec2& center, float sizePx,
+                           ImU32 tint);
 
 }  // namespace donner::editor

@@ -795,6 +795,10 @@ private:
                         const ToolbarIconTextureProvider& icons);
   /// Provider that uploads toolbar icon bitmaps to the persistent icon texture cache.
   [[nodiscard]] ToolbarIconTextureProvider toolbarIconTextureProvider();
+  /// Build native GPU-rendered OS cursors after one full document frame has completed.
+  void initializeDeferredNativeCursors();
+  /// Publish the non-destructive browser readback count at first full presentation.
+  void publishEmbeddedIconFirstPresentationStats();
   void renderToolPalette(const ImVec2& paneOrigin, const ImVec2& contentRegion);
   const IsolationTrail& isolationTrail();
   void renderEditingScopeBreadcrumb();
@@ -1520,6 +1524,13 @@ private:
 #endif
   RenderCoordinator renderCoordinator_;
   RotateCursorSet rotateCursorSet_;
+#if defined(DONNER_EDITOR_WGPU) && !defined(__EMSCRIPTEN__)
+  bool nativeCursorInitializationPending_ = false;
+  bool nativeCursorFirstPresentationObserved_ = false;
+#endif
+#ifdef __EMSCRIPTEN__
+  bool embeddedIconFirstPresentationStatsPublished_ = false;
+#endif
   DocumentSyncController documentSyncController_;
   ViewportInteractionController interactionController_;
   svg::SVGDocumentHandle documentViewBoxCacheDocument_;

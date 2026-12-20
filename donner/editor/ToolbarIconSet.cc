@@ -71,17 +71,16 @@ std::vector<EmbeddedSvgIconRequest> ToolbarIconPrewarmRequests() {
   return requests;
 }
 
-const std::optional<svg::RendererBitmap>& CachedToolbarIconBitmap(ToolbarIcon icon) {
-  // Rendered once, on first use, for the process lifetime.
-  static const std::array<std::optional<svg::RendererBitmap>, kToolbarIcons.size()> bitmaps = [] {
-    std::array<std::optional<svg::RendererBitmap>, kToolbarIcons.size()> rendered;
-    for (const ToolbarIcon each : kToolbarIcons) {
-      rendered[static_cast<std::size_t>(each)] =
-          RenderEmbeddedSvgArtwork(ToolbarIconSvg(each), kToolbarIconRasterSizePx);
-    }
-    return rendered;
-  }();
-  return bitmaps[static_cast<std::size_t>(icon)];
+EmbeddedSvgIconRasterPtr CachedToolbarIconRaster(ToolbarIcon icon) {
+  static std::array<std::weak_ptr<const EmbeddedSvgIconRaster>, kToolbarIcons.size()> cached;
+  std::weak_ptr<const EmbeddedSvgIconRaster>& entry = cached[static_cast<std::size_t>(icon)];
+  if (EmbeddedSvgIconRasterPtr raster = entry.lock()) {
+    return raster;
+  }
+  EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+      ToolbarIconSvg(icon), kToolbarIconRasterSizePx, /*tintableMask=*/false);
+  entry = raster;
+  return raster;
 }
 
 void DrawToolbarIcon(ToolbarIcon icon, const ImVec2& min, const ImVec2& max, ImU32 tintColor,
@@ -90,12 +89,12 @@ void DrawToolbarIcon(ToolbarIcon icon, const ImVec2& min, const ImVec2& max, ImU
     return;
   }
 
-  const std::optional<svg::RendererBitmap>& bitmap = CachedToolbarIconBitmap(icon);
-  if (!bitmap.has_value()) {
+  const EmbeddedSvgIconRasterPtr raster = CachedToolbarIconRaster(icon);
+  if (raster == nullptr) {
     return;
   }
 
-  const ToolbarIconTexture iconTexture = provider(ToolbarIconTextureKey(icon), *bitmap);
+  const ToolbarIconTexture iconTexture = provider(ToolbarIconTextureKey(icon), *raster);
   if (iconTexture.texture == 0) {
     return;
   }
@@ -105,7 +104,8 @@ void DrawToolbarIcon(ToolbarIcon icon, const ImVec2& min, const ImVec2& max, ImU
   const float half = kToolbarIconDisplaySize * 0.5f;
   const ImVec2 iconMin(centerX - half, centerY - half);
   const ImVec2 iconMax(centerX + half, centerY + half);
-  const ImVec2 uvTopLeft(0.0f, 0.0f);
+  const ImVec2 uvTopLeft(static_cast<float>(iconTexture.uvTopLeft.x),
+                         static_cast<float>(iconTexture.uvTopLeft.y));
   const ImVec2 uvBottomRight(static_cast<float>(iconTexture.uvBottomRight.x),
                              static_cast<float>(iconTexture.uvBottomRight.y));
   ImGui::GetWindowDrawList()->AddImage(iconTexture.texture, iconMin, iconMax, uvTopLeft,

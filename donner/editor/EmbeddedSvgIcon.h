@@ -1,6 +1,9 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -9,6 +12,57 @@
 #include "donner/svg/renderer/RendererInterface.h"
 
 namespace donner::editor {
+
+/// Backend-native embedded-icon raster, optionally one region of a shared GPU atlas.
+struct EmbeddedSvgIconRaster {
+  std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;  ///< GPU atlas owner.
+  svg::RendererBitmap bitmap;                 ///< Software pixels; empty for a GPU-resident icon.
+  Vector2i atlasOriginPx = Vector2i::Zero();  ///< Tile origin in the atlas.
+  Vector2i dimensionsPx = Vector2i::Zero();   ///< Tile dimensions in device pixels.
+  bool tintableMask = true;  ///< Sample alpha as a tintable white mask at presentation.
+
+  /// Whether neither backend form contains a usable tile.
+  [[nodiscard]] bool empty() const {
+    return dimensionsPx.x <= 0 || dimensionsPx.y <= 0 ||
+           (textureSnapshot == nullptr && bitmap.empty());
+  }
+
+  /// Normalized top-left sampling coordinate within the retained atlas.
+  [[nodiscard]] Vector2d uvTopLeft() const {
+    if (textureSnapshot == nullptr) {
+      return Vector2d::Zero();
+    }
+    const Vector2i atlas = textureSnapshot->dimensions();
+    return atlas.x > 0 && atlas.y > 0 ? Vector2d(static_cast<double>(atlasOriginPx.x) / atlas.x,
+                                                 static_cast<double>(atlasOriginPx.y) / atlas.y)
+                                      : Vector2d::Zero();
+  }
+
+  /// Normalized bottom-right sampling coordinate within the retained atlas.
+  [[nodiscard]] Vector2d uvBottomRight() const {
+    if (textureSnapshot == nullptr) {
+      return Vector2d(1.0, 1.0);
+    }
+    const Vector2i atlas = textureSnapshot->dimensions();
+    return atlas.x > 0 && atlas.y > 0
+               ? Vector2d(static_cast<double>(atlasOriginPx.x + dimensionsPx.x) / atlas.x,
+                          static_cast<double>(atlasOriginPx.y + dimensionsPx.y) / atlas.y)
+               : Vector2d::Zero();
+  }
+};
+
+using EmbeddedSvgIconRasterPtr = std::shared_ptr<const EmbeddedSvgIconRaster>;
+
+/// Retained embedded-icon cache residency without forcing a texture readback.
+struct EmbeddedSvgIconCacheStats {
+  std::size_t entries = 0;     ///< Cached icon identities.
+  std::size_t gpuAtlases = 0;  ///< Distinct retained atlas snapshots.
+  std::uint64_t gpuBytes = 0;  ///< Logical bytes of those atlas textures.
+  std::uint64_t cpuBytes = 0;  ///< Retained software bitmap payload bytes.
+};
+
+/// Inspect current icon cache residency without materializing GPU pixels.
+[[nodiscard]] EmbeddedSvgIconCacheStats GetEmbeddedSvgIconCacheStats();
 
 /**
  * One embedded-SVG rasterization, for the batched atlas path.
@@ -43,8 +97,26 @@ void ConfigureEmbeddedSvgIconRenderer(svg::RendererInterface& renderer);
  */
 void ResetEmbeddedSvgIconRenderer(const svg::RendererInterface& expectedRenderer);
 
+/// Render or reuse an embedded SVG in the backend-native form used by the editor UI.
+[[nodiscard]] EmbeddedSvgIconRasterPtr RenderEmbeddedSvgIconRaster(
+    std::span<const unsigned char> svgBytes, int outputSizePx, bool tintableMask);
+[[nodiscard]] inline EmbeddedSvgIconRasterPtr RenderEmbeddedSvgIconRaster(ResourceLease bytes,
+                                                                          int outputSizePx,
+                                                                          bool tintableMask) {
+  return RenderEmbeddedSvgIconRaster(static_cast<std::span<const uint8_t>>(bytes), outputSizePx,
+                                     tintableMask);
+}
+[[nodiscard]] inline EmbeddedSvgIconRasterPtr RenderEmbeddedSvgIconRaster(
+    const PackagedResource& resource, int outputSizePx, bool tintableMask) {
+  return RenderEmbeddedSvgIconRaster(ResourceLease(resource), outputSizePx, tintableMask);
+}
+
+/// Render a batch in backend-native form, sharing atlas snapshots across GPU-resident tiles.
+[[nodiscard]] std::vector<EmbeddedSvgIconRasterPtr> RenderEmbeddedSvgIconRasterBatch(
+    std::span<const EmbeddedSvgIconRequest> requests);
+
 /**
- * Render an embedded SVG icon resource into a tintable RGBA bitmap.
+ * Render an embedded SVG icon resource into a tintable CPU-readable RGBA bitmap.
  *
  * The source SVG is parsed and rasterized through Donner. The returned bitmap
  * is normalized to a white premultiplied-alpha mask so callers can tint it with
@@ -52,6 +124,8 @@ void ResetEmbeddedSvgIconRenderer(const svg::RendererInterface& expectedRenderer
  *
  * @param svgBytes Embedded SVG source bytes.
  * @param outputSizePx Square output bitmap size in device pixels.
+ * This explicit CPU API may read back a GPU-resident cached raster. Live editor presentation uses
+ * \ref RenderEmbeddedSvgIconRaster instead.
  * @return Rendered icon bitmap, or `std::nullopt` if parsing/rendering fails.
  */
 [[nodiscard]] std::optional<svg::RendererBitmap> RenderEmbeddedSvgIcon(
@@ -89,13 +163,10 @@ void ResetEmbeddedSvgIconRenderer(const svg::RendererInterface& expectedRenderer
 }
 
 /**
- * Rasterize a set of embedded icons in one render pass and one GPU readback.
+ * Rasterize a set of embedded icons and return CPU-readable tiles.
  *
- * Icons are packed into a single atlas render target, drawn together, read back
- * once, then sliced apart. Each slice is byte-identical to the bitmap the
- * matching single-icon call would return, so this is purely a cost change: on a
- * GPU backend a readback is an asynchronous buffer mapping whose latency is paid
- * per call, and the per-icon path pays it once per icon.
+ * This compatibility API explicitly materializes backend-native atlas regions. Live editor
+ * presentation uses \ref RenderEmbeddedSvgIconRasterBatch and retains the GPU snapshot.
  *
  * @param requests Icons to rasterize.
  * @return One entry per request, in request order. Entries are `std::nullopt`
@@ -105,15 +176,12 @@ void ResetEmbeddedSvgIconRenderer(const svg::RendererInterface& expectedRenderer
     std::span<const EmbeddedSvgIconRequest> requests);
 
 /**
- * Rasterize icons up front so matching single-icon calls reuse their bitmaps.
+ * Rasterize icons up front so matching live calls reuse their backend-native atlas regions.
  *
  * The editor's first UI frame draws every affordance icon it shows, and each
- * one used to pay its own GPU readback while the frame was blocked on it. This
- * collapses that into one batched readback before the frame starts:
- * \ref donner::editor::RenderEmbeddedSvgIcon "RenderEmbeddedSvgIcon" and \ref
- * donner::editor::RenderEmbeddedSvgArtwork "RenderEmbeddedSvgArtwork" return the prewarmed bitmap
- * for matching encoded contents, output size and tint mode. Only derived bitmaps are retained;
- * source bytes may be released after this call returns.
+ * one used to pay its own GPU readback while the frame was blocked on it. Snapshot-capable
+ * backends now retain a shared GPU atlas; software retains sliced bitmaps. Source bytes may be
+ * released after this call returns.
  *
  * Requests that fail are simply not cached, so the matching single-icon call
  * still falls back to its own rasterization.

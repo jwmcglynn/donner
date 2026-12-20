@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "donner/base/Length.h"
@@ -107,23 +108,23 @@ PrewarmedIconKey KeyForBytes(std::span<const unsigned char> bytes, int outputSiz
   return PrewarmedIconKey{ResourceSha256(bytes), bytes.size(), outputSizePx, tintableMask};
 }
 
+/// Maximum atlas row width in device pixels.
+constexpr int kIconAtlasMaxWidthPx = 1024;
+/// Transparent texels separating linearly sampled atlas regions.
+constexpr int kIconAtlasGutterPx = 1;
+
 bool ValidIconInput(std::span<const unsigned char> bytes, int outputSizePx) {
-  return outputSizePx > 0 && !bytes.empty() &&
-         bytes.size() <= svg::parser::SVGParser::kDefaultMaximumInputSize;
+  return outputSizePx > 0 && outputSizePx <= kIconAtlasMaxWidthPx - 2 * kIconAtlasGutterPx &&
+         !bytes.empty() && bytes.size() <= svg::parser::SVGParser::kDefaultMaximumInputSize;
 }
 
 using PrewarmedIconMap =
-    std::unordered_map<PrewarmedIconKey, svg::RendererBitmap, PrewarmedIconKeyHash>;
+    std::unordered_map<PrewarmedIconKey, EmbeddedSvgIconRasterPtr, PrewarmedIconKeyHash>;
 
 PrewarmedIconMap& PrewarmedIcons() {
   static PrewarmedIconMap icons;
   return icons;
 }
-
-/// Maximum atlas row width in device pixels. Icons are small (16-80 px), so a
-/// shelf this wide keeps the atlas to a couple of rows while staying far below
-/// any backend's maximum texture dimension.
-constexpr int kIconAtlasMaxWidthPx = 1024;
 
 /// Icons rasterized per atlas pass, which bounds peak memory during prewarm.
 ///
@@ -139,9 +140,8 @@ constexpr int kIconAtlasMaxWidthPx = 1024;
 /// because the boot heap has to fit in `INITIAL_MEMORY` - growing the shared
 /// memory traps a pooled pthread.
 ///
-/// Each pass costs one GPU-to-CPU readback, the latency the atlas exists to
-/// amortize, so this wants to be as large as the memory budget allows rather
-/// than as small as possible. Re-measure the boot high-water before raising it.
+/// GPU passes retain one atlas texture without reading it back. Re-measure the boot high-water
+/// before raising this document batch bound.
 constexpr std::size_t kIconsPerAtlasPass = 4;
 
 /// Copy one square tile out of the atlas into a tightly-packed bitmap.
@@ -163,65 +163,91 @@ svg::RendererBitmap SliceAtlasTile(const svg::RendererBitmap& atlas, Vector2i or
   return tile;
 }
 
-std::optional<svg::RendererBitmap> RenderEmbeddedSvgBitmap(std::span<const unsigned char> svgBytes,
-                                                           int outputSizePx,
-                                                           bool normalizeToTintableMask) {
-  if (!ValidIconInput(svgBytes, outputSizePx)) {
-    return std::nullopt;
+EmbeddedSvgIconRasterPtr MakeBitmapRaster(svg::RendererBitmap bitmap, int sizePx,
+                                          bool tintableMask) {
+  if (bitmap.empty()) {
+    return nullptr;
   }
-
-  const PrewarmedIconMap& prewarmed = PrewarmedIcons();
-  if (const auto it = prewarmed.find(KeyForBytes(svgBytes, outputSizePx, normalizeToTintableMask));
-      it != prewarmed.end()) {
-    return it->second;
+  if (tintableMask) {
+    NormalizeIconBitmapToTintableAlphaMask(&bitmap);
   }
+  return std::make_shared<EmbeddedSvgIconRaster>(EmbeddedSvgIconRaster{
+      .bitmap = std::move(bitmap),
+      .dimensionsPx = Vector2i(sizePx, sizePx),
+      .tintableMask = tintableMask,
+  });
+}
 
+EmbeddedSvgIconRasterPtr RenderEmbeddedSvgIconRasterUncached(
+    std::span<const unsigned char> svgBytes, int outputSizePx, bool tintableMask) {
   std::optional<svg::SVGDocument> document = ParseEmbeddedSvgIcon(svgBytes, outputSizePx);
   if (!document.has_value()) {
-    return std::nullopt;
+    return nullptr;
   }
 
   svg::RendererInterface& renderer = SharedIconRenderer();
   renderer.draw(*document);
-  svg::RendererBitmap bitmap = renderer.takeSnapshot();
-  if (bitmap.empty()) {
+  if (renderer.supportsTextureSnapshotCompositing()) {
+    std::shared_ptr<const svg::RendererTextureSnapshot> texture = renderer.takeTextureSnapshot();
+    if (texture == nullptr || texture->dimensions().x < outputSizePx ||
+        texture->dimensions().y < outputSizePx) {
+      return nullptr;
+    }
+    return std::make_shared<EmbeddedSvgIconRaster>(EmbeddedSvgIconRaster{
+        .textureSnapshot = std::move(texture),
+        .dimensionsPx = Vector2i(outputSizePx, outputSizePx),
+        .tintableMask = tintableMask,
+    });
+  }
+  return MakeBitmapRaster(renderer.takeSnapshot(), outputSizePx, tintableMask);
+}
+
+std::optional<svg::RendererBitmap> MaterializeIconBitmap(const EmbeddedSvgIconRasterPtr& raster) {
+  if (raster == nullptr || raster->empty()) {
     return std::nullopt;
   }
-
-  if (normalizeToTintableMask) {
+  if (!raster->bitmap.empty()) {
+    return raster->bitmap;
+  }
+  const svg::RendererBitmap atlas = raster->textureSnapshot->takeSnapshot();
+  if (atlas.empty() || atlas.dimensions.x < raster->atlasOriginPx.x + raster->dimensionsPx.x ||
+      atlas.dimensions.y < raster->atlasOriginPx.y + raster->dimensionsPx.y) {
+    return std::nullopt;
+  }
+  svg::RendererBitmap bitmap = SliceAtlasTile(atlas, raster->atlasOriginPx, raster->dimensionsPx.x);
+  if (raster->tintableMask) {
     NormalizeIconBitmapToTintableAlphaMask(&bitmap);
   }
   return bitmap;
 }
 
-/// Rasterize one atlas pass over `requests[firstIndex, lastIndex)` and write the
-/// sliced tiles into `results`. Every document in the pass stays alive until
-/// the pass returns; see `kIconsPerAtlasPass`.
-void RenderEmbeddedSvgIconAtlasPass(std::span<const EmbeddedSvgIconRequest> requests,
-                                    std::size_t firstIndex, std::size_t lastIndex,
-                                    std::vector<std::optional<svg::RendererBitmap>>& results) {
-  struct AtlasSlot {
-    std::size_t requestIndex = 0;
-    Vector2i originPx = Vector2i::Zero();
-    int sizePx = 0;
-  };
+struct IconAtlasSlot {
+  std::size_t requestIndex = 0;
+  Vector2i originPx = Vector2i::Zero();
+  int sizePx = 0;
+};
 
-  // Documents are kept alive (and pointer-stable) until the atlas pass is done.
+struct PreparedIconAtlasPass {
   std::vector<svg::SVGDocument> documents;
-  std::vector<AtlasSlot> slots;
-  const std::size_t passSize = lastIndex - firstIndex;
-  documents.reserve(passSize);
-  slots.reserve(passSize);
+  std::vector<IconAtlasSlot> slots;
+  std::vector<svg::AtlasDocumentPlacement> placements;
+  Vector2i sizePx = Vector2i::Zero();
+};
 
-  // Shelf packing: fill a row left to right, wrap when the next tile would
-  // exceed the row width. Tiles are square, so a row is as tall as its largest.
+PreparedIconAtlasPass PrepareIconAtlasPass(std::span<const EmbeddedSvgIconRequest> requests,
+                                           std::size_t firstIndex, std::size_t lastIndex) {
+  PreparedIconAtlasPass pass;
+  const std::size_t passSize = lastIndex - firstIndex;
+  pass.documents.reserve(passSize);
+  pass.slots.reserve(passSize);
+
   int cursorX = 0;
   int cursorY = 0;
   int rowHeightPx = 0;
   int atlasWidthPx = 0;
   for (std::size_t i = firstIndex; i < lastIndex; ++i) {
     const EmbeddedSvgIconRequest& request = requests[i];
-    if (request.outputSizePx <= 0) {
+    if (!ValidIconInput(request.svgBytes.bytes(), request.outputSizePx)) {
       continue;
     }
 
@@ -231,57 +257,116 @@ void RenderEmbeddedSvgIconAtlasPass(std::span<const EmbeddedSvgIconRequest> requ
       continue;
     }
 
-    if (cursorX > 0 && cursorX + request.outputSizePx > kIconAtlasMaxWidthPx) {
+    const int slotExtentPx = request.outputSizePx + kIconAtlasGutterPx * 2;
+    if (cursorX > 0 && cursorX + slotExtentPx > kIconAtlasMaxWidthPx) {
       cursorY += rowHeightPx;
       cursorX = 0;
       rowHeightPx = 0;
     }
 
-    slots.push_back(AtlasSlot{i, Vector2i(cursorX, cursorY), request.outputSizePx});
-    documents.push_back(std::move(*document));
+    pass.slots.push_back(
+        IconAtlasSlot{i, Vector2i(cursorX + kIconAtlasGutterPx, cursorY + kIconAtlasGutterPx),
+                      request.outputSizePx});
+    pass.documents.push_back(std::move(*document));
 
-    cursorX += request.outputSizePx;
-    rowHeightPx = std::max(rowHeightPx, request.outputSizePx);
+    cursorX += slotExtentPx;
+    rowHeightPx = std::max(rowHeightPx, slotExtentPx);
     atlasWidthPx = std::max(atlasWidthPx, cursorX);
   }
 
-  if (slots.empty()) {
+  pass.placements.reserve(pass.slots.size());
+  for (std::size_t slotIndex = 0; slotIndex < pass.slots.size(); ++slotIndex) {
+    pass.placements.push_back(
+        svg::AtlasDocumentPlacement{&pass.documents[slotIndex], pass.slots[slotIndex].originPx});
+  }
+  pass.sizePx = Vector2i(atlasWidthPx, cursorY + rowHeightPx);
+  return pass;
+}
+
+void PublishGpuIconAtlas(const svg::RendererImage& atlas, std::span<const IconAtlasSlot> slots,
+                         std::span<const EmbeddedSvgIconRequest> requests,
+                         std::vector<EmbeddedSvgIconRasterPtr>& results) {
+  for (const IconAtlasSlot& slot : slots) {
+    results[slot.requestIndex] = std::make_shared<EmbeddedSvgIconRaster>(EmbeddedSvgIconRaster{
+        .textureSnapshot = atlas.textureSnapshot(),
+        .atlasOriginPx = slot.originPx,
+        .dimensionsPx = Vector2i(slot.sizePx, slot.sizePx),
+        .tintableMask = requests[slot.requestIndex].tintableMask,
+    });
+  }
+}
+
+void PublishBitmapIconAtlas(const svg::RendererImage& atlas, std::span<const IconAtlasSlot> slots,
+                            std::span<const EmbeddedSvgIconRequest> requests,
+                            std::vector<EmbeddedSvgIconRasterPtr>& results) {
+  const svg::RendererBitmap& atlasBitmap = atlas.bitmap();
+  if (atlasBitmap.empty()) {
     return;
   }
-
-  std::vector<svg::AtlasDocumentPlacement> placements;
-  placements.reserve(slots.size());
-  for (std::size_t slotIndex = 0; slotIndex < slots.size(); ++slotIndex) {
-    placements.push_back(
-        svg::AtlasDocumentPlacement{&documents[slotIndex], slots[slotIndex].originPx});
-  }
-
-  const Vector2i atlasSizePx(atlasWidthPx, cursorY + rowHeightPx);
-  const svg::RendererBitmap atlas =
-      svg::RenderDocumentsToAtlasBitmap(SharedIconRenderer(), placements, atlasSizePx);
-  // A backend that produced a smaller target than asked for cannot be sliced by
-  // the layout that was planned against the requested size. Fall back to the
-  // per-icon path rather than reading past the rows that came back.
-  if (atlas.dimensions.x < atlasSizePx.x || atlas.dimensions.y < atlasSizePx.y) {
-    return;
-  }
-
-  for (const AtlasSlot& slot : slots) {
-    svg::RendererBitmap tile = SliceAtlasTile(atlas, slot.originPx, slot.sizePx);
+  for (const IconAtlasSlot& slot : slots) {
+    svg::RendererBitmap tile = SliceAtlasTile(atlasBitmap, slot.originPx, slot.sizePx);
     if (requests[slot.requestIndex].tintableMask) {
       NormalizeIconBitmapToTintableAlphaMask(&tile);
     }
-    results[slot.requestIndex] = std::move(tile);
+    results[slot.requestIndex] = std::make_shared<EmbeddedSvgIconRaster>(EmbeddedSvgIconRaster{
+        .bitmap = std::move(tile),
+        .dimensionsPx = Vector2i(slot.sizePx, slot.sizePx),
+        .tintableMask = requests[slot.requestIndex].tintableMask,
+    });
+  }
+}
+
+/// Rasterize one atlas pass while every source document stays alive through capture.
+void RenderEmbeddedSvgIconAtlasPass(std::span<const EmbeddedSvgIconRequest> requests,
+                                    std::size_t firstIndex, std::size_t lastIndex,
+                                    std::vector<EmbeddedSvgIconRasterPtr>& results) {
+  PreparedIconAtlasPass pass = PrepareIconAtlasPass(requests, firstIndex, lastIndex);
+  if (pass.slots.empty()) {
+    return;
+  }
+  svg::RendererImage atlas =
+      svg::RenderDocumentsToAtlasImage(SharedIconRenderer(), pass.placements, pass.sizePx);
+  if (atlas.dimensions().x < pass.sizePx.x || atlas.dimensions().y < pass.sizePx.y) {
+    return;
+  }
+  if (atlas.textureSnapshot() != nullptr) {
+    PublishGpuIconAtlas(atlas, pass.slots, requests, results);
+  } else {
+    PublishBitmapIconAtlas(atlas, pass.slots, requests, results);
   }
 }
 
 }  // namespace
+
+EmbeddedSvgIconCacheStats GetEmbeddedSvgIconCacheStats() {
+  EmbeddedSvgIconCacheStats stats;
+  std::unordered_set<const svg::RendererTextureSnapshot*> atlases;
+  for (const auto& [key, raster] : PrewarmedIcons()) {
+    (void)key;
+    if (raster == nullptr) {
+      continue;
+    }
+    ++stats.entries;
+    stats.cpuBytes += raster->bitmap.pixels.size();
+    if (raster->textureSnapshot != nullptr &&
+        atlases.insert(raster->textureSnapshot.get()).second) {
+      const Vector2i dimensions = raster->textureSnapshot->dimensions();
+      if (dimensions.x > 0 && dimensions.y > 0) {
+        stats.gpuBytes += static_cast<std::uint64_t>(dimensions.x) *
+                          static_cast<std::uint64_t>(dimensions.y) * 4u;
+      }
+    }
+  }
+  stats.gpuAtlases = atlases.size();
+  return stats;
+}
 
 void ConfigureEmbeddedSvgIconRenderer(svg::RendererInterface& renderer) {
   SharedIconRendererState& state = SharedIconRendererStateInstance();
   if (state.configuredRenderer == &renderer) {
     return;
   }
+  PrewarmedIcons().clear();
   state.fallbackRenderer.reset();
   state.configuredRenderer = &renderer;
 }
@@ -294,22 +379,75 @@ void ResetEmbeddedSvgIconRenderer(const svg::RendererInterface& expectedRenderer
   }
 }
 
+EmbeddedSvgIconRasterPtr RenderEmbeddedSvgIconRaster(std::span<const unsigned char> svgBytes,
+                                                     int outputSizePx, bool tintableMask) {
+  if (!ValidIconInput(svgBytes, outputSizePx)) {
+    return nullptr;
+  }
+  const PrewarmedIconKey key = KeyForBytes(svgBytes, outputSizePx, tintableMask);
+  PrewarmedIconMap& cached = PrewarmedIcons();
+  if (const auto found = cached.find(key); found != cached.end()) {
+    return found->second;
+  }
+  EmbeddedSvgIconRasterPtr raster =
+      RenderEmbeddedSvgIconRasterUncached(svgBytes, outputSizePx, tintableMask);
+  if (raster != nullptr) {
+    cached.insert_or_assign(key, raster);
+  }
+  return raster;
+}
+
 std::optional<svg::RendererBitmap> RenderEmbeddedSvgIcon(std::span<const unsigned char> svgBytes,
                                                          int outputSizePx) {
-  return RenderEmbeddedSvgBitmap(svgBytes, outputSizePx, /*normalizeToTintableMask=*/true);
+  return MaterializeIconBitmap(
+      RenderEmbeddedSvgIconRaster(svgBytes, outputSizePx, /*tintableMask=*/true));
 }
 
 std::optional<svg::RendererBitmap> RenderEmbeddedSvgArtwork(std::span<const unsigned char> svgBytes,
                                                             int outputSizePx) {
-  return RenderEmbeddedSvgBitmap(svgBytes, outputSizePx, /*normalizeToTintableMask=*/false);
+  return MaterializeIconBitmap(
+      RenderEmbeddedSvgIconRaster(svgBytes, outputSizePx, /*tintableMask=*/false));
+}
+
+std::vector<EmbeddedSvgIconRasterPtr> RenderEmbeddedSvgIconRasterBatch(
+    std::span<const EmbeddedSvgIconRequest> requests) {
+  std::vector<EmbeddedSvgIconRasterPtr> results(requests.size());
+  for (std::size_t firstIndex = 0; firstIndex < requests.size(); firstIndex += kIconsPerAtlasPass) {
+    RenderEmbeddedSvgIconAtlasPass(
+        requests, firstIndex, std::min(firstIndex + kIconsPerAtlasPass, requests.size()), results);
+  }
+  return results;
 }
 
 std::vector<std::optional<svg::RendererBitmap>> RenderEmbeddedSvgIconBatch(
     std::span<const EmbeddedSvgIconRequest> requests) {
   std::vector<std::optional<svg::RendererBitmap>> results(requests.size());
-  for (std::size_t firstIndex = 0; firstIndex < requests.size(); firstIndex += kIconsPerAtlasPass) {
-    RenderEmbeddedSvgIconAtlasPass(
-        requests, firstIndex, std::min(firstIndex + kIconsPerAtlasPass, requests.size()), results);
+  const std::vector<EmbeddedSvgIconRasterPtr> rasters = RenderEmbeddedSvgIconRasterBatch(requests);
+  std::unordered_map<const svg::RendererTextureSnapshot*, svg::RendererBitmap> atlasReadbacks;
+  for (std::size_t i = 0; i < rasters.size(); ++i) {
+    const EmbeddedSvgIconRasterPtr& raster = rasters[i];
+    if (raster == nullptr || raster->empty()) {
+      continue;
+    }
+    if (!raster->bitmap.empty()) {
+      results[i] = raster->bitmap;
+      continue;
+    }
+    auto [atlas, inserted] = atlasReadbacks.try_emplace(raster->textureSnapshot.get());
+    if (inserted) {
+      atlas->second = raster->textureSnapshot->takeSnapshot();
+    }
+    if (atlas->second.empty() ||
+        atlas->second.dimensions.x < raster->atlasOriginPx.x + raster->dimensionsPx.x ||
+        atlas->second.dimensions.y < raster->atlasOriginPx.y + raster->dimensionsPx.y) {
+      continue;
+    }
+    svg::RendererBitmap bitmap =
+        SliceAtlasTile(atlas->second, raster->atlasOriginPx, raster->dimensionsPx.x);
+    if (raster->tintableMask) {
+      NormalizeIconBitmapToTintableAlphaMask(&bitmap);
+    }
+    results[i] = std::move(bitmap);
   }
   return results;
 }
@@ -338,11 +476,10 @@ void PrewarmEmbeddedSvgIcons(std::span<const EmbeddedSvgIconRequest> requests) {
     uniqueRequests.push_back(request);
   }
 
-  std::vector<std::optional<svg::RendererBitmap>> bitmaps =
-      RenderEmbeddedSvgIconBatch(uniqueRequests);
-  for (std::size_t i = 0; i < bitmaps.size(); ++i) {
-    if (bitmaps[i].has_value()) {
-      prewarmed.insert_or_assign(uniqueKeys[i], std::move(*bitmaps[i]));
+  std::vector<EmbeddedSvgIconRasterPtr> rasters = RenderEmbeddedSvgIconRasterBatch(uniqueRequests);
+  for (std::size_t i = 0; i < rasters.size(); ++i) {
+    if (rasters[i] != nullptr) {
+      prewarmed.insert_or_assign(uniqueKeys[i], std::move(rasters[i]));
     }
   }
 }

@@ -186,7 +186,9 @@ inline std::array<uint8_t, 4> UiSceneTexel() {
  * @param caseName Name used for the comparison's inspectable outputs.
  */
 template <typename DeviceType, typename Readback>
-void CheckUiScene(DeviceType& device, Readback readbackBuffer, const char* caseName) {
+void CheckUiSceneWithModes(DeviceType& device, Readback readbackBuffer, const char* caseName,
+                           UiTextureAlphaMode leftMode, UiTextureAlphaMode rightMode,
+                           const svg::RendererBitmap& expected) {
   UiTextureRegistry registry(device);
   auto renderer = ImGuiRuntimeRenderer::Create(device, registry, gpu::TextureFormat::RGBA8Unorm);
   ASSERT_THAT(renderer, gpu::HasResult());
@@ -208,15 +210,12 @@ void CheckUiScene(DeviceType& device, Readback readbackBuffer, const char* caseN
       device.createTextureView(texture.result(), gpu::TextureViewDescriptor{"uiSceneTexel"});
   ASSERT_THAT(view, gpu::HasResult());
 
-  auto premultiplied = registry.registerTexture(
-      UiTextureDescriptor{view.result(), {1, 1}, UiTextureAlphaMode::Premultiplied});
-  auto straight = registry.registerTexture(
-      UiTextureDescriptor{view.result(), {1, 1}, UiTextureAlphaMode::Straight});
-  ASSERT_THAT(premultiplied, gpu::HasResult());
-  ASSERT_THAT(straight, gpu::HasResult());
+  auto left = registry.registerTexture(UiTextureDescriptor{view.result(), {1, 1}, leftMode});
+  auto right = registry.registerTexture(UiTextureDescriptor{view.result(), {1, 1}, rightMode});
+  ASSERT_THAT(left, gpu::HasResult());
+  ASSERT_THAT(right, gpu::HasResult());
 
-  const std::unique_ptr<UiSceneDrawLists> scene =
-      BuildUiScene(premultiplied.result(), straight.result());
+  const std::unique_ptr<UiSceneDrawLists> scene = BuildUiScene(left.result(), right.result());
 
   auto target = device.createTexture(
       gpu::TextureDescriptor{"uiSceneTarget",
@@ -260,7 +259,41 @@ void CheckUiScene(DeviceType& device, Readback readbackBuffer, const char* caseN
   actual.dimensions = {static_cast<int>(kUiSceneWidth), static_cast<int>(kUiSceneHeight)};
   actual.rowBytes = kUiSceneRowBytes;
   actual.pixels = bytes.result();
-  CompareBitmapToBitmap(actual, ExpectedUiScenePixels(), caseName, PixelmatchIdentityParams());
+  CompareBitmapToBitmap(actual, expected, caseName, PixelmatchIdentityParams());
+}
+
+template <typename DeviceType, typename Readback>
+void CheckUiScene(DeviceType& device, Readback readbackBuffer, const char* caseName) {
+  CheckUiSceneWithModes(device, std::move(readbackBuffer), caseName,
+                        UiTextureAlphaMode::Premultiplied, UiTextureAlphaMode::Straight,
+                        ExpectedUiScenePixels());
+}
+
+/// Exact pixels when both quads sample the texel as an alpha mask.
+inline svg::RendererBitmap ExpectedUiAlphaMaskScenePixels() {
+  svg::RendererBitmap expected = ExpectedUiScenePixels();
+  for (uint32_t y = 0; y < kUiSceneHeight; ++y) {
+    for (uint32_t x = 0; x < kUiSceneWidth; ++x) {
+      std::array<uint8_t, 4> color{0, 0, 0, 255};
+      if (x < kUiSceneWidth / 2) {
+        if (y < kUiSceneHeight / 2) {
+          color = {128, 128, 128, 255};
+        }
+      } else {
+        color = {128, 64, 32, 255};
+      }
+      std::copy(color.begin(), color.end(),
+                expected.pixels.begin() + static_cast<size_t>(y) * expected.rowBytes +
+                    static_cast<size_t>(x) * 4);
+    }
+  }
+  return expected;
+}
+
+template <typename DeviceType, typename Readback>
+void CheckUiAlphaMaskScene(DeviceType& device, Readback readbackBuffer, const char* caseName) {
+  CheckUiSceneWithModes(device, std::move(readbackBuffer), caseName, UiTextureAlphaMode::AlphaMask,
+                        UiTextureAlphaMode::AlphaMask, ExpectedUiAlphaMaskScenePixels());
 }
 
 }  // namespace donner::editor::tests

@@ -444,6 +444,9 @@ public:
   /// Consume aggregate readback diagnostics for all renderers sharing this device.
   [[nodiscard]] ReadbackStats consumeReadbackStats();
 
+  /// Observe aggregate readback diagnostics without clearing any counter.
+  [[nodiscard]] ReadbackStats peekReadbackStats() const;
+
   /// The sticky loss condition of the physical root this context renders through, shared with
   /// every other context over that root and with the runtime devices driving it. Retained rather
   /// than borrowed because a backend device-lost callback can outlive the context that registered

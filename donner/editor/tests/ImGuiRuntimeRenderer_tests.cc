@@ -94,10 +94,14 @@ protected:
         UiTextureDescriptor{view_, {1, 1}, UiTextureAlphaMode::Premultiplied});
     auto straight =
         registry_.registerTexture(UiTextureDescriptor{view_, {1, 1}, UiTextureAlphaMode::Straight});
+    auto alphaMask = registry_.registerTexture(
+        UiTextureDescriptor{view_, {1, 1}, UiTextureAlphaMode::AlphaMask});
     ASSERT_THAT(premultiplied, gpu::HasResult());
     ASSERT_THAT(straight, gpu::HasResult());
+    ASSERT_THAT(alphaMask, gpu::HasResult());
     premultiplied_ = premultiplied.result();
     straight_ = straight.result();
+    alphaMask_ = alphaMask.result();
   }
 
   /// Records \p drawData into a fresh render pass and returns the renderer's status.
@@ -135,6 +139,7 @@ protected:
   gpu::TextureView view_;
   UiTextureId premultiplied_;
   UiTextureId straight_;
+  UiTextureId alphaMask_;
 };
 
 TEST_F(ImGuiRuntimeRendererTest, EachDrawListReachesItsGeometryThroughItsOwnIndexedRange) {
@@ -178,6 +183,15 @@ TEST_F(ImGuiRuntimeRendererTest, AlphaModeSelectsThePipelinePerCommand) {
   const std::string recording = device_.serialize();
   EXPECT_THAT(recording, HasSubstr("setPipeline renderPipeline#0"));
   EXPECT_THAT(recording, HasSubstr("setPipeline renderPipeline#1"));
+}
+
+TEST_F(ImGuiRuntimeRendererTest, AlphaMaskSelectsItsDedicatedPipeline) {
+  const std::unique_ptr<tests::UiSceneDrawLists> scene =
+      tests::BuildUiScene(alphaMask_, alphaMask_);
+  ASSERT_THAT(recordFrame(scene->drawData), gpu::IsOk());
+
+  const std::string recording = device_.serialize();
+  EXPECT_THAT(recording, HasSubstr("setPipeline renderPipeline#2"));
 }
 
 TEST_F(ImGuiRuntimeRendererTest, ASingleAlphaModeBindsOnePipelineForTheWholeFrame) {

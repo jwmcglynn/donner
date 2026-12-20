@@ -50,5 +50,14 @@ fn fs_premultiplied_alpha(@location(0) color: vec4<f32>, @location(1) uv: vec2<f
   let tinted = ((texel.xyz * color.xyz) * vec3<f32>(color.w, color.w, color.w));
   return fs_main_Output(vec4<f32>(tinted.x, tinted.y, tinted.z, (texel.w * color.w)));
 }
+
+// Tint a coverage texture without observing its authored RGB channels. The result is
+// premultiplied so translucent vertex colors and edge coverage compose exactly once.
+@fragment
+fn fs_alpha_mask(@location(0) color: vec4<f32>, @location(1) uv: vec2<f32>) -> fs_main_Output {
+  let coverage = textureSample(uiTexture, uiSampler, uv).w;
+  let alpha = (coverage * color.w);
+  return fs_main_Output(vec4<f32>((color.xyz * alpha), alpha));
+}
 )wgsl"};
 }  // namespace donner::gpu::shader::programs

@@ -12917,11 +12917,9 @@ GpuWaitTimeoutSite NeutralWaitSite(geode::GpuWaitSite site) {
 
 }  // namespace
 
-RendererReadbackStats RendererGeode::consumeReadbackStats() {
-  if (!impl_->device) {
-    return {};
-  }
-  const geode::GeodeDevice::ReadbackStats stats = impl_->device->consumeReadbackStats();
+namespace {
+
+RendererReadbackStats ToRendererReadbackStats(const geode::GeodeDevice::ReadbackStats& stats) {
   return RendererReadbackStats{
       .count = stats.count,
       .pollIterations = stats.pollIterations,
@@ -12940,6 +12938,18 @@ RendererReadbackStats RendererGeode::consumeReadbackStats() {
       .poolBytes = stats.poolBytes,
       .sharedTextureTailBytes = stats.sharedTextureTailBytes,
   };
+}
+
+}  // namespace
+
+RendererReadbackStats RendererGeode::consumeReadbackStats() {
+  return impl_->device ? ToRendererReadbackStats(impl_->device->consumeReadbackStats())
+                       : RendererReadbackStats{};
+}
+
+RendererReadbackStats RendererGeode::peekReadbackStats() const {
+  return impl_->device ? ToRendererReadbackStats(impl_->device->peekReadbackStats())
+                       : RendererReadbackStats{};
 }
 
 }  // namespace donner::svg

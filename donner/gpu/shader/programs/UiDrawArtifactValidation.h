@@ -5,15 +5,16 @@
 
 #include "donner/gpu/shader/programs/UiDraw.h"
 namespace donner::gpu::shader::programs {
-/// Verifies every resource role, both fragment entries and the host layout.
+/// Verifies every resource role, all fragment entries and the host layout.
 /// @tparam shader Static compiled interface.
 template <const CompiledShaderView& shader>
 consteval bool ValidateUiDrawArtifact() {
   static_assert(shader.resources.size() == 3);
-  static_assert(shader.entryPoints.size() == 3);
+  static_assert(shader.entryPoints.size() == 4);
   static_assert(shader.entryPoints[0].stage == ShaderStage::Vertex);
   static_assert(shader.entryPoints[1].stage == ShaderStage::Fragment);
   static_assert(shader.entryPoints[2].stage == ShaderStage::Fragment);
+  static_assert(shader.entryPoints[3].stage == ShaderStage::Fragment);
   static_assert(shader.resource("params") &&
                 shader.resource("params")->type == BindingType::UniformBuffer);
   static_assert(shader.resource("params")->binding == 0);

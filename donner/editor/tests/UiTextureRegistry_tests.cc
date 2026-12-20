@@ -83,23 +83,31 @@ TEST_F(UiTextureRegistryTest, RegistrationRoundTripsViewExtentAndAlphaMode) {
 TEST_F(UiTextureRegistryTest, AlphaModeIsPerRegistration) {
   const gpu::TextureView premultipliedView = makeView(device_, "premultiplied");
   const gpu::TextureView straightView = makeView(device_, "straight");
+  const gpu::TextureView alphaMaskView = makeView(device_, "alphaMask");
 
   const gpu::Result<UiTextureId> premultiplied =
       registerView(premultipliedView, UiTextureAlphaMode::Premultiplied);
   const gpu::Result<UiTextureId> straight =
       registerView(straightView, UiTextureAlphaMode::Straight);
+  const gpu::Result<UiTextureId> alphaMask =
+      registerView(alphaMaskView, UiTextureAlphaMode::AlphaMask);
   ASSERT_THAT(premultiplied, gpu::HasResult());
   ASSERT_THAT(straight, gpu::HasResult());
+  ASSERT_THAT(alphaMask, gpu::HasResult());
 
   const gpu::Result<UiTextureBinding> premultipliedBinding =
       registry_.lookup(premultiplied.result());
   const gpu::Result<UiTextureBinding> straightBinding = registry_.lookup(straight.result());
+  const gpu::Result<UiTextureBinding> alphaMaskBinding = registry_.lookup(alphaMask.result());
   ASSERT_THAT(premultipliedBinding, gpu::HasResult());
   ASSERT_THAT(straightBinding, gpu::HasResult());
+  ASSERT_THAT(alphaMaskBinding, gpu::HasResult());
   EXPECT_THAT(premultipliedBinding.result(), IsBinding(gpu::TextureViewRef(premultipliedView), 8u,
                                                        4u, UiTextureAlphaMode::Premultiplied));
   EXPECT_THAT(straightBinding.result(),
               IsBinding(gpu::TextureViewRef(straightView), 8u, 4u, UiTextureAlphaMode::Straight));
+  EXPECT_THAT(alphaMaskBinding.result(),
+              IsBinding(gpu::TextureViewRef(alphaMaskView), 8u, 4u, UiTextureAlphaMode::AlphaMask));
 }
 
 TEST_F(UiTextureRegistryTest, IdentifierSurvivesTheRoundTripThroughDrawData) {

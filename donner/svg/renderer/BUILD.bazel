@@ -5,6 +5,12 @@ load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_library", "donner_
 load("//donner/gpu/shader:shader_families.bzl", "GEODE_SHADER_FAMILIES", "PRODUCTION_SHADER_FAMILIES", "shader_artifacts")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
 
+# The browser residency contract checks the atlas snapshot path in its actual implementation.
+exports_files(
+    ["Renderer.cc"],
+    visibility = ["//donner/editor/wasm/tests:__pkg__"],
+)
+
 # Renderer backend used by //donner/svg/renderer:renderer.
 # Override with --//donner/svg/renderer:renderer_backend=<tiny_skia|geode>
 # or via donner.configure(renderer = "...") in MODULE.bazel.

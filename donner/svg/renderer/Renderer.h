@@ -15,7 +15,7 @@ namespace donner::svg {
 /**
  * Placement of one document inside a shared atlas render target.
  *
- * @see RenderDocumentsToAtlasBitmap
+ * @see RenderDocumentsToAtlasImage
  */
 struct AtlasDocumentPlacement {
   /// Document to rasterize. Must outlive the atlas call; null entries are skipped.
@@ -31,6 +31,22 @@ struct AtlasDocumentPlacement {
   /// Top-left corner of this document's tile, in atlas device pixels.
   Vector2i originPx = Vector2i::Zero();
 };
+
+/**
+ * Rasterize several documents into one render target and retain the backend-native result.
+ *
+ * Snapshot-capable backends return a GPU texture. Software backends return CPU pixels. A backend
+ * that advertises snapshot compositing but refuses the snapshot returns an empty image rather than
+ * falling back to a readback.
+ *
+ * @param renderer Backend instance used for the atlas pass.
+ * @param placements Documents and their atlas origins. Tiles must not overlap.
+ * @param atlasSizePx Atlas dimensions in device pixels.
+ * @return Backend-native atlas image, or an empty image when capture is refused.
+ */
+[[nodiscard]] RendererImage RenderDocumentsToAtlasImage(
+    RendererInterface& renderer, std::span<const AtlasDocumentPlacement> placements,
+    Vector2i atlasSizePx);
 
 /**
  * Rasterize several documents into one render target and read it back once.
@@ -350,6 +366,7 @@ public:
 
   /// Consume readback diagnostics from the active backend.
   [[nodiscard]] RendererReadbackStats consumeReadbackStats() override;
+  [[nodiscard]] RendererReadbackStats peekReadbackStats() const override;
 
   /// Captures a backend-owned GPU texture snapshot when the active backend supports it.
   [[nodiscard]] std::shared_ptr<const RendererTextureSnapshot> takeTextureSnapshot() override;

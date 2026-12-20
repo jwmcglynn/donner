@@ -99,10 +99,10 @@ uint64_t GrownCapacity(uint64_t current, uint64_t required, uint64_t minimum) {
   return capacity;
 }
 
-/// True when \p shader exposes the vertex entry, both fragment entries and all three bindings.
+/// True when \p shader exposes the vertex entry, all fragment entries and all three bindings.
 /// @param shader Static compiled interface.
 bool HasUiDrawInterface(const gpu::shader::CompiledShaderView& shader) {
-  return shader.entryPoints.size() == 3 && shader.resource("params") != nullptr &&
+  return shader.entryPoints.size() == 4 && shader.resource("params") != nullptr &&
          shader.resource("uiSampler") != nullptr && shader.resource("uiTexture") != nullptr;
 }
 
@@ -298,6 +298,14 @@ gpu::Status ImGuiRuntimeRenderer::createPipelines(gpu::TextureFormat targetForma
     return std::move(premultipliedAlphaPipeline).error();
   }
   premultipliedAlphaPipeline_ = std::move(premultipliedAlphaPipeline).result();
+
+  descriptor.label = "uiDrawAlphaMask";
+  descriptor.fragment.entryPoint = "fs_alpha_mask";
+  gpu::Result<gpu::RenderPipeline> alphaMaskPipeline = device_->createRenderPipeline(descriptor);
+  if (alphaMaskPipeline.hasError()) {
+    return std::move(alphaMaskPipeline).error();
+  }
+  alphaMaskPipeline_ = std::move(alphaMaskPipeline).result();
   return gpu::OkStatus();
 }
 
@@ -633,9 +641,10 @@ gpu::Status ImGuiRuntimeRenderer::bindFrameState(gpu::RenderPassEncoder& pass,
 gpu::Status ImGuiRuntimeRenderer::selectPipeline(gpu::RenderPassEncoder& pass,
                                                  UiTextureAlphaMode alphaMode,
                                                  const gpu::RenderPipeline** activePipeline) {
-  const gpu::RenderPipeline& pipeline = alphaMode == UiTextureAlphaMode::Premultiplied
-                                            ? premultipliedAlphaPipeline_
-                                            : straightAlphaPipeline_;
+  const gpu::RenderPipeline& pipeline =
+      alphaMode == UiTextureAlphaMode::Premultiplied ? premultipliedAlphaPipeline_
+      : alphaMode == UiTextureAlphaMode::AlphaMask   ? alphaMaskPipeline_
+                                                     : straightAlphaPipeline_;
   if (*activePipeline == &pipeline) {
     return gpu::OkStatus();
   }

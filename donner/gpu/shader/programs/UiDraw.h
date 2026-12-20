@@ -11,7 +11,7 @@ struct alignas(16) UiDrawParams {
   float clipFromLogical[16];
 };
 static_assert(sizeof(UiDrawParams) == 64);
-/// Returns the WGSL UI draw artifact: one vertex entry and the straight and premultiplied alpha
+/// Returns the WGSL UI draw artifact: one vertex entry plus straight, premultiplied and alpha-mask
 /// fragment entries.
 /// @return Stable view into process-lifetime data.
 const CompiledShaderView& UiDrawShader();

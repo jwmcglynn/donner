@@ -64,8 +64,7 @@ struct LayersLockedRejectionFlash {
 /// Every affordance icon (row visible/hidden and locked/unlocked, footer New
 /// Layer and Delete) the panel can draw, for the shell's startup prewarm batch. The visible and
 /// unlocked masks are on screen from the first frame; the toggled states cost nothing extra to
-/// rasterize in the same batch and keep the first toggle from stalling on a
-/// readback.
+/// rasterize in the same retained atlas.
 [[nodiscard]] std::vector<EmbeddedSvgIconRequest> LayersPanelIconPrewarmRequests();
 
 /// ImGui Layers panel backed by a `LayerTreeModel` snapshot.
@@ -106,23 +105,21 @@ public:
       std::uint64_t stableId,
       const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot)>;
 
-  /// Maps a static layer-affordance icon bitmap to an ImGui texture handle for
-  /// display. The icon bitmaps are rendered from embedded Bootstrap SVG resources
-  /// through Donner; ImGui only receives the final raster texture for the image
-  /// button.
+  /// Maps a static layer-affordance raster to an ImGui texture handle for display.
   ///
   /// @param stableId Stable id of the static icon resource being uploaded.
-  /// @param bitmap The Donner-rendered RGBA icon bitmap.
+  /// @param raster Donner-rendered CPU tile or GPU atlas region.
   /// @return An ImGui texture handle plus the valid payload UV range, or an
   ///   empty texture if upload failed.
   struct IconTexture {
     ImTextureID texture = 0;                      ///< ImGui texture handle.
+    Vector2d uvTopLeft = Vector2d::Zero();        ///< Top-left valid payload UV.
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);  ///< Bottom-right valid payload UV.
   };
 
   /// Callback that uploads a static layer icon for UI display.
   using IconTextureProvider =
-      std::function<IconTexture(std::uint64_t stableId, const svg::RendererBitmap& bitmap)>;
+      std::function<IconTexture(std::uint64_t stableId, const EmbeddedSvgIconRaster& raster)>;
 
   /// Diagnostics for the most recent thumbnail refresh.
   struct ThumbnailRefreshStats {

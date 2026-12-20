@@ -48,7 +48,8 @@ bool HasUiTextureRegistry() {
 }
 
 ImTextureID RegisterUiSnapshotTexture(const svg::RendererTextureSnapshot& snapshot,
-                                      UiTextureBacking* backing) {
+                                      UiTextureBacking* backing,
+                                      std::optional<UiTextureAlphaMode> alphaModeOverride) {
   ImGuiRuntimeRenderer* renderer = CurrentImGuiRuntimeRenderer();
   if (renderer == nullptr || snapshot.backend() != svg::RendererTextureSnapshotBackend::Geode) {
     return 0;
@@ -64,7 +65,8 @@ ImTextureID RegisterUiSnapshotTexture(const svg::RendererTextureSnapshot& snapsh
   if (runtimeTexture == nullptr) {
     return 0;
   }
-  const UiTextureAlphaMode alphaMode = UiAlphaModeOf(geodeSnapshot.alphaType());
+  const UiTextureAlphaMode alphaMode =
+      alphaModeOverride.value_or(UiAlphaModeOf(geodeSnapshot.alphaType()));
   if (runtimeTexture->deviceId() == renderer->device().deviceId()) {
     return Register(*renderer,
                     renderer->device().createTextureView(*runtimeTexture,

@@ -118,22 +118,20 @@ public:
     Matrix,     ///< One raw matrix component (see `matrixIndex`).
   };
 
-  /// Maps a static path-operation icon bitmap to an ImGui texture handle for
-  /// display. The icon bitmaps are rendered from embedded Bootstrap SVG resources
-  /// through Donner; ImGui only receives the final raster texture for the image
-  /// button.
+  /// Maps a static path-operation raster to an ImGui texture handle for display.
   ///
   /// @param stableId Stable id of the static icon resource being uploaded.
-  /// @param bitmap The Donner-rendered RGBA icon bitmap.
+  /// @param raster Donner-rendered CPU tile or GPU atlas region.
   /// @return An ImGui texture handle plus the valid payload UV range, or an
   ///   empty texture if upload failed.
   struct IconTexture {
     ImTextureID texture = 0;                      ///< ImGui texture handle.
+    Vector2d uvTopLeft = Vector2d::Zero();        ///< Top-left valid payload UV.
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);  ///< Bottom-right valid payload UV.
   };
   /// Callback that uploads a static icon bitmap and returns its ImGui handle and valid UV range.
   using IconTextureProvider =
-      std::function<IconTexture(std::uint64_t stableId, const svg::RendererBitmap& bitmap)>;
+      std::function<IconTexture(std::uint64_t stableId, const EmbeddedSvgIconRaster& raster)>;
 
   /// Refresh the tree / inspector snapshot from live app state. Safe to
   /// call only when the render worker is idle.
@@ -158,8 +156,8 @@ public:
    * @param liveApp Live editor app for button actions, or null while the
    *   renderer owns the document.
    * @param viewport Viewport state diagnostics.
-   * @param iconTextureProvider Uploads static Donner-rendered path operation
-   *   icon bitmaps to ImGui textures for display, or null to keep blank hit
+   * @param iconTextureProvider Registers static Donner-rendered path operation
+   *   rasters for display, or null to keep blank hit
    *   areas in headless tests.
    * @return true if an inspector action queued a document mutation.
    */
@@ -785,8 +783,7 @@ private:
 
 /// Every inspector path-operation button icon, for the shell's startup prewarm
 /// batch. These first appear when a selection makes the boolean-op row
-/// available, so batching them with the boot icons keeps that first selection
-/// from stalling on a run of GPU readbacks.
+/// available, so batching them with the boot icons makes that retained atlas ready up front.
 [[nodiscard]] std::vector<EmbeddedSvgIconRequest> SidebarIconPrewarmRequests();
 
 /// Stroke-cap and stroke-join previews drawn by the SVG renderer, in button order.

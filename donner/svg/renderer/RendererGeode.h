@@ -459,6 +459,7 @@ public:
       const std::function<bool()>& shouldCancel) const override;
 
   [[nodiscard]] RendererReadbackStats consumeReadbackStats() override;
+  [[nodiscard]] RendererReadbackStats peekReadbackStats() const override;
 
   /**
    * True once the GPU device backing this renderer has been declared lost,

@@ -660,7 +660,8 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
   const std::uint64_t fingerprint = ThumbnailBitmapFingerprint(bitmap);
   CachedTextureEntry& entry = thumbnailTextures_[key];
   const bool unchanged = entry.texture != 0 && entry.uploadedGeneration == fingerprint &&
-                         entry.width == bitmap.dimensions.x && entry.height == bitmap.dimensions.y;
+                         entry.width == bitmap.dimensions.x &&
+                         entry.height == bitmap.dimensions.y && !entry.alphaMask;
   if (unchanged) {
     return ThumbnailTextureView{
         .texture = ToImTextureId(entry.texture),
@@ -709,6 +710,7 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
 #endif
   entry.identity = CompositedTileTextureIdentity{};
   entry.uploadedGeneration = fingerprint;
+  entry.alphaMask = false;
   return ThumbnailTextureView{
       .texture = ToImTextureId(entry.texture),
       .uvBottomRight = entry.uvBottomRight,
@@ -716,10 +718,12 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::uploadThumbnail(
 }
 
 GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnapshot(
-    std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot) {
+    std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
+    bool alphaMask) {
 #ifdef DONNER_EDITOR_WGPU
   CachedTextureEntry& entry = thumbnailTextures_[key];
-  if (textureSnapshot == entry.textureSnapshot && entry.texture != 0) {
+  if (textureSnapshot == entry.textureSnapshot && entry.texture != 0 &&
+      entry.alphaMask == alphaMask) {
     return ThumbnailTextureView{
         .texture = ToImTextureId(entry.texture),
         .uvBottomRight = entry.uvBottomRight,
@@ -728,7 +732,8 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
 
   std::shared_ptr<const void> lifetime;
   const NativeTextureHandle textureId =
-      textureSnapshot != nullptr ? registerSnapshotTexture(*textureSnapshot, &lifetime) : 0;
+      textureSnapshot != nullptr ? registerSnapshotTexture(*textureSnapshot, &lifetime, alphaMask)
+                                 : 0;
   if (textureId == 0) {
     return {};
   }
@@ -749,6 +754,7 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
   entry.textureSnapshot = std::move(textureSnapshot);
   entry.identity = CompositedTileTextureIdentity{};
   entry.uploadedGeneration = 0;
+  entry.alphaMask = alphaMask;
   entry.width = entry.textureSnapshot->dimensions().x;
   entry.height = entry.textureSnapshot->dimensions().y;
   entry.allocatedWidth = entry.width;
@@ -761,6 +767,7 @@ GlTextureCache::ThumbnailTextureView GlTextureCache::retainThumbnailTextureSnaps
 #else
   (void)key;
   (void)textureSnapshot;
+  (void)alphaMask;
   return {};
 #endif
 }
@@ -909,9 +916,11 @@ void GlTextureCache::releaseImGuiTexture(NativeTextureHandle texture) {
 }
 
 GlTextureCache::NativeTextureHandle GlTextureCache::registerSnapshotTexture(
-    const svg::RendererTextureSnapshot& snapshot, std::shared_ptr<const void>* lifetime) {
+    const svg::RendererTextureSnapshot& snapshot, std::shared_ptr<const void>* lifetime,
+    bool alphaMask) {
   UiTextureBacking backing;
-  const NativeTextureHandle handle = RegisterUiSnapshotTexture(snapshot, &backing);
+  const NativeTextureHandle handle = RegisterUiSnapshotTexture(
+      snapshot, &backing, alphaMask ? std::optional(UiTextureAlphaMode::AlphaMask) : std::nullopt);
   auto* renderer = CurrentImGuiRuntimeRenderer();
   if (handle == 0 || renderer == nullptr) {
     return 0;

@@ -1725,12 +1725,12 @@ protected:
     constexpr ImTextureID kIconTexture = static_cast<ImTextureID>(0x5678);
     IconButtonDiagnostics diagnostics;
     const LayersPanel::IconTextureProvider iconTextureProvider =
-        [&diagnostics](std::uint64_t, const svg::RendererBitmap& bitmap) {
+        [&diagnostics](std::uint64_t, const EmbeddedSvgIconRaster& raster) {
           ++diagnostics.providerCalls;
-          if (!bitmap.empty() && bitmap.dimensions.x > 0 && bitmap.dimensions.y > 0) {
+          if (!raster.empty() && raster.dimensionsPx.x > 0 && raster.dimensionsPx.y > 0) {
             ++diagnostics.nonEmptyBitmaps;
           }
-          if (!bitmap.empty() && bitmap.dimensions.x >= 28 && bitmap.dimensions.y >= 28) {
+          if (!raster.empty() && raster.dimensionsPx.x >= 28 && raster.dimensionsPx.y >= 28) {
             ++diagnostics.retinaBitmaps;
           }
           return LayersPanel::IconTexture{

@@ -334,49 +334,30 @@ bool IsValidStrokeDasharray(std::string_view value) {
 constexpr int kStrokePreviewRasterSizePx = 96;
 constexpr int kStrokeWidthPresetRasterSizePx = 256;
 
-const std::optional<svg::RendererBitmap>& CachedStrokePreviewBitmap(StrokePreviewIcon icon) {
-  static const std::array<std::optional<svg::RendererBitmap>, kStrokePreviewIcons.size()> bitmaps =
-      [] {
-        std::array<std::optional<svg::RendererBitmap>, kStrokePreviewIcons.size()> result;
-        for (std::size_t index = 0; index < kStrokePreviewIcons.size(); ++index) {
-          result[index] = RenderEmbeddedSvgArtwork(StrokePreviewIconSvg(kStrokePreviewIcons[index]),
-                                                   kStrokePreviewRasterSizePx);
-        }
-        return result;
-      }();
-  return bitmaps[static_cast<std::size_t>(icon)];
+EmbeddedSvgIconRasterPtr CachedStrokeWidthPresetRaster() {
+  static std::weak_ptr<const EmbeddedSvgIconRaster> cached;
+  if (EmbeddedSvgIconRasterPtr raster = cached.lock()) {
+    return raster;
+  }
+  EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+      StrokeWidthPresetSvg(), kStrokeWidthPresetRasterSizePx, /*tintableMask=*/false);
+  cached = raster;
+  return raster;
 }
 
-const std::optional<svg::RendererBitmap>& CachedFillRuleBitmap(FillRuleIcon icon) {
-  static const std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> bitmaps = [] {
-    std::array<std::optional<svg::RendererBitmap>, kFillRuleIcons.size()> result;
-    for (std::size_t index = 0; index < kFillRuleIcons.size(); ++index) {
-      result[index] = RenderEmbeddedSvgArtwork(FillRuleIconSvg(kFillRuleIcons[index]),
-                                               kStrokePreviewRasterSizePx);
-    }
-    return result;
-  }();
-  return bitmaps[static_cast<std::size_t>(icon)];
-}
-
-const std::optional<svg::RendererBitmap>& CachedStrokeWidthPresetBitmap() {
-  static const std::optional<svg::RendererBitmap> bitmap =
-      RenderEmbeddedSvgArtwork(StrokeWidthPresetSvg(), kStrokeWidthPresetRasterSizePx);
-  return bitmap;
-}
-
-/// The rendered artwork for one segmented choice button and its UI texture key.
+/// Artwork for one segmented choice and its stable UI texture key. The shared icon cache
+/// owns the raster. Only retain the encoded source through this button's draw.
 struct ChoiceIcon {
-  const std::optional<svg::RendererBitmap>& bitmap;  //!< Rendered artwork, if it rendered.
-  std::uint64_t textureKey = 0;                      //!< Stable UI texture key for \ref bitmap.
+  ResourceLease source;
+  std::uint64_t textureKey = 0;
 };
 
 ChoiceIcon StrokeChoiceIcon(StrokePreviewIcon icon) {
-  return ChoiceIcon{CachedStrokePreviewBitmap(icon), StrokePreviewIconTextureKey(icon)};
+  return ChoiceIcon{StrokePreviewIconSvg(icon), StrokePreviewIconTextureKey(icon)};
 }
 
 ChoiceIcon FillRuleChoiceIcon(FillRuleIcon icon) {
-  return ChoiceIcon{CachedFillRuleBitmap(icon), FillRuleIconTextureKey(icon)};
+  return ChoiceIcon{FillRuleIconSvg(icon), FillRuleIconTextureKey(icon)};
 }
 
 bool RenderIconChoice(const char* id, const char* tooltip, const ChoiceIcon& icon, bool selected,
@@ -395,15 +376,18 @@ bool RenderIconChoice(const char* id, const char* tooltip, const ChoiceIcon& ico
   draw->AddRectFilled(min, max, background, theme.radiusControl);
   draw->AddRect(min, max, selected ? theme.accentDefault : theme.borderSubtle, theme.radiusControl);
   if (iconTextureProvider) {
-    const std::optional<svg::RendererBitmap>& bitmap = icon.bitmap;
-    if (bitmap.has_value()) {
-      const SidebarPresenter::IconTexture texture = iconTextureProvider(icon.textureKey, *bitmap);
+    const EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+        icon.source.bytes(), kStrokePreviewRasterSizePx, /*tintableMask=*/false);
+    if (raster != nullptr) {
+      const SidebarPresenter::IconTexture texture = iconTextureProvider(icon.textureKey, *raster);
       if (texture.texture != 0) {
         const ImVec2 iconMin(min.x + 4.0f, min.y + 2.0f);
         const ImVec2 iconMax(iconMin.x + 24.0f, iconMin.y + 24.0f);
+        const ImVec2 uvMin(static_cast<float>(texture.uvTopLeft.x),
+                           static_cast<float>(texture.uvTopLeft.y));
         const ImVec2 uvMax(static_cast<float>(texture.uvBottomRight.x),
                            static_cast<float>(texture.uvBottomRight.y));
-        draw->AddImage(texture.texture, iconMin, iconMax, ImVec2(0.0f, 0.0f), uvMax,
+        draw->AddImage(texture.texture, iconMin, iconMax, uvMin, uvMax,
                        IM_COL32(255, 255, 255, 255));
       }
     }
@@ -871,38 +855,16 @@ constexpr float kPathOperationIconSize = 18.0f;
 constexpr int kPathOperationIconRasterSizePx = 48;
 constexpr ImVec2 kPathOperationButtonFramePadding(6.0f, 4.0f);
 
-const std::optional<svg::RendererBitmap>& CachedPathOperationIconBitmap(
-    PathOperationKind operation) {
-  switch (operation) {
-    case PathOperationKind::Union: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          PathOperationIconSvg(PathOperationKind::Union), kPathOperationIconRasterSizePx);
-      return bitmap;
-    }
-    case PathOperationKind::Intersect: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          PathOperationIconSvg(PathOperationKind::Intersect), kPathOperationIconRasterSizePx);
-      return bitmap;
-    }
-    case PathOperationKind::SubtractFront: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          PathOperationIconSvg(PathOperationKind::SubtractFront), kPathOperationIconRasterSizePx);
-      return bitmap;
-    }
-    case PathOperationKind::SubtractBack: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          PathOperationIconSvg(PathOperationKind::SubtractBack), kPathOperationIconRasterSizePx);
-      return bitmap;
-    }
-    case PathOperationKind::Exclude: {
-      static const std::optional<svg::RendererBitmap> bitmap = RenderEmbeddedSvgIcon(
-          PathOperationIconSvg(PathOperationKind::Exclude), kPathOperationIconRasterSizePx);
-      return bitmap;
-    }
+EmbeddedSvgIconRasterPtr CachedPathOperationIconRaster(PathOperationKind operation) {
+  static std::array<std::weak_ptr<const EmbeddedSvgIconRaster>, 5> cached;
+  std::weak_ptr<const EmbeddedSvgIconRaster>& entry = cached[static_cast<std::size_t>(operation)];
+  if (EmbeddedSvgIconRasterPtr raster = entry.lock()) {
+    return raster;
   }
-
-  static const std::optional<svg::RendererBitmap> empty;
-  return empty;
+  EmbeddedSvgIconRasterPtr raster = RenderEmbeddedSvgIconRaster(
+      PathOperationIconSvg(operation), kPathOperationIconRasterSizePx, /*tintableMask=*/true);
+  entry = raster;
+  return raster;
 }
 
 bool RenderPathOperationIconButton(const PathOperationButton& button, bool canApply,
@@ -912,13 +874,13 @@ bool RenderPathOperationIconButton(const PathOperationButton& button, bool canAp
   const auto popStyle = []() { ImGui::PopStyleVar(); };
 
   if (provider) {
-    const std::optional<svg::RendererBitmap>& bitmap =
-        CachedPathOperationIconBitmap(button.operation);
-    if (bitmap.has_value()) {
+    const EmbeddedSvgIconRasterPtr raster = CachedPathOperationIconRaster(button.operation);
+    if (raster != nullptr) {
       const SidebarPresenter::IconTexture iconTexture =
-          provider(PathOperationIconTextureKey(button.operation), *bitmap);
+          provider(PathOperationIconTextureKey(button.operation), *raster);
       if (iconTexture.texture != 0) {
-        const ImVec2 uvTopLeft(0.0f, 0.0f);
+        const ImVec2 uvTopLeft(static_cast<float>(iconTexture.uvTopLeft.x),
+                               static_cast<float>(iconTexture.uvTopLeft.y));
         const ImVec2 uvBottomRight(static_cast<float>(iconTexture.uvBottomRight.x),
                                    static_cast<float>(iconTexture.uvBottomRight.y));
         const ImVec4 tint = canApply ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
@@ -1365,15 +1327,15 @@ void SidebarPresenter::renderTreeNode(EditorApp* liveApp, const TreeNodeSnapshot
       toggleTreeNodeExpanded(entityId);
     }
     if (iconTextureProvider) {
-      const std::optional<svg::RendererBitmap>& bitmap = CachedDisclosureChevronBitmap(expanded);
-      if (bitmap.has_value()) {
+      const EmbeddedSvgIconRasterPtr raster = CachedDisclosureChevronRaster(expanded);
+      if (raster != nullptr) {
         const IconTexture chevronTexture = iconTextureProvider(
             0xf600000000000000ull + 9u +
                 static_cast<std::uint64_t>(DisclosureChevronTextureVariant(expanded)),
-            *bitmap);
+            *raster);
         const ImVec2 center(cellMin.x + chevronCell * 0.5f, cellMin.y + rowHeight * 0.5f);
         DrawDisclosureChevron(ImGui::GetWindowDrawList(), chevronTexture.texture,
-                              chevronTexture.uvBottomRight, center, 11.0f,
+                              chevronTexture.uvTopLeft, chevronTexture.uvBottomRight, center, 11.0f,
                               ImGui::GetColorU32(ImGuiCol_Text));
       }
     }
@@ -1921,10 +1883,10 @@ bool SidebarPresenter::renderStrokeWidthPresetPopup(const StrokeRenderContext& c
   }
 
   bool queuedMutation = false;
-  const std::optional<svg::RendererBitmap>& bitmap = CachedStrokeWidthPresetBitmap();
+  const EmbeddedSvgIconRasterPtr raster = CachedStrokeWidthPresetRaster();
   IconTexture texture;
-  if (bitmap.has_value() && context.iconTextureProvider) {
-    texture = context.iconTextureProvider(StrokeWidthPresetTextureKey(), *bitmap);
+  if (raster != nullptr && context.iconTextureProvider) {
+    texture = context.iconTextureProvider(StrokeWidthPresetTextureKey(), *raster);
   }
   for (std::size_t index = 0; index < kStrokeWidthPresetValues.size(); ++index) {
     queuedMutation =
@@ -1950,13 +1912,16 @@ bool SidebarPresenter::renderStrokeWidthPresetRow(const StrokeRenderContext& con
   strokeWidthPresetRects_[index] =
       Box2d(Vector2d(rowMin.x, rowMin.y), Vector2d(rowMax.x, rowMax.y));
   if (texture.texture != 0) {
-    const float uScale = static_cast<float>(texture.uvBottomRight.x) / 256.0f;
-    const float vScale = static_cast<float>(texture.uvBottomRight.y) / 256.0f;
+    const float uStart = static_cast<float>(texture.uvTopLeft.x);
+    const float vStart = static_cast<float>(texture.uvTopLeft.y);
+    const float uScale = static_cast<float>(texture.uvBottomRight.x - texture.uvTopLeft.x) / 256.0f;
+    const float vScale = static_cast<float>(texture.uvBottomRight.y - texture.uvTopLeft.y) / 256.0f;
     ImGui::GetWindowDrawList()->AddImage(
         texture.texture, ImVec2(rowMin.x + 6.0f, rowMin.y),
         ImVec2(rowMin.x + 6.0f + kPreviewWidth, rowMin.y + kRowHeight),
-        ImVec2(0.0f, static_cast<float>(index) * 32.0f * vScale),
-        ImVec2(kPreviewWidth * uScale, static_cast<float>(index + 1u) * 32.0f * vScale));
+        ImVec2(uStart, vStart + static_cast<float>(index) * 32.0f * vScale),
+        ImVec2(uStart + kPreviewWidth * uScale,
+               vStart + static_cast<float>(index + 1u) * 32.0f * vScale));
   }
   const std::string label = donner::detail::FormatNumberForSVG(preset);
   ImGui::GetWindowDrawList()->AddText(
