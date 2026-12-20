@@ -4963,16 +4963,16 @@ TEST_F(CompositorGoldenTest, OwningTilesHeldDragSkipsMainComposeAndMatchesFullRe
   CompositorController compositor(document, renderer_, config);
   compositor.setSkipMainComposeDuringSplit(true);
   compositor.renderFrame(viewport_);
-  ASSERT_TRUE(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag)
-                  .owningTilesRequired());
+  ASSERT_TRUE(
+      compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag).owningTilesRequired());
   compositor.renderFrame(viewport_);
 
   for (const double x : {6.0, 12.0, 18.0}) {
     SCOPED_TRACE(testing::Message() << "held move to x=" << x);
     const Transform2d moved = Transform2d::Translate(Vector2d(x, 0.0));
     target->cast<SVGGraphicsElement>().setTransform(moved);
-    ASSERT_TRUE(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag)
-                    .owningTilesRequired());
+    ASSERT_TRUE(
+        compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag).owningTilesRequired());
     compositor.renderFrame(viewport_);
     ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
     EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 0);
