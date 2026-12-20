@@ -1370,6 +1370,11 @@ private:
   bool admitFrameSubmission(bool requestedReadback);
   void observeCompletedPresentationAdmission(
       const internal::PresentationSubmissionQueue::Fence& frame);
+  /// Wakes the loop when a frame at or after the pending admission wake completes without a full
+  /// presentation. The wake stays pending, so a later full presentation still releases the waiter.
+  ///
+  /// @param frame Completed submission that was not fully presented.
+  void wakeForUnpresentedAdmission(const internal::PresentationSubmissionQueue::Fence& frame);
   internal::PresentationSubmissionQueue presentationSubmissions_;
   /// Newest admission whose complete frame was observed GPU-complete.
   std::uint64_t lastFullyPresentedAdmissionSequence_ = 0;

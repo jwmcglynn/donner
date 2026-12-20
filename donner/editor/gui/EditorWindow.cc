@@ -2476,14 +2476,29 @@ void EditorWindow::observeCompletedPresentationAdmission(
 #endif
 }
 
+void EditorWindow::wakeForUnpresentedAdmission(
+    const internal::PresentationSubmissionQueue::Fence& frame) {
+  if (!pendingPresentationAdmissionWake_.has_value() ||
+      frame.admissionSequence < *pendingPresentationAdmissionWake_) {
+    return;
+  }
+  wakeEventLoop();
+#ifdef DONNER_EDITOR_WHOLE_APP_WORKER
+  whole_app_worker::RequestFrame();
+#endif
+}
+
 void EditorWindow::recordCompletedDocumentFrame(
     const internal::PresentationSubmissionQueue::Fence& frame) {
   if (!frame.fullFramePresented) {
+    // The waiter needs another frame to reach a full presentation; nothing else may wake it.
+    wakeForUnpresentedAdmission(frame);
     return;
   }
   auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
   if (wgpuState_->framebufferGeodeDevice->isDeviceLost()) {
     observePresentationDeviceLoss(device);
+    wakeForUnpresentedAdmission(frame);
     return;
   }
   const bool currentProducer = frame.producerGeneration == presentationProducerGeneration_;

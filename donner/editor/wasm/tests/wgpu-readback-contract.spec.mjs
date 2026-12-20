@@ -867,10 +867,12 @@ test("the first canvas frame after a polled result must carry that result", () =
     /void EditorWindow::recordCompletedDocumentFrame\([\s\S]*?\n\}/,
   )?.[0];
   assert.ok(completed, "the GPU-completion observer owns document publication");
-  assert.match(completed, /if \(!frame\.fullFramePresented\) \{\s*return;/,
+  // Each early return may only wake a pending admission waiter, which leaves the admission pending.
+  assert.match(completed,
+    /if \(!frame\.fullFramePresented\) \{(?:\s*\/\/[^\n]*)*\s*wakeForUnpresentedAdmission\(frame\);\s*return;/,
     "a partial frame is not a completed presentation");
   assert.match(completed,
-    /isDeviceLost\(\)\) \{\s*observePresentationDeviceLoss\(device\);\s*return;/,
+    /isDeviceLost\(\)\) \{\s*observePresentationDeviceLoss\(device\);\s*wakeForUnpresentedAdmission\(frame\);\s*return;/,
     "a failed GPU watermark cannot publish successful presentation stats or acknowledgment");
   assert.match(completed,
     /PublishPresentedDocumentFrame\(frame\.documentGeneration,[\s\S]*if \(!currentProducer\) \{\s*return;[\s\S]*lastFullyPresentedDocumentFrame_ = identity;/,
