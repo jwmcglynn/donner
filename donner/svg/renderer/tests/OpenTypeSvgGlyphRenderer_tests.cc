@@ -721,11 +721,13 @@ TEST(OpenTypeSvgGlyphRendererTest, ForbiddenOrUnboundableContentMakesTheGlyphIne
   }
 }
 
-/// A glyph document of exactly \p elements elements: the root and that many less one squares.
+/// A glyph document of exactly \p elements elements: the root, one square and empty groups. The
+/// groups carry no attributes, so the element bound applies before the parsed payload bound.
 std::string DocumentWithElements(std::size_t elements) {
-  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg";
-  for (std::size_t element = 1; element < elements; ++element) {
-    source += R"svg(<rect width="8" height="8"/>)svg";
+  std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5"><rect width="8" height="8"/>)svg";
+  for (std::size_t element = 2; element < elements; ++element) {
+    source += "<g/>";
   }
   return source + "</svg>";
 }

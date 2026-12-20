@@ -40,6 +40,9 @@ struct OpenTypeSvgGlyphLimits {
   static constexpr std::size_t kMaximumRetainedBytes = 16 * 1024 * 1024;
   /// Parsed glyph documents one host document keeps for drawing.
   static constexpr std::size_t kMaximumCachedDocuments = 64;
+  /// Bytes all cached glyph documents of one host document may retain together. The newest
+  /// document is always kept, so the total can exceed this by one document's own bound.
+  static constexpr std::size_t kMaximumCachedRetainedBytes = 64 * 1024 * 1024;
   /// Resolutions one host document remembers. Forgetting one only repeats bounded work.
   static constexpr std::size_t kMaximumCachedResolutions = 4096;
   /// Width or height of one rendered glyph image, in device pixels. No larger than the texture
@@ -75,6 +78,21 @@ struct PreparedOpenTypeSvgGlyph {
  */
 [[nodiscard]] OpenTypeSvgGlyphResolution ResolveOpenTypeSvgGlyphDocument(
     Registry& hostRegistry, const FontManager& fontManager, FontHandle font, int glyphIndex);
+
+/// What one host document's glyph caches hold.
+struct OpenTypeSvgGlyphCacheUsage {
+  std::size_t documents = 0;      ///< Parsed glyph documents kept for drawing.
+  std::size_t retainedBytes = 0;  ///< Bytes those documents retain together.
+  std::size_t resolutions = 0;    ///< Remembered resolutions.
+};
+
+/// Report what \p hostRegistry's glyph caches hold, for tests that pin their bounds.
+[[nodiscard]] OpenTypeSvgGlyphCacheUsage OpenTypeSvgGlyphCacheUsageForTesting(
+    Registry& hostRegistry);
+
+/// Run \p work as if this thread were already resolving or drawing a glyph document, for tests
+/// of the guard that refuses nested glyph-document work.
+void RunInsideOpenTypeSvgGlyphDocumentForTesting(const std::function<void()>& work);
 
 /// Prepared SVG glyphs of one text root, chosen under the text root's deterministic work caps.
 class OpenTypeSvgGlyphTextCache {

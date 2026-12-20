@@ -20,6 +20,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -34,10 +35,6 @@
 
 namespace donner::svg {
 namespace {
-
-/// Bytes all cached glyph documents of one host document may retain together. The newest
-/// document is always kept, so the total can exceed this by one document's own bound.
-constexpr std::size_t kMaximumCachedRetainedBytes = 64 * 1024 * 1024;
 
 std::uint64_t GlyphKey(FontHandle font, int glyphIndex) {
   return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(font.entity())) << 32u) |
@@ -269,6 +266,14 @@ std::optional<Entity> SelectGlyphEntity(SVGDocument& document, int glyphIndex) {
   return instance.entityHandle().entity();
 }
 
+/// True when any bound refused part of the glyph document. The parser keeps going past a refused
+/// attribute or stylesheet, so a document with one is incomplete and is never drawn.
+bool GlyphDocumentRefused(SVGDocument& document,
+                          const components::DocumentResourceFamilyBudget& budget) {
+  const auto* payload = document.registry().ctx().find<components::ParsedPayloadResourceBudget>();
+  return budget.securityStats().rejected || (payload && payload->securityStats().rejected);
+}
+
 std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocument& decoded) {
   if (decoded.bytes.empty() || decoded.bytes.size() > kMaximumOpenTypeSvgGlyphDocumentBytes) {
     return std::nullopt;
@@ -289,19 +294,20 @@ std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocu
     return std::nullopt;
   }
   SVGDocument document = std::move(parsed.result());
-  if (HasUnsupportedGlyphElement(document)) {
+  if (GlyphDocumentRefused(document, *loaded.budget) || HasUnsupportedGlyphElement(document)) {
     return std::nullopt;
   }
-  const css::RGBA black = css::RGBA::RGB(0, 0, 0);
-  InstallOpenTypeUserAgentStylesheet(document, black);
-  loaded.userAgentColor = PackedColor(black);
-  SVGSVGElement root = document.svgElement();
-  root.setAttribute("overflow", "visible");
+  // Select first, so a document without the glyph's element costs no user-agent stylesheet.
   const std::optional<Entity> glyphEntity = SelectGlyphEntity(document, decoded.glyphIndex);
   if (!glyphEntity) {
     return std::nullopt;
   }
   loaded.glyphEntity = *glyphEntity;
+  const css::RGBA black = css::RGBA::RGB(0, 0, 0);
+  InstallOpenTypeUserAgentStylesheet(document, black);
+  loaded.userAgentColor = PackedColor(black);
+  SVGSVGElement root = document.svgElement();
+  root.setAttribute("overflow", "visible");
   document.setCanvasSize(decoded.unitsPerEm, decoded.unitsPerEm);
   if (!root.width()) {
     root.setWidth(Lengthd(decoded.unitsPerEm));
@@ -365,7 +371,7 @@ void TrimGlyphDocumentCache(OpenTypeSvgGlyphDocumentCache& cache) {
     for (const CachedGlyphDocument& entry : cache.documents) {
       retained += RetainedBytes(entry);
     }
-    return retained > kMaximumCachedRetainedBytes;
+    return retained > OpenTypeSvgGlyphLimits::kMaximumCachedRetainedBytes;
   };
   while (cache.documents.size() > 1 && overBounds()) {
     cache.documents.erase(
@@ -414,7 +420,7 @@ MeasuredGlyphInk MeasureGlyphInk(const LoadedGlyphDocument& loaded, bool hostStr
           .currentColor = css::RGBA::RGB(0, 0, 0)});
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
-  if (loaded.budget->securityStats().rejected) {
+  if (GlyphDocumentRefused(document, *loaded.budget)) {
     return {.bounds = std::nullopt, .unknown = true};
   }
   Registry& registry = document.registry();
@@ -477,6 +483,11 @@ const ResolvedGlyph& ResolvedGlyphFor(Registry& hostRegistry, const FontManager&
   const std::uint64_t key = GlyphKey(font, glyphIndex);
   if (const auto found = cache.resolutions.find(key); found != cache.resolutions.end()) {
     return found->second;
+  }
+  if (gInsideGlyphDocument) {
+    // Refused for this nested call only, so the glyph still resolves from ordinary text.
+    static const ResolvedGlyph kRefused;
+    return kRefused;
   }
   std::optional<LoadedGlyphDocument> loaded;
   ResolvedGlyph resolved = ResolveGlyphDocument(fontManager, font, glyphIndex, known, loaded);
@@ -605,7 +616,7 @@ std::optional<RendererImage> RenderGlyphImage(RendererInterface& renderer,
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   if (!RendererUtils::prepareDocumentForRenderingInterruptibly(document, /*verbose=*/false,
                                                                warnings, shouldCancel) ||
-      loaded.budget->securityStats().rejected) {
+      GlyphDocumentRefused(document, *loaded.budget)) {
     return std::nullopt;
   }
   Registry& registry = document.registry();
@@ -634,6 +645,21 @@ OpenTypeSvgGlyphResolution ResolveOpenTypeSvgGlyphDocument(Registry& hostRegistr
     return {};
   }
   return ResolvedGlyphFor(hostRegistry, fontManager, font, glyphIndex).resolution;
+}
+
+OpenTypeSvgGlyphCacheUsage OpenTypeSvgGlyphCacheUsageForTesting(Registry& hostRegistry) {
+  const OpenTypeSvgGlyphDocumentCache& cache = GlyphDocumentCache(hostRegistry);
+  OpenTypeSvgGlyphCacheUsage usage{.documents = cache.documents.size(),
+                                   .resolutions = cache.resolutions.size()};
+  for (const CachedGlyphDocument& entry : cache.documents) {
+    usage.retainedBytes += RetainedBytes(entry);
+  }
+  return usage;
+}
+
+void RunInsideOpenTypeSvgGlyphDocumentForTesting(const std::function<void()>& work) {
+  const ScopedGlyphDocumentWork scope;
+  work();
 }
 
 namespace {
