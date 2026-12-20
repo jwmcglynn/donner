@@ -125,6 +125,7 @@ std::ostream& operator<<(std::ostream& os, const FilterProgramCase& program) {
 /// Every compute family the filter engine builds a program for.
 const FilterProgramCase kFilterPrograms[] = {
     {"GaussianBlur", &gpu::shader::programs::GaussianBlurNativeShader},
+    {"GaussianBlurLine", &gpu::shader::programs::GaussianBlurLineNativeShader},
     {"Offset", &gpu::shader::programs::OffsetNativeShader},
     {"FilterColorMatrix", &gpu::shader::programs::FilterColorMatrixNativeShader},
     {"Flood", &gpu::shader::programs::FloodNativeShader},

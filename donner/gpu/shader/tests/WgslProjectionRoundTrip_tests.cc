@@ -69,6 +69,7 @@ constexpr std::array kNativeArtifacts = {
     NativeArtifact{"filter_resolve_artifact", &programs::FilterResolveNativeShader},
     NativeArtifact{"flood_artifact", &programs::FloodNativeShader},
     NativeArtifact{"gaussian_blur_artifact", &programs::GaussianBlurNativeShader},
+    NativeArtifact{"gaussian_blur_line_artifact", &programs::GaussianBlurLineNativeShader},
     NativeArtifact{"image_blit_artifact", &programs::ImageBlitNativeShader},
     NativeArtifact{"merge_artifact", &programs::MergeNativeShader},
     NativeArtifact{"morphology_artifact", &programs::MorphologyNativeShader},

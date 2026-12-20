@@ -469,10 +469,11 @@ private:
   /// @param stdDeviationX Standard deviation in X (pixels).
   /// @param stdDeviationY Standard deviation in Y (pixels).
   /// @param edgeMode A `kGaussianBlurEdge*` edge mode.
+  /// @param allowRunningSum Whether the graph permits fixed-point line accumulation.
   /// @return The blurred texture.
   FilterTexture applyGaussianBlur(FilterResourceArena& arena, FilterTexture input,
                                   double stdDeviationX, double stdDeviationY, uint32_t edgeMode,
-                                  const Box2d* outputClip = nullptr);
+                                  bool allowRunningSum, const Box2d* outputClip = nullptr);
 
   /// Run a single blur pass (horizontal or vertical).
   /// @param input Source texture for this pass.
@@ -497,11 +498,12 @@ private:
   /// @param axis 0 = horizontal, 1 = vertical.
   /// @param edgeMode Edge handling mode.
   /// @param kernelType `kGaussianBlurKernelBox` or `kGaussianBlurKernelBoxCascade`.
+  /// @param allowRunningSum Whether the graph permits fixed-point line accumulation.
   /// @return Output texture for this pass.
   FilterTexture runBoxBlurPass(FilterResourceArena& arena, FilterTexture input,
                                FilterTexture output, uint32_t width, uint32_t height,
                                int32_t boxLeft, int32_t boxRight, uint32_t axis, uint32_t edgeMode,
-                               const Box2d* clip, uint32_t kernelType);
+                               const Box2d* clip, uint32_t kernelType, bool allowRunningSum);
 
   /// Shift pixels by (dx, dy) via compute shader.
   /// @param input The input texture.
@@ -654,11 +656,12 @@ private:
   /// @param pixelStdDevY Blur standard deviation in pixel units (Y).
   /// @param pixelDx Offset in pixel units (X).
   /// @param pixelDy Offset in pixel units (Y).
+  /// @param allowRunningSum Whether the graph permits fixed-point line accumulation.
   /// @return The drop-shadowed texture.
   FilterTexture applyDropShadow(FilterResourceArena& arena, FilterTexture input,
                                 const svg::components::filter_primitive::DropShadow& primitive,
                                 double pixelStdDevX, double pixelStdDevY, double pixelDx,
-                                double pixelDy);
+                                double pixelDy, bool allowRunningSum);
 
   /// Blit an external image into a freshly-allocated filter-sized texture (feImage).
   /// @param primitive The feImage parameters (imageData, preserveAspectRatio, fragmentId, ...).
@@ -752,8 +755,9 @@ private:
 
   GeodeDevice& device_;
 
-  // Gaussian blur pipeline.
+  // Gaussian blur pipelines.
   RuntimeComputeProgram blurProgram_;
+  RuntimeComputeProgram blurLineProgram_;
 
   // feOffset pipeline, recorded through the GPU runtime.
   RuntimeComputeProgram offsetProgram_;

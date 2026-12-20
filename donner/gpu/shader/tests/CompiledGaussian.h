@@ -9,6 +9,9 @@ namespace donner::gpu::shader::tests {
 /// Returns process-lifetime views of all Gaussian shader projections.
 const CompiledShaderView& GaussianBlurAllProjections();
 
+/// Returns process-lifetime views of all running-sum line shader projections.
+const CompiledShaderView& GaussianBlurLineAllProjections();
+
 /// Returns projections with the parameter binding and workgroup shape intentionally changed.
 const CompiledShaderView& GaussianBlurMutatedAllProjections();
 

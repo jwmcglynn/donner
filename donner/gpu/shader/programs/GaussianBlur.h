@@ -13,6 +13,10 @@ inline constexpr uint32_t kGaussianBlurKernelBox = 1;
 /// \ref GaussianBlurParams::boxLeft at once, with transparent edges; mirrored as
 /// `kKernelBoxCascade`.
 inline constexpr uint32_t kGaussianBlurKernelBoxCascade = 2;
+/// Largest box width admitted by the shared filter pixel-radius limit.
+inline constexpr uint32_t kGaussianBlurMaximumBoxWindow = 481;
+/// Smallest box window routed to the line shader; smaller kernels keep full pixel parallelism.
+inline constexpr uint32_t kGaussianBlurRunningSumMinimumWindow = 15;
 /// \ref GaussianBlurParams::edgeMode reading transparent black outside the input; mirrored as
 /// `kEdgeTransparent`.
 inline constexpr uint32_t kGaussianBlurEdgeTransparent = 0;
@@ -42,10 +46,9 @@ struct alignas(8) GaussianBlurParams {
  * Returns the WGSL projection and reflected interface used by the Geode backend.
  * The filter admission path bounds finite sigma to [0,256], box extents to [0,240], cascade
  * windows to [2,481], and supplies equally sized nonempty source and destination textures. The
- * cascade kernel weighs each input tap by how many ways the three box passes reach it, so it
- * equals the three passes without discarding what they spread past the texture edge. The shader
- * caps Gaussian support at 127 pixels and applies its optional output clip before the [0,1]
- * output clamp.
+ * sampled Gaussian shader caps support at 127 pixels and applies its optional output clip before
+ * the [0,1] output clamp. The separate line shader streams box passes while retaining transparent
+ * intermediate halos outside the texture.
  *
  * @return Stable view into a process-lifetime compiled artifact.
  */
@@ -57,4 +60,12 @@ const CompiledShaderView& GaussianBlurShader();
  * @return Stable view into a process-lifetime compiled artifact.
  */
 const CompiledShaderView& GaussianBlurNativeShader();
+
+/// Returns the one-thread-per-line running-sum WGSL projection used by Geode.
+/// @return Stable view into a process-lifetime compiled artifact.
+const CompiledShaderView& GaussianBlurLineShader();
+
+/// Returns the native projection of the one-thread-per-line running-sum blur.
+/// @return Stable view into a process-lifetime compiled artifact.
+const CompiledShaderView& GaussianBlurLineNativeShader();
 }  // namespace donner::gpu::shader::programs

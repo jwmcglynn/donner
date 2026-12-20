@@ -52,6 +52,7 @@
   X(FilterResolve)                                  \
   X(Flood)                                          \
   X(GaussianBlur)                                   \
+  X(GaussianBlurLine)                               \
   X(ImageBlit)                                      \
   X(Merge)                                          \
   X(Morphology)                                     \

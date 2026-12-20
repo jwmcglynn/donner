@@ -1954,6 +1954,27 @@ donner_cc_test(
     ],
 )
 
+# Fixed 256x256 Gaussian-blur cost over increasing sigma. The correctness half pins the work
+# model on the PR gate; the manual wall-clock half waits for GPU completion without pixel readback.
+donner_perf_cc_test(
+    name = "geode_large_blur_perf_tests",
+    size = "small",
+    correctness_srcs = ["GeodeLargeBlurCorrectness_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    wallclock_srcs = ["GeodeLargeBlurWallclock_tests.cc"],
+    wallclock_timeout = "long",
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer/geode:geode_device",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Captures of a renderer whose target is the frame a surface has out, over a real Core Animation
 # layer. Objective-C++ for the layer, so macOS only.
 objc_library(

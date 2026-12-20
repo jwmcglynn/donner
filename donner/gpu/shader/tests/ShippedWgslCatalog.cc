@@ -48,6 +48,7 @@ constexpr std::array kShippedWgsl = {
     ShippedWgslCase{"filter_resolve_artifact", &programs::FilterResolveShader},
     ShippedWgslCase{"flood_artifact", &programs::FloodShader},
     ShippedWgslCase{"gaussian_blur_artifact", &programs::GaussianBlurShader},
+    ShippedWgslCase{"gaussian_blur_line_artifact", &programs::GaussianBlurLineShader},
     ShippedWgslCase{"image_blit_artifact", &programs::ImageBlitShader},
     ShippedWgslCase{"merge_artifact", &programs::MergeShader},
     ShippedWgslCase{"morphology_artifact", &programs::MorphologyShader},

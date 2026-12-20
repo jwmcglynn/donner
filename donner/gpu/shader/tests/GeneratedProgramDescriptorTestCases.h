@@ -50,6 +50,7 @@ inline const Program kPrograms[] = {
     {"color_space_convert", programs::ColorSpaceConvertShader},
     {"filter_color_matrix", programs::FilterColorMatrixShader},
     {"gaussian_blur", programs::GaussianBlurShader},
+    {"gaussian_blur_line", programs::GaussianBlurLineShader},
     {"merge", programs::MergeShader},
     {"composite", programs::CompositeShader},
     {"morphology", programs::MorphologyShader},

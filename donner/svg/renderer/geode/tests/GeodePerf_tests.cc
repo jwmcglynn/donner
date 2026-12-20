@@ -98,7 +98,7 @@ constexpr std::string_view kModerateSvg = R"SVG(
 </svg>
 )SVG";
 
-/// One sRGB Gaussian blur. Sigma 4 selects six box-blur compute passes.
+/// One sRGB Gaussian blur. Sigma 4 selects one streamed three-box cascade per active axis.
 constexpr std::string_view kFilteredBlurSvg = R"SVG(
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
   <defs>
