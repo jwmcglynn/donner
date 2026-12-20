@@ -83,8 +83,6 @@ FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 LEGACY_GIT_COMMIT_PINS = {
     ("MODULE.bazel", "bloaty"): (
         "https://github.com/jwmcglynn/bloaty", "a655c418811ef5097e37a562ce62f925bda72d88"),
-    ("MODULE.bazel", "glfw"): (
-        "https://github.com/glfw/glfw", "92dcf4ce74f2e2554a98fea09be7c705c17daa5a"),
     ("MODULE.bazel", "imgui"): (
         "https://github.com/ocornut/imgui", "ee1deccc08c14ab1e6abcfa6aae11d915763cdb7"),
     ("third_party/bazel/non_bcr_deps.bzl", "bazel_clang_tidy"): (
@@ -97,7 +95,6 @@ LEGACY_GIT_COMMIT_PINS = {
 # this set paired with the active entries: delete its digest when retiring a pin.
 REVIEWED_LEGACY_PIN_DIGESTS = frozenset({
     "64ac4c7c678752a5c4a3a7a357ca3dc2f43abd7e0a6704c85da429bac3a37200",
-    "936153b5d9f4423c45408fd82747e8c28d8e6801a73d1c7337f3bc7935a311fd",
     "f7101bf9d7ec27b36231d03d61064891b5c48054429a3681a7f9131dc437c6d5",
     "fa8f2ed5beed799036349282e640f7548b9fca804fc631e4adc511f12ee9f361",
 })

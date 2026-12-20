@@ -106,7 +106,15 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
         self.assertIsNotNone(freetype_match)
         self.assertEqual(versions["freetype"], freetype_match.group(1).split(".bcr.", 1)[0])
 
-        for git_dep in ("imgui", "glfw"):
+        glfw_match = re.search(
+            r'archive_override\([^)]*module_name\s*=\s*"glfw"[^)]*strip_prefix\s*=\s*"glfw-([^"]+)"',
+            module_bazel,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(glfw_match)
+        self.assertEqual(versions["glfw"], glfw_match.group(1))
+
+        for git_dep in ("imgui",):
             commit_match = re.search(
                 r'git_override\([^)]*module_name\s*=\s*"%s"[^)]*commit\s*=\s*"([0-9a-f]+)"'
                 % git_dep,

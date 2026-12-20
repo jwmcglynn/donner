@@ -49,10 +49,11 @@ git_override(
 )
 
 bazel_dep(name = "glfw", version = "0.0.0")
-git_override(
+archive_override(
     module_name = "glfw",
-    remote = "https://github.com/glfw/glfw",
-    commit = "92dcf4ce74f2e2554a98fea09be7c705c17daa5a",
+    urls = ["https://github.com/glfw/glfw/releases/download/3.5.1/glfw-3.5.1.zip"],
+    integrity = "sha256-6nm8X+/8JUyHKRmAwtC86azrtoxJg7eflh3NLLimEaA=",
+    strip_prefix = "glfw-3.5.1",
     patches = [
         "//third_party/patches:glfw_bazel_build_files.patch",
     ],
