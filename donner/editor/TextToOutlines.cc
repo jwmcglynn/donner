@@ -250,6 +250,9 @@ std::optional<std::string> validateOutlineGlyphs(svg::SVGDocument& document,
   // Empty outlines (missing font, layout failure, empty text) fail the whole conversion without
   // mutating.
   if (glyphs.empty()) {
+    if (!textElement.cast<svg::SVGTextElement>().inkBoundingBox().isEmpty()) {
+      return "Convert to outlines failed: rendered glyphs cannot be represented as outlines.";
+    }
     return "Convert to outlines failed: <text> produced no glyph outlines.";
   }
   bool anyNonEmpty = false;

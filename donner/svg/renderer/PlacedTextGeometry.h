@@ -9,6 +9,7 @@
 /// Inputs and outputs are `donner::Path`, `Transform2d`, `TextEngine` and the renderer budgets; no
 /// backend paint types appear here. Bitmap glyph admission allocates the decoded glyph pixels.
 
+#include <cstddef>
 #include <functional>
 #include <span>
 #include <vector>
@@ -160,12 +161,13 @@ bool CanRenderTextRun(bool isBitmapFont, float scale);
  * @param textEngine Engine providing bitmap glyph metadata and pixels.
  * @param font Face that draws the glyph.
  * @param glyphIndex Glyph within \p font.
- * @param scale `scaleForPixelHeight` of \p font at the run's used size.
- * @param budget Frame text budget; a failed decode latches its rejection.
- * @param[out] rejected Set when the charge or the decode fails, after which the caller stops
- *   drawing. Left unchanged when the glyph has no bitmap.
- * @return The decoded premultiplied bitmap, or `std::nullopt` when the glyph has none or it was
- *   rejected.
+ * @param scale Pixel scale of \p font including any per-glyph small-cap adjustment.
+ * @param budget Frame text budget charged before decode.
+ * @param[out] rejected Set when the resource charge fails, after which the caller stops drawing.
+ *   A decoder that cannot produce pixels leaves the conservative reservation charged and returns
+ *   no bitmap so a scalable face can fall back to its outline.
+ * @return The decoded premultiplied bitmap, or `std::nullopt` when the glyph has none, its decoder
+ *   is unavailable, or the request was rejected.
  */
 std::optional<TextBackend::BitmapGlyph> AdmitBitmapGlyph(TextEngine& textEngine, FontHandle font,
                                                          int glyphIndex, float scale,
@@ -270,6 +272,37 @@ void PaintFillAndStroke(const PaintOrder& paintOrder, const FillFn& fill, const 
     fill();
     stroke();
   }
+}
+
+/**
+ * Paint a run's intrinsic glyph resources and ordinary outline fills in glyph order.
+ *
+ * `outlineGlyphIndices` maps each outline occurrence to its glyph in the run. Before each outline,
+ * `drawResources` receives the half-open gap of glyphs that have no ordinary outline because an
+ * intrinsic resource replaces it. A final call receives the trailing gap. This keeps immediate
+ * bitmap draws ordered around deferred resident outlines on Geode and uses the same segmentation
+ * on TinySkia.
+ *
+ * @param glyphCount Number of glyphs in the run.
+ * @param outlineGlyphIndices Strictly increasing glyph indices for ordinary outline occurrences.
+ * @param drawResources Draws intrinsic resources in `[first, end)`; false aborts the pass.
+ * @param drawOutline Draws the outline occurrence at the supplied ordinal.
+ * @return False when `drawResources` rejects a gap; otherwise true.
+ */
+template <typename DrawResources, typename DrawOutline>
+bool PaintTextGlyphFillInOrder(std::size_t glyphCount,
+                               std::span<const std::size_t> outlineGlyphIndices,
+                               DrawResources&& drawResources, DrawOutline&& drawOutline) {
+  std::size_t first = 0;
+  for (std::size_t outline = 0; outline < outlineGlyphIndices.size(); ++outline) {
+    const std::size_t glyph = outlineGlyphIndices[outline];
+    if (!drawResources(first, glyph)) {
+      return false;
+    }
+    first = glyph + 1u;
+    drawOutline(outline);
+  }
+  return drawResources(first, glyphCount);
 }
 
 /// Emit bounded decoration paths while preserving each originating declaration.

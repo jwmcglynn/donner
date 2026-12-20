@@ -275,8 +275,9 @@ public:
     double scale = 1.0;
   };
 
-  /// Extract a bitmap glyph (CBDT/CBLC color emoji). Returns std::nullopt if
-  /// the glyph is not a bitmap. Simple backends always return std::nullopt.
+  /// Extract a bitmap glyph from a supported embedded strike. Both backends support the bounded
+  /// trusted sbix PNG subset; the full backend also supports CBDT/CBLC through FreeType.
+  /// Returns std::nullopt when no supported bitmap replaces the scalable outline.
   virtual std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
                                                   float scale) const = 0;
 };
@@ -355,7 +356,7 @@ observe the backend type directly.
 ### TextBackendSimple and TextBackendFull
 
 ```cpp
-/// stb_truetype-based backend. No GSUB/GPOS, no bitmap glyphs, no cursive detection.
+/// stb_truetype-based backend. No GSUB/GPOS or cursive detection; bounded trusted sbix PNGs only.
 class TextBackendSimple final : public TextBackend {
 public:
   TextBackendSimple(FontManager& fontManager, Registry& registry);

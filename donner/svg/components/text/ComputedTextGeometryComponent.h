@@ -27,6 +27,7 @@ struct ComputedTextGeometryComponent {
   uint64_t fontResourceRevision = 0;  ///< Font resolution revision used for this geometry.
   /// \ref FontManager::hostFontKey when this was prepared; a different key makes it stale.
   uint64_t hostFontKey = 0;
+  uint64_t bitmapGlyphDecodeRevision = 0;  ///< Observed bitmap decode outcomes used by geometry.
   bool retryAfterTextPathWorkRejection = false;  ///< Retry in a fresh preparation/query epoch.
   /**
    * Outline geometry for a single rendered glyph.
@@ -57,15 +58,24 @@ struct ComputedTextGeometryComponent {
     bool hasExtent = false;                     ///< True if extent contains real glyph bounds.
   };
 
-  std::vector<GlyphGeometry> glyphs;          ///< Cached glyph outlines for the text root.
-  std::vector<CharacterGeometry> characters;  ///< Cached character metrics in logical order.
-  std::vector<TextRun> runs;                  ///< Cached layout runs for renderer reuse.
-  Box2d inkBounds;                            ///< Union of glyph ink bounds.
-  Box2d emBoxBounds;                          ///< Union of em-box bounds used for text bbox.
-  double usedFontSizePx = 0.0;                ///< Root run's occurrence-resolved font size.
-  double lineHeightPx = 0.0;                  ///< Root run's occurrence-resolved line advance.
-  double ascentPx = 0.0;                      ///< Root run ascent above its baseline.
-  double descentPx = 0.0;                     ///< Root run descent below its baseline.
+  std::vector<GlyphGeometry> glyphs;  ///< Cached glyph outlines for the text root.
+  /// An intrinsic image blocks conversion to painted outlines. Its original glyph may still
+  /// have a scalable contour for a clip path. Retain its location, avoiding a second outline
+  /// decode and storage for ordinary painted text.
+  struct IntrinsicGlyph {
+    entt::entity sourceEntity = entt::null;  ///< Text span owning this occurrence.
+    std::size_t run = 0;                     ///< Index in runs.
+    std::size_t index = 0;                   ///< Glyph index within that run.
+  };
+  std::vector<IntrinsicGlyph> intrinsicGlyphs;  ///< Non-outline painting occurrences.
+  std::vector<CharacterGeometry> characters;    ///< Cached character metrics in logical order.
+  std::vector<TextRun> runs;                    ///< Cached layout runs for renderer reuse.
+  Box2d inkBounds;                              ///< Union of glyph ink bounds.
+  Box2d emBoxBounds;                            ///< Union of em-box bounds used for text bbox.
+  double usedFontSizePx = 0.0;                  ///< Root run's occurrence-resolved font size.
+  double lineHeightPx = 0.0;                    ///< Root run's occurrence-resolved line advance.
+  double ascentPx = 0.0;                        ///< Root run ascent above its baseline.
+  double descentPx = 0.0;                       ///< Root run descent below its baseline.
   std::unordered_map<entt::entity, Box2d> objectBoundsByEntity;
   ///< Glyph-cell bounds by text content entity subtree, built once per text root.
 };

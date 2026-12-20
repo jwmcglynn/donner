@@ -10,11 +10,11 @@
 
 Two-tier build-time text stack:
 
-- **Base tier** (`text`): stb_truetype font loading, kern-table kerning, glyph outlines, `@font-face`.
-  No new dependencies (~55 KB).
+- **Base tier** (`text`): stb_truetype font loading, kern-table kerning, glyph outlines,
+  `@font-face`, and bounded PNG strikes from trusted `sbix` tables. No new dependencies (~55 KB).
 - **Full tier** (`text_full`, `--config=text-full`): HarfBuzz OpenType shaping (GSUB/GPOS),
-  FreeType glyph outlines, WOFF2/Brotli, color emoji (CBDT/CBLC), cursive detection, native
-  small-caps. Adds HarfBuzz + FreeType + woff2 (~500–800 KB).
+  FreeType glyph outlines, WOFF2/Brotli, CBDT/CBLC color emoji, the shared trusted `sbix` subset,
+  cursive detection and native small-caps. Adds HarfBuzz + FreeType + woff2 (~500–800 KB).
 
 Both tiers share a single `TextEngine` with a pluggable `TextBackend` interface
 (`TextBackendSimple` / `TextBackendFull`). Layout, positioning, chunking, text-anchor, textLength,
@@ -160,6 +160,8 @@ or unit tests.
 
 - [ ] `text-rendering` — auto, optimizeSpeed, optimizeLegibility, geometricPrecision;
   property not implemented *(tests pass due to threshold fuzziness)*
+- [x] Trusted `sbix` PNG strikes and bounded `dupe` chains (both tiers); overlay mode, JPEG and
+  other unsupported records fail closed to a scalable outline when one exists
 
 ### Text on a Path (`<textPath>`)
 
@@ -187,7 +189,7 @@ or unit tests.
 - [x] Combining mark attachment (mark-to-base, mark-to-mark)
 - [x] Cross-family font fallback for missing glyphs
 - [x] Cursive script detection (letter-spacing suppression)
-- [x] Color emoji (CBDT/CBLC bitmap extraction via FreeType)
+- [x] CBDT/CBLC color emoji (full-tier bitmap extraction via FreeType)
 - [ ] Bidirectional text (BiDi algorithm) — *(1 test skipped: e-text-035)*
 - [ ] Vertical CJK with mixed scripts — *(3 tests skipped in writing-mode)*
 

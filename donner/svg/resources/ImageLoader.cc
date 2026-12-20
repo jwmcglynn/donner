@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "donner/svg/resources/GifAnimation.h"
+#include "donner/svg/resources/RasterImageDecoder.h"
 
 namespace donner::svg {
 
@@ -38,7 +39,7 @@ bool LooksLikeSvgContent(const std::vector<uint8_t>& data) {
 }
 
 /// Returns true if \p data begins with the PNG magic bytes.
-bool IsPng(const std::vector<uint8_t>& data) {
+bool IsPng(std::span<const uint8_t> data) {
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   return data.size() >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E &&
          data[3] == 0x47 && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A &&
@@ -53,8 +54,8 @@ bool IsPng(const std::vector<uint8_t>& data) {
 /// (memory-exhaustion decode bomb). Walk the chunk headers and reject any
 /// declared length the input cannot supply. Malformed headers are left to
 /// stb_image's own validation.
-bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
-  const auto readUint32BigEndian = [](const std::vector<uint8_t>& bytes, size_t offset) {
+bool PngDeclaredChunkLengthsFit(std::span<const uint8_t> data) {
+  const auto readUint32BigEndian = [](std::span<const uint8_t> bytes, size_t offset) {
     return (static_cast<uint32_t>(bytes[offset]) << 24u) |
            (static_cast<uint32_t>(bytes[offset + 1]) << 16u) |
            (static_cast<uint32_t>(bytes[offset + 2]) << 8u) |
@@ -84,7 +85,7 @@ bool PngDeclaredChunkLengthsFit(const std::vector<uint8_t>& data) {
 }
 
 /// Returns true if \p data begins with the GIF87a or GIF89a signature.
-bool IsGif(const std::vector<uint8_t>& data) {
+bool IsGif(std::span<const uint8_t> data) {
   return data.size() >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8' &&
          (data[4] == '7' || data[4] == '9') && data[5] == 'a';
 }
@@ -96,7 +97,7 @@ bool IsGif(const std::vector<uint8_t>& data) {
 /// huge dimensions triggers a large decode loop (CPU-exhaustion DoS, hit
 /// synchronously during document render). We only ever intend to accept the
 /// three formats in the supported MIME list, so gate stb on their magic bytes.
-bool HasSupportedRasterMagic(const std::vector<uint8_t>& data) {
+bool HasSupportedRasterMagic(std::span<const uint8_t> data) {
   if (IsPng(data) || IsGif(data)) {
     return true;
   }
@@ -216,12 +217,14 @@ std::variant<ImageResource, UrlLoaderError> LoadGifImage(
 
 struct StbiImageInfo {
   int inputLength = 0;
+  int width = 0;
+  int height = 0;
   size_t dataSize = 0;
   size_t decodedLimit = 0;
 };
 
 std::variant<StbiImageInfo, UrlLoaderError> ValidateStbiHeader(
-    const std::vector<uint8_t>& fileContents, size_t maximumDecodedImageSize,
+    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     bool& decodedImageAdmissionRefused) {
   // stb_image sizes its IDAT accumulation buffer from each chunk's declared
@@ -259,11 +262,11 @@ std::variant<StbiImageInfo, UrlLoaderError> ValidateStbiHeader(
     decodedImageAdmissionRefused = true;
     return UrlLoaderError::ResourceTooLarge;
   }
-  return StbiImageInfo{*inputLength, *dataSize, decodedLimit};
+  return StbiImageInfo{*inputLength, width, height, *dataSize, decodedLimit};
 }
 
 std::variant<ImageResource, UrlLoaderError> LoadRasterWithStbi(
-    const std::vector<uint8_t>& fileContents, size_t maximumDecodedImageSize,
+    std::span<const uint8_t> fileContents, size_t maximumDecodedImageSize,
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     bool& decodedImageAdmissionRefused) {
   const auto header = ValidateStbiHeader(fileContents, maximumDecodedImageSize,
@@ -337,6 +340,41 @@ std::variant<ImageResource, UrlLoaderError> LoadImage(
 }
 
 }  // namespace
+
+namespace details {
+
+std::optional<RasterImageInfo> InspectRasterImage(std::span<const std::uint8_t> encoded,
+                                                  std::size_t maximumDecodedBytes) {
+  if (!HasSupportedRasterMagic(encoded)) {
+    return std::nullopt;
+  }
+  bool refused = false;
+  const auto inspected = ValidateStbiHeader(encoded, maximumDecodedBytes, {}, refused);
+  const auto* info = std::get_if<StbiImageInfo>(&inspected);
+  return info ? std::optional(RasterImageInfo{info->width, info->height, info->dataSize})
+              : std::nullopt;
+}
+
+std::optional<ImageResource> DecodeRasterImage(std::span<const std::uint8_t> encoded,
+                                               const RasterImageInfo& admitted,
+                                               std::size_t maximumDecodedBytes) {
+  const auto current = InspectRasterImage(encoded, maximumDecodedBytes);
+  if (!current || *current != admitted) {
+    return std::nullopt;
+  }
+  bool refused = false;
+  auto decoded = LoadRasterWithStbi(
+      encoded, maximumDecodedBytes,
+      [&](std::size_t rgbaBytes) { return rgbaBytes == admitted.rgbaBytes; }, refused);
+  auto* image = std::get_if<ImageResource>(&decoded);
+  if (!image || image->width != admitted.width || image->height != admitted.height ||
+      image->data.size() != admitted.rgbaBytes) {
+    return std::nullopt;
+  }
+  return std::move(*image);
+}
+
+}  // namespace details
 
 ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
   decodedImageAdmissionRefused_ = false;
