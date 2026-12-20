@@ -279,6 +279,30 @@ class CiRunnerRoutingTest(unittest.TestCase):
         self.assertIn("outputs.use_self_hosted_linux == 'true'", turnstile)
         self.assertIn("outputs.use_self_hosted_linux == 'true'", self_hosted)
 
+    def test_rerun_admission_is_base_pinned_and_precedes_candidate_checkout(self):
+        job = self._job_body("linux-self-hosted")
+        trusted = job.index("      - name: Checkout trusted rerun admission code")
+        verify = job.index("      - name: Revalidate rerun admission")
+        candidate = job.index("      - name: Checkout\n")
+        self.assertLess(trusted, verify)
+        self.assertLess(verify, candidate)
+        prefix = job[trusted:candidate]
+        self.assertIn("if: github.run_attempt > 1", prefix)
+        self.assertIn("ref: refs/heads/main", prefix)
+        self.assertIn(".github/actions/pr-trust/classify.sh", prefix)
+        self.assertIn(".github/actions/re-turnstile", prefix)
+        self.assertIn("tools/ci/github_rate_limit.py", prefix)
+        self.assertIn("turnstile.py verify-rerun", prefix)
+        self.assertIn("TURNSTILE_PRIORITY_LABEL: ci:priority", prefix)
+        self.assertIn("TURNSTILE_AUTO_PRIORITY_PREFIXES", prefix)
+        self.assertNotIn("needs.gatekeeper.outputs", prefix)
+        self.assertNotIn("TURNSTILE_CLASS", prefix)
+        run_lines = [line.strip() for line in prefix.splitlines()
+                     if line.lstrip().startswith("run:")]
+        self.assertFalse(any(re.search(r"\b(?:bazel|bazelisk)\b|llm-bazel-wrap", line,
+                                       re.IGNORECASE)
+                             for line in run_lines), run_lines)
+
     def test_darwin_work_runs_in_the_trusted_linux_job_or_the_hosted_mac_job(self):
         self.assertIn("outputs.unified_macos != 'true'", self._job_body("macos").split("steps:", 1)[0])
         mixed = self._job_body("linux-self-hosted").split("        id: unified", 1)[1].split("        env:", 1)[0]
