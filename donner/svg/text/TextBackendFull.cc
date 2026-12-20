@@ -14,6 +14,7 @@
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
+#include FT_PARAMETER_TAGS_H
 #include FT_TRUETYPE_TABLES_H
 #include <hb-ft.h>
 #include <hb-ot.h>
@@ -22,6 +23,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BitmapGlyphUtils.h"
+#include "donner/svg/text/SbixGlyph.h"
 
 namespace donner::svg {
 
@@ -39,7 +41,7 @@ int ReadUnitsPerEm(const FontManager& manager, FontHandle font) {
 }
 
 /// Process-global mutex serializing FT_Library face creation/destruction and MM_Var operations.
-/// FreeType's FT_Library is not thread-safe for concurrent FT_New_Memory_Face / FT_Done_Face calls.
+/// FreeType's FT_Library is not thread-safe for concurrent FT_Open_Face / FT_Done_Face calls.
 Mutex& FreeTypeLibraryMutex() {
   static Mutex* const mutex = new Mutex();
   return *mutex;
@@ -284,7 +286,7 @@ double pixelScaleForFaceSize(hb_font_t* hbFont, FT_Face ftFace, float fontSizePx
 
 /// Internal storage for a HarfBuzz font object backed by FreeType.
 /// The hb_font_t is created via hb_ft_font_create_referenced(), which holds a reference to the
-/// FT_Face. We also hold our own reference (from FT_New_Memory_Face). Destruction order: destroy
+/// FT_Face. We also hold our own reference (from FT_Open_Face). Destruction order: destroy
 /// hb_font first (decrefs FT_Face from 2->1), then FT_Done_Face (decrefs 1->0, frees).
 struct TextBackendFull::HbFontEntry {
   HbFontEntry() = default;
@@ -347,6 +349,24 @@ namespace {
 bool CanCreateHbFont(const FontManager& fontManager, FontHandle handle) {
   return handle && fontManager.isValidatedFont(handle) &&
          (fontManager.isTrustedFont(handle) || HasCachedOutlineTables(fontManager, handle));
+}
+
+// FreeType exposes an sbix face as fixed-size by default, even when the font supplies
+// scalable outlines. Shape against the scalable face so bitmap strike selection cannot alter
+// advances or anchor placement. The bounded sbix decoder reads the original table separately.
+FT_Error OpenShapingFace(std::span<const uint8_t> data, bool useOutlineMetrics, FT_Face* face) {
+  FT_Parameter ignoreSbix{FT_PARAM_TAG_IGNORE_SBIX, nullptr};
+  FT_Open_Args args{};
+  args.flags = FT_OPEN_MEMORY;
+  args.memory_base = data.data();
+  args.memory_size = static_cast<FT_Long>(data.size());
+  if (useOutlineMetrics) {
+    args.flags |= FT_OPEN_PARAMS;
+    args.num_params = 1;
+    args.params = &ignoreSbix;
+  }
+  std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+  return FT_Open_Face(getFtLibrary(), &args, 0, face);
 }
 
 void SetInitialFaceSize(FT_Face face) {
@@ -477,14 +497,10 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
 
   HbFontEntry entry;
 
-  // FT_New_Memory_Face does NOT copy the data - it keeps a pointer. The font data is owned by
-  // FontManager (via shared_ptr), so it outlives the FT_Face.
-  FT_Error err = 0;
-  {
-    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
-    err = FT_New_Memory_Face(getFtLibrary(), data.data(), static_cast<FT_Long>(data.size()), 0,
-                             &entry.ftFace);
-  }
+  // The memory face borrows its input. FontManager owns the data for the face's lifetime.
+  const bool useOutlineMetrics = fontManager_.sfntTable(handle, "sbix").has_value() &&
+                                 HasCachedOutlineTables(fontManager_, handle);
+  const FT_Error err = OpenShapingFace(data, useOutlineMetrics, &entry.ftFace);
   if (err != 0) {
     return nullptr;
   }
@@ -836,8 +852,10 @@ bool CanDecodeBitmapGlyph(const FontManager& manager, FontHandle font, int glyph
 }
 
 std::optional<int> SelectBestBitmapStrike(FT_Face face) {
+  // Outline and COLR faces without a fixed strike must stay on the vector path. Asking
+  // FreeType to load an arbitrary color glyph can invoke its vector paint machinery here.
   if (face->num_fixed_sizes <= 0) {
-    return -1;
+    return std::nullopt;
   }
   constexpr int kMaximumBitmapStrikes = 256;
   if (!face->available_sizes || face->num_fixed_sizes > kMaximumBitmapStrikes) {
@@ -865,7 +883,8 @@ std::optional<int> SelectBestBitmapStrike(FT_Face face) {
 }
 
 std::optional<std::size_t> LoadBitmapMetrics(FT_Face face, int glyphIndex) {
-  constexpr FT_Int32 kMetricsFlags = FT_LOAD_COLOR | FT_LOAD_BITMAP_METRICS_ONLY;
+  constexpr FT_Int32 kMetricsFlags =
+      FT_LOAD_COLOR | FT_LOAD_SBITS_ONLY | FT_LOAD_BITMAP_METRICS_ONLY;
   if (FT_Load_Glyph(face, static_cast<FT_UInt>(glyphIndex), kMetricsFlags) != 0 ||
       face->glyph->format != FT_GLYPH_FORMAT_BITMAP ||
       face->glyph->bitmap.pixel_mode != FT_PIXEL_MODE_BGRA) {
@@ -875,7 +894,8 @@ std::optional<std::size_t> LoadBitmapMetrics(FT_Face face, int glyphIndex) {
 }
 
 std::optional<details::BgraBitmapLayout> LoadValidatedBitmap(FT_Face face, int glyphIndex) {
-  if (FT_Load_Glyph(face, static_cast<FT_UInt>(glyphIndex), FT_LOAD_COLOR) != 0 ||
+  if (FT_Load_Glyph(face, static_cast<FT_UInt>(glyphIndex), FT_LOAD_COLOR | FT_LOAD_SBITS_ONLY) !=
+          0 ||
       face->glyph->format != FT_GLYPH_FORMAT_BITMAP) {
     return std::nullopt;
   }
@@ -904,6 +924,9 @@ std::optional<double> BitmapPixelScale(hb_font_t* hbFont, FT_Face face, float re
 
 std::optional<TextBackend::BitmapGlyphMetrics> TextBackendFull::bitmapGlyphMetrics(
     FontHandle font, int glyphIndex, float requestedScale) const {
+  if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, requestedScale)) {
+    return sbix;
+  }
   if (!CanDecodeBitmapGlyph(fontManager_, font, glyphIndex, requestedScale)) {
     return std::nullopt;
   }
@@ -960,12 +983,18 @@ std::optional<TextBackend::BitmapGlyph> TextBackendFull::bitmapGlyph(FontHandle 
                                                                      int glyphIndex,
                                                                      float scale) const {
   const auto metrics = bitmapGlyphMetrics(font, glyphIndex, scale);
-  return metrics ? decodeBitmapGlyph(*metrics) : std::nullopt;
+  return metrics ? bitmapGlyph(font, glyphIndex, scale, *metrics, metrics->rgbaBytes)
+                 : std::nullopt;
 }
 
 std::optional<TextBackend::BitmapGlyph> TextBackendFull::bitmapGlyph(
     FontHandle font, int glyphIndex, float scale, const BitmapGlyphMetrics& admitted,
     std::size_t maximumRgbaBytes) const {
+  if (const auto sbix = SbixGlyphMetrics(fontManager_, font, glyphIndex, scale)) {
+    return *sbix == admitted && sbix->rgbaBytes <= maximumRgbaBytes
+               ? DecodeSbixGlyph(fontManager_, font, glyphIndex, scale, admitted, maximumRgbaBytes)
+               : std::nullopt;
+  }
   const auto current = bitmapGlyphMetrics(font, glyphIndex, scale);
   if (!current || *current != admitted || current->rgbaBytes > maximumRgbaBytes) {
     return std::nullopt;

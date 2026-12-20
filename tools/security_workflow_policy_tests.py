@@ -4228,7 +4228,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 r"(?m)^\s*bazelisk test --config=(\S+) \\\n"
                 r"\s*--remote_download_regex='\.\*\(test\[\.\]log\|test\[\.\]xml\|outputs\[\.\]zip\)\$' \\\n"
                 r'\s*--build_event_json_file="\$\{diag_root\}/\1/bep\.json" \\\n'
-                r"\s*--nobuild_event_json_file_path_conversion //\.\.\.$",
+                r"\s*--nobuild_event_json_file_path_conversion //\.\.\. \|\| failed=\$\?$",
                 body,
             ),
             list(lanes),
@@ -4279,7 +4279,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
             "            --nobuild_event_json_file_path_conversion \\\n"
-            "            -- //donner/... -//donner/svg/renderer/geode/...\n",
+            "            -- //donner/... -//donner/svg/renderer/geode/... || failed=$?\n",
             asan,
         )
         self.assertIn(
@@ -4287,7 +4287,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
             "            --nobuild_event_json_file_path_conversion \\\n"
-            "            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests\n",
+            "            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests || failed=$?\n",
             asan,
         )
         ubsan = _step_body(self.sanitizers, "Test //donner/... with UBSan")

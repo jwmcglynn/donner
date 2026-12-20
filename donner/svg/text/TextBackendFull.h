@@ -11,7 +11,7 @@ namespace donner::svg {
  * HarfBuzz + FreeType font backend.
  *
  * Provides full OpenType shaping (GSUB/GPOS), FreeType glyph outlines, cursive script
- * detection, native small-caps queries, and bitmap glyph extraction (CBDT/CBLC).
+ * detection, native small-caps queries, and bitmap glyph extraction (sbix and CBDT/CBLC).
  */
 class TextBackendFull final : public TextBackend {
 public:
