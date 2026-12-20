@@ -3,7 +3,14 @@ import { completedResultHandoff } from "./completed-result-handoff.mjs";
 import { packageHashes } from "./package-identity.mjs";
 import { sumPipelineCompilesPending } from "./pipeline-compile-readiness.mjs";
 import { dispatchCanvasPointer } from "./canvas-pointer";
-import { expect, type Page, test, type Worker } from "@playwright/test";
+import {
+  type Browser,
+  expect,
+  type Page,
+  test,
+  type TestInfo,
+  type Worker,
+} from "@playwright/test";
 import fs from "node:fs";
 import {
   endApplicationTeardown,
@@ -38,7 +45,11 @@ import {
   uncensoredDragInputLatencies,
   zoomStepPresented,
 } from "./drag-input-stream.mjs";
-import { firstClickBreakdown } from "./first-click-breakdown.mjs";
+import {
+  firstClickBreakdown,
+  offscreenSubmissionsAtClick,
+  offscreenSubmissionSerials,
+} from "./first-click-breakdown.mjs";
 import { inspectGpuImageTransfer } from "./gpu-image-transfer-canary";
 import { echoGpuSessionConsole } from "./gpu-session-console";
 import {
@@ -169,6 +180,9 @@ interface Diagnostics extends Window {
     ready?: number;
     rendered?: number;
     drained?: boolean;
+    started?: number;
+    completed?: number;
+    explicitPreviewReadbackTotal?: number;
     fontPreviewObligations?: number;
     publishedAtMs?: number;
   };
@@ -1823,6 +1837,23 @@ async function readGpuTimelineOnPageClock(page: Page) {
 // numbers depend on the GPU. Run with DONNER_BROWSER_WEBGPU_ADAPTER=swiftshader to measure a slow
 // GPU, where a pipeline's first use used to hold the queue for seconds.
 test("first sample click after boot", async ({ page, browser }, info) => {
+  await measureFirstSampleClick(page, browser, info, false);
+});
+
+// The control for the metric above: the same click, held until a sample preview's submission is on
+// the GPU, so the reported backlog is known to include one preview. It fails when no preview
+// submission was outstanding at the click, because it then measured no collision. It is skipped
+// when every preview settled before one was seen on the GPU.
+test("first sample click during a preview submission", async ({ page, browser }, info) => {
+  await measureFirstSampleClick(page, browser, info, true);
+});
+
+async function measureFirstSampleClick(
+  page: Page,
+  browser: Browser,
+  info: TestInfo,
+  awaitPreviewSubmission: boolean,
+) {
   const failures: string[] = [];
   page.on("pageerror", (error) => failures.push(error.message));
   page.on("console", (message) => {
@@ -1838,6 +1869,11 @@ test("first sample click after boot", async ({ page, browser }, info) => {
   const canvas = await page.locator("canvas#canvas").boundingBox();
   expect(canvas).not.toBeNull();
   if (canvas === null) throw new Error("missing editor canvas");
+  const collision = awaitPreviewSubmission ? await awaitOutstandingPreviewSubmission(page) : null;
+  test.skip(
+    awaitPreviewSubmission && collision === null,
+    "every sample preview settled before one was seen on the GPU: no collision to measure",
+  );
   const beforeResults = (await snapshot(page)).worker?.completedResults ?? 0;
   const clickAt = await dispatchCanvasPointer(
     page, { x: canvas.x + canvas.width * 0.76, y: canvas.y + 282 }, true,
@@ -1892,10 +1928,111 @@ test("first sample click after boot", async ({ page, browser }, info) => {
     presentedAt: worker!.resultFrameCompletedAtMs!,
     ...breakdown,
     gpuObjects: gpu!.statistics,
+    readbackMaps: gpu!.timeline.filter((entry) => entry[0] === "m").length,
+    thumbnails: (await snapshot(page)).thumbnails,
+    startup: await startupReadbackAndTimes(page),
   };
-  console.log(`first-click-after-boot ${JSON.stringify(report)}`);
-  await attachJson(info, "first-click-after-boot.json", { ...report, timeline: gpu!.timeline });
+  if (collision === null) {
+    console.log(`first-click-after-boot ${JSON.stringify(report)}`);
+    await attachJson(info, "first-click-after-boot.json", { ...report, timeline: gpu!.timeline });
+  } else {
+    // The control measured a collision only if a preview submission newer than every one seen
+    // before its preview started was on the GPU at the click, before any document was requested.
+    const previewSubmissionsAtClick = offscreenSubmissionsAtClick(
+      gpu!.timeline, clickAt, collision.seenSerials,
+    );
+    const collided = { ...report, ...collision, documentResultsBeforeClick: beforeResults,
+      previewSubmissionsAtClick };
+    console.log(`first-click-preview-collision ${JSON.stringify(collided)}`);
+    await attachJson(info, "first-click-preview-collision.json", {
+      ...collided,
+      timeline: gpu!.timeline,
+    });
+    expect(
+      previewSubmissionsAtClick.length,
+      "a preview submission must be on the GPU at the click",
+    ).toBeGreaterThan(0);
+  }
   expect(failures).toEqual([]);
+}
+
+// Page-clock startup times and the production readback counters, which stay at zero unless a
+// diagnostic capture was requested.
+async function startupReadbackAndTimes(page: Page) {
+  return page.evaluate(() => {
+    const state = window as unknown as Record<string, unknown>;
+    return {
+      firstFramePresentedAtMs: Number(state.__donnerFirstFramePresentedAtMs ?? 0),
+      editorRevealedAtMs: Number(state.__donnerEditorRevealedAtMs ?? 0),
+      wgpuReadbackStats: state.__donnerWgpuReadbackStats ?? null,
+      readbackCaptureStarts: Number(state.__donnerWgpuReadbackCaptureStarts ?? 0),
+    };
+  });
+}
+
+// Waits until the raster worker has a sample preview in progress whose GPU submission has not
+// completed, and returns what identifies that submission: the preview lane's counters as last
+// published, and the offscreen submission serials seen while no preview was in progress. Returns
+// null when every preview settled first, which a fast GPU allows between two polls.
+async function awaitOutstandingPreviewSubmission(page: Page) {
+  const found = {
+    seenSerials: null as Record<string, number> | null,
+    previewsStarted: 0,
+    previewsCompleted: 0,
+  };
+  let outcome = "waiting";
+  await expect.poll(async () => {
+    const lane = (await snapshot(page)).thumbnails;
+    const gpu = await readGpuTimelineOnPageClock(page);
+    if (!lane || gpu === null) return outcome;
+    found.previewsStarted = Number(lane.started ?? 0);
+    found.previewsCompleted = Number(lane.completed ?? 0);
+    if (found.previewsStarted === found.previewsCompleted) {
+      found.seenSerials = offscreenSubmissionSerials(gpu.timeline);
+      outcome = lane.drained === true ? "settled" : "waiting";
+    } else if (
+      found.seenSerials !== null
+      && offscreenSubmissionsAtClick(gpu.timeline, Number.POSITIVE_INFINITY, found.seenSerials)
+          .length > 0
+    ) {
+      outcome = "outstanding";
+    }
+    return outcome;
+  }, {
+    timeout: 120000,
+    intervals: [4],
+    message: "a sample preview submission must be outstanding, or every preview settled",
+  }).not.toBe("waiting");
+  return outcome === "outstanding" ? { ...found, seenSerials: found.seenSerials ?? {} } : null;
+}
+
+// Total startup without a click: when the last visible sample preview reached its card. Report
+// only, as the companion of the first-click metrics, which a slower preview lane could flatter.
+test("sample previews settle after boot", async ({ page, browser }, info) => {
+  await page.goto(process.env.DONNER_WASM_BASE_URL!, { waitUntil: "domcontentloaded" });
+  let lane: Diagnostics["__donnerSampleThumbnailStats"];
+  await expect.poll(async () => {
+    lane = (await snapshot(page)).thumbnails;
+    return lane?.drained === true;
+  }, {
+    timeout: 120000,
+    intervals: [16],
+    message: "every visible sample preview must settle",
+  }).toBe(true);
+  const gpu = await readGpuTimelineOnPageClock(page);
+  const report = {
+    browser: info.project.name,
+    version: browser.version(),
+    adapter: process.env.DONNER_BROWSER_WEBGPU_ADAPTER ?? "default",
+    ...packageHashes(),
+    previewsSettledAtMs: lane!.publishedAtMs,
+    thumbnails: lane,
+    startup: await startupReadbackAndTimes(page),
+    gpuObjects: gpu?.statistics ?? null,
+    readbackMaps: gpu?.timeline.filter((entry) => entry[0] === "m").length ?? null,
+  };
+  console.log(`sample-previews-settled ${JSON.stringify(report)}`);
+  await attachJson(info, "sample-previews-settled.json", report);
 });
 
 // The nominal completed-result handoff of each carousel sample: from the raster worker finishing

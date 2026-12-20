@@ -11408,6 +11408,44 @@ TEST(EditorShellTest, CancelledSampleThumbnailRemainsEligibleForRetry) {
   EXPECT_THAT(EditorShellTestAccess::SampleThumbnailLaneDrained(shell), testing::IsFalse());
 }
 
+TEST(EditorShellTest, InputFramesAdmitNoSamplePreview) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Sample picker input admission test",
+      .initialWidth = 960,
+      .initialHeight = 720,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::SetShowSamplePicker(shell, true);
+  RunShellFrame(window, shell);
+  ASSERT_THAT(EditorShellTestAccess::VisibleSamplePreviewCount(shell),
+              testing::Eq(GetEditorSampleCatalog().size()));
+
+  // INVARIANT: A frame that consumes input submits no preview, so a press cannot queue background
+  // GPU work ahead of the document it opens. The worker's own request counter is the evidence.
+  for (int frame = 0; frame < 64; ++frame) {
+    ImGui::GetIO().AddMousePosEvent(2.0f + static_cast<float>(frame % 2), 2.0f);
+    ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    const SampleThumbnailRenderStats stats = EditorShellTestAccess::SampleThumbnailStats(shell);
+    ASSERT_THAT(stats.requested, testing::Eq(0u))
+        << "input frame " << frame
+        << " submitted a preview; stats=" << testing::PrintToString(stats);
+  }
+
+  const bool admittedWhenQuiet = tests::WaitUntil([&] {
+    shell.prepareFrame();
+    RunShellFrame(window, shell);
+    return EditorShellTestAccess::SampleThumbnailStats(shell).requested > 0u;
+  });
+  ASSERT_THAT(admittedWhenQuiet, testing::IsTrue())
+      << "a quiet frame must admit the deferred preview";
+}
+
 TEST(EditorShellTest, GeodeSplashSampleClickPublishesFirstDocumentFrame) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Geode Splash sample load regression",

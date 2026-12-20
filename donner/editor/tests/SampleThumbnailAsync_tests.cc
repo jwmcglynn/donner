@@ -289,7 +289,9 @@ TEST(SampleThumbnailAsyncTest, ForegroundRenderDoesNotWaitForPreviewUiConsumptio
   SampleThumbnailRenderRequest request = ThumbnailRequest(50u, kRedSvg, thumbnailRoot);
   request.requireTextureSnapshot = true;
   ASSERT_THAT(worker.requestSampleThumbnail(std::move(request)), testing::IsTrue());
-  ASSERT_THAT(WaitUntil([&] { return completion->entered.load(std::memory_order_acquire); }),
+  // The preview is finished and unconsumed before the document arrives. A document that arrives
+  // earlier cancels the preview instead, which is a different contract.
+  ASSERT_THAT(WaitUntil([&] { return worker.sampleThumbnailRenderStats().resultReady; }),
               testing::IsTrue());
 
   RenderRequest mainRequest(documentRenderer, document);
