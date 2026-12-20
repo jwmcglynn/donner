@@ -392,6 +392,52 @@ jobs:
       TARGETS_FALLBACK: ${{ needs.determine-targets.outputs.fallback }}
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
+      # A targeted rerun inherits successful prerequisite jobs from an older attempt. Revalidate
+      # before candidate checkout or any Bazel work, using only current main's admission code, in a
+      # directory made fresh for it and in isolated mode, so an earlier job's workspace supplies
+      # neither a repository nor a module. A whole-workflow rerun carries a wait from its own
+      # attempt and exits immediately.
+      - name: Remove any earlier rerun admission checkout
+        if: github.run_attempt != '1'
+        shell: bash
+        run: rm -rf -- "$GITHUB_WORKSPACE/rerun-admission"
+
+      - name: Checkout trusted rerun admission code
+        if: github.run_attempt != '1'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/heads/main
+          path: rerun-admission
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+          lfs: false
+          sparse-checkout: |
+            .github/actions/pr-trust/classify.sh
+            .github/actions/re-turnstile
+            tools/ci/github_rate_limit.py
+          sparse-checkout-cone-mode: false
+
+      - name: Revalidate rerun admission
+        if: github.run_attempt != '1'
+        timeout-minutes: 5
+        shell: bash
+        working-directory: rerun-admission
+        env:
+          TURNSTILE_LANE: linux-self-hosted
+          TURNSTILE_POOL: linux-self-hosted
+          TURNSTILE_POOL_WORKFLOWS: main.yml pr_base_change.yml
+          TURNSTILE_CAPACITY: "4"
+          TURNSTILE_HEAVY_CAPACITY: "2"
+          TURNSTILE_JOB: linux-self-hosted-turnstile
+          TURNSTILE_PRIORITY_LABEL: ci:priority
+          TURNSTILE_AUTO_PRIORITY_PREFIXES: >-
+            .github/ tools/ci/ ci.bazelrc tools/turnstile_ tools/ci_
+            tools/security_workflow_policy_tests.py
+          TURNSTILE_TOKEN: ${{ github.token }}
+          TURNSTILE_CONFIRM_SECONDS: "10"
+        run: python3 -I .github/actions/re-turnstile/turnstile.py verify-rerun
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
