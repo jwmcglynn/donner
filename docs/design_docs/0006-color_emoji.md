@@ -25,6 +25,7 @@ Enable rendering of color emoji in SVG `<text>` elements, targeting fonts that u
 - The `sbix` reader rejects overlay mode, JPEG and other unsupported graphic types, malformed or
   oversized tables/images, duplicate cycles and chains deeper than its bound. Rejection falls back
   to a scalable outline when the face supplies one; otherwise the glyph contributes no bitmap.
+- Text inside a `clipPath` clips with the scalable contour of a glyph that paints a bitmap.
 - `tech(color-sbix)` remains parse-only. The font format working does not yet make CSS source
   technology hints select or skip a source.
 
@@ -144,7 +145,8 @@ Resvg test suite tests that exercise emoji:
 
 Focused `SbixGlyph` tests cover PNG admission, premultiplication, strike selection, `dupe` bounds,
 origins and malformed/unsupported fallback. `BitmapGlyphPaintOrderTest` covers same-face outline and
-bitmap ordering, fill/stroke order, transforms, budgets and stretched-path outline fallback.
+bitmap ordering, fill/stroke order, transforms, budgets, stretched-path outline fallback and the
+scalable contours of text clips.
 
 ### Migration / Rollout
 

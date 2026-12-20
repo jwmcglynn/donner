@@ -10041,25 +10041,24 @@ bool CacheBitmapGlyphGeometry(
   return result == TextEngine::BitmapGlyphDecodeResult::Decoded;
 }
 
-/// A single non-outlineable glyph prevents replacement of its source or any enclosing text.
-/// Consecutive occurrences from one span need only one entry in the subtree check.
-void RecordOutlineConversionBlocker(components::ComputedTextGeometryComponent& cache, Entity source,
-                                    bool retainOutlines) {
-  auto& blockers = cache.outlineConversionBlockers;
-  if (retainOutlines && (blockers.empty() || blockers.back() != source)) {
-    blockers.push_back(source);
+/// Only retained layouts own runs that clip and conversion queries can inspect later.
+void RecordIntrinsicGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                          std::size_t runIndex, std::size_t glyphIndex, bool retainOutlines) {
+  if (retainOutlines) {
+    cache.intrinsicGlyphs.push_back({source, runIndex, glyphIndex});
   }
 }
 
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
-                         const TextGlyph& glyph, float runFontSizePx, bool hasPaintedGlyphs,
-                         bool vertical,
+                         std::size_t runIndex, std::size_t glyphIndex, float runFontSizePx,
+                         bool hasPaintedGlyphs, bool vertical,
                          components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
                          components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
                          TextGeometryWork& work, bool retainOutlines = true,
                          bool persistReservation = true) {
+  const TextGlyph& glyph = run.glyphs[glyphIndex];
   UpdateCachedCharacterGeometry(run, glyph, vertical, charGeom);
   if (!hasPaintedGlyphs) {
     return;
@@ -10070,7 +10069,7 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   if (!run.stretchedTextPath &&
       CacheBitmapGlyphGeometry(engine, registry, fontManager, font, glyph, emScale, work, charGeom,
                                cache, hasInkBounds)) {
-    RecordOutlineConversionBlocker(cache, span.sourceEntity, retainOutlines);
+    RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, retainOutlines);
     return;
   }
   const bool outlineAdmitted =
@@ -10193,7 +10192,8 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   // The cached outlines are the ones the renderers draw: every glyph of the run but `.notdef` (see
   // PopulateCachedGlyph), whether or not it maps to an addressable character. A glyph that maps to
   // none still gets its outline, against character geometry that is not kept.
-  for (const auto& glyph : run.glyphs) {
+  for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+    const auto& glyph = run.glyphs[glyphIndex];
     tagger.noteGlyph(glyph);
     const size_t localCharIndex = glyph.cluster < apiMappings.byteToFirstUnit.size()
                                       ? apiMappings.byteToFirstUnit[glyph.cluster]
@@ -10205,9 +10205,9 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
       charGeom = &cache.characters[charBaseIndex + localCharIndex];
     }
     const std::size_t outlinesBefore = cache.glyphs.size();
-    PopulateCachedGlyph(engine, registry, fontManager, textRootEntity, run, span, glyph,
-                        runFontSizePx, hasPaintedGlyphs, vertical, *charGeom, cache, hasInkBounds,
-                        work, retainOutlines, persistReservation);
+    PopulateCachedGlyph(engine, registry, fontManager, textRootEntity, run, span, runIndex,
+                        glyphIndex, runFontSizePx, hasPaintedGlyphs, vertical, *charGeom, cache,
+                        hasInkBounds, work, retainOutlines, persistReservation);
     tagger.tagNewOutline(cache, outlinesBefore);
   }
   const std::optional<size_t> inheritedClusterUnit =
@@ -10629,22 +10629,55 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
                                                                                  std::move(cache));
 }
 
-std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
-  const auto& cache = ensureComputedTextGeometryComponent(handle);
+namespace {
+
+std::vector<Path> PaintedGlyphPaths(Registry& registry, Entity source,
+                                    const components::ComputedTextGeometryComponent& cache) {
   std::vector<Path> result;
   for (const auto& glyph : cache.glyphs) {
-    if (isDescendantOf(registry_, glyph.sourceEntity, handle.entity())) {
+    if (isDescendantOf(registry, glyph.sourceEntity, source)) {
       result.push_back(glyph.path);
     }
   }
   return result;
 }
 
+}  // namespace
+
+std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
+  return PaintedGlyphPaths(registry_, handle.entity(), ensureComputedTextGeometryComponent(handle));
+}
+
+std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const {
+  // Text clips use the union of the glyph silhouettes, independent of their paint order.
+  // Decode replacement contours only for clipping. Their bounds are not painted ink.
+  const auto& cache = ensureComputedTextGeometryComponent(handle);
+  auto paths = PaintedGlyphPaths(registry_, handle.entity(), cache);
+  for (const auto& entry : cache.intrinsicGlyphs) {
+    if (!isDescendantOf(registry_, entry.sourceEntity, handle.entity())) {
+      continue;
+    }
+    const TextRun& run = cache.runs[entry.run];
+    const TextGlyph& glyph = run.glyphs[entry.index];
+    const FontHandle font = GlyphFont(run, glyph);
+    if (!font || !glyph.glyphIndex || isBitmapOnly(font)) {
+      continue;
+    }
+    const float scale = scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
+    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique);
+    if (!outline.empty()) {
+      paths.push_back(PlaceCachedGlyphOutline(std::move(outline), run, glyph));
+    }
+  }
+  return paths;
+}
+
 std::vector<TextEngine::GlyphOutline> TextEngine::computedGlyphOutlines(EntityHandle handle) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
-  if (std::any_of(
-          cache.outlineConversionBlockers.begin(), cache.outlineConversionBlockers.end(),
-          [&](Entity source) { return isDescendantOf(registry_, source, handle.entity()); })) {
+  if (std::any_of(cache.intrinsicGlyphs.begin(), cache.intrinsicGlyphs.end(),
+                  [&](const auto& glyph) {
+                    return isDescendantOf(registry_, glyph.sourceEntity, handle.entity());
+                  })) {
     return {};
   }
   std::vector<GlyphOutline> result;

@@ -59,17 +59,23 @@ struct ComputedTextGeometryComponent {
   };
 
   std::vector<GlyphGeometry> glyphs;  ///< Cached glyph outlines for the text root.
-  /// Painting sources of rendered glyph resources that have no equivalent outline. One entry per
-  /// occurrence lets outline conversion fail closed for any requested text subtree.
-  std::vector<entt::entity> outlineConversionBlockers;
-  std::vector<CharacterGeometry> characters;  ///< Cached character metrics in logical order.
-  std::vector<TextRun> runs;                  ///< Cached layout runs for renderer reuse.
-  Box2d inkBounds;                            ///< Union of glyph ink bounds.
-  Box2d emBoxBounds;                          ///< Union of em-box bounds used for text bbox.
-  double usedFontSizePx = 0.0;                ///< Root run's occurrence-resolved font size.
-  double lineHeightPx = 0.0;                  ///< Root run's occurrence-resolved line advance.
-  double ascentPx = 0.0;                      ///< Root run ascent above its baseline.
-  double descentPx = 0.0;                     ///< Root run descent below its baseline.
+  /// An intrinsic image blocks conversion to painted outlines. Its original glyph may still
+  /// have a scalable contour for a clip path. Retain its location, avoiding a second outline
+  /// decode and storage for ordinary painted text.
+  struct IntrinsicGlyph {
+    entt::entity sourceEntity = entt::null;  ///< Text span owning this occurrence.
+    std::size_t run = 0;                     ///< Index in runs.
+    std::size_t index = 0;                   ///< Glyph index within that run.
+  };
+  std::vector<IntrinsicGlyph> intrinsicGlyphs;  ///< Non-outline painting occurrences.
+  std::vector<CharacterGeometry> characters;    ///< Cached character metrics in logical order.
+  std::vector<TextRun> runs;                    ///< Cached layout runs for renderer reuse.
+  Box2d inkBounds;                              ///< Union of glyph ink bounds.
+  Box2d emBoxBounds;                            ///< Union of em-box bounds used for text bbox.
+  double usedFontSizePx = 0.0;                  ///< Root run's occurrence-resolved font size.
+  double lineHeightPx = 0.0;                    ///< Root run's occurrence-resolved line advance.
+  double ascentPx = 0.0;                        ///< Root run ascent above its baseline.
+  double descentPx = 0.0;                       ///< Root run descent below its baseline.
   std::unordered_map<entt::entity, Box2d> objectBoundsByEntity;
   ///< Glyph-cell bounds by text content entity subtree, built once per text root.
 };

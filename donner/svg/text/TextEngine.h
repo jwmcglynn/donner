@@ -250,6 +250,11 @@ public:
   /// Return glyph outlines for the text subtree rooted at \p handle.
   std::vector<Path> computedGlyphPaths(EntityHandle handle) const;
 
+  /// Include the scalable contours behind intrinsic images for clip-path construction.
+  /// @param handle Text subtree whose glyphs define the clip.
+  /// @return Placed paths in text-local coordinates, excluding bitmap-only faces.
+  std::vector<Path> computedClipGlyphPaths(EntityHandle handle) const;
+
   /// Return glyph outlines paired with their source entities for the subtree rooted at \p handle.
   /// The paint that colored each glyph lives on its source entity's computed style; callers that
   /// must preserve per-span paint (e.g. text-to-outlines) resolve style from `sourceEntity`.
