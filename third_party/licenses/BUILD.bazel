@@ -119,6 +119,7 @@ license(
     license_kinds = ["@rules_license//licenses/spdx:MIT"],
     license_text = "@woff2//:LICENSE",
     package_url = "https://github.com/google/woff2",
+    package_version = "1.0.3",
 )
 
 # FreeType's upstream BUILD.bazel overlay only uses the legacy

@@ -118,6 +118,10 @@ class ReleaseAndFuzzWorkflowPolicyTest(unittest.TestCase):
                             "%s: license %s does not match MODULE.bazel commit %s"
                             % (git_dep, versions[git_dep], commit_match.group(1)))
 
+        woff2_match = re.search(r'strip_prefix\s*=\s*"woff2-([^"]+)"', non_bcr)
+        self.assertIsNotNone(woff2_match)
+        self.assertEqual(versions["woff2"], woff2_match.group(1))
+
         tracy_match = re.search(r'strip_prefix\s*=\s*"tracy-([^"]+)"', non_bcr)
         self.assertIsNotNone(tracy_match)
         self.assertEqual(versions["tracy"], "v" + tracy_match.group(1))
