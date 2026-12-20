@@ -203,10 +203,17 @@ TEST(OpenTypeSvgGlyphTest, LookupReadsLogarithmicallyManyRecords) {
                   testing::Optional(testing::Field(&OpenTypeSvgGlyphMetrics::glyphIndex, glyph)));
       EXPECT_THAT(stats.recordsRead, testing::AllOf(testing::Ge(1u), testing::Le(17u)));
     }
-    OpenTypeSvgGlyphLookupStats missing;
-    EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, records + 1, &missing),
-                testing::Eq(std::nullopt));
-    EXPECT_THAT(missing.recordsRead, testing::Le(17u));
+    // Misses above the last record and below the first one (glyph 0) are bounded too. Past
+    // 65,535 the glyph is refused before any record is read.
+    for (const int absent : {static_cast<int>(records) + 1, 0}) {
+      OpenTypeSvgGlyphLookupStats missing;
+      EXPECT_THAT(QueryOpenTypeSvgGlyph(manager, font, absent, &missing), testing::Eq(std::nullopt))
+          << "glyph " << absent;
+      EXPECT_THAT(missing.recordsRead, testing::Le(17u)) << "glyph " << absent;
+      if (absent == 0) {
+        EXPECT_THAT(missing.recordsRead, testing::Ge(1u));
+      }
+    }
   }
 }
 
