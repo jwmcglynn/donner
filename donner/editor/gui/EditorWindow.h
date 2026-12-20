@@ -988,6 +988,8 @@ public:
   /// queue, and a tick already in flight can spend the request before the event
   /// lands.
   [[nodiscard]] bool hasQueuedInputEvents() const;
+  /// Whether this frame began with platform input queued for ImGui consumption.
+  [[nodiscard]] bool inputEventsConsumedThisFrame() const { return inputEventsConsumedThisFrame_; }
 
   /// Starts a new ImGui frame. Caller issues `ImGui::*` widget calls
   /// after this returns.
@@ -1123,6 +1125,14 @@ public:
   /// Last admitted presentation frame, independent of a backend device's submission serials.
   std::uint64_t presentationAdmissionSequence() const {
     return presentationSubmissions_.admissionSequence();
+  }
+  /// Last GPU-completed presentation admission, independent of backend submission serials.
+  std::uint64_t completedPresentationAdmissionSequence() const {
+    return lastFullyPresentedAdmissionSequence_;
+  }
+  /// Request one event-loop wake when @p admission is observed GPU-complete.
+  void requestWakeAfterPresentationAdmission(std::uint64_t admission) {
+    pendingPresentationAdmissionWake_ = admission;
   }
   /// Producer lifetime paired with an admission boundary sampled at worker-result polling.
   std::uint64_t presentationProducerGeneration() const { return presentationProducerGeneration_; }
@@ -1311,6 +1321,7 @@ private:
   EditorWindowFonts editorFonts_;
   double lastBeginFrameMs_ = 0.0;
   float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
+  bool inputEventsConsumedThisFrame_ = false;
   std::optional<std::chrono::steady_clock::time_point> previousFrameBeginTime_;
   std::optional<std::chrono::steady_clock::time_point> previousFrameEndTime_;
   EditorWindowFrameTiming lastEndFrameTiming_;
@@ -1356,7 +1367,11 @@ private:
   void declarePresentationTimeoutLoss(gpu::Device& device, std::chrono::milliseconds age);
   bool hasUsableFrameTarget(int width, int height);
   bool admitFrameSubmission(bool requestedReadback);
+  void observeCompletedPresentationAdmission(
+      const internal::PresentationSubmissionQueue::Fence& frame);
   internal::PresentationSubmissionQueue presentationSubmissions_;
+  std::uint64_t lastFullyPresentedAdmissionSequence_ = 0;
+  std::optional<std::uint64_t> pendingPresentationAdmissionWake_;
   bool presentationWasDeferred_ = false;
   bool forceUiPassFailureForTesting_ = false;
   std::uint64_t coalescedPresentationFrames_ = 0;

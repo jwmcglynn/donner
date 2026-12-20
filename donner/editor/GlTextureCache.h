@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // The browser tier is Geode-only, so the OpenGL presentation path is desktop-only.
@@ -205,6 +206,10 @@ public:
   struct ThumbnailTextureView {
     ImTextureID texture = 0;                      ///< ImGui texture handle.
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);  ///< Bottom-right valid payload UV.
+    bool contentAccepted =
+        false;  ///< Whether this call installed or matched the requested payload.
+    bool registrationPending = false;  ///< Producer work must complete before another attempt.
+    bool registrationFailed = false;   ///< This snapshot/UI-device generation failed terminally.
   };
 
   /// Upload a Donner-rendered Layers thumbnail, reusing the row's unchanged texture.
@@ -221,10 +226,18 @@ public:
   /// @param key Stable id of the Layers row.
   /// @param textureSnapshot Renderer snapshot to retain until replacement or eviction.
   /// @param alphaMask Present sampled alpha through the UI tint, ignoring authored RGB.
-  /// @return Handle and valid UV range, or an empty view if registration fails.
+  /// @return Handle and valid UV range. A failed replacement keeps the prior view and reports
+  ///   `contentAccepted == false`.
   ThumbnailTextureView retainThumbnailTextureSnapshot(
       std::uint64_t key, std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot,
       bool alphaMask = false);
+
+  /// Whether a retained snapshot needs another registration attempt for the current UI renderer.
+  /// Same-generation terminal failures remain settled; pending attempts and renderer replacement
+  /// return true. The OpenGL path always returns false.
+  [[nodiscard]] bool thumbnailTextureSnapshotNeedsRegistration(
+      std::uint64_t key, const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+      bool alphaMask = false) const;
 
   /// Report bytes retained by the non-WGPU explicit document compositor.
   void setDocumentCompositeBytes(std::uint64_t bytes) { documentCompositeBytes_ = bytes; }
@@ -365,6 +378,9 @@ private:
   NativeTextureHandle registerSnapshotTexture(const svg::RendererTextureSnapshot& snapshot,
                                               std::shared_ptr<const void>* lifetime,
                                               bool alphaMask = false);
+  /// Retains one completed UI registration through its registry retirement.
+  std::shared_ptr<const void> retainSnapshotTextureRegistration(NativeTextureHandle texture,
+                                                                UiTextureBacking backing);
 
   /// Upload a CPU bitmap into a runtime texture owned by the returned snapshot, or null when the
   /// payload is invalid or the runtime refuses the upload.
@@ -387,9 +403,45 @@ private:
 
   struct CachedTextureEntry {
     std::shared_ptr<const void> uiTextureLifetime;  //!< Registration owned by all published users.
+#ifdef DONNER_EDITOR_WGPU
+    std::uint64_t uiDeviceId = 0;  //!< UI device that accepted the texture handle.
+    std::weak_ptr<const void>
+        uiRendererLifetime;  //!< Installed UI renderer generation that accepted the texture handle.
+#endif
 
     NativeTextureHandle texture = 0;
     std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;
+#ifdef DONNER_EDITOR_WGPU
+    struct PendingThumbnailRegistration {
+      std::shared_ptr<const svg::RendererTextureSnapshot> snapshot;
+      std::weak_ptr<const svg::RendererTextureSnapshot> failedSnapshot;
+      UiTextureBacking backing;
+      std::uint64_t uiDeviceId = 0;
+      std::weak_ptr<const void> uiRendererLifetime;
+      bool alphaMask = false;
+      bool failed = false;
+
+      PendingThumbnailRegistration() = default;
+      PendingThumbnailRegistration(const PendingThumbnailRegistration&) = delete;
+      PendingThumbnailRegistration& operator=(const PendingThumbnailRegistration&) = delete;
+      PendingThumbnailRegistration(PendingThumbnailRegistration&&) noexcept = default;
+      PendingThumbnailRegistration& operator=(PendingThumbnailRegistration&&) noexcept = default;
+
+      std::shared_ptr<const svg::RendererTextureSnapshot> identitySnapshot() const {
+        return failed ? failedSnapshot.lock() : snapshot;
+      }
+
+      void fail() {
+        failedSnapshot = snapshot;
+        snapshot.reset();
+        backing = {};
+        failed = true;
+      }
+    };
+    static_assert(!std::is_copy_constructible_v<PendingThumbnailRegistration>);
+    static_assert(std::is_nothrow_move_constructible_v<PendingThumbnailRegistration>);
+    std::shared_ptr<PendingThumbnailRegistration> pendingThumbnailRegistration;
+#endif
 #ifndef DONNER_EDITOR_WGPU
     std::shared_ptr<const GLuint> glTextureLifetime;
     svg::AlphaType alphaType = svg::AlphaType::Unpremultiplied;
@@ -403,6 +455,26 @@ private:
     int allocatedHeight = 0;
     Vector2d uvBottomRight = Vector2d(1.0, 1.0);
   };
+
+#ifdef DONNER_EDITOR_WGPU
+  CachedTextureEntry::PendingThumbnailRegistration& preparePendingThumbnailRegistration(
+      CachedTextureEntry& entry,
+      const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot, bool alphaMask);
+  [[nodiscard]] bool thumbnailUiGenerationMatches(const CachedTextureEntry& entry) const;
+  [[nodiscard]] bool installedThumbnailMatches(
+      const CachedTextureEntry& entry,
+      const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+      bool alphaMask) const;
+  [[nodiscard]] bool pendingThumbnailMatches(
+      const CachedTextureEntry::PendingThumbnailRegistration& pending,
+      const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
+      bool alphaMask) const;
+  void discardStaleThumbnailRegistration(CachedTextureEntry& entry);
+  ThumbnailTextureView installThumbnailTextureSnapshot(
+      CachedTextureEntry& entry,
+      std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot, bool alphaMask,
+      NativeTextureHandle texture, std::shared_ptr<const void> lifetime);
+#endif
 
   using TextureEntries = VectorMap<std::string, CachedTextureEntry>;
   void releaseCachedEntry(const CachedTextureEntry& entry);

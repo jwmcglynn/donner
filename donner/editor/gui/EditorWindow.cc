@@ -2461,6 +2461,21 @@ bool EditorWindow::hasPresentationDevice() const {
   return wgpuState_ != nullptr && wgpuState_->framebufferGeodeDevice != nullptr;
 }
 
+void EditorWindow::observeCompletedPresentationAdmission(
+    const internal::PresentationSubmissionQueue::Fence& frame) {
+  lastFullyPresentedAdmissionSequence_ =
+      std::max(lastFullyPresentedAdmissionSequence_, frame.admissionSequence);
+  if (!pendingPresentationAdmissionWake_.has_value() ||
+      frame.admissionSequence < *pendingPresentationAdmissionWake_) {
+    return;
+  }
+  pendingPresentationAdmissionWake_.reset();
+  wakeEventLoop();
+#ifdef DONNER_EDITOR_WHOLE_APP_WORKER
+  whole_app_worker::RequestFrame();
+#endif
+}
+
 void EditorWindow::recordCompletedDocumentFrame(
     const internal::PresentationSubmissionQueue::Fence& frame) {
   if (!frame.fullFramePresented) {
@@ -2477,6 +2492,9 @@ void EditorWindow::recordCompletedDocumentFrame(
                                 frame.surfacePresented, frame.admissionSequence,
                                 frame.producerGeneration, frame.captureId, currentProducer);
 #endif
+  // Admission is queue-global: an old producer's completed frame releases background work, while
+  // its document identity remains stale below.
+  observeCompletedPresentationAdmission(frame);
   if (!currentProducer) {
     return;
   }
@@ -2879,6 +2897,8 @@ void EditorWindow::beginFrameImpl(const EditorWindowInputOverride* inputOverride
         ComputeExcessFrameExecutionStallSeconds(previousFrameBeginTime_, previousFrameEndTime_);
   }
   previousFrameBeginTime_ = beginFrameStart;
+  inputEventsConsumedThisFrame_ = ImGui::GetCurrentContext() != nullptr &&
+                                  ImGui::GetCurrentContext()->InputEventsQueue.Size > 0;
   ImGui::NewFrame();
   ApplyPostNewFrameStallClamp(excessFrameStallSeconds);
 #ifdef __EMSCRIPTEN__

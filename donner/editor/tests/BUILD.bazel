@@ -269,6 +269,8 @@ donner_cc_test(
         "//donner/editor:imgui_headers",
         "//donner/editor:layers_panel",
         "//donner/editor/gui:editor_window",
+        "//donner/editor/gui:imgui_runtime_renderer",
+        "//donner/editor/gui:ui_texture_registry",
         "//donner/editor/repro:repro_file",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",

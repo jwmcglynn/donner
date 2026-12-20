@@ -384,11 +384,13 @@ TEST_F(TextureRegistrationTest, ConsumerWorkWaitsForTheProducerWorkItFollows) {
 
   EXPECT_THAT(SubmitSharedTextureRead(*consumer_, registered),
               IsGpuErrorWithMessage(GpuErrorType::InvalidState, HasSubstr("waitForTextureSource")));
+  EXPECT_THAT(consumer_->textureSourceStatus(registered), Eq(TextureSourceStatus::Pending));
   EXPECT_THAT(consumer_->waitForTextureSource(registered, 0.0), IsFalse());
   EXPECT_THAT(consumer_->isLost(), IsFalse());
   EXPECT_THAT(producer_->isLost(), IsFalse());
 
   producer_->releaseCompletion();
+  EXPECT_THAT(consumer_->textureSourceStatus(registered), Eq(TextureSourceStatus::Ready));
   EXPECT_THAT(consumer_->waitForTextureSource(registered, 1.0), IsTrue());
   EXPECT_THAT(SubmitSharedTextureRead(*consumer_, registered), HasResult());
 }
@@ -625,6 +627,7 @@ TEST_F(TextureRegistrationTest, TheSourceWaitEndsAtOnceOnLoss) {
 
   producer_->markLostAfterWaitTimeout(DeviceLostWaitSite::QueueIdle, std::chrono::milliseconds(1),
                                       "test-injected loss");
+  EXPECT_THAT(consumer_->textureSourceStatus(registered), Eq(TextureSourceStatus::Failed));
   const auto start = std::chrono::steady_clock::now();
   EXPECT_THAT(consumer_->waitForTextureSource(registered, 5.0), IsFalse());
   EXPECT_THAT(std::chrono::steady_clock::now() - start, Lt(std::chrono::seconds(1)));
@@ -645,6 +648,7 @@ TEST_F(TextureRegistrationTest, AProducerFailureIsDeclaredWithoutAWaitSite) {
       GetResultOrFail(consumer_->registerTexture(GetResultOrFail(producer.exportTexture(owned))));
 
   producer.failExecution();
+  EXPECT_THAT(consumer_->textureSourceStatus(registered), Eq(TextureSourceStatus::Failed));
   const auto start = std::chrono::steady_clock::now();
   EXPECT_THAT(consumer_->waitForTextureSource(registered, 5.0), IsFalse());
   EXPECT_THAT(std::chrono::steady_clock::now() - start, Lt(std::chrono::seconds(1)));
@@ -883,11 +887,20 @@ TEST_F(TextureRegistrationTest, APresentedFramesExportNeverStandsInForTheNextFra
   EXPECT_THAT(producer.abandonCurrentTexture(surface), IsOk());
 }
 
+TEST_F(TextureRegistrationTest, LocalTextureCannotBeReadyOnALostDevice) {
+  const Texture owned = MakeSharedTexture(*producer_);
+  ASSERT_THAT(producer_->textureSourceStatus(owned), Eq(TextureSourceStatus::Ready));
+  producer_->markLostAfterWaitTimeout(DeviceLostWaitSite::QueueIdle, std::chrono::milliseconds(1),
+                                      "test-injected loss");
+  EXPECT_THAT(producer_->textureSourceStatus(owned), Eq(TextureSourceStatus::Failed));
+}
+
 /// A texture of the device itself needs no source wait.
 TEST_F(TextureRegistrationTest, ADevicesOwnTextureNeedsNoSourceWait) {
   const Texture owned = MakeSharedTexture(*producer_);
   producer_->holdCompletion();
   ASSERT_THAT(SubmitSharedTextureRead(*producer_, owned), HasResult());
+  EXPECT_THAT(producer_->textureSourceStatus(owned), Eq(TextureSourceStatus::Ready));
   EXPECT_THAT(producer_->waitForTextureSource(owned, 0.0), IsTrue());
 }
 

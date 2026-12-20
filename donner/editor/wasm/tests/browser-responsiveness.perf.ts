@@ -1848,16 +1848,27 @@ test("first sample click after boot", async ({ page, browser }, info) => {
   );
   let worker: Diagnostics["__donnerWorkerStats"];
   let presentation: Diagnostics["__donnerPresentedDocumentStats"];
-  await expect.poll(async () => {
-    const state = await snapshot(page);
-    worker = state.worker;
-    presentation = state.documentPresentation;
-    return (worker?.completedResults ?? 0) > beforeResults && worker?.presentedAtMs !== undefined
-      && worker?.resultFramePresented === true
-      && presentation?.documentGeneration === worker.documentGeneration
-      && presentation?.frameVersion === worker.frameVersion
-      && Number.isFinite(worker?.resultFrameCompletedAtMs);
-  }, { timeout: 60000, message: "the clicked document must reach the canvas" }).toBe(true);
+  try {
+    await expect.poll(async () => {
+      const state = await snapshot(page);
+      worker = state.worker;
+      presentation = state.documentPresentation;
+      return (worker?.completedResults ?? 0) > beforeResults && worker?.presentedAtMs !== undefined
+        && worker?.resultFramePresented === true
+        && presentation?.documentGeneration === worker.documentGeneration
+        && presentation?.frameVersion === worker.frameVersion
+        && Number.isFinite(worker?.resultFrameCompletedAtMs);
+    }, { timeout: 60000, message: "the clicked document must reach the canvas" }).toBe(true);
+  } catch (error) {
+    await attachJson(info, "first-click-timeout.json", {
+      clickAt,
+      beforeResults,
+      state: await snapshot(page),
+      gpu: await readGpuTimelineOnPageClock(page),
+      failures,
+    });
+    throw error;
+  }
   // The breakdown needs every pre-click submission retired, which presentation implies.
   const gpu = await readGpuTimelineOnPageClock(page);
   expect(gpu, "the bridge must publish its GPU queue timeline").not.toBeNull();

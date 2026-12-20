@@ -624,6 +624,12 @@ struct SampleThumbnailRenderRequest {
   std::string source;
   /// Output dimensions in device pixels.
   Vector2i dimensions = Vector2i::Zero();
+  /// Require a GPU snapshot because the requesting UI has a texture consumer. Refusal produces no
+  /// CPU fallback.
+  bool requireTextureSnapshot = false;
+  /// Test-only explicit pixel oracle captured on the producer thread. Production callers leave
+  /// this false and never read sample-card pixels back.
+  bool captureTextureSnapshotForTesting = false;
   /// Root renderer used to create the worker-local offscreen on native builds.
   ///
   /// Browser builds ignore this pointer and reuse the renderer already owned by their worker.
@@ -641,13 +647,13 @@ struct SampleThumbnailStageTimings {
   double prepareMs = 0.0;
   /// Time spent drawing the prepared document into the offscreen renderer.
   double drawMs = 0.0;
-  /// Time spent reading back the rendered bitmap snapshot.
+  /// Time spent capturing the rendered bitmap or GPU snapshot.
   double snapshotMs = 0.0;
   /// Time from cancellation request to cancelled iteration completion (`0.0` when not cancelled).
   double cancelLatencyMs = 0.0;
 };
 
-/// CPU bitmap returned by one asynchronous sample-thumbnail attempt.
+/// Backend-native image returned by one asynchronous sample-thumbnail attempt.
 struct SampleThumbnailRenderResult {
   AuxiliaryPreviewKind kind =
       AuxiliaryPreviewKind::Sample;        //!< Caller lane that produced this result.
@@ -658,7 +664,9 @@ struct SampleThumbnailRenderResult {
   std::vector<svg::FontFaceDependency> fontDependencies;  //!< Fonts on which this preview depends.
   SampleThumbnailRenderOutcome outcome =
       SampleThumbnailRenderOutcome::RenderError;  //!< Terminal outcome of this preview attempt.
-  svg::RendererBitmap bitmap;  //!< Captured bitmap; it may be empty even when outcome is Rendered.
+  svg::RendererBitmap bitmap;  //!< CPU payload, or a test-only oracle beside a GPU texture.
+  /// Captured GPU texture for a sample card.
+  std::shared_ptr<const svg::RendererTextureSnapshot> textureSnapshot;
 
   /// Self-contained SVG with font-preview text replaced by glyph paths.
   std::string outlinedSvg;
@@ -668,7 +676,7 @@ struct SampleThumbnailRenderResult {
 
 /// Observable state and monotonic counters for the bounded sample-thumbnail lane.
 struct SampleThumbnailRenderStats {
-  /// Actual GPU readbacks for explicitly requested CPU sample/font preview outputs.
+  /// Actual GPU readbacks for preview lanes that explicitly require CPU output, such as fonts.
   std::uint64_t readbackCount = 0;
   /// Requests accepted into the thumbnail lane.
   std::uint64_t requested = 0;

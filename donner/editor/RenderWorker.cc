@@ -281,32 +281,21 @@ bool WaitForSampleThumbnailDelay(const svg::compositor::CancellationToken& cance
 #endif
 }
 
-SampleThumbnailRenderResult RenderSampleThumbnail(
-    SampleThumbnailRenderRequest request, svg::RendererInterface& renderer,
-    const svg::compositor::CancellationToken& cancellation, std::chrono::milliseconds delay) {
-  SampleThumbnailRenderResult result{
-      .kind = request.kind,
-      .key = request.key,
-      .taskGeneration = request.taskGeneration,
-      .fontWakeRevision = request.fontWakeRevision,
-      .outcome = SampleThumbnailRenderOutcome::RenderError,
-  };
+std::optional<svg::SVGDocument> PrepareSampleThumbnailDocument(
+    const SampleThumbnailRenderRequest& request, svg::RendererInterface& renderer,
+    const svg::compositor::CancellationToken& cancellation, std::chrono::milliseconds delay,
+    SampleThumbnailRenderResult& result) {
   if (request.dimensions.x <= 0 || request.dimensions.y <= 0) {
-    return result;
+    return std::nullopt;
   }
   if (delay.count() > 0 && !WaitForSampleThumbnailDelay(cancellation, delay)) {
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
-    return result;
+    return std::nullopt;
   }
   if (cancellation.isCancelled()) {
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
-    return result;
+    return std::nullopt;
   }
-
-  // A preview's font loads run on the shared worker; a foreground render's cancellation must be
-  // able to end them as well as the drawing between them.
-  const svg::ScopedFontLoadInterruption interruptFontLoads(
-      [&cancellation] { return cancellation.isCancelled(); });
 
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const auto parseStart = std::chrono::steady_clock::now();
@@ -314,16 +303,15 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
   result.stageTimings.parseMs = ElapsedMsSince(parseStart);
   if (parsed.hasError()) {
     result.outcome = SampleThumbnailRenderOutcome::ParseError;
-    return result;
+    return std::nullopt;
   }
   if (cancellation.isCancelled()) {
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
-    return result;
+    return std::nullopt;
   }
 
   svg::SVGDocument document = std::move(parsed.result());
   document.setCanvasSize(request.dimensions.x, request.dimensions.y);
-
   svg::RenderViewport viewport;
   viewport.size = Vector2d(request.dimensions.x, request.dimensions.y);
   viewport.devicePixelRatio = 1.0;
@@ -336,58 +324,117 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
   result.stageTimings.drawMs = drawTimings.drawMs;
   if (!completed || cancellation.isCancelled()) {
     result.outcome = SampleThumbnailRenderOutcome::Cancelled;
+    return std::nullopt;
+  }
+  return document;
+}
+
+bool CaptureSampleThumbnailPayload(const SampleThumbnailRenderRequest& request,
+                                   svg::RendererInterface& renderer,
+                                   const svg::compositor::CancellationToken& cancellation,
+                                   SampleThumbnailRenderResult& result) {
+  const auto snapshotStart = std::chrono::steady_clock::now();
+  if (request.requireTextureSnapshot && !renderer.supportsTextureSnapshotCompositing()) {
+    result.outcome = SampleThumbnailRenderOutcome::RendererUnavailable;
+    return false;
+  }
+  if (request.requireTextureSnapshot) {
+    result.textureSnapshot = renderer.takeTextureSnapshot();
+    if (result.textureSnapshot == nullptr) {
+      result.outcome = SampleThumbnailRenderOutcome::RendererUnavailable;
+      return false;
+    }
+    if (request.captureTextureSnapshotForTesting) {
+      result.bitmap = result.textureSnapshot->takeSnapshotInterruptibly(
+          [&cancellation] { return cancellation.isCancelled(); });
+    }
+  } else {
+    result.bitmap =
+        renderer.takeSnapshotInterruptibly([&cancellation] { return cancellation.isCancelled(); });
+  }
+  result.stageTimings.snapshotMs = ElapsedMsSince(snapshotStart);
+  if (!cancellation.isCancelled()) {
+    return true;
+  }
+  result.bitmap = {};
+  result.textureSnapshot.reset();
+  result.outcome = SampleThumbnailRenderOutcome::Cancelled;
+  return false;
+}
+
+#ifndef __EMSCRIPTEN__
+std::string BuildOutlinedFontPreview(svg::SVGDocument& document) {
+  const auto text = document.querySelector("text");
+  if (!text) {
+    return {};
+  }
+  ConvertTextToOutlinesResult outlines = convertTextToOutlines(document, *text);
+  if (!outlines.ok || !outlines.outlineGroup || outlines.outlinePaths.empty()) {
+    return {};
+  }
+  const auto parent = text->parentElement();
+  if (!parent) {
+    return {};
+  }
+  const auto inserted = document.insertElement(*parent, *outlines.outlineGroup, *text);
+  if (inserted.diagnostic) {
+    return {};
+  }
+  for (auto& path : outlines.outlinePaths) {
+    if (document.insertElement(*outlines.outlineGroup, path).diagnostic) {
+      return {};
+    }
+  }
+  if (document.removeElement(*text).diagnostic) {
+    return {};
+  }
+  return std::string(document.source());
+}
+#endif
+
+SampleThumbnailRenderResult RenderSampleThumbnail(
+    SampleThumbnailRenderRequest request, svg::RendererInterface& renderer,
+    const svg::compositor::CancellationToken& cancellation, std::chrono::milliseconds delay) {
+  SampleThumbnailRenderResult result{
+      .kind = request.kind,
+      .key = request.key,
+      .taskGeneration = request.taskGeneration,
+      .fontWakeRevision = request.fontWakeRevision,
+      .outcome = SampleThumbnailRenderOutcome::RenderError,
+  };
+  // A preview's font loads run on the shared worker; a foreground render's cancellation must be
+  // able to end them as well as the drawing between them.
+  const svg::ScopedFontLoadInterruption interruptFontLoads(
+      [&cancellation] { return cancellation.isCancelled(); });
+  std::optional<svg::SVGDocument> document =
+      PrepareSampleThumbnailDocument(request, renderer, cancellation, delay, result);
+  if (!document.has_value()) {
     return result;
   }
 
   result.fontWakeRevision = request.fontWakeRevision;
-  result.fontResourceRevision = document.fontResourceRevision();
-  auto fontResources = document.renderedFontResources();
+  result.fontResourceRevision = document->fontResourceRevision();
+  auto fontResources = document->renderedFontResources();
   result.fontDependencies = std::move(fontResources.dependencies);
   result.outcome = ClassifyTemporaryFontResources(result.fontDependencies, fontResources.status);
   if (result.outcome != SampleThumbnailRenderOutcome::Rendered) {
     return result;
   }
 
-  const auto snapshotStart = std::chrono::steady_clock::now();
-  result.bitmap =
-      renderer.takeSnapshotInterruptibly([&cancellation] { return cancellation.isCancelled(); });
-  result.stageTimings.snapshotMs = ElapsedMsSince(snapshotStart);
-  if (cancellation.isCancelled()) {
-    result.bitmap = {};
-    result.outcome = SampleThumbnailRenderOutcome::Cancelled;
+  if (!CaptureSampleThumbnailPayload(request, renderer, cancellation, result)) {
     return result;
   }
-  if (!result.bitmap.empty()) {
+  if (!result.bitmap.empty() || result.textureSnapshot != nullptr) {
     result.outcome = SampleThumbnailRenderOutcome::Rendered;
 #ifndef __EMSCRIPTEN__
     if (request.kind == AuxiliaryPreviewKind::FontFamily) {
-      const auto text = document.querySelector("text");
-      if (text) {
-        ConvertTextToOutlinesResult outlines = convertTextToOutlines(document, *text);
-        if (outlines.ok && outlines.outlineGroup && !outlines.outlinePaths.empty()) {
-          const auto parent = text->parentElement();
-          if (parent) {
-            const auto inserted = document.insertElement(*parent, *outlines.outlineGroup, *text);
-            if (!inserted.diagnostic) {
-              bool complete = true;
-              for (auto& path : outlines.outlinePaths) {
-                if (document.insertElement(*outlines.outlineGroup, path).diagnostic) {
-                  complete = false;
-                  break;
-                }
-              }
-              if (complete && !document.removeElement(*text).diagnostic) {
-                result.outlinedSvg = std::string(document.source());
-              }
-            }
-          }
-        }
-      }
+      result.outlinedSvg = BuildOutlinedFontPreview(*document);
     }
 #endif
     if (cancellation.isCancelled()) {
       // A font load interrupted during outline conversion falls back to another face.
       result.bitmap = {};
+      result.textureSnapshot.reset();
       result.outlinedSvg.clear();
       result.outcome = SampleThumbnailRenderOutcome::Cancelled;
     }
@@ -1930,6 +1977,11 @@ void RenderWorker::runSampleThumbnailIteration(SampleThumbnailRenderRequest requ
     (void)offscreenRenderer->consumeReadbackStats();
     result = RenderSampleThumbnail(std::move(request), *offscreenRenderer, cancelSampleThumbnail_,
                                    delay);
+    if (cancelSampleThumbnail_.isCancelled()) {
+      result.bitmap = {};
+      result.textureSnapshot.reset();
+      result.outcome = SampleThumbnailRenderOutcome::Cancelled;
+    }
     previewReadbackStats = offscreenRenderer->consumeReadbackStats();
   }
   result.stageTimings.offscreenAcquireMs = offscreenAcquireMs;

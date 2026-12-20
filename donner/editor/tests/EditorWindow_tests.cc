@@ -4132,6 +4132,81 @@ TEST(EditorWindowTest, PendingGpuCompletionCoalescesUiFramesAtThree) {
   EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Idle);
 }
 
+TEST(EditorWindowTest, CompletedPresentationAdmissionWakesBackgroundPreviewProgress) {
+  EditorWindow window(EditorWindowOptions{.title = "Presentation admission wake test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+
+  window.beginFrame();
+  window.endFrame();
+  const std::uint64_t admission = window.presentationAdmissionSequence();
+  ASSERT_GT(admission, 0u);
+  window.requestWakeAfterPresentationAdmission(admission);
+  const std::uint64_t wakes = window.wakeEventLoopRequestSerialForTesting();
+  EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Pending);
+  EXPECT_EQ(window.completedPresentationAdmissionSequence(), 0u);
+  EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakes);
+
+  completed = std::numeric_limits<std::uint64_t>::max();
+  EXPECT_EQ(window.pollDeferredPresentation(), EditorWindow::PresentationProgress::Idle);
+  EXPECT_EQ(window.completedPresentationAdmissionSequence(), admission);
+  EXPECT_EQ(window.wakeEventLoopRequestSerialForTesting(), wakes + 1u);
+}
+
+TEST(EditorWindowTest, OldProducerCompletionReleasesPreviewAdmissionWithoutPublishingDocument) {
+  EditorWindow window(EditorWindowOptions{.title = "Producer replacement admission test",
+                                          .initialWidth = 64,
+                                          .initialHeight = 64,
+                                          .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
+  std::uint64_t completed = 0;
+  window.setPresentationCompletionProbeForTesting([&] { return completed; });
+  window.setPresentationFrameIdentity(/*frameId=*/7, /*captureId=*/11,
+                                      /*documentGeneration=*/13, /*frameVersion=*/17,
+                                      /*pointerX=*/0.0, /*pointerY=*/0.0,
+                                      /*mouseDown=*/false, /*dragging=*/false,
+                                      /*inputRepresented=*/false, /*viewportZoom=*/1.0);
+
+  window.beginFrame();
+  window.endFrame();
+  const std::uint64_t admission = window.presentationAdmissionSequence();
+  ASSERT_THAT(admission, testing::Gt(0u));
+  window.requestWakeAfterPresentationAdmission(admission);
+  const std::uint64_t wakes = window.wakeEventLoopRequestSerialForTesting();
+  const std::uint64_t oldProducer = window.presentationProducerGeneration();
+  window.clearLastFullyPresentedDocumentFrame();
+  ASSERT_THAT(window.presentationProducerGeneration(), testing::Gt(oldProducer));
+
+  completed = std::numeric_limits<std::uint64_t>::max();
+  EXPECT_THAT(window.pollDeferredPresentation(),
+              testing::Eq(EditorWindow::PresentationProgress::Idle));
+  EXPECT_THAT(window.completedPresentationAdmissionSequence(), testing::Eq(admission));
+  EXPECT_THAT(window.wakeEventLoopRequestSerialForTesting(), testing::Eq(wakes + 1u));
+  EXPECT_THAT(window.lastFullyPresentedDocumentFrame(), testing::Eq(std::nullopt));
+}
+
+TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
+  EditorWindow window(EditorWindowOptions{
+      .title = "Input admission test", .initialWidth = 64, .initialHeight = 64, .visible = false});
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  ImGui::GetIO().AddMousePosEvent(12.0f, 18.0f);
+  ASSERT_THAT(window.hasQueuedInputEvents(), testing::IsTrue());
+
+  window.beginFrame();
+  EXPECT_THAT(window.inputEventsConsumedThisFrame(), testing::IsTrue());
+  window.endFrame();
+
+  window.beginFrame();
+  EXPECT_THAT(window.inputEventsConsumedThisFrame(), testing::IsFalse());
+  window.endFrame();
+}
+
 TEST(EditorWindowTest, APublishedManifestRetainsItsUiRegistrationUntilItsLastOwnerLeaves) {
   EditorWindow window(EditorWindowOptions{.title = "Retained manifest test",
                                           .initialWidth = 64,

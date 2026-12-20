@@ -84,6 +84,7 @@
 #include "donner/editor/WholeAppWorkerBridge.h"
 #include "donner/editor/XmlAutocomplete.h"
 #include "donner/editor/gui/EditorWindow.h"
+#include "donner/editor/gui/UiTextureRegistration.h"
 #ifndef __EMSCRIPTEN__
 #include "donner/editor/repro/ReplayResourceBudget.h"
 #include "donner/editor/repro/ReproFile.h"
@@ -130,6 +131,17 @@ std::optional<Box2d> FocusedUseHandleBounds(std::span<const Box2d> idleSelection
 }
 
 namespace {
+
+SamplePickerThumbnail PresentSampleThumbnail(const GlTextureCache::ThumbnailTextureView& texture,
+                                             Vector2i dimensions) {
+  return SamplePickerThumbnail{
+      .texture = texture.texture,
+      .uvBottomRight = texture.uvBottomRight,
+      .aspectRatio = dimensions.y > 0
+                         ? static_cast<float>(dimensions.x) / static_cast<float>(dimensions.y)
+                         : 1.0f,
+  };
+}
 
 double AnimationPreviewClockSeconds() {
   return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -405,8 +417,23 @@ void PublishActiveSampleId(const char* sampleId) {
   // clang-format on
 }
 
-void PublishSampleThumbnailStats(int requested, int started, int completed, int rendered, int ready,
-                                 int pending, int active, int resultReady,
+constexpr std::uint64_t kSampleThumbnailCardCountRadix = 4096u;
+
+std::uint64_t PackSampleThumbnailCardCounts(std::size_t ready, std::size_t visible,
+                                            std::size_t registrationPending,
+                                            std::size_t registrationFailed) {
+  const auto bounded = [](std::size_t value) {
+    return std::min<std::uint64_t>(value, kSampleThumbnailCardCountRadix - 1u);
+  };
+  return bounded(ready) + kSampleThumbnailCardCountRadix * bounded(visible) +
+         kSampleThumbnailCardCountRadix * kSampleThumbnailCardCountRadix *
+             bounded(registrationPending) +
+         kSampleThumbnailCardCountRadix * kSampleThumbnailCardCountRadix *
+             kSampleThumbnailCardCountRadix * bounded(registrationFailed);
+}
+
+void PublishSampleThumbnailStats(int requested, int started, int completed, int rendered,
+                                 double cardCounts, int pending, int active, int resultReady,
                                  int foregroundHandoffWaits, int firstAttemptCompleted,
                                  int offscreenRendererConstructionStarts,
                                  int offscreenRendererConstructionBlocked, int drained,
@@ -414,6 +441,9 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
+        const cardCountRadix = 4096;
+        const cardCount = (field) => Math.floor($4 / (cardCountRadix ** field)) % cardCountRadix;
+        const ready = cardCount(0);
         const frame = Number(window['__donnerMainLoopRenderedFrames'] || 0) + 1;
         const previous = window['__donnerSampleThumbnailStats'] || ({
                            'carouselFrame' : frame,
@@ -424,7 +454,7 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
         const publicationFrames = Array.isArray(previous['publicationFrames'])
                                       ? previous['publicationFrames'].slice()
                                       : ([]);
-        for (let published = Number(previous['ready'] || 0); published < $4; ++published) {
+        for (let published = Number(previous['ready'] || 0); published < ready; ++published) {
           publicationFrames.push(frame);
         }
         window['__donnerSampleThumbnailStats'] = ({
@@ -436,7 +466,10 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
           'started' : $1,
           'completed' : $2,
           'rendered' : $3,
-          'ready' : $4,
+          'ready' : ready,
+          'visible' : cardCount(1),
+          'registrationPending' : cardCount(2),
+          'registrationFailed' : cardCount(3),
           'publicationFrames' : publicationFrames,
           'pending' : Boolean($5),
           'active' : Boolean($6),
@@ -450,7 +483,7 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
           'fontPreviewObligations' : $14,
         });
       },
-      requested, started, completed, rendered, ready, pending, active, resultReady,
+      requested, started, completed, rendered, cardCounts, pending, active, resultReady,
       foregroundHandoffWaits, firstAttemptCompleted, offscreenRendererConstructionStarts,
       offscreenRendererConstructionBlocked, drained, readbackCount, fontPreviewObligations);
   // clang-format on
@@ -1929,8 +1962,8 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     result = result.has_value() ? std::min(*result, clampedWakeSeconds) : clampedWakeSeconds;
   };
 
-  // INVARIANT: Limit retries for a refused thumbnail so an initializing renderer cannot spin
-  // the event loop while visible carousel work still receives another attempt.
+  // INVARIANT: A pending cross-device producer is checked at a bounded cadence. Terminal source
+  // failure settles the card, and an accepted registration switches to presentation completion.
   if (sampleThumbnailRetryPending_) {
     constexpr float kSampleThumbnailRetryWakeSeconds = 0.05f;
     includeWake(kSampleThumbnailRetryWakeSeconds);
@@ -6954,17 +6987,24 @@ void EditorShell::renderRenderPanePresentation(
 
 void EditorShell::publishSampleThumbnailStats() const {
 #ifdef __EMSCRIPTEN__
-  std::size_t ready = 0u;
-  for (const std::optional<svg::RendererBitmap>& bitmap : sampleThumbnailBitmaps_) {
-    ready += bitmap.has_value() ? 1u : 0u;
-  }
+  const auto countVisible = [&](const std::vector<bool>& state) {
+    return static_cast<std::size_t>(std::ranges::count_if(
+        visibleSamplePreviewIndices_,
+        [&](std::size_t index) { return index < state.size() && state[index]; }));
+  };
+  const std::size_t ready = countVisible(sampleThumbnailReady_);
+  const std::size_t registrationPending = countVisible(sampleThumbnailRegistrationPending_);
+  const std::size_t registrationFailed = countVisible(sampleThumbnailRegistrationFailed_);
+  const std::uint64_t cardCounts = PackSampleThumbnailCardCounts(
+      ready, visibleSamplePreviewIndices_.size(), registrationPending, registrationFailed);
   const SampleThumbnailRenderStats stats =
       renderCoordinator_.renderWorker().sampleThumbnailRenderStats();
   PublishSampleThumbnailStats(
       static_cast<int>(stats.requested), static_cast<int>(stats.started),
-      static_cast<int>(stats.completed), static_cast<int>(stats.rendered), static_cast<int>(ready),
-      stats.pending ? 1 : 0, stats.active ? 1 : 0, stats.resultReady ? 1 : 0,
-      static_cast<int>(stats.foregroundHandoffWaits), stats.firstAttemptCompleted ? 1 : 0,
+      static_cast<int>(stats.completed), static_cast<int>(stats.rendered),
+      static_cast<double>(cardCounts), stats.pending ? 1 : 0, stats.active ? 1 : 0,
+      stats.resultReady ? 1 : 0, static_cast<int>(stats.foregroundHandoffWaits),
+      stats.firstAttemptCompleted ? 1 : 0,
       static_cast<int>(stats.offscreenRendererConstructionStarts),
       stats.offscreenRendererConstructionBlocked ? 1 : 0, sampleThumbnailLaneDrained(stats) ? 1 : 0,
       static_cast<int>(stats.readbackCount),
@@ -6980,7 +7020,9 @@ bool EditorShell::sampleThumbnailLaneDrained(const SampleThumbnailRenderStats& s
     return false;
   }
   return std::ranges::all_of(visibleSamplePreviewIndices_, [this](std::size_t index) {
-    return finishedSamplePreviewIndices_.contains(index) && !waitingSamplePreviews_.contains(index);
+    return index < sampleThumbnailReady_.size() &&
+           (sampleThumbnailReady_[index] || sampleThumbnailRegistrationFailed_[index]) &&
+           finishedSamplePreviewIndices_.contains(index) && !waitingSamplePreviews_.contains(index);
   });
 }
 
@@ -7191,7 +7233,7 @@ void EditorShell::handleAuxiliaryPreviewResult(SampleThumbnailRenderResult resul
                        fontOutcome == SampleThumbnailRenderOutcome::FontsPending;
   const bool rendered = result.outcome == SampleThumbnailRenderOutcome::Rendered &&
                         fontOutcome == SampleThumbnailRenderOutcome::Rendered &&
-                        !result.bitmap.empty();
+                        (!result.bitmap.empty() || result.textureSnapshot != nullptr);
   if (result.kind == AuxiliaryPreviewKind::GradientRamp) {
     handleGradientRampResult(std::move(result), rendered);
   } else if (result.kind == AuxiliaryPreviewKind::FontFamily) {
@@ -7281,9 +7323,16 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
     finishedSamplePreviewIndices_.insert(index);
     if (rendered && index < sampleThumbnailBitmaps_.size()) {
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
+      sampleThumbnailTextureSnapshots_[index] = std::move(result.textureSnapshot);
+      sampleThumbnailReady_[index] = false;
+      sampleThumbnailRegistrationPending_[index] = false;
+      sampleThumbnailRegistrationFailed_[index] = false;
       samplePreviewIdentities_.insertOrAssign(
           index, PreviewFontIdentity{.resourceRevision = result.fontResourceRevision,
                                      .dependencies = std::move(result.fontDependencies)});
+    } else if (index < sampleThumbnailRegistrationFailed_.size()) {
+      sampleThumbnailRegistrationPending_[index] = false;
+      sampleThumbnailRegistrationFailed_[index] = true;
     }
   }
   while (finishedSamplePreviewIndices_.contains(sampleThumbnailGenerationCursor_)) {
@@ -7356,6 +7405,11 @@ void EditorShell::invalidateChangedFontPreviews() {
       return false;
     }
     sampleThumbnailBitmaps_[entry.first].reset();
+    sampleThumbnailTextureSnapshots_[entry.first].reset();
+    sampleThumbnailViews_[entry.first] = {};
+    sampleThumbnailReady_[entry.first] = false;
+    sampleThumbnailRegistrationPending_[entry.first] = false;
+    sampleThumbnailRegistrationFailed_[entry.first] = false;
     finishedSamplePreviewIndices_.erase(entry.first);
     sampleThumbnailGenerationCursor_ = std::min(sampleThumbnailGenerationCursor_, entry.first);
     return true;
@@ -7408,6 +7462,10 @@ void EditorShell::advanceVisiblePreviews() {
   if (auxiliaryPreviewWorkPaused()) {
     return;
   }
+  if (window_.inputEventsConsumedThisFrame()) {
+    suspendAuxiliaryPreviewGeneration();
+    return;
+  }
   if (internal::ShouldAdvanceSampleThumbnails(showSamplePicker_, samplePresentationPending_)) {
     ensureSampleThumbnails();
   } else if (!showSamplePicker_) {
@@ -7415,22 +7473,139 @@ void EditorShell::advanceVisiblePreviews() {
   }
 }
 
-std::optional<std::size_t> EditorShell::nextEligibleSampleThumbnail(std::size_t sampleCount) const {
-  for (std::size_t index = 0; index < sampleCount; ++index) {
-    if (visibleSamplePreviewIndices_.contains(index) &&
-        !finishedSamplePreviewIndices_.contains(index) && !waitingSamplePreviews_.contains(index)) {
+namespace {
+
+template <typename Eligible>
+std::optional<std::size_t> ReadySampleThumbnail(std::span<const EditorSample> samples,
+                                                EditorSamplePreviewWork work,
+                                                const Eligible& eligible,
+                                                VectorSet<std::size_t>& finished,
+                                                std::vector<bool>& failed) {
+  for (std::size_t index = 0; index < samples.size(); ++index) {
+    if (!eligible(index) || samples[index].previewWork != work) {
+      continue;
+    }
+    if (samples[index].source.resource.failed()) {
+      finished.insert(index);
+      if (index < failed.size()) {
+        failed[index] = true;
+      }
+    } else if (samples[index].source.resource.ready()) {
       return index;
     }
   }
   return std::nullopt;
 }
 
+struct SampleThumbnailResourceAdmission {
+  bool requested = false;
+  std::optional<std::size_t> ready;
+};
+
+template <typename Eligible>
+SampleThumbnailResourceAdmission RequestOneSampleThumbnail(std::span<const EditorSample> samples,
+                                                           EditorSamplePreviewWork work,
+                                                           const Eligible& eligible,
+                                                           VectorSet<std::size_t>& requested) {
+  for (std::size_t index = 0; index < samples.size(); ++index) {
+    if (!eligible(index) || samples[index].previewWork != work || requested.contains(index)) {
+      continue;
+    }
+    requested.insert(index);
+    return {true, samples[index].source.request() ? std::optional(index) : std::nullopt};
+  }
+  return {};
+}
+
+}  // namespace
+
+std::optional<std::size_t> EditorShell::nextEligibleSampleThumbnail(
+    std::span<const EditorSample> samples) {
+  sampleThumbnailRetryPending_ = false;
+  const auto eligible = [&](std::size_t index) {
+    return visibleSamplePreviewIndices_.contains(index) &&
+           !finishedSamplePreviewIndices_.contains(index) &&
+           !waitingSamplePreviews_.contains(index);
+  };
+  if (const auto ordinary =
+          ReadySampleThumbnail(samples, EditorSamplePreviewWork::Ordinary, eligible,
+                               finishedSamplePreviewIndices_, sampleThumbnailRegistrationFailed_)) {
+    return ordinary;
+  }
+  const SampleThumbnailResourceAdmission ordinary = RequestOneSampleThumbnail(
+      samples, EditorSamplePreviewWork::Ordinary, eligible, sampleThumbnailSourceRequests_);
+  if (ordinary.requested) {
+    sampleThumbnailRetryPending_ = !ordinary.ready.has_value();
+    return ordinary.ready;
+  }
+  if (const auto filtered =
+          ReadySampleThumbnail(samples, EditorSamplePreviewWork::FilterHeavy, eligible,
+                               finishedSamplePreviewIndices_, sampleThumbnailRegistrationFailed_)) {
+    return filtered;
+  }
+  const SampleThumbnailResourceAdmission filtered = RequestOneSampleThumbnail(
+      samples, EditorSamplePreviewWork::FilterHeavy, eligible, sampleThumbnailSourceRequests_);
+  sampleThumbnailRetryPending_ = filtered.requested && !filtered.ready.has_value();
+  return filtered.ready;
+}
+
+void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
+  if (!sampleThumbnailBitmaps_.empty()) {
+    return;
+  }
+  sampleThumbnailBitmaps_.resize(sampleCount);
+  sampleThumbnailTextureSnapshots_.resize(sampleCount);
+  sampleThumbnailViews_.resize(sampleCount);
+  sampleThumbnailReady_.resize(sampleCount);
+  sampleThumbnailRegistrationPending_.resize(sampleCount);
+  sampleThumbnailRegistrationFailed_.resize(sampleCount);
+}
+
+bool EditorShell::sampleThumbnailPresentationPending() {
+  if (sampleThumbnailPresentationAdmission_.has_value()) {
+    if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
+      return true;
+    }
+    sampleThumbnailPresentationAdmission_.reset();
+  }
+  const bool registrationPending =
+      std::ranges::any_of(visibleSamplePreviewIndices_, [this](std::size_t index) {
+        return index < sampleThumbnailRegistrationPending_.size() &&
+               sampleThumbnailRegistrationPending_[index];
+      });
+  sampleThumbnailRetryPending_ |= registrationPending;
+  return registrationPending;
+}
+
+SampleThumbnailRenderRequest EditorShell::makeSampleThumbnailRequest(const EditorSample& sample,
+                                                                     std::size_t index) {
+  const auto store = fontCatalog_.encodedStore();
+  const ResourceLease source = sample.source.lease();
+  SampleThumbnailRenderRequest request{
+      .key = index,
+      .taskGeneration = previewTaskGeneration_,
+      .fontWakeRevision = store ? store->wakeRevision() : 0,
+      .source = std::string(source.text()),
+      .dimensions = Vector2i(192, 120),
+#ifdef DONNER_EDITOR_WGPU
+      .requireTextureSnapshot = true,
+      .captureTextureSnapshotForTesting = captureSampleThumbnailPixelsForTesting_,
+#endif
+  };
+#ifndef __EMSCRIPTEN__
+  request.nativeRenderer = &renderCoordinator_.renderer();
+#endif
+  return request;
+}
+
 void EditorShell::ensureSampleThumbnails() {
   const std::span<const EditorSample> samples = GetEditorSampleCatalog();
-  if (sampleThumbnailBitmaps_.empty()) {
-    sampleThumbnailBitmaps_.resize(samples.size());
-  }
+  initializeSampleThumbnailSlots(samples.size());
   pollAuxiliaryPreviewResult();
+  if (sampleThumbnailPresentationPending()) {
+    publishSampleThumbnailStats();
+    return;
+  }
   if (!samplePickerHasPresentedFrame_) {
     samplePickerHasPresentedFrame_ = true;
     window_.wakeEventLoop();
@@ -7443,30 +7618,19 @@ void EditorShell::ensureSampleThumbnails() {
     publishSampleThumbnailStats();
     return;
   }
-  const auto next = nextEligibleSampleThumbnail(samples.size());
-  if (!next) {
-    sampleThumbnailRetryPending_ = false;
+#ifdef DONNER_EDITOR_WGPU
+  if (!HasUiTextureRegistry()) {
+    sampleThumbnailRetryPending_ = true;
     publishSampleThumbnailStats();
     return;
   }
-  if (!samples[*next].source.request()) {
-    if (samples[*next].source.resource.failed()) {
-      finishedSamplePreviewIndices_.insert(*next);
-    }
+#endif
+  const auto next = nextEligibleSampleThumbnail(samples);
+  if (!next) {
+    publishSampleThumbnailStats();
     return;
   }
-  const auto store = fontCatalog_.encodedStore();
-  const auto sourceLease = samples[*next].source.lease();
-  SampleThumbnailRenderRequest request{
-      .key = *next,
-      .taskGeneration = previewTaskGeneration_,
-      .fontWakeRevision = store ? store->wakeRevision() : 0,
-      .source = std::string(sourceLease.text()),
-      .dimensions = Vector2i(192, 120),
-  };
-#ifndef __EMSCRIPTEN__
-  request.nativeRenderer = &renderCoordinator_.renderer();
-#endif
+  SampleThumbnailRenderRequest request = makeSampleThumbnailRequest(samples[*next], *next);
   sampleThumbnailRetryPending_ = !renderWorker.requestSampleThumbnail(std::move(request));
   if (!sampleThumbnailRetryPending_) {
     sampleThumbnailInFlightIndex_ = *next;
@@ -7479,6 +7643,7 @@ void EditorShell::cancelSampleThumbnailGeneration() {
   ++previewTaskGeneration_;
   sampleThumbnailInFlightIndex_.reset();
   sampleThumbnailRetryPending_ = false;
+  sampleThumbnailPresentationAdmission_.reset();
   fontPreviewInFlight_.reset();
   gradientRampInFlight_.reset();
   pendingFontPreviews_.clear();
@@ -7634,6 +7799,124 @@ FormatBarFontPreview EditorShell::fontPreviewForFamily(std::string_view family) 
   };
 }
 
+Vector2i EditorShell::sampleThumbnailDimensions(std::size_t index) const {
+  if (sampleThumbnailTextureSnapshots_[index] != nullptr) {
+    return sampleThumbnailTextureSnapshots_[index]->dimensions();
+  }
+  return sampleThumbnailBitmaps_[index].has_value() ? sampleThumbnailBitmaps_[index]->dimensions
+                                                    : Vector2i::Zero();
+}
+
+SamplePickerThumbnail EditorShell::sampleThumbnailForCard(std::size_t index) {
+  return sampleThumbnailForCard(index, sampleThumbnailRegistrationAvailableForCurrentFrame());
+}
+
+bool& EditorShell::sampleThumbnailRegistrationAvailableForCurrentFrame() {
+  const int frame = ImGui::GetFrameCount();
+  if (sampleThumbnailRegistrationFrame_ != frame) {
+    sampleThumbnailRegistrationFrame_ = frame;
+    sampleThumbnailRegistrationAvailable_ =
+        !sampleThumbnailPresentationAdmission_.has_value() ||
+        window_.completedPresentationAdmissionSequence() >= *sampleThumbnailPresentationAdmission_;
+  }
+  return sampleThumbnailRegistrationAvailable_;
+}
+
+bool EditorShell::sampleThumbnailIndexValid(std::size_t index) const {
+  return index < sampleThumbnailBitmaps_.size() &&
+         index < sampleThumbnailTextureSnapshots_.size() && index < sampleThumbnailViews_.size();
+}
+
+bool EditorShell::sampleThumbnailHasPayload(std::size_t index) const {
+  return sampleThumbnailTextureSnapshots_[index] != nullptr ||
+         sampleThumbnailBitmaps_[index].has_value();
+}
+
+bool EditorShell::sampleThumbnailRegistrationSettled(std::size_t index,
+                                                     bool snapshotNeedsRegistration) const {
+  return (sampleThumbnailReady_[index] || sampleThumbnailRegistrationFailed_[index]) &&
+         !snapshotNeedsRegistration;
+}
+
+bool EditorShell::sampleThumbnailContentNeedsRegistration(std::size_t index,
+                                                          bool snapshotNeedsRegistration) const {
+  return snapshotNeedsRegistration ||
+         (sampleThumbnailHasPayload(index) && !sampleThumbnailReady_[index] &&
+          !sampleThumbnailRegistrationFailed_[index]);
+}
+
+void EditorShell::deferSampleThumbnailRegistration(std::size_t index) {
+  sampleThumbnailViews_[index] = {};
+  sampleThumbnailReady_[index] = false;
+  sampleThumbnailRegistrationPending_[index] = true;
+  sampleThumbnailRegistrationFailed_[index] = false;
+}
+
+void EditorShell::resetSampleThumbnailRegistration(std::size_t index) {
+  sampleThumbnailViews_[index] = {};
+  sampleThumbnailReady_[index] = false;
+  sampleThumbnailRegistrationPending_[index] = false;
+  sampleThumbnailRegistrationFailed_[index] = false;
+}
+
+GlTextureCache::ThumbnailTextureView EditorShell::registerSampleThumbnailContent(
+    std::size_t index, std::uint64_t thumbnailKey) {
+  if (sampleThumbnailTextureSnapshots_[index] != nullptr) {
+    return sampleThumbnailTextures_.retainThumbnailTextureSnapshot(
+        thumbnailKey, sampleThumbnailTextureSnapshots_[index]);
+  }
+  if (sampleThumbnailBitmaps_[index].has_value()) {
+    return sampleThumbnailTextures_.uploadThumbnail(thumbnailKey, *sampleThumbnailBitmaps_[index]);
+  }
+  return {};
+}
+
+void EditorShell::applySampleThumbnailRegistration(
+    std::size_t index, const GlTextureCache::ThumbnailTextureView& texture) {
+  sampleThumbnailViews_[index] = texture;
+  sampleThumbnailRegistrationPending_[index] = texture.registrationPending;
+  sampleThumbnailRegistrationFailed_[index] = texture.registrationFailed;
+  if (texture.contentAccepted) {
+    sampleThumbnailReady_[index] = true;
+    sampleThumbnailRegistrationPending_[index] = false;
+    sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
+    window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
+  }
+}
+
+SamplePickerThumbnail EditorShell::sampleThumbnailForCard(std::size_t index,
+                                                          bool& registrationAvailable) {
+  if (!sampleThumbnailIndexValid(index)) {
+    return {};
+  }
+  constexpr std::uint64_t kSampleThumbnailKeyBase = 0x53414d5000000000ULL;
+  const std::uint64_t thumbnailKey = kSampleThumbnailKeyBase + index;
+  const bool snapshotNeedsRegistration =
+      sampleThumbnailTextures_.thumbnailTextureSnapshotNeedsRegistration(
+          thumbnailKey, sampleThumbnailTextureSnapshots_[index]);
+  const Vector2i dimensions = sampleThumbnailDimensions(index);
+  if (sampleThumbnailRegistrationSettled(index, snapshotNeedsRegistration)) {
+    return PresentSampleThumbnail(sampleThumbnailViews_[index], dimensions);
+  }
+  const bool contentNeedsRegistration =
+      sampleThumbnailContentNeedsRegistration(index, snapshotNeedsRegistration);
+  if (contentNeedsRegistration && !registrationAvailable) {
+    deferSampleThumbnailRegistration(index);
+    return {};
+  }
+  if (contentNeedsRegistration) {
+    registrationAvailable = false;
+  }
+  if (snapshotNeedsRegistration) {
+    resetSampleThumbnailRegistration(index);
+  }
+
+  const GlTextureCache::ThumbnailTextureView texture =
+      registerSampleThumbnailContent(index, thumbnailKey);
+  applySampleThumbnailRegistration(index, texture);
+  return PresentSampleThumbnail(texture, dimensions);
+}
+
 void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& contentRegion) {
   if (contentRegion.x <= 0.0f || contentRegion.y <= 0.0f) {
     return;
@@ -7658,21 +7941,9 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   ImGui::SetCursorPosY(contentRegion.y < 560.0f ? 8.0f : 32.0f);
   ImGui::BeginChild("##sample_picker_content", ImVec2(contentWidth, 0.0f), ImGuiChildFlags_None,
                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings);
+  // The presenter invokes this provider synchronously and never retains the borrowed shell.
   const SamplePickerThumbnailProvider thumbnailProvider =
-      [this](const EditorSample&, std::size_t index) -> SamplePickerThumbnail {
-    if (index >= sampleThumbnailBitmaps_.size() || !sampleThumbnailBitmaps_[index].has_value()) {
-      return {};
-    }
-    constexpr std::uint64_t kSampleThumbnailKeyBase = 0x53414d5000000000ULL;
-    const GlTextureCache::ThumbnailTextureView uploaded = sampleThumbnailTextures_.uploadThumbnail(
-        kSampleThumbnailKeyBase + index, *sampleThumbnailBitmaps_[index]);
-    return SamplePickerThumbnail{
-        .texture = uploaded.texture,
-        .uvBottomRight = uploaded.uvBottomRight,
-        .aspectRatio = static_cast<float>(sampleThumbnailBitmaps_[index]->dimensions.x) /
-                       static_cast<float>(sampleThumbnailBitmaps_[index]->dimensions.y),
-    };
-  };
+      [this](const EditorSample&, std::size_t index) { return sampleThumbnailForCard(index); };
   const SamplePickerActions actions =
       samplePickerPresenter_.render(SamplePickerState{.visible = true,
                                                       .selectedSampleId = activeSampleId_,
@@ -12089,6 +12360,7 @@ void EditorShell::runFrame() {
 #endif
   textures_.advancePresentationFrame();
   thumbnailTextures_.advancePresentationFrame();
+  sampleThumbnailTextures_.advancePresentationFrame();
   gradientRampTextures_.advancePresentationFrame();
   compositorDebugPanel_.advancePresentationFrame();
   pollAuxiliaryPreviewResult();

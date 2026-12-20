@@ -7,6 +7,10 @@ import {
 } from "./sample-thumbnail-quiescence.mjs";
 
 const source = await readFile(new URL("../../gui/EditorWindow.cc", import.meta.url), "utf8");
+const uiTextureRegistrationSource = await readFile(
+  new URL("../../gui/UiTextureRegistration.cc", import.meta.url),
+  "utf8",
+);
 const workerRendererSource = await readFile(
   new URL("../../RenderWorker.cc", import.meta.url),
   "utf8",
@@ -407,6 +411,40 @@ test("browser icon atlas capture has no GPU readback fallback", () => {
   assert.match(publish, /lastFullyPresentedDocumentFrame\(\)/);
   assert.match(publish, /peekReadbackStats\(\)/);
   assert.doesNotMatch(publish, /consumeReadbackStats\(\)/);
+});
+
+test("sample preview UI import checks producer readiness without waiting", () => {
+  const nonblockingStart = uiTextureRegistrationSource.indexOf(
+    "UiTextureRegistrationResult TryRegisterImportedSnapshot(",
+  );
+  const nonblockingEnd = uiTextureRegistrationSource.indexOf(
+    "ImTextureID RegisterOrderedImportedSnapshot(",
+    nonblockingStart,
+  );
+  assert.ok(nonblockingStart >= 0 && nonblockingEnd > nonblockingStart);
+  const nonblocking = uiTextureRegistrationSource.slice(nonblockingStart, nonblockingEnd);
+  assert.match(nonblocking, /registerTexture\(\*exported\)/);
+  assert.match(nonblocking, /textureSourceStatus\(backing\.texture\)/);
+  assert.match(nonblocking, /TextureSourceStatus::Pending/);
+  assert.doesNotMatch(nonblocking, /RegisterOrderedTexture|waitForTextureSource/);
+  assert.doesNotMatch(nonblocking, /takeSnapshot|takeSnapshotInterruptibly/);
+
+  const orderedHelperStart = nonblockingEnd;
+  const orderedHelperEnd = uiTextureRegistrationSource.indexOf(
+    "\n}\n\n}  // namespace",
+    orderedHelperStart,
+  );
+  assert.ok(orderedHelperStart >= 0 && orderedHelperEnd > orderedHelperStart);
+  const orderedHelper = uiTextureRegistrationSource.slice(orderedHelperStart, orderedHelperEnd);
+  assert.match(orderedHelper, /RegisterOrderedTexture/);
+
+  const orderedStart = uiTextureRegistrationSource.indexOf(
+    "ImTextureID RegisterUiSnapshotTexture(",
+  );
+  const orderedEnd = uiTextureRegistrationSource.indexOf("\n}\n\nbool RetireUiTexture", orderedStart);
+  assert.ok(orderedStart >= 0 && orderedEnd > orderedStart);
+  const ordered = uiTextureRegistrationSource.slice(orderedStart, orderedEnd);
+  assert.match(ordered, /RegisterOrderedImportedSnapshot/);
 });
 
 test("diagnostic readback requests remain pending until a capture completes", () => {
@@ -1290,10 +1328,19 @@ test("thumbnail publication keeps drained state separate from explicit readback 
   );
   const window = {};
   for (const [drained, readbackCount] of [[1, 37], [0, 41]]) {
-    const values = { drained, readbackCount, completed: 5, ready: 5, fontPreviewObligations: 3 };
+    const values = {
+      drained,
+      readbackCount,
+      completed: 5,
+      cardCounts: 5 + 4096 * 6 + 4096 ** 2 * 2 + 4096 ** 3 * 1,
+      fontPreviewObligations: 3,
+    };
     publish(window, { now: () => 123 }, ...argumentNames.map((name) => values[name] ?? 0));
     assert.equal(window.__donnerSampleThumbnailStats.drained, Boolean(drained));
     assert.equal(window.__donnerSampleThumbnailStats.explicitPreviewReadbackTotal, readbackCount);
+    assert.equal(window.__donnerSampleThumbnailStats.visible, 6);
+    assert.equal(window.__donnerSampleThumbnailStats.registrationPending, 2);
+    assert.equal(window.__donnerSampleThumbnailStats.registrationFailed, 1);
     assert.equal(window.__donnerSampleThumbnailStats.fontPreviewObligations, 3);
   }
 });
@@ -1306,7 +1353,10 @@ test("the shared sample thumbnail gate waits for a drained thumbnail lane", () =
   assert.match(helper, /__donnerSampleThumbnailStats/);
   assert.match(helper, /stats\.drained === true/);
   assert.match(helper, /\(stats\.completed\s*\?\?\s*0\)\s*>\s*0/);
-  assert.match(helper, /\(stats\.ready\s*\?\?\s*0\)\s*>\s*0/);
+  assert.match(helper, /\(stats\.visible\s*\?\?\s*0\)\s*>\s*0/);
+  assert.match(helper, /stats\.ready\s*===\s*stats\.visible/);
+  assert.match(helper, /stats\.registrationPending\s*===\s*0/);
+  assert.match(helper, /stats\.registrationFailed\s*===\s*0/);
   assert.match(helper, /!stats\.active/);
   assert.match(helper, /!stats\.pending/);
   assert.match(helper, /!stats\.resultReady/);
