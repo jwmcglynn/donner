@@ -90,15 +90,12 @@ LEGACY_GIT_COMMIT_PINS = {
     ("third_party/bazel/non_bcr_deps.bzl", "bazel_clang_tidy"): (
         "https://github.com/erenon/bazel_clang_tidy.git",
         "c4d35e0d0b838309358e57a2efed831780f85cd0"),
-    ("third_party/bazel/non_bcr_deps.bzl", "woff2"): (
-        "https://github.com/google/woff2.git", "fb9c3379f2605b10f3e8f1d9636664ab5576775c"),
 }
 
 # SHA-256 of "file|name|remote|commit" for each entry above as reviewed in #1423. An entry whose
 # digest is missing here was added or changed after the review, which this test rejects. Keep
 # this set paired with the active entries: delete its digest when retiring a pin.
 REVIEWED_LEGACY_PIN_DIGESTS = frozenset({
-    "50aec4cd196a494b72acc67da399119ef2ca77444c7799b6cff38acdbc83532f",
     "64ac4c7c678752a5c4a3a7a357ca3dc2f43abd7e0a6704c85da429bac3a37200",
     "936153b5d9f4423c45408fd82747e8c28d8e6801a73d1c7337f3bc7935a311fd",
     "f7101bf9d7ec27b36231d03d61064891b5c48054429a3681a7f9131dc437c6d5",
@@ -685,30 +682,31 @@ class CheckerTest(unittest.TestCase):
         self.assertEqual(len(self._findings(
             'new_git_repository(name = "a", remote = "https://x", tag = "1.0")')), 1)
 
-    _WOFF2 = ("https://github.com/google/woff2.git", "fb9c3379f2605b10f3e8f1d9636664ab5576775c")
+    _CLANG_TIDY = ("https://github.com/erenon/bazel_clang_tidy.git",
+                   "c4d35e0d0b838309358e57a2efed831780f85cd0")
     _NON_BCR = "third_party/bazel/non_bcr_deps.bzl"
 
-    def _woff2(self, **changes):
-        remote = changes.get("remote", self._WOFF2[0])
-        commit = changes.get("commit", self._WOFF2[1])
+    def _clang_tidy(self, **changes):
+        remote = changes.get("remote", self._CLANG_TIDY[0])
+        commit = changes.get("commit", self._CLANG_TIDY[1])
         extra = changes.get("extra", "")
-        return 'new_git_repository(name = "woff2", remote = "%s", commit = "%s"%s)\n' % (
+        return 'git_repository(name = "bazel_clang_tidy", remote = "%s", commit = "%s"%s)\n' % (
             remote, commit, extra)
 
     def test_legacy_git_fetch_must_keep_its_remote_and_commit(self):
-        self.assertEqual(self._findings(self._woff2(), self._NON_BCR), [])
-        for changed in (self._woff2(remote="https://example.com/woff2.git"),
-                        self._woff2(commit="a" * 40),
-                        self._woff2(extra=', tag = "v1.0.2"')):
+        self.assertEqual(self._findings(self._clang_tidy(), self._NON_BCR), [])
+        for changed in (self._clang_tidy(remote="https://example.com/clang_tidy.git"),
+                        self._clang_tidy(commit="a" * 40),
+                        self._clang_tidy(extra=', tag = "v1.0"')):
             self.assertEqual(len(self._findings(changed, self._NON_BCR)), 1)
 
     def test_removed_legacy_fetch_must_leave_the_list(self):
-        pins = {("x.bzl", "woff2"): self._WOFF2}
-        self.assertEqual(missing_legacy_fetches(pins, {("x.bzl", "woff2")}), [])
+        pins = {("x.bzl", "bazel_clang_tidy"): self._CLANG_TIDY}
+        self.assertEqual(missing_legacy_fetches(pins, {("x.bzl", "bazel_clang_tidy")}), [])
         self.assertEqual(len(missing_legacy_fetches(pins, set())), 1)
 
     def test_legacy_name_may_not_be_fetched_twice(self):
-        self.assertEqual(len(self._findings(self._woff2() * 2, self._NON_BCR)), 1)
+        self.assertEqual(len(self._findings(self._clang_tidy() * 2, self._NON_BCR)), 1)
 
     def test_legacy_list_rejects_added_or_changed_entries(self):
         self.assertEqual(legacy_list_problems(LEGACY_GIT_COMMIT_PINS), [])
@@ -716,7 +714,8 @@ class CheckerTest(unittest.TestCase):
         added[("MODULE.bazel", "new_dep")] = ("https://example.com/x", "a" * 40)
         self.assertEqual(len(legacy_list_problems(added)), 1)
         changed = dict(LEGACY_GIT_COMMIT_PINS)
-        changed[("third_party/bazel/non_bcr_deps.bzl", "woff2")] = (self._WOFF2[0], "a" * 40)
+        changed[("third_party/bazel/non_bcr_deps.bzl", "bazel_clang_tidy")] = (
+            self._CLANG_TIDY[0], "a" * 40)
         self.assertEqual(len(legacy_list_problems(changed)), 1)
         shrunk = dict(LEGACY_GIT_COMMIT_PINS)
         del shrunk[("MODULE.bazel", "imgui")]
@@ -794,12 +793,12 @@ class CheckerTest(unittest.TestCase):
 
     def test_retired_legacy_pin_cannot_keep_a_dormant_approval(self):
         retired = dict(LEGACY_GIT_COMMIT_PINS)
-        del retired[(self._NON_BCR, "woff2")]
+        del retired[(self._NON_BCR, "bazel_clang_tidy")]
         self.assertEqual(len(legacy_list_problems(retired)), 1)
 
 
     def test_retirement_rejects_restoring_the_original_pin(self):
-        key = (self._NON_BCR, "woff2")
+        key = (self._NON_BCR, "bazel_clang_tidy")
         retired = dict(LEGACY_GIT_COMMIT_PINS)
         value = retired.pop(key)
         remaining_approvals = REVIEWED_LEGACY_PIN_DIGESTS - {legacy_pin_digest(key, value)}
