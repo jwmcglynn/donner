@@ -833,6 +833,10 @@ private:
   /// paths (translations commute, rotations don't) - see
   /// `TightBoundsRotatedEllipseWithRotatingGradient`.
   Transform2d surfaceFromCanvasTransform_;
+  /// True while an SVG document referenced by `<image>` or an external `<use>` is traversed. Its
+  /// root background is not painted yet (issue #3189): the traversal transform there maps the
+  /// embedded document's user space, not its canvas.
+  bool drawingSubDocument_ = false;
   Vector2i renderingSize_ = Vector2i::Zero();
   /// Extent of the surface this driver draws into when it is not the canvas. An feImage fragment
   /// raster window can be larger than the canvas or offset from it, so viewport culling tests

@@ -1474,6 +1474,20 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
   return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
 }
 
+/// Sets a flag for the guard's lifetime and then restores its previous value, so nested scopes and
+/// early returns leave it as they found it.
+class ScopedFlag {
+public:
+  explicit ScopedFlag(bool& flag) : flag_(flag), saved_(std::exchange(flag, true)) {}
+  ~ScopedFlag() { flag_ = saved_; }
+  ScopedFlag(const ScopedFlag&) = delete;
+  ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+  bool& flag_;
+  bool saved_;
+};
+
 /// Paints the canvas background when @p first is the root. Returns the root entity when it painted,
 /// else null.
 Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
@@ -5131,8 +5145,9 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement) {
-  // A root hidden by an unusable filter renders nothing, so its group holds no background.
-  if (filterHidesElement ||
+  // A root hidden by an unusable filter renders nothing, so its group holds no background. The root
+  // of an SVG drawn through `<image>` does not paint its background yet (#3189).
+  if (filterHidesElement || drawingSubDocument_ ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
     return;
   }
@@ -6743,6 +6758,7 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
   surfaceFromCanvasTransform_ = baseTransform;
 
   // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
+  const ScopedFlag subDocumentScope(drawingSubDocument_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
@@ -6800,6 +6816,7 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
   // The render tree holds only the instance, so a full traversal applies every layer and viewport
   // clip a same-document instance gets. The target's viewport clip is in the <use> element's space.
   renderer_.setTransform(parentAbsoluteTransform);
+  const ScopedFlag subDocumentScope(drawingSubDocument_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(subDocument, targetEntity, hostRegistry, hostEntity);
