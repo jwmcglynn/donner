@@ -1964,8 +1964,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     result = result.has_value() ? std::min(*result, clampedWakeSeconds) : clampedWakeSeconds;
   };
 
-  // INVARIANT: A pending cross-device producer is checked at a bounded cadence. Terminal source
-  // failure settles the card, and an accepted registration switches to presentation completion.
+  // INVARIANT: Bounded retry for picker work with no other wake.
   if (sampleThumbnailRetryPending_) {
     constexpr float kSampleThumbnailRetryWakeSeconds = 0.05f;
     includeWake(kSampleThumbnailRetryWakeSeconds);

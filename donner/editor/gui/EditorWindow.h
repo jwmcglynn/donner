@@ -1131,6 +1131,7 @@ public:
     return lastFullyPresentedAdmissionSequence_;
   }
   /// Request one event-loop wake when @p admission is observed GPU-complete.
+  /// @param admission Admission sequence whose completion wakes the loop; replaces a prior request.
   void requestWakeAfterPresentationAdmission(std::uint64_t admission) {
     pendingPresentationAdmissionWake_ = admission;
   }

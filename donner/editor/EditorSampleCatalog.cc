@@ -41,6 +41,14 @@ bool EditorSampleSource::request() const {
 #endif
 }
 
+std::ostream& operator<<(std::ostream& os, EditorSamplePreviewWork work) {
+  switch (work) {
+    case EditorSamplePreviewWork::Ordinary: return os << "Ordinary";
+    case EditorSamplePreviewWork::FilterHeavy: return os << "FilterHeavy";
+  }
+  return os << "EditorSamplePreviewWork(" << static_cast<int>(work) << ")";
+}
+
 std::span<const EditorSample> GetEditorSampleCatalog() noexcept {
   return CatalogStorage();
 }

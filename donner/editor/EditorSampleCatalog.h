@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstdint>
+#include <ostream>
 #include <span>
 #include <string_view>
 
@@ -22,9 +23,12 @@ struct EditorSampleSource {
 
 /// Relative GPU work expected for the card's first preview submission.
 enum class EditorSamplePreviewWork : std::uint8_t {
-  Ordinary,
-  FilterHeavy,
+  Ordinary,     ///< Preview that renders without filter effects.
+  FilterHeavy,  ///< Preview whose filters make its first submission expensive; admitted last.
 };
+
+/// Writes the enumerator name, for test diagnostics.
+std::ostream& operator<<(std::ostream& os, EditorSamplePreviewWork work);
 
 /// One built-in SVG document that can be loaded by editor UI surfaces.
 ///

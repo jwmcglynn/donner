@@ -235,6 +235,9 @@ public:
   /// Whether a retained snapshot needs another registration attempt for the current UI renderer.
   /// Same-generation terminal failures remain settled; pending attempts and renderer replacement
   /// return true. The OpenGL path always returns false.
+  /// @param key Stable id of the thumbnail.
+  /// @param textureSnapshot Snapshot the caller wants presented under @p key.
+  /// @param alphaMask Whether the snapshot is presented as an alpha mask.
   [[nodiscard]] bool thumbnailTextureSnapshotNeedsRegistration(
       std::uint64_t key, const std::shared_ptr<const svg::RendererTextureSnapshot>& textureSnapshot,
       bool alphaMask = false) const;
@@ -379,6 +382,9 @@ private:
                                               std::shared_ptr<const void>* lifetime,
                                               bool alphaMask = false);
   /// Retains one completed UI registration through its registry retirement.
+  /// @param texture Registered UI texture handle.
+  /// @param backing GPU backing that must outlive the registration.
+  /// @return Lifetime token that releases the registration when dropped.
   std::shared_ptr<const void> retainSnapshotTextureRegistration(NativeTextureHandle texture,
                                                                 UiTextureBacking backing);
 
