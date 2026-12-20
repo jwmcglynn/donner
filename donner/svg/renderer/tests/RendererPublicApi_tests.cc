@@ -4512,14 +4512,21 @@ TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFra
 TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot) {
   constexpr std::string_view kRing =
       R"svg(<rect id="ring" x="4" y="4" width="8" height="8" fill="none" stroke="red"/>)svg";
+  // Renders the element matching the selector, or the document root for an empty selector.
   const auto render = [&](std::string_view rootStyle, std::string_view body,
-                          std::string_view selector) {
+                          std::string_view selector) -> RendererBitmap {
     SVGDocument document = ParseDocument(
         std::string(
             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" style=")svg") +
         std::string(rootStyle) + "\">" + std::string(body) + "</svg>");
-    const std::optional<SVGElement> element = document.querySelector(selector);
-    EXPECT_TRUE(element.has_value());
+    std::optional<SVGElement> element = document.svgElement();
+    if (!selector.empty()) {
+      element = document.querySelector(selector);
+    }
+    if (!element.has_value()) {
+      ADD_FAILURE() << "no element matches " << selector;
+      return {};
+    }
     Renderer renderer;
     return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(36, 36)).bitmap());
   };
@@ -4530,7 +4537,7 @@ TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot
           R"svg(<g id="backed"><rect x="3.5" y="3.5" width="9" height="9" fill="blue"/>)svg") +
       std::string(kRing) + "</g>";
   editor::tests::CompareBitmapToBitmap(
-      render("background-color: blue", kRing, "svg"), render("", backed, "#backed"),
+      render("background-color: blue", kRing, ""), render("", backed, "#backed"),
       "element-image-root-background", editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(
       render("background-color: blue", kRing, "#ring"), render("", kRing, "#ring"),

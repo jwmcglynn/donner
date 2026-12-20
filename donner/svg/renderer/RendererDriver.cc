@@ -1471,13 +1471,14 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
   return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
 }
 
-/// Paints the canvas background of a range that begins at @p first, and returns whether it did.
-bool PaintRootBackground(RendererInterface& renderer, Registry& registry,
-                         const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
+/// Paints the canvas background of a range that begins at @p first. Returns the root entity when
+/// it painted, else null.
+Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
+                           const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
   const std::optional<RootCanvasBackground> background =
       ResolveRootCanvasBackground(registry, first);
   if (!background.has_value()) {
-    return false;
+    return entt::null;
   }
   PaintParams paint;
   paint.fill = PaintServer::Solid(css::Color(background->color));
@@ -1485,7 +1486,27 @@ bool PaintRootBackground(RendererInterface& renderer, Registry& registry,
   renderer.setTransform(surfaceFromCanvas);
   renderer.setPaint(paint);
   renderer.drawRect(paint.viewBox, {});
-  return true;
+  return registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+}
+
+/// Extends the scanned bounds of a range by the canvas background that drawPreparedEntityRange
+/// paints when the range begins at the root. Unknown bounds stay unknown.
+std::optional<Box2d> WithRootBackgroundBounds(Registry& registry, Entity firstEntity,
+                                              const Transform2d& surfaceFromCanvas,
+                                              const std::optional<Box2d>& scanned, bool unknown) {
+  if (unknown) {
+    return scanned;
+  }
+  const std::optional<RootCanvasBackground> background =
+      ResolveRootCanvasBackground(registry, firstEntity);
+  if (!background.has_value()) {
+    return scanned;
+  }
+  Box2d bounds = surfaceFromCanvas.transformBox(background->canvasRect);
+  if (scanned.has_value()) {
+    bounds.addBox(*scanned);
+  }
+  return bounds;
 }
 
 PaintParams toPaintParams(Registry& registry,
@@ -3787,9 +3808,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   }
 
   rangeCanvasBackgroundEntity_ =
-      PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, firstEntity)
-          ? firstEntity
-          : Entity(entt::null);
+      PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, firstEntity);
   RenderingInstanceView view(registry, rangeEntities);
 
   // Advance to the first entity.
@@ -4243,18 +4262,8 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
   if (options.outUnknown != nullptr) {
     *options.outUnknown = scanned.unknown;
   }
-  std::optional<Box2d> accumulated = scanned.bounds;
-  if (!scanned.unknown) {
-    // drawPreparedEntityRange paints the canvas background for a range that begins at the root.
-    if (const auto background = ResolveRootCanvasBackground(registry, firstEntity)) {
-      const Box2d backgroundBounds = surfaceFromCanvas.transformBox(background->canvasRect);
-      if (accumulated.has_value()) {
-        accumulated->addBox(backgroundBounds);
-      } else {
-        accumulated = backgroundBounds;
-      }
-    }
-  }
+  const std::optional<Box2d> accumulated = WithRootBackgroundBounds(
+      registry, firstEntity, surfaceFromCanvas, scanned.bounds, scanned.unknown);
   std::optional<Box2d> bounds = FinalizeRangeBounds(accumulated, canvasSize, options.clipToCanvas);
   forgetAllEffectBounds();
   textFrameCache_->hostFonts.clear();

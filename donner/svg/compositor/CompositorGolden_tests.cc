@@ -641,16 +641,22 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorFillsCachedSpanBeyondItsContent)
 }
 
 // Root opacity applies to the root's content, not to the canvas background. A layer that begins at
-// the root holds both, so its opacity cannot be applied to the whole layer at compose time.
+// the root holds both, so its opacity cannot be applied to the whole layer at compose time. The
+// blurred shape keeps that layer a cached raster instead of a direct draw.
 TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
          style="background-color: #0000ff80; opacity: 0.5">
-      <rect x="20" y="20" width="60" height="60" fill="red"/>
+      <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
+      <rect x="20" y="20" width="60" height="60" fill="red" filter="url(#blur)"/>
     </svg>
   )svg");
 
-  CompositorController compositor(document, renderer_);
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
   ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
                                     "compositor_root_background_root_opacity");
 
