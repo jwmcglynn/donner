@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import datetime
 import http.client
 import json
 import os
@@ -34,6 +35,18 @@ TERMINAL_FAILED_DEPLOYMENT_STATES = frozenset({
     "deployment_failed", "deployment_content_failed", "deployment_cancelled", "deployment_lost",
 })
 PUBLICATION_EVIDENCE_SCHEMA = 1
+# GitHub Pages ends any deployment that takes longer than ten minutes. A request from a run that
+# finished this long ago (144 times that limit) can no longer cut over, whatever its retained
+# evidence says.
+PAGES_REQUEST_WINDOW_SECONDS = 24 * 60 * 60
+
+
+class _RequestWindowOpen(ValueError):
+    """The bounded Pages request window of a pending run has not closed yet."""
+
+    def __init__(self, closes: str):
+        super().__init__("pending Pages request window is still open")
+        self.closes = closes
 
 
 class PendingRecoveryBlocked(ValueError):
@@ -1340,26 +1353,96 @@ def _verify_pending_attempt(api, record: dict, current: dict, snapshot: str, ori
                        deployment_id=deployment_id, pages_status=state)
 
 
-def _verify_pending_cannot_cut_over(api, record: dict, current: dict, snapshot: str,
-                                    origins: list[tuple[dict, int]], work: Path) -> None:
+def _pending_attempt_blocks(api, record: dict, current: dict, snapshot: str,
+                            origins: list[tuple[dict, int]],
+                            work: Path) -> list[PendingRecoveryBlocked]:
+    """Returns, for every attempt, why its evidence cannot prove that its request has stopped."""
+    blocks = []
     for origin, attempt in origins:
         try:
             _verify_pending_attempt(api, record, current, snapshot, origin, attempt, work,
                                     historical=attempt < origins[-1][1])
-        except PendingRecoveryBlocked:
-            raise
+        except PendingRecoveryBlocked as failure:
+            blocks.append(failure)
         except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
                 subprocess.SubprocessError) as error:
-            raise PendingRecoveryBlocked(
+            failure = PendingRecoveryBlocked(
                 "pending attempt evidence could not be verified",
-                reason="pending-attempt-evidence-unreadable", attempt=attempt) from error
+                reason="pending-attempt-evidence-unreadable", attempt=attempt)
+            failure.__cause__ = error
+            blocks.append(failure)
+    return blocks
+
+
+def _github_time(value: object) -> datetime.datetime:
+    site.require(isinstance(value, str) and bool(re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value, re.ASCII)),
+        "invalid GitHub timestamp")
+    return datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=datetime.timezone.utc)
+
+
+def _pending_window_end(origins: list[tuple[dict, int]]) -> datetime.datetime:
+    """Returns when the last request any attempt of the pending run could have sent expires."""
+    site.require(bool(origins) and all(
+        origin.get("conclusion") in {"failure", "cancelled", "timed_out"}
+        for origin, _ in origins), "pending run lacks a terminal failure conclusion")
+    finished = max(_github_time(origin.get("updated_at")) for origin, _ in origins)
+    return finished + datetime.timedelta(seconds=PAGES_REQUEST_WINDOW_SECONDS)
+
+
+def _closed_pages_status(api, handle: str, prior_record: dict) -> str:
+    """Reads a status that is consistent with no request under `handle` still running."""
+    response = api.call(store.REPO + "/pages/deployments/" + handle)
+    status = response.get("status") if isinstance(response, dict) else None
+    site.require(isinstance(status, str), "pending Pages status is missing or malformed")
+    # Pages answers an empty status for a build version it no longer tracks and for one it has
+    # never seen, so this only corroborates the closed window; it rules out a reported active
+    # deployment. A success can only belong to the verified live prior when that prior was
+    # published under the same handle.
+    site.require(status == "" or status in TERMINAL_FAILED_DEPLOYMENT_STATES
+                 or (status == "succeed" and prior_record.get("workflow_commit") == handle),
+                 "Pages still reports an active or unexplained deployment")
+    return status
+
+
+def _closed_request_window(api, record: dict, prior_record: dict,
+                           origins: list[tuple[dict, int]],
+                           blocks: list[PendingRecoveryBlocked]) -> dict:
+    """Shows from GitHub's own clock and Pages status that the pending run cannot cut over.
+
+    Every attempt sent its request, if any, before that attempt completed, and this run started
+    after the Pages deployment limit had passed many times over. Both times come from GitHub.
+    `blocks` holds every attempt whose evidence left its request unproven.
+    """
+    closes = _pending_window_end(origins)
+    run_id, attempt = os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    site.require(all(re.fullmatch(r"[0-9]+", value, re.ASCII) for value in (run_id, attempt)),
+                 "publication run identity is missing")
+    this_run = _pending_metadata(f"{store.REPO}/actions/runs/{run_id}/attempts/{attempt}")
+    if _github_time(this_run.get("run_started_at")) < closes:
+        raise _RequestWindowOpen(closes.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    handle = record.get("workflow_commit")
+    site.require(isinstance(handle, str) and bool(site.SHA.fullmatch(handle)),
+                 "pending build version is invalid")
+    # A deployment handle other than the build version must not be active either.
+    site.require(all(block.deployment_id in (None, handle) or block.pages_status == ""
+                     or block.pages_status in TERMINAL_FAILED_DEPLOYMENT_STATES
+                     for block in blocks),
+                 "Pages still reports an active or unexplained deployment")
+    return {"proof": "pages-request-window-closed", "unproven_reason": blocks[0].reason,
+            "request_window_closed": closes.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "pages_status": _closed_pages_status(api, handle, prior_record)}
 
 
 def _write_pending_recovery_required(work: Path, snapshot: str, current: dict, pending: str,
-                                     record: dict, failure: PendingRecoveryBlocked) -> None:
+                                     record: dict, failure: PendingRecoveryBlocked,
+                                     window_closes: str | None = None) -> None:
     evidence = {"status": "recovery-required", "reason": failure.reason,
                 "candidate": pending, "current": current["current"],
                 "snapshot_commit": snapshot, "run_id": record["run_id"]}
+    if window_closes is not None:
+        evidence["request_window_closes"] = window_closes
     if failure.attempt is not None:
         evidence["attempt"] = failure.attempt
     if failure.deployment_id is not None:
@@ -1372,11 +1455,17 @@ def _write_pending_recovery_required(work: Path, snapshot: str, current: dict, p
 def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str, record: dict,
                                  prior_record: dict, origins: list[tuple[dict, int]],
                                  work: Path) -> tuple[str, dict]:
-    try:
-        _verify_pending_cannot_cut_over(api, record, current, snapshot, origins, work)
-    except PendingRecoveryBlocked as failure:
-        _write_pending_recovery_required(work, snapshot, current, pending, record, failure)
-        raise
+    proof: dict = {}
+    blocks = _pending_attempt_blocks(api, record, current, snapshot, origins, work)
+    if blocks:
+        try:
+            proof = _closed_request_window(api, record, prior_record, origins, blocks)
+        except (ValueError, OSError, urllib.error.URLError, http.client.HTTPException,
+                subprocess.SubprocessError) as error:
+            _write_pending_recovery_required(
+                work, snapshot, current, pending, record, blocks[0],
+                error.closes if isinstance(error, _RequestWindowOpen) else None)
+            raise blocks[0] from None
     prior_marker = site.verify_site(work / "prior/site", prior_record["manifest_sha256"])
     _verify_live(prior_record["manifest_sha256"], prior_marker)
     site.require(store.index(api, snapshot) == current, "pending publication changed during recovery")
@@ -1386,7 +1475,8 @@ def _reconcile_abandoned_pending(api, snapshot: str, current: dict, pending: str
     activation.mkdir()
     tip = _activate(api, snapshot, activation, desired)
     _write_control(work.parent / "recovery.json", {"status": "cleared",
-        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip})
+        "abandoned_candidate": pending, "current": current["current"], "snapshot_commit": tip,
+        **proof})
     return tip, desired
 
 

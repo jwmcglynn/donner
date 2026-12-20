@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -1526,8 +1527,9 @@ class DocsPublishTest(unittest.TestCase):
         with mock.patch.object(publish, "_fetch_pending_evidence", side_effect=evidence), \
              mock.patch.object(publish, "github_json", side_effect=metadata), \
              mock.patch.object(publish.store, "read_index", side_effect=stored) as read_index:
-            publish._verify_pending_cannot_cut_over(
+            blocks = publish._pending_attempt_blocks(
                 self.api, record, current, active, origins, self.root / "history")
+        self.assertEqual(blocks, [])
         read_index.assert_any_call(self.api, first)
         self.assertEqual(self.api.call.call_args_list, [
             mock.call(publish.store.REPO + f"/pages/deployments/deployment-{attempt}")
@@ -1635,6 +1637,257 @@ class DocsPublishTest(unittest.TestCase):
         self.assertEqual(recovery["run_id"], record["run_id"])
         self.assertEqual(recovery["attempt"], record["attempt"])
         self.assertEqual(recovery["deployment_id"], record["workflow_commit"])
+
+    def _reconcile_stale_sha_pending(self, name, *, started="2026-12-12T18:59:46Z", status="",
+                                     origin_changes=None, shared_handle=False,
+                                     prior_live=True, evidence_error=None):
+        """Runs reconciliation for a legacy SHA-handle pending request whose run ended earlier.
+
+        Returns the raised error (or the reconciled state), the activation mock and recovery.json.
+        """
+        shutil.rmtree(self.root / "recovery", ignore_errors=True)  # The fixture's fixed directory.
+        current, record, origin, marker, restore = self.pending_fixture()
+        origin = {**origin, "conclusion": "failure", "updated_at": "2026-12-11T18:59:46Z",
+                  **(origin_changes or {})}
+        preflight = {"automatic": True, "record": record, "prior": current["current"]}
+        receipt = {"deployment_id": record["workflow_commit"], "artifact_id": 11,
+                   "execution_commit": record["workflow_commit"]}
+        result = {"candidate": record["archive_sha256"], "prior": current["current"],
+                  "snapshot_commit": "a" * 40, "status": "recovery-required"}
+        restore_pair, verify_site_pair, verify_live_pair, fetch_evidence = (
+            self._abandoned_pending_mocks(
+                current, record, marker, restore,
+                {"preflight.json": preflight, "candidate-deployment.json": receipt,
+                 "result.json": result}))
+
+        def restore_prior(api, snapshot, target, output):
+            restored, selected = restore_pair(api, snapshot, target, output)
+            if target == current["current"]:
+                restored = {**restored, "workflow_commit": (
+                    record["workflow_commit"] if shared_handle else "9" * 40)}
+                if shared_handle is None:
+                    del restored["workflow_commit"]
+            return restored, selected
+
+        def metadata(path):
+            if path.endswith("/actions/runs/123/attempts/1"):
+                if isinstance(started, Exception):
+                    raise started
+                return {"run_started_at": started} if started else {}
+            return origin
+
+        def verify_live(expected_manifest, expected_marker):
+            if not prior_live:
+                raise ValueError("live composition differs")
+            verify_live_pair(expected_manifest, expected_marker)
+
+        if isinstance(status, Exception):
+            self.api.call.side_effect = status
+        else:
+            self.api.call.side_effect = None
+            self.api.call.return_value = {"status": status}
+        work = self.root / name
+        with mock.patch.object(publish, "_restore_composition", side_effect=restore_prior), \
+             mock.patch.object(publish, "github_json", side_effect=metadata), \
+             mock.patch.object(publish, "_fetch_pending_evidence",
+                               side_effect=evidence_error or fetch_evidence), \
+             mock.patch.object(publish, "_verify_retained_auto_source"), \
+             mock.patch.object(publish, "_verify_retained_release"), \
+             mock.patch.object(publish, "_source_order", return_value=True), \
+             mock.patch.object(publish.site, "verify_site", side_effect=verify_site_pair), \
+             mock.patch.object(publish, "_verify_live", side_effect=verify_live), \
+             mock.patch.object(publish.store, "index", return_value=current), \
+             mock.patch.object(publish, "_activate", return_value="d" * 40) as activate, \
+             mock.patch.object(publish, "deploy") as deploy:
+            try:
+                outcome = publish._reconcile_pending(self.api, "a" * 40, current, work / "attempt")
+            except ValueError as error:
+                outcome = error
+        self.api.call.side_effect = None
+        deploy.assert_not_called()
+        recovery = (site.read_json(work / "recovery.json")
+                    if (work / "recovery.json").exists() else None)
+        return outcome, activate, recovery, current, record
+
+    def test_sha_pending_clears_once_its_pages_request_window_has_closed(self):
+        cases = (("untracked", "", False),
+                 ("failed", "deployment_failed", False),
+                 # The verified live prior was published under the same build version.
+                 ("shared-handle", "succeed", True))
+        for name, status, shared_handle in cases:
+            with self.subTest(name):
+                outcome, activate, recovery, current, record = self._reconcile_stale_sha_pending(
+                    "closed-" + name, status=status, shared_handle=shared_handle)
+                expected = {key: value for key, value in current.items() if key != "pending"}
+                self.assertEqual(outcome, ("d" * 40, expected))
+                activate.assert_called_once()
+                self.assertEqual(activate.call_args.args[1], "a" * 40)
+                self.assertEqual(activate.call_args.args[3], expected)
+                self.assertEqual(recovery, {
+                    "status": "cleared",
+                    "abandoned_candidate": record["archive_sha256"],
+                    "current": current["current"],
+                    "snapshot_commit": "d" * 40,
+                    "proof": "pages-request-window-closed",
+                    "unproven_reason": "ambiguous-sha-pages-handle",
+                    "request_window_closed": "2026-12-12T18:59:46Z",
+                    "pages_status": status,
+                })
+
+    def test_expired_attempt_evidence_does_not_wedge_a_closed_pages_request_window(self):
+        missing = ValueError("pending automatic publication evidence is missing or ambiguous")
+        outcome, activate, recovery, current, _ = self._reconcile_stale_sha_pending(
+            "closed-no-evidence", evidence_error=missing)
+        self.assertEqual(outcome[0], "d" * 40)
+        self.assertNotIn("pending", outcome[1])
+        activate.assert_called_once()
+        self.assertEqual(recovery["proof"], "pages-request-window-closed")
+        self.assertEqual(recovery["unproven_reason"], "pending-attempt-evidence-unreadable")
+        outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
+            "open-no-evidence", evidence_error=missing, started="2026-12-12T18:59:45Z")
+        self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
+        activate.assert_not_called()
+        self.assertEqual(recovery["reason"], "pending-attempt-evidence-unreadable")
+
+    def test_sha_pending_stays_blocked_while_its_pages_request_could_still_cut_over(self):
+        cases = (
+            ("window-open", {"started": "2026-12-12T18:59:45Z"}),
+            ("this-run-time-missing", {"started": None}),
+            ("this-run-unreadable", {"started": OSError("run read failed")}),
+            ("in-flight", {"status": "syncing_files"}),
+            ("attempt-error", {"status": "deployment_attempt_error"}),
+            ("success-without-prior-handle", {"status": "succeed", "shared_handle": None}),
+            ("startup-failure", {"origin_changes": {"conclusion": "startup_failure"}}),
+            ("unexplained-success", {"status": "succeed"}),
+            ("unknown-status", {"status": "queued"}),
+            ("status-missing", {"status": None}),
+            ("status-unreadable", {"status": OSError("status read failed")}),
+            ("run-succeeded", {"origin_changes": {"conclusion": "success"}}),
+            ("completion-time-missing", {"origin_changes": {"updated_at": None}}),
+            ("completion-time-malformed", {"origin_changes": {"updated_at": "2026-12-11 18:59"}}),
+        )
+        for name, changes in cases:
+            with self.subTest(name):
+                outcome, activate, recovery, current, record = self._reconcile_stale_sha_pending(
+                    "open-" + name, **changes)
+                self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
+                activate.assert_not_called()
+                self.assertEqual(recovery["status"], "recovery-required")
+                self.assertEqual(recovery["candidate"], record["archive_sha256"])
+                self.assertNotIn("proof", recovery)
+                # Only a window that is still open names when it closes.
+                self.assertEqual(recovery.get("request_window_closes"),
+                                 "2026-12-12T18:59:46Z" if name == "window-open" else None)
+
+    def test_closed_window_stays_blocked_while_any_attempt_names_an_active_deployment(self):
+        for state, cleared in (("updating_pages", False), ("deployment_failed", True)):
+            with self.subTest(state=state):
+                shutil.rmtree(self.root / "recovery", ignore_errors=True)
+                current, record, origin, marker, restore = self.pending_fixture()
+                handle = record["workflow_commit"]
+                origin = {**origin, "conclusion": "failure", "updated_at": "2026-12-11T18:59:46Z"}
+                preflight = {"automatic": True, "record": record, "prior": current["current"]}
+                # Attempt 1 left a legacy SHA receipt; the rerun holds a bound non-SHA handle.
+                first = {"preflight.json": preflight,
+                         "candidate-deployment.json": {
+                             "deployment_id": handle, "artifact_id": 11,
+                             "execution_commit": handle},
+                         "result.json": {"status": "recovery-required"}}
+                rerun = {"preflight.json": preflight,
+                         "candidate-deployment.json": {
+                             "deployment_id": "deployment-7", "artifact_id": 11,
+                             "execution_commit": handle, "run_id": record["run_id"],
+                             "attempt": 2},
+                         "result.json": self.pending_result(
+                             current, record, "request-accepted", attempt=2)}
+                restore_pair, verify_site_pair, verify_live_pair, _ = (
+                    self._abandoned_pending_mocks(current, record, marker, restore, {}))
+
+                def restore_prior(api, snapshot, target, output):
+                    restored, selected = restore_pair(api, snapshot, target, output)
+                    if target == current["current"]:
+                        restored = {**restored, "workflow_commit": "9" * 40}
+                    return restored, selected
+
+                def fetch_evidence(run_id, attempt, work):
+                    evidence = work / "evidence"
+                    evidence.mkdir(parents=True, exist_ok=True)
+                    for name, payload in (first if attempt == 1 else rerun).items():
+                        (evidence / name).write_bytes(site.canonical(payload))
+                    return evidence
+
+                def metadata(path):
+                    if path.endswith("/actions/runs/123/attempts/1"):
+                        return {"run_started_at": "2026-12-13T00:00:00Z"}
+                    if path.endswith("/actions/runs/456"):
+                        return {"run_attempt": 2}
+                    return {**origin, "run_attempt": int(path.rsplit("/", 1)[-1])}
+
+                self.api.call.side_effect = lambda endpoint: {
+                    "status": state if endpoint.endswith("/deployment-7") else ""}
+                work = self.root / ("rerun-" + state)
+                with mock.patch.object(publish, "_restore_composition", side_effect=restore_prior), \
+                     mock.patch.object(publish, "github_json", side_effect=metadata), \
+                     mock.patch.object(publish, "_fetch_pending_evidence",
+                                       side_effect=fetch_evidence), \
+                     mock.patch.object(publish, "_verify_retained_auto_source"), \
+                     mock.patch.object(publish, "_verify_retained_release"), \
+                     mock.patch.object(publish, "_source_order", return_value=True), \
+                     mock.patch.object(publish.site, "verify_site",
+                                       side_effect=verify_site_pair), \
+                     mock.patch.object(publish, "_verify_live", side_effect=verify_live_pair), \
+                     mock.patch.object(publish.store, "index", return_value=current), \
+                     mock.patch.object(publish, "_activate", return_value="d" * 40) as activate:
+                    try:
+                        outcome = publish._reconcile_pending(
+                            self.api, "a" * 40, current, work / "attempt")
+                    except ValueError as error:
+                        outcome = error
+                self.api.call.side_effect = None
+                recovery = site.read_json(work / "recovery.json")
+                if cleared:
+                    self.assertEqual(outcome[0], "d" * 40)
+                    activate.assert_called_once()
+                    self.assertEqual(recovery["proof"], "pages-request-window-closed")
+                else:
+                    self.assertIsInstance(outcome, publish.PendingRecoveryBlocked)
+                    activate.assert_not_called()
+                    self.assertEqual(recovery["status"], "recovery-required")
+                    self.assertEqual(recovery["reason"], "ambiguous-sha-pages-handle")
+
+    def test_closed_pages_request_window_never_clears_pending_unless_the_prior_is_live(self):
+        outcome, activate, recovery, _, _ = self._reconcile_stale_sha_pending(
+            "prior-not-live", prior_live=False)
+        self.assertIsInstance(outcome, ValueError)
+        self.assertNotIsInstance(outcome, publish.PendingRecoveryBlocked)
+        self.assertIn("live composition differs", str(outcome))
+        activate.assert_not_called()
+        self.assertIsNone(recovery)
+
+    def test_pages_request_window_is_measured_from_the_last_attempt_and_other_handles(self):
+        first = {"conclusion": "failure", "updated_at": "2026-12-11T18:59:46Z"}
+        rerun = {"conclusion": "cancelled", "updated_at": "2026-12-14T08:00:00Z"}
+        self.assertEqual(
+            publish._pending_window_end([(first, 1), (rerun, 2)]).isoformat(),
+            "2026-12-15T08:00:00+00:00")
+        record, prior = {"workflow_commit": "b" * 40}, {"workflow_commit": "c" * 40}
+        self.api.call.return_value = {"status": ""}
+        for state, cleared in (("", True), ("deployment_cancelled", True), (None, False),
+                               ("updating_pages", False), ("succeed", False)):
+            with self.subTest(state=state), \
+                 mock.patch.object(publish, "github_json",
+                                   return_value={"run_started_at": "2026-12-16T00:00:00Z"}):
+                failure = publish.PendingRecoveryBlocked(
+                    "blocked", reason="pages-request-not-terminal-failure", attempt=2,
+                    deployment_id="deployment-7", pages_status=state)
+                if cleared:
+                    proof = publish._closed_request_window(
+                        self.api, record, prior, [(first, 1), (rerun, 2)], [failure])
+                    self.assertEqual(proof["request_window_closed"], "2026-12-15T08:00:00Z")
+                else:
+                    with self.assertRaisesRegex(ValueError, "active or unexplained"):
+                        publish._closed_request_window(
+                            self.api, record, prior, [(first, 1), (rerun, 2)], [failure])
 
     def test_unreadable_non_sha_status_records_recovery_required_without_writes(self):
         current, record, origin, marker, restore = self.pending_fixture()
