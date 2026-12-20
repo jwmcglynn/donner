@@ -640,29 +640,56 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorFillsCachedSpanBeyondItsContent)
   }
 }
 
-// Root opacity applies to the root's content, not to the canvas background. A layer that begins at
-// the root holds both, so its opacity cannot be applied to the whole layer at compose time. The
-// blurred shape keeps that layer a cached raster instead of a direct draw.
+// Root opacity applies to the root's content, not to the canvas background. The root reaches the
+// composited frame in a span, or as a layer of its own when its opacity or filter takes a
+// mandatory layer. A cached raster of that layer holds the background too, so the root's opacity
+// cannot be handed to the compositor to apply to the whole raster. Each case below takes one of
+// those paths, and the filtered roots take the cached raster in both hint scopes.
 TEST_F(CompositorGoldenTest, RootBackgroundColorIsNotScaledByRootOpacity) {
-  SVGDocument document = parseDocument(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
-         style="background-color: #0000ff80; opacity: 0.5">
-      <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
-      <rect x="20" y="20" width="60" height="60" fill="red" filter="url(#blur)"/>
-    </svg>
-  )svg");
+  struct Case {
+    const char* name;
+    MandatoryHintScope scope;
+    const char* rootFilter;
+    bool rootLayer;
+    bool cachedRootLayer;
+  };
+  for (const Case& testCase : {
+           Case{"span", MandatoryHintScope::FilterOnly, "", false, false},
+           Case{"root_layer", MandatoryHintScope::All, "", true, false},
+           Case{"cached_root_layer", MandatoryHintScope::All, "filter: url(#blur);", true, true},
+           Case{"cached_root_layer_filter_only", MandatoryHintScope::FilterOnly,
+                "filter: url(#blur);", true, true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                               style="background-color: #0000ff80; opacity: 0.5; )svg") +
+        testCase.rootFilter +
+        R"svg(">
+          <defs><filter id="blur"><feGaussianBlur stdDeviation="2"/></filter></defs>
+          <rect x="20" y="20" width="60" height="60" fill="red"/>
+        </svg>)svg");
 
-  CompositorConfig config;
-  config.complexityBucketing = false;
-  config.immediateStaticSpans = false;
-  config.dynamicImmediateStaticSpans = false;
-  CompositorController compositor(document, renderer_, config);
-  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
-                                    "compositor_root_background_root_opacity");
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    config.mandatoryHintScope = testCase.scope;
+    CompositorController compositor(document, renderer_, config);
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_root_opacity_") + testCase.name);
 
-  ASSERT_TRUE(compositor.promoteEntity(document.svgElement().unsafeEntityHandle().entity()));
-  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
-                                    "compositor_root_background_root_opacity_promoted");
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    ASSERT_EQ(layer != nullptr, testCase.rootLayer);
+    if (testCase.cachedRootLayer) {
+      EXPECT_FALSE(layer->isImmediate());
+      EXPECT_TRUE(layer->hasRenderablePayload());
+      // The root's opacity stays inside the raster, beneath which the background was painted.
+      EXPECT_EQ(layer->opacity(), 1.0);
+    }
+  }
 }
 
 // Changing the root background on a live document repaints the canvas on the next composited
