@@ -758,6 +758,141 @@ TEST_F(CompositorControllerTest, PixelIdentityVerificationRequiresMainComposeFor
   EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
 }
 
+/// Document with a masked group, whose child `#target` drags inside the group's tile, and a plain
+/// sibling `#other`.
+constexpr std::string_view kOwningTilesDragSvg = R"svg(
+    <defs>
+      <mask id="m"><rect width="64" height="64" fill="white" /></mask>
+    </defs>
+    <rect width="64" height="64" fill="white" />
+    <g mask="url(#m)">
+      <rect x="4" y="4" width="40" height="40" fill="blue" />
+      <rect id="target" x="8" y="8" width="16" height="16" fill="red" />
+    </g>
+    <rect id="other" x="48" y="48" width="8" height="8" fill="green" />
+  )svg";
+
+/// Starts an owning-tiles drag of `#target` with tile-only presentation requested, and renders
+/// one held move so the next frame's main compose depends only on what the test does next.
+void StartOwningTilesDrag(CompositorController& compositor, SVGDocument& document,
+                          const RenderViewport& viewport) {
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity entity = target->unsafeEntityHandle().entity();
+  compositor.setSkipMainComposeDuringSplit(true);
+  compositor.renderFrame(viewport);
+  ASSERT_EQ(compositor.promoteEntity(entity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(4.0, 0.0)));
+  ASSERT_EQ(compositor.promoteEntity(entity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
+  ASSERT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 0)
+      << "premise: a held owning-tiles move is presented from tiles alone";
+}
+
+TEST_F(CompositorControllerTest, OwningTilesDragComposesWhenItsTileSetIsIncomplete) {
+  SVGDocument document = makeDocument(kOwningTilesDragSvg, Vector2i(64, 64));
+  auto failSnapshots = std::make_shared<bool>(false);
+  const auto makeBitmap = [failSnapshots]() {
+    return *failSnapshots ? RendererBitmap{} : MockRendererInterface::makeDummyBitmap();
+  };
+  ON_CALL(renderer_, takeSnapshot()).WillByDefault(makeBitmap);
+  ON_CALL(renderer_, createOffscreenInstance()).WillByDefault([makeBitmap]() {
+    auto offscreen = std::make_unique<NiceMock<MockRendererInterface>>();
+    ON_CALL(*offscreen, takeSnapshot()).WillByDefault(makeBitmap);
+    ON_CALL(*offscreen, createOffscreenInstance()).WillByDefault([]() { return nullptr; });
+    return offscreen;
+  });
+  const RenderViewport viewport{Vector2d(64.0, 64.0)};
+  CompositorController compositor(document, renderer_);
+  StartOwningTilesDrag(compositor, document, viewport);
+  if (testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  *failSnapshots = true;
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(8.0, 0.0)));
+  ASSERT_EQ(compositor.promoteEntity(target->unsafeEntityHandle().entity(),
+                                     InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  ASSERT_FALSE(compositor.hasCompleteTileSetForPresentation());
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1)
+      << "tiles that cannot present the frame must not stand in for the composed one";
+}
+
+TEST_F(CompositorControllerTest, SelectionRefusedBeforeClassificationEndsOwningTilesDrag) {
+  SVGDocument document = makeDocument(kOwningTilesDragSvg, Vector2i(64, 64));
+  configureMockForCaching();
+  const RenderViewport viewport{Vector2d(64.0, 64.0)};
+  CompositorController compositor(document, renderer_);
+  StartOwningTilesDrag(compositor, document, viewport);
+  if (testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  // The pending style write refuses the request before it is classified.
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  target->setAttribute("fill", "green");
+  ASSERT_EQ(
+      compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1)
+      << "the first frame after the drag composes the main frame";
+}
+
+TEST_F(CompositorControllerTest, DragOfAnotherEntityEndsOwningTilesDrag) {
+  SVGDocument document = makeDocument(kOwningTilesDragSvg, Vector2i(64, 64));
+  configureMockForCaching();
+  const RenderViewport viewport{Vector2d(64.0, 64.0)};
+  CompositorController compositor(document, renderer_);
+  StartOwningTilesDrag(compositor, document, viewport);
+  if (testing::Test::HasFatalFailure()) {
+    return;
+  }
+
+  // The other entity's request is refused before it is classified, so no layer of its own
+  // provides a split, and the earlier drag's target must not keep the frame tile-only.
+  auto other = document.querySelector("#other");
+  ASSERT_THAT(other, testing::Optional(testing::_));
+  other->setAttribute("fill", "orange");
+  ASSERT_FALSE(
+      compositor.promoteEntity(other->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
+          .promotedLayer());
+  compositor.renderFrame(viewport);
+  EXPECT_FALSE(compositor.hasSplitStaticLayers());
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
+}
+
+TEST_F(CompositorControllerTest, PixelIdentityVerificationRequiresMainComposeForOwningTilesDrag) {
+  SVGDocument document = makeDocument(kOwningTilesDragSvg, Vector2i(64, 64));
+  configureMockForCaching();
+  const RenderViewport viewport{Vector2d(64.0, 64.0)};
+  CompositorConfig config;
+  config.verifyPixelIdentity = true;
+  CompositorController compositor(document, renderer_, config);
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  const Entity entity = target->unsafeEntityHandle().entity();
+  compositor.setSkipMainComposeDuringSplit(true);
+  compositor.renderFrame(viewport);
+  ASSERT_EQ(compositor.promoteEntity(entity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(4.0, 0.0)));
+  ASSERT_EQ(compositor.promoteEntity(entity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
+  compositor.renderFrame(viewport);
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
+}
+
 TEST_F(CompositorControllerTest, TextureBackedFlatComposeTranslatesReusedImmediateDragLayer) {
   SVGDocument document = makeDocument(R"svg(
     <rect width="100" height="100" fill="white" />

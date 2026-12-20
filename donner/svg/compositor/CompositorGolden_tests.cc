@@ -4963,16 +4963,16 @@ TEST_F(CompositorGoldenTest, OwningTilesHeldDragSkipsMainComposeAndMatchesFullRe
   CompositorController compositor(document, renderer_, config);
   compositor.setSkipMainComposeDuringSplit(true);
   compositor.renderFrame(viewport_);
-  ASSERT_TRUE(
-      compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag).owningTilesRequired());
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
   compositor.renderFrame(viewport_);
 
   for (const double x : {6.0, 12.0, 18.0}) {
     SCOPED_TRACE(testing::Message() << "held move to x=" << x);
     const Transform2d moved = Transform2d::Translate(Vector2d(x, 0.0));
     target->cast<SVGGraphicsElement>().setTransform(moved);
-    ASSERT_TRUE(
-        compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag).owningTilesRequired());
+    ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+              CompositorController::PromoteResult::OwningTilesRequired);
     compositor.renderFrame(viewport_);
     ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
     EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 0);
@@ -4992,15 +4992,19 @@ TEST_F(CompositorGoldenTest, OwningTilesHeldDragSkipsMainComposeAndMatchesFullRe
         editor::tests::PixelmatchIdentityParams());
   }
 
-  // Ending the drag ends tile-only presentation, so this frame composes the main frame again.
-  compositor.setSkipMainComposeDuringSplit(false);
+  // A selection request ends the drag, so the next frame composes the main frame again even
+  // though tile-only presentation is still requested.
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::OwningTilesRequired);
   ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
                                     "owning_tiles_drag_after_held_frames");
+  EXPECT_EQ(compositor.lastRenderFrameStats().mainComposeCount, 1);
 }
 
-// A promotion refused before it is classified (here by a pending style write) leaves the previous
-// owning-tiles drag target in place, so the frame may still skip the main compose. The tiles it
-// presents must then be current: the owner's tile equals a full redraw of the edited document.
+// An active-drag request refused before it is classified (here by a pending style write) is
+// still answered with owning tiles and continues the drag, so the frame may skip the main compose.
+// The tiles it presents must then be current: the owner's tile equals a full redraw of the edited
+// document.
 TEST_F(CompositorGoldenTest, OwningTilesDragWithUnclassifiedPromotionPresentsCurrentTiles) {
   constexpr std::string_view kSource = R"svg(
 <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -5041,16 +5045,14 @@ TEST_F(CompositorGoldenTest, OwningTilesDragWithUnclassifiedPromotionPresentsCur
   CompositorController compositor(document, renderer_, config);
   compositor.setSkipMainComposeDuringSplit(true);
   compositor.renderFrame(viewport_);
-  ASSERT_TRUE(
-      compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag).owningTilesRequired());
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
   compositor.renderFrame(viewport_);
 
   target->cast<SVGGraphicsElement>().setTransform(moved);
   target->setAttribute("fill", "green");
-  const auto refused = compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag);
-  ASSERT_FALSE(refused.owningTilesRequired())
-      << "the pending style write must refuse the promotion before it is classified";
-  ASSERT_FALSE(refused.promotedLayer());
+  ASSERT_EQ(compositor.promoteEntity(targetEntity, InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::OwningTilesRequired);
   compositor.renderFrame(viewport_);
   ASSERT_TRUE(compositor.hasCompleteTileSetForPresentation());
 
