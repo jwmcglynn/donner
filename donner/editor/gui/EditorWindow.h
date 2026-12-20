@@ -432,12 +432,15 @@ struct WgpuSurfaceRetryDecision {
   bool operator==(const WgpuSurfaceRetryDecision& other) const = default;
 };
 
+/// Most consecutive frames the event-driven loop requests for a presentation that keeps failing.
+inline constexpr unsigned kMaxConsecutivePresentationRetries = 3u;
+
 /// Bound retries so a permanently lost/device-fatal surface cannot turn the
 /// event-driven Wasm loop back into a hot spin.
 [[nodiscard]] constexpr WgpuSurfaceRetryDecision WgpuSurfaceRetryDecisionFor(
     WgpuSurfaceFailureKind failure, unsigned consecutiveFailures) noexcept {
-  constexpr unsigned kMaxConsecutiveRetries = 3u;
-  if (failure == WgpuSurfaceFailureKind::Fatal || consecutiveFailures >= kMaxConsecutiveRetries) {
+  if (failure == WgpuSurfaceFailureKind::Fatal ||
+      consecutiveFailures >= kMaxConsecutivePresentationRetries) {
     return {};
   }
   return WgpuSurfaceRetryDecision{
@@ -1134,6 +1137,7 @@ public:
   /// @param admission Admission sequence whose completion wakes the loop; replaces a prior request.
   void requestWakeAfterPresentationAdmission(std::uint64_t admission) {
     pendingPresentationAdmissionWake_ = admission;
+    unpresentedAdmissionWakes_ = 0;
   }
   /// Producer lifetime paired with an admission boundary sampled at worker-result polling.
   std::uint64_t presentationProducerGeneration() const { return presentationProducerGeneration_; }
@@ -1371,7 +1375,8 @@ private:
   void observeCompletedPresentationAdmission(
       const internal::PresentationSubmissionQueue::Fence& frame);
   /// Wakes the loop when a frame at or after the pending admission wake completes without a full
-  /// presentation. The wake stays pending, so a later full presentation still releases the waiter.
+  /// presentation, at most internal::kMaxConsecutivePresentationRetries times in a row. The wake
+  /// stays pending, so a later full presentation still releases the waiter.
   ///
   /// @param frame Completed submission that was not fully presented.
   void wakeForUnpresentedAdmission(const internal::PresentationSubmissionQueue::Fence& frame);
@@ -1380,6 +1385,8 @@ private:
   std::uint64_t lastFullyPresentedAdmissionSequence_ = 0;
   /// Admission whose GPU completion wakes the event loop once.
   std::optional<std::uint64_t> pendingPresentationAdmissionWake_;
+  /// Consecutive wakes given to the pending admission by frames that were not fully presented.
+  unsigned unpresentedAdmissionWakes_ = 0;
   bool presentationWasDeferred_ = false;
   bool forceUiPassFailureForTesting_ = false;
   std::uint64_t coalescedPresentationFrames_ = 0;

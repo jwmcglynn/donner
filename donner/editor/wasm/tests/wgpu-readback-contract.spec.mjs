@@ -867,13 +867,20 @@ test("the first canvas frame after a polled result must carry that result", () =
     /void EditorWindow::recordCompletedDocumentFrame\([\s\S]*?\n\}/,
   )?.[0];
   assert.ok(completed, "the GPU-completion observer owns document publication");
-  // Each early return may only wake a pending admission waiter, which leaves the admission pending.
+  // The partial-frame return may only wake a pending admission waiter, which stays pending.
   assert.match(completed,
     /if \(!frame\.fullFramePresented\) \{(?:\s*\/\/[^\n]*)*\s*wakeForUnpresentedAdmission\(frame\);\s*return;/,
     "a partial frame is not a completed presentation");
   assert.match(completed,
-    /isDeviceLost\(\)\) \{\s*observePresentationDeviceLoss\(device\);\s*wakeForUnpresentedAdmission\(frame\);\s*return;/,
+    /isDeviceLost\(\)\) \{\s*observePresentationDeviceLoss\(device\);\s*return;/,
     "a failed GPU watermark cannot publish successful presentation stats or acknowledgment");
+  const unpresentedWake = source.match(
+    /void EditorWindow::wakeForUnpresentedAdmission\([\s\S]*?\n\}/,
+  )?.[0];
+  assert.ok(unpresentedWake, "expected the partial-frame admission wake");
+  assert.doesNotMatch(unpresentedWake,
+    /reset|lastFullyPresented|Publish|observeCompleted|waitForSerial|[Rr]eadback/,
+    "a partial frame wakes the waiter without releasing or publishing anything");
   assert.match(completed,
     /PublishPresentedDocumentFrame\(frame\.documentGeneration,[\s\S]*if \(!currentProducer\) \{\s*return;[\s\S]*lastFullyPresentedDocumentFrame_ = identity;/,
     "old producer completions stay visible without resurrecting their acknowledgment");

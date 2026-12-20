@@ -2465,6 +2465,7 @@ void EditorWindow::observeCompletedPresentationAdmission(
     const internal::PresentationSubmissionQueue::Fence& frame) {
   lastFullyPresentedAdmissionSequence_ =
       std::max(lastFullyPresentedAdmissionSequence_, frame.admissionSequence);
+  unpresentedAdmissionWakes_ = 0;
   if (!pendingPresentationAdmissionWake_.has_value() ||
       frame.admissionSequence < *pendingPresentationAdmissionWake_) {
     return;
@@ -2479,9 +2480,11 @@ void EditorWindow::observeCompletedPresentationAdmission(
 void EditorWindow::wakeForUnpresentedAdmission(
     const internal::PresentationSubmissionQueue::Fence& frame) {
   if (!pendingPresentationAdmissionWake_.has_value() ||
-      frame.admissionSequence < *pendingPresentationAdmissionWake_) {
+      frame.admissionSequence < *pendingPresentationAdmissionWake_ ||
+      unpresentedAdmissionWakes_ >= internal::kMaxConsecutivePresentationRetries) {
     return;
   }
+  ++unpresentedAdmissionWakes_;
   wakeEventLoop();
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
   whole_app_worker::RequestFrame();
@@ -2498,7 +2501,6 @@ void EditorWindow::recordCompletedDocumentFrame(
   auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
   if (wgpuState_->framebufferGeodeDevice->isDeviceLost()) {
     observePresentationDeviceLoss(device);
-    wakeForUnpresentedAdmission(frame);
     return;
   }
   const bool currentProducer = frame.producerGeneration == presentationProducerGeneration_;
