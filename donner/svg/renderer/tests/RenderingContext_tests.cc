@@ -873,7 +873,8 @@ std::string LongClipPathData(std::size_t segments) {
 }
 
 TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedElements) {
-  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
   svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath></defs>";
   for (int i = 0; i < 400; ++i) {
     svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
@@ -897,13 +898,15 @@ TEST_F(RenderingContextTest, SharedLargeClipPathRetentionIsBoundedAcrossClippedE
 }
 
 TEST_F(RenderingContextTest, NestedClipPathFanOutRetentionIsBoundedForOneElement) {
-  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+  std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
   svg += "<clipPath id=\"big\"><path d=\"" + LongClipPathData(20000) + "\"/></clipPath>";
   svg += "<clipPath id=\"outer\">";
   for (int i = 0; i < 400; ++i) {
     svg += R"svg(<rect width="64" height="64" clip-path="url(#big)"/>)svg";
   }
-  svg += R"svg(</clipPath></defs><rect id="target" width="64" height="64" clip-path="url(#outer)"/>)svg";
+  svg +=
+      R"svg(</clipPath></defs><rect id="target" width="64" height="64" clip-path="url(#outer)"/>)svg";
   svg += "</svg>";
 
   auto document = ParseSVG(svg);

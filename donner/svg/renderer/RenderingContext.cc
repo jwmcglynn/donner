@@ -1226,7 +1226,7 @@ public:
   /// clip record copied from the same clip child references these paths instead of owning a copy.
   template <typename Build>
   static const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
-                                                                           Build build) {
+                                                                            Build build) {
     auto& shared = owner.get_or_emplace<SharedClipGeometryComponent>();
     if (shared.paths.empty()) {
       build(shared.paths);
@@ -1247,8 +1247,8 @@ public:
       if (instanceEntity.entity() != dataEntity.entity()) {
         recordClipFontDependencies(instanceEntity);
       }
-      const auto& shared = sharedClipGeometry(
-          dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+      const auto& shared =
+          sharedClipGeometry(dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
             paths.push_back(std::make_shared<const Path>(clipPathData->spline));
           });
       collection.paths.emplace_back(shared.front(), rootClipFromEntity, clipRule, false,
@@ -1256,8 +1256,8 @@ public:
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
-      const auto& shared = sharedClipGeometry(
-          textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+      const auto& shared =
+          sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
             for (Path& glyphPath : textEngine->computedGlyphPaths(textEntity)) {
               if (!glyphPath.empty()) {
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
@@ -1861,7 +1861,7 @@ public:
 
 private:
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
-  Registry& registry_;                         //!< Registry being operated on for rendering..
+  Registry& registry_;  //!< Registry being operated on for rendering..
   /// Geometry of group marker records, which carry no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
