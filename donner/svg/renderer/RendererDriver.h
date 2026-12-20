@@ -336,6 +336,17 @@ public:
   [[nodiscard]] static int LastDrawOrderOfDrawnContent(
       Registry& registry, const components::RenderingInstanceComponent& instance);
 
+  /**
+   * Canvas rectangle, in canvas coordinates, of the root background that an entity range
+   * beginning at @p firstEntity paints before its entities. Empty when the range begins below the
+   * root or the root paints no background.
+   *
+   * @param registry Registry holding the document.
+   * @param firstEntity First entity of the range.
+   */
+  [[nodiscard]] static std::optional<Box2d> CanvasBackgroundRect(Registry& registry,
+                                                                 Entity firstEntity);
+
   /// Controls visibility and transform handling when computing an entity range's bounds.
   struct EntityRangeBoundsOptions {
     /// Ordinary scene tiles are bounded by the current raster viewport. A selected drag tile may

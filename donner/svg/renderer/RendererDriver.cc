@@ -5125,6 +5125,15 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
   }
 }
 
+std::optional<Box2d> RendererDriver::CanvasBackgroundRect(Registry& registry, Entity firstEntity) {
+  const std::optional<RootCanvasBackground> background =
+      ResolveRootCanvasBackground(registry, firstEntity);
+  if (!background.has_value()) {
+    return std::nullopt;
+  }
+  return background->canvasRect;
+}
+
 int RendererDriver::LastDrawOrderOfDrawnContent(
     Registry& registry, const components::RenderingInstanceComponent& instance) {
   return DrawnContentLastDrawOrder(registry, instance);

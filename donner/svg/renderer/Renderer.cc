@@ -423,19 +423,31 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   subtreeEntities.erase(std::unique(subtreeEntities.begin(), subtreeEntities.end()),
                         subtreeEntities.end());
   const SubtreeRenderSpan span = ResolveSubtreeRenderSpan(registry, subtreeEntities);
-  if (span.firstEntity == entt::null || span.lastEntity == entt::null ||
-      !span.worldBounds.has_value() || span.worldBounds->isEmpty() ||
-      !IsFiniteBox(*span.worldBounds)) {
+  if (span.firstEntity == entt::null || span.lastEntity == entt::null) {
     return RendererImage{};
   }
+  // An image of the root is an image of the document, so it shows the whole canvas background,
+  // which the root's viewport does not clip.
+  const std::optional<Box2d> backgroundBounds =
+      RendererDriver::CanvasBackgroundRect(registry, span.firstEntity);
 
-  Box2d cropBounds = *span.worldBounds;
-  if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(document, registry)) {
-    const std::optional<Box2d> visibleBounds = IntersectBoxes(cropBounds, *rootCanvasBounds);
-    if (!visibleBounds.has_value()) {
+  std::optional<Box2d> contentBounds;
+  if (span.worldBounds.has_value() && !span.worldBounds->isEmpty()) {
+    if (!IsFiniteBox(*span.worldBounds)) {
       return RendererImage{};
     }
-    cropBounds = *visibleBounds;
+    contentBounds = *span.worldBounds;
+    if (const std::optional<Box2d> rootCanvasBounds =
+            RootViewBoxCanvasBounds(document, registry)) {
+      contentBounds = IntersectBoxes(*contentBounds, *rootCanvasBounds);
+    }
+  }
+  if (!contentBounds.has_value() && !backgroundBounds.has_value()) {
+    return RendererImage{};
+  }
+  Box2d cropBounds = backgroundBounds.value_or(*contentBounds);
+  if (backgroundBounds.has_value() && contentBounds.has_value()) {
+    cropBounds.addBox(*contentBounds);
   }
 
   const Vector2i imageSizePx = ComputeThumbnailBitmapSize(cropBounds, sizePx);
