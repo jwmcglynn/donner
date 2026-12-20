@@ -393,9 +393,15 @@ jobs:
       TARGETS_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
     steps:
       # A targeted rerun inherits successful prerequisite jobs from an older attempt. Revalidate
-      # before candidate checkout or any Bazel work, using only current main's admission code, run
-      # inside that checkout in isolated mode so the runner's existing workspace supplies no module.
-      # A whole-workflow rerun carries a wait from its own attempt and exits immediately.
+      # before candidate checkout or any Bazel work, using only current main's admission code, in a
+      # directory made fresh for it and in isolated mode, so an earlier job's workspace supplies
+      # neither a repository nor a module. A whole-workflow rerun carries a wait from its own
+      # attempt and exits immediately.
+      - name: Remove any earlier rerun admission checkout
+        if: github.run_attempt != '1'
+        shell: bash
+        run: rm -rf -- "$GITHUB_WORKSPACE/rerun-admission"
+
       - name: Checkout trusted rerun admission code
         if: github.run_attempt != '1'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
