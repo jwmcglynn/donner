@@ -688,12 +688,16 @@ Entity TextParent(Registry& registry, Entity entity) {
   return tree ? tree->parent() : entt::null;
 }
 
-WhiteSpace CommonAncestorWhiteSpace(Registry& registry, Entity first, Entity second) {
+WhiteSpace CommonAncestorWhiteSpace(Registry& registry, Entity first, Entity second,
+                                    size_t& steps) {
   VectorSet<Entity> ancestors;
   for (Entity entity = first; entity != entt::null; entity = TextParent(registry, entity)) {
+    // `VectorSet` searches its storage linearly before inserting.
+    steps += ancestors.size() + 1;
     ancestors.insert(entity);
   }
   for (Entity entity = second; entity != entt::null; entity = TextParent(registry, entity)) {
+    steps += ancestors.size();
     if (ancestors.contains(entity)) {
       const auto* style = registry.try_get<ComputedStyleComponent>(entity);
       return style && style->properties()
@@ -705,6 +709,7 @@ WhiteSpace CommonAncestorWhiteSpace(Registry& registry, Entity first, Entity sec
 }
 
 void ResolveSpanWhitespaceBoundaries(Registry& registry, ComputedTextComponent& text) {
+  text.boundaryAncestorSteps = 0;
   std::optional<size_t> previous;
   for (size_t i = 0; i < text.spans.size(); ++i) {
     auto& span = text.spans[i];
@@ -714,7 +719,8 @@ void ResolveSpanWhitespaceBoundaries(Registry& registry, ComputedTextComponent& 
     if (previous) {
       auto& before = text.spans[*previous];
       before.boundaryWhiteSpace =
-          CommonAncestorWhiteSpace(registry, before.sourceEntity, span.sourceEntity);
+          CommonAncestorWhiteSpace(registry, before.sourceEntity, span.sourceEntity,
+                                   text.boundaryAncestorSteps);
     }
     previous = i;
   }

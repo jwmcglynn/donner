@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -1835,8 +1836,75 @@ TEST_F(TextSystemTest, SpanPositioningProbesAreLinearInCharactersAndAncestors) {
   for (size_t pathLength = 1; pathLength <= kDepth + 1; ++pathLength) {
     ancestorsOfAllSpans += pathLength;
   }
+  RecordProperty("positioningListProbes", std::to_string(computed.positioningListProbes));
   EXPECT_GT(computed.positioningListProbes, 0u);
   EXPECT_LE(computed.positioningListProbes, 8 * (kLeafChars + ancestorsOfAllSpans));
+}
+
+TEST_F(TextSystemTest, SpanPositioningProbesAreLinearInSiblingSpans) {
+  constexpr size_t kSiblings = 2000;
+
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><text id='t' x='";
+  for (size_t i = 0; i < kSiblings; ++i) {
+    source += std::to_string(i) + " ";
+  }
+  source += "'>";
+  for (size_t i = 0; i < kSiblings; ++i) {
+    source += "<tspan>a</tspan>";
+  }
+  source += "</text></svg>";
+
+  auto document = ParseAndCompute(source);
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  ASSERT_THAT(computed.spans, SizeIs(1 + kSiblings));
+  EXPECT_THAT(computed.spans[1].xList, testing::ElementsAre(OptionalLengthValueIs(0.0)));
+  EXPECT_THAT(computed.spans.back().xList,
+              testing::ElementsAre(OptionalLengthValueIs(static_cast<double>(kSiblings - 1))));
+
+  // Each one-character span has a two-element path, so a fixed number of probes per span is
+  // enough. Searching a table of every element seen so far grows with the square of the spans.
+  RecordProperty("positioningListProbes", std::to_string(computed.positioningListProbes));
+  EXPECT_GT(computed.positioningListProbes, 0u);
+  EXPECT_LE(computed.positioningListProbes, 16 * (1 + kSiblings));
+}
+
+TEST_F(TextSystemTest, BoundaryWhiteSpaceStepsAreLinearInAncestorsOfAdjacentSpans) {
+  constexpr size_t kDepth = 200;
+  constexpr size_t kSiblings = 1000;
+
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><text id='t'>";
+  for (size_t i = 0; i + 1 < kDepth; ++i) {
+    source += "<tspan>";
+  }
+  source += "<tspan style='white-space: pre'>";
+  for (size_t i = 0; i < kSiblings; ++i) {
+    source += "<tspan>a</tspan>";
+  }
+  for (size_t i = 0; i < kDepth; ++i) {
+    source += "</tspan>";
+  }
+  source += "</text></svg>";
+
+  auto document = ParseAndCompute(source);
+  const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+  const auto& computed = document.registry().get<ComputedTextComponent>(text);
+  ASSERT_THAT(computed.spans, SizeIs(1 + kDepth + kSiblings));
+
+  // Adjacent siblings meet at the innermost chain element, whose policy applies between them.
+  const auto& firstSibling = computed.spans[1 + kDepth];
+  const auto& lastSibling = computed.spans.back();
+  EXPECT_THAT(firstSibling, TextSpanTextIs("a"));
+  EXPECT_THAT(firstSibling.boundaryWhiteSpace, testing::Optional(WhiteSpace::Pre));
+  EXPECT_THAT(lastSibling, TextSpanTextIs("a"));
+  EXPECT_EQ(lastSibling.boundaryWhiteSpace, std::nullopt);
+
+  // Each adjacent pair may walk the ancestors of both spans a fixed number of times. Collecting one
+  // span's ancestors into a linearly searched set costs about kDepth x kDepth / 2 per pair.
+  constexpr size_t kAncestorsPerSpan = kDepth + 4;
+  RecordProperty("boundaryAncestorSteps", std::to_string(computed.boundaryAncestorSteps));
+  EXPECT_GT(computed.boundaryAncestorSteps, 0u);
+  EXPECT_LE(computed.boundaryAncestorSteps, 4 * kSiblings * kAncestorsPerSpan);
 }
 
 }  // namespace donner::svg::components
