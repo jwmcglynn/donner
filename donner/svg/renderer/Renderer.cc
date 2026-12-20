@@ -437,8 +437,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
       return RendererImage{};
     }
     contentBounds = *span.worldBounds;
-    if (const std::optional<Box2d> rootCanvasBounds =
-            RootViewBoxCanvasBounds(document, registry)) {
+    if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(document, registry)) {
       contentBounds = IntersectBoxes(*contentBounds, *rootCanvasBounds);
     }
   }
