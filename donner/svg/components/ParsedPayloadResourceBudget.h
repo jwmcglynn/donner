@@ -6,9 +6,9 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <unordered_map>
 
 #include "donner/base/EcsRegistry_fwd.h"
-#include "donner/base/VectorMap.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -128,7 +128,7 @@ public:
     if (bytes == 0) {
       categoryReservations.erase(entity);
     } else {
-      categoryReservations.insertOrAssign(entity, bytes);
+      categoryReservations.insert_or_assign(entity, bytes);
     }
     return true;
   }
@@ -137,14 +137,14 @@ public:
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       auto& categoryReservations = reservations_[index];
-      if (auto* it = categoryReservations.find(entity); it != categoryReservations.end()) {
+      if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
         const std::size_t bytes = it->second;
         stats_.retainedBytes -= bytes;
         categoryBytes(static_cast<Category>(index)) -= bytes;
         if (family_) {
           family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
         }
-        categoryReservations.eraseUnsorted(it);
+        categoryReservations.erase(it);
       }
     }
   }
@@ -264,13 +264,14 @@ public:
   }
 
 private:
-  using Reservations = VectorMap<Entity, std::size_t>;
+  /// One reservation per element with parsed attributes, so lookups must not scan the table.
+  using Reservations = std::unordered_map<Entity, std::size_t>;
 
   std::size_t reservedBytes(const Reservations& reservations, Entity entity) const {
-    const auto* it = reservations.find(entity);
-    lookupProbes_ += it != reservations.end()
-                         ? static_cast<std::uint64_t>(it - reservations.begin()) + 1
-                         : reservations.size();
+    if (reservations.bucket_count() != 0) {
+      lookupProbes_ += reservations.bucket_size(reservations.bucket(entity));
+    }
+    const auto it = reservations.find(entity);
     return it != reservations.end() ? it->second : 0;
   }
 
