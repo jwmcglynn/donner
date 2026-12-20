@@ -42,6 +42,23 @@ inline constexpr std::array<std::uint32_t, 7> kBrowserGpuOwnerStartLatencyBucket
 /// Owner-local calls are excluded. @param bytes Borrowed payload size before dispatch.
 void RecordBrowserBufferWriteSize(std::size_t bytes);
 
+/// Record an owner-local completion-progress callback for diagnostics and browser regression tests.
+void RecordBrowserGpuOwnerCompletionProgress();
+
+/**
+ * Post one coalesced completion-progress request for execution on the browser GPU owner.
+ *
+ * The request owns only \p logicalDevice, whose identifiers are never reused. The owner executes
+ * it through the ordinary bounded pulse queue, so canvas and callback-budget guards still apply.
+ *
+ * @param logicalDevice Browser logical-device identifier needing completion progress.
+ * @return True when this request was posted or coalesced with one already pending.
+ */
+[[nodiscard]] bool RequestBrowserGpuOwnerCompletionProgress(std::uint32_t logicalDevice);
+
+/// Whether a nonblocking completion-progress request is awaiting its owner callback. Test seam.
+[[nodiscard]] bool BrowserGpuOwnerCompletionProgressPendingForTesting();
+
 /// Register the calling application thread before creating any browser GPU devices or workers.
 void RegisterBrowserGpuOwner();
 
@@ -84,6 +101,9 @@ void ProcessBrowserGpuOwnerBeforeFrame();
 /// Whether this owner is already executing a GPU batch; nested editor frames must defer.
 [[nodiscard]] bool IsBrowserGpuOwnerDispatchActive();
 
+/// Whether the owner is between canvas acquisition and retirement; owner-thread state only.
+[[nodiscard]] bool IsBrowserGpuOwnerCanvasFrameActive();
+
 /// Defer asynchronous command batches across canvas acquisition, drawing and retirement.
 /// Idle and pre-acquisition waits may service GPU work; futex dependency progress is also allowed.
 /// @param active True on frame entry, false on exit; called only by the owner, without nesting.
@@ -108,6 +128,8 @@ struct BrowserGpuOwnerDispatchTotals {
   /// Dispatches requested by the thread reading the totals. Thread-local, so it wraps
   /// independently of \ref requested.
   std::uint32_t requestedByCallingThread = 0;
+  /// Nonblocking progress requests accepted for this client, including coalesced requests.
+  std::uint32_t progressByCallingThread = 0;
   /// Dispatches requested from every client thread, indexed by \ref BrowserGpuOperationKind.
   std::array<std::uint32_t, kBrowserGpuOperationKindCount> requestedByKind{};
 

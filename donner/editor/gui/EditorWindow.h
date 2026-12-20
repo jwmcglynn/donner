@@ -20,6 +20,7 @@
 /// `beginFrame()` and `endFrame()` on the caller's side - this class
 /// doesn't own the widget tree, just the hosting surface.
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -30,6 +31,7 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -499,6 +501,22 @@ struct UiScaleConfig {
 };
 
 namespace internal {
+/// Ordinary UI submission depth; retained outside the browser held-drag experiment.
+inline constexpr std::size_t kDefaultPresentationSubmissions = 3;
+/// Browser held drags keep only one GPU submission outstanding.
+inline constexpr std::size_t kHeldDragPresentationSubmissions = 1;
+
+/// Pending-submission ceiling for the browser held-drag experiment.
+/// @param browserExperiment Whether this build enables the browser-only experiment.
+/// @param currentDrag Whether the newest UI input is an active artwork drag.
+/// @param heldSubmissionOutstanding Whether an already submitted held frame has not retired.
+constexpr std::size_t PresentationSubmissionLimit(bool browserExperiment, bool currentDrag,
+                                                  bool heldSubmissionOutstanding) {
+  return browserExperiment && (currentDrag || heldSubmissionOutstanding)
+             ? kHeldDragPresentationSubmissions
+             : kDefaultPresentationSubmissions;
+}
+
 /// Bounds pending UI submissions while retaining only the most recent input request.
 class PresentationSubmissionQueue {
 public:
@@ -506,8 +524,8 @@ public:
   using Clock = std::chrono::steady_clock;
   /// Whether another UI frame may be submitted.
   enum class Admission {
-    Ready,  //!< Fewer than three submissions are pending and none has timed out.
-    Busy,   //!< At least three submissions are pending and none has timed out.
+    Ready,  //!< Fewer than the active submission limit are pending and none has timed out.
+    Busy,   //!< The active submission limit is full and none has timed out.
     /// The oldest pending submission has waited at least \ref kCompletionDeadline, and the work
     /// it waits behind has made no progress for that long either.
     TimedOut,
@@ -533,6 +551,7 @@ public:
     double pointerX = 0.0;        //!< Pointer x position when the frame was sealed.
     double pointerY = 0.0;        //!< Pointer y position when the frame was sealed.
     bool mouseDown = false;       //!< Whether the primary button was down when sealed.
+    bool dragging = false;        //!< Whether the sealed input was an active artwork drag.
 
     /// Whether the frame represents the input sealed with it; cleared when the full frame was not
     /// presented.
@@ -545,6 +564,10 @@ public:
     std::uint64_t admissionSequence = 0;   //!< Window-owned admission order across device resets.
     bool fullFramePresented = false;       //!< Both document and UI passed surface acceptance.
     bool surfacePresented = false;         //!< The frame targeted the visible surface.
+#ifdef __EMSCRIPTEN__
+    /// Page and app workers share the epoch but have different performance time origins.
+    double inputSealedAtEpochMs = 0;
+#endif
   };
   /// Observer called once per retired frame, in submission order, including frames in one poll.
   using FrameCompletionObserver = std::function<void(const Fence&)>;
@@ -565,10 +588,12 @@ public:
    * @param onCompleted Receives every completed frame before it is superseded by a later frame.
    * @param lastProgress When the device last made progress, or nothing when it does not track
    *   progress, in which case the oldest frame's age alone reaches the deadline.
+   * @param maximumPending Maximum unfinished submissions admitted by this observation.
    */
   Admission observe(std::uint64_t completedSerial, Clock::time_point now,
                     std::optional<Clock::time_point> lastProgress = std::nullopt,
-                    const FrameCompletionObserver& onCompleted = {}) {
+                    const FrameCompletionObserver& onCompleted = {},
+                    std::size_t maximumPending = kDefaultPresentationSubmissions) {
     while (!pending_.empty() && pending_.front().serial <= completedSerial) {
       completed_ = pending_.front();
       pending_.pop_front();
@@ -580,20 +605,24 @@ public:
         (!lastProgress.has_value() || now - *lastProgress >= kCompletionDeadline)) {
       return Admission::TimedOut;
     }
-    return pending_.size() < 3 ? Admission::Ready : Admission::Busy;
+    return pending_.size() < std::max<std::size_t>(1, maximumPending) ? Admission::Ready
+                                                                      : Admission::Busy;
   }
   /// Recheck an expired submission using a bounded completion query.
   template <typename CompletionProbe>
     requires std::invocable<CompletionProbe&>
   Admission observe(std::uint64_t completedSerial, Clock::time_point now,
                     CompletionProbe&& confirmCompletion,
-                    const FrameCompletionObserver& onCompleted = {}) {
-    const Admission admission = observe(completedSerial, now, std::nullopt, onCompleted);
+                    const FrameCompletionObserver& onCompleted = {},
+                    std::size_t maximumPending = kDefaultPresentationSubmissions) {
+    const Admission admission =
+        observe(completedSerial, now, std::nullopt, onCompleted, maximumPending);
     if (admission != Admission::TimedOut) {
       return admission;
     }
     const CompletionObservation confirmed = confirmCompletion();
-    return observe(confirmed.serial, confirmed.observedAt, std::nullopt, onCompleted);
+    return observe(confirmed.serial, confirmed.observedAt, std::nullopt, onCompleted,
+                   maximumPending);
   }
   /// Seal the serial and input that reached the GPU as one UI frame.
   void submitted(Fence fence) {
@@ -604,6 +633,8 @@ public:
   std::uint64_t admissionSequence() const { return admissionSequence_; }
   /// Number of submitted frames whose GPU work has not been observed complete.
   std::size_t pendingCount() const { return pending_.size(); }
+  /// Whether any unfinished frame sealed input while the primary button was held.
+  bool hasHeldDragSubmission() const { return std::ranges::any_of(pending_, &Fence::dragging); }
   /// Most recently retired frame, or a default fence before any frame retires.
   Fence completed() const { return completed_; }
   /// Serial of the oldest pending frame, or zero when none is pending.
@@ -1075,11 +1106,12 @@ public:
   /// @param pointerX Logical pointer x sealed with the frame.
   /// @param pointerY Logical pointer y sealed with the frame.
   /// @param mouseDown Whether the primary button was held for the sealed frame.
+  /// @param dragging Whether the sealed frame was part of a drag gesture.
   /// @param inputRepresented Whether pointer input is represented by the frame.
   /// @param viewportZoom Viewport zoom sealed with the frame.
   void setPresentationFrameIdentity(std::uint64_t frameId, std::uint64_t captureId,
                                     std::uint64_t documentGeneration, std::uint64_t frameVersion,
-                                    double pointerX, double pointerY, bool mouseDown,
+                                    double pointerX, double pointerY, bool mouseDown, bool dragging,
                                     bool inputRepresented, double viewportZoom);
 
   /// Input stamp that the next submitted frame will carry; exposed for identity regressions.
@@ -1300,12 +1332,18 @@ private:
 #ifdef DONNER_EDITOR_WGPU
   /// Whether the window has an attached framebuffer GPU device.
   bool hasPresentationDevice() const;
+  /// Active pending-submission ceiling for the browser held-drag experiment.
+  std::size_t presentationSubmissionLimit() const;
   bool observePresentationCompletion();
   /// Whether the oldest pending UI submission was already confirmed overdue (browser only).
   bool presentationOverdueConfirmed() const;
   /// Progress to report for a timed-out admission seen by the non-drawing presentation poll.
   PresentationProgress timedOutPresentationProgress() const;
 #ifdef __EMSCRIPTEN__
+  /// Publish one internally consistent browser snapshot for the most recent completed frame.
+  void publishPresentationStats(gpu::Device& device,
+                                internal::PresentationSubmissionQueue::Admission admission,
+                                bool deviceLost, std::size_t maximumPending) const;
   /// Whether a timed-out admission still gets its one bounded completion recheck.
   bool shouldRecheckOverduePresentation() const;
   /// Keeps an overdue browser UI frame deferred instead of declaring the device lost.
@@ -1322,6 +1360,8 @@ private:
   bool presentationWasDeferred_ = false;
   bool forceUiPassFailureForTesting_ = false;
   std::uint64_t coalescedPresentationFrames_ = 0;
+  /// UI frames coalesced specifically by the browser one-outstanding held-drag limit.
+  std::uint64_t heldDragSubmissionDeferrals_ = 0;
   std::uint64_t presentationTimeoutSerial_ = 0;
   std::chrono::milliseconds presentationTimeoutAge_{};
   internal::PresentationDeviceLossRecord presentationDeviceLoss_;

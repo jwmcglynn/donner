@@ -30,7 +30,8 @@ export const kHeldDragPresentationBounds = Object.freeze({
  * Summarize presented-frame samples taken while a held drag streamed its inputs.
  *
  * @param {Array<{t: number, frameId: number, pointerX: number, pointerY: number,
- *   inputRepresented: boolean}>} samples Per-animation-frame samples, in time order.
+ *   inputRepresented: boolean, framesInFlight?: number, mouseDown?: boolean, dragging?: boolean,
+ *   submissionLimit?: number, heldDragSubmissionDeferrals?: number}>} samples Per-animation-frame samples, in time order.
  * @param {{firstInputAt: number, lastInputAt: number, start: {x: number, y: number},
  *   end: {x: number, y: number}}} stream When the inputs were dispatched, and where the drag
  *   started and ended.

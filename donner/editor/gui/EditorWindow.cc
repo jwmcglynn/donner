@@ -2321,7 +2321,7 @@ void EditorWindow::waitEventsTimeout(double timeoutSeconds) {
 void EditorWindow::setPresentationFrameIdentity(std::uint64_t frameId, std::uint64_t captureId,
                                                 std::uint64_t documentGeneration,
                                                 std::uint64_t frameVersion, double pointerX,
-                                                double pointerY, bool mouseDown,
+                                                double pointerY, bool mouseDown, bool dragging,
                                                 bool inputRepresented, double viewportZoom) {
   presentationFrameId_ = frameId;
   presentationCaptureId_ = captureId;
@@ -2330,8 +2330,15 @@ void EditorWindow::setPresentationFrameIdentity(std::uint64_t frameId, std::uint
                              .pointerX = pointerX,
                              .pointerY = pointerY,
                              .mouseDown = mouseDown,
+                             .dragging = dragging,
                              .inputRepresented = inputRepresented,
                              .viewportZoom = viewportZoom};
+#ifdef __EMSCRIPTEN__
+  // Stamp the sealed input itself. A frame submitted before a release can retire after it,
+  // even when the page has yet to receive the admission counters for that frame.
+  presentationInputStamp_.inputSealedAtEpochMs =
+      EM_ASM_DOUBLE({ return performance.timeOrigin + performance.now(); });
+#endif
   presentationDocumentIdentity_ = {.documentGeneration = documentGeneration,
                                    .frameVersion = frameVersion,
                                    .captureId = captureId};
@@ -2345,9 +2352,12 @@ bool EditorWindow::hasUsableFrameTarget(int width, int height) {
 }
 
 bool EditorWindow::admitFrameSubmission(bool requestedReadback) {
+  const bool heldDragSubmissionLimited =
+      presentationSubmissionLimit() == internal::kHeldDragPresentationSubmissions;
   bool ready = observePresentationCompletion();
   // A submission already confirmed overdue is waited out by polling, not by another recheck.
-  if (!ready && requestedReadback && !presentationCompletionProbeForTesting_ &&
+  if (!ready && requestedReadback && !heldDragSubmissionLimited &&
+      !presentationCompletionProbeForTesting_ &&
       !wgpuState_->framebufferGeodeDevice->isDeviceLost() && !presentationOverdueConfirmed()) {
     auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
     if (device.waitForSerial(presentationSubmissions_.oldestSerial(), 0.25)) {
@@ -2357,6 +2367,9 @@ bool EditorWindow::admitFrameSubmission(bool requestedReadback) {
   if (!ready) {
     presentationWasDeferred_ = true;
     ++coalescedPresentationFrames_;
+    if (heldDragSubmissionLimited) {
+      ++heldDragSubmissionDeferrals_;
+    }
 #ifdef DONNER_EDITOR_WHOLE_APP_WORKER
     if (!wgpuState_->framebufferGeodeDevice->isDeviceLost()) {
       whole_app_worker::RequestPresentationProgress();
@@ -2366,6 +2379,17 @@ bool EditorWindow::admitFrameSubmission(bool requestedReadback) {
   }
   presentationWasDeferred_ = false;
   return true;
+}
+
+std::size_t EditorWindow::presentationSubmissionLimit() const {
+#ifdef __EMSCRIPTEN__
+  constexpr bool kBrowserHeldDragExperiment = true;
+#else
+  constexpr bool kBrowserHeldDragExperiment = false;
+#endif
+  return internal::PresentationSubmissionLimit(kBrowserHeldDragExperiment,
+                                               presentationInputStamp_.dragging,
+                                               presentationSubmissions_.hasHeldDragSubmission());
 }
 
 void EditorWindow::observePresentationDeviceLoss(gpu::Device& device) {
@@ -2511,52 +2535,18 @@ void EditorWindow::deferOverduePresentation() {
 }
 #endif
 
-bool EditorWindow::observePresentationCompletion() {
-  if (!hasPresentationDevice()) {
-    return false;
-  }
-  auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
-  device.poll();
-  const auto completed = presentationCompletionProbeForTesting_
-                             ? presentationCompletionProbeForTesting_()
-                             : device.completedSerial();
-  const auto onCompleted = [this](const internal::PresentationSubmissionQueue::Fence& frame) {
-    recordCompletedDocumentFrame(frame);
-  };
 #ifdef __EMSCRIPTEN__
-  const auto admission = presentationSubmissions_.observe(
-      completed, std::chrono::steady_clock::now(),
-      [&] {
-        if (shouldRecheckOverduePresentation()) {
-          ++presentationCompletionConfirmations_;
-          // A paused browser can have finished GPU work whose callback has not run yet.
-          (void)device.waitForSerial(presentationSubmissions_.oldestSerial(), 0.25);
-        }
-        return internal::PresentationSubmissionQueue::CompletionObservation{
-            device.completedSerial(), std::chrono::steady_clock::now()};
-      },
-      onCompleted);
-#else
-  const auto admission = presentationSubmissions_.observe(
-      completed, std::chrono::steady_clock::now(), device.lastProgress(), onCompleted);
-#endif
-  if (admission == internal::PresentationSubmissionQueue::Admission::TimedOut &&
-      presentationTimeoutSerial_ == 0) {
-    presentationTimeoutSerial_ = presentationSubmissions_.oldestSerial();
-    presentationTimeoutAge_ = presentationSubmissions_.oldestAge(std::chrono::steady_clock::now());
-  }
-#ifdef __EMSCRIPTEN__
-  const bool deviceLost = wgpuState_->framebufferGeodeDevice->isDeviceLost();
-  observePresentationDeviceLoss(device);
+void EditorWindow::publishPresentationStats(
+    gpu::Device& device, internal::PresentationSubmissionQueue::Admission admission,
+    bool deviceLost, std::size_t maximumPending) const {
   const auto frame = presentationSubmissions_.completed();
-  // The replacement object carries the timeout fields forward and the next call refreshes them, so
-  // a page read between the two main-thread tasks never sees a snapshot without them.
+  // EM_ASM accepts arguments $0 through $15. Stage the snapshot privately in the first
+  // ordered main-thread task and publish it only when the second has supplied the fence
+  // identity, so a reader never observes fields from different frames.
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
       {
-        const previous = window['__donnerPresentationQueueStats'];
-        const carried = previous ?? {};
-        window['__donnerPresentationQueueStats'] = ({
+        window['__donnerPendingPresentationStats'] = ({
           'completedSerial' : $0,
           'submittedSerial' : $1,
           'framesInFlight' : $2,
@@ -2569,13 +2559,10 @@ bool EditorWindow::observePresentationCompletion() {
           'captureId' : $5,
           'pointerX' : $6,
           'pointerY' : $7,
-                    'mouseDown' : Boolean($8),
+          'mouseDown' : Boolean($8),
           'inputRepresented' : Boolean($9), 'viewportZoom' : $10,
-          'completedAtMs' : previous &&
-              Object.is(previous['completedSerial'], $0) ? previous['completedAtMs'] : performance.now(),
-          'timeoutSerial' : carried['timeoutSerial'] ?? 0,
-          'timeoutAgeMs' : carried['timeoutAgeMs'] ?? 0,
-          'completionConfirmations' : carried['completionConfirmations'] ?? 0,
+          'dragging' : Boolean($15),
+          'completedAtMs' : performance.now(),
         });
         // Bounded admission timeline for failure diagnostics: time, admission, frames in flight,
         // device completed serial, submitted serial, oldest pending serial.
@@ -2589,17 +2576,83 @@ bool EditorWindow::observePresentationCompletion() {
       static_cast<double>(coalescedPresentationFrames_), static_cast<double>(frame.frameId),
       static_cast<double>(frame.captureId), frame.pointerX, frame.pointerY, frame.mouseDown, frame.inputRepresented, frame.viewportZoom,
       static_cast<double>(device.completedSerial()), static_cast<double>(presentationSubmissions_.oldestSerial()),
-      deviceLost, static_cast<int>(admission));
+      deviceLost, static_cast<int>(admission), frame.dragging);
   MAIN_THREAD_ASYNC_EM_ASM({
-    const stats = window['__donnerPresentationQueueStats'];
+    const stats = window['__donnerPendingPresentationStats'];
     if (stats) {
       stats['timeoutSerial'] = $0;
       stats['timeoutAgeMs'] = $1;
       stats['completionConfirmations'] = $2;
+      stats['producerGeneration'] = $3;
+      stats['admissionSequence'] = $4;
+      stats['currentProducer'] = Boolean($5);
+      stats['documentGeneration'] = $6;
+      stats['frameVersion'] = $7;
+      stats['inputSealedAtMs'] = $8 - performance.timeOrigin;
+      stats['heldDragSubmissionDeferrals'] = $9;
+      stats['submissionLimit'] = $10;
+      const previous = window['__donnerPresentationQueueStats'];
+      if (previous && previous['completedSerial'] === stats['completedSerial'] &&
+          previous['producerGeneration'] === stats['producerGeneration'] &&
+          previous['admissionSequence'] === stats['admissionSequence']) {
+        stats['completedAtMs'] = previous['completedAtMs'];
+      }
+      window['__donnerPresentationQueueStats'] = stats;
+      window['__donnerPendingPresentationStats'] = null;
     }
   }, static_cast<double>(presentationTimeoutSerial_), static_cast<double>(presentationTimeoutAge_.count()),
-      static_cast<double>(presentationCompletionConfirmations_));
+      static_cast<double>(presentationCompletionConfirmations_), static_cast<double>(frame.producerGeneration),
+      static_cast<double>(frame.admissionSequence), frame.producerGeneration == presentationProducerGeneration_,
+      static_cast<double>(frame.documentGeneration), static_cast<double>(frame.frameVersion),
+      frame.inputSealedAtEpochMs, static_cast<double>(heldDragSubmissionDeferrals_),
+      static_cast<double>(maximumPending));
   // clang-format on
+}
+#endif
+
+bool EditorWindow::observePresentationCompletion() {
+  if (!hasPresentationDevice()) {
+    return false;
+  }
+  auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
+#ifdef __EMSCRIPTEN__
+  device.pollCompletionOnce();
+#endif
+  device.poll();
+  const auto completed = presentationCompletionProbeForTesting_
+                             ? presentationCompletionProbeForTesting_()
+                             : device.completedSerial();
+  const auto onCompleted = [this](const internal::PresentationSubmissionQueue::Fence& frame) {
+    recordCompletedDocumentFrame(frame);
+  };
+  const std::size_t maximumPending = presentationSubmissionLimit();
+#ifdef __EMSCRIPTEN__
+  const auto admission = presentationSubmissions_.observe(
+      completed, std::chrono::steady_clock::now(),
+      [&] {
+        if (shouldRecheckOverduePresentation()) {
+          ++presentationCompletionConfirmations_;
+          // A paused browser can have finished GPU work whose callback has not run yet.
+          (void)device.waitForSerial(presentationSubmissions_.oldestSerial(), 0.25);
+        }
+        return internal::PresentationSubmissionQueue::CompletionObservation{
+            device.completedSerial(), std::chrono::steady_clock::now()};
+      },
+      onCompleted, maximumPending);
+#else
+  const auto admission =
+      presentationSubmissions_.observe(completed, std::chrono::steady_clock::now(),
+                                       device.lastProgress(), onCompleted, maximumPending);
+#endif
+  if (admission == internal::PresentationSubmissionQueue::Admission::TimedOut &&
+      presentationTimeoutSerial_ == 0) {
+    presentationTimeoutSerial_ = presentationSubmissions_.oldestSerial();
+    presentationTimeoutAge_ = presentationSubmissions_.oldestAge(std::chrono::steady_clock::now());
+  }
+#ifdef __EMSCRIPTEN__
+  const bool deviceLost = wgpuState_->framebufferGeodeDevice->isDeviceLost();
+  observePresentationDeviceLoss(device);
+  publishPresentationStats(device, admission, deviceLost, maximumPending);
 #endif
   if (wgpuState_->framebufferGeodeDevice->isDeviceLost()) {
     observePresentationDeviceLoss(device);
@@ -2648,6 +2701,9 @@ EditorWindow::PresentationProgress EditorWindow::pollDeferredPresentation() {
       return PresentationProgress::Failed;
     }
     auto& device = wgpuState_->framebufferGeodeDevice->runtimeDevice();
+#ifdef __EMSCRIPTEN__
+    device.pollCompletionOnce();
+#endif
     device.poll();
     const auto completed = presentationCompletionProbeForTesting_
                                ? presentationCompletionProbeForTesting_()
@@ -2657,11 +2713,11 @@ EditorWindow::PresentationProgress EditorWindow::pollDeferredPresentation() {
       recordCompletedDocumentFrame(frame);
     };
 #ifdef __EMSCRIPTEN__
-    const auto admission =
-        presentationSubmissions_.observe(completed, now, std::nullopt, onCompleted);
+    const auto admission = presentationSubmissions_.observe(
+        completed, now, std::nullopt, onCompleted, presentationSubmissionLimit());
 #else
-    const auto admission =
-        presentationSubmissions_.observe(completed, now, device.lastProgress(), onCompleted);
+    const auto admission = presentationSubmissions_.observe(
+        completed, now, device.lastProgress(), onCompleted, presentationSubmissionLimit());
 #endif
     if (wgpuState_->framebufferGeodeDevice->isDeviceLost()) {
       observePresentationDeviceLoss(device);

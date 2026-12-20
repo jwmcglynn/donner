@@ -63,6 +63,7 @@ public:
   bool isDeviceLost() const override;
   RcString deviceLostReason() const override;
   uint64_t completedSerial() const override;
+  bool requestCompletionProgress() override;
   bool beginPublishingState() override;
   void flushDeferredCalls() override;
   uint32_t maxTextureDimension2D() const override;

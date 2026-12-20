@@ -33,8 +33,10 @@ const kPointerMatchTolerance = 1e-6;
 
 /**
  * @typedef {{ inputRepresented: boolean, mouseDown: boolean, completedSerial: number,
- *   completedAtMs: number, pointerX: number, pointerY: number,
- *   viewportZoom: number }} DragPresentation
+ *   completedAtMs: number, pointerX: number, pointerY: number, viewportZoom: number,
+ *   framesInFlight: number, oldestSerial: number, frameId: number, captureId: number,
+ *   producerGeneration: number, admissionSequence: number, currentProducer: boolean,
+ *   inputSealedAtMs: number, documentGeneration: number, frameVersion: number }} DragPresentation
  *   The editor's completed-frame presentation statistics, as far as a drag reads them.
  * @typedef {{ frame: number, atMs: number, pointerX?: number, pointerY?: number,
  *   selectedCount?: number, dragging?: boolean, workerMs?: number, completedResults?: number,
@@ -51,12 +53,15 @@ const kPointerMatchTolerance = 1e-6;
 /**
  * Press, drag and release in the page, sampling the editor's frame statistics.
  * @param {{ start: { x: number, y: number }, direction: number,
- *   releaseFrameTimeoutMs: number, presentationSamplePollMs: number }} options Where the drag
+ *   releaseFrameTimeoutMs: number, presentationSamplePollMs: number,
+ *   historicalBaseline?: boolean }} options Where the drag
  *   starts, the signed fraction of its
  *   120 by 72 pixel travel, and `kReleaseFrameTimeoutMs`.
  * @returns {Promise<DragStream>}
  */
-export async function streamDragInputs({ start, direction, releaseFrameTimeoutMs, presentationSamplePollMs }) {
+export async function streamDragInputs({
+  start, direction, releaseFrameTimeoutMs, presentationSamplePollMs, historicalBaseline = false,
+}) {
   const state = window;
   const canvas = document.querySelector("canvas#canvas");
   const dispatch = (type, x, y, buttons) => {
@@ -147,6 +152,9 @@ export async function streamDragInputs({ start, direction, releaseFrameTimeoutMs
       setTimeout(move, 16);
     });
   } finally {
+    // A frame sealed before mouseup can be missing from the latest completed snapshot.
+    // Require both a new admission and input sealed after dispatch on the page clock.
+    const lastCompleted = state.__donnerPresentationQueueStats?.admissionSequence;
     releasedAtMs = performance.now();
     dispatch("mouseup", end.x, end.y, 0);
     if (state.__donnerPresentationQueueStats) {
@@ -157,6 +165,11 @@ export async function streamDragInputs({ start, direction, releaseFrameTimeoutMs
           const viewport = state.__donnerViewportStats;
           if (
             frame?.inputRepresented && !frame.mouseDown && frame.pointerX === end.x
+            && (historicalBaseline || (
+              frame.currentProducer === true && Number.isSafeInteger(lastCompleted)
+              && frame.admissionSequence > lastCompleted && frame.completedAtMs >= releasedAtMs
+              && Number.isFinite(frame.inputSealedAtMs) && frame.inputSealedAtMs >= releasedAtMs
+            ))
             && frame.pointerY === end.y && frame.completedAtMs <= deadline && viewport
             && Math.abs(frame.viewportZoom - viewport.zoom) < 0.001
           ) {
@@ -330,6 +343,93 @@ export function physicallyHeldDragPositionCount(stream, completedFrames) {
 }
 
 const kZoomMatchTolerance = 1e-4;
+
+/**
+ * Whether all admitted presentations and the worker result accepted for display have retired.
+ * A queue can empty between adoption and the first submission carrying that result. Overview
+ * infill changes coverage but retains the active capture. Match the actual active frame that an
+ * accepted worker result requires, without crediting infill as a displayed worker capture.
+ * @param {{ presentation?: DragPresentation, worker?: { acceptedForPresentation?: boolean,
+ *   activeCaptureId?: number, presentationAdmissionSequence?: number,
+ *   presentationProducerGeneration?: number, documentGeneration?: number, frameVersion?: number,
+ *   captureId?: number } }} current Same-turn queue and worker samples.
+ * @returns {boolean}
+ */
+export function presentationWorkComplete(current) {
+  const frame = current.presentation;
+  if (!frame || frame.framesInFlight !== 0 || frame.oldestSerial !== 0) return false;
+  const worker = current.worker;
+  if (worker?.acceptedForPresentation !== true) return true;
+  return Number.isSafeInteger(worker.activeCaptureId) && worker.activeCaptureId > 0
+    && frame.currentProducer === true && frame.producerGeneration === worker.presentationProducerGeneration
+    && frame.admissionSequence > worker.presentationAdmissionSequence
+    && frame.documentGeneration === worker.documentGeneration
+    && frame.frameVersion === worker.frameVersion && frame.captureId === worker.activeCaptureId;
+}
+
+/**
+ * Whether editor work is idle and, when input is owed, the latest completed full frame represents
+ * it. A newer current producer may replace the obligated capture, but only a represented frame at
+ * or after the window-owned admission boundary can satisfy it.
+ * @param {{ interaction?: { pendingClick?: boolean, workerBusy?: boolean,
+ *   renderRequestPending?: boolean, viewportSettlePending?: boolean, dragging?: boolean,
+ *   pointerX?: number, pointerY?: number }, presentation?: DragPresentation }} current Snapshot.
+ * @param {DragPresentation | null | undefined} obligation Paired input frame already observed, or
+ * no obligation for non-interactive idle.
+ * @returns {boolean}
+ */
+export function representedPresentationIdle(current, obligation) {
+  const interaction = current?.interaction;
+  if (!interaction || interaction.pendingClick !== false || interaction.workerBusy !== false
+      || interaction.renderRequestPending !== false
+      || interaction.viewportSettlePending !== false) {
+    return false;
+  }
+  if (!obligation) return true;
+  const point = { x: obligation.pointerX, y: obligation.pointerY };
+  const completion = current?.presentation;
+  if (!completion || !presentationWorkComplete(current)
+      || completion.currentProducer !== true || completion.inputRepresented !== true
+      || completion.mouseDown !== false || interaction.dragging !== false
+      || !matchesDispatchedPoint(point, completion)
+      || !matchesDispatchedPoint(point, interaction)
+      || !Number.isFinite(completion.viewportZoom) || !Number.isFinite(obligation.viewportZoom)
+      || Math.abs(completion.viewportZoom - obligation.viewportZoom) > kZoomMatchTolerance
+      || completion.admissionSequence < obligation.admissionSequence
+      || completion.documentGeneration !== obligation.documentGeneration
+      || completion.frameVersion < obligation.frameVersion) {
+    return false;
+  }
+  for (const frame of [completion, obligation]) {
+    if (![frame.admissionSequence, frame.documentGeneration, frame.frameVersion,
+      frame.producerGeneration, frame.frameId, frame.captureId].every(Number.isSafeInteger)) {
+      return false;
+    }
+  }
+  if (completion.producerGeneration === obligation.producerGeneration) {
+    return completion.frameId >= obligation.frameId && completion.captureId >= obligation.captureId;
+  }
+  return true;
+}
+
+/**
+ * Return the legacy zoom observation for a diagnostic comparison with an earlier bundle.
+ * This samples the frame loop. It cannot establish that the GPU presented the zoom.
+ * @param {{viewport?: {zoom?: number}, frameLoop?: {renderedFrames?: number}}} prior
+ * @param {{viewport?: {zoom?: number}, frameLoop?: {renderedFrames?: number,
+ *   lastFrameAtMs?: number}, input?: {atMs?: number}}} current
+ */
+export function observedZoomFrameMs(prior, current) {
+  const zoom = current?.viewport?.zoom;
+  const at = current?.input?.atMs;
+  const frame = current?.frameLoop?.lastFrameAtMs;
+  if (!Number.isFinite(zoom) || zoom === prior?.viewport?.zoom
+    || (current?.frameLoop?.renderedFrames ?? 0) <= (prior?.frameLoop?.renderedFrames ?? 0)
+    || !Number.isFinite(at) || !Number.isFinite(frame) || frame < at) {
+    return undefined;
+  }
+  return frame - at;
+}
 
 /**
  * Whether a zoom step has been applied and presented without comparing unrelated thread clocks

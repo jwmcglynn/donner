@@ -195,6 +195,12 @@ public:
   /// Clock the completion-progress interval is measured on.
   using ProgressClock = std::chrono::steady_clock;
 
+  /// Whether both logical devices have the same live browser backend identity.
+  /// @param other Logical device used by the owner of the queue under test.
+  [[nodiscard]] bool sharesBrowserDeviceForTesting(const BrowserDevice& other) const {
+    return sharedDeviceIdentity_ != nullptr && sharedDeviceIdentity_ == other.sharedDeviceIdentity_;
+  }
+
   /// Replaces the clock the completion-progress interval is measured on, so a test can step time.
   /// @param now Returns the current time; must stay valid for the device's life.
   void setProgressClockForTesting(ProgressClock::time_point (*now)()) { progressClock_ = now; }
@@ -233,6 +239,7 @@ protected:
                         const Origin2d& destinationOrigin) override;
   Status onSubmit(uint64_t submissionSerial,
                   std::span<const SubmittedCommandBuffer> commandBuffers) override;
+  void onPollBackend() override;
 
   /// Replays one command buffer of a submission through the bridge, leaving it finished and
   /// unsubmitted unless it ends the submission.
@@ -313,14 +320,18 @@ private:
   bool queryDeviceLost() const;
 
   /**
-   * The most recent submission the browser has reported finished, read the same way.
-   *
-   * A browser can hold a completion until another queue operation, which only the browser call
-   * requests. While submitted work is still unfinished, that call is therefore still made, at most
-   * once per \ref kCompletionProgressInterval; in between, and whenever nothing is pending, the
-   * published serial answers.
+   * The most recent submission the browser has reported finished. A published device reads the
+   * atomic proof without requesting progress; an explicit wait may request a bounded progress kick.
+   * @param requestProgress Whether this is an explicit wait allowed to cross to the owner.
    */
-  uint64_t queryCompletedSerial() const;
+  uint64_t queryCompletedSerial(bool requestProgress = false) const;
+
+  /// Claims one completion-progress interval. @param previous Receives the old tick value.
+  /// @param claimed Receives the new tick value when claimed.
+  bool claimCompletionProgress(ProgressClock::rep& previous, ProgressClock::rep& claimed) const;
+
+  /// Requests a progress kick without synchronously crossing to another thread.
+  void requestCompletionProgressWithoutBlocking() const;
 
   /**
    * Fails closed unless this device can still be used from here: not lost, and called from the

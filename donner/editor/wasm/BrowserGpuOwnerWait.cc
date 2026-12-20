@@ -13,9 +13,11 @@
 #include <limits>
 
 #include "donner/base/FatalAbort.h"
+#include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/browser/BrowserDevice.h"
 #include "donner/gpu/browser/BrowserGpuOwner.h"
+#include "donner/gpu/browser/EmscriptenBrowserBridge.h"
 
 extern "C" int __real_emscripten_futex_wait(volatile void* address, uint32_t value,
                                             double maximumWaitMs);
@@ -151,8 +153,112 @@ struct OwnerDispatchProbe {
   uint32_t count = 0;
 };
 
+struct OwnerCompletionProgressProbe {
+  std::shared_ptr<donner::gpu::browser::BrowserDevice> device;
+  std::atomic<bool> running{true};
+  std::atomic<bool> clientReturned{false};
+  std::atomic<std::uint32_t> synchronousDispatches{0};
+  std::atomic<std::uint32_t> progressRequests{0};
+  std::uint64_t deviceId = 0;
+  std::uint64_t submitted = 0;
+  std::atomic<std::uint64_t> completed{0};
+  std::size_t pendingBefore = 0;
+  std::atomic<std::size_t> pendingAfter{0};
+  std::atomic<std::size_t> pendingForSubmission{0};
+};
+
 std::atomic<uint32_t> gDispatchProbeCompleted{0};
 std::atomic<bool> gDispatchProbeRunning{false};
+std::shared_ptr<OwnerCompletionProgressProbe> gCompletionProgressProbe;
+donner::gpu::Texture gCompletionProgressProbeTexture;
+
+bool HasControlledSubmissionPending(const OwnerCompletionProgressProbe& probe) {
+  return probe.submitted > probe.completed.load(std::memory_order_acquire) &&
+         probe.pendingAfter.load(std::memory_order_acquire) > probe.pendingBefore &&
+         probe.pendingForSubmission.load(std::memory_order_acquire) > 0;
+}
+
+std::shared_ptr<donner::gpu::browser::BrowserDevice> CreateCompletionProgressProbeDevice(
+    const donner::gpu::browser::BrowserDevice& ownerDevice) {
+  auto request = donner::gpu::browser::BrowserDeviceRequest::Begin(
+      std::make_unique<donner::gpu::browser::EmscriptenBrowserBridge>());
+  if (request.state() != donner::gpu::browser::BrowserDeviceRequestState::Ready) {
+    return nullptr;
+  }
+  auto taken = std::move(request).take();
+  if (taken.hasError()) {
+    return nullptr;
+  }
+  auto device = std::shared_ptr<donner::gpu::browser::BrowserDevice>(std::move(taken).result());
+  if (!device->sharesBrowserDeviceForTesting(ownerDevice)) {
+    return nullptr;
+  }
+  return device;
+}
+
+bool CanStartCompletionProgressProbe(
+    const std::shared_ptr<donner::gpu::browser::BrowserDevice>& ownerDevice,
+    bool requireRequestSlotIdle) {
+  return ownerDevice != nullptr &&
+         (gCompletionProgressProbe == nullptr ||
+          !gCompletionProgressProbe->running.load(std::memory_order_acquire)) &&
+         (!requireRequestSlotIdle ||
+          !donner::gpu::browser::BrowserGpuOwnerCompletionProgressPendingForTesting());
+}
+
+bool SubmitCompletionProgressProbeWork(OwnerCompletionProgressProbe& probe) {
+  auto texture = probe.device->createTexture(
+      donner::gpu::TextureDescriptor{"completionProgressProbe",
+                                     {1, 1},
+                                     donner::gpu::TextureFormat::RGBA8Unorm,
+                                     donner::gpu::TextureUsage::RenderAttachment});
+  if (texture.hasError()) {
+    return false;
+  }
+  donner::gpu::Texture textureHandle = std::move(texture).result();
+  auto view = probe.device->createTextureView(
+      textureHandle, donner::gpu::TextureViewDescriptor{"completionProgressProbe"});
+  if (view.hasError()) {
+    return false;
+  }
+  donner::gpu::TextureView viewHandle = std::move(view).result();
+  auto encoder = probe.device->createCommandEncoder();
+  if (encoder.hasError()) {
+    return false;
+  }
+  donner::gpu::RenderPassDescriptor passDescriptor;
+  passDescriptor.colorAttachments.push_back(
+      donner::gpu::RenderPassColorAttachment{donner::gpu::TextureViewRef(viewHandle),
+                                             donner::gpu::LoadOp::Clear,
+                                             donner::gpu::StoreOp::Store,
+                                             {0.0, 0.0, 0.0, 1.0}});
+  auto pass = encoder.result()->beginRenderPass(passDescriptor);
+  if (pass.hasError() || pass.result()->end().hasError()) {
+    return false;
+  }
+  auto commands = encoder.result()->finish();
+  if (commands.hasError()) {
+    return false;
+  }
+  auto submitted = probe.device->submit(std::move(commands).result());
+  if (submitted.hasError()) {
+    return false;
+  }
+  probe.submitted = submitted.result();
+  if (probe.device->destroyTextureView(std::move(viewHandle)).hasError()) {
+    return false;
+  }
+  probe.pendingAfter.store(probe.device->pendingDestroyCountForTesting(),
+                           std::memory_order_release);
+  probe.pendingForSubmission.store(
+      probe.device->pendingDestroyCountForSerialForTesting(probe.submitted),
+      std::memory_order_release);
+  const bool pending = HasControlledSubmissionPending(probe);
+  if (pending) {
+    gCompletionProgressProbeTexture = std::move(textureHandle);
+  }
+  return pending;
+}
 
 void* RunOwnerDispatchProbeProducer(void* context) {
   std::unique_ptr<OwnerDispatchProbe> run(static_cast<OwnerDispatchProbe*>(context));
@@ -167,6 +273,25 @@ void* RunOwnerDispatchProbeProducer(void* context) {
   // Release the device before reporting the run finished.
   run.reset();
   gDispatchProbeRunning.store(false, std::memory_order_release);
+  return nullptr;
+}
+
+void* RunOwnerCompletionProgressProbeProducer(void* context) {
+  std::unique_ptr<std::shared_ptr<OwnerCompletionProgressProbe>> run(
+      static_cast<std::shared_ptr<OwnerCompletionProgressProbe>*>(context));
+  const std::shared_ptr<OwnerCompletionProgressProbe> probe = *run;
+  if (donner::gpu::browser::IsBrowserGpuOwnerThread()) {
+    donner::FatalAbort("owner-completion-progress-probe.producer-is-owner");
+  }
+  const auto before = donner::gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
+  probe->device->pollCompletionOnce();
+  const auto after = donner::gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
+  probe->synchronousDispatches.store(
+      after.requestedByCallingThread - before.requestedByCallingThread, std::memory_order_release);
+  probe->progressRequests.store(after.progressByCallingThread - before.progressByCallingThread,
+                                std::memory_order_release);
+  probe->clientReturned.store(true, std::memory_order_release);
+  probe->running.store(false, std::memory_order_release);
   return nullptr;
 }
 
@@ -203,6 +328,98 @@ bool StartGpuOwnerDispatchProbeForTesting(
 OwnerDispatchProbeProgress ReadGpuOwnerDispatchProbeForTesting() {
   const bool running = gDispatchProbeRunning.load(std::memory_order_acquire);
   return {gDispatchProbeCompleted.load(std::memory_order_acquire), running};
+}
+
+bool StartGpuOwnerCompletionProgressProbeForTesting(
+    const std::shared_ptr<gpu::browser::BrowserDevice>& ownerDevice, bool submitPendingWork) {
+  if (!CanStartCompletionProgressProbe(ownerDevice, submitPendingWork)) {
+    return false;
+  }
+  gCompletionProgressProbeTexture = {};
+  gCompletionProgressProbe.reset();
+  const auto device = CreateCompletionProgressProbeDevice(*ownerDevice);
+  if (!device) {
+    return false;
+  }
+  auto probe = std::make_shared<OwnerCompletionProgressProbe>();
+  probe->device = device;
+  probe->deviceId = device->deviceId();
+  probe->completed.store(device->completedSerial(), std::memory_order_release);
+  probe->submitted = device->lastSubmittedSerial();
+  probe->pendingBefore = device->pendingDestroyCountForTesting();
+  if (submitPendingWork && probe->pendingBefore != 0) {
+    return false;
+  }
+  probe->pendingAfter.store(probe->pendingBefore, std::memory_order_release);
+  if (submitPendingWork && !SubmitCompletionProgressProbeWork(*probe)) {
+    return false;
+  }
+  if (!submitPendingWork && probe->completed.load(std::memory_order_acquire) < probe->submitted) {
+    return false;
+  }
+  gCompletionProgressProbe = probe;
+  auto run = std::make_unique<std::shared_ptr<OwnerCompletionProgressProbe>>(probe);
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+  pthread_t producer;
+  const int created =
+      pthread_create(&producer, &attributes, RunOwnerCompletionProgressProbeProducer, run.get());
+  pthread_attr_destroy(&attributes);
+  if (created != 0) {
+    gCompletionProgressProbeTexture = {};
+    gCompletionProgressProbe.reset();
+    return false;
+  }
+  run.release();
+  return true;
+}
+
+OwnerCompletionProgressProbeResult ReadGpuOwnerCompletionProgressProbeForTesting() {
+  if (gCompletionProgressProbe == nullptr) {
+    return {};
+  }
+  return {
+      .running = gCompletionProgressProbe->running.load(std::memory_order_acquire),
+      .clientReturned = gCompletionProgressProbe->clientReturned.load(std::memory_order_acquire),
+      .deviceId = gCompletionProgressProbe->deviceId,
+      .submitted = gCompletionProgressProbe->submitted,
+      .completed = gCompletionProgressProbe->completed.load(std::memory_order_acquire),
+      .pendingBefore = gCompletionProgressProbe->pendingBefore,
+      .pendingAfter = gCompletionProgressProbe->pendingAfter.load(std::memory_order_acquire),
+      .pendingForSubmission =
+          gCompletionProgressProbe->pendingForSubmission.load(std::memory_order_acquire),
+      .synchronousDispatches =
+          gCompletionProgressProbe->synchronousDispatches.load(std::memory_order_acquire),
+      .progressRequests =
+          gCompletionProgressProbe->progressRequests.load(std::memory_order_acquire),
+  };
+}
+
+bool PollGpuOwnerCompletionProgressProbeForTesting() {
+  if (gCompletionProgressProbe == nullptr ||
+      gCompletionProgressProbe->running.load(std::memory_order_acquire)) {
+    return false;
+  }
+  gCompletionProgressProbe->device->poll();
+  gCompletionProgressProbe->completed.store(gCompletionProgressProbe->device->completedSerial(),
+                                            std::memory_order_release);
+  gCompletionProgressProbe->pendingAfter.store(
+      gCompletionProgressProbe->device->pendingDestroyCountForTesting(), std::memory_order_release);
+  gCompletionProgressProbe->pendingForSubmission.store(
+      gCompletionProgressProbe->device->pendingDestroyCountForSerialForTesting(
+          gCompletionProgressProbe->submitted),
+      std::memory_order_release);
+  return true;
+}
+
+void ClearGpuOwnerCompletionProgressProbeForTesting() {
+  if (gCompletionProgressProbe != nullptr &&
+      gCompletionProgressProbe->running.load(std::memory_order_acquire)) {
+    return;
+  }
+  gCompletionProgressProbeTexture = {};
+  gCompletionProgressProbe.reset();
 }
 
 OwnerWaitProbeResult ExerciseGpuOwnerLibcWaitForTesting(

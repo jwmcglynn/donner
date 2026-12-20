@@ -3,11 +3,53 @@
 /// Inline callback budget and pulse renewal state machine for the browser GPU owner.
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 
 #include "donner/gpu/browser/BrowserGpuTaskQueue.h"
 
 namespace donner::gpu::browser {
+
+/**
+ * One pending, non-owning completion request for the shared browser queue. The browser checks
+ * liveness and outstanding work on the supplied logical device. A second device must retry
+ * instead of overwriting the first request with a handle that may already have gone idle.
+ */
+class BrowserGpuCompletionRequest {
+public:
+  /**
+   * Posts a notification if the slot is free, or shares an existing request for the same device.
+   *
+   * @param logicalDevice Nonzero browser logical-device identifier.
+   * @param notify Posts the owner callback. Returning false guarantees no callback was posted.
+   * @return True when this device has a pending or already delivered request.
+   */
+  template <typename Notify>
+  [[nodiscard]] bool request(std::uint32_t logicalDevice, Notify&& notify) {
+    if (logicalDevice == 0) {
+      return false;
+    }
+    std::uint32_t expected = 0;
+    if (!device_.compare_exchange_strong(expected, logicalDevice, std::memory_order_acq_rel)) {
+      return expected == logicalDevice;
+    }
+    if (notify()) {
+      return true;
+    }
+    device_.store(0, std::memory_order_release);
+    return false;
+  }
+
+  /// Claims the pending device on the owner or returns zero when there is no work.
+  [[nodiscard]] std::uint32_t take() { return device_.exchange(0, std::memory_order_acq_rel); }
+
+  /// Whether a notification is posted or waiting in the owner queue.
+  [[nodiscard]] bool pending() const { return device_.load(std::memory_order_acquire) != 0; }
+
+private:
+  std::atomic<std::uint32_t> device_{0};
+};
 
 /**
  * Owner-thread dispatch queue enforcing the inline callback budget and pulse renewal.

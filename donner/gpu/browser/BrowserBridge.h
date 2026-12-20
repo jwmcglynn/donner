@@ -328,6 +328,17 @@ public:
   virtual uint64_t completedSerial() const = 0;
 
   /**
+   * Requests progress delivering pending completion callbacks without waiting for an answer.
+   *
+   * A bridge that crosses threads posts a coalesced owner-local pulse and returns without waiting:
+   * passive completion reads must not turn resource retirement into a synchronous GPU-owner round
+   * trip. An explicit wait still uses \ref completedSerial when it must prove progress.
+   *
+   * @return True when the request ran owner-locally or was posted for owner-local execution.
+   */
+  virtual bool requestCompletionProgress() { return false; }
+
+  /**
    * Asks the browser side to publish this logical device's liveness and completed serial into
    * \ref publishedState from now on, and to store their current values before returning.
    * Called once the request is Ready, on the thread that owns the device.

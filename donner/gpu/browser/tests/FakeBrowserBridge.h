@@ -224,6 +224,8 @@ public:
   /// sets \ref completed or \ref lost directly leaves this off; one that turns it on changes them
   /// through \ref completeThrough and \ref reportLoss, which publish as the browser side does.
   bool publishes = false;
+  /// Whether a nonblocking completion-progress request can run on this caller.
+  bool acceptsCompletionProgressRequest = true;
 
   /// Reads that change no browser state. Each is one synchronous browser call, as an accepted call
   /// in \ref calls is, but they are counted rather than recorded line by line.
@@ -374,6 +376,14 @@ public:
   uint64_t completedSerial() const override {
     ++queries->completedSerial;
     return completed;
+  }
+
+  bool requestCompletionProgress() override {
+    if (!acceptsCompletionProgressRequest) {
+      return false;
+    }
+    ++queries->completedSerial;
+    return true;
   }
 
   uint32_t maxTextureDimension2D() const override {
