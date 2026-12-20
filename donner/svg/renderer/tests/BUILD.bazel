@@ -88,6 +88,21 @@ donner_cc_test(
     ],
 )
 
+# Keep the pixel oracle in Donner so the standalone rasterizer has no editor dependency.
+[
+    donner_cc_test(
+        name = "polygon_coverage_%s_tests" % mode,
+        srcs = ["PolygonCoverage_tests.cc"],
+        deps = [
+            "//donner/editor/tests:bitmap_golden_compare",
+            "//donner/svg/renderer:renderer_image",
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
+        ],
+    )
+    for mode in ["native", "scalar"]
+]
+
 donner_cc_test(
     name = "pixel_format_utils_tests",
     srcs = ["PixelFormatUtils_tests.cc"],

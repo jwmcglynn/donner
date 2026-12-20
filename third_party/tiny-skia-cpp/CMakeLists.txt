@@ -45,6 +45,7 @@ set(TINY_SKIA_SOURCES
   src/tiny_skia/scan/Hairline.cpp
   src/tiny_skia/scan/HairlineAa.cpp
   src/tiny_skia/scan/Path.cpp
+  src/tiny_skia/scan/LinearPathAa.cpp
   src/tiny_skia/scan/PathAa.cpp
   src/tiny_skia/scan/Scan.cpp
 

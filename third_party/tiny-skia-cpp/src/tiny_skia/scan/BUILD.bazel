@@ -7,6 +7,7 @@ tiny_skia_cc_library(
     srcs = [
         "Hairline.cpp",
         "HairlineAa.cpp",
+        "LinearPathAa.cpp",
         "Path.cpp",
         "PathAa.cpp",
         "Scan.cpp",
@@ -14,6 +15,7 @@ tiny_skia_cc_library(
     hdrs = [
         "Hairline.h",
         "HairlineAa.h",
+        "LinearPathAa.h",
         "Path.h",
         "PathAa.h",
         "Scan.h",

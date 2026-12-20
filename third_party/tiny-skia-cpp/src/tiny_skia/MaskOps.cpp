@@ -21,7 +21,8 @@ namespace {
 // 1 byte per pixel.  Wrapping the mask buffer directly would cause a buffer overflow.
 void fillMaskRegion(const Path& path, FillRule fillRule, bool antiAlias,
                     const ScreenIntRect& clipRect, std::uint8_t* maskData, std::size_t maskStride,
-                    std::uint32_t regionWidth, std::uint32_t regionHeight) {
+                    std::uint32_t regionWidth, std::uint32_t regionHeight,
+                    LinearPathBudget* polygonBudget) {
   // Create a temporary RGBA pixmap for the fill.
   auto tempPixmap = Pixmap::fromSize(regionWidth, regionHeight);
   if (!tempPixmap) {
@@ -36,7 +37,7 @@ void fillMaskRegion(const Path& path, FillRule fillRule, bool antiAlias,
   }
 
   if (antiAlias) {
-    scan::path_aa::fillPath(path, fillRule, clipRect, *blitter);
+    scan::path_aa::fillPath(path, fillRule, clipRect, *blitter, nullptr, false, polygonBudget);
   } else {
     scan::fillPath(path, fillRule, clipRect, *blitter);
   }
@@ -54,7 +55,8 @@ void fillMaskRegion(const Path& path, FillRule fillRule, bool antiAlias,
 
 }  // namespace
 
-void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform) {
+void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform,
+                    LinearPathBudget* polygonBudget) {
   if (transform.isIdentity()) {
     // Skip empty paths and horizontal/vertical lines.
     const auto pathBounds = path.bounds();
@@ -85,7 +87,7 @@ void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transfo
         }
 
         fillMaskRegion(pathCopy, fillRule, antiAlias, clipRect, subpix->data, subpix->realWidth,
-                       subpix->size.width(), subpix->size.height());
+                       subpix->size.width(), subpix->size.height(), polygonBudget);
 
         const auto tsBack =
             Transform::fromTranslate(static_cast<float>(tile->x()), static_cast<float>(tile->y()));
@@ -97,23 +99,25 @@ void Mask::fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transfo
       }
     } else {
       const auto clipRect = size_.toScreenIntRect(0, 0);
-      fillMaskRegion(path, fillRule, antiAlias, clipRect, data_.data(), width(), width(), height());
+      fillMaskRegion(path, fillRule, antiAlias, clipRect, data_.data(), width(), width(), height(),
+                     polygonBudget);
     }
   } else {
     auto transformed = path.transform(transform);
     if (!transformed.has_value()) {
       return;
     }
-    fillPath(*transformed, fillRule, antiAlias, Transform::identity());
+    fillPath(*transformed, fillRule, antiAlias, Transform::identity(), polygonBudget);
   }
 }
 
-void Mask::intersectPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform) {
+void Mask::intersectPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform,
+                         LinearPathBudget* polygonBudget) {
   auto submask = Mask::fromSize(width(), height());
   if (!submask.has_value()) {
     return;
   }
-  submask->fillPath(path, fillRule, antiAlias, transform);
+  submask->fillPath(path, fillRule, antiAlias, transform, polygonBudget);
 
   for (std::size_t i = 0; i < data_.size(); ++i) {
     data_[i] = premultiplyU8(data_[i], submask->data_[i]);

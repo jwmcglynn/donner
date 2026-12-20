@@ -1,5 +1,5 @@
 // Analytic Anti-Aliasing (AAA) path fill implementation.
-// Ported from Skia's SkScan_AAAPath.cpp for bit-exact coverage computation.
+// The curved-edge walker is based on Skia's SkScan_AAAPath.cpp.
 // Original copyright: Copyright 2016 The Android Open Source Project (BSD license).
 
 #include "tiny_skia/scan/PathAa.h"
@@ -19,6 +19,7 @@
 #include "tiny_skia/EdgeClipper.h"
 #include "tiny_skia/Math.h"
 #include "tiny_skia/PathGeometry.h"
+#include "tiny_skia/scan/LinearPathAa.h"
 #include "tiny_skia/scan/Path.h"
 
 namespace tiny_skia {
@@ -1367,7 +1368,7 @@ void aaaFillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clipR
 namespace scan::path_aa {
 
 void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Blitter& blitter,
-              const Rect* deviceAaClip) {
+              const Rect* deviceAaClip, bool strokeOutline, LinearPathBudget* polygonBudget) {
   const auto boundsOpt = path.bounds().roundOut();
   if (!boundsOpt) return;
 
@@ -1384,6 +1385,12 @@ void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Bl
                                              std::min(viewport.bottom(), deviceAaClip->bottom()))
                             : std::optional(viewport);
   if (!edgeClip || edgeClip->width() <= 0 || edgeClip->height() <= 0) return;
+
+  if (!strokeOutline &&
+      tryFillLinearPath(path, fillRule, *edgeClip, clipped->y(), clipped->bottom(), blitter,
+                        polygonBudget)) {
+    return;
+  }
 
   const auto pathContainedInClip = [&]() {
     const auto boundsScreen = boundsOpt->toScreenIntRect();
@@ -1405,7 +1412,10 @@ void fillPath(const Path& path, FillRule fillRule, const ScreenIntRect& clip, Bl
 void fillPathImpl(const Path& path, FillRule fillRule, const IntRect& bounds,
                   const ScreenIntRect& clipRect, std::int32_t startY, std::int32_t stopY,
                   std::int32_t /*shiftEdgesUp*/, bool pathContainedInClip, Blitter& blitter) {
-  // With AAA, we ignore shiftEdgesUp since we don't super-sample.
+  if (tryFillLinearPath(path, fillRule, clipRect.toRect(), startY, stopY, blitter)) {
+    return;
+  }
+  // Analytic coverage is independent of shiftEdgesUp.
   AdditiveBlitter additiveBlitter(
       blitter, static_cast<std::int32_t>(clipRect.x()), static_cast<std::int32_t>(clipRect.width()),
       static_cast<std::int32_t>(clipRect.y()), static_cast<std::int32_t>(clipRect.height()));

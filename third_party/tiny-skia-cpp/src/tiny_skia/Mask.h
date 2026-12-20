@@ -84,10 +84,12 @@ class Mask {
   [[nodiscard]] std::vector<std::uint8_t> release();
 
   /// Draws a filled path onto the mask (white=255 where filled).
-  void fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform);
+  void fillPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform,
+                LinearPathBudget* polygonBudget = nullptr);
 
   /// Intersects (AND) a path with the current mask contents.
-  void intersectPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform);
+  void intersectPath(const Path& path, FillRule fillRule, bool antiAlias, Transform transform,
+                     LinearPathBudget* polygonBudget = nullptr);
 
   /// Inverts all mask values (255 - x).
   void invert();

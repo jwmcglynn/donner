@@ -3,16 +3,19 @@
 
 #include <array>
 #include <cstdint>
+#include <ostream>
 #include <span>
 #include <vector>
 
 #include "tiny_skia/Geom.h"
 #include "tiny_skia/Path.h"
+#include "tiny_skia/PathBuilder.h"
 #include "tiny_skia/scan/Hairline.h"
 #include "tiny_skia/scan/HairlineAa.h"
-#include "tiny_skia/scan/Scan.h"
+#include "tiny_skia/scan/LinearPathAa.h"
 #include "tiny_skia/scan/Path.h"
 #include "tiny_skia/scan/PathAa.h"
+#include "tiny_skia/scan/Scan.h"
 #include "tiny_skia/tests/test_utils/GeomMatchers.h"
 #include "tiny_skia/tests/test_utils/ScanMatchers.h"
 
@@ -54,6 +57,10 @@ struct ScanPathAaSpan {
 
   bool operator==(const ScanPathAaSpan&) const = default;
 };
+
+void PrintTo(const ScanPathAaSpan& span, std::ostream* os) {
+  *os << "Span(x=" << span.x << ", y=" << span.y << ", width=" << span.width << ")";
+}
 
 class RecordingAntialiasBlitter final : public tiny_skia::Blitter {
  public:
@@ -465,4 +472,141 @@ TEST(ScanPathTest, StrokePathOutsideClipCullsWithoutSpans) {
   tiny_skia::scan::strokePath(path, tiny_skia::LineCap::Butt, clip, blitter);
 
   EXPECT_THAT(blitter.spans(), ::testing::IsEmpty());
+}
+
+TEST(ScanPathTest, PolygonWorkIsReservedBeforeCrossingsAndBeforePainting) {
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(1, 1);
+  builder.lineTo(7, 6);
+  builder.lineTo(3, 1);
+  builder.close();
+  const auto triangle = builder.finish();
+  ASSERT_THAT(triangle, ::testing::Optional(::testing::_));
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 8, 8);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
+  tiny_skia::LinearPathBudget frame;
+  frame.limitChecks(1);
+  const auto fill = [&](RecordingAntialiasBlitter& recorder) {
+    return tiny_skia::scan::path_aa::tryFillLinearPath(
+        *triangle, tiny_skia::FillRule::Winding, *clip, 0, 8, recorder, &frame);
+  };
+
+  RecordingAntialiasBlitter accepted;
+  EXPECT_THAT(fill(accepted), ::testing::IsTrue());
+  EXPECT_THAT(frame.checks(), ::testing::Eq(1u));
+  EXPECT_THAT(accepted.spans().size() + accepted.antiSpans().size(), ::testing::Gt(0u));
+
+  RecordingAntialiasBlitter declined;
+  EXPECT_THAT(fill(declined), ::testing::IsFalse());
+  EXPECT_THAT(frame.checks(), ::testing::Eq(1u));
+  EXPECT_THAT(frame.declined(), ::testing::Eq(1u));
+  EXPECT_THAT(declined.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(declined.antiSpans(), ::testing::IsEmpty());
+
+  // A declined frame must stay on the old converter even for a zero-pair rectangle.
+  const auto rectangle = tiny_skia::Path::fromRect(*clip);
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(
+                  rectangle, tiny_skia::FillRule::Winding, *clip, 0, 8, declined, &frame),
+              ::testing::IsFalse());
+  EXPECT_THAT(frame.declined(), ::testing::Eq(2u));
+  EXPECT_THAT(declined.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(declined.antiSpans(), ::testing::IsEmpty());
+  frame.reset();
+  ASSERT_THAT(frame.reserveRows(tiny_skia::LinearPathBudget::kMaxRowWork), ::testing::IsTrue());
+  EXPECT_THAT(fill(declined), ::testing::IsFalse());
+  EXPECT_THAT(frame.checks(), ::testing::Eq(1u));
+  EXPECT_THAT(declined.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(declined.antiSpans(), ::testing::IsEmpty());
+}
+
+TEST(ScanPathTest, WideSparsePolygonChargesRowsBeforeAnyBlit) {
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(0.25f, 0);
+  builder.lineTo(3071.75f, 1024);
+  builder.lineTo(0.25f, 2048);
+  builder.close();
+  const auto path = builder.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
+  RecordingAntialiasBlitter recorder;
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 2048, recorder),
+              ::testing::IsFalse());
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
+
+  // Only the clipped width needs storage and a coverage pass.
+  const auto narrow = tiny_skia::Rect::fromXYWH(0, 0, 8, 2048);
+  ASSERT_THAT(narrow, ::testing::Optional(::testing::_));
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *narrow, 0, 2048, recorder),
+              ::testing::IsTrue());
+  EXPECT_THAT(recorder.spans(), ::testing::Not(::testing::IsEmpty()));
+}
+
+TEST(ScanPathTest, TallVerticalInteriorRemainsBatched) {
+  tiny_skia::PathBuilder builder;
+  builder.moveTo(1, 0.25f);
+  builder.lineTo(3071, 0.25f);
+  builder.lineTo(3071, 2047.75f);
+  builder.lineTo(1, 2047.75f);
+  builder.close();
+  const auto path = builder.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 3072, 2048);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
+  RecordingAntialiasBlitter recorder;
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 2048, recorder),
+              ::testing::IsTrue());
+  EXPECT_THAT(recorder.spans(), ::testing::Not(::testing::IsEmpty()));
+  EXPECT_THAT(recorder.antiSpans(), ::testing::Not(::testing::IsEmpty()));
+}
+
+TEST(ScanPathTest, SeparatedBandsChargeBoundarySortingBeforeAnyBlit) {
+  // No crossing events, but every strip still sorts all the active boundaries.
+  tiny_skia::PathBuilder builder;
+  for (int i = 0; i < 1024; ++i) {
+    const float x = static_cast<float>(2 * i);
+    builder.moveTo(x, 0);
+    builder.lineTo(x + 1, 0);
+    builder.lineTo(x + 1, 768);
+    builder.lineTo(x, 768);
+    builder.close();
+  }
+  const auto path = builder.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 2048, 768);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
+  RecordingAntialiasBlitter recorder;
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 768, recorder),
+              ::testing::IsFalse());
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
+}
+
+TEST(ScanPathTest, TallDensePolygonFallsBackBeforeAnyBlit) {
+  // The vertical edge visits alone exceed the analytical converter's work bound. No work
+  // proportional to height times a fixed number of subrows may run before declining the path.
+  tiny_skia::PathBuilder builder;
+  for (int i = 0; i < 512; ++i) {
+    const float x = static_cast<float>(i) / 512.0f;
+    builder.moveTo(x, 0);
+    builder.lineTo(x + 0.125f, 32760);
+    builder.lineTo(x + 2.0f, 32760);
+    builder.lineTo(x + 1.875f, 0);
+    builder.close();
+  }
+  const auto path = builder.finish();
+  ASSERT_THAT(path, ::testing::Optional(::testing::_));
+  const auto clip = tiny_skia::Rect::fromXYWH(0, 0, 4, 32760);
+  ASSERT_THAT(clip, ::testing::Optional(::testing::_));
+  RecordingAntialiasBlitter recorder;
+  EXPECT_THAT(tiny_skia::scan::path_aa::tryFillLinearPath(*path, tiny_skia::FillRule::Winding,
+                                                          *clip, 0, 32760, recorder),
+              ::testing::IsFalse());
+  EXPECT_THAT(recorder.spans(), ::testing::IsEmpty());
+  EXPECT_THAT(recorder.antiSpans(), ::testing::IsEmpty());
 }

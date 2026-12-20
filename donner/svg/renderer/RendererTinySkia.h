@@ -16,6 +16,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/RendererOptions.h"
 #include "donner/svg/renderer/RetainedSpans.h"
+#include "tiny_skia/LinearPathBudget.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Paint.h"
 #include "tiny_skia/Pixmap.h"
@@ -296,6 +297,14 @@ public:
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;
+
+  /// Reduce the polygon intersection allowance for boundary tests.
+  void setPolygonIntersectionLimitForTesting(std::size_t maximum) {
+    polygonBudget_->limitChecks(maximum);
+  }
+
+  /// Returns the polygon work shared by fills, masks and offscreen instances in this frame.
+  const tiny_skia::LinearPathBudget& polygonBudgetForTesting() const { return *polygonBudget_; }
 
   /// Reduce generated-dash work for a boundary test.
   void setDashWorkBudgetForTesting(std::size_t maximumWorkUnits);
@@ -699,6 +708,8 @@ private:
   bool failNextLocalFilterRasterAllocationForTesting_ = false;
   std::size_t frameResourceScopeDepth_ = 0;
   std::shared_ptr<DashedPathWorkBudget> dashedPathWorkBudget_;
+  std::shared_ptr<tiny_skia::LinearPathBudget> polygonBudget_ =
+      std::make_shared<tiny_skia::LinearPathBudget>();
   /// Most outline points one stroke expansion may emit; a stroke past it rejects the draw budget.
   std::size_t strokeOutputPointLimit_ = Path::kMaximumStrokeOutputPoints;
   std::optional<PatternPaintState> patternFillPaint_;

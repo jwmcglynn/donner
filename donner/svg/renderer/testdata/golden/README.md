@@ -1769,6 +1769,33 @@ CSS Values and Units Level 4:
   presentation attributes, so the `<rect line-height="50">` attribute is ignored while CSS
   `line-height` applies.
 
+## Polygon coverage at text markers
+
+`donner-marker-text-coverage.png` is a 500 × 500 TinySkia simple-text regression
+image for `painting/marker/with-a-text-child.svg`. Its SHA-256 is
+`5ae503d2088e3029f1a70b61e61dd3e0d4b641b873ce2419eba41e5c9fb7b606`.
+The upstream SVG and PNG remain unchanged. The default 0.02 threshold and 100-pixel
+limit apply. The two CPU text configurations differ from this image by 0 and 6
+pixels. The previous Geode exclusion remains separate.
+
+The upstream PNG samples each pixel on a 4 × 4 grid. With geometric area coverage
+the two CPU configurations differ from it by 128 and 126 pixels. Of these, 93
+in each fall on the five capital T glyphs. Noto Sans Regular defines the T in
+a 1,000-unit em as a bar spanning x = 10 to 545 and y = 635 to 714 above the
+baseline, plus a stem spanning x = 233 to 323 and y = 0 to 635. Each marker
+has a 20-pixel em and baseline offset (−17.5, 5) from its vertex. Intersect
+both rectangles with each pixel square, sum the two areas and multiply by 255.
+The stem of the top marker covers 84% and 96% of columns 237 and 238. The
+corresponding alpha values at y = 32 are 214 and 245. The upstream image gives
+192 and 255.
+
+For a direct comparison, exclude the leftmost marker-clip column and pixels
+which overlap green artwork in either image. Of the 216 remaining ink pixels,
+the simple tier matches every rounded alpha, the full tier differs by at most
+one step and the upstream reference by up to 22. The scan tests exercise this
+geometry independently of the renderer. Revisit the shared image when the
+release reference uses corresponding geometric coverage.
+
 ## Registered golden digests
 
 Every golden that `donner/svg/renderer/tests/resvg_test_suite.cc` compares against is listed here
@@ -1812,6 +1839,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-in-BackgroundAlpha.png` | `31f0653e11fdba78f6f23ff4c5abf93d52168c3d6a19d169eef1e29f0be4a990` | `filters/filter/in=BackgroundAlpha` |
 | `donner-invalid-FuncIRI.png` | `e1409e0b459dfb962a6c6a38ffe82fdaa57a4435a016696fb85ff0555558a50f` | Donner renderings of disputed rows |
 | `donner-japanese-with-tb.png` | `f750e889461dea59c46ceb3945aac85f06ff5baa312ad7fb5b9300dc5e291812` | Donner-rendered references |
+| `donner-marker-text-coverage.png` | `5ae503d2088e3029f1a70b61e61dd3e0d4b641b873ce2419eba41e5c9fb7b606` | Polygon coverage at text markers |
 | `donner-mixed-languages-with-tb.png` | `b3cd1778a62622798def3373bd7fe7c4e2188f9ba48a85a2c91129fbeb88eda7` | Donner-rendered references |
 | `donner-named-value-without-a-parent.png` | `65f5aa8f898bdb0f1586dd47b3db48ab830af39fe0cee350a8b01ac27e499e16` | Donner renderings of `text/font-size/named-value` and `named-value-without-a-parent` |
 | `donner-named-value.png` | `52f758743a31018c94d2b16df37bdd4e8cf5c1b59237358a18c5f8e5f6234c12` | Donner renderings of `text/font-size/named-value` and `named-value-without-a-parent` |

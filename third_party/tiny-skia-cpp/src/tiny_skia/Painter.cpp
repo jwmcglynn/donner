@@ -252,9 +252,13 @@ void Painter::fillRect(MutablePixmapView& pixmap, const Rect& rect, const Paint&
   }
 }
 
-void Painter::fillPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint,
-                       FillRule fillRule, Transform transform, const Mask* mask,
-                       BlitterWrapper* wrapper, const Rect* deviceAaClip) {
+namespace {
+
+// Stroke outlines retain the stroke converter's existing coverage grid for every join and cap.
+// Choose it before transforming or tiling so individual contours cannot change the grid.
+void paintPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint, FillRule fillRule,
+               Transform transform, const Mask* mask, BlitterWrapper* wrapper,
+               const Rect* deviceAaClip, bool strokeOutline) {
   // Donner addition: an empty destination has no clip rectangle to build.
   if (pixmap.size().isEmpty()) {
     return;
@@ -310,7 +314,8 @@ void Painter::fillPath(MutablePixmapView& pixmap, const Path& path, const Paint&
         Blitter& target = selectBlitter(wrapper, *blitter, paintCopy);
         if (paintCopy.antiAlias) {
           scan::path_aa::fillPath(pathCopy, fillRule, clipRect, target,
-                                  tileAaClip ? &*tileAaClip : nullptr);
+                                  tileAaClip ? &*tileAaClip : nullptr, strokeOutline,
+                                  pixmap.polygonBudget());
         } else {
           scan::fillPath(pathCopy, fillRule, clipRect, target);
         }
@@ -335,7 +340,8 @@ void Painter::fillPath(MutablePixmapView& pixmap, const Path& path, const Paint&
 
       Blitter& target = selectBlitter(wrapper, *blitter, paint);
       if (paint.antiAlias) {
-        scan::path_aa::fillPath(path, fillRule, clipRect, target, deviceAaClip);
+        scan::path_aa::fillPath(path, fillRule, clipRect, target, deviceAaClip,
+                                strokeOutline, pixmap.polygonBudget());
       } else {
         scan::fillPath(path, fillRule, clipRect, target);
       }
@@ -349,9 +355,24 @@ void Painter::fillPath(MutablePixmapView& pixmap, const Path& path, const Paint&
     auto paintCopy = paint;
     transformShader(paintCopy.shader, transform);
 
-    Painter::fillPath(pixmap, *transformed, paintCopy, fillRule, Transform::identity(), mask,
-                      wrapper, deviceAaClip);
+    paintPath(pixmap, *transformed, paintCopy, fillRule, Transform::identity(), mask, wrapper,
+              deviceAaClip, strokeOutline);
   }
+}
+
+}  // namespace
+
+void Painter::fillPath(MutablePixmapView& pixmap, const Path& path, const Paint& paint,
+                       FillRule fillRule, Transform transform, const Mask* mask,
+                       BlitterWrapper* wrapper, const Rect* deviceAaClip) {
+  paintPath(pixmap, path, paint, fillRule, transform, mask, wrapper, deviceAaClip,
+            /*strokeOutline=*/false);
+}
+
+void Painter::fillStrokeOutline(MutablePixmapView& pixmap, const Path& outline, const Paint& paint,
+                                Transform transform, const Mask* mask) {
+  paintPath(pixmap, outline, paint, FillRule::Winding, transform, mask, nullptr, nullptr,
+            /*strokeOutline=*/true);
 }
 
 void Painter::drawPixmap(MutablePixmapView& pixmap, std::int32_t x, std::int32_t y, PixmapView src,
@@ -498,7 +519,8 @@ void Painter::strokePath(MutablePixmapView& pixmap, const Path& path, const Pain
     if (tryStrokeRectangleRing(pixmap, path, paint, stroke, transform, mask, wrapper)) {
       return;
     }
-    Painter::fillPath(pixmap, *strokedPath, paint, FillRule::Winding, transform, mask, wrapper);
+    paintPath(pixmap, *strokedPath, paint, FillRule::Winding, transform, mask, wrapper, nullptr,
+              /*strokeOutline=*/true);
   }
 }
 

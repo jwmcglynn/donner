@@ -114,6 +114,11 @@ class Painter {
                        const Mask* mask = nullptr, BlitterWrapper* wrapper = nullptr,
                        const Rect* deviceAaClip = nullptr);
 
+  /// Fill a group of already expanded stroke contours together. Keeps the sampling grid
+  /// of strokePath, including when the outline spans several independent glyphs.
+  static void fillStrokeOutline(MutablePixmapView& pixmap, const Path& outline,
+                                const Paint& paint, Transform transform, const Mask* mask);
+
   /// Composites a source pixmap onto a destination at offset (x, y).
   static void drawPixmap(MutablePixmapView& pixmap, std::int32_t x, std::int32_t y, PixmapView src,
                          const PixmapPaint& paint = {}, Transform transform = Transform::identity(),

@@ -577,8 +577,7 @@ void StrokeTinyTextRun(tiny_skia::MutablePixmapView& pixmap,
       return;
     }
     if (const std::optional<tiny_skia::Path> joined = expansion.join()) {
-      tiny_skia::Painter::fillPath(pixmap, *joined, paint, tiny_skia::FillRule::Winding, transform,
-                                   mask);
+      tiny_skia::Painter::fillStrokeOutline(pixmap, *joined, paint, transform, mask);
     }
   }
 }
@@ -1426,15 +1425,16 @@ Transform2d scaleTransformOutput(const Transform2d& transform, const Vector2d& s
   return result;
 }
 
-void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2d& transform,
-                      bool antialias) {
+void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2d& deviceFromRect,
+                      bool antialias, tiny_skia::LinearPathBudget& polygonBudget) {
   const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
   if (!tinyRect.has_value()) {
     return;
   }
 
   const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
-  mask.fillPath(path, tiny_skia::FillRule::Winding, antialias, toTinyTransform(transform));
+  mask.fillPath(path, tiny_skia::FillRule::Winding, antialias, toTinyTransform(deviceFromRect),
+                &polygonBudget);
 }
 
 // Exact rectangle recognition is limited to one simple contour and its actual segment order.
@@ -1548,10 +1548,11 @@ std::optional<tiny_skia::Mask> CombineClipMasks(std::optional<tiny_skia::Mask> r
 
 class ClipMaskBuilder {
 public:
-  ClipMaskBuilder(RendererSurfaceBudget& surfaceBudget, int width, int height,
-                  const Transform2d& clipPathUnitsTransform, const Transform2d& deviceFromLocal,
-                  bool antialias, bool verbose)
+  ClipMaskBuilder(RendererSurfaceBudget& surfaceBudget, tiny_skia::LinearPathBudget& polygonBudget,
+                  int width, int height, const Transform2d& clipPathUnitsTransform,
+                  const Transform2d& deviceFromLocal, bool antialias, bool verbose)
       : surfaceBudget_(surfaceBudget),
+        polygonBudget_(polygonBudget),
         width_(width),
         height_(height),
         clipPathUnitsTransform_(clipPathUnitsTransform),
@@ -1565,7 +1566,7 @@ public:
     }
     std::optional<tiny_skia::Mask> mask = createMask();
     if (mask.has_value()) {
-      drawRectIntoMask(*mask, *rect, deviceFromLocal_, antialias_);
+      drawRectIntoMask(*mask, *rect, deviceFromLocal_, antialias_, polygonBudget_);
     }
     return mask;
   }
@@ -1624,7 +1625,7 @@ private:
                 << "    transformedBounds=" << clipPathTransform.transformBox(pathBounds);
     }
     shapeMask->fillPath(path, toTinyFillRule(shape.fillRule), antialias_,
-                        toTinyTransform(clipPathTransform));
+                        toTinyTransform(clipPathTransform), &polygonBudget_);
     return shapeMask;
   }
 
@@ -1680,6 +1681,7 @@ private:
   }
 
   RendererSurfaceBudget& surfaceBudget_;
+  tiny_skia::LinearPathBudget& polygonBudget_;
   int width_;
   int height_;
   Transform2d clipPathUnitsTransform_;
@@ -1863,6 +1865,7 @@ void RendererTinySkia::resetOwnedFrameBudgets() {
   if (ownsDrawBudget_) {
     drawBudget_->reset();
     dashedPathWorkBudget_->reset();
+    polygonBudget_->reset();
   }
   if (ownsTextMaterializationBudget_) {
     textMaterializationBudget_->reset();
@@ -2031,7 +2034,7 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   }
   if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
     std::fill(clipMask->data().begin(), clipMask->data().end(), 0);
-    drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_);
+    drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
   }
 
   currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect};
@@ -2697,7 +2700,7 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
   const tiny_skia::Transform transform = toTinyTransform(captureFromLocal);
   if (admission.usesFillPaint && frame.fillPaintPixmap.has_value()) {
     if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds)) {
-      auto fillView = frame.fillPaintPixmap->mutableView();
+      auto fillView = frame.fillPaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(fillView, *tinyRegion, *fillPaint, transform, nullptr);
     }
   }
@@ -2705,7 +2708,7 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
     StrokeParams paintStroke;
     paintStroke.strokeWidth = 1.0;
     if (std::optional<tiny_skia::Paint> strokePaint = makeStrokePaint(objectBounds, paintStroke)) {
-      auto strokeView = frame.strokePaintPixmap->mutableView();
+      auto strokeView = frame.strokePaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(strokeView, *tinyRegion, *strokePaint, transform, nullptr);
     }
   }
@@ -2823,7 +2826,8 @@ void RendererTinySkia::transitionMaskToContent() {
     std::optional<tiny_skia::Mask> boundsMask =
         createMaskForSize(frame.pixmap.width(), frame.pixmap.height());
     if (boundsMask.has_value()) {
-      drawRectIntoMask(*boundsMask, *frame.maskBounds, frame.maskBoundsTransform, antialias_);
+      drawRectIntoMask(*boundsMask, *frame.maskBounds, frame.maskBoundsTransform, antialias_,
+                       *polygonBudget_);
       intersectMaskInPlace(*frame.maskAlpha, *boundsMask);
     }
   }
@@ -3953,6 +3957,7 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   renderer->surfaceBudget_ = surfaceBudget_;
   renderer->ownsSurfaceBudget_ = false;
   renderer->dashedPathWorkBudget_ = dashedPathWorkBudget_;
+  renderer->polygonBudget_ = polygonBudget_;
   renderer->strokeOutputPointLimit_ = strokeOutputPointLimit_;
   renderer->textMaterializationBudget_ = textMaterializationBudget_;
   renderer->ownsTextMaterializationBudget_ = false;
@@ -4126,7 +4131,7 @@ const tiny_skia::Pixmap& RendererTinySkia::currentPixmap() const {
 }
 
 tiny_skia::MutablePixmapView RendererTinySkia::currentPixmapView() {
-  return currentPixmap().mutableView();
+  return currentPixmap().mutableView(polygonBudget_.get());
 }
 
 const tiny_skia::Mask* RendererTinySkia::currentClipCoverage() const {
@@ -4168,8 +4173,9 @@ std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedCli
 
   const int maskWidth = static_cast<int>(currentPixmap().width());
   const int maskHeight = static_cast<int>(currentPixmap().height());
-  ClipMaskBuilder builder(*surfaceBudget_, maskWidth, maskHeight, clip.clipPathUnitsTransform,
-                          deviceFromLocalTransform_, antialias_, verbose_);
+  ClipMaskBuilder builder(*surfaceBudget_, *polygonBudget_, maskWidth, maskHeight,
+                          clip.clipPathUnitsTransform, deviceFromLocalTransform_, antialias_,
+                          verbose_);
   std::optional<tiny_skia::Mask> rectMask = builder.buildRect(clip.clipRect);
   std::optional<tiny_skia::Mask> pathMask = builder.buildPaths(clip.clipPaths);
   std::optional<tiny_skia::Mask> result =
