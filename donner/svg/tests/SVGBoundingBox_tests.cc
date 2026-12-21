@@ -470,7 +470,7 @@ TEST(SVGBoundingBoxTests, ClippedUseAndNestedSvg) {
 std::string MarkerChain(int depth, int verticesPerPath, bool everyVertex) {
   std::string points;
   for (int i = 0; i < verticesPerPath; ++i) {
-    points += std::to_string(i * 2) + ",0 ";
+    points += std::to_string(i * 2) + "," + std::to_string(i * 2) + " ";
   }
   const auto markerAttributes = [&](const std::string& reference) {
     const std::string startAndMid =
@@ -483,7 +483,7 @@ std::string MarkerChain(int depth, int verticesPerPath, bool everyVertex) {
     markers += "<marker id=\"m" + std::to_string(i) +
                "\" markerUnits=\"userSpaceOnUse\" markerWidth=\"4\" markerHeight=\"4\" "
                "overflow=\"visible\"><polyline points=\"" +
-               points + "\" stroke=\"black\"" + markerAttributes(next) + " /></marker>";
+               points + "\"" + markerAttributes(next) + " /></marker>";
   }
   return "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs>" + markers +
          "</defs><polyline id=\"shape\" points=\"" + points + "\"" + markerAttributes("url(#m0)") +
