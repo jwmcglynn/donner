@@ -6,6 +6,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <ostream>
 #include <string>
 #include <string_view>
 
@@ -19,6 +20,11 @@ using testing::Not;
 using testing::Optional;
 
 namespace donner::svg {
+
+/// Names the element in matcher failures instead of dumping its bytes.
+void PrintTo(const SVGGeometryElement& element, std::ostream* os) {
+  *os << "<" << element.tagName() << " id=\"" << element.id() << "\">";
+}
 
 namespace {
 
