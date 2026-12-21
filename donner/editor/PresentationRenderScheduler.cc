@@ -56,7 +56,11 @@ PresentationRenderScheduleDecision PresentationRenderScheduler::evaluate(
       input.activeDragPreview->documentFromCachedDocument.isIdentity() &&
       NearEquals(input.activeDragPreview->translation.x, 0.0) &&
       NearEquals(input.activeDragPreview->translation.y, 0.0);
-  if (!deferIdentityActiveDragCapture) {
+  // INVARIANT: Skip a capture the compositor already refused for this gesture and version only
+  // when each changed drag pose still requests rendered pixels below.
+  const bool layerCaptureRefused =
+      input.activeDragLayerUnavailable && input.requiresRenderedActiveDragPresentation;
+  if (!deferIdentityActiveDragCapture && !layerCaptureRefused) {
     decision.needsCompositedLayerCapture = presentation.needsCompositedLayerCapture(
         input.activeDragPreview, input.currentVersion, input.currentCanvasSize,
         input.dragTranslationRecaptureDistanceDoc);
