@@ -1,0 +1,357 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cmath>
+#include <string_view>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/parser/SVGParser.h"
+
+namespace donner::svg {
+namespace {
+
+SVGDocument ParseDocument(std::string_view input) {
+  ParseWarningSink warningSink;
+  auto maybeResult = parser::SVGParser::ParseSVG(input, warningSink);
+  EXPECT_THAT(maybeResult, NoParseError());
+  return std::move(maybeResult).result();
+}
+
+SVGGraphicsElement Graphics(SVGDocument& document, std::string_view selector) {
+  std::optional<SVGElement> element = document.querySelector(selector);
+  UTILS_RELEASE_ASSERT_MSG(element.has_value(), "test document is missing the queried element");
+  return element->cast<SVGGraphicsElement>();
+}
+
+MATCHER_P4(IsBox, x, y, width, height,
+           "is the box {" + testing::PrintToString(x) + ", " + testing::PrintToString(y) + ", " +
+               testing::PrintToString(width) + ", " + testing::PrintToString(height) + "}") {
+  constexpr double kTolerance = 1e-6;
+  const bool matches = std::abs(arg.topLeft.x - x) < kTolerance &&
+                       std::abs(arg.topLeft.y - y) < kTolerance &&
+                       std::abs(arg.width() - width) < kTolerance &&
+                       std::abs(arg.height() - height) < kTolerance;
+  if (!matches) {
+    *result_listener << "which is {" << arg.topLeft.x << ", " << arg.topLeft.y << ", "
+                     << arg.width() << ", " << arg.height() << "}";
+  }
+  return matches;
+}
+
+SVGBoundingBoxOptions StrokeOnly() {
+  return SVGBoundingBoxOptions{.fill = false, .stroke = true};
+}
+
+// The example in SVG 2 section 8.10 (coords.html#BoundingBoxes), with its result table.
+TEST(SVGBoundingBoxTests, SpecExampleTable) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs id="defs-1">
+        <rect id="rect-1" x="20" y="20" width="40" height="40" fill="blue" />
+      </defs>
+      <g id="group-1">
+        <use id="use-1" href="#rect-1" x="10" y="10" />
+        <g id="group-2" display="none">
+          <rect id="rect-2" x="10" y="10" width="100" height="100" fill="red" />
+        </g>
+      </g>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#defs-1").getBBox(), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#rect-1").getBBox(), IsBox(20, 20, 40, 40));
+  EXPECT_THAT(Graphics(document, "#group-1").getBBox(), IsBox(30, 30, 40, 40));
+  EXPECT_THAT(Graphics(document, "#use-1").getBBox(), IsBox(30, 30, 40, 40));
+  EXPECT_THAT(Graphics(document, "#group-2").getBBox(), IsBox(10, 10, 100, 100));
+  EXPECT_THAT(Graphics(document, "#rect-2").getBBox(), IsBox(10, 10, 100, 100));
+}
+
+// The box is in the element's own user space: its `transform` is outside, its children's are
+// inside.
+TEST(SVGBoundingBoxTests, UserSpaceOfElement) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="400" height="400">
+      <g id="group" transform="translate(5 5)">
+        <rect id="rotated" width="10" height="10" transform="rotate(45)" />
+      </g>
+      <rect x="10" y="20" width="30" height="40" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#rotated").getBBox(), IsBox(0, 0, 10, 10));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(),
+              IsBox(-std::sqrt(50.0), 0, 2 * std::sqrt(50.0), 2 * std::sqrt(50.0)));
+  // The outermost svg reports its content in viewBox units, without the canvas fit.
+  EXPECT_THAT(document.svgElement().getBBox(),
+              IsBox(5 - std::sqrt(50.0), 5, 35 + std::sqrt(50.0), 55));
+}
+
+TEST(SVGBoundingBoxTests, NestedSvgUsesContentSpace) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="group">
+        <svg id="nested" x="50" y="50" width="100" height="100" viewBox="0 0 50 50">
+          <rect width="10" height="20" />
+        </svg>
+      </g>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#nested").getBBox(), IsBox(0, 0, 10, 20));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(), IsBox(50, 50, 20, 40));
+}
+
+// `x` and `y` of a `use` are inside its box and its `transform` is outside, as in the spec's
+// example table.
+TEST(SVGBoundingBoxTests, UseElement) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <rect id="r" x="20" y="20" width="40" height="40" />
+        <symbol id="sym" viewBox="0 0 10 10"><rect x="1" y="2" width="3" height="4" /></symbol>
+      </defs>
+      <use id="moved" href="#r" x="10" y="10" transform="translate(100 0)" />
+      <use id="symbolUse" href="#sym" x="5" y="5" width="20" height="20" />
+      <use id="missing" href="#doesNotExist" x="10" y="10" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#moved").getBBox(), IsBox(30, 30, 40, 40));
+  EXPECT_THAT(Graphics(document, "#symbolUse").getBBox(), IsBox(7, 9, 6, 8));
+  // An unresolved reference still has a box at its position (SVG 2 section 8.10).
+  EXPECT_THAT(Graphics(document, "#missing").getBBox(), IsBox(10, 10, 0, 0));
+  EXPECT_THAT(Graphics(document, "#sym").getBBox(), IsBox(1, 2, 3, 4));
+}
+
+TEST(SVGBoundingBoxTests, StrokeOption) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <rect id="dashed" x="10" y="10" width="20" height="20" stroke="black" stroke-width="4"
+            stroke-dasharray="1 50" />
+      <rect id="unstroked" x="10" y="10" width="20" height="20" stroke="none" stroke-width="4" />
+      <line id="line" x1="0" y1="0" x2="10" y2="0" stroke="black" stroke-width="2" />
+      <g id="group">
+        <rect x="10" y="10" width="20" height="20" stroke="black" stroke-width="4" />
+        <rect x="40" y="40" width="5" height="5" />
+      </g>
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement dashed = Graphics(document, "#dashed");
+  EXPECT_THAT(dashed.getBBox(), IsBox(10, 10, 20, 20));
+  // The dash pattern does not affect the stroke shape used for the box.
+  EXPECT_THAT(dashed.getBBox({.stroke = true}), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(dashed.getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(dashed.getBBox({.fill = false}), IsBox(0, 0, 0, 0));
+
+  EXPECT_THAT(Graphics(document, "#unstroked").getBBox({.stroke = true}), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(Graphics(document, "#unstroked").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+
+  const SVGGraphicsElement line = Graphics(document, "#line");
+  EXPECT_THAT(line.getBBox(), IsBox(0, 0, 10, 0));
+  EXPECT_THAT(line.getBBox({.stroke = true}), IsBox(0, -1, 10, 2));
+
+  const SVGGraphicsElement group = Graphics(document, "#group");
+  EXPECT_THAT(group.getBBox(), IsBox(10, 10, 35, 35));
+  EXPECT_THAT(group.getBBox({.stroke = true}), IsBox(8, 8, 37, 37));
+}
+
+TEST(SVGBoundingBoxTests, MarkersOption) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <marker id="userSpace" markerWidth="10" markerHeight="10" refX="5" refY="5"
+              markerUnits="userSpaceOnUse">
+        <rect width="10" height="10" stroke="black" stroke-width="2" />
+        <circle cx="100" cy="100" r="5" display="none" />
+        <defs><rect x="-100" y="-100" width="10" height="10" /></defs>
+      </marker>
+      <marker id="scaled" viewBox="0 0 10 10" markerWidth="2" markerHeight="2" orient="auto">
+        <rect width="10" height="10" />
+      </marker>
+      <path id="end" d="M 100 100 L 150 100" marker-end="url(#userSpace)" stroke="black"
+            stroke-width="2" />
+      <path id="start" d="M 10 10 L 10 50" marker-start="url(#scaled)" stroke-width="3" />
+      <g id="group"><use href="#end" /></g>
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement end = Graphics(document, "#end");
+  EXPECT_THAT(end.getBBox(), IsBox(100, 100, 50, 0));
+  // The marker content contributes its fill and stroke, placed at the last vertex.
+  EXPECT_THAT(end.getBBox({.markers = true}), IsBox(100, 94, 56, 12));
+  EXPECT_THAT(end.getBBox({.fill = false, .markers = true}), IsBox(144, 94, 12, 12));
+
+  // markerUnits="strokeWidth" scales by 3, the viewBox maps 10 units to 2, and orient="auto"
+  // turns the marker 90 degrees along the downward path.
+  const SVGGraphicsElement start = Graphics(document, "#start");
+  EXPECT_THAT(start.getBBox(), IsBox(10, 10, 0, 40));
+  EXPECT_THAT(start.getBBox({.markers = true}), IsBox(4, 10, 6, 40));
+
+  // The option reaches descendants, including content instanced by `use`.
+  EXPECT_THAT(Graphics(document, "#group").getBBox({.markers = true}), IsBox(100, 94, 56, 12));
+}
+
+TEST(SVGBoundingBoxTests, ClippedOption) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <clipPath id="user"><rect width="15" height="15" /></clipPath>
+      <clipPath id="moved" transform="translate(20 20)"><rect width="15" height="15" /></clipPath>
+      <clipPath id="relative" clipPathUnits="objectBoundingBox">
+        <rect width="0.5" height="0.5" />
+      </clipPath>
+      <rect id="userClip" x="10" y="10" width="20" height="20" clip-path="url(#user)" />
+      <rect id="movedClip" x="10" y="10" width="20" height="20" clip-path="url(#moved)" />
+      <rect id="relativeClip" x="10" y="10" width="20" height="20" clip-path="url(#relative)" />
+      <g id="group"><rect x="10" y="10" width="20" height="20" clip-path="url(#user)" /></g>
+      <g id="overflowGroup">
+        <svg id="nested" x="10" y="10" width="20" height="20" viewBox="0 0 10 10">
+          <rect x="-5" y="-5" width="20" height="20" />
+        </svg>
+      </g>
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement userClip = Graphics(document, "#userClip");
+  EXPECT_THAT(userClip.getBBox(), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(userClip.getBBox({.clipped = true}), IsBox(10, 10, 5, 5));
+  EXPECT_THAT(Graphics(document, "#movedClip").getBBox({.clipped = true}), IsBox(20, 20, 10, 10));
+  EXPECT_THAT(Graphics(document, "#relativeClip").getBBox({.clipped = true}),
+              IsBox(10, 10, 10, 10));
+
+  const SVGGraphicsElement group = Graphics(document, "#group");
+  EXPECT_THAT(group.getBBox(), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(group.getBBox({.clipped = true}), IsBox(10, 10, 5, 5));
+
+  // A nested svg clips to its viewport (`overflow: hidden` by default).
+  const SVGGraphicsElement overflowGroup = Graphics(document, "#overflowGroup");
+  EXPECT_THAT(overflowGroup.getBBox(), IsBox(0, 0, 40, 40));
+  EXPECT_THAT(overflowGroup.getBBox({.clipped = true}), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(Graphics(document, "#nested").getBBox({.clipped = true}), IsBox(0, 0, 10, 10));
+}
+
+TEST(SVGBoundingBoxTests, ContainerSkipsChildrenThatAreNotRendered) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="group">
+        <defs><rect width="300" height="300" /></defs>
+        <symbol><rect width="300" height="300" /></symbol>
+        <clipPath><rect width="300" height="300" /></clipPath>
+        <mask><rect width="300" height="300" /></mask>
+        <pattern width="10" height="10"><rect width="300" height="300" /></pattern>
+        <linearGradient><rect width="300" height="300" /></linearGradient>
+        <rect width="300" height="300" display="none" />
+        <rect width="300" height="300" requiredExtensions="http://example.com/unsupported" />
+        <g></g>
+        <rect x="2" y="3" width="4" height="5" visibility="hidden" />
+      </g>
+      <switch id="switch">
+        <rect systemLanguage="xx" width="300" height="300" />
+        <rect x="60" y="60" width="5" height="5" />
+        <rect x="70" y="70" width="5" height="5" />
+      </switch>
+      <g id="withLine">
+        <line x1="0" y1="0" x2="10" y2="0" />
+        <rect x="0" y="20" width="5" height="5" />
+      </g>
+      <g id="empty"></g>
+      <a id="link"><rect x="7" y="8" width="9" height="10" /></a>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#group").getBBox(), IsBox(2, 3, 4, 5));
+  EXPECT_THAT(Graphics(document, "#switch").getBBox(), IsBox(60, 60, 5, 5));
+  // A zero-height child still contributes.
+  EXPECT_THAT(Graphics(document, "#withLine").getBBox(), IsBox(0, 0, 10, 25));
+  EXPECT_THAT(Graphics(document, "#empty").getBBox(), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#link").getBBox(), IsBox(7, 8, 9, 10));
+}
+
+TEST(SVGBoundingBoxTests, PositionedElementsIgnoreFillStrokeAndMarkers) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <image id="image" x="1" y="2" width="30" height="40" />
+      <foreignObject id="foreignObject" x="3" y="4" width="50" height="60" />
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement image = Graphics(document, "#image");
+  EXPECT_THAT(image.getBBox(), IsBox(1, 2, 30, 40));
+  EXPECT_THAT(image.getBBox({.fill = false}), IsBox(1, 2, 30, 40));
+  EXPECT_THAT(Graphics(document, "#foreignObject").getBBox(), IsBox(3, 4, 50, 60));
+}
+
+TEST(SVGBoundingBoxTests, MissingOrInvalidGeometry) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path id="noData" />
+      <rect id="negative" x="5" y="5" width="-3" height="4" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#noData").getBBox(), IsBox(0, 0, 0, 0));
+  // Invalid geometry that disables rendering returns a zero box (SVG 2 getBBox).
+  EXPECT_THAT(Graphics(document, "#negative").getBBox(), IsBox(0, 0, 0, 0));
+}
+
+TEST(SVGBoundingBoxTests, ReflectsCurrentAttributes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="group"><rect id="rect" x="1" y="2" width="3" height="4" /></g>
+    </svg>
+  )svg");
+
+  SVGGraphicsElement rect = Graphics(document, "#rect");
+  EXPECT_THAT(rect.getBBox(), IsBox(1, 2, 3, 4));
+  rect.setAttribute("width", "30");
+  EXPECT_THAT(rect.getBBox(), IsBox(1, 2, 30, 4));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(), IsBox(1, 2, 30, 4));
+}
+
+// An element that is not in the document tree still has a box (SVG 2 section 8.10).
+TEST(SVGBoundingBoxTests, DetachedElement) {
+  SVGDocument document = ParseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" />)svg");
+
+  SVGRectElement rect = SVGRectElement::Create(document);
+  rect.setAttribute("x", "3");
+  rect.setAttribute("y", "4");
+  rect.setAttribute("width", "5");
+  rect.setAttribute("height", "6");
+  EXPECT_THAT(rect.getBBox(), IsBox(3, 4, 5, 6));
+}
+
+// Text boxes are the glyph cells, as the text engine's object bounding box already computes.
+TEST(SVGBoundingBoxTests, TextUsesObjectBoundingBox) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="group">
+        <text id="text" x="10" y="150" font-size="20">Hi<tspan id="span">There</tspan></text>
+      </g>
+    </svg>
+  )svg");
+
+  const SVGGraphicsElement text = Graphics(document, "#text");
+  const Box2d expectedText = text.cast<SVGTextElement>().objectBoundingBox();
+  EXPECT_THAT(text.getBBox(), IsBox(expectedText.topLeft.x, expectedText.topLeft.y,
+                                    expectedText.width(), expectedText.height()));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(),
+              IsBox(expectedText.topLeft.x, expectedText.topLeft.y, expectedText.width(),
+                    expectedText.height()));
+
+  if (!expectedText.isEmpty()) {
+    // The span covers the cells of "There": inside the text's box, starting after "Hi".
+    const Box2d span = Graphics(document, "#span").getBBox();
+    EXPECT_GT(span.topLeft.x, expectedText.topLeft.x);
+    EXPECT_NEAR(span.bottomRight.x, expectedText.bottomRight.x, 1e-6);
+    EXPECT_NEAR(span.topLeft.y, expectedText.topLeft.y, 1e-6);
+    EXPECT_NEAR(span.height(), expectedText.height(), 1e-6);
+  }
+}
+
+}  // namespace
+}  // namespace donner::svg

@@ -136,6 +136,12 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
+Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
+  // Placeholder for the test commit: the previous public bounds only covered world space.
+  (void)options;
+  return Box2d();
+}
+
 double SVGGraphicsElement::computedStrokeWidth() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
