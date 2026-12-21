@@ -108,7 +108,7 @@ TEST(InsetClipPath, SvgReferenceBoxesAndAliases) {
 
 TEST(InsetClipPath, OversubscribedAndZeroAreaInsetsReplaceEarlierClip) {
   for (const auto offsets : {"75% 0 50% 0", "0 75% 0 50%", "50%", "0 100% 0 0", "-50% 200% 0 -50%",
-                             "1e308px", "1e308em", "-1e308em"}) {
+                             "1e308px", "1e999px", "1e308em", "-1e308em"}) {
     SCOPED_TRACE(offsets);
     const auto actual = RenderInsetScene(
         "<g style='clip-path:circle(16px);clip-path:inset(" + std::string(offsets) +
@@ -251,7 +251,7 @@ TEST(InsetClipPath, InheritedPercentagesKeepChildSpecificReferenceBox) {
 
 TEST(InsetClipPath, MalformedSyntaxKeepsLastValidClip) {
   for (const auto value : {"inset()", "inset(1px 2px 3px 4px 5px)", "inset(1px,2px)",
-                           "inset(2px round)", "inset(1e999px)", "inset(calc(1px + 2deg))"}) {
+                           "inset(2px round)", "inset(calc(1px + 2deg))"}) {
     SCOPED_TRACE(value);
     const auto actual =
         RenderInsetScene("<g style='clip-path:inset(25%) view-box;clip-path:" + std::string(value) +
@@ -403,7 +403,7 @@ TEST(RoundedInsetClipPath, StyleMutationReplacesRadii) {
 
 TEST(RoundedInsetClipPath, InvalidRadiusKeepsLastValidDeclaration) {
   for (const auto value : {"-1px", "1px /", "/ 1px", "1px / 2px / 3px", "1px 2px 3px 4px 5px",
-                           "1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
+                           "-1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     SCOPED_TRACE(value);
     const auto actual = RenderInsetScene(
         "<g style='clip-path:inset(8px round 8px) view-box;clip-path:inset(0 round " +

@@ -680,18 +680,25 @@ TEST(TransformParserCss, AdjacentFunctionsComposeLeftToRight) {
 }
 
 /**
- * CSS number tokens can be infinite (`1e400`), and composing finite functions can overflow. Both
- * are reported as errors rather than producing a transform with infinite or NaN components.
+ * Out-of-range CSS numeric literals clamp to finite `double` bounds per CSS Values 4, while
+ * composing finite functions whose eager matrix product overflows is reported as an error rather
+ * than producing a transform with infinite or NaN components.
  */
 TEST(TransformParserCss, RejectsTransformsThatOverflow) {
-  EXPECT_THAT(parseAsCss("scale(1e400)"), ParseErrorIs("Transform out of range"));
-  EXPECT_THAT(parseAsCss("matrix(1e400, 0, 0, 1, 0, 0)"), ParseErrorIs("Transform out of range"));
-  EXPECT_THAT(parseAsCss("translate(1e400px)"), ParseErrorIs("Transform out of range"));
-  EXPECT_THAT(parseAsCss("translateY(-1e400px)"), ParseErrorIs("Transform out of range"));
-  EXPECT_THAT(parseAsCss("rotate(1e400deg)"), ParseErrorIs("Transform out of range"));
+  constexpr double kMax = std::numeric_limits<double>::max();
+  constexpr double kMin = std::numeric_limits<double>::lowest();
+  EXPECT_THAT(parseAsCss("scale(1e400)"), ParseResultIs(TransformIs(kMax, 0, 0, kMax, 0, 0)));
+  EXPECT_THAT(parseAsCss("matrix(1e400, 0, 0, 1, 0, 0)"),
+              ParseResultIs(TransformIs(kMax, 0, 0, 1, 0, 0)));
+  EXPECT_THAT(parseAsCss("translate(1e400px)"), ParseResultIs(TransformIs(1, 0, 0, 1, kMax, 0)));
+  EXPECT_THAT(parseAsCss("translateY(-1e400px)"), ParseResultIs(TransformIs(1, 0, 0, 1, 0, kMin)));
+  EXPECT_THAT(parseAsCss("rotate(1e400deg)"), ParseResultIs(TransformIs(1, 0, 0, 1, 0, 0)));
+  EXPECT_THAT(parseAsCss("rotate(1e308turn)"), ParseResultIs(TransformIs(1, 0, 0, 1, 0, 0)));
+
   EXPECT_THAT(parseAsCss("scale(1e200) scale(1e200)"), ParseErrorIs("Transform out of range"));
   EXPECT_THAT(parseAsCss("scale(1e200) scale(1e200) scale(0)"),
               ParseErrorIs("Transform out of range"));
+  EXPECT_THAT(parseAsCss("scale(1e400) scale(2)"), ParseErrorIs("Transform out of range"));
 
   // Large values that stay finite still parse.
   EXPECT_THAT(parseAsCss("scale(1e200) scale(1e-200)"), NoParseError());
@@ -737,6 +744,14 @@ TEST(TransformParserCss, ComputeClampsUnitOverflowsAndSuppressesComposedOverflow
 
   // Resolved unit and percentage overflows clamp to +-DBL_MAX per CSS Values 4 numeric range rules,
   // without introducing inf or NaN through inf * 0 in matrix multiplication.
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e400in)"),
+              ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e400in) scale(0)"),
+              ParseResultIs(TransformIs(0, 0, 0, 0, kMax, 0)));
+  EXPECT_THAT(computeCssOnReferenceBox("scale(0) translate(1e400in)"),
+              ParseResultIs(TransformIs(0, 0, 0, 0, 0, 0)));
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e400px) scale(2)"),
+              ParseResultIs(TransformIs(2, 0, 0, 2, kMax, 0)));
   EXPECT_THAT(computeCssOnReferenceBox("translate(1e308in, 0)"),
               ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
   EXPECT_THAT(computeCssOnReferenceBox("translate(0, -1e308in)"),
@@ -846,14 +861,31 @@ TEST(TransformParserCss, TryComputeDistinguishesOverflowFromAuthoredZeroScale) {
               testing::Optional(
                   TransformEq(Transform2d::Translate(std::numeric_limits<double>::max(), 0.0))));
 
+  auto clampedLiteralInchTranslate = parseTransform("translate(1e400in)");
+  ASSERT_THAT(clampedLiteralInchTranslate, NoParseError());
+  EXPECT_THAT(clampedLiteralInchTranslate.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(
+                  TransformEq(Transform2d::Translate(std::numeric_limits<double>::max(), 0.0))));
+
+  // `appendTranslate` defers `Translate` elements rather than folding eagerly at parse time, so
+  // `translate(1e400px) scale(2)` stays finite (`e = kMax`), whereas `scale(2) translate(1e400px)`
+  // and `translate(1e400px) translate(1e400px)` overflow during `tryCompute()` / `compute()`.
+  auto translateThenScale = parseTransform("translate(1e400px) scale(2)");
+  ASSERT_THAT(translateThenScale, NoParseError());
+  EXPECT_THAT(translateThenScale.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(TransformIs(2, 0, 0, 2, std::numeric_limits<double>::max(), 0)));
+
   for (const std::string_view overflowInput :
        {"rotate(45deg) translate(1e308in, -1e308in)", "scale(1e200) translateX(1e200px)",
-        "scale(1e200) translate(1em) scale(1e200)"}) {
+        "scale(1e200) translate(1em) scale(1e200)", "scale(2) translate(1e400px)",
+        "translate(1e400px) translate(1e400px)"}) {
     SCOPED_TRACE(overflowInput);
     auto parsed = parseTransform(overflowInput);
     ASSERT_THAT(parsed, NoParseError());
     EXPECT_THAT(parsed.result().tryCompute(referenceBox, defaultMetrics),
                 testing::Eq(std::nullopt));
+    EXPECT_THAT(parsed.result().compute(referenceBox, defaultMetrics),
+                TransformEq(Transform2d::Scale(0.0, 0.0)));
   }
 }
 

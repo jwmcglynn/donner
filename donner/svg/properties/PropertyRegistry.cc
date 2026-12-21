@@ -1556,17 +1556,35 @@ ParseResult<std::optional<ClipPath>> ParseClipPathValue(
       .map<Result>([](ClipPath clip) { return Result(std::move(clip)); });
 }
 
+/// Clamps non-finite or >= 2^53-turn angles in degrees to 0deg per CSS Values 4 section 5.
+double ClampPeriodicAngleDegrees(double degrees) {
+  constexpr double kMaxPeriodicAngleDegrees = 360.0 * 9007199254740992.0;
+  if (!std::isfinite(degrees) || std::abs(degrees) >= kMaxPeriodicAngleDegrees) {
+    return 0.0;
+  }
+  return degrees;
+}
+
+/// Clamps infinities to the finite `double` range and censors NaN to 0 per CSS Values 4.
+double ClampToFiniteDouble(double value) {
+  if (std::isnan(value)) {
+    return 0.0;
+  }
+  return std::clamp(value, std::numeric_limits<double>::lowest(),
+                    std::numeric_limits<double>::max());
+}
+
 /// Parse a CSS angle value from a Dimension token, converting to degrees.
 std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
   const RcString& suffix = dimension.suffixString;
   if (suffix.equalsLowercase("deg")) {
-    return dimension.value;
+    return ClampPeriodicAngleDegrees(dimension.value);
   } else if (suffix.equalsLowercase("grad")) {
-    return dimension.value / 400.0 * 360.0;
+    return ClampPeriodicAngleDegrees(dimension.value / 400.0 * 360.0);
   } else if (suffix.equalsLowercase("rad")) {
-    return dimension.value * MathConstants<double>::kRadToDeg;
+    return ClampPeriodicAngleDegrees(dimension.value * MathConstants<double>::kRadToDeg);
   } else if (suffix.equalsLowercase("turn")) {
-    return dimension.value * 360.0;
+    return ClampPeriodicAngleDegrees(dimension.value * 360.0);
   }
   return std::nullopt;
 }
@@ -1616,12 +1634,12 @@ ParseResult<double> ParseNumberPercentage(std::span<const css::ComponentValue> v
       return std::move(parsed.error());
     }
     if (parsed.result().isConstant()) {
-      return parsed.result().constantValue;
+      return ClampToFiniteDouble(parsed.result().constantValue);
     }
   } else if (const auto* number = arg.tryGetToken<css::Token::Number>()) {
-    return number->value;
+    return ClampToFiniteDouble(number->value);
   } else if (const auto* percentage = arg.tryGetToken<css::Token::Percentage>()) {
-    return percentage->value / 100.0;
+    return ClampToFiniteDouble(percentage->value / 100.0);
   }
 
   ParseDiagnostic err;
@@ -1662,8 +1680,8 @@ ParseResult<FilterEffect> ParseHueRotate(const css::Function& function) {
   if (css::parser::IsMathFunction(arg)) {
     auto parsed = css::parser::ParseMathAngleRadians(arg);
     if (!parsed.hasError() && parsed.result().isConstant()) {
-      return FilterEffect(FilterEffect::HueRotate{parsed.result().constantValue *
-                                                  MathConstants<double>::kRadToDeg});
+      return FilterEffect(FilterEffect::HueRotate{ClampPeriodicAngleDegrees(
+          parsed.result().constantValue * MathConstants<double>::kRadToDeg)});
     }
   } else if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
     if (auto degrees = ParseAngleDegrees(*dimension)) {
