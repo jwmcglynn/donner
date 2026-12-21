@@ -47,8 +47,7 @@ TEST(SVGViewElementTests, ParsesViewBoxAndPreserveAspectRatio) {
   auto view = instantiateSubtreeElementAs<SVGViewElement>(
       R"(<view viewBox="10 20 30 40" preserveAspectRatio="xMinYMax slice" />)");
 
-  EXPECT_THAT(view->viewBox(),
-              testing::Optional(Eq(Box2d::FromXYWH(10.0, 20.0, 30.0, 40.0))));
+  EXPECT_THAT(view->viewBox(), testing::Optional(Eq(Box2d::FromXYWH(10.0, 20.0, 30.0, 40.0))));
   EXPECT_THAT(view->preserveAspectRatio(),
               Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMinYMax,
                                      PreserveAspectRatio::MeetOrSlice::Slice}));
