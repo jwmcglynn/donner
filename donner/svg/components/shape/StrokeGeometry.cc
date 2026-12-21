@@ -1,0 +1,230 @@
+#include "donner/svg/components/shape/StrokeGeometry.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include "donner/base/MathUtils.h"
+#include "donner/svg/components/PathLengthComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+
+namespace donner::svg::components {
+
+namespace {
+
+/// Fraction of the geometry's size that counts as on its outline.
+constexpr double kRelativeBoundaryTolerance = 1e-5;
+
+/// Fraction of the stroke width that a flattened stroke outline may deviate from the exact one.
+constexpr double kStrokeWidthFlattenFraction = 1e-3;
+
+/// Fraction of the geometry's size that bounds the flattening tolerance from below, so a hairline
+/// on a large path does not exceed the stroke outline's point budget.
+constexpr double kRelativeFlattenFloor = 1e-6;
+
+std::optional<double> ResolveAuthoredPathLength(EntityHandle dataHandle,
+                                                const PropertyRegistry& properties) {
+  if (properties.pathLength.isSpecified()) {
+    return properties.pathLength.get();
+  }
+  if (const auto* pathLengthComp = dataHandle.try_get<PathLengthComponent>()) {
+    if (pathLengthComp->value >= 0.0) {
+      return pathLengthComp->value;
+    }
+  }
+  return std::nullopt;
+}
+
+double SmallestPositiveNonPercentDash(double dashOffsetPx, bool dashOffsetIsPercent,
+                                      const std::optional<StrokeDasharray>& dashArray,
+                                      StrokeLengthResolver& toPixels) {
+  double minPositive = std::numeric_limits<double>::infinity();
+  if (!dashOffsetIsPercent && std::abs(dashOffsetPx) > 0.0) {
+    minPositive = std::min(minPositive, std::abs(dashOffsetPx));
+  }
+  if (!dashArray) {
+    return minPositive;
+  }
+  for (const Lengthd& dashLength : *dashArray) {
+    if (!dashLength.usesPercentage()) {
+      const double px = toPixels(dashLength);
+      if (px > 0.0) {
+        minPositive = std::min(minPositive, px);
+      }
+    }
+  }
+  return minPositive;
+}
+
+/// Computes the scaling factor applied to non-percentage stroke dash/offset lengths for
+/// \p authoredPathLength on a path of \p actualLength. Returns 1.0 when `pathLength` is `none`
+/// or the path has zero length. When `pathLength == 0`, returns a finite scale large enough that
+/// the smallest positive non-percentage distance exceeds \p actualLength while preserving relative
+/// proportions between dashes and `stroke-dashoffset`.
+double ComputeStrokePathLengthScale(std::optional<double> authoredPathLength, double actualLength,
+                                    double dashOffsetPx, bool dashOffsetIsPercent,
+                                    const std::optional<StrokeDasharray>& dashArray,
+                                    StrokeLengthResolver& toPixels) {
+  if (!authoredPathLength.has_value() || actualLength <= 0.0) {
+    return 1.0;
+  }
+  if (*authoredPathLength > 0.0 && !NearZero(*authoredPathLength)) {
+    return actualLength / *authoredPathLength;
+  }
+  const double minPositive =
+      SmallestPositiveNonPercentDash(dashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
+  return std::isfinite(minPositive) ? (actualLength * 2.0 + 1.0) / minPositive : 1.0;
+}
+
+LineCap ToLineCap(StrokeLinecap cap) {
+  switch (cap) {
+    case StrokeLinecap::Butt: return LineCap::Butt;
+    case StrokeLinecap::Round: return LineCap::Round;
+    case StrokeLinecap::Square: return LineCap::Square;
+  }
+  return LineCap::Butt;
+}
+
+LineJoin ToLineJoin(StrokeLinejoin join) {
+  switch (join) {
+    case StrokeLinejoin::Miter: return LineJoin::Miter;
+    case StrokeLinejoin::MiterClip: return LineJoin::MiterClip;
+    case StrokeLinejoin::Round: return LineJoin::Round;
+    case StrokeLinejoin::Bevel: return LineJoin::Bevel;
+    case StrokeLinejoin::Arcs: return LineJoin::Miter;
+  }
+  return LineJoin::Miter;
+}
+
+/// Largest extent of \p box, or zero when it is empty or not finite.
+double Extent(const Box2d& box) {
+  const double extent = std::max(box.width(), box.height());
+  return std::isfinite(extent) ? extent : 0.0;
+}
+
+bool IsFinite(const Vector2d& point) {
+  return std::isfinite(point.x) && std::isfinite(point.y);
+}
+
+}  // namespace
+
+double StrokeLengthResolver::operator()(const Lengthd& length) {
+  if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
+    return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
+  }
+  // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
+  // context once when a width or dash actually needs it.
+  if (!metrics_) {
+    metrics_ = LayoutSystem::resolveFontMetrics(*style_.registry(), style_.entity(), viewBox_);
+  }
+  return length.toPixels(viewBox_, *metrics_, Lengthd::Extent::Mixed) * scale_;
+}
+
+ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHandle styleHandle,
+                                             const PropertyRegistry& properties,
+                                             const ComputedPathComponent* computedPath,
+                                             NonScalingStrokeMode mode,
+                                             const Transform2d& worldFromEntity) {
+  const Box2d viewBox = LayoutSystem().getViewBox(dataHandle);
+  StrokeLengthResolver toPixels(styleHandle, viewBox);
+
+  ShapeStrokeLengths lengths;
+  lengths.width = toPixels(properties.strokeWidth.get().value());
+
+  const std::optional<double> authoredPathLength =
+      ResolveAuthoredPathLength(dataHandle, properties);
+  const double actualLength = (authoredPathLength.has_value() && computedPath != nullptr)
+                                  ? computedPath->localPathLength()
+                                  : 0.0;
+
+  const Lengthd rawDashOffset = properties.strokeDashoffset.get().value();
+  const double rawDashOffsetPx = toPixels(rawDashOffset);
+  const bool dashOffsetIsPercent = rawDashOffset.usesPercentage();
+  const std::optional<StrokeDasharray> dashArray = properties.strokeDasharray.get();
+
+  const double pathLengthScale = ComputeStrokePathLengthScale(
+      authoredPathLength, actualLength, rawDashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
+
+  lengths.dashOffset = dashOffsetIsPercent ? rawDashOffsetPx : rawDashOffsetPx * pathLengthScale;
+  if (dashArray) {
+    lengths.dashArray.reserve(dashArray->size());
+    for (const Lengthd& dashLength : *dashArray) {
+      const double px = toPixels(dashLength);
+      lengths.dashArray.push_back(dashLength.usesPercentage() ? px : px * pathLengthScale);
+    }
+  }
+
+  // `vector-effect: non-scaling-stroke` keeps the stroke geometry constant in host (root canvas)
+  // space. A `HostSpace` stroke reaches that exactly by stroking the centerline after the element
+  // CTM has been applied, so it keeps the authored width here.
+  //
+  // A `ScaledLocal` stroke strokes local geometry, so the local width and dash pattern are
+  // pre-divided by sqrt(|det(CTM)|) to land at the authored width once the CTM is applied. That
+  // scalar is exact under a similarity CTM; text and pattern strokes are stroked in local space
+  // under any CTM, so under an anisotropic one their drawn width is the geometric mean of the two
+  // axis widths.
+  const double effectiveWidth = EffectiveStrokeWidth(lengths.width, mode, worldFromEntity);
+  if (lengths.width > 0.0 && effectiveWidth != lengths.width) {
+    const double widthScale = effectiveWidth / lengths.width;
+    lengths.width = effectiveWidth;
+    lengths.dashOffset *= widthScale;
+    for (double& dashLength : lengths.dashArray) {
+      dashLength *= widthScale;
+    }
+  }
+
+  return lengths;
+}
+
+bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& point) {
+  if (!IsFinite(point) || path.empty()) {
+    return false;
+  }
+  const double tolerance = kRelativeBoundaryTolerance * Extent(path.bounds());
+  return path.isInside(point, fillRule, tolerance);
+}
+
+bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
+                            const ComputedPathComponent& computedPath,
+                            const Transform2d& worldFromEntity, const Vector2d& point) {
+  if (!IsFinite(point) || computedPath.spline.empty()) {
+    return false;
+  }
+
+  // A hit test can always map the centerline into host space, so it takes the exact realization
+  // of a non-scaling stroke under every CTM.
+  const NonScalingStrokeMode mode =
+      ResolveNonScalingStrokeMode(properties.vectorEffect.getOr(VectorEffect::None),
+                                  worldFromEntity, /*geometryMustStayLocal=*/false);
+  ShapeStrokeLengths lengths = ResolveShapeStrokeLengths(dataHandle, dataHandle, properties,
+                                                         &computedPath, mode, worldFromEntity);
+  if (!std::isfinite(lengths.width) || !(lengths.width > 0.0)) {
+    return false;
+  }
+
+  std::optional<Path> hostCenterline;
+  Vector2d strokePoint = point;
+  if (mode == NonScalingStrokeMode::HostSpace) {
+    hostCenterline = computedPath.spline.transformed(worldFromEntity);
+    strokePoint = worldFromEntity.transformPosition(point);
+  }
+  const Path& centerline = hostCenterline ? *hostCenterline : computedPath.spline;
+
+  const StrokeStyle style{.width = lengths.width,
+                          .cap = ToLineCap(properties.strokeLinecap.get().value()),
+                          .join = ToLineJoin(properties.strokeLinejoin.get().value()),
+                          .miterLimit = properties.strokeMiterlimit.get().value(),
+                          .dashArray = std::move(lengths.dashArray),
+                          .dashOffset = lengths.dashOffset};
+
+  const double extent = Extent(centerline.bounds()) + lengths.width;
+  const double tolerance = std::max(kStrokeWidthFlattenFraction * lengths.width,
+                                    kRelativeFlattenFloor * extent);
+  const Path outline = centerline.strokeToFill(style, tolerance);
+  if (outline.empty()) {
+    return false;
+  }
+  return outline.isInside(strokePoint, FillRule::NonZero, tolerance);
+}
+
+}  // namespace donner::svg::components

@@ -221,6 +221,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components:font_resource_graph",
         "//donner/svg/components/animation:value_sampler",
         "//donner/svg/components/filter:computed_filter_resource_budget",
+        "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/renderer/common",
     ] + select({
