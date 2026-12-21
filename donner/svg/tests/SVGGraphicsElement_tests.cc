@@ -126,9 +126,8 @@ TEST(SVGGraphicsElementTests, GetScreenCTMFollowsCanvasSize) {
               Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 16.0, 9.5)));
 }
 
-// SVG 2 is ambiguous about where a use element's x/y apply: the struct chapter applies them to
-// the use element itself, while the bounding box example table puts them inside its box. Like
-// Chromium, the use matrix leaves x/y out, and the use box (getBBox) includes them.
+// SVG 2 is ambiguous about whether a use element's x/y belong to its own matrix. Like Chromium,
+// the use matrix leaves x/y out, and the use element's bounding box includes them.
 TEST(SVGGraphicsElementTests, GetCTMOfUseExcludesPosition) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
@@ -147,6 +146,46 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseExcludesPosition) {
   // The referenced definition is not rendered in place; its matrix follows its tree position.
   EXPECT_THAT(Graphics(document, "#source").getCTM(),
               Optional(TransformIs(2.0, 0.0, 0.0, 2.0, 6.0, 8.0)));
+}
+
+// A viewBox on the referenced symbol or svg belongs to the instance, not to the use matrix.
+TEST(SVGGraphicsElementTests, GetCTMOfUseOfViewportElementIsItsTransformOnly) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
+      <defs>
+        <symbol id="sym" viewBox="0 0 10 10" width="20" height="20">
+          <rect width="10" height="10"/>
+        </symbol>
+        <svg id="nested" viewBox="0 0 10 10" width="20" height="20">
+          <rect width="10" height="10"/>
+        </svg>
+      </defs>
+      <use id="symbolUse" href="#sym" x="5" y="6" transform="scale(3)"/>
+      <use id="svgUse" href="#nested" x="5" y="6" transform="scale(3)"/>
+    </svg>
+  )svg");
+
+  // scale(3), then the canvas doubles; neither x/y nor the target's viewBox scale is applied.
+  EXPECT_THAT(Graphics(document, "#symbolUse").getCTM(),
+              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, 0.0, 0.0)));
+  EXPECT_THAT(Graphics(document, "#svgUse").getCTM(),
+              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, 0.0, 0.0)));
+}
+
+// The use element's transform-origin still applies when its x/y do not.
+TEST(SVGGraphicsElementTests, GetCTMOfUseIncludesTransformOrigin) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
+      <defs>
+        <rect id="source" width="4" height="4"/>
+      </defs>
+      <use id="instance" href="#source" x="5" y="6" transform="scale(3)" transform-origin="10 10"/>
+    </svg>
+  )svg");
+
+  // scale(3) about (10, 10) maps p to 3p - (20, 20), and the root viewBox doubles it.
+  EXPECT_THAT(Graphics(document, "#instance").getCTM(),
+              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, -40.0, -40.0)));
 }
 
 // The use box, which includes x/y, mapped through the use matrix lands where the instance renders.

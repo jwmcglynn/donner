@@ -1229,7 +1229,9 @@ std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, En
     const EntityHandle currentHandle(registry, current);
     if (current == entity.entity() && type != nullptr && type->type() == ElementType::Use) {
       // SVG 2 is ambiguous about whether a use element's x/y are part of its own matrix. Like
-      // Chromium, leave them out: they are inside the use element's bounding box instead.
+      // Chromium, leave them out: they are inside the use element's bounding box instead. Only the
+      // queried element drops them; a use ancestor of non-rendered document-tree children keeps
+      // its full content transform.
       ancestorFromEntity = ancestorFromEntity * layout.getEntityFromParentTransform(currentHandle);
     } else if (type == nullptr || type->type() != ElementType::Symbol) {
       ancestorFromEntity =

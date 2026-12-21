@@ -87,8 +87,9 @@ public:
    *
    * For a \ref xml_use, the `x` and `y` attributes are not part of the matrix. SVG 2 is ambiguous
    * about whether they apply to the `<use>` element itself or to its content; like Chromium, Donner
-   * places them inside the `<use>` element's bounding box (as `getBBox()` reports it) and leaves
-   * them out of its matrix, so the matrix maps that box to where the instance renders.
+   * places them inside the `<use>` element's bounding box and leaves them out of its matrix, so the
+   * matrix maps that box to where the instance renders. Elements in the document tree under a
+   * `<use>`, which do not render, still include its `x` and `y`.
    *
    * Elements that are not rendered, such as those inside `<defs>` or under `display="none"`,
    * still return the matrix implied by their position in the document tree.
