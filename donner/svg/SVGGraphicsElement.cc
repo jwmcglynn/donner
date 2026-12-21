@@ -12,6 +12,8 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/renderer/BoundingBoxQuery.h"
+#include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -137,9 +139,21 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
 }
 
 Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
-  // Placeholder for the test commit: the previous public bounds only covered world space.
-  (void)options;
-  return Box2d();
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  Registry& registry = *handle_.registry();
+  if (!registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
+  // `use` shadow trees, computed styles and shape paths come from the render tree preparation.
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  components::RenderingContext(registry).instantiateRenderTree(false, disabledSink);
+  return components::ComputeBoundingBox(handle_, components::BoundingBoxOptions{
+                                                     .fill = options.fill,
+                                                     .stroke = options.stroke,
+                                                     .markers = options.markers,
+                                                     .clipped = options.clipped,
+                                                 });
 }
 
 double SVGGraphicsElement::computedStrokeWidth() const {

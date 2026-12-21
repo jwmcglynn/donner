@@ -989,7 +989,8 @@ public:
     const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
     if (selectSwitchChild) {
       // <switch> ranks language matches up to the first unconditional child.
-      if (const Entity selectedChild = this->selectSwitchChild(tree); selectedChild != entt::null) {
+      if (const Entity selectedChild = this->selectSwitchChild(treeEntity);
+          selectedChild != entt::null) {
         traverseTree(selectedChild);
       }
       return;
@@ -1047,42 +1048,10 @@ public:
     finishTraversalNode(*prepared, lastRenderedEntityIfSubtree);
   }
 
-  /**
-   * Select the direct child of a \ref xml_switch to render. Language-conditioned children before
-   * the first unconditional child are ranked by user preference, with document order breaking
-   * ties. An unconditional child matches at its document position, so later children cannot win.
-   *
-   * Non-element children (comments, text) and children that are not directly-rendered element
-   * types (descriptive elements, `defs`, `symbol`, unknown elements) are never selected.
-   * Children failing non-language conditionals (`requiredExtensions`) are ineligible regardless
-   * of language. `display` does not participate in selection, so a selected child with
-   * `display: none` still wins and renders nothing.
-   *
-   * @param switchTree Tree component of the `<switch>` element (or its shadow instance).
-   * @return The selected child entity, or `entt::null` if no child matches.
-   */
-  Entity selectSwitchChild(const donner::components::TreeComponent& switchTree) const {
-    Entity bestChild = entt::null;
-    std::optional<size_t> bestRank;
-
-    for (Entity cur = switchTree.firstChild(); cur != entt::null;
-         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-      const SwitchChildScore score = ScoreSwitchChild(registry_, cur, conditionalContext());
-      if (!score.eligible) {
-        continue;
-      }
-
-      if (!score.hasLanguage) {
-        return bestChild != entt::null ? bestChild : cur;
-      }
-
-      if (!bestRank.has_value() || score.languageRank < *bestRank) {
-        bestChild = cur;
-        bestRank = score.languageRank;
-      }
-    }
-
-    return bestChild;
+  /// Select the rendered child of a \ref xml_switch; see \ref SelectSwitchChild.
+  /// @param switchEntity The `<switch>` element (or its shadow instance).
+  Entity selectSwitchChild(Entity switchEntity) const {
+    return SelectSwitchChild(registry_, switchEntity, conditionalContext());
   }
 
   /// Maximum nesting depth for acyclic `<clipPath>` reference chains (`clip-path="url(#...)"` on a
@@ -2116,6 +2085,31 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
     return false;
   }
   return IsUnpresentedDefinition(registry, entity);
+}
+
+Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
+                         const ConditionalProcessingContext& context) {
+  Entity bestChild = entt::null;
+  std::optional<size_t> bestRank;
+
+  for (Entity cur = registry.get<donner::components::TreeComponent>(switchEntity).firstChild();
+       cur != entt::null; cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
+    const SwitchChildScore score = ScoreSwitchChild(registry, cur, context);
+    if (!score.eligible) {
+      continue;
+    }
+
+    if (!score.hasLanguage) {
+      return bestChild != entt::null ? bestChild : cur;
+    }
+
+    if (!bestRank.has_value() || score.languageRank < *bestRank) {
+      bestChild = cur;
+      bestRank = score.languageRank;
+    }
+  }
+
+  return bestChild;
 }
 
 RenderingContext::RenderingContext(Registry& registry) : registry_(registry) {}

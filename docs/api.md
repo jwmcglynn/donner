@@ -195,6 +195,13 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGUnknownElement        | _any unknown tag_       |
 | \ref donner::svg::SVGUseElement            | \ref xml_use            |
 
+#### Bounding boxes
+
+\ref donner::svg::SVGGraphicsElement::getBBox "SVGGraphicsElement::getBBox()" returns an
+element's bounding box in its own user coordinate system, following the SVG 2 bounding box
+algorithm. \ref donner::svg::SVGBoundingBoxOptions selects whether the box includes the fill
+geometry, the stroke, marker content, and clipping.
+
 #### Manipulating the tree
 
 To add a child to an element, use one of these methods:

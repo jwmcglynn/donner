@@ -454,6 +454,7 @@ donner_perf_sensitive_cc_library(
         "AnimationAttributes.cc",
         "AnimationPresentation.cc",
         "AnimationReferences.cc",
+        "BoundingBoxQuery.cc",
         "ExternalUseStyleRetention.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
@@ -461,6 +462,7 @@ donner_perf_sensitive_cc_library(
     hdrs = [
         "AnimationAttributes.h",
         "AnimationReferences.h",
+        "BoundingBoxQuery.h",
         "RetainedRenderTreeUpdate.h",
     ],
     local_defines = select({
