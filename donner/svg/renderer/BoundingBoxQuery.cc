@@ -664,11 +664,10 @@ private:
    * scale, reference offset, stroke-width scale, orientation, then the vertex position. Nothing
    * when the marker renders nothing.
    */
-  std::optional<MarkerPlacement> markerPlacement(EntityHandle element, EntityHandle data,
-                                             EntityHandle markerElement,
-                                             const std::optional<ResolvedMarkerLengths>& lengths,
-                                             const Path::Vertex& vertex,
-                                             MarkerOrient::MarkerType orientType) {
+  std::optional<MarkerPlacement> markerPlacement(
+      EntityHandle element, EntityHandle data, EntityHandle markerElement,
+      const std::optional<ResolvedMarkerLengths>& lengths, const Path::Vertex& vertex,
+      MarkerOrient::MarkerType orientType) {
     const MarkerComponent& marker = markerElement.get<MarkerComponent>();
     // Marker percentages use the referencing shape's viewport.
     const Box2d percentViewport = layout_.getViewBox(data);
