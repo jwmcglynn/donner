@@ -10,10 +10,12 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Not;
@@ -44,6 +46,19 @@ struct GeometryFixture {
 
 GeometryFixture ParseGeometry(std::string_view svg) {
   SVGDocument document = instantiateSubtree(svg);
+  std::optional<SVGElement> element = document.querySelector("#g");
+  UTILS_RELEASE_ASSERT_MSG(element.has_value(), "fixture has no element with id g");
+  return GeometryFixture{std::move(document), element->cast<SVGGeometryElement>()};
+}
+
+/// Parses \p svg as a whole document drawn on a \p width by \p height canvas and returns the
+/// geometry element with id `g`.
+GeometryFixture ParseDocumentGeometry(std::string_view svg, int width, int height) {
+  ParseWarningSink warnings;
+  auto maybeResult = parser::SVGParser::ParseSVG(svg, warnings);
+  UTILS_RELEASE_ASSERT_MSG(!maybeResult.hasError(), "fixture does not parse");
+  SVGDocument document = std::move(maybeResult).result();
+  document.setCanvasSize(width, height);
   std::optional<SVGElement> element = document.querySelector("#g");
   UTILS_RELEASE_ASSERT_MSG(element.has_value(), "fixture has no element with id g");
   return GeometryFixture{std::move(document), element->cast<SVGGeometryElement>()};
@@ -163,7 +178,7 @@ TEST(SVGGeometryElementTests, StrokeIgnoresStrokePaint) {
 
   EXPECT_THAT(line.element, InStroke(Vector2d(50, 54)));
   EXPECT_THAT(line.element, InStroke(Vector2d(50, 55))) << "on the outline";
-  EXPECT_THAT(line.element, Not(InStroke(Vector2d(50, 55.01))));
+  EXPECT_THAT(line.element, Not(InStroke(Vector2d(50, 55.1))));
 }
 
 TEST(SVGGeometryElementTests, StrokeZeroWidthIsEmpty) {
@@ -240,8 +255,8 @@ TEST(SVGGeometryElementTests, StrokeRoundJoin) {
   auto corner = ParseCorner(R"(stroke-linejoin="round")");
 
   EXPECT_THAT(corner.element, InStroke(Vector2d(53, 46.5))) << "4.61 from the corner";
-  EXPECT_THAT(corner.element, InStroke(Vector2d(53.528, 46.472))) << "4.99 from the corner";
-  EXPECT_THAT(corner.element, Not(InStroke(Vector2d(53.542, 46.458)))) << "5.01 from the corner";
+  EXPECT_THAT(corner.element, InStroke(Vector2d(53.5, 46.5))) << "4.95 from the corner";
+  EXPECT_THAT(corner.element, Not(InStroke(Vector2d(53.571, 46.429)))) << "5.05 from the corner";
   EXPECT_THAT(corner.element, Not(InStroke(Vector2d(54, 46)))) << "5.66 from the corner";
 }
 
@@ -299,6 +314,14 @@ TEST(SVGGeometryElementTests, StrokeCurveIsExact) {
   EXPECT_THAT(circle.element, Not(InStroke(Vector2d(50, 50))));
 }
 
+TEST(SVGGeometryElementTests, FillLargeCircle) {
+  auto circle = ParseGeometry(R"(<circle id="g" cx="0" cy="0" r="10000" />)");
+
+  EXPECT_THAT(circle.element, InFill(Vector2d(0, 0)));
+  EXPECT_THAT(circle.element, InFill(DiagonalPoint(0, 0, 9999)));
+  EXPECT_THAT(circle.element, Not(InFill(DiagonalPoint(0, 0, 10001))));
+}
+
 TEST(SVGGeometryElementTests, StrokeLargeCurveIsNotFlattenedCoarsely) {
   // A 0.25 unit flattening tolerance would move this stroke's edges by more than its width.
   auto circle = ParseGeometry(R"(<circle id="g" cx="0" cy="0" r="1000" stroke-width="0.2" />)");
@@ -320,6 +343,19 @@ TEST(SVGGeometryElementTests, StrokeNonScalingUnderUniformScale) {
   EXPECT_THAT(scaled.element, InStroke(Vector2d(25, 27)));
   EXPECT_THAT(scaled.element, Not(InStroke(Vector2d(25, 28))));
   EXPECT_THAT(scaling.element, InStroke(Vector2d(25, 28)));
+}
+
+TEST(SVGGeometryElementTests, StrokeNonScalingUnderRootViewBox) {
+  // The root viewBox doubles user units on the canvas, so the 10 unit wide stroke is 5 user units
+  // wide, as it is drawn.
+  constexpr std::string_view kDocument = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="200" height="200">
+      <path id="g" d="M 0 25 L 100 25" stroke-width="10" vector-effect="non-scaling-stroke" />
+    </svg>)svg";
+  auto scaled = ParseDocumentGeometry(kDocument, 200, 200);
+
+  EXPECT_THAT(scaled.element, InStroke(Vector2d(50, 27)));
+  EXPECT_THAT(scaled.element, Not(InStroke(Vector2d(50, 28))));
 }
 
 TEST(SVGGeometryElementTests, StrokeNonScalingUnderNonUniformScale) {

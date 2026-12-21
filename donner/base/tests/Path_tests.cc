@@ -1413,6 +1413,10 @@ TEST(Path, IsInsideClosesOpenSubpathsImplicitly) {
   EXPECT_THAT(path.isInside({28, 5}, FillRule::EvenOdd), testing::Eq(true));
   EXPECT_THAT(path.isInside({22, 5}, FillRule::EvenOdd), testing::Eq(false));
   EXPECT_THAT(path.isInside({15, 5}, FillRule::NonZero), testing::Eq(false));
+  EXPECT_THAT(path.isInside({5, 5}, FillRule::NonZero, 1e-6), testing::Eq(true))
+      << "on the implicit closing edge";
+  EXPECT_THAT(path.isInside({5, 5.5}, FillRule::NonZero, 1e-6), testing::Eq(false))
+      << "just outside the implicit closing edge";
 }
 
 TEST(Path, IsInsideBoundaryToleranceIsExplicit) {
