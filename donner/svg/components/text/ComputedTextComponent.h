@@ -16,6 +16,7 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/Utils.h"
+#include "donner/css/Color.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/DominantBaseline.h"
@@ -213,6 +214,9 @@ struct ComputedTextComponent {
     /// Resolved stroke paint for this span (solid color, gradient reference, or none).
     /// Populated by RendererDriver from sourceEntity's ComputedStyleComponent.
     ResolvedPaintServer resolvedStroke;
+
+    /// Resolved CSS `color` used by currentColor and OpenType SVG context paint.
+    css::RGBA currentColor = css::RGBA::RGB(0, 0, 0);
 
     /// True when \ref resolvedFill and \ref resolvedStroke hold the span's computed paint, so a
     /// fill of none means the span is not filled. A span whose paint was not resolved from a

@@ -11,8 +11,9 @@
 
 Donner ships a two-tier text stack:
 
-1. **Base text** (`text`) — stb_truetype-based shaping/layout for common SVG text.
-2. **Full text** (`text_full`) — HarfBuzz + FreeType for complex scripts, bitmap emoji,
+1. **Base text** (`text`): stb_truetype-based shaping/layout for common SVG text, including
+   bounded trusted `sbix` and OpenType SVG color glyphs.
+2. **Full text** (`text_full`): HarfBuzz + FreeType for complex scripts, bitmap emoji,
    WOFF2, and native OpenType shaping.
 
 Both tiers share a single `TextEngine` with pluggable backends
@@ -55,7 +56,7 @@ Text support is split into independently selectable features, ordered by depende
 
 | Feature | What it adds | New deps | Binary cost | Status |
 |---------|-------------|----------|------------|--------|
-| **`text`** | Font loading (TTF/OTF/WOFF1), `kern`-table kerning, glyph outlines, `@font-face` | None (stb_truetype already vendored) | ~55 KB | **Done** |
+| **`text`** | Font loading (TTF/OTF/WOFF1), `kern`-table kerning, glyph outlines, trusted sbix/OpenType SVG color glyphs, `@font-face` | None (stb_truetype already vendored) | ~55 KB | **Done** |
 | **`text_full`** | Full OpenType shaping (GSUB/GPOS: ligatures, contextual kerning), WOFF2 web font support | HarfBuzz (`HB_TINY`), Google woff2 + Brotli | ~500-800 KB | **Done** |
 
 ### What the base `text` tier provides vs full text shaping

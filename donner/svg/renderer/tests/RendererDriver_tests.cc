@@ -160,6 +160,34 @@ TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeTheClippedTip) {
   EXPECT_LE(bounds->topLeft.y, 14.0);
 }
 
+// Stroke bounds follow the stroke the renderer resolved, not the specified value: a reference
+// to a missing paint server without a fallback paints nothing, so it widens no bounds, while a
+// fallback color still strokes.
+TEST_F(RendererDriverTest, RangeBoundsFollowTheResolvedStroke) {
+  auto document = makeDocument(R"svg(
+    <rect id="missing" x="10" y="10" width="20" height="20" fill="green"
+          stroke="url(#absent)" stroke-width="8"/>
+    <rect id="fallback" x="10" y="10" width="20" height="20" fill="green"
+          stroke="url(#absent) blue" stroke-width="8"/>
+  )svg",
+                               Vector2i(64, 64));
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  const auto boundsOf = [&](const char* selector) {
+    const auto element = document.querySelector(selector);
+    EXPECT_THAT(element, testing::Ne(std::nullopt));
+    const Entity entity = element->entityHandle().entity();
+    return driver.computeEntityRangeBounds(document.registry(), entity, entity,
+                                           RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
+  };
+  EXPECT_THAT(boundsOf("#missing"),
+              testing::Optional(testing::Eq(Box2d(Vector2d(10, 10), Vector2d(30, 30)))));
+  const auto fallback = boundsOf("#fallback");
+  ASSERT_THAT(fallback, testing::Ne(std::nullopt));
+  EXPECT_LE(fallback->topLeft.x, 6.0);
+  EXPECT_GE(fallback->bottomRight.y, 34.0);
+}
+
 // A foreignObject paints none of its own content and none of its children, so it adds nothing to
 // the painted bounds of a range, which stay those of the shapes around it.
 TEST_F(RendererDriverTest, ForeignObjectAddsNoPaintedBounds) {

@@ -396,6 +396,26 @@ public:
                                                               const RenderViewport& viewport,
                                                               const Transform2d& surfaceFromCanvas);
 
+  /**
+   * Compute conservative canvas-space bounds of a prepared entity range that remain valid when
+   * the same range is later drawn under any uniform or per-axis scale, without a renderer.
+   *
+   * A masked element is bounded by its unmasked content. The result is unknown, and no bounds
+   * are returned, when the range holds text, an image, marker geometry, external `<use>`
+   * content, a filtered element, or a painted stroke whose width does not scale with its
+   * geometry. Bounds are exact unions of path boxes and stroke reach: nothing is padded.
+   *
+   * @param registry Registry containing the prepared render tree.
+   * @param firstEntity First entity in the traversal range.
+   * @param lastEntity Last entity in the traversal range.
+   * @param outUnknown Set when some content in the range could not be bounded.
+   * @return The bounds, or no value when the range draws nothing or is unknown.
+   */
+  [[nodiscard]] static std::optional<Box2d> ComputeScaleInvariantRangeBounds(Registry& registry,
+                                                                             Entity firstEntity,
+                                                                             Entity lastEntity,
+                                                                             bool& outUnknown);
+
   /// Compute conservative range bounds with explicit clipping and mask policy; no value requires
   /// full-canvas fallback.
   /// @param registry Registry containing the prepared render tree.
@@ -636,8 +656,8 @@ private:
    */
   void drawElementContent(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance, Entity entity,
-                          const components::ComputedStyleComponent& style,
-                          const PaintParams& paint);
+                          const components::ComputedStyleComponent& style, const PaintParams& paint,
+                          const std::function<bool()>& shouldCancel = {});
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
                            const components::RenderingInstanceComponent& instance, Entity entity,

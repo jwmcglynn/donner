@@ -78,6 +78,7 @@
 #include "donner/svg/renderer/ImageSampling.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
 #endif
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/RenderingContext.h"
@@ -101,6 +102,10 @@ struct RendererDriverTextFrameCache {
   struct Root {
     std::unordered_map<Entity, Group> groups;
     Box2d elementBounds;
+#ifdef DONNER_TEXT_ENABLED
+    /// SVG glyph choices of the whole root, made in glyph order before any group draws.
+    std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphs;
+#endif
     bool prepared = false;
   };
 
@@ -380,9 +385,9 @@ double ResolvedStrokeWidth(Registry& registry,
 
 /// Surface-space bounds of @p localBox grown by the furthest the stroke of @p style can reach from
 /// the centerline, including the worst-case miter tip and square-cap corner, or the box itself
-/// when the element is not stroked. @p strokeWidth is the stroke width in user units, resolved
-/// from its authored length as the draw resolves it (\ref ResolvedStrokeWidth): the authored
-/// number alone would read `5em` as 5 and `0.5in` as 0.5.
+/// when the element's resolved stroke paints nothing. @p strokeWidth is the stroke width in user
+/// units, resolved from its authored length as the draw resolves it (\ref ResolvedStrokeWidth):
+/// the authored number alone would read `5em` as 5 and `0.5in` as 0.5.
 ///
 /// The stroke inflate is applied in the space the stroke is actually expanded in: host space at
 /// the authored width for a \ref NonScalingStrokeMode::HostSpace stroke, local space at the
@@ -392,15 +397,13 @@ double ResolvedStrokeWidth(Registry& registry,
 /// reads as "cannot bound" rather than substituting a bound that may under-count.
 std::optional<Box2d> StrokedDeviceBox(Box2d localBox,
                                       const components::ComputedStyleComponent& style,
+                                      const components::ResolvedPaintServer& resolvedStroke,
                                       double strokeWidth, NonScalingStrokeMode strokeMode,
                                       const Transform2d& worldFromEntity,
                                       const Transform2d& surfaceFromCanvas) {
   if (style.properties()) {
     const auto& props = *style.properties();
-    // Value (not reference): `get()` returns a temporary optional, so binding a
-    // reference to its `.value()` would dangle. PaintServer is a small variant.
-    const PaintServer strokeServer = props.stroke.get().value();
-    if (!strokeServer.is<PaintServer::None>() && strokeWidth > 0.0) {
+    if (components::HasPaint(resolvedStroke) && strokeWidth > 0.0) {
       const double inflate = StrokeCullHalfExtent(
           EffectiveStrokeWidth(strokeWidth, strokeMode, worldFromEntity),
           props.strokeLinecap.get().value(), props.strokeLinejoin.get().value(),
@@ -446,7 +449,8 @@ std::optional<Box2d> DeviceDrawableBoundsWithStroke(
   }
   const double strokeWidth =
       style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0;
-  return StrokedDeviceBox(box, style, strokeWidth, strokeMode, worldFromEntity, surfaceFromCanvas);
+  return StrokedDeviceBox(box, style, instance.resolvedStroke, strokeWidth, strokeMode,
+                          worldFromEntity, surfaceFromCanvas);
 }
 
 #ifdef DONNER_TEXT_ENABLED
@@ -558,6 +562,8 @@ bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
 }  // namespace
 
 namespace {
+
+css::RGBA ResolvedCurrentColor(const PropertyRegistry& properties);
 
 components::ResolvedPaintServer resolvePaintServer(Registry& registry, const PaintServer& paint) {
   if (paint.is<PaintServer::Solid>()) {
@@ -1076,6 +1082,7 @@ void ApplySpanComputedStyle(components::ComputedTextComponent::TextSpan& span, E
   const PaintServer strokePaint = style->properties()->stroke.get().value();
   span.resolvedFill = resolveSpanPaint(fillPaint, style->externalFill, false);
   span.resolvedStroke = resolveSpanPaint(strokePaint, style->externalStroke, true);
+  span.currentColor = ResolvedCurrentColor(*style->properties());
   span.hasComputedPaint = true;
   span.fillOpacity = style->properties()->fillOpacity.get().value();
   span.strokeOpacity = style->properties()->strokeOpacity.get().value();
@@ -3013,6 +3020,49 @@ std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
   return cached->runs.empty() ? textEngine.layout(text, ToTextLayoutParams(params)) : cached->runs;
 }
 
+/// Whether the renderers try the glyphs of run \p runIndex for SVG artwork: a visible span, no
+/// stretched text path, and a font that renders at the run's size.
+bool RendererTriesSvgGlyphsOfRun(TextEngine& textEngine,
+                                 const components::ComputedTextComponent& text, const TextRun& run,
+                                 size_t runIndex) {
+  return run.font != FontHandle() && !run.stretchedTextPath &&
+         (runIndex >= text.spans.size() ||
+          text.spans[runIndex].visibility == Visibility::Visible) &&
+         CanRenderTextRun(textEngine.isBitmapOnly(run.font),
+                          textEngine.scaleForPixelHeight(run.font, run.usedFontSizePx));
+}
+
+/**
+ * Choose the SVG glyphs of a whole text root in glyph order, visiting the glyphs the renderers
+ * visit, so that drawing the root in several effect groups makes the choices one draw of the root
+ * makes, under one set of per-root caps. Stops between runs once \p shouldCancel reports
+ * cancellation; the draw that follows is cancelled too.
+ */
+std::shared_ptr<OpenTypeSvgGlyphSelector> SelectTextRootSvgGlyphs(
+    Registry& registry, TextEngine& textEngine, const components::ComputedTextComponent& text,
+    std::span<const TextRun> runs, const std::function<bool()>& shouldCancel) {
+  auto selector = std::make_shared<OpenTypeSvgGlyphSelector>();
+  const auto* fonts = registry.ctx().find<FontManager>();
+  if (fonts == nullptr) {
+    return selector;
+  }
+  for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
+    if (shouldCancel && shouldCancel()) {
+      break;
+    }
+    const TextRun& run = runs[runIndex];
+    if (!RendererTriesSvgGlyphsOfRun(textEngine, text, run, runIndex)) {
+      continue;
+    }
+    for (const TextGlyph& glyph : run.glyphs) {
+      if (glyph.glyphIndex != 0) {
+        (void)selector->select(registry, *fonts, GlyphFont(run, glyph), glyph.glyphIndex);
+      }
+    }
+  }
+  return selector;
+}
+
 void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
                      components::ComputedTextComponent& text, const TextParams& params,
                      RendererDriverTextFrameCache::Root& preparedRoot,
@@ -3023,6 +3073,8 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   const std::vector<TextRun> runs =
       TextRootRuns(registry, textEngine, textRootHandle, text, params);
   preparedRoot.elementBounds = ComputeTextBounds(textEngine, runs);
+  preparedRoot.svgGlyphs =
+      SelectTextRootSvgGlyphs(registry, textEngine, text, runs, params.shouldCancel);
 
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     Entity owner = entt::null;
@@ -3048,6 +3100,41 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   }
   preparedRoot.prepared = true;
 }
+
+bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
+                              const components::RenderingInstanceComponent& instance,
+                              Entity textRootEntity, EntityHandle textRootHandle,
+                              components::ComputedTextComponent& text, const PaintParams& paint,
+                              double strokeLengthScale, bool spansHaveOwnEffectInstances,
+                              TextParams& textParams, RendererDriverTextFrameCache& textFrameCache,
+                              RendererDriver::TextPreparationStats& textPreparationStats) {
+  if (!spansHaveOwnEffectInstances || !registry.ctx().contains<TextEngine>()) {
+    return false;
+  }
+
+  auto& preparedRoot = textFrameCache.roots[&registry][textRootEntity];
+  if (!preparedRoot.prepared) {
+    PrepareTextRoot(registry, textRootHandle, text, textParams, preparedRoot, textPreparationStats);
+  }
+  auto& group = preparedRoot.groups[textParams.spanEffectOwner];
+  if (!group.prepared) {
+    group.prepared = std::make_shared<PreparedTextDraw>();
+    group.prepared->elementBounds = preparedRoot.elementBounds;
+  }
+  if (!group.stylesResolved) {
+    textPreparationStats.spanStyleVisits += group.text.spans.size();
+    resolvePerSpanStyles(registry, group.text, textRootHandle, paint.spanContextFill,
+                         paint.spanContextStroke, strokeLengthScale,
+                         /*spansHaveOwnEffectInstances=*/true,
+                         /*refreshLayoutAndOwnership=*/false, instance.spanPatternPaints,
+                         textFrameCache.spanPatternSlotBase(registry, instance));
+    group.stylesResolved = true;
+  }
+  textParams.preparedTextDraw = group.prepared;
+  textParams.svgGlyphSelector = preparedRoot.svgGlyphs;
+  renderer.drawText(registry, group.text, textParams);
+  return true;
+}
 #endif
 
 /**
@@ -3062,12 +3149,14 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
  * @param paint Paint already resolved for \p instance.
  * @param textFrameCache Prepared text shared by all effect instances in this traversal.
  * @param textPreparationStats Counter evidence for full-span style work.
+ * @param shouldCancel Polled during glyph preparation and offscreen drawing.
  */
 void DrawInstanceText(RendererInterface& renderer, Registry& registry,
                       const components::RenderingInstanceComponent& instance, Entity entity,
                       Entity textRootEntity, const components::ComputedStyleComponent& style,
                       const PaintParams& paint, RendererDriverTextFrameCache& textFrameCache,
-                      RendererDriver::TextPreparationStats& textPreparationStats) {
+                      RendererDriver::TextPreparationStats& textPreparationStats,
+                      const std::function<bool()>& shouldCancel) {
   const EntityHandle textRootHandle(registry, textRootEntity);
   auto* text = textRootHandle.try_get<components::ComputedTextComponent>();
   if (text == nullptr) {
@@ -3088,6 +3177,7 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   const auto* textComp = textRootHandle.try_get<components::TextComponent>();
   TextParams textParams =
       toTextParams(registry, instance, *textRootStyle, textComp, textRootHandle);
+  textParams.shouldCancel = shouldCancel;
   const double strokeLengthScale = TextStrokeLengthScale(instance, *textRootStyle);
 
   // A shadow instance (from `<use>`) paints the light tree's text, but the span instances that
@@ -3096,28 +3186,9 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   // would drop them entirely, so the copy paints every span, without the span-level effects.
   const bool spansHaveOwnEffectInstances = !instance.isShadow(registry);
 #ifdef DONNER_TEXT_ENABLED
-  if (spansHaveOwnEffectInstances && registry.ctx().contains<TextEngine>()) {
-    auto& preparedRoot = textFrameCache.roots[&registry][textRootEntity];
-    if (!preparedRoot.prepared) {
-      PrepareTextRoot(registry, textRootHandle, *text, textParams, preparedRoot,
-                      textPreparationStats);
-    }
-    auto& group = preparedRoot.groups[textParams.spanEffectOwner];
-    if (!group.prepared) {
-      group.prepared = std::make_shared<PreparedTextDraw>();
-      group.prepared->elementBounds = preparedRoot.elementBounds;
-    }
-    if (!group.stylesResolved) {
-      textPreparationStats.spanStyleVisits += group.text.spans.size();
-      resolvePerSpanStyles(registry, group.text, textRootHandle, paint.spanContextFill,
-                           paint.spanContextStroke, strokeLengthScale,
-                           /*spansHaveOwnEffectInstances=*/true,
-                           /*refreshLayoutAndOwnership=*/false, instance.spanPatternPaints,
-                           textFrameCache.spanPatternSlotBase(registry, instance));
-      group.stylesResolved = true;
-    }
-    textParams.preparedTextDraw = group.prepared;
-    renderer.drawText(registry, group.text, textParams);
+  if (DrawPreparedInstanceText(renderer, registry, instance, textRootEntity, textRootHandle, *text,
+                               paint, strokeLengthScale, spansHaveOwnEffectInstances, textParams,
+                               textFrameCache, textPreparationStats)) {
     return;
   }
 #else
@@ -3730,7 +3801,8 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
                                         const components::RenderingInstanceComponent& instance,
                                         Entity entity,
                                         const components::ComputedStyleComponent& style,
-                                        const PaintParams& paint) {
+                                        const PaintParams& paint,
+                                        const std::function<bool()>& shouldCancel) {
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
@@ -3739,7 +3811,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
              textRootEntity != entt::null) {
     DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                     *textFrameCache_, textPreparationStats_);
+                     *textFrameCache_, textPreparationStats_, shouldCancel);
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
@@ -3825,11 +3897,44 @@ bool RendererDriver::pushRangeEntityIsolatedLayer(Entity entity,
   return false;
 }
 
+namespace {
+
+/// Latches one cancellation observation so nested glyph work and the outer traversal agree.
+class RangeCancellation {
+public:
+  explicit RangeCancellation(const std::function<bool()>& callback) : callback_(callback) {}
+
+  /// Poll the caller once while work remains, returning true after cancellation is latched.
+  bool poll() {
+    if (completed_ && callback_ && callback_()) {
+      completed_ = false;
+    }
+    return !completed_;
+  }
+
+  bool& completedState() { return completed_; }
+
+  /// Predicate borrowed by nested text preparation for this traversal only.
+  std::function<bool()> nestedPredicate() {
+    if (!callback_) {
+      return {};
+    }
+    return [this] { return poll(); };
+  }
+
+private:
+  const std::function<bool()>& callback_;
+  bool completed_ = true;
+};
+
+}  // namespace
+
 bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEntity,
                                              Entity lastEntity,
                                              const std::function<bool()>& shouldCancel) {
   deferredRootOpacity_ = 1.0;
-  const auto cancelled = [&]() { return shouldCancel && shouldCancel(); };
+  RangeCancellation cancellation(shouldCancel);
+  const auto cancelled = [&] { return cancellation.poll(); };
   if (cancelled()) {
     return false;
   }
@@ -3861,10 +3966,12 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   // Traverse from first to last (inclusive).
   const int lastDrawOrder = DrawOrderOrLast(registry, lastEntity);
   bool reachedLast = false;
-  bool completed = true;
-  while (RangeDrawContinues(view, reachedLast, lastDrawOrder)) {
+  bool& completed = cancellation.completedState();
+  // A nested glyph can observe a one-shot cancellation even on the last entity. Latch the
+  // result and let this iteration balance its layers before leaving the traversal.
+  std::function<bool()> cancelText = cancellation.nestedPredicate();
+  while (completed && RangeDrawContinues(view, reachedLast, lastDrawOrder)) {
     if (cancelled()) {
-      completed = false;
       break;
     }
     reachedLast = (view.currentEntity() == lastEntity);
@@ -3942,7 +4049,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
-      drawElementContent(view, registry, instance, entity, style, paint);
+      drawElementContent(view, registry, instance, entity, style, paint, cancelText);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -4061,8 +4168,12 @@ struct RangeBoundsContext {
   /// Whether a masked element may be bounded by its unmasked content.
   bool allowMaskSuperset = false;
   /// The object bounding box a filtered element's region resolves against, when it needs one.
+  /// Without it a filtered element cannot be bounded.
   std::function<std::optional<Box2d>(Entity, const components::RenderingInstanceComponent&)>
       filterObjectBounds;
+  /// Whether the bounds must stay valid when the whole range is later drawn at another scale. A
+  /// stroke whose width does not scale with its geometry then cannot be bounded.
+  bool scaleInvariant = false;
 };
 
 RangeBoundContribution BoundFilteredEntity(Registry& registry, Entity entity,
@@ -4076,6 +4187,10 @@ RangeBoundContribution BoundFilteredEntity(Registry& registry, Entity entity,
       hidden.consumedSubtreeEnd = instance.subtreeInfo->lastRenderedEntity;
     }
     return hidden;
+  }
+  if (!context.filterObjectBounds) {
+    TraceBoundReason(entity, "filter (no object bounds source)");
+    return {.unknown = true};
   }
   const std::optional<Box2d> local = computeFilterRegion(
       registry, *instance.resolvedFilter, instance, context.filterObjectBounds(entity, instance));
@@ -4096,19 +4211,25 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
                                        const components::RenderingInstanceComponent& instance,
                                        const components::ComputedStyleComponent& style,
                                        const Transform2d& surfaceFromCanvas,
-                                       const components::ComputedPathComponent& path) {
+                                       const components::ComputedPathComponent& path,
+                                       bool scaleInvariant) {
   // Marker geometry can extend beyond the path and is not bounded here.
   if (instance.markerStart || instance.markerMid || instance.markerEnd) {
     TraceBoundReason(entity, "marker");
     return {.unknown = true};
   }
+  const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+  if (scaleInvariant && strokeMode != NonScalingStrokeMode::Scaling &&
+      components::HasPaint(instance.resolvedStroke)) {
+    TraceBoundReason(entity, "non-scaling stroke");
+    return {.unknown = true};
+  }
   // The same stroke reach the viewport cull uses: square caps, miter-like joins and host-space
   // widths all reach past half the stroke width.
   const std::optional<Box2d> canvas = StrokedDeviceBox(
-      path.spline.bounds(), style,
+      path.spline.bounds(), style, instance.resolvedStroke,
       style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0,
-      ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
-      surfaceFromCanvas);
+      strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
   if (!canvas.has_value()) {
     return {.unknown = true};
   }
@@ -4171,7 +4292,8 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
   const EntityHandle data = instance.dataHandle(registry);
   if (const auto* path = components::ShapeSystem::geometryHandle(instance.styleHandle(registry))
                              .try_get<components::ComputedPathComponent>()) {
-    return BoundPathEntity(registry, entity, instance, style, surfaceFromCanvas, *path);
+    return BoundPathEntity(registry, entity, instance, style, surfaceFromCanvas, *path,
+                           context.scaleInvariant);
   }
   if (const char* reason = UnmodeledContentKind(registry, instance, data)) {
     TraceBoundReason(entity, reason);
@@ -4314,6 +4436,24 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
   forgetAllEffectBounds();
   textFrameCache_->hostFonts.clear();
   return bounds;
+}
+
+std::optional<Box2d> RendererDriver::ComputeScaleInvariantRangeBounds(Registry& registry,
+                                                                      Entity firstEntity,
+                                                                      Entity lastEntity,
+                                                                      bool& outUnknown) {
+  outUnknown = false;
+  std::vector<Entity> entities = CollectMainPaintRange(registry, firstEntity, lastEntity);
+  RenderingInstanceView view(registry, entities);
+  if (view.done() || view.currentEntity() != firstEntity) {
+    return std::nullopt;
+  }
+  const RangeBoundsContext context{
+      .allowMaskSuperset = true, .filterObjectBounds = {}, .scaleInvariant = true};
+  const ScannedRangeBounds scanned =
+      ScanRangeBounds(registry, view, lastEntity, Transform2d(), context);
+  outUnknown = scanned.unknown;
+  return scanned.bounds;
 }
 
 RendererBitmap RendererDriver::takeSnapshot() const {

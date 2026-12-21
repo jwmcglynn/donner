@@ -73,6 +73,7 @@
 #include "donner/svg/resources/ImageResource.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/base/MathUtils.h"
+#include "donner/svg/renderer/OpenTypeSvgGlyphRenderer.h"
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
@@ -333,10 +334,67 @@ bool IsBgraTextureFormat(gpu::TextureFormat format) {
 // DONNER_TEXT_ENABLED region.
 
 #ifdef DONNER_TEXT_ENABLED
-/// Whether this occurrence still needs its scalable outline after bitmap resource selection.
-bool ShouldMaterializeVectorGlyph(const std::optional<TextBackend::BitmapGlyph>& bitmapGlyph,
-                                  const TextGlyph& glyph, const GlyphFaceScale& face) {
-  return !bitmapGlyph && glyph.glyphIndex != 0 && !face.bitmapOnly;
+using PreparedSvgGlyphRun = std::vector<std::shared_ptr<const PreparedOpenTypeSvgGlyph>>;
+using PreparedBitmapGlyphRun = std::vector<std::optional<TextBackend::BitmapGlyph>>;
+
+struct PreparedColorGlyphRun {
+  PreparedSvgGlyphRun svg;
+  PreparedBitmapGlyphRun bitmap;
+};
+
+std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
+    bool supported, RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
+    const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
+    const OpenTypeSvgGlyphContextPaint& contextPaint, const Transform2d& deviceFromLocal,
+    RendererTextMaterializationBudget& textBudget, const std::function<bool()>& shouldCancel,
+    OpenTypeSvgGlyphTextCache& cache) {
+  PreparedColorGlyphRun result{.svg = PreparedSvgGlyphRun(run.glyphs.size()),
+                               .bitmap = PreparedBitmapGlyphRun(run.glyphs.size())};
+  if (shouldCancel && shouldCancel()) {
+    return std::nullopt;
+  }
+  if (!supported) {
+    return result;
+  }
+  for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+    const TextGlyph& glyph = run.glyphs[glyphIndex];
+    if (glyph.glyphIndex == 0) {
+      continue;
+    }
+    const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
+    const Transform2d deviceFromGlyph = OpenTypeSvgGlyphPlacementTransform(glyph) * deviceFromLocal;
+    result.svg[glyphIndex] =
+        cache.prepare(renderer, registry, fontManager, face.font, glyph.glyphIndex,
+                      run.usedFontSizePx * glyph.fontSizeScale, deviceFromGlyph, contextPaint,
+                      textBudget, shouldCancel);
+    if (shouldCancel && shouldCancel()) {
+      return std::nullopt;
+    }
+    if (result.svg[glyphIndex]) {
+      continue;
+    }
+    bool rejected = false;
+    const float glyphScale = face.scale * glyph.fontSizeScale;
+    result.bitmap[glyphIndex] =
+        AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale, textBudget, rejected);
+    if (rejected) {
+      return std::nullopt;
+    }
+  }
+  return result;
+}
+
+double TextRunOpacity(const components::ComputedTextComponent& text, std::size_t runIndex) {
+  return runIndex < text.spans.size() ? text.spans[runIndex].opacity : 1.0;
+}
+
+/// Whether this occurrence still needs its scalable outline after intrinsic resource selection.
+bool ShouldMaterializeVectorGlyph(const PreparedSvgGlyphRun& svgGlyphs,
+                                  const PreparedBitmapGlyphRun& bitmapGlyphs,
+                                  std::size_t glyphIndex, const TextGlyph& glyph,
+                                  const GlyphFaceScale& face) {
+  return !svgGlyphs[glyphIndex] && !bitmapGlyphs[glyphIndex] && glyph.glyphIndex != 0 &&
+         !face.bitmapOnly;
 }
 
 std::optional<RendererTextMaterializationBudget::Cost> GlyphPredecodeCost(
@@ -6880,56 +6938,27 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     PaintFillAndStroke(decorationPaint.paintOrder, fillDecoration, strokeDecoration);
   }
 
-  using PreparedBitmapGlyphRun = std::vector<std::optional<TextBackend::BitmapGlyph>>;
-
-  /// Decode and admit the bitmap resources that can replace glyph outlines in this run.
-  bool prepareBitmapGlyphs(TextEngine& textEngine, const TextRun& run, float runScale,
-                           bool runBitmapOnly, PreparedBitmapGlyphRun& result) {
-    result.resize(run.glyphs.size());
-    if (run.stretchedTextPath) {
-      return true;
-    }
-    for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
-      const TextGlyph& glyph = run.glyphs[glyphIndex];
-      if (glyph.glyphIndex == 0) {
-        continue;  // `.notdef`, skipped as tiny-skia skips it.
-      }
-      const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, runScale, runBitmapOnly);
-      bool rejected = false;
-      const float glyphScale = face.scale * glyph.fontSizeScale;
-      std::optional<TextBackend::BitmapGlyph> bitmap =
-          AdmitBitmapGlyph(textEngine, face.font, glyph.glyphIndex, glyphScale,
-                           *textMaterializationBudget, rejected);
-      if (rejected) {
-        return false;
-      }
-      if (bitmap.has_value()) {
-        result[glyphIndex] = std::move(bitmap);
-      }
-    }
-    return true;
-  }
-
-  /// Draw admitted bitmap resources in the half-open glyph range.
-  bool drawBitmapGlyphRange(const TextRun& run, PreparedBitmapGlyphRun& bitmaps, double opacity,
-                            std::size_t first, std::size_t end) {
+  /// Draw intrinsic SVG or bitmap resources in the half-open glyph range.
+  bool drawColorGlyphRange(RendererInterface& renderer, const TextRun& run,
+                           const PreparedSvgGlyphRun& svgGlyphs,
+                           PreparedBitmapGlyphRun& bitmapGlyphs, double opacity, std::size_t first,
+                           std::size_t end) {
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
-      if (bitmaps[glyphIndex]) {
-        drawBitmapGlyph(run.glyphs[glyphIndex], std::move(*bitmaps[glyphIndex]), opacity);
+      const TextGlyph& glyph = run.glyphs[glyphIndex];
+      if (svgGlyphs[glyphIndex]) {
+        if (opacity > 0.0 &&
+            !DrawPreparedOpenTypeSvgGlyph(renderer, *svgGlyphs[glyphIndex],
+                                          OpenTypeSvgGlyphPlacementTransform(glyph), opacity)) {
+          return false;
+        }
+      } else if (bitmapGlyphs[glyphIndex]) {
+        drawBitmapGlyph(glyph, std::move(*bitmapGlyphs[glyphIndex]), opacity);
       }
     }
     return true;
   }
 
-  /// Prepare and draw every bitmap resource in a run that has no ordinary glyph paint.
-  bool drawOnlyBitmapGlyphs(TextEngine& textEngine, const TextRun& run, float runScale,
-                            bool runBitmapOnly, double opacity) {
-    PreparedBitmapGlyphRun bitmaps;
-    return prepareBitmapGlyphs(textEngine, run, runScale, runBitmapOnly, bitmaps) &&
-           drawBitmapGlyphRange(run, bitmaps, opacity, 0, run.glyphs.size());
-  }
-
-  /// Draw one decoded bitmap glyph as a texture quad.
+  /// Draw a decoded bitmap strike as a textured quad without GPU readback.
   void drawBitmapGlyph(const TextGlyph& glyph, TextBackend::BitmapGlyph bitmap, double opacity) {
     const Transform2d deviceFromBitmap =
         text_engine_detail::computeLocalFromBitmapGlyph(glyph, bitmap) * deviceFromLocalTransform;
@@ -7761,11 +7790,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
-  Path materializePlacedGlyph(const Path& outline, const Transform2d& glyphFromLocal) {
+  Path materializePlacedGlyph(const Path& outline, const Transform2d& localFromGlyph) {
     if (!textMaterializationBudget->reservePathCopy(outline)) {
       return Path();
     }
-    return TransformPath(outline, glyphFromLocal);
+    return TransformPath(outline, localFromGlyph);
   }
 
   bool appendWarpedGlyph(std::vector<Path>& paths, FontManager& fontManager,
@@ -11653,13 +11682,36 @@ struct GlyphGeometryModes {
   bool placedPaths;
 };
 
+struct RunGlyphOccurrence {
+  geode::GeodeGlyphResidentEntry* entry = nullptr;
+  Transform2d localFromGlyph;
+};
+
 #ifdef DONNER_TEXT_ENABLED
-/// Whether a run has no fill, stroke or decoration to paint, which leaves only its bitmap glyphs.
+/// Whether a run has no fill, stroke or decoration to paint, leaving only color resources.
 /// @param hasFillPaint Whether the run fills with a solid, gradient or pattern.
 /// @param hasStrokePaint Whether the run strokes its glyphs.
 /// @param decoration The run's decoration lines.
-bool RunPaintsOnlyBitmapGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration) {
+bool RunPaintsOnlyColorGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration) {
   return !hasFillPaint && !hasStrokePaint && decoration == TextDecoration::None;
+}
+
+template <typename Fill, typename Stroke>
+bool PaintTextFillAndStrokeInOrder(const PaintOrder& paintOrder, Fill&& fill, Stroke&& stroke) {
+  bool fillDrawn = false;
+  bool strokeDrawn = false;
+  for (const PaintComponent component : paintOrder.order) {
+    if (component == PaintComponent::Fill && !fillDrawn) {
+      if (!fill()) {
+        return false;
+      }
+      fillDrawn = true;
+    } else if (component == PaintComponent::Stroke && !strokeDrawn) {
+      stroke();
+      strokeDrawn = true;
+    }
+  }
+  return true;
 }
 #endif  // DONNER_TEXT_ENABLED
 
@@ -11774,6 +11826,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   // Each draw spends at most the per-draw geometry allowance, and only what the frame has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
+  // SVG glyph documents are chosen under the text root's work caps, across every effect group of
+  // the root when the driver supplies the root's selection.
+  OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
     if (run.font == FontHandle()) {
@@ -11924,21 +11979,31 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
-    Impl::PreparedBitmapGlyphRun bitmapGlyphs;
-    const double spanOpacity = runIndex < text.spans.size() ? text.spans[runIndex].opacity : 1.0;
-    const auto drawBitmaps = [&](std::size_t first, std::size_t end) {
-      return impl_->drawBitmapGlyphRange(run, bitmapGlyphs, spanOpacity, first, end);
+    // The span's own computed paint, an explicit `none` included, as on the CPU renderer.
+    const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
+        {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
+        text, runIndex);
+    std::optional<PreparedColorGlyphRun> colorGlyphs =
+        PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
+                             scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
+                             *impl_->textMaterializationBudget, params.shouldCancel, svgGlyphCache);
+    if (!colorGlyphs) {
+      return;
+    }
+    const PreparedSvgGlyphRun& svgGlyphs = colorGlyphs->svg;
+    PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
+    const double spanOpacity = TextRunOpacity(text, runIndex);
+
+    const auto drawColors = [&](std::size_t first, std::size_t end) {
+      return impl_->drawColorGlyphRange(*this, run, svgGlyphs, bitmapGlyphs, spanOpacity, first,
+                                        end);
     };
-    if (RunPaintsOnlyBitmapGlyphs(hasFill || usePatternFill || fillIsGradient, hasStrokePaint,
-                                  spanDecoration)) {
-      // Bitmap glyphs draw without fill or stroke paint, as on the CPU renderer.
-      if (!impl_->drawOnlyBitmapGlyphs(textEngine, run, scale, runBitmapOnly, spanOpacity)) {
+    if (RunPaintsOnlyColorGlyphs(hasFill || usePatternFill || fillIsGradient, hasStrokePaint,
+                                 spanDecoration)) {
+      if (!drawColors(0, run.glyphs.size())) {
         return;
       }
       continue;
-    }
-    if (!impl_->prepareBitmapGlyphs(textEngine, run, scale, runBitmapOnly, bitmapGlyphs)) {
-      return;
     }
 
     // A solid fill draws each glyph from shared resident geometry: the outline
@@ -11952,10 +12017,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     // Glyph occurrences of this run, in paint order. Parallel to
     // `runGlyphPaths` when both are populated.
-    struct RunGlyphOccurrence {
-      geode::GeodeGlyphResidentEntry* entry = nullptr;
-      Transform2d localFromGlyph;
-    };
     std::vector<RunGlyphOccurrence> runGlyphOccurrences;
     std::vector<Path> runGlyphPaths;
     std::vector<std::size_t> outlineGlyphIndices;
@@ -11977,9 +12038,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const TextGlyph& glyph = geometryGlyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, runBitmapOnly);
-      if (!ShouldMaterializeVectorGlyph(bitmapGlyphs[glyphIndex], glyph, face)) {
-        // `.notdef` is skipped to match tiny-skia. Bitmap-only faces and decoded bitmap
-        // resources have no outline budget; the fill pass draws their glyphs.
+      if (!ShouldMaterializeVectorGlyph(svgGlyphs, bitmapGlyphs, glyphIndex, glyph, face)) {
+        // Supported color resources replace the outline and spend no outline budget.
         continue;
       }
       if (glyphModes.warped) {
@@ -12030,7 +12090,25 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     }
 
-    const auto drawRunFill = [&]() {
+    const auto drawRunFill = [&]() -> bool {
+      const auto drawResident = [&](std::size_t outline) {
+        const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
+        // The ordinal advances even for an occurrence whose encode turns out
+        // empty (a whitespace-only outline), so an element's occurrence ->
+        // slot mapping stays stable across frames. That occurrence's slot is
+        // allocated and then left alone: the emit returns before any record
+        // is written, so the slot holds nothing and no draw reads it.
+        const geode::GeodeRecordSlab::Slot* recordSlot = nullptr;
+        std::vector<uint8_t>* recordCache = nullptr;
+        impl_->nextTextRecord(textRecords, registry, recordSlot, recordCache);
+        // `Transform2d`'s product applies its left operand first, so the
+        // glyph's placement into element-local space comes first and the
+        // element's device transform second. This is the same composition
+        // `pushTransform` performs for a nested element.
+        impl_->emitGlyphFill(*occurrence.entry, spanFill,
+                             occurrence.localFromGlyph * impl_->deviceFromLocalTransform,
+                             recordSlot, recordCache);
+      };
       const auto drawPlaced = [&](std::size_t outline) {
         const Path& placed = runGlyphPaths[outline];
         if (fillIsGradient) {
@@ -12051,37 +12129,20 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
           impl_->emitSolidFill(placed, spanFill, FillRule::NonZero, shape.encoded, shape.slot);
         }
       };
+      const bool painted = glyphModes.residentFill
+                               ? PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices,
+                                                           drawColors, drawResident)
+                               : PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices,
+                                                           drawColors, drawPlaced);
       if (glyphModes.residentFill) {
-        const auto drawResident = [&](std::size_t outline) {
-          const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
-          // The ordinal advances even for an occurrence whose encode turns out
-          // empty (a whitespace-only outline), so an element's occurrence ->
-          // slot mapping stays stable across frames. That occurrence's slot is
-          // allocated and then left alone: the emit returns before any record
-          // is written, so the slot holds nothing and no draw reads it.
-          const geode::GeodeRecordSlab::Slot* recordSlot = nullptr;
-          std::vector<uint8_t>* recordCache = nullptr;
-          impl_->nextTextRecord(textRecords, registry, recordSlot, recordCache);
-          // `Transform2d`'s product applies its left operand first, so the
-          // glyph's placement into element-local space comes first and the
-          // element's device transform second. This is the same composition
-          // `pushTransform` performs for a nested element.
-          impl_->emitGlyphFill(*occurrence.entry, spanFill,
-                               occurrence.localFromGlyph * impl_->deviceFromLocalTransform,
-                               recordSlot, recordCache);
-        };
-        (void)PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices, drawBitmaps,
-                                        drawResident);
         // Stroke, decoration, and the next run all emit straight through the
         // encoder without flushing, so close the batch here or they would land
         // ahead of these glyphs. The flush leaves the encoder transform at
         // identity; restore the element's.
         impl_->flushPendingBatch();
         impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
-        return;
       }
-      (void)PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices, drawBitmaps,
-                                      drawPlaced);
+      return painted;
     };
     // Paints one stroke shape: a joined stroke outline, its encoding and its residence.
     const auto drawStrokeShape = [&](const Path& stroked, const Impl::TextShape& shape) {
@@ -12158,21 +12219,12 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     };
 
     drawDecorations(kDecorationLinesBeneathText);
-
     PaintOrder spanPaintOrder;
     if (runIndex < text.spans.size()) {
       spanPaintOrder = text.spans[runIndex].paintOrder;
     }
-    bool fillDrawn = false;
-    bool strokeDrawn = false;
-    for (const PaintComponent component : spanPaintOrder.order) {
-      if (component == PaintComponent::Fill && !fillDrawn) {
-        drawRunFill();
-        fillDrawn = true;
-      } else if (component == PaintComponent::Stroke && !strokeDrawn) {
-        drawRunStroke();
-        strokeDrawn = true;
-      }
+    if (!PaintTextFillAndStrokeInOrder(spanPaintOrder, drawRunFill, drawRunStroke)) {
+      return;
     }
 
     drawDecorations(TextDecoration::LineThrough);

@@ -67,7 +67,7 @@ result permits this difference in the underlying clip coverage.
 References from the resvg release: these tests live in the resvg repository
 (https://github.com/linebender/resvg, crates/resvg/tests/tests/). resvg is licensed
 Apache-2.0 OR MIT; these files are used under MIT, with its notice in LICENSE-resvg-MIT.
-The 251 files listed in resvg-v0.50.0.sha256 (181 PNGs, each 300x300, and 70 SVGs) are
+The 261 files listed in resvg-v0.50.0.sha256 (186 PNGs, each 300x300, and 75 SVGs) are
 byte-identical to crates/resvg/tests/<path> at the resvg v0.50.0 release tag, revision
 5bdbae64eefadc4bf0caa56dcf91702037929086, where <path> is the tests/... path the list gives.
 The tag's source archive holds them under resvg-0.50.0/crates/resvg/tests/:
@@ -85,7 +85,7 @@ SVG and PNG of the 19 tests listed below, which upstream added after v0.49.0. Th
 takes each case's canvas from its reference image, so these cases render on the 300x300
 canvas of their references.
 
-56 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
+61 of the listed tests, both SVG and PNG, are tests the snapshot does not have, named in
 resvg-v0.50.0-additions.txt. They have no results.csv row; the head-to-head report leaves them
 unscored, and fails for any other case without a row. These 19 of them are newer than resvg
 v0.49.0:
@@ -143,6 +143,22 @@ beside it. The v0.49.0 release has the same sbix.svg bytes; its PNG differs from
   SHA256: f717b87deba80a58bca6d47b90c179ac24820e10c4c02156a8e8d0978aab1122
   fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX-LICENSE-APACHE.txt
   SHA256: ff6ca0d7171ae547c3595fa617fb49fd8b40cd20b1b4ce2121369951195ff9f5
+
+The five text/color-font SVG glyph cases and their PNG references are byte-identical to
+crates/resvg/tests/tests/text/color-font/ at the same v0.50.0 tag. They use the case-scoped
+fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf, byte-identical to the
+archive's crates/resvg/tests/fonts/TwitterColorEmoji.subset.ttf, so its "Twitter Color Emoji"
+family does not affect another test. Its embedded name table identifies version 14.0.2 20221027
+and records "Copyright 2022 Brad Erickson CC-BY-4.0 Copyright 2022 Twitter, Inc. CC-BY-4.0".
+TwitterColorEmoji-NOTICE-CC-BY-4.0.txt preserves that font/artwork attribution and license;
+TwitterColorEmoji-LICENSE-MIT.txt is the archive's distinct code notice.
+
+  fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf
+  SHA256: 4ae9c2bbf3592e3dabdaf78fc29f77ac879c7ee153dd6a3fa00f61bc3fd9b8d5
+  fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji-NOTICE-CC-BY-4.0.txt
+  SHA256: ca385f15f0bf489798646f4a996db4f50a1a93fb9689b726b9f27656e821fc3e
+  fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji-LICENSE-MIT.txt
+  SHA256: 09ba14242a7bb72b62a74bfbf345549b4b85dde1ae36889166f7e0599b739e87
 
 One more 300x300 PNG is byte-identical to crates/resvg/tests/<path> at the resvg v0.49.0
 release tag (revision 66ee0dc7d787d7e0b0ab3085b7849f78838cf2ba), under the same license, and

@@ -14,8 +14,8 @@ namespace donner::svg {
  * stb_truetype-based font backend.
  *
  * Provides font metrics, glyph outlines, and table-derived data using stb_truetype.
- * Supports native small caps through single substitutions and bounded PNG strikes from
- * trusted sbix tables. General shaping and cursive script detection require the full backend.
+ * Supports native small caps, bounded joined OpenType SVG glyphs, and PNG strikes from trusted
+ * sbix tables. General complex shaping and cursive-script detection use the full text backend.
  */
 class TextBackendSimple final : public TextBackend {
 public:

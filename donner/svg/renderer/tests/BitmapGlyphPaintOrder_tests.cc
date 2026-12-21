@@ -10,6 +10,7 @@
 #include <limits>
 #include <memory>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -26,6 +27,8 @@
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
+#include "donner/svg/text/TextTier.h"
+#include "donner/svg/text/tests/SfntTableTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -38,6 +41,9 @@ std::vector<std::uint8_t> LoadFont() {
   std::ifstream input(Runfiles::instance().Rlocation(std::string(kSbixFont)), std::ios::binary);
   return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
 }
+
+using tests::SvgGlyphTable;
+using tests::WithSfntTable;
 
 std::vector<std::uint8_t> HideSfntTable(std::vector<std::uint8_t> bytes, std::string_view tag) {
   if (bytes.size() < 12u || tag.size() != 4u) {
@@ -70,11 +76,11 @@ bool CorruptHighestResolutionPngPayload(std::vector<std::uint8_t>& bytes) {
   return true;
 }
 
-void AddFontFace(FontManager& manager, std::vector<std::uint8_t> bytes) {
+void AddFontFace(FontManager& manager, std::vector<std::uint8_t> bytes, bool trusted = true) {
   css::FontFaceSource fontSource;
   fontSource.kind = css::FontFaceSource::Kind::Data;
   fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(std::move(bytes));
-  fontSource.trusted = true;
+  fontSource.trusted = trusted;
   css::FontFace face;
   face.familyName = RcString("Bitmap");
   face.sources.push_back(std::move(fontSource));
@@ -86,11 +92,31 @@ struct GlyphProbe {
   double xPosition = 0.0;
   double xAdvance = 0.0;
 
+  bool operator==(const GlyphProbe&) const = default;
+
   friend void PrintTo(const GlyphProbe& glyph, std::ostream* stream) {
     *stream << "{glyph=" << glyph.glyphIndex << ", x=" << glyph.xPosition
             << ", advance=" << glyph.xAdvance << "}";
   }
 };
+
+std::vector<Box2d> PathBounds(const std::vector<Path>& paths) {
+  std::vector<Box2d> result;
+  result.reserve(paths.size());
+  for (const Path& path : paths) {
+    result.push_back(path.bounds());
+  }
+  return result;
+}
+
+std::vector<Box2d> OutlineBounds(const std::vector<TextGlyphOutline>& outlines) {
+  std::vector<Box2d> result;
+  result.reserve(outlines.size());
+  for (const TextGlyphOutline& outline : outlines) {
+    result.push_back(outline.path.bounds());
+  }
+  return result;
+}
 
 struct SceneRender {
   RendererBitmap bitmap;
@@ -98,7 +124,11 @@ struct SceneRender {
   std::vector<std::vector<GlyphProbe>> runs;
   Box2d preAdmissionInkBounds;
   Box2d preAdmissionExtent;
+  std::vector<Box2d> preAdmissionPathConversionBounds;
+  std::vector<Box2d> preAdmissionOutlineConversionBounds;
   Box2d finalExtent;
+  std::vector<Box2d> finalPathConversionBounds;
+  std::vector<Box2d> finalOutlineConversionBounds;
   std::vector<Box2d> preAdmissionGlyphPathBounds;
   Box2d inkBounds;
   std::vector<Box2d> glyphPathBounds;
@@ -108,7 +138,9 @@ struct SceneRender {
 };
 
 SceneRender RenderScene(std::string_view body, bool includeSbix = true,
-                        std::string_view selector = {}, bool corruptSbixPng = false) {
+                        std::string_view selector = {}, bool corruptSbixPng = false,
+                        std::string_view svgGlyph = {}, bool trustedFont = true,
+                        bool captureConversions = false) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96")svg"
@@ -131,7 +163,10 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     ADD_FAILURE() << "Could not locate the sbix PNG payload";
     return {};
   }
-  AddFontFace(manager, std::move(bytes));
+  if (!svgGlyph.empty()) {
+    bytes = WithSfntTable(bytes, "SVG ", SvgGlyphTable(/*glyphIndex=*/2u, svgGlyph));
+  }
+  AddFontFace(manager, std::move(bytes), trustedFont);
 
   SceneRender result;
   std::optional<SVGElement> selected;
@@ -144,6 +179,10 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     const SVGTextElement text = selected->cast<SVGTextElement>();
     result.preAdmissionInkBounds = text.inkBoundingBox();
     result.preAdmissionExtent = text.getExtentOfChar(0);
+    if (captureConversions) {
+      result.preAdmissionPathConversionBounds = PathBounds(text.convertToPath());
+      result.preAdmissionOutlineConversionBounds = OutlineBounds(text.convertToOutlineGlyphs());
+    }
     TextEngine& engine = registry.ctx().get<TextEngine>();
     for (const Path& path : engine.computedGlyphPaths(selected->entityHandle())) {
       result.preAdmissionGlyphPathBounds.push_back(path.bounds());
@@ -162,6 +201,11 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     return result;
   }
   result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0);
+  if (captureConversions) {
+    result.finalPathConversionBounds = PathBounds(selected->cast<SVGTextElement>().convertToPath());
+    result.finalOutlineConversionBounds =
+        OutlineBounds(selected->cast<SVGTextElement>().convertToOutlineGlyphs());
+  }
   auto access = document.writeAccess();
   TextEngine& engine = registry.ctx().get<TextEngine>();
   const auto& geometry = engine.ensureComputedTextGeometryComponent(selected->entityHandle());
@@ -191,6 +235,36 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     }
   }
   return result;
+}
+
+void ExpectOutlineFallbackMatches(const SceneRender& actual, const SceneRender& reference,
+                                  std::string_view label) {
+  SCOPED_TRACE(label);
+  ASSERT_THAT(reference.preAdmissionPathConversionBounds, testing::SizeIs(1u));
+  ASSERT_THAT(reference.preAdmissionOutlineConversionBounds, testing::SizeIs(1u));
+  ASSERT_THAT(reference.finalPathConversionBounds, testing::SizeIs(1u));
+  ASSERT_THAT(reference.finalOutlineConversionBounds, testing::SizeIs(1u));
+  EXPECT_THAT(actual.runs, testing::Eq(reference.runs));
+  EXPECT_THAT(actual.preAdmissionInkBounds, testing::Eq(reference.preAdmissionInkBounds));
+  EXPECT_THAT(actual.preAdmissionExtent, testing::Eq(reference.preAdmissionExtent));
+  EXPECT_THAT(actual.preAdmissionPathConversionBounds,
+              testing::Eq(reference.preAdmissionPathConversionBounds));
+  EXPECT_THAT(actual.preAdmissionOutlineConversionBounds,
+              testing::Eq(reference.preAdmissionOutlineConversionBounds));
+  EXPECT_THAT(actual.inkBounds, testing::Eq(reference.inkBounds));
+  EXPECT_THAT(actual.finalExtent, testing::Eq(reference.finalExtent));
+  EXPECT_THAT(actual.preAdmissionInkBounds, testing::Eq(actual.inkBounds));
+  EXPECT_THAT(actual.preAdmissionExtent, testing::Eq(actual.finalExtent));
+  EXPECT_THAT(actual.finalPathConversionBounds, testing::Eq(reference.finalPathConversionBounds));
+  EXPECT_THAT(actual.finalOutlineConversionBounds,
+              testing::Eq(reference.finalOutlineConversionBounds));
+  EXPECT_THAT(actual.preAdmissionPathConversionBounds,
+              testing::Eq(actual.finalPathConversionBounds));
+  EXPECT_THAT(actual.preAdmissionOutlineConversionBounds,
+              testing::Eq(actual.finalOutlineConversionBounds));
+  EXPECT_THAT(actual.glyphPathBounds, testing::Eq(reference.glyphPathBounds));
+  editor::tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap, std::string(label),
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(BitmapGlyphPaintOrderTest, ScalableSbixGeometryIsStableAcrossFirstDraw) {
@@ -281,6 +355,124 @@ TEST(BitmapGlyphPaintOrderTest, TextClipUsesScalableContoursEvenWhenTheGlyphPain
   editor::tests::CompareBitmapToBitmap(RenderScene(kSingle).bitmap, single, "sbix_scalable_clip",
                                        editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(RenderScene(kMixed).bitmap, mixed, "sbix_mixed_clip",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, UntrustedSvgGlyphDoesNotOverrideOrdinaryFontFallback) {
+  constexpr std::string_view kScene = R"(<text id="probe" x="16" y="80">A</text>)";
+  constexpr std::string_view kSvgGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph2">
+      <rect x="0" y="-1000" width="1000" height="1000" fill="lime"/>
+    </svg>)svg";
+  const SceneRender trustedOutline =
+      RenderScene(kScene, /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false,
+                  /*svgGlyph=*/{}, /*trustedFont=*/true, /*captureConversions=*/true);
+  const SceneRender trusted = RenderScene(kScene, /*includeSbix=*/false, "#probe",
+                                          /*corruptSbixPng=*/false, kSvgGlyph,
+                                          /*trustedFont=*/true);
+  const SceneRender untrustedOutline =
+      RenderScene(kScene, /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false,
+                  /*svgGlyph=*/{}, /*trustedFont=*/false, /*captureConversions=*/true);
+  const SceneRender untrusted = RenderScene(kScene, /*includeSbix=*/false, "#probe",
+                                            /*corruptSbixPng=*/false, kSvgGlyph,
+                                            /*trustedFont=*/false,
+                                            /*captureConversions=*/true);
+
+  ASSERT_THAT(trustedOutline.scalableOutlineAvailable, testing::IsTrue());
+  auto signalParams = editor::tests::PixelmatchIdentityParams();
+  signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int svgPixels = -1;
+  editor::tests::CompareBitmapToBitmap(trusted.bitmap, trustedOutline.bitmap,
+                                       "trusted_svg_glyph_signal", signalParams, &svgPixels);
+  ASSERT_THAT(svgPixels, testing::Gt(100));
+  ExpectOutlineFallbackMatches(untrusted, untrustedOutline, "untrusted_svg_glyph_font_fallback");
+  if (!IsFullTextBuiltIn()) {
+    return;
+  }
+  ASSERT_THAT(untrusted.runs, testing::ElementsAre(testing::SizeIs(1u)));
+  EXPECT_THAT(untrusted.runs[0][0].glyphIndex, testing::Eq(2));
+  EXPECT_THAT(untrusted.scalableOutlineAvailable, testing::IsTrue());
+  EXPECT_THAT(untrusted.runs, testing::Eq(trustedOutline.runs));
+  EXPECT_THAT(untrusted.glyphPathBounds, testing::Eq(trustedOutline.glyphPathBounds));
+  editor::tests::CompareBitmapToBitmap(untrusted.bitmap, trustedOutline.bitmap,
+                                       "untrusted_svg_same_face_outline",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(BitmapGlyphPaintOrderTest, TrustedOutsideEmSvgBoundsAndConversionAreDrawIndependent) {
+  constexpr std::string_view kScene = R"(<text id="probe" x="16" y="80">A</text>)";
+  constexpr std::string_view kSvgGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph2">
+      <rect x="-500" y="-1500" width="2000" height="2000" fill="lime"/>
+    </svg>)svg";
+  const SceneRender actual = RenderScene(kScene, /*includeSbix=*/false, "#probe",
+                                         /*corruptSbixPng=*/false, kSvgGlyph,
+                                         /*trustedFont=*/true, /*captureConversions=*/true);
+  const Box2d expected = Box2d::FromXYWH(-15.25, -13.75, 125.0, 125.0);
+
+  EXPECT_THAT(actual.preAdmissionInkBounds, testing::Eq(expected));
+  EXPECT_THAT(actual.preAdmissionExtent, testing::Eq(expected));
+  EXPECT_THAT(actual.preAdmissionPathConversionBounds, testing::IsEmpty());
+  EXPECT_THAT(actual.preAdmissionOutlineConversionBounds, testing::IsEmpty());
+  EXPECT_THAT(actual.inkBounds, testing::Eq(expected));
+  EXPECT_THAT(actual.finalExtent, testing::Eq(expected));
+  EXPECT_THAT(actual.finalPathConversionBounds, testing::IsEmpty());
+  EXPECT_THAT(actual.finalOutlineConversionBounds, testing::IsEmpty());
+}
+
+TEST(BitmapGlyphPaintOrderTest, UnknownSvgBoundsKeepSameFaceOutlineGeometryAndConversion) {
+  constexpr std::string_view kScene = R"(<text id="probe" x="16" y="80">A</text>)";
+  constexpr std::string_view kSvgGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph2">
+      <image x="-1000" y="-2000" width="500" height="500"
+             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg=="/>
+    </svg>)svg";
+  const SceneRender outline =
+      RenderScene(kScene, /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false,
+                  /*svgGlyph=*/{}, /*trustedFont=*/true, /*captureConversions=*/true);
+  const SceneRender actual = RenderScene(kScene, /*includeSbix=*/false, "#probe",
+                                         /*corruptSbixPng=*/false, kSvgGlyph,
+                                         /*trustedFont=*/true, /*captureConversions=*/true);
+
+  ASSERT_THAT(actual.scalableOutlineAvailable, testing::IsTrue());
+  ExpectOutlineFallbackMatches(actual, outline, "unknown_svg_image_outline_fallback");
+}
+
+TEST(BitmapGlyphPaintOrderTest, MalformedSvgKeepsSameFaceOutlineGeometryAndConversion) {
+  constexpr std::string_view kScene = R"(<text id="probe" x="16" y="80">A</text>)";
+  const SceneRender outline =
+      RenderScene(kScene, /*includeSbix=*/false, "#probe", /*corruptSbixPng=*/false,
+                  /*svgGlyph=*/{}, /*trustedFont=*/true, /*captureConversions=*/true);
+  const SceneRender actual = RenderScene(kScene, /*includeSbix=*/false, "#probe",
+                                         /*corruptSbixPng=*/false, /*svgGlyph=*/"<svg",
+                                         /*trustedFont=*/true, /*captureConversions=*/true);
+
+  ASSERT_THAT(actual.scalableOutlineAvailable, testing::IsTrue());
+  ExpectOutlineFallbackMatches(actual, outline, "malformed_svg_outline_fallback");
+}
+
+TEST(BitmapGlyphPaintOrderTest, TextClipUsesScalableContoursWhenTheGlyphPaintsAnSvgDocument) {
+  constexpr std::string_view kClip = R"svg(
+    <defs><clipPath id="cut"><text x="4" y="68" font-size="36"
+        transform="rotate(-10 48 48)">BA</text></clipPath></defs>
+    <rect width="96" height="96" fill="lime" clip-path="url(#cut)"/>)svg";
+  constexpr std::string_view kSvgGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph2">
+      <rect x="-500" y="-1500" width="2000" height="2000" fill="red"/>
+    </svg>)svg";
+  const RendererBitmap outlineClip = RenderScene(kClip, /*includeSbix=*/false).bitmap;
+  const RendererBitmap svgGlyphClip =
+      RenderScene(kClip, /*includeSbix=*/false, /*selector=*/{}, /*corruptSbixPng=*/false,
+                  kSvgGlyph, /*trustedFont=*/true)
+          .bitmap;
+  auto measure = editor::tests::PixelmatchIdentityParams();
+  measure.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int clipInk = -1;
+  editor::tests::CompareBitmapToBitmap(outlineClip, RenderScene("").bitmap, "svg_glyph_clip_signal",
+                                       measure, &clipInk);
+  ASSERT_THAT(clipInk, testing::Gt(100));
+  // The document's ink reaches far outside the contour; the clip is still the contour.
+  editor::tests::CompareBitmapToBitmap(svgGlyphClip, outlineClip, "svg_glyph_scalable_clip",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

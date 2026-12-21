@@ -8,7 +8,7 @@
 
 namespace donner::svg {
 
-inline constexpr std::array<std::string_view, 19> kSvgSuiteReferenceFontHashes = {
+inline constexpr std::array<std::string_view, 20> kSvgSuiteReferenceFontHashes = {
     "f3615b08cc3d78409474c28ed7c9e0fb5cc42435e12080a385e1a4163ab46708",  // Amiri-Regular.ttf
     "c6a5f15dcbce870497c580de7fa578a75eb8846d2b5603a65eb8fb69ab949892",  // MPLUS1p-Regular.ttf
     "21fc478e003fc871200ba3bcf4215295a80e06a5c1b96f5368adc2183956f01a",  // NotoColorEmoji.ttf
@@ -27,6 +27,7 @@ inline constexpr std::array<std::string_view, 19> kSvgSuiteReferenceFontHashes =
     "0fa6d56e4d826f72c1bc6c287b43fa1ae85b4369339f989cfa5bdf1595f22673",  // NotoSerif-Regular.ttf
     "3938a6df923b0a560b385014903f8ed64317bd456dc0cc8af287216f08b59696",  // SedgwickAveDisplay-Regular.ttf
     "30e35dda7a179dadec11c58e89835b5006ee69d3bd43b55a91dd52f1f02a8cac",  // SourceSansPro-Regular.ttf
+    "4ae9c2bbf3592e3dabdaf78fc29f77ac879c7ee153dd6a3fa00f61bc3fd9b8d5",  // TwitterColorEmoji.subset.ttf
     "ae76ccb0d3371de6bcf794a63dd5806e75e9f418aa23d8543d118577988e0703",  // Yellowtail-Regular.ttf
 };
 

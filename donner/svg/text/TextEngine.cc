@@ -52,6 +52,9 @@
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
+#ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
+#endif
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextPathWarp.h"
@@ -3993,7 +3996,24 @@ BitmapGlyphDecodeKey BitmapDecodeKey(const TextBackend::BitmapGlyphMetrics& metr
   };
 }
 
+#ifdef DONNER_TEXT_ENABLED
+/// Text-local extent of an SVG glyph's ink, from design-unit bounds with the baseline at zero.
+Box2d OpenTypeSvgGlyphExtent(const OpenTypeSvgGlyphResolution& svg, const Box2d& designBounds,
+                             const TextGlyph& glyph, float pixelEmSize) {
+  const Transform2d localFromGlyph =
+      Transform2d::Scale(static_cast<double>(pixelEmSize) / svg.unitsPerEm) *
+      Transform2d::Scale(glyph.stretchScaleX, glyph.stretchScaleY) *
+      Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
+      Transform2d::Translate(glyph.xPosition, glyph.yPosition);
+  return localFromGlyph.transformBox(designBounds);
+}
+#endif
+
 struct TextGeometryWork {
+#ifdef DONNER_TEXT_ENABLED
+  // Chooses SVG glyph documents under the same per-text-root caps the renderers apply.
+  OpenTypeSvgGlyphSelector svgGlyphs;
+#endif
   std::size_t stretchedBytes = 0;
   // Public geometry queries can precede the first render. Cap both the temporary decoded
   // storage and the number of distinct bitmap checks across every span of one text root.
@@ -10017,12 +10037,27 @@ void UpdateCachedCharacterGeometry(
   charGeom.advance += std::hypot(glyph.xAdvance, glyph.yAdvance);
 }
 
-/// Add the bitmap's extent if applicable and report whether it replaces the scalable outline.
-bool CacheBitmapGlyphGeometry(
+/// Add the extent of the glyph's SVG document or bitmap, in the order the renderers prefer them,
+/// and report whether it replaces the scalable outline. An SVG document is resolved here, before
+/// any draw, so the answer never depends on whether the text was drawn.
+bool CacheIntrinsicGlyphGeometry(
     TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font,
-    const TextGlyph& glyph, float scale, TextGeometryWork& work,
+    const TextGlyph& glyph, float scale, [[maybe_unused]] float pixelEm, TextGeometryWork& work,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
     components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+#ifdef DONNER_TEXT_ENABLED
+  if (glyph.glyphIndex != 0 && std::isfinite(pixelEm) && pixelEm > 0.0f) {
+    if (const OpenTypeSvgGlyphResolution* svg =
+            work.svgGlyphs.select(registry, fonts, font, glyph.glyphIndex)) {
+      if (svg->inkBounds) {
+        const Box2d extent = OpenTypeSvgGlyphExtent(*svg, *svg->inkBounds, glyph, pixelEm);
+        addBox(cache.inkBounds, hasInkBounds, extent);
+        addBox(charGeom.extent, charGeom.hasExtent, extent);
+      }
+      return true;
+    }
+  }
+#endif
   const float glyphScale = scale * glyph.fontSizeScale;
   const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, glyphScale);
   if (!metrics) {
@@ -10067,8 +10102,9 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   const FontHandle font = GlyphFont(run, glyph);
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
   if (!run.stretchedTextPath &&
-      CacheBitmapGlyphGeometry(engine, registry, fontManager, font, glyph, emScale, work, charGeom,
-                               cache, hasInkBounds)) {
+      CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, glyph, emScale,
+                                  runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
+                                  hasInkBounds)) {
     RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, retainOutlines);
     return;
   }

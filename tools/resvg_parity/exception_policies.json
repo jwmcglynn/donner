@@ -997,6 +997,58 @@
       }
     },
     {
+      "id": "svg-color-glyph-coordinate-placement",
+      "paths": [
+        "text/color-font/compound-emojis-and-coordinates-list.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare the joined SVG color glyph with the reference that preserves its independently verified coordinate.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/svg/text/tests/OpenTypeSvgGlyphPlacement_tests.cc",
+        "https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm",
+        "https://learn.microsoft.com/en-us/typography/opentype/spec/svg",
+        "https://github.com/jwmcglynn/donner/issues/2645"
+      ],
+      "removal_criteria": "Use the release reference when it preserves the joined glyph at its first addressable coordinate at default limits.",
+      "reference_provenance": "TinySkia CPU rendering shared byte-for-byte by simple and full text. A direct control pins the joined glyph and its first coordinate.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-svg-font-compound-emojis-and-coordinates-list.png"
+      }
+    },
+    {
+      "id": "svg-color-glyph-rtl-references",
+      "paths": [
+        "text/color-font/mixed-text-rtl.svg"
+      ],
+      "kinds": [
+        "geode_golden",
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare each backend with its measured right-to-left rendering; the release image omits the text and both SVG glyphs.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/svg/text/tests/OpenTypeSvgGlyphPlacement_tests.cc",
+        "https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm",
+        "https://learn.microsoft.com/en-us/typography/opentype/spec/svg",
+        "https://github.com/jwmcglynn/donner/issues/2645"
+      ],
+      "removal_criteria": "Use the release reference when it draws the right-to-left run with both SVG glyphs at default limits. Remove the backend reference when the two renderers converge at default limits.",
+      "reference_provenance": "Measured full-text TinySkia and Geode renderings whose color-mask centers agree within 0.15 px. A direct control requires both SVG glyph IDs in visual order.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-svg-font-mixed-text-rtl.png",
+        "geode_golden": "donner/svg/renderer/testdata/golden/geode/donner-svg-font-mixed-text-rtl.png"
+      }
+    },
+    {
       "id": "emoji-guide",
       "paths": [
         "text/text/compound-emojis-and-coordinates-list.svg",

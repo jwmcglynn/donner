@@ -3,8 +3,10 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <ostream>
+#include <span>
 
 #include "donner/base/Path.h"
 #include "donner/svg/core/FontVariant.h"
@@ -28,6 +30,33 @@ struct FontVMetrics {
   int unitsPerEm = 0;
 };
 
+/**
+ * Ascent, in design units, that upright glyphs hang from when a face has no vertical metrics.
+ *
+ * A face that sets USE_TYPO_METRICS (OS/2 version 4 or later, `fsSelection` bit 7) declares its
+ * typographic ascender to be its line metric, so that value is used; every other face uses the
+ * horizontal header's ascender. Both text backends call this so they place such glyphs alike.
+ *
+ * @param fontManager Owner of the validated font tables.
+ * @param font Font to read.
+ * @return The ascent, or a nonpositive value when the face supplies none.
+ */
+inline int SynthesizedVerticalOriginAscent(const FontManager& fontManager, FontHandle font) {
+  const auto readInt16 = [](std::span<const uint8_t> table, std::size_t offset) {
+    return static_cast<int16_t>(static_cast<uint16_t>((table[offset] << 8) | table[offset + 1]));
+  };
+  if (const auto os2 = fontManager.sfntTable(font, "OS/2"); os2 && os2->size() >= 70) {
+    const auto version = static_cast<uint16_t>(readInt16(*os2, 0));
+    const auto selection = static_cast<uint16_t>(readInt16(*os2, 62));
+    const int typographicAscender = readInt16(*os2, 68);
+    if (version >= 4 && (selection & 0x80u) != 0 && typographicAscender > 0) {
+      return typographicAscender;
+    }
+  }
+  const auto hhea = fontManager.sfntTable(font, "hhea");
+  return hhea && hhea->size() >= 6 ? readInt16(*hhea, 4) : 0;
+}
+
 /// Line decoration positioning metrics in font design units.
 struct UnderlineMetrics {
   double position = 0;   ///< Signed offset from baseline in font design units (negative = below).
@@ -48,7 +77,8 @@ struct SubSuperMetrics {
  * and font metrics.
  *
  * Implementations:
- * - TextBackendSimple: stb_truetype (no GSUB/GPOS beyond native small caps; trusted sbix PNGs)
+ * - TextBackendSimple: stb_truetype with bounded small-cap and joined color substitutions,
+ *   and trusted sbix PNG strikes
  * - TextBackendFull: HarfBuzz + FreeType (full OpenType shaping)
  */
 class TextBackend {
