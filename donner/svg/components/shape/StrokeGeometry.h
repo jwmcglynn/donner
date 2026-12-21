@@ -43,9 +43,9 @@ private:
 
 /// A shape's stroke lengths in the space its centerline is stroked in.
 struct ShapeStrokeLengths {
-  double width = 0.0;              ///< `stroke-width`.
-  std::vector<double> dashArray;   ///< `stroke-dasharray`; empty when solid.
-  double dashOffset = 0.0;         ///< `stroke-dashoffset`.
+  double width = 0.0;             ///< `stroke-width`.
+  std::vector<double> dashArray;  ///< `stroke-dasharray`; empty when solid.
+  double dashOffset = 0.0;        ///< `stroke-dashoffset`.
 };
 
 /**
@@ -53,8 +53,8 @@ struct ShapeStrokeLengths {
  * renderer strokes it.
  *
  * Dash lengths and the dash offset are scaled by the `pathLength` attribute, except percentages.
- * For `vector-effect: non-scaling-stroke` drawn in \ref NonScalingStrokeMode::ScaledLocal, all three
- * lengths are divided by the CTM's scale so the stroke reaches its authored size once the CTM
+ * For `vector-effect: non-scaling-stroke` drawn in \ref NonScalingStrokeMode::ScaledLocal, all
+ * three lengths are divided by the CTM's scale so the stroke reaches its authored size once the CTM
  * applies.
  *
  * @param dataHandle Element that owns the geometry and the `pathLength` attribute.
@@ -102,7 +102,6 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
  */
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
                             const ComputedPathComponent& computedPath,
-                            const Transform2d& worldFromEntity,
-                            const Vector2d& point);
+                            const Transform2d& worldFromEntity, const Vector2d& point);
 
 }  // namespace donner::svg::components

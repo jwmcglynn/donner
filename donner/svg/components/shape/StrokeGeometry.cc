@@ -220,8 +220,8 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
                           .dashOffset = lengths.dashOffset};
 
   const double extent = Extent(centerline.bounds()) + lengths.width;
-  const double tolerance = std::max(kStrokeWidthFlattenFraction * lengths.width,
-                                    kRelativeFlattenFloor * extent);
+  const double tolerance =
+      std::max(kStrokeWidthFlattenFraction * lengths.width, kRelativeFlattenFloor * extent);
   const Path outline = centerline.strokeToFill(style, tolerance);
   if (outline.empty()) {
     return false;

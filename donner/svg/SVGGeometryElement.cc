@@ -92,7 +92,7 @@ namespace {
 
 /// The computed style and geometry a geometry query reads, prepared under document write access.
 struct GeometryQueryInputs {
-  const PropertyRegistry* properties = nullptr;          ///< Computed style; null if none.
+  const PropertyRegistry* properties = nullptr;             ///< Computed style; null if none.
   const components::ComputedPathComponent* path = nullptr;  ///< Geometry; null if none.
 };
 
@@ -139,8 +139,8 @@ bool SVGGeometryElement::isPointInStroke(const Vector2d& point) const {
   const bool worldIsCanvas = absolute.worldIsCanvas;
   Transform2d worldFromEntity = absolute.worldFromEntity;
   if (worldIsCanvas) {
-    worldFromEntity = worldFromEntity *
-                      components::LayoutSystem().getCanvasFromDocumentTransform(*handle_.registry());
+    worldFromEntity = worldFromEntity * components::LayoutSystem().getCanvasFromDocumentTransform(
+                                            *handle_.registry());
   }
   const GeometryQueryInputs inputs = PrepareGeometryQuery(handle_);
   if (!inputs.path || !inputs.properties) {

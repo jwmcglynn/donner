@@ -1314,9 +1314,9 @@ InsidePathResult AccumulateInsidePath(std::span<const Path::Command> commands,
     if (command.verb == Path::Verb::MoveTo && !closeOpenSubpath()) {
       return result;
     }
-    if (!record(AccumulateInsideCommand(command, points, point, boundaryTolerance,
-                                        windingTolerance, currentPoint, subpathStart,
-                                        result.windingNumber, workBudget))) {
+    if (!record(AccumulateInsideCommand(command, points, point, boundaryTolerance, windingTolerance,
+                                        currentPoint, subpathStart, result.windingNumber,
+                                        workBudget))) {
       return result;
     }
     subpathOpen = command.verb != Path::Verb::MoveTo && command.verb != Path::Verb::ClosePath;
@@ -1402,8 +1402,7 @@ namespace {
 
 bool IsInsideWithTolerances(std::span<const Path::Command> commands,
                             std::span<const Vector2d> points, const Vector2d& point,
-                            FillRule fillRule, double boundaryTolerance,
-                            double windingTolerance) {
+                            FillRule fillRule, double boundaryTolerance, double windingTolerance) {
   const InsidePathResult result =
       AccumulateInsidePath(commands, points, point, boundaryTolerance, windingTolerance);
   if (!result.valid) {

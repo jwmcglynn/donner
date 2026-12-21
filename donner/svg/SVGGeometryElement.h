@@ -115,8 +115,9 @@ public:
    *
    * @param distance Distance along the path, in user units.
    * @return The point in the element's user space, or \c std::nullopt when the element has no
-   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its length cannot be measured, or when \p distance is NaN or infinite (the
-   *   DOM method accepts only finite values).
+   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its length
+   * cannot be measured, or when \p distance is NaN or infinite (the DOM method accepts only finite
+   * values).
    */
   std::optional<Vector2d> getPointAtLength(double distance) const;
 

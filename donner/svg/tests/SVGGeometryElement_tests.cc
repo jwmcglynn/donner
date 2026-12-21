@@ -144,7 +144,8 @@ TEST(SVGGeometryElementTests, FillRuleIsComputed) {
 }
 
 TEST(SVGGeometryElementTests, FillClosesOpenSubpaths) {
-  auto open = ParseGeometry(R"(<path id="g" d="M 0 0 L 100 0 L 100 100 M 200 0 L 300 0 L 300 100" />)");
+  auto open =
+      ParseGeometry(R"(<path id="g" d="M 0 0 L 100 0 L 100 100 M 200 0 L 300 0 L 300 100" />)");
 
   EXPECT_THAT(open.element, InFill(Vector2d(75, 25)));
   EXPECT_THAT(open.element, Not(InFill(Vector2d(25, 75))));
@@ -174,7 +175,8 @@ TEST(SVGGeometryElementTests, EmptyPathHasNoGeometry) {
 }
 
 TEST(SVGGeometryElementTests, StrokeIgnoresStrokePaint) {
-  auto line = ParseGeometry(R"(<path id="g" d="M 10 50 L 90 50" stroke="none" stroke-width="10" />)");
+  auto line =
+      ParseGeometry(R"(<path id="g" d="M 10 50 L 90 50" stroke="none" stroke-width="10" />)");
 
   EXPECT_THAT(line.element, InStroke(Vector2d(50, 54)));
   EXPECT_THAT(line.element, InStroke(Vector2d(50, 55))) << "on the outline";
@@ -188,8 +190,8 @@ TEST(SVGGeometryElementTests, StrokeZeroWidthIsEmpty) {
 }
 
 TEST(SVGGeometryElementTests, StrokeButtCap) {
-  auto line =
-      ParseGeometry(R"(<path id="g" d="M 10 50 L 90 50" stroke-width="10" stroke-linecap="butt" />)");
+  auto line = ParseGeometry(
+      R"(<path id="g" d="M 10 50 L 90 50" stroke-width="10" stroke-linecap="butt" />)");
 
   EXPECT_THAT(line.element, InStroke(Vector2d(10, 54)));
   EXPECT_THAT(line.element, Not(InStroke(Vector2d(7, 50))));
