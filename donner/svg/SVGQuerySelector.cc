@@ -109,11 +109,11 @@ std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, En
 std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root,
                                                css::SelectorTraversalBudget& traversalBudget) {
   std::vector<SVGElement> found;
-  const bool completed = VisitMatchingDescendants(
-      selector, root, traversalBudget, [&found](const SVGElement& element) {
-        found.push_back(element);
-        return VisitResult::Continue;
-      });
+  const bool completed = VisitMatchingDescendants(selector, root, traversalBudget,
+                                                  [&found](const SVGElement& element) {
+                                                    found.push_back(element);
+                                                    return VisitResult::Continue;
+                                                  });
   if (!completed) {
     // A partial list would silently drop later matches; report an exhausted search as empty.
     found.clear();
