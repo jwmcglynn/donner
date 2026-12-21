@@ -513,9 +513,12 @@ private:
 
   /// A registry reused across paint values, with the unset paint properties to restore.
   struct ScratchRegistry {
-    svg::PropertyRegistry registry;                                    ///< Reused registry.
-    decltype(svg::PropertyRegistry::fill) fill = registry.fill;        ///< Unset `fill`.
-    decltype(svg::PropertyRegistry::stroke) stroke = registry.stroke;  ///< Unset `stroke`.
+    /// Captures the initial paint values to restore between parses.
+    ScratchRegistry() : fill(registry.fill), stroke(registry.stroke) {}
+
+    svg::PropertyRegistry registry;                  ///< Reused registry.
+    decltype(svg::PropertyRegistry::fill) fill;      ///< Unset `fill`.
+    decltype(svg::PropertyRegistry::stroke) stroke;  ///< Unset `stroke`.
   };
 
   PaintServerUsageIndex& index_;
