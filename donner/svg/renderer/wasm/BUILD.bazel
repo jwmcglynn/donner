@@ -5,7 +5,6 @@ load("@emsdk//emscripten_toolchain:wasm_cc_binary.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
 load("//build_defs:dep_audit.bzl", "configured_dependency_labels")
-load("//build_defs:licenses.bzl", "donner_notice_file")
 load("//build_defs:threading_symbol_check.bzl", "wasm_threading_symbol_check_test")
 load("//donner/editor/wasm:web_package.bzl", "web_package")
 load("//tools/http:serve_http.bzl", "serve_http")
@@ -75,21 +74,8 @@ _WASM_GEODE_COMPATIBLE_WITH = select({
 })
 
 # Transport stays static JavaScript; no editor C++ or worker runtime enters these modules.
-donner_notice_file(
-    name = "fallback_font_notice",
-    licenses = ["//third_party/licenses:public-sans"],
-    variant = "Standalone renderer fallback font",
-)
-
-filegroup(
-    name = "fallback_font_notice_text",
-    srcs = [":fallback_font_notice"],
-    output_group = "notice",
-)
-
 _TEXT_RESOURCE_SUPPORT = select({
     "//donner/svg/renderer:text_enabled": [
-        ":fallback_font_notice_text",
         "//donner/editor/wasm:catalog-fonts.js",
         "//donner/editor/wasm:packaged-resource-loader.js",
     ],
@@ -179,6 +165,7 @@ web_package(
     srcs = [
         "renderer-resources.js",
         "test.html",
+        ":_software_wasm_notice",
     ] + _TEXT_RESOURCE_SUPPORT,
     asset_trees = _TEXT_RESOURCE_TREES,
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
@@ -400,6 +387,7 @@ web_package(
     srcs = [
         "renderer-resources.js",
         "test-geode.html",
+        ":_geode_wasm_notice",
     ] + _TEXT_RESOURCE_SUPPORT,
     asset_trees = _TEXT_RESOURCE_TREES,
     tags = ["manual"],
@@ -494,7 +482,7 @@ plain_wasm_threading_disabled_test(
 
 plain_wasm_notice_files(
     name = "_software_wasm_notice",
-    dep = ":fallback_font_notice",
+    dep = "//third_party/licenses:notice_renderer_wasm",
     tags = ["manual"],
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
     visibility = ["//visibility:private"],
@@ -502,7 +490,7 @@ plain_wasm_notice_files(
 
 geode_wasm_notice_files(
     name = "_geode_wasm_notice",
-    dep = ":fallback_font_notice",
+    dep = "//third_party/licenses:notice_renderer_wasm",
     tags = ["manual"],
     target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
     visibility = ["//visibility:private"],

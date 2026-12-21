@@ -11,12 +11,14 @@ bazel build --config=wasm-geode --//donner/svg/renderer:text=true \
   //donner/svg/renderer/wasm:geode_browser_test_package
 ```
 
-Keep each complete package together. A text-enabled package includes the pinned Public Sans
-fallback under `assets/`, its bundled license notice, and the static resource transport. The browser pages await authenticated
-resource installation before calling the original initialization/render APIs. The runtime reads
-identities from the compiled module, not fetched audit JSON; it permits only same-origin,
-content-addressed bodies, rejects redirects and oversized/corrupt data, and asks the core to
-independently authenticate every installation. Page teardown closes pending resource work.
+Keep each complete package together. Every package includes `NOTICE.txt` attributing its configured
+dependency closure and the statically linked Emscripten runtime; a text-enabled package also
+includes the pinned Public Sans fallback under `assets/` and the static resource transport. The
+browser pages await authenticated resource installation before calling the original
+initialization/render APIs. The runtime reads identities from the compiled module, not fetched audit
+JSON; it permits only same-origin, content-addressed bodies, rejects redirects and oversized/corrupt
+data, and asks the core to independently authenticate every installation. Page teardown closes
+pending resource work.
 
 An embedding host can supply its own bytes without browser transport: obtain the bounded compiled
 manifest with `DonnerPackagedResourceLoader.compiledManifest(module)`, copy a known resource into
