@@ -14,6 +14,18 @@ import unittest
 from pathlib import Path
 
 _RC_LINE = re.compile(r"^build:(asan|tsan)\s+(.*?)\s*$")
+_ALL_RC_LINE = re.compile(r"^([a-z_-]+):([A-Za-z0-9_.+-]+)\s+(.*?)\s*$")
+_TEST_SECTIONS = ("always", "common", "build", "test")
+_LEAK_CHECKING_ASAN_CONFIGS = (
+    "asan",
+    "asan-fuzzer",
+    "asan-lane",
+    "asan-geode-pr",
+    "fuzz-lane",
+    "fuzz-lane-text-full",
+    "fuzz-lane-geode",
+    "fuzz-lane-production-soak",
+)
 
 
 def _runfile(path):
@@ -33,6 +45,44 @@ def _config_flags(rc_text):
 def _values(flags, option):
     prefix = "--%s=" % option
     return [flag[len(prefix):] for flag in flags if flag.startswith(prefix)]
+
+
+def _parse_rc_configs(rc_text):
+    """{(section, config): [flags]} for every `<section>:<config>` line, in file order."""
+    configs = {}
+    for line in rc_text.splitlines():
+        match = _ALL_RC_LINE.match(line)
+        if match:
+            key = (match.group(1), match.group(2))
+            configs.setdefault(key, []).extend(shlex.split(match.group(3), comments=True))
+    return configs
+
+
+def _expand_section_flags(section, name, configs):
+    flags = []
+    for flag in configs.get((section, name), ()):
+        if flag.startswith("--config="):
+            flags.extend(_expand_test_flags(flag.split("=", 1)[1], configs))
+        else:
+            flags.append(flag)
+    return flags
+
+
+def _expand_test_flags(name, configs):
+    """Flags `--config=<name>` applies to `bazel test`, in Bazel's section order."""
+    flags = []
+    for section in _TEST_SECTIONS:
+        flags.extend(_expand_section_flags(section, name, configs))
+    return flags
+
+
+def _last_test_runner_strategy(flags):
+    strategies = [
+        value.split("=", 1)[1]
+        for value in _values(flags, "strategy")
+        if value.startswith("TestRunner=")
+    ]
+    return strategies[-1] if strategies else None
 
 
 def _sanitizer_policy(bzl_text):
@@ -122,7 +172,9 @@ def _declared_tests(variants, source_rules, sanitizers=None, test_names=None, sh
 class SanitizerVariantsTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.flags = _config_flags(_runfile(".bazelrc").read_text())
+        rc_text = _runfile(".bazelrc").read_text()
+        cls.flags = _config_flags(rc_text)
+        cls.rc_configs = _parse_rc_configs(rc_text)
         cls.variants, cls.packages = _sanitizer_policy(
             _runfile("build_defs/sanitizer_variants.bzl").read_text()
         )
@@ -283,6 +335,19 @@ class SanitizerVariantsTest(unittest.TestCase):
         expected_binary = match.group(1) + "/llvm/bin/llvm-symbolizer"
         wrapper_text = _runfile("build_defs/worker_llvm_symbolizer.sh").read_text()
         self.assertIn(expected_binary, wrapper_text)
+
+    def test_asan_runs_test_actions_locally_and_keeps_leak_detection(self):
+        asan_sections = sorted(section for section, name in self.rc_configs if name == "asan")
+        self.assertEqual(["build", "test"], asan_sections)
+        self.assertEqual(["--strategy=TestRunner=local"], self.rc_configs.get(("test", "asan"), []))
+        re_flags = _expand_test_flags("re", self.rc_configs)
+        self.assertIsNone(_last_test_runner_strategy(re_flags))
+        self.assertFalse(any("detect_leaks=0" in flag for flag in re_flags), re_flags)
+        for config in _LEAK_CHECKING_ASAN_CONFIGS:
+            with self.subTest(config=config):
+                expanded = _expand_test_flags(config, self.rc_configs)
+                self.assertEqual("local", _last_test_runner_strategy(expanded))
+                self.assertFalse(any("detect_leaks=0" in flag for flag in expanded), expanded)
 
 
 if __name__ == "__main__":
