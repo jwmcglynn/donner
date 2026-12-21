@@ -886,7 +886,16 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   auto& ctx = registry.ctx().emplace<components::SVGDocumentContext>(
       components::SVGDocumentContext::InternalCtorTag{}, documentState_);
   if (ontoEntityHandle) {
-    ctx.rootEntity = SVGSVGElement::CreateOn(ontoEntityHandle).unsafeEntityHandle().entity();
+    ctx.rootEntity = SVGSVGElement::CreateOn(ontoEntityHandle, settings.userAgentStylesheet)
+                         .unsafeEntityHandle()
+                         .entity();
+  } else if (!settings.userAgentStylesheet.empty()) {
+    DocumentMutationBatch mutation = SVGElement::CreateElementMutationBatch(*this);
+    DocumentWriteAccess& access = mutation.access();
+    ctx.rootEntity =
+        SVGSVGElement::CreateOn(SVGElement::CreateEmptyEntity(access), settings.userAgentStylesheet)
+            .unsafeEntityHandle()
+            .entity();
   } else {
     ctx.rootEntity = SVGSVGElement::Create(*this).unsafeEntityHandle().entity();
   }

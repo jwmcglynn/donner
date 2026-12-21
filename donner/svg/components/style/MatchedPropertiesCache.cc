@@ -76,6 +76,12 @@ std::size_t MatchedPropertiesKey::hash(const ComputedStyle* parentRecord,
   Combine(hash, noInheritPaint);
   Combine(hash, instanceSymbol);
   Combine(hash, documentRoot);
+  if (userAgentRootColor) {
+    Combine(hash, (static_cast<std::size_t>(userAgentRootColor->r) << 24) |
+                      (static_cast<std::size_t>(userAgentRootColor->g) << 16) |
+                      (static_cast<std::size_t>(userAgentRootColor->b) << 8) |
+                      userAgentRootColor->a);
+  }
   HashOpacity(hash, stop);
   HashOpacity(hash, flood);
   Combine(hash, localStyle ? *localStyle->declarationHash() : std::hash<std::string_view>{}(""));
@@ -88,7 +94,8 @@ bool MatchedPropertiesKey::sameContextAndRules(const MatchedPropertiesKey& other
   return parent.get() == parentRecord && root.get() == rootRecord &&
          elementType == other.elementType && noInheritPaint == other.noInheritPaint &&
          instanceSymbol == other.instanceSymbol && documentRoot == other.documentRoot &&
-         stop == other.stop && flood == other.flood && ruleHash_ == other.ruleHash_ &&
+         userAgentRootColor == other.userAgentRootColor && stop == other.stop &&
+         flood == other.flood && ruleHash_ == other.ruleHash_ &&
          std::ranges::equal(rules_, other.rules_);
 }
 

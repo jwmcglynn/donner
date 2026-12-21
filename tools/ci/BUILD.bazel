@@ -930,14 +930,14 @@ py_test(
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
     ] + select({
         ":macos_arm64": [
-            "--budget=donner_svg=3989508",
+            "--budget=donner_svg=3979025",
             "--budget=editor=8870426",
-            "--budget=svg_to_png=4840457",
+            "--budget=svg_to_png=4697015",
         ],
         ":linux_x86_64": [
-            "--budget=donner_svg=4925351",
+            "--budget=donner_svg=4912160",
             "--budget=editor=10343467",
-            "--budget=svg_to_png=5605173",
+            "--budget=svg_to_png=5427400",
         ],
         "//conditions:default": [],
     }),

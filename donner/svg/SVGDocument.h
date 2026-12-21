@@ -959,6 +959,10 @@ struct SVGDocument::Settings {
 
   /// Shared live-memory envelope for this document and parsed external SVG subdocuments.
   std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamilyBudget;
+
+  /// Optional override for the root `<svg>` user-agent stylesheet; empty uses the default SVG2
+  /// user-agent stylesheet.
+  std::string_view userAgentStylesheet;
 };
 
 }  // namespace donner::svg
