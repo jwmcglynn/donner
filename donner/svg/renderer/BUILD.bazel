@@ -436,6 +436,7 @@ donner_cc_library(
     name = "rendering_context_headers",
     hdrs = [
         "AnimationPresentation.h",
+        "BoundingBoxQuery.h",
         "ExternalUseStyleRetention.h",
         "RenderingContext.h",
     ],
@@ -462,7 +463,6 @@ donner_perf_sensitive_cc_library(
     hdrs = [
         "AnimationAttributes.h",
         "AnimationReferences.h",
-        "BoundingBoxQuery.h",
         "RetainedRenderTreeUpdate.h",
     ],
     local_defines = select({
