@@ -273,6 +273,29 @@ TEST(SVGBoundingBoxTests, ContainerSkipsChildrenThatAreNotRendered) {
   EXPECT_THAT(Graphics(document, "#link").getBBox(), IsBox(7, 8, 9, 10));
 }
 
+TEST(SVGBoundingBoxTests, ClippedMarkersStopAtTheMarkerViewport) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <marker id="hidden" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse">
+        <rect width="100" height="100" />
+      </marker>
+      <marker id="visible" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse"
+              overflow="visible">
+        <rect width="100" height="100" />
+      </marker>
+      <path id="clippedMarker" d="M 50 50 L 60 50" marker-end="url(#hidden)" />
+      <path id="overflowingMarker" d="M 50 50 L 60 50" marker-end="url(#visible)" />
+    </svg>
+  )svg");
+
+  // The marker content spans (60, 50) to (160, 150), and its 10x10 viewport is at (60, 50).
+  const SVGGraphicsElement clipped = Graphics(document, "#clippedMarker");
+  EXPECT_THAT(clipped.getBBox({.markers = true}), IsBox(50, 50, 110, 100));
+  EXPECT_THAT(clipped.getBBox({.markers = true, .clipped = true}), IsBox(50, 50, 20, 10));
+  EXPECT_THAT(Graphics(document, "#overflowingMarker").getBBox({.markers = true, .clipped = true}),
+              IsBox(50, 50, 110, 100));
+}
+
 TEST(SVGBoundingBoxTests, PositionedElementsIgnoreFillStrokeAndMarkers) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
@@ -351,6 +374,20 @@ TEST(SVGBoundingBoxTests, TextUsesObjectBoundingBox) {
   EXPECT_NEAR(span.bottomRight.x, expectedText.bottomRight.x, 1e-6);
   EXPECT_NEAR(span.topLeft.y, expectedText.topLeft.y, 1e-6);
   EXPECT_NEAR(span.height(), expectedText.height(), 1e-6);
+}
+
+// A text content element with `display: none` is not laid out, so it has no glyph cells to measure.
+// This is a documented limitation: other elements are measured as if they were rendered.
+TEST(SVGBoundingBoxTests, HiddenTextReportsAnEmptyBox) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <text id="hiddenText" x="10" y="150" font-size="20" display="none">Hi</text>
+      <text x="10" y="150" font-size="20">Hi<tspan id="hiddenSpan" display="none">There</tspan></text>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#hiddenText").getBBox(), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#hiddenSpan").getBBox(), IsBox(0, 0, 0, 0));
 }
 
 // Text is placed by its own transform and by `use`, and the stroke option widens its box.

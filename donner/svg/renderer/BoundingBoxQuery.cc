@@ -650,12 +650,21 @@ private:
     return resolved->handle;
   }
 
+  /// Where one marker instance is drawn.
+  struct MarkerPlacement {
+    /// Maps marker content coordinates into the referencing shape's coordinates.
+    Transform2d elementFromMarkerContent;
+    /// The marker viewport in marker content coordinates, which clips the content unless the
+    /// marker's `overflow` is visible.
+    Box2d viewport;
+  };
+
   /**
-   * Maps marker content coordinates into the referencing shape's coordinates at \p vertex, the
-   * same placement as the renderer's marker drawing: viewBox scale, reference offset, stroke-width
-   * scale, orientation, then the vertex position. Nothing when the marker renders nothing.
+   * Places marker content at \p vertex the same way as the renderer's marker drawing: viewBox
+   * scale, reference offset, stroke-width scale, orientation, then the vertex position. Nothing
+   * when the marker renders nothing.
    */
-  std::optional<Transform2d> markerPlacement(EntityHandle element, EntityHandle data,
+  std::optional<MarkerPlacement> markerPlacement(EntityHandle element, EntityHandle data,
                                              EntityHandle markerElement,
                                              const std::optional<ResolvedMarkerLengths>& lengths,
                                              const Path::Vertex& vertex,
@@ -686,11 +695,23 @@ private:
                 Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y), viewBox);
     const double scaleX = markerUnitsFromViewBox.data[0];
     const double scaleY = markerUnitsFromViewBox.data[3];
-    return Transform2d::Scale(scaleX, scaleY) *
-           Transform2d::Translate(-referencePoint.x * scaleX, -referencePoint.y * scaleY) *
-           Transform2d::Scale(markerScale) *
-           Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
-           Transform2d::Translate(vertex.point);
+    return MarkerPlacement{
+        .elementFromMarkerContent =
+            Transform2d::Scale(scaleX, scaleY) *
+            Transform2d::Translate(-referencePoint.x * scaleX, -referencePoint.y * scaleY) *
+            Transform2d::Scale(markerScale) *
+            Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
+            Transform2d::Translate(vertex.point),
+        // The viewport, not the viewBox: they differ when preserveAspectRatio letterboxes or crops.
+        .viewport = markerUnitsFromViewBox.inverse().transformBox(
+            Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y))};
+  }
+
+  /// Whether the marker's `overflow` clips its content to its viewport, as in the renderer.
+  bool clipsToViewport(EntityHandle markerElement) {
+    const ComputedStyleComponent& style = StyleSystem().computeStyle(markerElement, warningSink_);
+    const Overflow overflow = style.properties()->overflow.get().value();
+    return overflow != Overflow::Visible && overflow != Overflow::Auto;
   }
 
   static Vector2d MarkerSize(const MarkerComponent& marker, const Box2d& viewport) {
@@ -712,12 +733,13 @@ private:
     if (!markerElement) {
       return std::nullopt;
     }
-    const std::optional<Transform2d> elementFromMarkerContent =
+    const std::optional<MarkerPlacement> placement =
         markerPlacement(element, data, *markerElement, lengths, vertex, orientType);
-    if (!elementFromMarkerContent || !beginReference(markerElement->entity())) {
+    if (!placement || !beginReference(markerElement->entity())) {
       return std::nullopt;
     }
-    const Transform2d targetFromMarkerContent = *elementFromMarkerContent * targetFromElement;
+    const Transform2d targetFromMarkerContent =
+        placement->elementFromMarkerContent * targetFromElement;
     const BoundingBoxOptions contentOptions{
         .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
     OptionalBox box;
@@ -731,6 +753,11 @@ private:
                          contentOptions));
     }
     endReference(markerElement->entity());
+    if (options.clipped && clipsToViewport(*markerElement)) {
+      // Both boxes contain the clipped content, so their overlap does too; it is exact when the
+      // marker is not rotated or skewed in the target space.
+      box = Intersect(box, targetFromMarkerContent.transformBox(placement->viewport));
+    }
     return box;
   }
 
