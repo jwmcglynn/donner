@@ -1226,9 +1226,14 @@ std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, En
   for (Entity current = entity.entity(); current != rootEntity;
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
     const auto* type = registry.try_get<ElementTypeComponent>(current);
-    if (type == nullptr || type->type() != ElementType::Symbol) {
-      ancestorFromEntity = ancestorFromEntity * layout.getEntityContentFromParentTransform(
-                                                    EntityHandle(registry, current));
+    const EntityHandle currentHandle(registry, current);
+    if (current == entity.entity() && type != nullptr && type->type() == ElementType::Use) {
+      // SVG 2 is ambiguous about whether a use element's x/y are part of its own matrix. Like
+      // Chromium, leave them out: they are inside the use element's bounding box instead.
+      ancestorFromEntity = ancestorFromEntity * layout.getEntityFromParentTransform(currentHandle);
+    } else if (type == nullptr || type->type() != ElementType::Symbol) {
+      ancestorFromEntity =
+          ancestorFromEntity * layout.getEntityContentFromParentTransform(currentHandle);
     }
     if (stopAtNearestViewport && current != entity.entity() && type != nullptr &&
         LayoutSystem::establishesViewport(type->type())) {

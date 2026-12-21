@@ -73,8 +73,8 @@ public:
    * system to the coordinate system of its nearest viewport-establishing ancestor, matching the
    * SVG DOM `getCTM()` method.
    *
-   * The result includes this element's `transform` (and, for a nested \ref xml_svg or a \ref
-   * xml_use, its own position and `viewBox` mapping), the transforms of the ancestors in between,
+   * The result includes this element's `transform` (and, for a nested \ref xml_svg, its own
+   * position and `viewBox` mapping), the transforms of the ancestors in between,
    * and the nearest viewport element's own position, `viewBox`/`preserveAspectRatio` mapping and
    * `transform`, so it maps into the user space that viewport element is placed in. When the
    * nearest viewport is the outermost \ref xml_svg (or this is the outermost \ref xml_svg), the
@@ -84,6 +84,11 @@ public:
    * Viewport-establishing ancestors are \ref xml_svg and \ref xml_symbol. A `<symbol>` in the
    * document tree has no viewport size of its own, so it ends the walk without contributing a
    * transform.
+   *
+   * For a \ref xml_use, the `x` and `y` attributes are not part of the matrix. SVG 2 is ambiguous
+   * about whether they apply to the `<use>` element itself or to its content; like Chromium, Donner
+   * places them inside the `<use>` element's bounding box (as `getBBox()` reports it) and leaves
+   * them out of its matrix, so the matrix maps that box to where the instance renders.
    *
    * Elements that are not rendered, such as those inside `<defs>` or under `display="none"`,
    * still return the matrix implied by their position in the document tree.
@@ -99,7 +104,8 @@ public:
    * pixel grid of the rendered canvas (see \ref SVGDocument::setCanvasSize). The result includes
    * every ancestor transform and viewport mapping, and the outermost \ref xml_svg element's
    * `viewBox` fit and `transform`; it equals \ref elementFromWorld composed with \ref
-   * SVGDocument::canvasFromDocumentTransform for rendered elements.
+   * SVGDocument::canvasFromDocumentTransform for rendered elements, except that for a \ref xml_use
+   * it leaves out the `x` and `y` attributes, as \ref getCTM does.
    *
    * @return The canvas-from-element transform, or \c std::nullopt if this element is not
    * connected to the document tree.
