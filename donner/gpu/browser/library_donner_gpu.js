@@ -382,10 +382,21 @@ var LibraryDonnerGpu = {
       if (DonnerGpu.completionProgressTimer !== null || typeof setTimeout !== "function") {
         return;
       }
-      DonnerGpu.completionProgressTimer = setTimeout(function() {
+      var timer = setTimeout(function() {
         DonnerGpu.completionProgressTimer = null;
+        // A timer can fire slightly early; the interval still bounds the queue operations.
+        var remainingMs = DonnerGpu.lastCompletionProgressAtMs
+          + DonnerGpu.completionProgressIntervalMs - performance.now();
+        if (remainingMs > 0) {
+          DonnerGpu.scheduleCompletionProgress(remainingMs);
+          return;
+        }
         DonnerGpu.kickCompletionProgress();
       }, waitMs);
+      if (timer && typeof timer.unref === "function") {
+        timer.unref();
+      }
+      DonnerGpu.completionProgressTimer = timer;
     },
 
     cancelCompletionProgress: function() {
@@ -421,7 +432,7 @@ var LibraryDonnerGpu = {
           record.pendingProgressKicks = (record.pendingProgressKicks || 0) + 1;
         });
       } catch (e) {
-        // As for any other refused queue operation, the next query asks again.
+        // A refused operation credits no device; each asks again after its own interval.
       } finally {
         DonnerGpu.completionProgressKickMs += performance.now() - startedAt;
       }

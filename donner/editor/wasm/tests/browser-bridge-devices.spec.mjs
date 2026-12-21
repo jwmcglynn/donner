@@ -722,7 +722,13 @@ test("a progress query inside the shared interval is served when the interval en
   bridge.entryPoints.donner_gpu_completed_serial(kSecond);
   assert.equal(progressTimers().length, 1, "queued queries share one timer");
 
-  now += 5;
+  // A timer that fires before the interval ends waits out the rest of it.
+  now += 4;
+  fire(progressTimers()[0]);
+  assert.equal(submitted.length, 3, "an early timer must not shorten the interval");
+  assert.equal(progressTimers().length, 1);
+  assert.equal(progressTimers()[0].delayMs, 1);
+  now += 1;
   fire(progressTimers()[0]);
   assert.equal(submitted.length, 4);
   assert.deepEqual(submitted[3], []);
