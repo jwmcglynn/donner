@@ -8,6 +8,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -336,4 +337,28 @@ TEST(SVGUseElementTests, AllAttributes) {
 }
 
 }  // namespace
+
+/// Computed geometry applies the animation of the last render and CSS geometry properties.
+TEST(SVGUseElementTests, ComputedGeometryAppliesAnimationAndCss) {
+  SVGDocument document = instantiateSubtree(R"(
+    <rect id="r" width="1" height="1" />
+    <use id="u" href="#r" x="1" y="2" style="y: 6px">
+      <animate attributeName="x" from="0" to="10" dur="2s" />
+    </use>)");
+  const auto use = document.querySelector("#u")->cast<SVGUseElement>();
+  EXPECT_THAT(use.computedY(), LengthIs(6.0, Lengthd::Unit::Px));
+  EXPECT_THAT(use.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(use.computedHeight(), Eq(std::nullopt));
+
+  document.setTime(1);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(use.computedX(), LengthIs(testing::DoubleNear(5.0, 1e-12), Lengthd::Unit::None));
+  EXPECT_THAT(use.computedY(), LengthIs(6.0, Lengthd::Unit::Px));
+
+  document.setTime(3);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(use.computedX(), LengthIs(1.0, Lengthd::Unit::None));
+}
+
 }  // namespace donner::svg

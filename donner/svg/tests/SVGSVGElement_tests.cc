@@ -9,6 +9,8 @@
 #include "donner/svg/SVGCircleElement.h"  // For a negative cast test.
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -495,6 +497,38 @@ TEST(SVGSVGElementTests, FullAttributeCombination) {
   EXPECT_THAT(svg.preserveAspectRatio(),
               Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMinYMin,
                                      PreserveAspectRatio::MeetOrSlice::Slice}));
+}
+
+
+/// Computed geometry of a nested `svg` applies CSS geometry properties and the animation of the
+/// last render.
+TEST(SVGSVGElementTests, NestedComputedGeometry) {
+  SVGDocument document = instantiateSubtree(R"(
+    <svg id="n" x="1" width="10" style="x: 3px; height: 50%">
+      <animate attributeName="width" from="0" to="8" dur="2s" />
+    </svg>)");
+  const auto nested = document.querySelector("#n")->cast<SVGSVGElement>();
+  EXPECT_THAT(nested.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
+  EXPECT_THAT(nested.computedY(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(nested.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(nested.computedHeight(), Optional(LengthIs(50.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(nested.x(), LengthIs(1.0, Lengthd::Unit::None));
+
+  document.setTime(1);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(nested.computedWidth(),
+              Optional(LengthIs(testing::DoubleNear(4.0, 1e-12), Lengthd::Unit::None)));
+  EXPECT_THAT(nested.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
+}
+
+/// The outermost `svg` reports its computed size, with CSS applied.
+TEST(SVGSVGElementTests, RootComputedGeometry) {
+  SVGDocument document = instantiateSubtree(R"(<style>svg { width: 20px }</style>)");
+  const SVGSVGElement root = document.svgElement();
+  EXPECT_THAT(root.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(root.computedHeight(), Optional(LengthIs(16.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.width(), Optional(LengthIs(16.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg

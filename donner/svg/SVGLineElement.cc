@@ -58,9 +58,27 @@ Lengthd SVGLineElement::y2() const {
   return component ? component->y2 : Lengthd();
 }
 
+Lengthd SVGLineElement::computedX1() const {
+  return x1();
+}
+
+Lengthd SVGLineElement::computedY1() const {
+  return y1();
+}
+
+Lengthd SVGLineElement::computedX2() const {
+  return x2();
+}
+
+Lengthd SVGLineElement::computedY2() const {
+  return y2();
+}
+
 void SVGLineElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedPathComponent>(access);
 }
+
+void SVGLineElement::compute() const {}
 
 }  // namespace donner::svg

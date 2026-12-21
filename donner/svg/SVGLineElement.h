@@ -154,9 +154,40 @@ public:
    */
   Lengthd y2() const;
 
+  /**
+   * Get the computed start X coordinate, with animation applied as of the last render.
+   *
+   * @return Coordinate value. To get the authored value, use \ref x1().
+   */
+  Lengthd computedX1() const;
+
+  /**
+   * Get the computed start Y coordinate, with animation applied as of the last render.
+   *
+   * @return Coordinate value. To get the authored value, use \ref y1().
+   */
+  Lengthd computedY1() const;
+
+  /**
+   * Get the computed end X coordinate, with animation applied as of the last render.
+   *
+   * @return Coordinate value. To get the authored value, use \ref x2().
+   */
+  Lengthd computedX2() const;
+
+  /**
+   * Get the computed end Y coordinate, with animation applied as of the last render.
+   *
+   * @return Coordinate value. To get the authored value, use \ref y2().
+   */
+  Lengthd computedY2() const;
+
 private:
   /// Invalidates cached data from the render tree.
   void invalidate() const;
+
+  /// Brings pending style and layout up to date before reading computed values.
+  void compute() const;
 };
 
 }  // namespace donner::svg

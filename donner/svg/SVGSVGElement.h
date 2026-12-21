@@ -174,6 +174,34 @@ public:
   std::optional<Lengthd> height() const;
 
   /**
+   * Get the computed X coordinate, with CSS and animation applied as of the last render.
+   *
+   * @return Coordinate value.
+   */
+  Lengthd computedX() const;
+
+  /**
+   * Get the computed Y coordinate, with CSS and animation applied as of the last render.
+   *
+   * @return Coordinate value.
+   */
+  Lengthd computedY() const;
+
+  /**
+   * Get the computed width, with CSS and animation applied as of the last render.
+   *
+   * @return Width value, or \c std::nullopt if the computed value is `auto`.
+   */
+  std::optional<Lengthd> computedWidth() const;
+
+  /**
+   * Get the computed height, with CSS and animation applied as of the last render.
+   *
+   * @return Height value, or \c std::nullopt if the computed value is `auto`.
+   */
+  std::optional<Lengthd> computedHeight() const;
+
+  /**
    * Get the rectangle in userspace that the SVG viewport is mapped to.
    */
   std::optional<Box2d> viewBox() const;

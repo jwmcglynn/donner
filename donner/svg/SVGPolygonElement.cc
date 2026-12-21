@@ -43,6 +43,10 @@ const std::vector<Vector2d>& SVGPolygonElement::points() const {
                             : nullptr);
 }
 
+std::vector<Vector2d> SVGPolygonElement::computedPoints() const {
+  return {};
+}
+
 void SVGPolygonElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedPathComponent>(access);

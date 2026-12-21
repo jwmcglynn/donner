@@ -25,6 +25,17 @@ std::optional<Lengthd> GetSizedElementLength(const ElementAnchor& handle,
                                              SizedElementLength property);
 
 /**
+ * Read the computed value of a geometry property of a sized element: the property after the CSS
+ * cascade and any animation applied by the last render, with its authored units retained.
+ *
+ * @param handle Element anchor.
+ * @param property Property to read.
+ * @return The computed value, or \c std::nullopt when it is `auto` (`width` and `height` only).
+ */
+std::optional<Lengthd> GetComputedSizedElementLength(const ElementAnchor& handle,
+                                                     SizedElementLength property);
+
+/**
  * Set a geometry property of a sized element with override specificity, creating the
  * \ref components::SizedElementComponent if needed. The caller invalidates whatever its element
  * derives from the geometry.

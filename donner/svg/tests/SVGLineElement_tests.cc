@@ -6,6 +6,9 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGRectElement.h"  // For a negative cast test.
 #include "donner/svg/core/tests/PathTestUtils.h"
+#include "donner/base/ParseWarningSink.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -202,6 +205,51 @@ TEST(SVGLineElementTests, ComputedSplineDegenerate) {
 TEST(SVGLineElementTests, ComputedSplineDefaults) {
   auto fragment = instantiateSubtreeElementAs<SVGLineElement>("<line />");
   EXPECT_THAT(fragment.element.computedSpline(), Eq(std::nullopt));
+}
+
+
+namespace {
+
+/// Advances \p document to \p seconds and prepares it for rendering, which applies animation.
+void PrepareAtTime(SVGDocument& document, double seconds) {
+  document.setTime(seconds);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+}
+
+}  // namespace
+
+/// Computed coordinates apply the animation of the last render, and the authored getters keep the
+/// base values.
+TEST(SVGLineElementTests, ComputedCoordinatesApplyAnimation) {
+  SVGDocument document = instantiateSubtree(R"(
+    <line id="line" x1="1" y1="2" x2="4" y2="50%">
+      <animate attributeName="x2" from="2" to="10" dur="2s"/>
+      <set attributeName="y1" to="3" dur="2s"/>
+    </line>)");
+  const SVGLineElement line = document.querySelector("#line")->cast<SVGLineElement>();
+
+  PrepareAtTime(document, 1);
+  EXPECT_THAT(line.computedX1(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(line.computedY1(), LengthIs(3.0, Lengthd::Unit::None));
+  EXPECT_THAT(line.computedX2(), LengthIs(testing::DoubleNear(6.0, 1e-12), Lengthd::Unit::None));
+  EXPECT_THAT(line.computedY2(), LengthIs(50.0, Lengthd::Unit::Percent));
+  EXPECT_THAT(line.y1(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(line.x2(), LengthIs(4.0, Lengthd::Unit::None));
+
+  PrepareAtTime(document, 3);
+  EXPECT_THAT(line.computedY1(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(line.computedX2(), LengthIs(4.0, Lengthd::Unit::None));
+}
+
+/// Without animation the computed coordinates are the authored coordinates, units included.
+TEST(SVGLineElementTests, ComputedCoordinatesWithoutAnimation) {
+  auto line = instantiateSubtreeElementAs<SVGLineElement>(
+      R"(<line x1="1em" y1="2" x2="30%" />)");
+  EXPECT_THAT(line->computedX1(), LengthIs(1.0, Lengthd::Unit::Em));
+  EXPECT_THAT(line->computedY1(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(line->computedX2(), LengthIs(30.0, Lengthd::Unit::Percent));
+  EXPECT_THAT(line->computedY2(), LengthIs(0.0, Lengthd::Unit::None));
 }
 
 }  // namespace donner::svg

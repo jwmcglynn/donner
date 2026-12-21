@@ -1,6 +1,7 @@
 #include "donner/svg/SVGUseElement.h"
 
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -125,6 +126,22 @@ std::optional<Lengthd> SVGUseElement::width() const {
 std::optional<Lengthd> SVGUseElement::height() const {
   const auto* component = handle_.try_get<components::SizedElementComponent>();
   return component ? component->properties.height.get() : std::nullopt;
+}
+
+Lengthd SVGUseElement::computedX() const {
+  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::x).value();
+}
+
+Lengthd SVGUseElement::computedY() const {
+  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::y).value();
+}
+
+std::optional<Lengthd> SVGUseElement::computedWidth() const {
+  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::width);
+}
+
+std::optional<Lengthd> SVGUseElement::computedHeight() const {
+  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::height);
 }
 
 }  // namespace donner::svg
