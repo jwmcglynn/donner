@@ -602,7 +602,8 @@ private:
       Unite(region.bounds, measure(childHandle, childTransform(childHandle, targetFromClipContent),
                                    contentOptions));
     }
-    const ClipRegion own = ownClipRegion(clipPathElement, targetFromClipContent, targetFromClipRoot);
+    const ClipRegion own =
+        ownClipRegion(clipPathElement, targetFromClipContent, targetFromClipRoot);
     if (own.applies) {
       region.bounds = Intersect(region.bounds, own.bounds);
     }
