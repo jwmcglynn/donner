@@ -474,6 +474,49 @@ TEST(RenderCoordinatorPolicyTest, ForcedOwningTilesClearPendingSelectedRasteriza
       owningPreview, selectedEntity, /*resultVersion=*/8, /*pendingVersion=*/8));
 }
 
+TEST(RenderCoordinatorPolicyTest, RefusedDragLayerIsRememberedOnlyForTheSameGestureAndVersion) {
+  RenderCoordinator coordinator;
+  const Entity dragged = static_cast<Entity>(42);
+  RenderResult refused;
+  refused.documentGeneration = 3;
+  refused.version = 9;
+  refused.compositedPreview.emplace();
+  refused.compositedPreview->entity = entt::null;
+  refused.compositedPreview->interactionKind = svg::compositor::InteractionHint::ActiveDrag;
+  refused.compositedPreview->representedDragPreview = RenderRequest::DragPreview{
+      .entity = dragged,
+      .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
+      .dragGeneration = 7u,
+  };
+  RenderCoordinatorTestAccess::notePromotionAvailability(coordinator, refused);
+
+  const auto unavailable = [&](std::uint64_t documentGeneration, std::uint64_t version,
+                               std::optional<SelectTool::ActiveDragPreview> preview) {
+    return RenderCoordinatorTestAccess::activeDragLayerUnavailable(coordinator, documentGeneration,
+                                                                   version, preview);
+  };
+  EXPECT_TRUE(unavailable(3, 9, DragPreview(dragged, 7, Vector2d(5.0, 0.0))))
+      << "The pose may change; the refusal is about the gesture and the document";
+  EXPECT_FALSE(unavailable(3, 9, std::nullopt));
+  EXPECT_FALSE(unavailable(3, 10, DragPreview(dragged, 7))) << "a new document version";
+  EXPECT_FALSE(unavailable(4, 9, DragPreview(dragged, 7))) << "a reloaded document";
+  EXPECT_FALSE(unavailable(3, 9, DragPreview(dragged, 8))) << "a new gesture";
+  EXPECT_FALSE(unavailable(3, 9, DragPreview(static_cast<Entity>(43), 7))) << "another entity";
+
+  RenderResult selection = refused;
+  selection.compositedPreview->interactionKind = svg::compositor::InteractionHint::Selection;
+  selection.compositedPreview->representedDragPreview->dragGeneration = 8u;
+  RenderCoordinatorTestAccess::notePromotionAvailability(coordinator, selection);
+  EXPECT_TRUE(unavailable(3, 9, DragPreview(dragged, 7)))
+      << "A selection result does not replace the active-drag record";
+
+  RenderResult promoted = refused;
+  promoted.compositedPreview->entity = dragged;
+  RenderCoordinatorTestAccess::notePromotionAvailability(coordinator, promoted);
+  EXPECT_FALSE(unavailable(3, 9, DragPreview(dragged, 7)))
+      << "A result that gave the entity a layer clears the record";
+}
+
 TEST(RenderCoordinatorPolicyTest, RepresentedDragPreviewFollowsActiveTargetWhenPresentable) {
   const SelectTool::ActiveDragPreview active =
       DragPreview(static_cast<Entity>(42), 7, Vector2d(5.0, 2.0));

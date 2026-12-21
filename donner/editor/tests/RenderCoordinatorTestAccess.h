@@ -216,6 +216,17 @@ struct RenderCoordinatorTestAccess {
   static bool selectedPrewarmRecoveryPending(const RenderCoordinator& coordinator) {
     return coordinator.selectedPrewarmRecoveryPending_;
   }
+
+  static void notePromotionAvailability(RenderCoordinator& coordinator,
+                                        const RenderResult& result) {
+    coordinator.noteSelectedPromotionAvailability(result);
+  }
+
+  static bool activeDragLayerUnavailable(
+      const RenderCoordinator& coordinator, std::uint64_t documentGeneration, std::uint64_t version,
+      const std::optional<SelectTool::ActiveDragPreview>& preview) {
+    return coordinator.activeDragLayerUnavailable(documentGeneration, version, preview);
+  }
 };
 
 }  // namespace donner::editor

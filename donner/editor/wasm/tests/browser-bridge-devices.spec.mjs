@@ -686,6 +686,81 @@ test("completion progress is coalesced across logical devices and stops on loss"
   assert.equal(submitted.length, 4, "lost and foreign devices must not request progress");
 });
 
+test("a progress query inside the shared interval is served when the interval ends", async () => {
+  let now = 20;
+  const { scheduled, timers } = recordingTimers();
+  const bridge = loadLibrary({ nowForTesting: () => now, timersForTesting: timers });
+  await beginReady(bridge, kFirst);
+  await beginReady(bridge, kSecond);
+  const submitted = [];
+  bridge.device.queue.onSubmittedWorkDone = () => new Promise(() => {});
+  bridge.device.queue.submit = (buffers) => submitted.push([...buffers]);
+  const progressTimers = () =>
+    scheduled.filter((timer) => timer.delayMs <= 8 && !timer.cleared && !timer.fired);
+  const fire = (timer) => {
+    timer.fired = true;
+    timer.callback();
+  };
+  const kicks = (handle) => {
+    const stats = bridge.state.debugStatistics(handle);
+    return [stats.pendingProgressQueries, stats.pendingProgressKicks];
+  };
+
+  submitPending(bridge, kFirst, 1);
+  bridge.entryPoints.donner_gpu_completed_serial(kFirst);
+  assert.equal(submitted.length, 2);
+  // Submitted after the shared operation, and queried inside its interval, as a second client's
+  // explicit request can arrive on the owner.
+  now += 3;
+  submitPending(bridge, kSecond, 1);
+  bridge.entryPoints.donner_gpu_completed_serial(kSecond);
+  assert.equal(submitted.length, 3, "the second device's query shares the open interval");
+  assert.deepEqual(kicks(kSecond), [1, 0]);
+  assert.equal(progressTimers().length, 1, "a query inside the interval must be scheduled");
+  assert.equal(progressTimers()[0].delayMs, 5);
+
+  bridge.entryPoints.donner_gpu_completed_serial(kSecond);
+  assert.equal(progressTimers().length, 1, "queued queries share one timer");
+
+  // A timer that fires before the interval ends waits out the rest of it.
+  now += 4;
+  fire(progressTimers()[0]);
+  assert.equal(submitted.length, 3, "an early timer must not shorten the interval");
+  assert.equal(progressTimers().length, 1);
+  assert.equal(progressTimers()[0].delayMs, 1);
+  now += 1;
+  fire(progressTimers()[0]);
+  assert.equal(submitted.length, 4);
+  assert.deepEqual(submitted[3], []);
+  assert.deepEqual(
+    kicks(kSecond),
+    [2, 1],
+    "the interval's end must kick on the queued device's behalf",
+  );
+  assert.deepEqual(kicks(kFirst), [1, 1], "a device with no queued query is not credited again");
+
+  // An earlier kick serves the queued query and leaves nothing for the timer.
+  now += 1;
+  bridge.entryPoints.donner_gpu_completed_serial(kSecond);
+  assert.equal(progressTimers().length, 1);
+  now += 7;
+  bridge.entryPoints.donner_gpu_completed_serial(kFirst);
+  assert.equal(submitted.length, 5);
+  assert.deepEqual(kicks(kSecond), [3, 2]);
+  assert.equal(progressTimers().length, 0, "the kick that served the queue cancels its timer");
+
+  // A queued device that is lost before the interval ends needs no queue operation.
+  now += 1;
+  bridge.entryPoints.donner_gpu_completed_serial(kSecond);
+  const pending = progressTimers();
+  assert.equal(pending.length, 1);
+  bridge.lose({ reason: "destroyed", message: "test loss" });
+  await drain();
+  now += 8;
+  fire(pending[0]);
+  assert.equal(submitted.length, 5, "a lost device must not request progress");
+});
+
 // The acquisition trace is observation only: one console line per settled step, the time it took,
 // and whether the requester had already let the request go, so a CI log can tell a slow browser
 // from one that never answers.
