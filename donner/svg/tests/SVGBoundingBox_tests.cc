@@ -624,5 +624,52 @@ TEST(SVGBoundingBoxTests, ClipPathChainsAreBounded) {
   EXPECT_THAT(Graphics(document, "#shape").getBBox(), IsBox(0, 0, 10, 10));
 }
 
+// A `clip-path` on the `clipPath` element itself narrows its region, as when rendering: in the
+// `clipPath`'s content coordinates for `userSpaceOnUse`, and ignored when it points back into the
+// chain.
+TEST(SVGBoundingBoxTests, ClipPathElementsApplyTheirOwnClipPath) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <clipPath id="inner"><rect width="10" height="10" /></clipPath>
+        <clipPath id="outer" clip-path="url(#inner)"><rect width="100" height="100" /></clipPath>
+        <clipPath id="moved" transform="translate(20 0)" clip-path="url(#inner)">
+          <rect width="100" height="100" />
+        </clipPath>
+        <clipPath id="selfReference" clip-path="url(#selfReference)">
+          <rect width="30" height="30" />
+        </clipPath>
+        <clipPath id="notAClip" clip-path="url(#missing)"><rect width="40" height="40" /></clipPath>
+      </defs>
+      <rect id="clipped" width="200" height="200" clip-path="url(#outer)" />
+      <rect id="movedClip" width="200" height="200" clip-path="url(#moved)" />
+      <rect id="cyclic" width="200" height="200" clip-path="url(#selfReference)" />
+      <rect id="unresolved" width="200" height="200" clip-path="url(#notAClip)" />
+    </svg>
+  )svg");
+
+  const SVGBoundingBoxOptions clipped{.clipped = true};
+  EXPECT_THAT(Graphics(document, "#clipped").getBBox(), IsBox(0, 0, 200, 200));
+  EXPECT_THAT(Graphics(document, "#clipped").getBBox(clipped), IsBox(0, 0, 10, 10));
+  // The inner clip moves with the outer `clipPath`'s transform: (20, 0) to (30, 10).
+  EXPECT_THAT(Graphics(document, "#movedClip").getBBox(clipped), IsBox(20, 0, 10, 10));
+  EXPECT_THAT(Graphics(document, "#cyclic").getBBox(clipped), IsBox(0, 0, 30, 30));
+  EXPECT_THAT(Graphics(document, "#unresolved").getBBox(clipped), IsBox(0, 0, 40, 40));
+}
+
+TEST(SVGBoundingBoxTests, ClipPathElementChainsAreBounded) {
+  std::string clips;
+  for (int i = 0; i < 80; ++i) {
+    clips += "<clipPath id=\"c" + std::to_string(i) + "\" clip-path=\"url(#c" +
+             std::to_string(i + 1) + ")\"><rect width=\"100\" height=\"100\" /></clipPath>";
+  }
+  SVGDocument document = ParseDocument("<svg xmlns=\"http://www.w3.org/2000/svg\"><defs>" + clips +
+                                       "</defs><rect id=\"shape\" width=\"10\" height=\"10\" "
+                                       "clip-path=\"url(#c0)\" /></svg>");
+  // The chain is cut where it exceeds the limit, which clips everything away.
+  EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.clipped = true}),
+              IsBox(0, 0, 0, 0));
+}
+
 }  // namespace
 }  // namespace donner::svg
