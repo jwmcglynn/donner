@@ -2126,6 +2126,10 @@ public:
     return shell.renderCoordinator_.lastFrameCostBreakdown().renderRequestsPosted;
   }
 
+  static std::optional<RenderAttemptIdentity> LastPostedAttempt(const EditorShell& shell) {
+    return RenderCoordinatorTestAccess::lastPostedAttempt(shell.renderCoordinator_);
+  }
+
   static void SetPendingSelectClickStartSeconds(EditorShell& shell, double seconds) {
     shell.pendingSelectClickStartSeconds_ = seconds;
   }
@@ -7204,27 +7208,38 @@ TEST(EditorShellTest, GeodeCrownHeldStillStopsRenderingOnceItsMoveIsPresented) {
 
     // The presented frame may still lag the pose by the one render that represents it. After that
     // the held, unmoving drag has nothing new to draw.
-    int settleFrames = 0;
-    for (const tests::HangGuard guard; guard.active() && settleFrames < 4; ++settleFrames) {
+    std::ostringstream posts;
+    const auto stillFrame = [&](int frame) {
       runFrame();
       const int posted = EditorShellTestAccess::RenderRequestsPosted(shell);
-      ASSERT_TRUE(shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(
-          guard.deadline()));
-      if (posted == 0) {
-        break;
+      if (posted > 0) {
+        const std::optional<RenderAttemptIdentity> attempt =
+            EditorShellTestAccess::LastPostedAttempt(shell);
+        posts << "\n  frame=" << frame << " posted=" << posted
+              << " version=" << (attempt.has_value() ? attempt->version : 0)
+              << " current=" << app.document().currentFrameVersion() << " forcedLayer="
+              << (attempt.has_value() && attempt->dragPreview.has_value() &&
+                  attempt->dragPreview->forceLayerRasterization)
+              << " displayed=" << EditorShellTestAccess::DisplayedDocVersion(shell);
       }
+      const tests::HangGuard guard;
+      EXPECT_TRUE(
+          shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline()));
+      return posted;
+    };
+    constexpr int kSettleFrames = 3;
+    int settleFrames = 0;
+    while (settleFrames < kSettleFrames && stillFrame(settleFrames) > 0) {
+      ++settleFrames;
     }
-    ASSERT_LT(settleFrames, 4) << "every held-still frame posted another render";
+    ASSERT_LT(settleFrames, kSettleFrames)
+        << "every held-still frame posted another render:" << posts.str();
     int postedWhileStill = 0;
     for (int frame = 0; frame < 8; ++frame) {
-      runFrame();
-      postedWhileStill += EditorShellTestAccess::RenderRequestsPosted(shell);
-      const tests::HangGuard guard;
-      ASSERT_TRUE(shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(
-          guard.deadline()));
+      postedWhileStill += stillFrame(kSettleFrames + frame);
     }
     EXPECT_EQ(postedWhileStill, 0)
-        << "a held drag that does not move re-rendered an unchanged document";
+        << "a held drag that does not move re-rendered an unchanged document:" << posts.str();
     const LayerInspectorStatusReadback still = shell.layerInspectorStatusForReadback();
     EXPECT_EQ(still.displayedDocVersion, app.document().currentFrameVersion());
   }
