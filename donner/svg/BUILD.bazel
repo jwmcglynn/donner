@@ -20,6 +20,16 @@ donner_cc_library(
 
 # Compile the common element implementations against the system interfaces.
 # The public core below supplies the implementations for the selected text tier.
+config_setting(
+    name = "svg_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_SVG_ELEMENT_FASTBUILD_COPTS = select({
+    ":svg_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "svg_element_impl",
     srcs = [
@@ -181,6 +191,7 @@ donner_cc_library(
         "SVGUnknownElement.h",
         "SVGUseElement.h",
     ],
+    copts = _SVG_ELEMENT_FASTBUILD_COPTS,
     deps = [
         ":element_type",
         ":svg_document_handle",
