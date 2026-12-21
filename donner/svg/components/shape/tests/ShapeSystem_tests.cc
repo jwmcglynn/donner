@@ -1336,4 +1336,49 @@ TEST_F(ShapeSystemPathCacheTest, MalformedPathDataReportsDiagnosticOnEveryPass) 
   EXPECT_TRUE(secondSink.hasWarnings());
 }
 
+TEST_F(ShapeSystemTest, SuppressedOverflowTransformExcludedFromBoundsAndPreservesClipBudget) {
+  auto document = ParseAndComputeShapes(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="group">
+        <rect id="validChild" x="40" y="40" width="20" height="20"/>
+        <rect id="overflowedChild" x="0" y="0" width="10" height="10"
+              style="transform: scale(1e200) translate(1em) scale(1e200)"/>
+        <g id="scaledParent" style="transform: scale(1e200)">
+          <rect id="chainedOverflowChild" x="0" y="0" width="10" height="10"
+                style="transform: scale(1e200)"/>
+        </g>
+      </g>
+    </svg>
+  )svg");
+
+  const auto group = document.querySelector("#group");
+  const auto overflowedChild = document.querySelector("#overflowedChild");
+  const auto chainedOverflowChild = document.querySelector("#chainedOverflowChild");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+  ASSERT_THAT(overflowedChild, testing::Optional(testing::_));
+  ASSERT_THAT(chainedOverflowChild, testing::Optional(testing::_));
+
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(40, 40), Vector2d(60, 60))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(40, 40), Vector2d(60, 60))));
+
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getStrokeBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(chainedOverflowChild->entityHandle()),
+              testing::Eq(std::nullopt));
+
+  CircleClipPath circle;
+  circle.box = CircleClipPath::Box::Fill;
+  CircleClipGeometryBudget budget;
+  EXPECT_THAT(
+      shapeSystem.circleClipPath(overflowedChild->entityHandle(), circle, budget).commands(),
+      testing::IsEmpty());
+  EXPECT_THAT(budget.rejected, testing::IsFalse());
+}
+
 }  // namespace donner::svg::components

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <future>
+#include <limits>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
@@ -1921,6 +1922,51 @@ TEST_F(LayoutSystemTest, RemoveUseGeometryAttributeAllowsStylesheetRule) {
     const Box2d freshBounds = computeUseBounds(fresh);
     EXPECT_EQ(editedBounds, freshBounds);
   }
+}
+
+TEST_F(LayoutSystemTest, CssTransformComputeClampsAndHandlesOverflowedComposition) {
+  constexpr double kMax = std::numeric_limits<double>::max();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="clamped" width="10" height="10" style="transform: translate(1e308in, 0)"/>
+      <rect id="overflowed" width="10" height="10"
+            style="transform-origin: 50% 50%; transform: scale(1e200) translate(1em) scale(1e200)"/>
+      <g id="parentScale" style="transform: scale(1e200)">
+        <rect id="childOverflow" width="10" height="10" style="transform: scale(1e200)"/>
+      </g>
+    </svg>
+  )svg");
+
+  const auto clamped = document.querySelector("#clamped");
+  const auto overflowed = document.querySelector("#overflowed");
+  const auto parentScale = document.querySelector("#parentScale");
+  const auto childOverflow = document.querySelector("#childOverflow");
+  ASSERT_THAT(clamped, testing::Optional(testing::_));
+  ASSERT_THAT(overflowed, testing::Optional(testing::_));
+  ASSERT_THAT(parentScale, testing::Optional(testing::_));
+  ASSERT_THAT(childOverflow, testing::Optional(testing::_));
+
+  EXPECT_THAT(layoutSystem.getRawEntityFromParentTransform(clamped->entityHandle()),
+              TransformEq(Transform2d::Translate({kMax, 0.0})));
+  EXPECT_THAT(layoutSystem.getEntityFromParentTransform(clamped->entityHandle()),
+              TransformEq(Transform2d::Translate({kMax, 0.0})));
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(clamped->entityHandle()).worldFromEntity,
+              TransformEq(Transform2d::Translate({kMax, 0.0})));
+
+  EXPECT_THAT(layoutSystem.getRawEntityFromParentTransform(overflowed->entityHandle()),
+              TransformEq(Transform2d::Scale({0.0, 0.0})));
+  EXPECT_THAT(layoutSystem.getEntityFromParentTransform(overflowed->entityHandle()),
+              TransformEq(Transform2d::Scale({0.0, 0.0})));
+  EXPECT_THAT(
+      layoutSystem.getAbsoluteTransformComponent(overflowed->entityHandle()).worldFromEntity,
+      TransformEq(Transform2d::Scale({0.0, 0.0})));
+
+  EXPECT_THAT(
+      layoutSystem.getAbsoluteTransformComponent(parentScale->entityHandle()).worldFromEntity,
+      TransformEq(Transform2d::Scale({1e200, 1e200})));
+  EXPECT_THAT(
+      layoutSystem.getAbsoluteTransformComponent(childOverflow->entityHandle()).worldFromEntity,
+      TransformEq(Transform2d::Scale({0.0, 0.0})));
 }
 
 }  // namespace donner::svg::components
