@@ -142,6 +142,8 @@ TEST(SVGQuerySelector, MatchesTestsTheElementItself) {
   EXPECT_TRUE(b.matches("g.layer > rect:first-child"));
   EXPECT_TRUE(b.matches("circle, rect"));
   EXPECT_TRUE(b.matches(":scope"));
+  EXPECT_TRUE(b.matches("rect:scope"));
+  EXPECT_FALSE(b.matches("circle:scope"));
   EXPECT_FALSE(b.matches(":scope > rect"));
   EXPECT_FALSE(b.matches("#outer > rect"));
   EXPECT_FALSE(b.matches("rect:last-child"));
@@ -159,6 +161,7 @@ TEST(SVGQuerySelector, ClosestSearchesInclusiveAncestors) {
   EXPECT_THAT(QueriedId(b.closest("rect")), Optional(Eq("b")));
   EXPECT_THAT(QueriedId(b.closest(".shape")), Optional(Eq("b")));
   EXPECT_THAT(QueriedId(b.closest(":scope")), Optional(Eq("b")));
+  EXPECT_THAT(QueriedId(b.closest("g:scope")), Eq(std::nullopt));
   EXPECT_THAT(QueriedId(b.closest("g")), Optional(Eq("inner")));
   EXPECT_THAT(QueriedId(b.closest(".layer")), Optional(Eq("inner")));
   EXPECT_THAT(QueriedId(b.closest("svg > g")), Optional(Eq("outer")));

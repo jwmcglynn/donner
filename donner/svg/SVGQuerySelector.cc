@@ -127,6 +127,8 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element) {
   TraversalElement scope(element);
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
+  // The element is both the candidate and the scoping root, so a subject `:scope` matches it.
+  options.allowScopeOnlyMatch = true;
 
   const SVGElement& target = scope;
   const css::SelectorMatchResult result = selector.matches(target, options);
@@ -139,6 +141,8 @@ std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHan
   TraversalElement scope(element);
   options.scopeElement = &scope;
   options.traversalBudget = &traversalBudget;
+  // The first candidate is the scoping root, so a subject `:scope` matches it.
+  options.allowScopeOnlyMatch = true;
 
   Registry& registry = *element.registry();
   for (Entity current = element.entity(); IsTraversableElement(registry, current);
