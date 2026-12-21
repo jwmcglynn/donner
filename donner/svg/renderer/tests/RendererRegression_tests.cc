@@ -9761,5 +9761,288 @@ TEST_F(RendererRegressionTests, DeeplyNestedOffscreenReferenceChainTerminatesBou
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+RendererBitmap RenderFullSvgDocument64(std::string_view svg) {
+  SVGDocument document = ParseSvg(svg);
+  document.setCanvasSize(64, 64);
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+// Per SVG 2 section 7.12, never-rendered elements (`<defs>`, `<mask>`, `<clipPath>`, `<pattern>`,
+// `<symbol>`) and their descendants do not contribute to an ancestor container's object bounding
+// box, so an `objectBoundingBox` filter region on `<g>` or the root `<svg>` resolves strictly
+// against the rendered geometry.
+TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxFilterExcludesNonrenderableChildren) {
+  struct NonrenderableCase {
+    std::string_view name;
+    std::string_view childMarkup;
+  };
+  constexpr std::array<NonrenderableCase, 6> kCases = {{
+      {"defs", R"svg(<defs><rect x="0" y="0" width="64" height="64"/></defs>)svg"},
+      {"defs_mask",
+       R"svg(<defs><mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask></defs>)svg"},
+      {"direct_mask",
+       R"svg(<mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>)svg"},
+      {"defs_clipPath",
+       R"svg(<defs><clipPath id="unused"><rect x="0" y="0" width="64" height="64"/></clipPath></defs>)svg"},
+      {"defs_pattern",
+       R"svg(<defs><pattern id="unused" width="8" height="8"><rect x="0" y="0" width="64" height="64"/></pattern></defs>)svg"},
+      {"symbol",
+       R"svg(<symbol id="unused"><rect x="0" y="0" width="64" height="64"/></symbol>)svg"},
+  }};
+
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="16" y="12" width="20" height="24" fill="#00a86b"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "obb_filter_nonrenderable_expected_visible");
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+
+    const std::string groupSvg = std::string(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+            <filter id="flood" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#00a86b"/>
+            </filter>
+            <g filter="url(#flood)">)svg") +
+                                 std::string(testCase.childMarkup) +
+                                 R"svg(<rect x="16" y="12" width="20" height="24" fill="#d00000"/>
+            </g>
+          </svg>)svg";
+    const RendererBitmap actualGroup = RenderFullSvgDocument64(groupSvg);
+    editor::tests::CompareBitmapToBitmap(actualGroup, expected,
+                                         "obb_filter_group_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const std::string rootSvg = std::string(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"
+               filter="url(#flood)">
+            <filter id="flood" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1">
+              <feFlood flood-color="#00a86b"/>
+            </filter>)svg") + std::string(testCase.childMarkup) +
+                                R"svg(<rect x="16" y="12" width="20" height="24" fill="#d00000"/>
+          </svg>)svg";
+    const RendererBitmap actualRoot = RenderFullSvgDocument64(rootSvg);
+    editor::tests::CompareBitmapToBitmap(actualRoot, expected,
+                                         "obb_filter_root_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // A `<use>` instantiating a `<symbol>` includes the symbol's rendered children while still
+  // excluding nonrenderable `<defs>` and `<mask>` definitions inside that `<symbol>`.
+  const RendererBitmap actualUseSymbol = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <filter id="flood" filterUnits="objectBoundingBox" x="0" y="0" width="1" height="1">
+        <feFlood flood-color="#00a86b"/>
+      </filter>
+      <symbol id="sym">
+        <defs><rect x="0" y="0" width="64" height="64"/></defs>
+        <mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>
+        <rect x="16" y="12" width="20" height="24" fill="#d00000"/>
+      </symbol>
+      <g filter="url(#flood)">
+        <use href="#sym"/>
+      </g>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualUseSymbol, expected, "obb_filter_use_symbol",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// An `objectBoundingBox` mask on `<g>` or the root `<svg>` resolves its mask region against only
+// the rendered descendants, excluding sibling `<mask>`, `<defs>`, `<clipPath>`, `<pattern>`, and
+// `<symbol>` definitions inside the masked container.
+TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxMaskExcludesNonrenderableChildren) {
+  struct NonrenderableCase {
+    std::string_view name;
+    std::string_view extraMarkup;
+  };
+  constexpr std::array<NonrenderableCase, 5> kCases = {{
+      {"direct_mask_only", ""},
+      {"defs_rect", R"svg(<defs><rect x="0" y="0" width="64" height="64"/></defs>)svg"},
+      {"defs_clipPath",
+       R"svg(<defs><clipPath id="unused"><rect x="0" y="0" width="64" height="64"/></clipPath></defs>)svg"},
+      {"defs_pattern",
+       R"svg(<defs><pattern id="unused" width="8" height="8"><rect x="0" y="0" width="64" height="64"/></pattern></defs>)svg"},
+      {"symbol",
+       R"svg(<symbol id="unused"><rect x="0" y="0" width="64" height="64"/></symbol>)svg"},
+  }};
+
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="20" y="16" width="16" height="16" fill="#1d4ed8"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "obb_mask_nonrenderable_expected_visible");
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+
+    const std::string groupSvg = std::string(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+            <g mask="url(#halfMask)">
+              <mask id="halfMask" maskUnits="objectBoundingBox" x="0" y="0" width="0.5" height="1">
+                <rect x="0" y="0" width="64" height="64" fill="white"/>
+              </mask>)svg") + std::string(testCase.extraMarkup) +
+                                 R"svg(<rect x="20" y="16" width="32" height="16" fill="#1d4ed8"/>
+            </g>
+          </svg>)svg";
+    const RendererBitmap actualGroup = RenderFullSvgDocument64(groupSvg);
+    editor::tests::CompareBitmapToBitmap(actualGroup, expected,
+                                         "obb_mask_group_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+
+    const std::string rootSvg = std::string(R"svg(
+          <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"
+               mask="url(#halfMask)">
+            <mask id="halfMask" maskUnits="objectBoundingBox" x="0" y="0" width="0.5" height="1">
+              <rect x="0" y="0" width="64" height="64" fill="white"/>
+            </mask>)svg") + std::string(testCase.extraMarkup) +
+                                R"svg(<rect x="20" y="16" width="32" height="16" fill="#1d4ed8"/>
+          </svg>)svg";
+    const RendererBitmap actualRoot = RenderFullSvgDocument64(rootSvg);
+    editor::tests::CompareBitmapToBitmap(actualRoot, expected,
+                                         "obb_mask_root_" + std::string(testCase.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// An `objectBoundingBox` gradient resolved against a container's bounding box (via `FillPaint` on
+// `<g>` or the root `<svg>`, or `context-fill` on `<use>` referencing a group) excludes
+// nonrenderable children inside that container.
+TEST_F(RendererRegressionTests, ContainerObjectBoundingBoxGradientExcludesNonrenderableChildren) {
+  const RendererBitmap expected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="20" y="16" width="16" height="16" fill="#e11d48"/>
+      <rect x="36" y="16" width="16" height="16" fill="#0284c7"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expected, "obb_gradient_nonrenderable_expected_visible");
+
+  const RendererBitmap actualGroup = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <linearGradient id="split" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0.5" stop-color="#e11d48"/>
+        <stop offset="0.5" stop-color="#0284c7"/>
+      </linearGradient>
+      <filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+              color-interpolation-filters="sRGB">
+        <feComposite in="FillPaint" in2="SourceAlpha" operator="in"/>
+      </filter>
+      <g fill="url(#split)" filter="url(#paint)">
+        <defs><rect x="0" y="0" width="64" height="64"/></defs>
+        <mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>
+        <rect x="20" y="16" width="32" height="16" fill="black"/>
+      </g>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualGroup, expected, "obb_gradient_group_fill_paint",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualRoot = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"
+         fill="url(#split)" filter="url(#paint)">
+      <defs>
+        <linearGradient id="split" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0.5" stop-color="#e11d48"/>
+          <stop offset="0.5" stop-color="#0284c7"/>
+        </linearGradient>
+        <filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+                color-interpolation-filters="sRGB">
+          <feComposite in="FillPaint" in2="SourceAlpha" operator="in"/>
+        </filter>
+        <rect x="0" y="0" width="64" height="64"/>
+      </defs>
+      <mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>
+      <rect x="20" y="16" width="32" height="16" fill="black"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualRoot, expected, "obb_gradient_root_fill_paint",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualUseContext = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <linearGradient id="split" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0.5" stop-color="#e11d48"/>
+          <stop offset="0.5" stop-color="#0284c7"/>
+        </linearGradient>
+        <g id="tpl">
+          <defs><rect x="0" y="0" width="64" height="64"/></defs>
+          <mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>
+          <rect x="20" y="16" width="32" height="16" fill="context-fill"/>
+        </g>
+      </defs>
+      <use href="#tpl" fill="url(#split)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualUseContext, expected, "obb_gradient_use_context_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualUseSymbolContext = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <linearGradient id="split" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0.5" stop-color="#e11d48"/>
+          <stop offset="0.5" stop-color="#0284c7"/>
+        </linearGradient>
+        <symbol id="symTpl">
+          <defs><rect x="0" y="0" width="64" height="64"/></defs>
+          <mask id="unused"><rect x="0" y="0" width="64" height="64" fill="white"/></mask>
+          <rect x="20" y="16" width="32" height="16" fill="context-fill"/>
+        </symbol>
+      </defs>
+      <use href="#symTpl" fill="url(#split)"/>
+    </svg>
+  )svg");
+  editor::tests::CompareBitmapToBitmap(actualUseSymbolContext, expected,
+                                       "obb_gradient_use_symbol_context_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Per CSS Masking 1 sections 6.1 and 7.2, `clip-path` applies to `<clipPath>` itself, resolving
+// basic-shape `fill-box` / `stroke-box` percentages against the `<clipPath>` container's own
+// rendered children rather than collapsing to an empty reference box.
+TEST_F(RendererRegressionTests, ClipPathElementBasicShapeClipResolvesOwnReferenceBox) {
+  const RendererBitmap actualCircle = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <clipPath id="c" clip-path="circle(50%)">
+          <rect x="12" y="12" width="40" height="40"/>
+        </clipPath>
+      </defs>
+      <rect x="0" y="0" width="64" height="64" fill="#00a86b" clip-path="url(#c)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedCircle = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="12" y="12" width="40" height="40" fill="#00a86b" clip-path="circle(50%)"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expectedCircle, "clip_path_basic_circle_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actualCircle, expectedCircle, "clip_path_basic_circle",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap actualInset = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <clipPath id="c" clip-path="inset(25%)">
+          <rect x="12" y="12" width="40" height="40"/>
+        </clipPath>
+      </defs>
+      <rect x="0" y="0" width="64" height="64" fill="#1d4ed8" clip-path="url(#c)"/>
+    </svg>
+  )svg");
+  const RendererBitmap expectedInset = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="22" y="22" width="20" height="20" fill="#1d4ed8"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(expectedInset, "clip_path_basic_inset_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actualInset, expectedInset, "clip_path_basic_inset",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
