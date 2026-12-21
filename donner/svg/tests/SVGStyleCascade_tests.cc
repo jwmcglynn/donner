@@ -931,6 +931,13 @@ TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchN
   ASSERT_THAT(emptyVal, Optional(testing::_));
   ASSERT_THAT(absent, Optional(testing::_));
 
+  const auto queriedId = [](auto& queryRoot, std::string_view selector) -> std::optional<RcString> {
+    if (const std::optional<SVGElement> match = queryRoot.querySelector(selector)) {
+      return match->id();
+    }
+    return std::nullopt;
+  };
+
   for (const std::string_view selector : {
            "[a*=\"\"]",
            "[a^=\"\"]",
@@ -948,16 +955,13 @@ TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchN
            "[a~=\"\" i]",
        }) {
     SCOPED_TRACE(selector);
-    EXPECT_THAT(doc.querySelector(selector), testing::Eq(std::nullopt));
-    EXPECT_THAT(container->querySelector(selector), testing::Eq(std::nullopt));
+    EXPECT_THAT(queriedId(doc, selector), testing::Eq(std::nullopt));
+    EXPECT_THAT(queriedId(*container, selector), testing::Eq(std::nullopt));
   }
 
-  EXPECT_THAT(doc.querySelector("[a]"),
-              Optional(testing::Property("id", &SVGElement::id, testing::Eq("non-empty"))));
-  EXPECT_THAT(doc.querySelector("[a=\"\"]"),
-              Optional(testing::Property("id", &SVGElement::id, testing::Eq("empty-val"))));
-  EXPECT_THAT(doc.querySelector("[a=\"\" i]"),
-              Optional(testing::Property("id", &SVGElement::id, testing::Eq("empty-val"))));
+  EXPECT_THAT(queriedId(doc, "[a]"), Optional(testing::Eq("non-empty")));
+  EXPECT_THAT(queriedId(doc, "[a=\"\"]"), Optional(testing::Eq("empty-val")));
+  EXPECT_THAT(queriedId(doc, "[a=\"\" i]"), Optional(testing::Eq("empty-val")));
 
   const PaintServer black = PaintServer::Solid(Color(RGBA(0, 0, 0, 255)));
   const PaintServer blue = PaintServer::Solid(Color(RGBA(0, 0, 255, 255)));
@@ -983,7 +987,7 @@ TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchN
   EXPECT_THAT(mutatedEmptyStyle.fill.get(), Optional(green));
   EXPECT_THAT(mutatedEmptyStyle.stroke.get(), Optional(blue));
   EXPECT_THAT(mutatedEmptyStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
-  EXPECT_THAT(doc.querySelector("[a*=\"\"]"), testing::Eq(std::nullopt));
+  EXPECT_THAT(queriedId(doc, "[a*=\"\"]"), testing::Eq(std::nullopt));
 }
 
 }  // namespace

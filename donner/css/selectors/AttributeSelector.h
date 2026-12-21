@@ -27,9 +27,9 @@ enum class AttrMatcher {
                 ///< and one of them exactly matches the matcher value.
   DashMatch,    ///< "|=", matches if the attribute value either exactly matches, or begins with the
                 ///< value immediately followed by a dash ("-").
-  PrefixMatch,  ///< "^=", matches if the attribute value begins with the matcher value.
-  SuffixMatch,  ///< "$=", matches if the attribute value ends with the matcher value.
-  SubstringMatch,  ///< "*=", matches if the attribute value contains the matcher value.
+  PrefixMatch,  ///< "^=", matches if the attribute value begins with the non-empty matcher value.
+  SuffixMatch,  ///< "$=", matches if the attribute value ends with the non-empty matcher value.
+  SubstringMatch,  ///< "*=", matches if the attribute value contains the non-empty matcher value.
   Eq,              ///< "=", matches if the attribute value exactly matches the matcher value.
 };
 
@@ -162,6 +162,10 @@ struct AttributeSelector {
    */
   template <ElementLike T>
   bool matches(const T& element, SelectorTraversalBudget* traversalBudget = nullptr) const {
+    if (matcher && isNeverMatchingSubstringOp(*matcher)) {
+      return false;
+    }
+
     if (name.name.namespacePrefix == "*") {
       return matchesWildcardAttribute(element, traversalBudget);
     }
@@ -242,9 +246,15 @@ private:
     return value == m.value || StringUtils::StartsWith(value, m.value + "-");
   }
 
+  static bool isNeverMatchingSubstringOp(const Matcher& m) {
+    return m.value.empty() &&
+           (m.op == AttrMatcher::PrefixMatch || m.op == AttrMatcher::SuffixMatch ||
+            m.op == AttrMatcher::SubstringMatch);
+  }
+
   static bool prefixMatches(const Matcher& m, const RcString& value,
                             SelectorTraversalBudget* traversalBudget) {
-    if (value.size() < m.value.size() ||
+    if (m.value.empty() || value.size() < m.value.size() ||
         (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
       return false;
     }
@@ -254,7 +264,7 @@ private:
 
   static bool suffixMatches(const Matcher& m, const RcString& value,
                             SelectorTraversalBudget* traversalBudget) {
-    if (value.size() < m.value.size() ||
+    if (m.value.empty() || value.size() < m.value.size() ||
         (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
       return false;
     }
@@ -268,7 +278,7 @@ private:
 
   static bool substringMatches(const Matcher& m, const RcString& value,
                                SelectorTraversalBudget* traversalBudget) {
-    if (m.value.size() > value.size() ||
+    if (m.value.empty() || m.value.size() > value.size() ||
         (traversalBudget != nullptr &&
          !traversalBudget->consumeTextBytes(value.size() + m.value.size()))) {
       return false;
