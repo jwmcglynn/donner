@@ -3543,6 +3543,51 @@ TEST(PropertyRegistry, TransformOriginStrokeMiterlimitAndFilterEdgeCases) {
   }
 }
 
+TEST(PropertyRegistry, FilterOutOfRangeAnglesAndAmountsStayFinite) {
+  for (const std::string_view angle : {
+           "0",
+           "-0",
+           "0.0",
+           "1e999deg",
+           "-1e999deg",
+           "1e999grad",
+           "-1e999grad",
+           "1e999rad",
+           "-1e999rad",
+           "1e308rad",
+           "-1e308rad",
+           "1e999turn",
+           "-1e999turn",
+           "1e307turn",
+           "-1e307turn",
+           "calc(1e308deg * 10)",
+           "calc(infinity * 1deg)",
+           "calc(-infinity * 1deg)",
+       }) {
+    SCOPED_TRACE(angle);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: hue-rotate(" + std::string(angle) + ")");
+    ASSERT_NE(registry.filter.getStoredValue(), nullptr);
+    const auto& effects = *registry.filter.getStoredValue();
+    EXPECT_THAT(effects, testing::ElementsAre(FilterHueRotateIs(0.0, 0.0)));
+  }
+
+  constexpr double kMax = std::numeric_limits<double>::max();
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "filter: brightness(calc(1e308 * 10)) brightness(calc(infinity)) "
+        "contrast(calc(1e308 * 10)) saturate(calc(1e308 * 10))");
+    ASSERT_NE(registry.filter.getStoredValue(), nullptr);
+    const auto& effects = *registry.filter.getStoredValue();
+    ASSERT_EQ(effects.size(), 4u);
+    EXPECT_DOUBLE_EQ(effects[0].get<FilterEffect::Brightness>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[1].get<FilterEffect::Brightness>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[2].get<FilterEffect::Contrast>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[3].get<FilterEffect::Saturate>().amount, kMax);
+  }
+}
+
 TEST(PropertyRegistry, DecorationThicknessGrammarAndShorthandReset) {
   PropertyRegistry properties;
   properties.parseStyle("text-decoration-thickness:3px");

@@ -210,5 +210,22 @@ TEST(FilterReferenceStages, StagesCanMoveOffCanvasInputsIntoView) {
                    "off_canvas_stage_input");
 }
 
+TEST(FilterReferenceStages, OverflowedHueRotateRendersAsZeroRotation) {
+  constexpr std::string_view kExpected =
+      R"svg(<rect x="12" y="12" width="20" height="20" fill="red" filter="hue-rotate(0deg)"/>)svg";
+  for (const std::string_view filter : {
+           "hue-rotate(1e999deg)",
+           "hue-rotate(-1e999deg)",
+           "hue-rotate(1e999turn)",
+           "hue-rotate(1e307turn)",
+           "hue-rotate(1e308rad)",
+           "hue-rotate(calc(1e308deg * 10))",
+           "hue-rotate(calc(infinity * 1deg))",
+       }) {
+    SCOPED_TRACE(filter);
+    ExpectStageImage(RenderStageChain("", filter), kExpected, "overflowed_hue_rotate");
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

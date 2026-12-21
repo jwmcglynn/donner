@@ -765,16 +765,18 @@ TEST(TransformParserCss, ComputeClampsUnitOverflowsAndSuppressesComposedOverflow
               ParseErrorIs("Transform out of range"));
 
   // Deferred CSS math expressions in scale(), rotate(), skew(), and matrix() clamp infinities to
-  // +-DBL_MAX and censor NaN to 0 per CSS Values 4.
+  // +-DBL_MAX, clamp out-of-range periodic angles to 0deg, and censor NaN to 0 per CSS Values 4.
   EXPECT_THAT(computeCssOnReferenceBox("scale(calc(1e308 * 1em / 1px), calc(-1e308 * 1em / 1px))"),
               ParseResultIs(TransformEq(Transform2d::Scale(kMax, kMin))));
   EXPECT_THAT(computeCssOnReferenceBox("scale(calc(0em / 0em), 2)"),
               ParseResultIs(TransformEq(Transform2d::Scale(0.0, 2.0))));
   EXPECT_THAT(computeCssOnReferenceBox("rotate(calc(0em / 0em * 1deg))"),
               ParseResultIs(TransformEq(Transform2d())));
+  EXPECT_THAT(computeCssOnReferenceBox("rotate(calc(1e308deg * 10 + 0deg * sign(1em)))"),
+              ParseResultIs(TransformEq(Transform2d())));
   EXPECT_THAT(
       computeCssOnReferenceBox("skew(calc(1e308 * 1em / 1px * 1deg), calc(0em / 0em * 1deg))"),
-      ParseResultIs(TransformEq(Transform2d::SkewX(kMax))));
+      ParseResultIs(TransformEq(Transform2d())));
   EXPECT_THAT(
       computeCssOnReferenceBox("matrix(1, 0, 0, 1, calc(1e308 * 1em / 1px), calc(0em / 0em))"),
       ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));

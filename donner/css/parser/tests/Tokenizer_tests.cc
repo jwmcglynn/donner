@@ -3,6 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <string>
+
 #include "donner/css/parser/tests/TokenTestUtils.h"
 
 using testing::ElementsAre;
@@ -343,15 +346,30 @@ TEST(Tokenizer, NumberExponent) {
   EXPECT_THAT(AllTokens(Tokenizer("-Inf")), ElementsAre(Token(Token::Ident("-Inf"), 0)));
   EXPECT_THAT(AllTokens(Tokenizer("NaN")), ElementsAre(Token(Token::Ident("NaN"), 0)));
 
-  // Infinite numbers should still parse.
+  // Out-of-range numeric literals clamp to the closest finite double per CSS Values 4.
+  constexpr double kMax = std::numeric_limits<double>::max();
+  constexpr double kMin = std::numeric_limits<double>::lowest();
   EXPECT_THAT(AllTokens(Tokenizer("99e999999999999999")),
-              ElementsAre(Token(Token::Number(std::numeric_limits<double>::infinity(),
-                                              "99e999999999999999", NumberType::Number),
-                                0)));
-  EXPECT_THAT(AllTokens(Tokenizer("-99e999999999999999")),
-              ElementsAre(Token(Token::Number(-std::numeric_limits<double>::infinity(),
-                                              "-99e999999999999999", NumberType::Number),
-                                0)));
+              ElementsAre(Token(Token::Number(kMax, "99e999999999999999", NumberType::Number), 0)));
+  EXPECT_THAT(
+      AllTokens(Tokenizer("-99e999999999999999")),
+      ElementsAre(Token(Token::Number(kMin, "-99e999999999999999", NumberType::Number), 0)));
+  EXPECT_THAT(AllTokens(Tokenizer("1e999%")),
+              ElementsAre(Token(Token::Percentage(kMax, "1e999", NumberType::Number), 0)));
+  EXPECT_THAT(AllTokens(Tokenizer("-1e999%")),
+              ElementsAre(Token(Token::Percentage(kMin, "-1e999", NumberType::Number), 0)));
+  EXPECT_THAT(
+      AllTokens(Tokenizer("1e999px")),
+      ElementsAre(
+          Token(Token::Dimension(kMax, "px", Lengthd::Unit::Px, "1e999", NumberType::Number), 0)));
+  EXPECT_THAT(AllTokens(Tokenizer("-1e999deg")),
+              ElementsAre(Token(
+                  Token::Dimension(kMin, "deg", std::nullopt, "-1e999", NumberType::Number), 0)));
+
+  const std::string hugeInteger(400, '9');
+  EXPECT_THAT(
+      AllTokens(Tokenizer(hugeInteger)),
+      ElementsAre(Token(Token::Number(kMax, RcString(hugeInteger), NumberType::Integer), 0)));
 }
 
 TEST(Tokenizer, CharTokens) {
