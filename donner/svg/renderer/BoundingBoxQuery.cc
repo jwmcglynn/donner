@@ -36,10 +36,7 @@
 #include "donner/svg/properties/ClipPath.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
-
-#ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/TextEngine.h"
-#endif
 
 namespace donner::svg::components {
 
@@ -176,11 +173,9 @@ public:
     const ElementType type = TypeOf(data);
 
     OptionalBox box;
-#ifdef DONNER_TEXT_ENABLED
     if (std::optional<OptionalBox> text = measureText(element, data, targetFromElement, options)) {
       return clip(element, *text, targetFromElement, options);
     }
-#endif
     if (type == ElementType::Image || type == ElementType::ForeignObject) {
       // The positioning rectangle; fill, stroke and markers do not affect it.
       if (const OptionalBox position = sizedBounds(element, data)) {
@@ -739,7 +734,6 @@ private:
     return box;
   }
 
-#ifdef DONNER_TEXT_ENABLED
   static bool IsTextContentType(ElementType type) {
     return type == ElementType::Text || type == ElementType::TSpan ||
            type == ElementType::TextPath || type == ElementType::A;
@@ -817,7 +811,6 @@ private:
     }
     return box;
   }
-#endif
 
   Registry& registry_;
   LayoutSystem layout_;
