@@ -464,6 +464,31 @@ TEST(SVGBoundingBoxTests, ClippedUseAndNestedSvg) {
               IsBox(20, 20, 30, 30));
 }
 
+// A `use` the renderer refuses to expand, such as one in a reference cycle, renders nothing and
+// so contributes nothing.
+TEST(SVGBoundingBoxTests, CyclicUseContributesNothing) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g id="g">
+        <rect width="10" height="10" />
+        <use href="#g" x="100" />
+      </g>
+      <use id="self" href="#self" x="5" y="5" />
+      <defs>
+        <g id="defsGroup">
+          <rect x="1" y="1" width="2" height="2" />
+          <use href="#defsGroup" x="100" />
+        </g>
+      </defs>
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#g").getBBox(), IsBox(0, 0, 10, 10));
+  EXPECT_THAT(Graphics(document, "#self").getBBox(), IsBox(0, 0, 0, 0));
+  // Inside `defs`, the cycle back to the queried group is cut as well.
+  EXPECT_THAT(Graphics(document, "#defsGroup").getBBox(), IsBox(1, 1, 2, 2));
+}
+
 /// A chain of markers, each drawing a polyline that carries the next marker. With
 /// \p everyVertex, every vertex carries a marker, so the content fans out at every level;
 /// otherwise only the last vertex does.

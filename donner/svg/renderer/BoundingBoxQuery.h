@@ -24,6 +24,9 @@ struct BoundingBoxOptions {
  *
  * @param handle Element to measure.
  * @param options Which parts of the element to include.
+ * Markers, clip paths and `use` targets nest at most 64 deep, and content measured inside nested
+ * references is limited to 16384 elements; a query that exceeds that limit reports a zero box.
+ *
  * @return The box, or a zero box at the origin when nothing contributes.
  */
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options);

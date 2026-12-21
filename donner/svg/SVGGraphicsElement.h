@@ -83,6 +83,10 @@ public:
    * of the clip region; for a clip region that is not a rectangle aligned with the box, the result
    * can be larger than the tightest box around the clipped geometry.
    *
+   * Reference chains are bounded: markers, clipping paths and `use` targets nest at most 64 deep,
+   * and content measured inside nested references (such as markers in marker content) is limited
+   * to 16384 elements, past which the query reports a box with zero position and size.
+   *
    * @param options Which parts of the element to include.
    * @return The box, or a box with zero position and size when nothing contributes, such as an
    *   empty group or a shape whose geometry is invalid.

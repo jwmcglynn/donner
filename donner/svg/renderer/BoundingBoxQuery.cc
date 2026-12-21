@@ -118,7 +118,7 @@ struct ClipRegion {
  * from its content coordinates (the space its children are placed in) to the target space, built
  * by composing local transforms downward from the queried element. Composing downward instead of
  * dividing out absolute transforms keeps the result exact when an ancestor's transform cannot be
- * inverted, such as `scale(0)`.
+ * inverted, such as an ancestor's or the element's own `transform="scale(0)"`.
  */
 class BoundingBoxQuery {
 public:
@@ -148,6 +148,9 @@ public:
     }
     return Transform2d();
   }
+
+  /// Record the element the query is for, which a `use` target must not contain.
+  void setQueriedEntity(Entity entity) { queriedEntity_ = LightElement(EntityHandle(registry_, entity)).entity(); }
 
   /// Whether the query ran out of work, in which case its result is incomplete.
   bool exhausted() const { return nestedReferenceWork_ > kMaximumNestedReferenceWork; }
@@ -323,10 +326,33 @@ private:
   }
 
   /**
-   * A `use` without an instance: one that is unresolved, or that the render tree leaves
-   * unexpanded because it is inside `defs` or detached. The referenced element is measured in
-   * place of its instance when it is a graphics element; an unresolved reference, or a `symbol` or
-   * `svg` target, keeps the position the `use` attributes define (SVG 2 section 8.10).
+   * Whether \p use is outside the presented document, so the render tree leaves it unexpanded:
+   * it is detached, or an ancestor never renders its children (such as `defs`, or a `symbol` that
+   * is not instanced).
+   */
+  bool isUnpresented(EntityHandle use) {
+    for (Entity entity = use.get<TreeComponent>().parent(); entity != entt::null;
+         entity = registry_.get<TreeComponent>(entity).parent()) {
+      if (entity == rootEntity_) {
+        return false;
+      }
+      const auto* behavior =
+          LightElement(EntityHandle(registry_, entity)).try_get<RenderingBehaviorComponent>();
+      if (behavior && (behavior->behavior == RenderingBehavior::Nonrenderable ||
+                       (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+                        !isInstanceRoot(entity)))) {
+        return true;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * A `use` without an instance. An unresolved reference keeps the position the `use` attributes
+   * define (SVG 2 section 8.10). A `use` the render tree leaves unexpanded because it is not
+   * presented measures its referenced element in place of the instance, except that a `symbol` or
+   * `svg` target keeps the position. A `use` the renderer refused to expand, such as one in a
+   * reference cycle, contributes nothing, as it renders nothing.
    */
   OptionalBox measureUninstancedUse(EntityHandle use, EntityHandle data,
                                     const Transform2d& targetFromUse,
@@ -340,11 +366,23 @@ private:
     if (!resolved || !resolved->handle.all_of<TreeComponent>()) {
       return position;
     }
+    if (!isUnpresented(use)) {
+      return std::nullopt;
+    }
     const EntityHandle target = resolved->handle;
     const ElementType targetType = TypeOf(target);
-    if (targetType == ElementType::Symbol || targetType == ElementType::SVG ||
-        !beginReference(target.entity())) {
+    if (targetType == ElementType::Symbol || targetType == ElementType::SVG) {
       return position;
+    }
+    // A target that contains the queried element, or is already being measured, is a cycle.
+    for (Entity entity = queriedEntity_; entity != entt::null;
+         entity = registry_.get<TreeComponent>(entity).parent()) {
+      if (entity == target.entity()) {
+        return std::nullopt;
+      }
+    }
+    if (!beginReference(target.entity())) {
+      return std::nullopt;
     }
     OptionalBox box;
     if (isRendered(target)) {
@@ -698,6 +736,7 @@ private:
   std::vector<RcString> userLanguages_ = {RcString("en")};
   std::vector<RcString> supportedExtensions_;
   Entity rootEntity_ = entt::null;
+  Entity queriedEntity_ = entt::null;
   /// Markers, clip paths and `use` targets being measured, so that a reference cycle ends the
   /// recursion and the nesting depth is bounded.
   std::set<Entity> activeResources_;
@@ -708,6 +747,7 @@ private:
 
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
   BoundingBoxQuery query(*handle.registry());
+  query.setQueriedEntity(handle.entity());
   const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
   // A query that ran out of work has an incomplete result, so it reports nothing.
   if (!box || query.exhausted() || !IsFiniteBox(*box)) {
