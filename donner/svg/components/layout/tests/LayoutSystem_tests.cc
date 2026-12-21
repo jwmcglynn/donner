@@ -1967,6 +1967,26 @@ TEST_F(LayoutSystemTest, CssTransformComputeClampsAndHandlesOverflowedCompositio
   EXPECT_THAT(
       layoutSystem.getAbsoluteTransformComponent(childOverflow->entityHandle()).worldFromEntity,
       TransformEq(Transform2d::Scale({0.0, 0.0})));
+
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(clamped->entityHandle()).valid,
+              testing::IsTrue());
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(overflowed->entityHandle()).valid,
+              testing::IsFalse());
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(parentScale->entityHandle()).valid,
+              testing::IsTrue());
+  EXPECT_THAT(layoutSystem.getAbsoluteTransformComponent(childOverflow->entityHandle()).valid,
+              testing::IsFalse());
+
+  SVGDocument rootOverflowDoc = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"
+         style="transform: scale(1e200) translate(1em) scale(1e200)">
+      <rect id="r" width="10" height="10"/>
+    </svg>
+  )svg");
+  EXPECT_THAT(layoutSystem.tryGetCanvasFromDocumentTransform(rootOverflowDoc.registry()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(layoutSystem.getCanvasFromDocumentTransform(rootOverflowDoc.registry()),
+              TransformEq(Transform2d::Scale({0.0, 0.0})));
 }
 
 }  // namespace donner::svg::components

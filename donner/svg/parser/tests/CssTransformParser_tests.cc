@@ -824,4 +824,35 @@ TEST(TransformParserCss, ComputeClampsUnitOverflowsAndSuppressesComposedOverflow
               TransformIs(1.0, 0.0, 0.0, 2.0, kMax, 0.0));
 }
 
+TEST(TransformParserCss, TryComputeDistinguishesOverflowFromAuthoredZeroScale) {
+  const Box2d referenceBox = Box2d::FromXYWH(0, 0, 100, 100);
+  const FontMetrics defaultMetrics;
+
+  const auto parseTransform = [](std::string_view input) -> ParseResult<CssTransform> {
+    const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(input);
+    return CssTransformParser::Parse(components);
+  };
+
+  auto zeroScale = parseTransform("scale(0)");
+  ASSERT_THAT(zeroScale, NoParseError());
+  EXPECT_THAT(zeroScale.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(TransformEq(Transform2d::Scale(0.0, 0.0))));
+
+  auto clampedTranslate = parseTransform("translate(1e308in, 0)");
+  ASSERT_THAT(clampedTranslate, NoParseError());
+  EXPECT_THAT(clampedTranslate.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(
+                  TransformEq(Transform2d::Translate(std::numeric_limits<double>::max(), 0.0))));
+
+  for (const std::string_view overflowInput :
+       {"rotate(45deg) translate(1e308in, -1e308in)", "scale(1e200) translateX(1e200px)",
+        "scale(1e200) translate(1em) scale(1e200)"}) {
+    SCOPED_TRACE(overflowInput);
+    auto parsed = parseTransform(overflowInput);
+    ASSERT_THAT(parsed, NoParseError());
+    EXPECT_THAT(parsed.result().tryCompute(referenceBox, defaultMetrics),
+                testing::Eq(std::nullopt));
+  }
+}
+
 }  // namespace donner::svg::parser

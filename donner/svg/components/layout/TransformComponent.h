@@ -35,6 +35,9 @@ struct ComputedLocalTransformComponent {
   CssTransform rawCssTransform;
   /// Resolved transform origin in pixels.
   Vector2d transformOrigin;
+  /// False when resolving the local transform overflowed to a non-finite matrix, so the element and
+  /// its content are not displayed per CSS Transforms 1.
+  bool valid = true;
 };
 
 /**
@@ -49,6 +52,9 @@ struct ComputedAbsoluteTransformComponent {
   /// Set to false if this entity rebases the coordinate system and is not
   /// relative to the canvas (e.g. sub-document boundaries).
   bool worldIsCanvas = true;
+  /// False when any transform in the ancestor chain overflowed to a non-finite matrix, so the
+  /// element and its content are not displayed per CSS Transforms 1.
+  bool valid = true;
 };
 
 }  // namespace donner::svg::components

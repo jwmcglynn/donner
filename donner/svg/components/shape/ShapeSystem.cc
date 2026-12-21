@@ -843,7 +843,11 @@ public:
       return false;
     }
 
-    const Transform2d worldFromChild = LayoutSystem().getEntityFromWorldTransform(child);
+    const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(child);
+    if (!absoluteTransform.valid) {
+      return false;
+    }
+    const Transform2d worldFromChild = absoluteTransform.worldFromEntity;
     accumulatePath(child, worldFromChild);
     if (failed_) {
       return false;
@@ -1173,8 +1177,11 @@ void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSi
 }
 
 std::optional<Box2d> ShapeSystem::getShapeBounds(EntityHandle handle) {
-  const Transform2d outerEntityFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
 
   return getTransformedShapeBounds(handle, outerEntityFromWorld);
 }
@@ -1185,8 +1192,11 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
   if (IsDisplayNone(handle, disabledSink)) {
     return true;
   }
-  const Transform2d spaceFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse() * spaceFromEntity;
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return true;
+  }
+  const Transform2d spaceFromWorld = absoluteTransform.worldFromEntity.inverse() * spaceFromEntity;
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   std::vector<BoundsGeometryPiece>& pieces = collector.pieces;
   const std::size_t firstPiece = pieces.size();
@@ -1209,8 +1219,11 @@ Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
 }
 
 std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
-  const Transform2d outerEntityFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
   return getTransformedShapeBounds(handle, outerEntityFromWorld, true);
 }
 
@@ -1347,7 +1360,11 @@ Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
 std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
                                                         CircleClipPath::Box box,
                                                         CircleClipGeometryBudget& budget) {
-  const Transform2d localFromWorld = LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d localFromWorld = absoluteTransform.worldFromEntity.inverse();
   switch (box) {
     case CircleClipPath::Box::Fill:
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
@@ -1391,7 +1408,8 @@ std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
                                                             bool includeStroke,
                                                             CircleClipGeometryBudget* budget) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (IsDisplayNone(handle, disabledSink)) {
+  if (IsDisplayNone(handle, disabledSink) ||
+      !LayoutSystem().getAbsoluteTransformComponent(handle).valid) {
     return std::nullopt;
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
