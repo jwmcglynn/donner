@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <string>
 #include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
@@ -35,12 +37,15 @@ SVGGraphicsElement Graphics(SVGDocument& document, std::string_view selector) {
   return element->cast<SVGGraphicsElement>();
 }
 
-void ExpectBoxNear(const Box2d& actual, const Box2d& expected) {
+/// Matches a box whose corners are each within 1e-6 of \p expected's.
+MATCHER_P(BoxNear, expected,
+          std::string(negation ? "is not" : "is") + " within 1e-6 of " +
+              testing::PrintToString(expected)) {
   constexpr double kTolerance = 1e-6;
-  EXPECT_NEAR(actual.topLeft.x, expected.topLeft.x, kTolerance);
-  EXPECT_NEAR(actual.topLeft.y, expected.topLeft.y, kTolerance);
-  EXPECT_NEAR(actual.bottomRight.x, expected.bottomRight.x, kTolerance);
-  EXPECT_NEAR(actual.bottomRight.y, expected.bottomRight.y, kTolerance);
+  return std::abs(arg.topLeft.x - expected.topLeft.x) <= kTolerance &&
+         std::abs(arg.topLeft.y - expected.topLeft.y) <= kTolerance &&
+         std::abs(arg.bottomRight.x - expected.bottomRight.x) <= kTolerance &&
+         std::abs(arg.bottomRight.y - expected.bottomRight.y) <= kTolerance;
 }
 
 // Canvas mapping of the outermost svg below: the 100x100 viewBox fits the 400x200 viewport with
@@ -205,15 +210,15 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
   // The referenced rect, (3, 4) to (7, 8), moved by the use's x/y.
   const Box2d useBox = Box2d::FromXYWH(8, 10, 4, 4);
   const std::optional<Box2d> rendered = use.worldBounds();
-  ASSERT_TRUE(rendered.has_value());
+  ASSERT_THAT(rendered, Ne(std::nullopt));
   const Box2d renderedOnCanvas = document.canvasFromDocumentTransform().transformBox(*rendered);
 
   const std::optional<Transform2d> screenCTM = use.getScreenCTM();
-  ASSERT_TRUE(screenCTM.has_value());
-  ExpectBoxNear(screenCTM->transformBox(useBox), renderedOnCanvas);
+  ASSERT_THAT(screenCTM, Ne(std::nullopt));
+  EXPECT_THAT(screenCTM->transformBox(useBox), BoxNear(renderedOnCanvas));
   const std::optional<Transform2d> ctm = use.getCTM();
-  ASSERT_TRUE(ctm.has_value());
-  ExpectBoxNear(ctm->transformBox(useBox), renderedOnCanvas);
+  ASSERT_THAT(ctm, Ne(std::nullopt));
+  EXPECT_THAT(ctm->transformBox(useBox), BoxNear(renderedOnCanvas));
 }
 
 TEST(SVGGraphicsElementTests, GetCTMOfNestedSvgWithoutViewBoxUsesPosition) {
