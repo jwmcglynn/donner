@@ -490,16 +490,32 @@ std::string MarkerChain(int depth, int verticesPerPath, bool everyVertex) {
          " /></svg>";
 }
 
-// Long marker chains end at the nesting limit, and marker fan-out is bounded.
+// Long marker chains end at the nesting limit, and marker fan-out is bounded, while many markers
+// on one shape are all measured.
 TEST(SVGBoundingBoxTests, MarkerChainsAreBounded) {
+  {
+    // 17000 vertices, all but the ends carrying a marker: more than the nested reference work
+    // limit.
+    std::string points;
+    for (int i = 0; i < 17000; ++i) {
+      points += std::to_string(i) + ",0 ";
+    }
+    SVGDocument document = ParseDocument(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"m\" "
+        "markerUnits=\"userSpaceOnUse\" overflow=\"visible\"><rect x=\"-1\" y=\"-1\" "
+        "width=\"2\" height=\"2\" /></marker></defs><polyline id=\"shape\" points=\"" +
+        points + "\" marker-mid=\"url(#m)\" /></svg>");
+    EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true}),
+                IsBox(0, -1, 16999, 2));
+  }
   {
     SVGDocument document = ParseDocument(MarkerChain(80, 2, false));
     const Box2d box = Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true});
     EXPECT_FALSE(box.isEmpty());
   }
   {
-    // Three markers per level over 30 levels would visit 3^30 elements without the work limit; a
-    // query that runs out of work reports the empty box.
+    // Three markers per level over 30 levels would visit 3^30 elements without the limit on
+    // nested reference work; a query that runs out of work reports the empty box.
     SVGDocument document = ParseDocument(MarkerChain(30, 3, true));
     EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true}),
                 IsBox(0, 0, 0, 0));

@@ -125,9 +125,11 @@ public:
   /// Nesting limit for markers, clip paths and uninstanced `use` targets, matching the renderer's
   /// offscreen reference depth limit, so deep reference chains fail closed.
   static constexpr std::size_t kMaximumReferenceDepth = 64;
-  /// Elements measured inside markers, clip paths and `use` targets before the query gives up,
-  /// which bounds the fan-out of marker content that itself carries markers.
-  static constexpr std::size_t kMaximumReferenceWork = 1 << 16;
+  /// Elements measured inside nested references (a marker, clip path or `use` target inside
+  /// another) before the query gives up. This bounds the fan-out of marker content that itself
+  /// carries markers, which grows exponentially with depth, while leaving any number of markers on
+  /// ordinary shapes unbounded.
+  static constexpr std::size_t kMaximumNestedReferenceWork = 1 << 14;
 
   explicit BoundingBoxQuery(Registry& registry) : registry_(registry) {
     if (const auto* document = registry.ctx().find<SVGDocumentContext>()) {
@@ -148,7 +150,7 @@ public:
   }
 
   /// Whether the query ran out of work, in which case its result is incomplete.
-  bool exhausted() const { return referenceWork_ > kMaximumReferenceWork; }
+  bool exhausted() const { return nestedReferenceWork_ > kMaximumNestedReferenceWork; }
 
   /**
    * The bounding box algorithm for one element.
@@ -162,7 +164,7 @@ public:
    */
   OptionalBox measure(EntityHandle element, const Transform2d& targetFromElement,
                       const BoundingBoxOptions& options) {
-    if (!activeResources_.empty() && ++referenceWork_ > kMaximumReferenceWork) {
+    if (activeResources_.size() >= 2 && ++nestedReferenceWork_ > kMaximumNestedReferenceWork) {
       return std::nullopt;
     }
     const EntityHandle data = LightElement(element);
@@ -699,7 +701,7 @@ private:
   /// Markers, clip paths and `use` targets being measured, so that a reference cycle ends the
   /// recursion and the nesting depth is bounded.
   std::set<Entity> activeResources_;
-  std::size_t referenceWork_ = 0;
+  std::size_t nestedReferenceWork_ = 0;
 };
 
 }  // namespace
