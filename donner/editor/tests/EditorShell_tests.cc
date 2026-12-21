@@ -7140,6 +7140,100 @@ TEST(EditorShellTest, GeodeMaskedChildrenUpdateCanvasThroughTwoHeldMoves) {
   }
 }
 
+// The Geode crown face sits under a clip, so the compositor keeps it in owning tiles and can give
+// it no layer of its own. Once a held move is presented, holding the pointer still must let the
+// render worker go idle. Asking for the refused layer again re-rendered the same document every
+// frame, so the newest presented frame never settled while the mouse stayed down.
+TEST(EditorShellTest, GeodeCrownHeldStillStopsRenderingOnceItsMoveIsPresented) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Geode crown held still",
+      .initialWidth = 1024,
+      .initialHeight = 768,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "Framebuffer readback is unavailable on this host";
+  }
+  const EditorSample* splash = FindEditorSample("geode-splash");
+  ASSERT_NE(splash, nullptr);
+  EditorShell shell(window, OptionsWithSource(splash->source, "geode_splash.svg"));
+  ASSERT_TRUE(shell.valid());
+  DriveGlobalShortcut(shell, {ImGuiKey_A});
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto runFrame = [&] { (void)CaptureShellFrame(window, shell, /*contentOnly=*/true); };
+  const auto awaitPresentation = [&] {
+    for (const tests::HangGuard guard; guard.active();) {
+      runFrame();
+      if (!shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(guard.deadline())) {
+        break;
+      }
+      if (!app.document().hasPendingMutations() &&
+          EditorShellTestAccess::DisplayedDocVersion(shell) ==
+              app.document().currentFrameVersion()) {
+        return;
+      }
+    }
+    FAIL() << "The crown frame did not reach the presenter: current="
+           << app.document().currentFrameVersion()
+           << " displayed=" << EditorShellTestAccess::DisplayedDocVersion(shell)
+           << " rendererBusy=" << EditorShellTestAccess::RendererBusy(shell);
+  };
+  awaitPresentation();
+
+  const std::optional<svg::SVGElement> crown =
+      app.document().document().querySelector("#central-crown-face-2");
+  ASSERT_TRUE(crown.has_value());
+  const std::optional<Box2d> bounds = crown->cast<svg::SVGGeometryElement>().worldBounds();
+  ASSERT_TRUE(bounds.has_value());
+  app.setSelection(*crown);
+  EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
+  runFrame();
+  awaitPresentation();
+
+  const Vector2d start = (bounds->topLeft + bounds->bottomRight) / 2.0;
+  ASSERT_TRUE(EditorShellTestAccess::BeginSelectedShapeDrag(shell, start, *bounds));
+  for (const double dx : {12.0, 24.0}) {
+    SCOPED_TRACE(dx);
+    (void)EditorShellTestAccess::MoveSelectedShapeDrag(shell, start + Vector2d(dx, 0.0));
+    awaitPresentation();
+    const LayerInspectorStatusReadback moved = shell.layerInspectorStatusForReadback();
+    ASSERT_TRUE(moved.activeDragPreview.has_value()) << "the drag must still be held";
+    ASSERT_EQ(moved.activeDragPreview->entity, crown->entity());
+    ASSERT_NEAR(moved.activeDragPreview->translation.x, dx, 1e-6);
+
+    // The presented frame may still lag the pose by the one render that represents it. After that
+    // the held, unmoving drag has nothing new to draw.
+    int settleFrames = 0;
+    for (const tests::HangGuard guard; guard.active() && settleFrames < 4; ++settleFrames) {
+      runFrame();
+      const int posted = EditorShellTestAccess::RenderRequestsPosted(shell);
+      ASSERT_TRUE(shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(
+          guard.deadline()));
+      if (posted == 0) {
+        break;
+      }
+    }
+    ASSERT_LT(settleFrames, 4) << "every held-still frame posted another render";
+    int postedWhileStill = 0;
+    for (int frame = 0; frame < 8; ++frame) {
+      runFrame();
+      postedWhileStill += EditorShellTestAccess::RenderRequestsPosted(shell);
+      const tests::HangGuard guard;
+      ASSERT_TRUE(shell.renderWorkerForReplay().waitUntilNoRenderInFlightForTesting(
+          guard.deadline()));
+    }
+    EXPECT_EQ(postedWhileStill, 0)
+        << "a held drag that does not move re-rendered an unchanged document";
+    const LayerInspectorStatusReadback still = shell.layerInspectorStatusForReadback();
+    EXPECT_EQ(still.displayedDocVersion, app.document().currentFrameVersion());
+  }
+  EditorShellTestAccess::EndSelectedShapeDrag(shell, start + Vector2d(24.0, 0.0));
+  EditorShellTestAccess::SetRequestRenderAtEndOfFrame(shell);
+  runFrame();
+  awaitPresentation();
+}
+
 svg::RendererBitmap DrawRetinaDragFrame(gui::EditorWindow& window, EditorShell& shell,
                                         const Vector2d& documentPoint, bool mouseDown,
                                         bool capture) {
