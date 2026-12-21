@@ -6,6 +6,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/TextEngine.h"
@@ -80,6 +81,35 @@ std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   }
   components::ShapeSystem::preparePendingGeometryForPublicQuery(*handle_.registry());
   return components::ShapeSystem().getShapeWorldBounds(handle_);
+}
+
+bool SVGGeometryElement::isPointInFill(const Vector2d& point) const {
+  const std::optional<Path> spline = computedSpline();
+  const auto* style = handle_.try_get<components::ComputedStyleComponent>();
+  if (!spline || !style || !style->properties()) {
+    return false;
+  }
+  return spline->isInside(point, style->properties()->fillRule.get().value());
+}
+
+bool SVGGeometryElement::isPointInStroke(const Vector2d& point) const {
+  const std::optional<Path> spline = computedSpline();
+  if (!spline) {
+    return false;
+  }
+  return spline->isOnPath(point, computedStrokeWidth() * 0.5);
+}
+
+std::optional<Vector2d> SVGGeometryElement::getPointAtLength(double distance) const {
+  const std::optional<Path> spline = computedSpline();
+  if (!spline) {
+    return std::nullopt;
+  }
+  const Path::PointOnPath result = spline->pointAtArcLength(distance);
+  if (!result.valid) {
+    return std::nullopt;
+  }
+  return result.point;
 }
 
 void SVGGeometryElement::invalidate() {

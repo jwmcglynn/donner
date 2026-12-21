@@ -1380,8 +1380,15 @@ PathHitResult HitTestPathStroke(std::span<const Path::Command> commands,
 
 bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
   constexpr double kIsInsideTolerance = 0.1;
+  return isInside(point, fillRule, kIsInsideTolerance);
+}
+
+bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const {
+  if (!std::isfinite(boundaryTolerance) || boundaryTolerance < 0.0) {
+    return false;
+  }
   const InsidePathResult result =
-      AccumulateInsidePath(commands_, points_, point, kIsInsideTolerance);
+      AccumulateInsidePath(commands_, points_, point, boundaryTolerance);
   if (!result.valid) {
     return false;
   }
