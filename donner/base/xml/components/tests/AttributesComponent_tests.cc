@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <vector>
 
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -449,6 +450,105 @@ TEST(AttributesComponent, NamespaceScopeCacheRejectsAggregateBindingAmplificatio
             "https://example.com/two");
   EXPECT_EQ(namespaceContext.getNamespaceUri(registry, grandchild, "one"),
             "https://example.com/one");
+}
+
+TEST(AttributesComponent, NamespaceScopeRemovalUpdatesBindingsWithoutScanningCache) {
+  Registry registry;
+  auto& namespaceContext = registry.ctx().emplace<XMLNamespaceContext>(registry);
+
+  const auto createElement = [&registry](const char* tagName) {
+    const Entity entity = registry.create();
+    registry.emplace<AttributesComponent>(entity);
+    registry.emplace<TreeComponent>(entity, tagName);
+    return entity;
+  };
+  const auto createTextLikeNode = [&registry]() {
+    const Entity entity = registry.create();
+    registry.emplace<TreeComponent>(entity, "");
+    return entity;
+  };
+
+  const Entity root = createElement("root");
+  registry.get<AttributesComponent>(root).setAttribute(registry, XMLQualifiedNameRef("", "xmlns"),
+                                                       "https://example.com/root");
+
+  constexpr int kSiblingCount = 600;
+  std::vector<Entity> siblings;
+  std::vector<Entity> textNodes;
+  siblings.reserve(kSiblingCount);
+  textNodes.reserve(kSiblingCount);
+  for (int i = 0; i < kSiblingCount; ++i) {
+    const Entity sibling = createElement("item");
+    const Entity text = createTextLikeNode();
+    registry.get<TreeComponent>(sibling).appendChild(registry, text);
+    registry.get<TreeComponent>(root).appendChild(registry, sibling);
+    siblings.push_back(sibling);
+    textNodes.push_back(text);
+  }
+
+  const Entity declaredBranch = createElement("branch");
+  registry.get<AttributesComponent>(declaredBranch)
+      .setAttribute(registry, XMLQualifiedNameRef("xmlns", "ext"), "https://example.com/ext");
+  const Entity branchChildA = createElement("childA");
+  const Entity branchChildB = createElement("childB");
+  registry.get<TreeComponent>(declaredBranch).appendChild(registry, branchChildA);
+  registry.get<TreeComponent>(declaredBranch).appendChild(registry, branchChildB);
+  registry.get<TreeComponent>(root).appendChild(registry, declaredBranch);
+
+  // Warm the namespace scope cache across all siblings and the multi-entity declared branch.
+  for (const Entity sibling : siblings) {
+    EXPECT_THAT(namespaceContext.getNamespaceUri(registry, sibling, ""),
+                testing::Optional(testing::Eq("https://example.com/root")));
+  }
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, branchChildA, "ext"),
+              testing::Optional(testing::Eq("https://example.com/ext")));
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, branchChildB, ""),
+              testing::Optional(testing::Eq("https://example.com/root")));
+  EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 3u);
+
+  const std::uint64_t resolutionsAfterWarm = namespaceContext.scopeResolutionCountForTesting();
+  const std::uint64_t workBeforeRemovals = namespaceContext.scopeMaintenanceWorkForTesting();
+
+  // Detaching one child that shares `declaredBranch`'s scope keeps the shared scope's bindings.
+  registry.get<TreeComponent>(branchChildA).remove(registry);
+  EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 3u);
+
+  // Detaching `declaredBranch` evicts both remaining holders (`declaredBranch` and `branchChildB`),
+  // dropping its 2 bindings while keeping `root`'s 1 binding cached for the 600 siblings.
+  registry.get<TreeComponent>(declaredBranch).remove(registry);
+  EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 1u);
+
+  // Remove 200 uncached text-like children and destroy 200 cached non-declaring sibling elements.
+  constexpr int kRemovedCount = 200;
+  for (int i = 0; i < kRemovedCount; ++i) {
+    registry.get<TreeComponent>(textNodes[i]).remove(registry);
+    registry.destroy(textNodes[i]);
+  }
+  for (int i = 0; i < kRemovedCount; ++i) {
+    registry.get<TreeComponent>(siblings[i]).remove(registry);
+    registry.destroy(siblings[i]);
+  }
+
+  constexpr int kTotalRemovalOperations = 3 + 2 * kRemovedCount;
+  const double workPerOperation =
+      static_cast<double>(namespaceContext.scopeMaintenanceWorkForTesting() - workBeforeRemovals) /
+      static_cast<double>(kTotalRemovalOperations);
+  EXPECT_THAT(workPerOperation, testing::Le(8.0));
+  EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 1u);
+
+  // Surviving siblings remain warm in the cache without recomputation.
+  for (int i = kRemovedCount; i < kSiblingCount; ++i) {
+    EXPECT_THAT(namespaceContext.getNamespaceUri(registry, siblings[i], ""),
+                testing::Optional(testing::Eq("https://example.com/root")));
+  }
+  EXPECT_EQ(namespaceContext.scopeResolutionCountForTesting(), resolutionsAfterWarm);
+
+  // The detached branch no longer inherits `root`'s default namespace, while retaining its own
+  // `xmlns:ext` declaration.
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, branchChildB, ""),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(namespaceContext.getNamespaceUri(registry, branchChildB, "ext"),
+              testing::Optional(testing::Eq("https://example.com/ext")));
 }
 
 }  // namespace donner::components

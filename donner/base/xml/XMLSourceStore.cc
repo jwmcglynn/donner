@@ -372,8 +372,13 @@ void XMLSourceStore::invalidateAnchor(SourceAnchorId id) {
     return;
   }
 
-  const auto it = LowerBoundAnchor(anchors_, id.value);
+  const auto it = std::lower_bound(anchors_.begin(), anchors_.end(), id.value,
+                                   [this](const auto& entry, std::uint32_t value) {
+                                     ++anchorRetirementWork_;
+                                     return entry.id < value;
+                                   });
   if (it != anchors_.end() && it->id == id.value) {
+    anchorRetirementWork_ += static_cast<std::size_t>(anchors_.end() - it);
     anchors_.erase(it);
     recordRetiredAnchor();
   }

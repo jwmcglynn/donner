@@ -157,6 +157,12 @@ public:
   /// lookup cost per element does not grow with the document.
   [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const { return scopeCacheProbes_; }
 
+  /// Scope-cache entries and binding records examined while invalidating or destroying entities,
+  /// so a test can check that tree removals and entity destruction do not scan the whole cache.
+  [[nodiscard]] std::uint64_t scopeMaintenanceWorkForTesting() const {
+    return scopeMaintenanceWork_;
+  }
+
   /// Number of unique prefix bindings retained by cached scope maps.
   [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const { return cachedScopeBindings_; }
 
@@ -349,6 +355,10 @@ private:
     while (!stack.empty()) {
       const Entity current = stack.back();
       stack.pop_back();
+      if (scopeCache_.bucket_count() != 0) {
+        scopeMaintenanceWork_ +=
+            std::max<std::size_t>(1, scopeCache_.bucket_size(scopeCache_.bucket(current)));
+      }
       scopeCache_.erase(current);
 
       if (const auto* tree = registry.try_get<donner::components::TreeComponent>(current)) {
@@ -366,6 +376,7 @@ private:
     std::size_t total = 0;
     for (const auto& [entity, scope] : scopeCache_) {
       (void)entity;
+      ++scopeMaintenanceWork_;
       if (scope && seen.insert(scope.get())) {
         total += scope->size();
       }
@@ -375,6 +386,10 @@ private:
 
   /// Called when an entity is destroyed.
   void onEntityDestroy(Registry& registry, Entity entity) {
+    if (!scopeCache_.empty() && scopeCache_.bucket_count() != 0) {
+      scopeMaintenanceWork_ +=
+          std::max<std::size_t>(1, scopeCache_.bucket_size(scopeCache_.bucket(entity)));
+    }
     const bool removedCachedScope = scopeCache_.erase(entity) != 0;
 
     const auto& attributes = registry.get<donner::components::AttributesComponent>(entity);
@@ -412,6 +427,9 @@ private:
 
   /// Counts cached-scope entries examined by \ref findCachedScope.
   mutable std::uint64_t scopeCacheProbes_ = 0;
+
+  /// Counts scope-cache entries and binding records examined during scope invalidation/destruction.
+  mutable std::uint64_t scopeMaintenanceWork_ = 0;
 };
 
 }  // namespace donner::xml::components

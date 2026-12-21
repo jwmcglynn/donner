@@ -141,6 +141,12 @@ public:
   /// Return exact source-anchor resource accounting.
   [[nodiscard]] ResourceStats resourceStats() const;
 
+  /// Anchor-table probes and entry moves performed by \ref invalidateAnchor, so tests can check
+  /// that retiring an anchor does amortized constant work independent of total live anchors.
+  [[nodiscard]] std::uint64_t anchorRetirementWorkForTesting() const {
+    return anchorRetirementWork_;
+  }
+
   /**
    * Replace the resource limits without changing source or anchors.
    *
@@ -276,6 +282,7 @@ private:
   std::uint64_t totalAnchorUpdateWork_ = 0;
   std::size_t lastAnchorUpdateWork_ = 0;
   std::uint64_t anchorUpdateWorkRejections_ = 0;
+  std::uint64_t anchorRetirementWork_ = 0;
 
   /// Line table for \ref source_, built on demand by \ref resolveLineInfo.
   mutable std::optional<donner::parser::LineOffsets> lineOffsets_;

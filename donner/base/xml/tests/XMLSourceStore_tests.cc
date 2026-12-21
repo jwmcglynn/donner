@@ -469,5 +469,154 @@ TEST(XMLSourceStore, RemoveRangesEnforcesAnchorUpdateWorkLimitOnce) {
   EXPECT_EQ(store.resourceStats().anchorUpdateWorkRejections, 1u);
 }
 
+TEST(XMLSourceStore, InterleavedInvalidationEditRebasingAndCompactionRemainBounded) {
+  constexpr std::size_t kItemCount = 1000;
+  std::string initialSource = "<svg>";
+  for (std::size_t i = 0; i < kItemCount; ++i) {
+    initialSource += "<a/>";
+  }
+  initialSource += "</svg>";
+
+  XMLSourceStore store(initialSource);
+  std::vector<SourceAnchorSpan> spans;
+  spans.reserve(kItemCount);
+  for (std::size_t i = 0; i < kItemCount; ++i) {
+    const std::size_t start = 5 + i * 4;
+    const std::optional<SourceAnchorSpan> span =
+        store.createSpan(start, start + 4, SourceAnchorBias::After, SourceAnchorBias::Before);
+    ASSERT_THAT(span, testing::Optional(testing::_));
+    spans.push_back(*span);
+  }
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 2 * kItemCount);
+
+  const auto resolveSpanText = [&store](SourceAnchorSpan span) -> std::optional<std::string_view> {
+    const std::optional<ResolvedSourceSpan> resolved = store.resolveSpan(span);
+    if (!resolved.has_value()) {
+      return std::nullopt;
+    }
+    return store.source().substr(resolved->start, resolved->end - resolved->start);
+  };
+
+  std::size_t explicitInvalidations = 0;
+
+  // Phase 1: Invalidate 400 spans (800 of 2000 anchors = 40%, leaving tombstones uncompacted).
+  for (std::size_t i = 0; i < 400; ++i) {
+    store.invalidateAnchor(spans[i].start);
+    store.invalidateAnchor(spans[i].end);
+    explicitInvalidations += 2;
+    // Double invalidation is a no-op and must not double-retire.
+    store.invalidateAnchor(spans[i].start);
+    ++explicitInvalidations;
+  }
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 1200u);
+  EXPECT_EQ(store.resourceStats().totalCreatedAnchors, 2000u);
+  EXPECT_EQ(store.resourceStats().totalRetiredAnchors, 800u);
+  EXPECT_THAT(store.resolveSpan(spans[0]), testing::Eq(std::nullopt));
+  EXPECT_THAT(store.resolveSpan(spans[399]), testing::Eq(std::nullopt));
+  EXPECT_THAT(resolveSpanText(spans[400]), testing::Optional(testing::Eq("<a/>")));
+  EXPECT_THAT(resolveSpanText(spans[999]), testing::Optional(testing::Eq("<a/>")));
+
+  // Phase 2: Interleave 100 newly created spans while tombstones exist, then invalidate 450 more
+  // original spans to cross the >50% tombstone threshold and trigger lazy compaction.
+  std::vector<SourceAnchorSpan> extraSpans;
+  extraSpans.reserve(100);
+  for (std::size_t i = 0; i < 100; ++i) {
+    const std::size_t start = 5 + (900 + i) * 4;
+    const std::optional<SourceAnchorSpan> extra =
+        store.createSpan(start, start + 4, SourceAnchorBias::Before, SourceAnchorBias::After);
+    ASSERT_THAT(extra, testing::Optional(testing::_));
+    extraSpans.push_back(*extra);
+  }
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 1400u);
+
+  for (std::size_t i = 400; i < 850; ++i) {
+    store.invalidateAnchor(spans[i].start);
+    store.invalidateAnchor(spans[i].end);
+    explicitInvalidations += 2;
+  }
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 500u);
+  EXPECT_THAT(store.resolveSpan(spans[600]), testing::Eq(std::nullopt));
+  EXPECT_THAT(resolveSpanText(spans[850]), testing::Optional(testing::Eq("<a/>")));
+  EXPECT_THAT(resolveSpanText(extraSpans[50]), testing::Optional(testing::Eq("<a/>")));
+
+  // Phase 3: Retire 25 more spans (leaving uncompacted tombstones), then run replace() and
+  // removeRanges() to verify tombstones do not inflate anchor-update work or corrupt rebasing.
+  for (std::size_t i = 850; i < 875; ++i) {
+    store.invalidateAnchor(spans[i].start);
+    store.invalidateAnchor(spans[i].end);
+    explicitInvalidations += 2;
+  }
+  const std::size_t liveBeforeInsert = store.resourceStats().liveAnchorCount;
+  EXPECT_EQ(liveBeforeInsert, 450u);
+
+  ASSERT_THAT(store.replace(5, 0, "<g/>"), testing::Optional(testing::_));
+  EXPECT_EQ(store.resourceStats().lastAnchorUpdateWork, liveBeforeInsert);
+  for (std::size_t i = 875; i < kItemCount; ++i) {
+    EXPECT_THAT(resolveSpanText(spans[i]), testing::Optional(testing::Eq("<a/>")));
+  }
+  for (const SourceAnchorSpan& extra : extraSpans) {
+    EXPECT_THAT(resolveSpanText(extra), testing::Optional(testing::Eq("<a/>")));
+  }
+
+  // Replace span 875's interior plus an interior anchor so live interior retirement and existing
+  // tombstones are exercised together.
+  const std::optional<ResolvedSourceSpan> span875 = store.resolveSpan(spans[875]);
+  ASSERT_THAT(span875, testing::Optional(testing::_));
+  const std::optional<SourceAnchorId> interiorLive = store.createAnchor(span875->start + 2);
+  ASSERT_THAT(interiorLive, testing::Optional(testing::_));
+  store.invalidateAnchor(spans[876].start);
+  store.invalidateAnchor(spans[876].end);
+  explicitInvalidations += 2;
+
+  const std::size_t liveBeforeInteriorReplace = store.resourceStats().liveAnchorCount;
+  ASSERT_THAT(store.replace(span875->start, 4, "<bc/>"), testing::Optional(testing::_));
+  EXPECT_EQ(store.resourceStats().lastAnchorUpdateWork, liveBeforeInteriorReplace);
+  EXPECT_THAT(store.resolveAnchor(*interiorLive), testing::Eq(std::nullopt));
+  EXPECT_THAT(resolveSpanText(spans[877]), testing::Optional(testing::Eq("<a/>")));
+
+  // Batch removeRanges() with fresh tombstones present.
+  store.invalidateAnchor(spans[877].start);
+  store.invalidateAnchor(spans[877].end);
+  explicitInvalidations += 2;
+  const std::optional<ResolvedSourceSpan> removeA = store.resolveSpan(spans[878]);
+  const std::optional<ResolvedSourceSpan> removeB = store.resolveSpan(spans[880]);
+  ASSERT_THAT(removeA, testing::Optional(testing::_));
+  ASSERT_THAT(removeB, testing::Optional(testing::_));
+  const std::optional<SourceAnchorId> removeInterior = store.createAnchor(removeA->start + 1);
+  ASSERT_THAT(removeInterior, testing::Optional(testing::_));
+  const std::size_t liveBeforeBatchRemove = store.resourceStats().liveAnchorCount;
+  ASSERT_THAT(store.removeRanges(std::vector<SourceEditRange>{
+                  SourceEditRange{.start = removeA->start, .end = removeA->end},
+                  SourceEditRange{.start = removeB->start, .end = removeB->end},
+              }),
+              testing::Optional(testing::SizeIs(2u)));
+  EXPECT_EQ(store.resourceStats().lastAnchorUpdateWork, liveBeforeBatchRemove);
+  EXPECT_THAT(store.resolveAnchor(*removeInterior), testing::Eq(std::nullopt));
+  EXPECT_THAT(resolveSpanText(spans[879]), testing::Optional(testing::Eq("<a/>")));
+  EXPECT_THAT(resolveSpanText(spans[881]), testing::Optional(testing::Eq("<a/>")));
+
+  // Phase 4: Retire all remaining anchors down to zero and verify fresh creation still works.
+  for (std::size_t i = 875; i < kItemCount; ++i) {
+    store.invalidateAnchor(spans[i].start);
+    store.invalidateAnchor(spans[i].end);
+    explicitInvalidations += 2;
+  }
+  for (const SourceAnchorSpan& extra : extraSpans) {
+    store.invalidateAnchor(extra.start);
+    store.invalidateAnchor(extra.end);
+    explicitInvalidations += 2;
+  }
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 0u);
+
+  const std::optional<SourceAnchorId> afterDrain = store.createAnchor(0);
+  ASSERT_THAT(afterDrain, testing::Optional(testing::_));
+  EXPECT_THAT(store.resolveAnchor(*afterDrain), testing::Optional(testing::Eq(0u)));
+  EXPECT_EQ(store.resourceStats().liveAnchorCount, 1u);
+
+  const double retirementWorkPerCall = static_cast<double>(store.anchorRetirementWorkForTesting()) /
+                                       static_cast<double>(explicitInvalidations);
+  EXPECT_THAT(retirementWorkPerCall, testing::Le(16.0));
+}
+
 }  // namespace
 }  // namespace donner::xml
