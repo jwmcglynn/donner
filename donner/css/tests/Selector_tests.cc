@@ -1316,6 +1316,62 @@ TEST_F(SelectorTests, CaseSensitiveSubstringMatchHandlesRepetitiveText) {
   EXPECT_FALSE(budget.rejected());
 }
 
+TEST_F(SelectorTests, SubstringAttributeSelectorBuildsPrefixTableOnceAcrossElements) {
+  constexpr std::size_t kElementCount = 200;
+  std::vector<FakeElement> elements;
+  elements.reserve(kElementCount);
+  for (std::size_t i = 0; i < kElementCount; ++i) {
+    FakeElement rect("rect");
+    std::string value;
+    if (i % 4 == 1) {
+      value = "aabaabaac_" + std::to_string(i);
+    } else if (i % 4 == 3) {
+      value = "AaBaAbAaC_" + std::to_string(i);
+    } else {
+      value = "aabaabaab_" + std::to_string(i);
+    }
+    rect.setAttribute(XMLQualifiedName("data-tag"), RcString(value));
+    rect.setAttribute(XMLQualifiedName("ns", "tag"), RcString(value));
+    elements.push_back(std::move(rect));
+  }
+
+  struct Case {
+    std::string_view selector;
+    std::size_t expectedMatches;
+    std::size_t expectedTotalTableBuilds;
+  };
+
+  const std::array<Case, 6> cases = {{
+      {"[data-tag*='aabaac']", 50, 1},
+      {"[data-tag*='AABAAC' i]", 100, 1},
+      {"[*|tag*='AABAAC' i]", 100, 1},
+      {"[data-tag^='aabaab']", 150, 0},
+      {"[data-tag='aabaabaac_1']", 1, 0},
+      {"[data-tag*='']", 0, 0},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.selector);
+    const std::size_t before = css::details::SubstringPrefixTableBuildsForTesting();
+    auto parsed = SelectorParser::Parse(testCase.selector);
+    ASSERT_THAT(parsed, NoParseError());
+    const std::size_t afterParse = css::details::SubstringPrefixTableBuildsForTesting();
+
+    const Selector selectorCopy = parsed.result();
+    std::size_t matchedCount = 0;
+    for (const FakeElement& element : elements) {
+      if (selectorCopy.matches(element).matched) {
+        ++matchedCount;
+      }
+    }
+    const std::size_t afterMatches = css::details::SubstringPrefixTableBuildsForTesting();
+
+    EXPECT_EQ(matchedCount, testCase.expectedMatches);
+    EXPECT_EQ(afterMatches - before, testCase.expectedTotalTableBuilds);
+    EXPECT_EQ(afterMatches - afterParse, 0u);
+  }
+}
+
 /// Character folds performed by one failed search of `a...a` for `a...ab`, the input that makes a
 /// restarting search compare the whole needle at every offset.
 std::size_t SubstringSearchFolds(std::size_t valueBytes, std::size_t needleBytes) {

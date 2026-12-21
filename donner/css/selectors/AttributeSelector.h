@@ -2,6 +2,8 @@
 /// @file
 
 #include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -49,9 +51,17 @@ inline std::ostream& operator<<(std::ostream& os, AttrMatcher matcher) {
 
 namespace details {
 
+inline constinit std::atomic<std::size_t> gSubstringPrefixTableBuilds{0};
+
+/// Returns the cumulative number of substring prefix tables built in this process.
+inline std::size_t SubstringPrefixTableBuildsForTesting() {
+  return gSubstringPrefixTableBuilds.load(std::memory_order_relaxed);
+}
+
 /// Knuth-Morris-Pratt failure table for \p needle, comparing characters after \p fold.
 template <typename Fold>
 std::vector<std::size_t> BuildSubstringPrefixTable(std::string_view needle, Fold fold) {
+  gSubstringPrefixTableBuilds.fetch_add(1, std::memory_order_relaxed);
   std::vector<std::size_t> lps(needle.size(), 0);
   std::size_t matched = 0;
   for (std::size_t i = 1; i < needle.size(); ++i) {

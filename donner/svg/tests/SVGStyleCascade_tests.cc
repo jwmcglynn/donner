@@ -7,6 +7,7 @@
 #include <tuple>
 #include <vector>
 
+#include "donner/css/selectors/AttributeSelector.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -988,6 +989,63 @@ TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchN
   EXPECT_THAT(mutatedEmptyStyle.stroke.get(), Optional(blue));
   EXPECT_THAT(mutatedEmptyStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
   EXPECT_THAT(queriedId(doc, "[a*=\"\"]"), testing::Eq(std::nullopt));
+}
+
+TEST(SVGStyleCascadeTests, SubstringAttributeSelectorsBuildPrefixTableOnceAcrossCascadeAndQuery) {
+  constexpr std::size_t kElementCount = 200;
+  std::string svgSource = R"svg(
+    <style><![CDATA[
+      rect { fill: black; stroke: black; }
+      [data-tag*="aabaac"] { fill: green; }
+      [*|tag*="AABAAC" i] { stroke: blue; }
+    ]]></style>
+    <g id="container" xmlns:ns="urn:example:ns">
+  )svg";
+  for (std::size_t i = 0; i < kElementCount; ++i) {
+    const std::string suffix = std::to_string(1000 + i);
+    std::string value;
+    if (i % 4 == 1) {
+      value = "aabaabaac_" + suffix;
+    } else if (i % 4 == 3) {
+      value = "AaBaAbAaC_" + suffix;
+    } else {
+      value = "aabaabaab_" + suffix;
+    }
+    svgSource += "<rect id=\"r" + std::to_string(i) + "\" data-tag=\"" + value + "\" ns:tag=\"" +
+                 value + "\" width=\"10\" height=\"10\" />\n";
+  }
+  svgSource += "</g>";
+
+  const std::size_t before = css::details::SubstringPrefixTableBuildsForTesting();
+  auto doc = instantiateSubtree(svgSource);
+
+  auto r0 = doc.querySelector("#r0");
+  auto r1 = doc.querySelector("#r1");
+  auto r3 = doc.querySelector("#r3");
+  ASSERT_THAT(r0, Optional(testing::_));
+  ASSERT_THAT(r1, Optional(testing::_));
+  ASSERT_THAT(r3, Optional(testing::_));
+
+  const PaintServer black = PaintServer::Solid(Color(RGBA(0, 0, 0, 255)));
+  const PaintServer green = PaintServer::Solid(Color(RGBA(0, 128, 0, 255)));
+  const PaintServer blue = PaintServer::Solid(Color(RGBA(0, 0, 255, 255)));
+
+  EXPECT_THAT(r0->getComputedStyle().fill.get(), Optional(black));
+  EXPECT_THAT(r0->getComputedStyle().stroke.get(), Optional(black));
+  EXPECT_THAT(r1->getComputedStyle().fill.get(), Optional(green));
+  EXPECT_THAT(r1->getComputedStyle().stroke.get(), Optional(blue));
+  EXPECT_THAT(r3->getComputedStyle().fill.get(), Optional(black));
+  EXPECT_THAT(r3->getComputedStyle().stroke.get(), Optional(blue));
+
+  const auto match197 = doc.querySelector("[data-tag*='aabaac_1197']");
+  const auto match199 = doc.querySelector("[*|tag*='AABAAC_1199' i]");
+  ASSERT_THAT(match197, Optional(testing::_));
+  ASSERT_THAT(match199, Optional(testing::_));
+  EXPECT_EQ(match197->id(), "r197");
+  EXPECT_EQ(match199->id(), "r199");
+
+  const std::size_t after = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_EQ(after - before, 4u);
 }
 
 }  // namespace
