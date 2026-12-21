@@ -2248,4 +2248,129 @@ TEST(FocusViewTest, StyleFocusRespectsTraversalDepthLimitWhenScanningImpactedEle
   EXPECT_THAT(focus->impactedElements, IsEmpty());
 }
 
+struct FocusGraphProbeRatios {
+  double visitedElementsPerElement = 0;
+  double elementReferenceKeysPerLink = 0;
+  double cssLinkKeysPerLink = 0;
+  double cssRuleIndexPerRule = 0;
+};
+
+std::ostream& operator<<(std::ostream& os, const FocusGraphProbeRatios& ratios) {
+  return os << "{visitedElementsPerElement=" << ratios.visitedElementsPerElement
+            << ", elementReferenceKeysPerLink=" << ratios.elementReferenceKeysPerLink
+            << ", cssLinkKeysPerLink=" << ratios.cssLinkKeysPerLink
+            << ", cssRuleIndexPerRule=" << ratios.cssRuleIndexPerRule << "}";
+}
+
+FocusGraphProbeRatios MeasureFocusGraphProbeRatios(int itemCount) {
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<style>\n";
+  for (int i = 0; i < itemCount; ++i) {
+    source += ".r" + std::to_string(i) + " { stroke: url(#p" + std::to_string(i) + "); }\n";
+  }
+  source += "</style>\n<defs>\n";
+  for (int i = 0; i < itemCount; ++i) {
+    source += "<linearGradient id=\"p" + std::to_string(i) + "\"/>\n";
+  }
+  source += "</defs>\n";
+  for (int i = 0; i < itemCount; ++i) {
+    source += "<rect id=\"e" + std::to_string(i) + "\" class=\"r" + std::to_string(i) +
+              "\" fill=\"url(#p" + std::to_string(i) + ")\"/>\n";
+  }
+  source += "</svg>";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_FALSE(parsed.hasError());
+  if (parsed.hasError()) {
+    return {};
+  }
+  svg::SVGDocument document = std::move(parsed.result());
+  std::vector<svg::SVGElement> selected;
+  selected.reserve(static_cast<std::size_t>(itemCount));
+  for (std::optional<svg::SVGElement> child = document.svgElement().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->tagName().name == "rect") {
+      selected.push_back(*child);
+    }
+  }
+  EXPECT_EQ(selected.size(), static_cast<std::size_t>(itemCount));
+
+  ResetFocusLookupProbesForTesting();
+  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
+
+  const FocusLookupProbes probes = FocusLookupProbesForTesting();
+  const double count = static_cast<double>(itemCount);
+  return {
+      .visitedElementsPerElement = static_cast<double>(probes.visitedElements) / (2.0 * count),
+      .elementReferenceKeysPerLink =
+          static_cast<double>(probes.elementReferenceKeys) / (2.0 * count),
+      .cssLinkKeysPerLink = static_cast<double>(probes.cssLinkKeys) / count,
+      .cssRuleIndexPerRule = static_cast<double>(probes.cssRuleIndex) / count,
+  };
+}
+
+double MeasureFocusVariableGroupProbesPerElement(int elementCount) {
+  std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\" style=\"--c: red\">\n";
+  for (int i = 0; i < elementCount; ++i) {
+    source += "<rect fill=\"var(--c)\" stroke=\"var(--c)\" width=\"1\" height=\"1\"/>\n";
+  }
+  source += "</svg>";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_FALSE(parsed.hasError());
+  if (parsed.hasError()) {
+    return 0;
+  }
+  svg::SVGDocument document = std::move(parsed.result());
+  std::vector<svg::SVGElement> selected;
+  selected.reserve(static_cast<std::size_t>(elementCount));
+  for (std::optional<svg::SVGElement> child = document.svgElement().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    selected.push_back(*child);
+  }
+  EXPECT_EQ(selected.size(), static_cast<std::size_t>(elementCount));
+
+  ResetFocusLookupProbesForTesting();
+  const FocusPartition partition = ComputeFocusPartition(document, selected);
+  EXPECT_THAT(partition.resourceLimitExceeded, testing::IsFalse());
+  return static_cast<double>(FocusLookupProbesForTesting().variableGroupIndices) /
+         static_cast<double>(elementCount);
+}
+
+TEST(FocusViewTest, PerElementTableLookupsDoNotGrowWithTheDocument) {
+  constexpr double kMaximumProbesPerItem = 8.0;
+  for (const int itemCount : {80, 320}) {
+    SCOPED_TRACE(testing::Message() << itemCount << " referenced focus items");
+    const FocusGraphProbeRatios ratios = MeasureFocusGraphProbeRatios(itemCount);
+    const std::string prefix = "graph_" + std::to_string(itemCount) + "_";
+    RecordProperty(prefix + "visitedElementsPerElement",
+                   std::to_string(ratios.visitedElementsPerElement));
+    RecordProperty(prefix + "elementReferenceKeysPerLink",
+                   std::to_string(ratios.elementReferenceKeysPerLink));
+    RecordProperty(prefix + "cssLinkKeysPerLink", std::to_string(ratios.cssLinkKeysPerLink));
+    RecordProperty(prefix + "cssRuleIndexPerRule", std::to_string(ratios.cssRuleIndexPerRule));
+    EXPECT_THAT(
+        ratios,
+        AllOf(Field("visitedElementsPerElement", &FocusGraphProbeRatios::visitedElementsPerElement,
+                    testing::Le(kMaximumProbesPerItem)),
+              Field("elementReferenceKeysPerLink",
+                    &FocusGraphProbeRatios::elementReferenceKeysPerLink,
+                    testing::Le(kMaximumProbesPerItem)),
+              Field("cssLinkKeysPerLink", &FocusGraphProbeRatios::cssLinkKeysPerLink,
+                    testing::Le(kMaximumProbesPerItem)),
+              Field("cssRuleIndexPerRule", &FocusGraphProbeRatios::cssRuleIndexPerRule,
+                    testing::Le(kMaximumProbesPerItem))));
+  }
+
+  for (const int elementCount : {40, 160}) {
+    SCOPED_TRACE(testing::Message() << elementCount << " variable-using elements");
+    const double probesPerElement = MeasureFocusVariableGroupProbesPerElement(elementCount);
+    RecordProperty("vars_" + std::to_string(elementCount) + "_variableGroupsPerElement",
+                   std::to_string(probesPerElement));
+    EXPECT_THAT(probesPerElement, testing::Le(kMaximumProbesPerItem));
+  }
+}
+
 }  // namespace donner::editor

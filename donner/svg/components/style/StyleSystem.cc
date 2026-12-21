@@ -4111,6 +4111,7 @@ struct StylesheetSourceIndexCache {
   std::uint64_t transientRevision = 0;
   std::optional<xml::XMLDecodedTextSourceMap> transientMapping;
   std::size_t builds = 0;
+  std::uint64_t probes = 0;
 
   void reset(const std::shared_ptr<xml::XMLSourceStore>& newSource, std::uint64_t newSourceVersion,
              std::size_t newMaximumRetainedBytes) {
@@ -4149,6 +4150,9 @@ struct StylesheetSourceIndexCache {
     if (budgetRefused) {
       mappingBytes = 0;
     }
+    const auto* existing = entries.find(entity);
+    probes += existing != entries.end() ? static_cast<std::size_t>(existing - entries.begin()) + 1
+                                        : entries.size();
     auto [inserted, didInsert] = entries.tryEmplace(
         entity, StylesheetSourceIndexEntry{stylesheetRevision, mappingBytes,
                                            budgetRefused ? std::nullopt : std::move(mapping),
@@ -4169,7 +4173,10 @@ struct StylesheetSourceIndexCache {
     if (mode == StylesheetSourceMapMode::Bounded) {
       clearTransient();
     }
-    if (auto* it = entries.find(entity); it != entries.end()) {
+    auto* it = entries.find(entity);
+    probes +=
+        it != entries.end() ? static_cast<std::size_t>(it - entries.begin()) + 1 : entries.size();
+    if (it != entries.end()) {
       auto& existing = it->second;
       if (existing.stylesheetRevision == stylesheetRevision) {
         if (existing.mapping) {
@@ -4421,12 +4428,21 @@ bool ChargeCustomPropertySourceMapping(const Registry& registry, const CustomPro
 
 using InlineStyleSourceMaps = VectorMap<Entity, std::optional<xml::XMLDecodedTextSourceMap>>;
 
+std::uint64_t& InlineStyleSourceMapProbes() {
+  thread_local std::uint64_t probes = 0;
+  return probes;
+}
+
 const xml::XMLDecodedTextSourceMap* InlineStyleSourceMapFor(Registry& registry, Entity owner,
                                                             InlineStyleSourceMaps& maps,
                                                             CustomPropertyProvenanceWork& work) {
   if (owner == entt::null) {
     return nullptr;
   }
+  const auto* existing = maps.find(owner);
+  InlineStyleSourceMapProbes() += existing != maps.end()
+                                      ? static_cast<std::size_t>(existing - maps.begin()) + 1
+                                      : maps.size();
   const auto [entry, inserted] = maps.tryEmplace(owner);
   if (inserted) {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, owner));
@@ -4466,6 +4482,14 @@ bool MapCustomPropertyQueryEntries(Registry& registry, std::span<CustomPropertyQ
 
 std::size_t StyleSystem::StylesheetSourceIndexBuildsForTesting() {
   return SourceIndexCache().builds;
+}
+
+std::uint64_t StyleSystem::StylesheetSourceIndexProbesForTesting() {
+  return SourceIndexCache().probes;
+}
+
+std::uint64_t StyleSystem::InlineStyleSourceMapProbesForTesting() {
+  return InlineStyleSourceMapProbes();
 }
 
 std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(

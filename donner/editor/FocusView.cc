@@ -27,6 +27,23 @@
 namespace donner::editor {
 namespace {
 
+FocusLookupProbes& ThreadFocusLookupProbes() {
+  thread_local FocusLookupProbes probes;
+  return probes;
+}
+
+template <typename Key, typename KeyEqual>
+std::size_t CountLinearSetProbes(const VectorSet<Key, KeyEqual>& set, const Key& key) {
+  const auto* it = set.find(key);
+  return it != set.end() ? static_cast<std::size_t>(it - set.begin()) + 1 : set.size();
+}
+
+template <typename Key, typename Mapped, typename KeyEqual>
+std::size_t CountLinearMapProbes(const VectorMap<Key, Mapped, KeyEqual>& map, const Key& key) {
+  const auto* it = map.find(key);
+  return it != map.end() ? static_cast<std::size_t>(it - map.begin()) + 1 : map.size();
+}
+
 struct ByteRange {
   std::size_t start = 0;
   std::size_t end = 0;
@@ -493,8 +510,10 @@ const IndexedCssRule* GetIndexedRuleReferences(const svg::SVGStyleElement& owner
                                                FocusTraversalBudget& budget) {
   const auto handle = owner.entityHandle();
   auto& cache = budget.cssRules(handle.registry());
-  const auto [entry, added] = cache.tryEmplace(CssRuleKey{handle.entity(), ruleIndex},
-                                               IndexedCssRule{.cssRange = range, .references = {}});
+  const CssRuleKey key{handle.entity(), ruleIndex};
+  ThreadFocusLookupProbes().cssRuleIndex += CountLinearMapProbes(cache, key);
+  const auto [entry, added] =
+      cache.tryEmplace(key, IndexedCssRule{.cssRange = range, .references = {}});
   if (added) {
     auto& references = entry->second.references;
     const bool found = svg::VisitAuthoredStylesheetDeclarations(
@@ -966,6 +985,7 @@ bool AddFocusElement(const svg::SVGElement& element, FocusElementCollection* res
   }
 
   const Entity entity = element.entity();
+  ThreadFocusLookupProbes().visitedElements += CountLinearSetProbes(result->visitedElements, entity);
   if (result->visitedElements.contains(entity)) {
     return false;
   }
@@ -974,6 +994,7 @@ bool AddFocusElement(const svg::SVGElement& element, FocusElementCollection* res
     return false;
   }
 
+  ThreadFocusLookupProbes().visitedElements += CountLinearSetProbes(result->visitedElements, entity);
   result->visitedElements.insert(entity);
   result->elements.push_back(element);
   return true;
@@ -992,6 +1013,8 @@ void AddElementReferenceLink(std::size_t fromOffset, const svg::SVGElement& refe
       .referencedEntity = referencedEntity,
       .reverseReference = reverseReference,
   };
+  ThreadFocusLookupProbes().elementReferenceKeys +=
+      CountLinearSetProbes(result->elementReferenceKeys, key);
   if (result->elementReferenceKeys.contains(key)) {
     return;
   }
@@ -999,6 +1022,8 @@ void AddElementReferenceLink(std::size_t fromOffset, const svg::SVGElement& refe
     result->traversalBudget.reject();
     return;
   }
+  ThreadFocusLookupProbes().elementReferenceKeys +=
+      CountLinearSetProbes(result->elementReferenceKeys, key);
   if (result->elementReferenceKeys.insert(key)) {
     result->links.push_back(ElementReferenceLink{
         .fromOffset = fromOffset,
@@ -1014,6 +1039,7 @@ void AddSourceReferenceLink(FocusReferenceLink link, FocusElementCollection* res
     result->traversalBudget.reject();
     return;
   }
+  ThreadFocusLookupProbes().cssLinkKeys += CountLinearSetProbes(result->cssLinkKeys, link);
   if (result->cssLinkKeys.insert(link)) {
     result->cssLinks.push_back(link);
   }
@@ -1201,6 +1227,8 @@ VariableLinkSink VariableLinksForFocus(std::string_view source, FocusElementColl
       result->traversalBudget.reject();
       return;
     }
+    ThreadFocusLookupProbes().variableGroupIndices +=
+        CountLinearMapProbes(result->variableGroupIndices, element.entity());
     const auto [it, inserted] =
         result->variableGroupIndices.tryEmplace(element.entity(), result->variableGroups.size());
     if (inserted) {
@@ -2196,6 +2224,14 @@ ReferenceHighlightSummary ComputeReferenceHighlightSummary(
   summary.resourceLimitExceeded = budget.rejected();
 
   return summary;
+}
+
+void ResetFocusLookupProbesForTesting() {
+  ThreadFocusLookupProbes() = {};
+}
+
+FocusLookupProbes FocusLookupProbesForTesting() {
+  return ThreadFocusLookupProbes();
 }
 
 }  // namespace donner::editor

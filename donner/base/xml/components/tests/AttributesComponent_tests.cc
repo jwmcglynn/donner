@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -551,6 +552,113 @@ TEST(AttributesComponent, NamespaceScopeRemovalUpdatesBindingsWithoutScanningCac
               testing::Eq(std::nullopt));
   EXPECT_THAT(namespaceContext.getNamespaceUri(registry, branchChildB, "ext"),
               testing::Optional(testing::Eq("https://example.com/ext")));
+}
+
+namespace {
+
+struct NamespaceDestructionProbeRatios {
+  double scopeLookupProbesPerElement = 0;
+  double leafDestroyWorkPerElement = 0;
+  double declaringDestroyWorkPerElement = 0;
+};
+
+std::ostream& operator<<(std::ostream& os, const NamespaceDestructionProbeRatios& ratios) {
+  return os << "{scopeLookupProbesPerElement=" << ratios.scopeLookupProbesPerElement
+            << ", leafDestroyWorkPerElement=" << ratios.leafDestroyWorkPerElement
+            << ", declaringDestroyWorkPerElement=" << ratios.declaringDestroyWorkPerElement << "}";
+}
+
+NamespaceDestructionProbeRatios MeasureNamespaceDestructionProbes(int elementCount) {
+  Registry registry;
+  auto& namespaceContext = registry.ctx().emplace<XMLNamespaceContext>(registry);
+
+  const auto createElement = [&registry](const char* tagName) {
+    const Entity entity = registry.create();
+    registry.emplace<AttributesComponent>(entity);
+    registry.emplace<TreeComponent>(entity, tagName);
+    return entity;
+  };
+
+  const Entity root = createElement("root");
+  registry.get<AttributesComponent>(root).setAttribute(registry, XMLQualifiedNameRef("", "xmlns"),
+                                                       "https://example.com/root");
+
+  std::vector<Entity> branches;
+  std::vector<Entity> leaves;
+  branches.reserve(static_cast<std::size_t>(elementCount));
+  leaves.reserve(static_cast<std::size_t>(elementCount));
+  for (int i = 0; i < elementCount; ++i) {
+    const Entity branch = createElement("branch");
+    const std::string uri = "https://example.com/ext/" + std::to_string(i);
+    registry.get<AttributesComponent>(branch).setAttribute(
+        registry, XMLQualifiedNameRef("xmlns", "ext"), RcString(uri));
+    const Entity leaf = createElement("leaf");
+    registry.get<TreeComponent>(branch).appendChild(registry, leaf);
+    registry.get<TreeComponent>(root).appendChild(registry, branch);
+    branches.push_back(branch);
+    leaves.push_back(leaf);
+  }
+
+  const std::uint64_t probesBeforeWarm = namespaceContext.scopeCacheProbesForTesting();
+  for (int i = 0; i < elementCount; ++i) {
+    const std::string expectedUri = "https://example.com/ext/" + std::to_string(i);
+    EXPECT_THAT(namespaceContext.getNamespaceUri(registry, leaves[i], "ext"),
+                testing::Optional(testing::Eq(expectedUri)));
+  }
+  const std::uint64_t warmLookupProbes =
+      namespaceContext.scopeCacheProbesForTesting() - probesBeforeWarm;
+
+  const std::uint64_t workBeforeLeafDestroy = namespaceContext.scopeMaintenanceWorkForTesting();
+  for (const Entity leaf : leaves) {
+    registry.get<TreeComponent>(leaf).remove(registry);
+    registry.destroy(leaf);
+  }
+  const std::uint64_t leafDestroyWork =
+      namespaceContext.scopeMaintenanceWorkForTesting() - workBeforeLeafDestroy;
+
+  const std::uint64_t workBeforeBranchDestroy = namespaceContext.scopeMaintenanceWorkForTesting();
+  for (const Entity branch : branches) {
+    registry.get<TreeComponent>(branch).remove(registry);
+    registry.destroy(branch);
+  }
+  const std::uint64_t branchDestroyWork =
+      namespaceContext.scopeMaintenanceWorkForTesting() - workBeforeBranchDestroy;
+  EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 0u);
+
+  const double count = static_cast<double>(elementCount);
+  return {
+      .scopeLookupProbesPerElement = static_cast<double>(warmLookupProbes) / count,
+      .leafDestroyWorkPerElement = static_cast<double>(leafDestroyWork) / count,
+      .declaringDestroyWorkPerElement = static_cast<double>(branchDestroyWork) / count,
+  };
+}
+
+}  // namespace
+
+TEST(AttributesComponent, NamespaceEntityDestructionWorkDoesNotGrowWithElementCount) {
+  constexpr double kMaximumWorkPerElement = 8.0;
+  for (const int elementCount : {500, 2000}) {
+    SCOPED_TRACE(testing::Message() << elementCount << " distinct namespace branches");
+    const NamespaceDestructionProbeRatios ratios = MeasureNamespaceDestructionProbes(elementCount);
+    const std::string prefix = "ns_" + std::to_string(elementCount) + "_";
+    RecordProperty(prefix + "scopeLookupProbesPerElement",
+                   std::to_string(ratios.scopeLookupProbesPerElement));
+    RecordProperty(prefix + "leafDestroyWorkPerElement",
+                   std::to_string(ratios.leafDestroyWorkPerElement));
+    RecordProperty(prefix + "declaringDestroyWorkPerElement",
+                   std::to_string(ratios.declaringDestroyWorkPerElement));
+    EXPECT_THAT(ratios,
+                testing::AllOf(
+                    testing::Field("scopeLookupProbesPerElement",
+                                   &NamespaceDestructionProbeRatios::scopeLookupProbesPerElement,
+                                   testing::Le(kMaximumWorkPerElement)),
+                    testing::Field("leafDestroyWorkPerElement",
+                                   &NamespaceDestructionProbeRatios::leafDestroyWorkPerElement,
+                                   testing::Le(kMaximumWorkPerElement)),
+                    testing::Field("declaringDestroyWorkPerElement",
+                                   &NamespaceDestructionProbeRatios::declaringDestroyWorkPerElement,
+                                   testing::Le(kMaximumWorkPerElement))));
+  }
 }
 
 }  // namespace donner::components
