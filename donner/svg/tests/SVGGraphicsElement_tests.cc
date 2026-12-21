@@ -12,6 +12,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
 
 using testing::Eq;
@@ -32,6 +33,14 @@ SVGGraphicsElement Graphics(SVGDocument& document, std::string_view selector) {
   std::optional<SVGElement> element = document.querySelector(selector);
   UTILS_RELEASE_ASSERT_MSG(element.has_value(), "test document is missing the queried element");
   return element->cast<SVGGraphicsElement>();
+}
+
+void ExpectBoxNear(const Box2d& actual, const Box2d& expected) {
+  constexpr double kTolerance = 1e-6;
+  EXPECT_NEAR(actual.topLeft.x, expected.topLeft.x, kTolerance);
+  EXPECT_NEAR(actual.topLeft.y, expected.topLeft.y, kTolerance);
+  EXPECT_NEAR(actual.bottomRight.x, expected.bottomRight.x, kTolerance);
+  EXPECT_NEAR(actual.bottomRight.y, expected.bottomRight.y, kTolerance);
 }
 
 // Canvas mapping of the outermost svg below: the 100x100 viewBox fits the 400x200 viewport with
@@ -117,7 +126,10 @@ TEST(SVGGraphicsElementTests, GetScreenCTMFollowsCanvasSize) {
               Optional(TransformIs(1.0, 0.0, 0.0, 1.0, 16.0, 9.5)));
 }
 
-TEST(SVGGraphicsElementTests, GetCTMOfUseIncludesPosition) {
+// SVG 2 is ambiguous about where a use element's x/y apply: the struct chapter applies them to
+// the use element itself, while the bounding box example table puts them inside its box. Like
+// Chromium, the use matrix leaves x/y out, and the use box (getBBox) includes them.
+TEST(SVGGraphicsElementTests, GetCTMOfUseExcludesPosition) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
       <defs>
@@ -127,13 +139,42 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseIncludesPosition) {
     </svg>
   )svg");
 
-  // The use's x/y translation applies after its transform list, then the canvas doubles:
-  // (5, 6) * 3 * 2 = (30, 36).
+  // The use's transform list, then the canvas doubles; x/y are not applied.
   EXPECT_THAT(Graphics(document, "#instance").getCTM(),
-              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, 30.0, 36.0)));
+              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, 0.0, 0.0)));
+  EXPECT_THAT(Graphics(document, "#instance").getScreenCTM(),
+              Optional(TransformIs(6.0, 0.0, 0.0, 6.0, 0.0, 0.0)));
   // The referenced definition is not rendered in place; its matrix follows its tree position.
   EXPECT_THAT(Graphics(document, "#source").getCTM(),
               Optional(TransformIs(2.0, 0.0, 0.0, 2.0, 6.0, 8.0)));
+}
+
+// The use box, which includes x/y, mapped through the use matrix lands where the instance renders.
+TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
+      <defs>
+        <rect id="source" width="4" height="4" transform="translate(3 4)"/>
+      </defs>
+      <g transform="translate(2 1)">
+        <use id="instance" href="#source" x="5" y="6" transform="scale(3)"/>
+      </g>
+    </svg>
+  )svg");
+  const SVGUseElement use = document.querySelector("#instance")->cast<SVGUseElement>();
+
+  // The referenced rect, (3, 4) to (7, 8), moved by the use's x/y.
+  const Box2d useBox = Box2d::FromXYWH(8, 10, 4, 4);
+  const std::optional<Box2d> rendered = use.worldBounds();
+  ASSERT_TRUE(rendered.has_value());
+  const Box2d renderedOnCanvas = document.canvasFromDocumentTransform().transformBox(*rendered);
+
+  const std::optional<Transform2d> screenCTM = use.getScreenCTM();
+  ASSERT_TRUE(screenCTM.has_value());
+  ExpectBoxNear(screenCTM->transformBox(useBox), renderedOnCanvas);
+  const std::optional<Transform2d> ctm = use.getCTM();
+  ASSERT_TRUE(ctm.has_value());
+  ExpectBoxNear(ctm->transformBox(useBox), renderedOnCanvas);
 }
 
 TEST(SVGGraphicsElementTests, GetCTMOfNestedSvgWithoutViewBoxUsesPosition) {
