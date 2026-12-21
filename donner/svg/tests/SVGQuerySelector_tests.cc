@@ -255,7 +255,7 @@ TEST(SVGQuerySelector, GetElementByIdReturnsTheFirstElementInTreeOrder) {
 }
 
 TEST(SVGQuerySelector, QuerySelectorAllSharesOneTraversalBudget) {
-  SVGDocument document = ParseSVG(R"(<svg><rect/><circle/></svg>)");
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/><circle/></svg>)");
   auto maybeSelector = css::parser::SelectorParser::Parse("*");
   ASSERT_THAT(maybeSelector, NoParseError());
 
