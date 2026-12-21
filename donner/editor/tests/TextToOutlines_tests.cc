@@ -971,12 +971,12 @@ TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) 
   const svg::SVGTextElement mixedText = mixed->cast<svg::SVGTextElement>();
 
   const std::vector<Path> pathsBefore = mixedText.convertToPath();
-  const Box2d bitmapExtentBefore = mixedText.getExtentOfChar(1);
+  const Box2d bitmapExtentBefore = mixedText.getExtentOfChar(1).value();
   EXPECT_THAT(pathsBefore, testing::IsEmpty());
   EXPECT_THAT(bitmapExtentBefore.isEmpty(), testing::IsFalse());
   EXPECT_THAT(mixedText.convertToOutlineGlyphs(), testing::IsEmpty());
   EXPECT_THAT(mixedText.convertToPath(), testing::IsEmpty());
-  EXPECT_THAT(mixedText.getExtentOfChar(1), Eq(bitmapExtentBefore));
+  EXPECT_THAT(mixedText.getExtentOfChar(1), ::testing::Optional(Eq(bitmapExtentBefore)));
 
   const std::string sourceBefore(document.source());
   const std::size_t elementsBefore = document.elementCount();

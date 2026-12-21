@@ -7742,7 +7742,7 @@ TEST(EditorShellTest, SelectDoubleClickOnTextSwitchesToTextEditingAtClick) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u);
+        return labelText.getExtentOfChar(2u).value();
       });
   const Vector2d clickPoint(extent.topLeft.x + extent.size().x * 0.25,
                             extent.topLeft.y + extent.size().y * 0.5);
@@ -7850,7 +7850,7 @@ TEST(EditorShellTest, TextToolFamilyChangeUsesOneSessionUndo) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u);
+        return labelText.getExtentOfChar(2u).value();
       });
   MouseModifiers modifiers;
   modifiers.doubleClick = true;
@@ -11977,7 +11977,7 @@ void BeginTextSessionOnLabel(EditorShell& shell) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u);
+        return labelText.getExtentOfChar(2u).value();
       });
   MouseModifiers modifiers;
   modifiers.doubleClick = true;

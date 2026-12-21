@@ -124,7 +124,7 @@ TEST(BitmapGlyphGeometryTest, RealFontPixelsBoundsHitAndCropMatchParentRotation)
         run.font, glyph.glyphIndex, engine.scaleForPixelHeight(run.font, run.usedFontSizePx));
     ASSERT_THAT(metrics, testing::Ne(std::nullopt));
     const Box2d expected = IndependentlyRotatedBounds(*metrics, glyph);
-    EXPECT_THAT(text.getExtentOfChar(0), BoundsNear(expected));
+    EXPECT_THAT(text.getExtentOfChar(0), ::testing::Optional(BoundsNear(expected)));
     EXPECT_THAT(text.inkBoundingBox(), BoundsNear(expected));
     EXPECT_EQ(text.getCharNumAtPosition((expected.topLeft + expected.bottomRight) * 0.5), 0);
     EXPECT_EQ(text.getCharNumAtPosition(expected.bottomRight + Vector2d(2, 2)), -1);

@@ -129,27 +129,28 @@ double SVGTextContentElement::getComputedTextLength() const {
   return getPreparedTextEngine(handle_).getComputedTextLength(handle_);
 }
 
-double SVGTextContentElement::getSubStringLength(std::size_t charnum, std::size_t nchars) const {
+std::optional<double> SVGTextContentElement::getSubStringLength(std::size_t charnum,
+                                                                std::size_t nchars) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   return getPreparedTextEngine(handle_).getSubStringLength(handle_, charnum, nchars);
 }
 
-Vector2d SVGTextContentElement::getStartPositionOfChar(std::size_t charnum) const {
+std::optional<Vector2d> SVGTextContentElement::getStartPositionOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   return getPreparedTextEngine(handle_).getStartPositionOfChar(handle_, charnum);
 }
 
-Vector2d SVGTextContentElement::getEndPositionOfChar(std::size_t charnum) const {
+std::optional<Vector2d> SVGTextContentElement::getEndPositionOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   return getPreparedTextEngine(handle_).getEndPositionOfChar(handle_, charnum);
 }
 
-Box2d SVGTextContentElement::getExtentOfChar(std::size_t charnum) const {
+std::optional<Box2d> SVGTextContentElement::getExtentOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   return getPreparedTextEngine(handle_).getExtentOfChar(handle_, charnum);
 }
 
-double SVGTextContentElement::getRotationOfChar(std::size_t charnum) const {
+std::optional<double> SVGTextContentElement::getRotationOfChar(std::size_t charnum) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   return getPreparedTextEngine(handle_).getRotationOfChar(handle_, charnum);
 }

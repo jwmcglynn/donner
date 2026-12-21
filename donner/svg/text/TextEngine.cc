@@ -10843,8 +10843,8 @@ double TextEngine::getComputedTextLength(EntityHandle handle) const {
   return total;
 }
 
-double TextEngine::getSubStringLength(EntityHandle handle, std::size_t charnum,
-                                      std::size_t nchars) const {
+std::optional<double> TextEngine::getSubStringLength(EntityHandle handle, std::size_t charnum,
+                                                     std::size_t nchars) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   double total = 0.0;
@@ -10854,7 +10854,8 @@ double TextEngine::getSubStringLength(EntityHandle handle, std::size_t charnum,
   return total;
 }
 
-Vector2d TextEngine::getStartPositionOfChar(EntityHandle handle, std::size_t charnum) const {
+std::optional<Vector2d> TextEngine::getStartPositionOfChar(EntityHandle handle,
+                                                           std::size_t charnum) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
@@ -10863,7 +10864,8 @@ Vector2d TextEngine::getStartPositionOfChar(EntityHandle handle, std::size_t cha
   return characters[charnum]->startPosition;
 }
 
-Vector2d TextEngine::getEndPositionOfChar(EntityHandle handle, std::size_t charnum) const {
+std::optional<Vector2d> TextEngine::getEndPositionOfChar(EntityHandle handle,
+                                                         std::size_t charnum) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
@@ -10872,7 +10874,7 @@ Vector2d TextEngine::getEndPositionOfChar(EntityHandle handle, std::size_t charn
   return characters[charnum]->endPosition;
 }
 
-Box2d TextEngine::getExtentOfChar(EntityHandle handle, std::size_t charnum) const {
+std::optional<Box2d> TextEngine::getExtentOfChar(EntityHandle handle, std::size_t charnum) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
@@ -10881,7 +10883,8 @@ Box2d TextEngine::getExtentOfChar(EntityHandle handle, std::size_t charnum) cons
   return characters[charnum]->extent;
 }
 
-double TextEngine::getRotationOfChar(EntityHandle handle, std::size_t charnum) const {
+std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
+                                                    std::size_t charnum) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {

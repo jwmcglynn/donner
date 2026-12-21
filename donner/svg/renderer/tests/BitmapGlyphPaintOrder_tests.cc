@@ -178,7 +178,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     }
     const SVGTextElement text = selected->cast<SVGTextElement>();
     result.preAdmissionInkBounds = text.inkBoundingBox();
-    result.preAdmissionExtent = text.getExtentOfChar(0);
+    result.preAdmissionExtent = text.getExtentOfChar(0).value();
     if (captureConversions) {
       result.preAdmissionPathConversionBounds = PathBounds(text.convertToPath());
       result.preAdmissionOutlineConversionBounds = OutlineBounds(text.convertToOutlineGlyphs());
@@ -200,7 +200,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   if (selector.empty()) {
     return result;
   }
-  result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0);
+  result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0).value();
   if (captureConversions) {
     result.finalPathConversionBounds = PathBounds(selected->cast<SVGTextElement>().convertToPath());
     result.finalOutlineConversionBounds =

@@ -1661,12 +1661,12 @@ TEST_F(SVGInvalidationTests, TextQueryRefreshesReferencedPathAfterStylesheetEdit
   ASSERT_THAT(sheet, testing::Optional(testing::_));
   ASSERT_THAT(track->cast<SVGGeometryElement>().computedSpline(), testing::Optional(testing::_));
   auto text = label->cast<SVGTextElement>();
-  const double before = text.getStartPositionOfChar(0).x;
+  const double before = text.getStartPositionOfChar(0).value().x;
   ASSERT_GT(before, 60.0);
   simulateRenderComplete(doc);
 
   sheet->cast<SVGStyleElement>().setContents("");
-  EXPECT_NEAR(text.getStartPositionOfChar(0).x, before - 60.0, 1e-5);
+  EXPECT_NEAR(text.getStartPositionOfChar(0).value().x, before - 60.0, 1e-5);
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 
@@ -1698,13 +1698,13 @@ TEST_F(SVGInvalidationTests, FirstTextPathQueryUsesPinnedFontMetricsForReference
 
   auto fresh = makeDocument();
   const double freshX =
-      fresh.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).x;
+      fresh.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).value().x;
 
   auto warmed = makeDocument();
   ASSERT_THAT(warmed.querySelector("#track")->cast<SVGGeometryElement>().computedSpline(),
               testing::Optional(testing::_));
   const double warmedX =
-      warmed.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).x;
+      warmed.querySelector("#label")->cast<SVGTextElement>().getStartPositionOfChar(0).value().x;
 
   EXPECT_THAT(freshX, testing::DoubleNear(warmedX, 1e-6));
   EXPECT_GT(freshX, 20.0) << "Noto Sans 1ch must not use the 0.5em fallback";
@@ -1733,11 +1733,11 @@ TEST_F(SVGInvalidationTests, TextQueryRefreshesViewportAfterStylesheetEdit) {
   ASSERT_THAT(label, testing::Optional(testing::_));
   ASSERT_THAT(sheet, testing::Optional(testing::_));
   auto text = label->cast<SVGTextElement>();
-  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).x, 50.0);
+  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).value().x, 50.0);
   simulateRenderComplete(doc);
 
   sheet->cast<SVGStyleElement>().setContents("svg { width:200px }");
-  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).x, 100.0);
+  EXPECT_DOUBLE_EQ(text.getStartPositionOfChar(0).value().x, 100.0);
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 

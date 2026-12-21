@@ -2809,7 +2809,7 @@ void ReadPostPathOffsetPremises(SVGDocument& document, PostPathSceneResult& resu
       }
     }
   }
-  result.offsetAdvance = offset->cast<SVGTextContentElement>().getSubStringLength(0, 1);
+  result.offsetAdvance = offset->cast<SVGTextContentElement>().getSubStringLength(0, 1).value();
 }
 
 /// Prepares self-contained scenes and public text metrics; comparisons remain at each call site.
@@ -2842,14 +2842,15 @@ PostPathSceneResult RenderPostPathScene(std::string_view markup, std::size_t tai
   const std::size_t visibleTailIndex =
       result.characters > 0 ? std::min(tailIndex, static_cast<std::size_t>(result.characters - 1))
                             : 0;
-  result.tailAdvance = label.getSubStringLength(visibleTailIndex, 1);
-  result.firstAdvance = label.getSubStringLength(0, 1);
-  result.tailExtent = label.getExtentOfChar(visibleTailIndex);
+  result.tailAdvance = label.getSubStringLength(visibleTailIndex, 1).value();
+  result.firstAdvance = label.getSubStringLength(0, 1).value();
+  result.tailExtent = label.getExtentOfChar(visibleTailIndex).value();
   EXPECT_THAT(result.tailAdvance, Gt(0.0));
   EXPECT_THAT(result.tailExtent.size().x, Gt(0.0));
   EXPECT_THAT(result.tailExtent.size().y, Gt(0.0));
   for (long index = 0; index < result.characters; ++index) {
-    result.positions.push_back(label.getStartPositionOfChar(static_cast<std::size_t>(index)));
+    result.positions.push_back(
+        label.getStartPositionOfChar(static_cast<std::size_t>(index)).value());
   }
   ReadPostPathOffsetPremises(document, result);
   return result;
@@ -3081,7 +3082,7 @@ TEST(RendererPublicApiTest, PostTextPathCursorWhitespaceCannotInventOriginHit) {
 
   ASSERT_EQ(label.getNumberOfChars(), 3);
   ASSERT_EQ(label.getStartPositionOfChar(1), Vector2d(100.0, 20.0));
-  ASSERT_THAT(label.getSubStringLength(1, 1), Gt(0.0));
+  ASSERT_THAT(label.getSubStringLength(1, 1), ::testing::Optional(Gt(0.0)));
   const auto& geometry = document.registry().get<components::ComputedTextGeometryComponent>(
       label.unsafeEntityHandle().entity());
   ASSERT_THAT(geometry.characters, testing::SizeIs(3));
@@ -3089,7 +3090,7 @@ TEST(RendererPublicApiTest, PostTextPathCursorWhitespaceCannotInventOriginHit) {
   ASSERT_FALSE(geometry.characters[1].hasExtent);
   ASSERT_EQ(geometry.characters[1].extent, Box2d());
 
-  const Box2d visibleExtent = label.getExtentOfChar(2);
+  const Box2d visibleExtent = label.getExtentOfChar(2).value();
   ASSERT_THAT(visibleExtent.width(), Gt(0.0));
   ASSERT_THAT(visibleExtent.height(), Gt(0.0));
   ASSERT_EQ(label.getCharNumAtPosition((visibleExtent.topLeft + visibleExtent.bottomRight) / 2.0),
@@ -3120,7 +3121,7 @@ TEST(RendererPublicApiTest, PostTextPathCursorHiddenLogicalMetricsPreserveNoPain
   const SVGTextElement visibleLabel = visibleElement->cast<SVGTextElement>();
   ASSERT_EQ(visibleLabel.getNumberOfChars(), 1);
   ASSERT_EQ(visibleLabel.getStartPositionOfChar(0), Vector2d(100.0, 60.0));
-  ASSERT_THAT(visibleLabel.getSubStringLength(0, 1), Gt(0.0));
+  ASSERT_THAT(visibleLabel.getSubStringLength(0, 1), ::testing::Optional(Gt(0.0)));
   ASSERT_FALSE(visibleBitmap.empty());
 
   SVGDocument hidden = ParseDocument(
@@ -3134,8 +3135,10 @@ TEST(RendererPublicApiTest, PostTextPathCursorHiddenLogicalMetricsPreserveNoPain
   EXPECT_EQ(hiddenLabel.getNumberOfChars(), visibleLabel.getNumberOfChars());
   EXPECT_EQ(hiddenLabel.getStartPositionOfChar(0), visibleLabel.getStartPositionOfChar(0));
   EXPECT_EQ(hiddenLabel.getEndPositionOfChar(0), visibleLabel.getEndPositionOfChar(0));
-  EXPECT_DOUBLE_EQ(hiddenLabel.getSubStringLength(0, 1), visibleLabel.getSubStringLength(0, 1));
-  EXPECT_DOUBLE_EQ(hiddenLabel.getRotationOfChar(0), visibleLabel.getRotationOfChar(0));
+  EXPECT_DOUBLE_EQ(hiddenLabel.getSubStringLength(0, 1).value(),
+                   visibleLabel.getSubStringLength(0, 1).value());
+  EXPECT_DOUBLE_EQ(hiddenLabel.getRotationOfChar(0).value(),
+                   visibleLabel.getRotationOfChar(0).value());
   EXPECT_EQ(hiddenLabel.getCharNumAtPosition(Vector2d::Zero()), -1);
 
   SVGDocument blank =
@@ -3168,8 +3171,8 @@ TEST(RendererPublicApiTest, TextPathPairSplitMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired =
-      pairedText.getStartPositionOfChar(1).x - pairedText.getStartPositionOfChar(0).x;
+  const double paired = pairedText.getStartPositionOfChar(1).value().x -
+                        pairedText.getStartPositionOfChar(0).value().x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3332,9 +3335,9 @@ TEST(RendererPublicApiTest, TextPathInlinePrecedenceAndInvalidFallbackHaveCanoni
     EXPECT_THAT(characters, testing::Gt(0));
     for (long index = 0; index < characters; ++index) {
       const std::size_t character = static_cast<std::size_t>(index);
-      result.starts.push_back(text.getStartPositionOfChar(character));
-      result.ends.push_back(text.getEndPositionOfChar(character));
-      result.rotations.push_back(text.getRotationOfChar(character));
+      result.starts.push_back(text.getStartPositionOfChar(character).value());
+      result.ends.push_back(text.getEndPositionOfChar(character).value());
+      result.rotations.push_back(text.getRotationOfChar(character).value());
     }
     return result;
   };
@@ -3426,8 +3429,8 @@ TEST(RendererPublicApiTest, TextPathPairYOnlySpanMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired =
-      pairedText.getStartPositionOfChar(1).x - pairedText.getStartPositionOfChar(0).x;
+  const double paired = pairedText.getStartPositionOfChar(1).value().x -
+                        pairedText.getStartPositionOfChar(0).value().x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3459,8 +3462,8 @@ TEST(RendererPublicApiTest, TextPathPairEmptySpanMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired =
-      pairedText.getStartPositionOfChar(1).x - pairedText.getStartPositionOfChar(0).x;
+  const double paired = pairedText.getStartPositionOfChar(1).value().x -
+                        pairedText.getStartPositionOfChar(0).value().x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3492,8 +3495,8 @@ TEST(RendererPublicApiTest, TextPathPairNoKerningMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe(false);
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired =
-      pairedText.getStartPositionOfChar(1).x - pairedText.getStartPositionOfChar(0).x;
+  const double paired = pairedText.getStartPositionOfChar(1).value().x -
+                        pairedText.getStartPositionOfChar(0).value().x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();

@@ -646,12 +646,13 @@ TEST(TextEngineScriptedTest, CachedGeometryBuildsCharacterGlyphAndBoundsData) {
   EXPECT_THAT(engine.computedInkBounds(rootHandle).width(), Gt(0.0));
   EXPECT_THAT(engine.computedObjectBoundingBox(rootHandle).height(), Gt(0.0));
   EXPECT_THAT(engine.getComputedTextLength(rootHandle), Gt(0.0));
-  EXPECT_THAT(engine.getSubStringLength(rootHandle, 0, 1), Gt(0.0));
+  EXPECT_THAT(engine.getSubStringLength(rootHandle, 0, 1), ::testing::Optional(Gt(0.0)));
   EXPECT_EQ(engine.getStartPositionOfChar(rootHandle, 3), Vector2d());
   EXPECT_NE(engine.getRotationOfChar(rootHandle, 0), 0.0);
-  EXPECT_THAT(engine.getExtentOfChar(rootHandle, 0).width(), Gt(0.0));
-  EXPECT_EQ(engine.getCharNumAtPosition(rootHandle, engine.getStartPositionOfChar(rootHandle, 0)),
-            0);
+  EXPECT_THAT(engine.getExtentOfChar(rootHandle, 0).value().width(), Gt(0.0));
+  EXPECT_EQ(
+      engine.getCharNumAtPosition(rootHandle, engine.getStartPositionOfChar(rootHandle, 0).value()),
+      0);
 }
 
 TEST(TextEngineScriptedTest, HorizontalLayoutCoversChunkAndSpanPositioningBranches) {
@@ -1641,7 +1642,7 @@ void CheckFiniteOverflowExplicitTail(TextEngine& engine,
                     GlyphYPositionIs(DoubleEq(70.0)), GlyphXAdvanceIs(DoubleEq(10.0))));
   EXPECT_EQ(engine.getNumberOfChars(tailHandle), 1);
   EXPECT_EQ(engine.getStartPositionOfChar(tailHandle, 0), Vector2d(40.0, 70.0));
-  EXPECT_THAT(engine.getSubStringLength(tailHandle, 0, 1), Gt(0.0));
+  EXPECT_THAT(engine.getSubStringLength(tailHandle, 0, 1), ::testing::Optional(Gt(0.0)));
   const auto tailInk =
       std::find_if(cache.glyphs.begin(), cache.glyphs.end(),
                    [&](const auto& glyph) { return glyph.sourceEntity == tailHandle.entity(); });
@@ -3704,10 +3705,10 @@ TEST(TextEngineScriptedTest, VerticalTextPathCachedLengthUsesOneInlineAdvance) {
       const EntityHandle handle(registry, root);
       const double advance = adjusted ? 24.0 : 12.0;
       EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(advance));
-      EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), DoubleEq(advance));
+      EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), ::testing::Optional(DoubleEq(advance)));
       if (method == components::TextPathMethod::Stretch) {
-        const Vector2d start = engine.getStartPositionOfChar(handle, 0);
-        const Vector2d end = engine.getEndPositionOfChar(handle, 0);
+        const Vector2d start = engine.getStartPositionOfChar(handle, 0).value();
+        const Vector2d end = engine.getEndPositionOfChar(handle, 0).value();
         EXPECT_THAT(end, AllOf(Field("x", &Vector2d::x, DoubleEq(start.x)),
                                Field("y", &Vector2d::y, DoubleEq(start.y + advance))));
       }
@@ -3732,14 +3733,19 @@ TEST(TextEngineScriptedTest, DomUtf16SupplementaryUnitsShareGlyphGeometry) {
   const EntityHandle handle(registry, root);
 
   EXPECT_EQ(engine.getNumberOfChars(handle), 2);
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 0), Eq(Vector2d(12.0, 23.0)));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 1), Eq(Vector2d(12.0, 23.0)));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
+              ::testing::Optional(Eq(Vector2d(12.0, 23.0))));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
+              ::testing::Optional(Eq(Vector2d(12.0, 23.0))));
   EXPECT_THAT(engine.getEndPositionOfChar(handle, 1), Eq(engine.getEndPositionOfChar(handle, 0)));
-  EXPECT_THAT(engine.getExtentOfChar(handle, 0), Eq(Box2d::FromXYWH(12.0, 15.0, 6.0, 8.0)));
-  EXPECT_THAT(engine.getExtentOfChar(handle, 1), Eq(Box2d::FromXYWH(12.0, 15.0, 6.0, 8.0)));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 0),
+              ::testing::Optional(Eq(Box2d::FromXYWH(12.0, 15.0, 6.0, 8.0))));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 1),
+              ::testing::Optional(Eq(Box2d::FromXYWH(12.0, 15.0, 6.0, 8.0))));
   EXPECT_EQ(engine.getCharNumAtPosition(handle, {15.0, 19.0}), 0);
-  EXPECT_THAT(engine.getSubStringLength(handle, 0, 2), DoubleEq(std::hypot(10.0, 12.0)));
-  EXPECT_THAT(engine.getSubStringLength(handle, 1, 1), DoubleEq(0.0));
+  EXPECT_THAT(engine.getSubStringLength(handle, 0, 2),
+              ::testing::Optional(DoubleEq(std::hypot(10.0, 12.0))));
+  EXPECT_THAT(engine.getSubStringLength(handle, 1, 1), ::testing::Optional(DoubleEq(0.0)));
 }
 
 TEST(TextEngineScriptedTest, DomUtf16FollowingCharacterKeepsCodepointPositioning) {
@@ -3757,16 +3763,24 @@ TEST(TextEngineScriptedTest, DomUtf16FollowingCharacterKeepsCodepointPositioning
   const EntityHandle handle(registry, root);
 
   EXPECT_EQ(engine.getNumberOfChars(handle), 4);
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 1), Eq(Vector2d(32.0, 23.0)));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 2), Eq(Vector2d(32.0, 23.0)));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 3), Eq(Vector2d(70.0, 20.0)));
-  EXPECT_THAT(engine.getExtentOfChar(handle, 1), Eq(Box2d::FromXYWH(32.0, 15.0, 6.0, 8.0)));
-  EXPECT_THAT(engine.getExtentOfChar(handle, 2), Eq(Box2d::FromXYWH(32.0, 15.0, 6.0, 8.0)));
-  EXPECT_THAT(engine.getExtentOfChar(handle, 3), Eq(Box2d::FromXYWH(70.0, 12.0, 6.0, 8.0)));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
+              ::testing::Optional(Eq(Vector2d(32.0, 23.0))));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 2),
+              ::testing::Optional(Eq(Vector2d(32.0, 23.0))));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 3),
+              ::testing::Optional(Eq(Vector2d(70.0, 20.0))));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 1),
+              ::testing::Optional(Eq(Box2d::FromXYWH(32.0, 15.0, 6.0, 8.0))));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 2),
+              ::testing::Optional(Eq(Box2d::FromXYWH(32.0, 15.0, 6.0, 8.0))));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 3),
+              ::testing::Optional(Eq(Box2d::FromXYWH(70.0, 12.0, 6.0, 8.0))));
   EXPECT_EQ(engine.getCharNumAtPosition(handle, {73.0, 16.0}), 3);
-  EXPECT_THAT(engine.getSubStringLength(handle, 1, 2), DoubleEq(std::hypot(10.0, 12.0)));
-  EXPECT_THAT(engine.getSubStringLength(handle, 2, 1), DoubleEq(0.0));
-  EXPECT_THAT(engine.getSubStringLength(handle, 3, 1), DoubleEq(std::hypot(10.0, 12.0)));
+  EXPECT_THAT(engine.getSubStringLength(handle, 1, 2),
+              ::testing::Optional(DoubleEq(std::hypot(10.0, 12.0))));
+  EXPECT_THAT(engine.getSubStringLength(handle, 2, 1), ::testing::Optional(DoubleEq(0.0)));
+  EXPECT_THAT(engine.getSubStringLength(handle, 3, 1),
+              ::testing::Optional(DoubleEq(std::hypot(10.0, 12.0))));
   EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(3.0 * std::hypot(10.0, 12.0)));
 }
 
@@ -3811,11 +3825,15 @@ TEST(TextEngineScriptedTest, DomUtf16CombiningAndJoinerKeepFollowingGlyphIdentit
                 Eq(Box2d::FromXYWH(0.0, -8.0, 6.0, 8.0)));
 
     EXPECT_EQ(engine.getNumberOfChars(handle), 3);
-    EXPECT_THAT(engine.getStartPositionOfChar(handle, 2), Eq(Vector2d(70.0, 20.0)));
-    EXPECT_THAT(engine.getEndPositionOfChar(handle, 2), Eq(Vector2d(80.0, 32.0)));
-    EXPECT_THAT(engine.getExtentOfChar(handle, 2), Eq(Box2d::FromXYWH(70.0, 12.0, 6.0, 8.0)));
+    EXPECT_THAT(engine.getStartPositionOfChar(handle, 2),
+                ::testing::Optional(Eq(Vector2d(70.0, 20.0))));
+    EXPECT_THAT(engine.getEndPositionOfChar(handle, 2),
+                ::testing::Optional(Eq(Vector2d(80.0, 32.0))));
+    EXPECT_THAT(engine.getExtentOfChar(handle, 2),
+                ::testing::Optional(Eq(Box2d::FromXYWH(70.0, 12.0, 6.0, 8.0))));
     EXPECT_EQ(engine.getCharNumAtPosition(handle, {73.0, 16.0}), 2);
-    EXPECT_THAT(engine.getSubStringLength(handle, 2, 1), DoubleEq(std::hypot(10.0, 12.0)));
+    EXPECT_THAT(engine.getSubStringLength(handle, 2, 1),
+                ::testing::Optional(DoubleEq(std::hypot(10.0, 12.0))));
   }
 }
 
@@ -3846,7 +3864,7 @@ TEST(TextEngineScriptedTest, GeometryCacheFallsBackToBitmapGlyphExtents) {
   // Out-of-range character queries return empty values.
   EXPECT_EQ(engine.getEndPositionOfChar(rootHandle, 9), Vector2d());
   EXPECT_EQ(engine.getExtentOfChar(rootHandle, 9), Box2d());
-  EXPECT_DOUBLE_EQ(engine.getRotationOfChar(rootHandle, 9), 0.0);
+  EXPECT_DOUBLE_EQ(engine.getRotationOfChar(rootHandle, 9).value(), 0.0);
 }
 
 TEST(TextEngineScriptedTest, BitmapGeometryRotatesAboutItsNonzeroGlyphOrigin) {
@@ -3877,8 +3895,10 @@ TEST(TextEngineScriptedTest, BitmapGeometryRotatesAboutItsNonzeroGlyphOrigin) {
     span.rotateList = {test.rotation};
     const Entity root = MakeTextRootWithSpan(registry, "A", std::move(span));
     const EntityHandle handle(registry, root);
-    EXPECT_THAT(engine.getStartPositionOfChar(handle, 0), testing::Eq(Vector2d(10.0, 20.0)));
-    EXPECT_THAT(engine.getExtentOfChar(handle, 0), BitmapBoundsNear(test.expected));
+    EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
+                ::testing::Optional(testing::Eq(Vector2d(10.0, 20.0))));
+    EXPECT_THAT(engine.getExtentOfChar(handle, 0),
+                ::testing::Optional(BitmapBoundsNear(test.expected)));
     EXPECT_THAT(engine.computedInkBounds(handle), BitmapBoundsNear(test.expected));
     EXPECT_EQ(engine.getCharNumAtPosition(handle, test.inside), 0);
     EXPECT_EQ(engine.getCharNumAtPosition(handle, test.outside), -1);
@@ -3906,7 +3926,7 @@ TEST(TextEngineScriptedTest, BitmapGeometryStretchesBeforeObliqueRotation) {
   ASSERT_THAT(geometry.runs[0].glyphs, SizeIs(1));
   EXPECT_THAT(geometry.runs[0].glyphs[0].stretchScaleX, testing::FloatEq(2.0f));
   const Box2d expected({10.866025403784439, 18.767949192431123}, {15.330127018922193, 22.5});
-  EXPECT_THAT(engine.getExtentOfChar(handle, 0), BitmapBoundsNear(expected));
+  EXPECT_THAT(engine.getExtentOfChar(handle, 0), ::testing::Optional(BitmapBoundsNear(expected)));
   EXPECT_THAT(engine.computedInkBounds(handle), BitmapBoundsNear(expected));
   EXPECT_EQ(engine.getCharNumAtPosition(handle, {15.0, 21.0}), 0);
   EXPECT_EQ(observedBackend->bitmapDecodeCalls, 0u);
@@ -4967,9 +4987,9 @@ TEST(TextEngineScriptedTest, FullWidthCharacterApisRetainOriginalUtf16Indices) {
   const auto handle = target->unsafeEntityHandle();
   engine.prepareForElement(handle, warnings);
   EXPECT_THAT(engine.getNumberOfChars(handle), Eq(5));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 4).x, DoubleNear(35, 1e-9));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 2).x,
-              DoubleNear(engine.getStartPositionOfChar(handle, 3).x, 1e-9));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 4).value().x, DoubleNear(35, 1e-9));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 2).value().x,
+              DoubleNear(engine.getStartPositionOfChar(handle, 3).value().x, 1e-9));
   EXPECT_THAT(handle.get<components::TextComponent>().text.str(), Eq(sourceText));
 }
 
