@@ -183,7 +183,7 @@ public:
 
   /**
    * Get the computed Y coordinate: the current CSS cascade applied, with animation as of the last
-   * render.
+   * render. On the outermost `svg` element, `x` and `y` have no effect on rendering.
    *
    * @return Coordinate value.
    */
