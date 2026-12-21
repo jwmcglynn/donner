@@ -73,4 +73,26 @@ std::optional<SVGElement> QuerySelectorSearch(const css::Selector& selector, Ent
   return std::nullopt;
 }
 
+std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root) {
+  css::SelectorTraversalBudget traversalBudget;
+  return QuerySelectorAllSearch(selector, root, traversalBudget);
+}
+
+std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector&, EntityHandle,
+                                               css::SelectorTraversalBudget&) {
+  return {};
+}
+
+bool MatchesSelector(const css::Selector&, EntityHandle) {
+  return false;
+}
+
+std::optional<SVGElement> ClosestSearch(const css::Selector&, EntityHandle) {
+  return std::nullopt;
+}
+
+std::optional<SVGElement> FindElementById(std::string_view, EntityHandle) {
+  return std::nullopt;
+}
+
 }  // namespace donner::svg::details

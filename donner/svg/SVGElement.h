@@ -7,6 +7,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"
@@ -746,6 +747,56 @@ public:
    * @return The first matching element, or `std::nullopt` if no element matches.
    */
   std::optional<SVGElement> querySelector(std::string_view selector);
+
+  /**
+   * Find every descendant of this element that matches the given CSS selector, in document
+   * order. This element itself is not matched. Elements inside `<use>` shadow trees are not
+   * descendants and are never returned; authored children of a `<use>` element are.
+   *
+   * Selectors are matched against the whole document, so `"g rect"` also matches a `rect`
+   * whose `g` ancestor is outside this subtree. Use `:scope` to anchor the selector to this
+   * element:
+   * ```
+   * std::vector<SVGElement> directRects = element.querySelectorAll(":scope > rect");
+   * ```
+   *
+   * This method performs its own scoped read, like \ref querySelector.
+   *
+   * @param selector CSS selector to match. If the selector string is invalid, returns an empty
+   * vector (no error is reported), matching \ref querySelector.
+   * @return The matching elements in document order, or an empty vector if none match. Also
+   * empty if the search exceeds the selector work budget.
+   */
+  std::vector<SVGElement> querySelectorAll(std::string_view selector);
+
+  /**
+   * Returns true if this element matches the given CSS selector. Inside \p selector, `:scope`
+   * matches this element.
+   *
+   * ```
+   * if (element.matches("g.layer > rect")) { ... }
+   * ```
+   *
+   * @param selector CSS selector to match. An invalid selector string matches nothing and returns
+   * false (no error is reported), matching \ref querySelector.
+   */
+  bool matches(std::string_view selector) const;
+
+  /**
+   * Find the nearest inclusive ancestor of this element that matches the given CSS selector:
+   * this element first, then its parent, and so on up to the root `<svg>` element. Inside
+   * \p selector, `:scope` matches this element.
+   *
+   * ```
+   * std::optional<SVGElement> layer = element.closest("g.layer");
+   * ```
+   *
+   * @param selector CSS selector to match. An invalid selector string returns `std::nullopt` (no
+   * error is reported), matching \ref querySelector.
+   * @return The closest matching element, which may be this element, or `std::nullopt` if no
+   * inclusive ancestor matches.
+   */
+  std::optional<SVGElement> closest(std::string_view selector) const;
 
   /**
    * Get the computed CSS style of this element, after the CSS cascade has been applied. The
