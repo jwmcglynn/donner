@@ -150,7 +150,9 @@ public:
   }
 
   /// Record the element the query is for, which a `use` target must not contain.
-  void setQueriedEntity(Entity entity) { queriedEntity_ = LightElement(EntityHandle(registry_, entity)).entity(); }
+  void setQueriedEntity(Entity entity) {
+    queriedEntity_ = LightElement(EntityHandle(registry_, entity)).entity();
+  }
 
   /// Whether the query ran out of work, in which case its result is incomplete.
   bool exhausted() const { return nestedReferenceWork_ > kMaximumNestedReferenceWork; }
