@@ -80,8 +80,8 @@ TEST(SVGViewElementTests, SetViewBoxAndPreserveAspectRatio) {
   EXPECT_THAT(view.viewBox(), Eq(std::nullopt));
 }
 
-/// @test Editing the attributes through `setAttribute` updates the typed values.
-TEST(SVGViewElementTests, SetAttributeUpdatesTypedValues) {
+/// @test Editing or removing the attributes by name updates the typed values.
+TEST(SVGViewElementTests, AttributeEditsUpdateTypedValues) {
   auto view = instantiateSubtreeElementAs<SVGViewElement>(R"(<view viewBox="0 0 10 10" />)");
 
   view->setAttribute("viewBox", "5 5 20 20");
@@ -91,6 +91,12 @@ TEST(SVGViewElementTests, SetAttributeUpdatesTypedValues) {
   EXPECT_THAT(view->preserveAspectRatio(),
               Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMaxYMid,
                                      PreserveAspectRatio::MeetOrSlice::Meet}));
+
+  view->removeAttribute("viewBox");
+  view->removeAttribute("preserveAspectRatio");
+
+  EXPECT_THAT(view->viewBox(), Eq(std::nullopt));
+  EXPECT_THAT(view->preserveAspectRatio(), Eq(PreserveAspectRatio()));
 }
 
 /// @test A `<view>` element, with a viewBox and children, changes no pixels.
