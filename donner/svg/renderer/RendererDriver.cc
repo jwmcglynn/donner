@@ -5318,12 +5318,12 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
-  // A root hidden by an unusable filter renders nothing, so its group holds no background. The root
-  // of an SVG drawn through `<image>` or an external `<use>` does not paint its background yet
-  // (#3189). Each traversal calls this once below the filter layers and once inside them; only the
-  // call matching RootBackgroundIsBelowFilter paints.
+  // A root hidden by an unusable filter renders nothing, so its group holds no background. An
+  // OpenType SVG glyph document has no canvas and paints none; an SVG drawn through `<image>` or an
+  // external `<use>` does not paint it yet (#3189). Each traversal calls this once below the filter
+  // layers and once inside them; only the call matching RootBackgroundIsBelowFilter paints.
   if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
-      filterHidesElement || drawingSubDocument_ ||
+      filterHidesElement || drawingWithoutCanvas_ ||
       belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
       PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
     return;
@@ -6935,7 +6935,7 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
   surfaceFromCanvasTransform_ = baseTransform;
 
   // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
-  const ScopedFlag subDocumentScope(drawingSubDocument_);
+  const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
@@ -6993,7 +6993,7 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
   // The render tree holds only the instance, so a full traversal applies every layer and viewport
   // clip a same-document instance gets. The target's viewport clip is in the <use> element's space.
   renderer_.setTransform(parentAbsoluteTransform);
-  const ScopedFlag subDocumentScope(drawingSubDocument_);
+  const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(subDocument, targetEntity, hostRegistry, hostEntity);

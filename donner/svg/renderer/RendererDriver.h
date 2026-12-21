@@ -213,6 +213,14 @@ public:
                        const RenderViewport& viewport, const Transform2d& surfaceFromCanvas);
 
   /**
+   * Draw documents as having no canvas of their own, so a root `background-color` is not painted.
+   * An OpenType SVG glyph document is drawn this way: it is a glyph, not a page.
+   *
+   * @param withoutCanvas True to skip the root canvas background in every later draw.
+   */
+  void setDrawsWithoutCanvas(bool withoutCanvas) { drawingWithoutCanvas_ = withoutCanvas; }
+
+  /**
    * Render a prepared entity range while polling @p shouldCancel between shapes.
    *
    * The renderer frame is always balanced and ended before this method returns. A cancelled
@@ -853,10 +861,11 @@ private:
   /// paths (translations commute, rotations don't) - see
   /// `TightBoundsRotatedEllipseWithRotatingGradient`.
   Transform2d surfaceFromCanvasTransform_;
-  /// True while an SVG document referenced by `<image>` or an external `<use>` is traversed. Its
-  /// root background is not painted yet (issue #3189): the traversal transform there maps the
-  /// embedded document's user space, not its canvas.
-  bool drawingSubDocument_ = false;
+  /// True while the root background is not painted. An OpenType SVG glyph document, set with
+  /// \ref setDrawsWithoutCanvas, has no canvas and paints no root background. An SVG drawn through
+  /// `<image>` or an external `<use>` does not paint it yet (issue #3189): the traversal transform
+  /// there maps the embedded document's user space, not its canvas.
+  bool drawingWithoutCanvas_ = false;
   Vector2i renderingSize_ = Vector2i::Zero();
   /// Extent of the surface this driver draws into when it is not the canvas. An feImage fragment
   /// raster window can be larger than the canvas or offset from it, so viewport culling tests
