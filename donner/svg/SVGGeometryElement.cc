@@ -7,7 +7,6 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
-#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/shape/StrokeGeometry.h"
@@ -132,22 +131,13 @@ bool SVGGeometryElement::isPointInStroke(const Vector2d& point) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
-  // The host space for `vector-effect` is the canvas, as the renderer composes it: the element's
-  // world transform followed by the root viewBox mapping when that world is the canvas.
-  const components::ComputedAbsoluteTransformComponent& absolute =
-      components::LayoutSystem().getAbsoluteTransformComponent(handle_);
-  const bool worldIsCanvas = absolute.worldIsCanvas;
-  Transform2d worldFromEntity = absolute.worldFromEntity;
-  if (worldIsCanvas) {
-    worldFromEntity = worldFromEntity * components::LayoutSystem().getCanvasFromDocumentTransform(
-                                            *handle_.registry());
-  }
+  const Transform2d hostFromEntity = components::HostFromEntityTransform(handle_);
   const GeometryQueryInputs inputs = PrepareGeometryQuery(handle_);
   if (!inputs.path || !inputs.properties) {
     return false;
   }
   return components::IsPointInStrokeOutline(handle_, *inputs.properties, *inputs.path,
-                                            worldFromEntity, point);
+                                            hostFromEntity, point);
 }
 
 std::optional<Vector2d> SVGGeometryElement::getPointAtLength(double distance) const {

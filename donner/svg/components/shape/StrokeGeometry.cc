@@ -7,6 +7,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 
 namespace donner::svg::components {
 
@@ -184,6 +185,18 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
   }
   const double tolerance = kRelativeBoundaryTolerance * Extent(path.bounds());
   return path.isInside(point, fillRule, tolerance);
+}
+
+Transform2d HostFromEntityTransform(EntityHandle entity) {
+  // Copy out of the component before computing the root transform, which can emplace components.
+  const ComputedAbsoluteTransformComponent& absolute =
+      LayoutSystem().getAbsoluteTransformComponent(entity);
+  const bool worldIsCanvas = absolute.worldIsCanvas;
+  const Transform2d worldFromEntity = absolute.worldFromEntity;
+  if (!worldIsCanvas) {
+    return worldFromEntity;
+  }
+  return worldFromEntity * LayoutSystem().getCanvasFromDocumentTransform(*entity.registry());
 }
 
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,

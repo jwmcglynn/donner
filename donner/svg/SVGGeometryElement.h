@@ -80,8 +80,8 @@ public:
    * that answer false for an element they do not lay out.
    *
    * @param point Point to test, in the element's user space.
-   * @return False when either coordinate is infinite or NaN, or when the element has no geometry
-   *   (where the DOM method throws `InvalidStateError` for an empty path).
+   * @return False when either coordinate is infinite or NaN, or when the element has no geometry,
+   *   such as an empty path.
    */
   bool isPointInFill(const Vector2d& point) const;
 
@@ -99,9 +99,8 @@ public:
    * that answer false for an element they do not lay out.
    *
    * @param point Point to test, in the element's user space.
-   * @return False when either coordinate is infinite or NaN, when the element has no geometry
-   *   (where the DOM method throws `InvalidStateError` for an empty path), or when the stroke width
-   *   is zero.
+   * @return False when either coordinate is infinite or NaN, when the element has no geometry,
+   *   such as an empty path, or when the stroke width is zero.
    */
   bool isPointInStroke(const Vector2d& point) const;
 
@@ -115,9 +114,9 @@ public:
    *
    * @param distance Distance along the path, in user units.
    * @return The point in the element's user space, or \c std::nullopt when the element has no
-   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its length
-   * cannot be measured, or when \p distance is NaN or infinite (the DOM method accepts only finite
-   * values).
+   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its
+   *   length cannot be measured, or when \p distance is NaN or infinite (the DOM method accepts
+   *   only finite values).
    */
   std::optional<Vector2d> getPointAtLength(double distance) const;
 

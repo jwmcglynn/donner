@@ -100,6 +100,15 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
  *   it.
  * @param point Point to test, in user space.
  */
+/**
+ * Returns the transform from \p entity's user space to the host coordinate space that
+ * `vector-effect` refers to, composed as the renderer composes it: the element's world transform,
+ * followed by the root viewBox mapping and root transform when that world is the canvas.
+ *
+ * @param entity Element whose layout has been computed.
+ */
+Transform2d HostFromEntityTransform(EntityHandle entity);
+
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
                             const ComputedPathComponent& computedPath,
                             const Transform2d& worldFromEntity, const Vector2d& point);
