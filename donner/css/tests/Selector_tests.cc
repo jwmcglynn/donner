@@ -6,8 +6,10 @@
 #include <array>
 #include <limits>
 #include <map>
+#include <span>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -1394,6 +1396,13 @@ TEST(AttributeSubstringSearch, WorkIsLinearInValueAndNeedleLength) {
 }
 
 TEST(AttributeSubstringSearch, FindsNeedlesAtEveryPosition) {
+  static_assert(std::is_nothrow_copy_constructible_v<AttributeSelector>);
+  static_assert(std::is_nothrow_copy_assignable_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_constructible_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_assignable_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_constructible_v<AttributeSelector::Matcher>);
+  static_assert(std::is_nothrow_move_assignable_v<AttributeSelector::Matcher>);
+
   const auto identity = [](char ch) { return ch; };
   const auto lower = [](char ch) {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
@@ -1406,6 +1415,47 @@ TEST(AttributeSubstringSearch, FindsNeedlesAtEveryPosition) {
   EXPECT_FALSE(css::details::ContainsLinear("ab", "abc", identity));
   EXPECT_FALSE(css::details::ContainsLinear("abcabd", "ABD", identity));
   EXPECT_TRUE(css::details::ContainsLinear("abcabd", "ABD", lower));
+
+  const std::vector<std::size_t> lps = css::details::BuildSubstringPrefixTable("aabaac", identity);
+  const std::size_t beforePrebuilt = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_TRUE(css::details::ContainsLinear("abc", "", std::span<const std::size_t>{}, identity));
+  EXPECT_TRUE(css::details::ContainsLinear("aabaabaac", "aabaac", lps, identity));
+  EXPECT_FALSE(css::details::ContainsLinear("aabaabaab", "aabaac", lps, identity));
+  EXPECT_EQ(css::details::SubstringPrefixTableBuildsForTesting(), beforePrebuilt);
+}
+
+TEST_F(SelectorTests, SubstringAttributeSelectorMutatedMatcherFallsBackUntilReprepared) {
+  auto parsed = SelectorParser::Parse("[data-tag*='aabaac']");
+  ASSERT_THAT(parsed, NoParseError());
+
+  auto& entry = parsed.result().entries.front().entries.front().compoundSelector.entries.front();
+  auto* attribute = std::get_if<AttributeSelector>(&entry);
+  ASSERT_THAT(attribute, testing::NotNull());
+  ASSERT_THAT(attribute->matcher, testing::Optional(testing::_));
+
+  FakeElement oldTarget("rect");
+  oldTarget.setAttribute("data-tag", "xxaabaacyy");
+  FakeElement newTarget("rect");
+  newTarget.setAttribute("data-tag", "xxxyzzxyyy");
+  FakeElement upperTarget("rect");
+  upperTarget.setAttribute("data-tag", "XXXYZZXYYY");
+
+  // Mutating `value` directly without calling `prepare()` must not read the stale prefix table.
+  attribute->matcher->value = "xyzzxy";
+  EXPECT_THAT(parsed.result().matches(oldTarget).matched, testing::IsFalse());
+  EXPECT_THAT(parsed.result().matches(newTarget).matched, testing::IsTrue());
+  EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsFalse());
+
+  // Re-preparing updates the cached table so subsequent matches do not rebuild it.
+  attribute->matcher->prepare();
+  const std::size_t afterReprepare = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_THAT(parsed.result().matches(newTarget).matched, testing::IsTrue());
+  EXPECT_THAT(parsed.result().matches(oldTarget).matched, testing::IsFalse());
+  EXPECT_EQ(css::details::SubstringPrefixTableBuildsForTesting(), afterReprepare);
+
+  // Toggling `caseInsensitive` directly without calling `prepare()` also falls back safely.
+  attribute->matcher->caseInsensitive = true;
+  EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsTrue());
 }
 
 }  // namespace donner::css::parser
