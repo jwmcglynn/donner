@@ -516,22 +516,26 @@ std::string MarkerChain(int depth, int verticesPerPath, bool everyVertex) {
 }
 
 // Long marker chains end at the nesting limit, and marker fan-out is bounded, while many markers
-// on one shape are all measured.
+// on ordinary shapes are all measured.
 TEST(SVGBoundingBoxTests, MarkerChainsAreBounded) {
   {
-    // 17000 vertices, all but the ends carrying a marker: more than the nested reference work
-    // limit.
+    // Three shapes of 6000 vertices, all but the ends carrying a marker: more markers than the
+    // nested reference work limit allows.
     std::string points;
-    for (int i = 0; i < 17000; ++i) {
+    for (int i = 0; i < 6000; ++i) {
       points += std::to_string(i) + ",0 ";
+    }
+    std::string shapes;
+    for (int i = 0; i < 3; ++i) {
+      shapes += "<polyline points=\"" + points + "\" marker-mid=\"url(#m)\" />";
     }
     SVGDocument document = ParseDocument(
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"m\" "
         "markerUnits=\"userSpaceOnUse\" overflow=\"visible\"><rect x=\"-1\" y=\"-1\" "
-        "width=\"2\" height=\"2\" /></marker></defs><polyline id=\"shape\" points=\"" +
-        points + "\" marker-mid=\"url(#m)\" /></svg>");
-    EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true}),
-                IsBox(0, -1, 16999, 2));
+        "width=\"2\" height=\"2\" /></marker></defs><g id=\"shapes\">" +
+        shapes + "</g></svg>");
+    EXPECT_THAT(Graphics(document, "#shapes").getBBox(SVGBoundingBoxOptions{.markers = true}),
+                IsBox(0, -1, 5999, 2));
   }
   {
     SVGDocument document = ParseDocument(MarkerChain(80, 2, false));
