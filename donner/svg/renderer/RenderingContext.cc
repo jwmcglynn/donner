@@ -2093,7 +2093,8 @@ Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
   std::optional<size_t> bestRank;
 
   for (Entity cur = registry.get<donner::components::TreeComponent>(switchEntity).firstChild();
-       cur != entt::null; cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
+       cur != entt::null;
+       cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
     const SwitchChildScore score = ScoreSwitchChild(registry, cur, context);
     if (!score.eligible) {
       continue;

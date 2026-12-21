@@ -35,10 +35,9 @@ MATCHER_P4(IsBox, x, y, width, height,
            "is the box {" + testing::PrintToString(x) + ", " + testing::PrintToString(y) + ", " +
                testing::PrintToString(width) + ", " + testing::PrintToString(height) + "}") {
   constexpr double kTolerance = 1e-6;
-  const bool matches = std::abs(arg.topLeft.x - x) < kTolerance &&
-                       std::abs(arg.topLeft.y - y) < kTolerance &&
-                       std::abs(arg.width() - width) < kTolerance &&
-                       std::abs(arg.height() - height) < kTolerance;
+  const bool matches =
+      std::abs(arg.topLeft.x - x) < kTolerance && std::abs(arg.topLeft.y - y) < kTolerance &&
+      std::abs(arg.width() - width) < kTolerance && std::abs(arg.height() - height) < kTolerance;
   if (!matches) {
     *result_listener << "which is {" << arg.topLeft.x << ", " << arg.topLeft.y << ", "
                      << arg.width() << ", " << arg.height() << "}";
@@ -495,8 +494,7 @@ std::string MarkerChain(int depth, int verticesPerPath, bool everyVertex) {
 TEST(SVGBoundingBoxTests, MarkerChainsAreBounded) {
   {
     SVGDocument document = ParseDocument(MarkerChain(80, 2, false));
-    const Box2d box =
-        Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true});
+    const Box2d box = Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.markers = true});
     EXPECT_FALSE(box.isEmpty());
   }
   {

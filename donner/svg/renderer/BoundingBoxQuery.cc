@@ -511,9 +511,8 @@ private:
           style(childHandle).visibility.get().value() != Visibility::Visible) {
         continue;
       }
-      Unite(region.bounds,
-            measure(childHandle, childTransform(childHandle, targetFromClipContent),
-                    contentOptions));
+      Unite(region.bounds, measure(childHandle, childTransform(childHandle, targetFromClipContent),
+                                   contentOptions));
     }
     endReference(clipPathElement.entity());
     return region;
@@ -544,14 +543,14 @@ private:
       if (!reference) {
         continue;
       }
-      Unite(box, measureMarker(element, data, *reference,
-                               resolvedMarker && resolvedMarker->has_value()
-                                   ? (*resolvedMarker)->animatedLengths
-                                   : std::nullopt,
-                               vertices[i],
-                               isStart ? MarkerOrient::MarkerType::Start
-                                       : MarkerOrient::MarkerType::Default,
-                               targetFromElement, options));
+      Unite(box,
+            measureMarker(
+                element, data, *reference,
+                resolvedMarker && resolvedMarker->has_value() ? (*resolvedMarker)->animatedLengths
+                                                              : std::nullopt,
+                vertices[i],
+                isStart ? MarkerOrient::MarkerType::Start : MarkerOrient::MarkerType::Default,
+                targetFromElement, options));
     }
     return box;
   }
@@ -572,11 +571,11 @@ private:
     // Marker percentages use the referencing shape's viewport.
     const Box2d percentViewport = layout_.getViewBox(data);
     const Vector2d dimensions =
-        lengths ? Vector2d(lengths->width, lengths->height)
-                : Vector2d(marker.markerWidth.toPixels(percentViewport, FontMetrics(),
-                                                       Lengthd::Extent::X),
-                           marker.markerHeight.toPixels(percentViewport, FontMetrics(),
-                                                        Lengthd::Extent::Y));
+        lengths
+            ? Vector2d(lengths->width, lengths->height)
+            : Vector2d(
+                  marker.markerWidth.toPixels(percentViewport, FontMetrics(), Lengthd::Extent::X),
+                  marker.markerHeight.toPixels(percentViewport, FontMetrics(), Lengthd::Extent::Y));
     if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
       return std::nullopt;
     }
@@ -589,11 +588,10 @@ private:
     }
     const Box2d referenceViewport = viewBox.value_or(percentViewport);
     const Vector2d referencePoint =
-        lengths ? Vector2d(lengths->refX, lengths->refY)
-                : Vector2d(marker.refX.toPixels(referenceViewport, FontMetrics(),
-                                                Lengthd::Extent::X),
-                           marker.refY.toPixels(referenceViewport, FontMetrics(),
-                                                Lengthd::Extent::Y));
+        lengths
+            ? Vector2d(lengths->refX, lengths->refY)
+            : Vector2d(marker.refX.toPixels(referenceViewport, FontMetrics(), Lengthd::Extent::X),
+                       marker.refY.toPixels(referenceViewport, FontMetrics(), Lengthd::Extent::Y));
     const double markerScale =
         marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
     const Transform2d markerUnitsFromViewBox =
@@ -638,8 +636,8 @@ private:
                                          const Transform2d& targetFromElement,
                                          const BoundingBoxOptions& options) {
     const ElementType type = TypeOf(data);
-    if (type != ElementType::Text && type != ElementType::TSpan &&
-        type != ElementType::TextPath && type != ElementType::A) {
+    if (type != ElementType::Text && type != ElementType::TSpan && type != ElementType::TextPath &&
+        type != ElementType::A) {
       return std::nullopt;
     }
     auto* textEngine = registry_.ctx().find<TextEngine>();
@@ -655,7 +653,8 @@ private:
     EntityHandle rootOccurrence = element;
     Transform2d rootFromElement;
     while (LightElement(rootOccurrence).entity() != textRoot) {
-      rootFromElement = rootFromElement * layout_.getEntityContentFromParentTransform(rootOccurrence);
+      rootFromElement =
+          rootFromElement * layout_.getEntityContentFromParentTransform(rootOccurrence);
       const Entity parent = rootOccurrence.get<TreeComponent>().parent();
       if (parent == entt::null) {
         return OptionalBox();
