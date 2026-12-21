@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <optional>
 #include <string_view>
 #include <vector>
@@ -81,7 +82,7 @@ TEST(SVGQuerySelector, DocumentQuerySelectorAllSearchesDescendantsOfTheRootLikeQ
   SVGDocument document = ParseSVG(kTree);
 
   EXPECT_THAT(QueriedId(document.querySelector("svg")), Eq(std::nullopt));
-  EXPECT_THAT(document.querySelectorAll("svg"), IsEmpty());
+  EXPECT_THAT(Ids(document.querySelectorAll("svg")), IsEmpty());
   EXPECT_THAT(Ids(document.querySelectorAll("svg > *")), ElementsAre("outer", "d", "defs"));
 }
 
@@ -108,7 +109,7 @@ TEST(SVGQuerySelector, ScopePseudoClassRefersToTheQueriedElement) {
   EXPECT_THAT(Ids(outer.querySelectorAll(":scope > *")), ElementsAre("a", "inner"));
   EXPECT_THAT(Ids(outer.querySelectorAll(":scope .shape")), ElementsAre("a", "b", "c"));
   EXPECT_THAT(Ids(inner.querySelectorAll(":scope > rect")), ElementsAre("b"));
-  EXPECT_THAT(outer.querySelectorAll(":scope"), IsEmpty());
+  EXPECT_THAT(Ids(outer.querySelectorAll(":scope")), IsEmpty());
 }
 
 TEST(SVGQuerySelector, NoMatchAndInvalidSelectorsReturnEmptyResults) {
@@ -116,15 +117,15 @@ TEST(SVGQuerySelector, NoMatchAndInvalidSelectorsReturnEmptyResults) {
   SVGElement outer = document.querySelector("#outer").value();
   SVGElement b = document.querySelector("#b").value();
 
-  EXPECT_THAT(document.querySelectorAll("ellipse"), IsEmpty());
-  EXPECT_THAT(outer.querySelectorAll("#d"), IsEmpty());
+  EXPECT_THAT(Ids(document.querySelectorAll("ellipse")), IsEmpty());
+  EXPECT_THAT(Ids(outer.querySelectorAll("#d")), IsEmpty());
   EXPECT_FALSE(b.matches("circle"));
   EXPECT_THAT(QueriedId(b.closest("ellipse")), Eq(std::nullopt));
 
   for (std::string_view invalid : {"[", "", "rect >", "#"}) {
     SCOPED_TRACE(testing::Message() << "selector: '" << invalid << "'");
-    EXPECT_THAT(document.querySelectorAll(invalid), IsEmpty());
-    EXPECT_THAT(outer.querySelectorAll(invalid), IsEmpty());
+    EXPECT_THAT(Ids(document.querySelectorAll(invalid)), IsEmpty());
+    EXPECT_THAT(Ids(outer.querySelectorAll(invalid)), IsEmpty());
     EXPECT_FALSE(b.matches(invalid));
     EXPECT_THAT(QueriedId(b.closest(invalid)), Eq(std::nullopt));
   }
@@ -190,7 +191,7 @@ TEST(SVGQuerySelector, LightTreeQueriesDoNotMatchUseShadowContent) {
     EXPECT_THAT(Ids(document.querySelectorAll("g")), ElementsAre("template"));
     EXPECT_THAT(Ids(document.querySelectorAll("use *")), ElementsAre("label"));
     EXPECT_THAT(Ids(host.querySelectorAll("*")), ElementsAre("label"));
-    EXPECT_THAT(document.querySelectorAll("use rect"), IsEmpty());
+    EXPECT_THAT(Ids(document.querySelectorAll("use rect")), IsEmpty());
 
     const std::optional<SVGElement> byId = document.getElementById("shape");
     ASSERT_THAT(QueriedId(byId), Optional(Eq("shape")));
@@ -264,14 +265,14 @@ TEST(SVGQuerySelector, QuerySelectorAllSharesOneTraversalBudget) {
   ASSERT_THAT(maybeSelector, NoParseError());
 
   css::SelectorTraversalBudget budget(1);
-  EXPECT_THAT(details::QuerySelectorAllSearch(maybeSelector.result(),
-                                              document.svgElement().entityHandle(), budget),
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(),
+                                                  document.svgElement().entityHandle(), budget)),
               IsEmpty());
   EXPECT_TRUE(budget.rejected());
 
   css::SelectorTraversalBudget enough(1024);
-  EXPECT_THAT(details::QuerySelectorAllSearch(maybeSelector.result(),
-                                              document.svgElement().entityHandle(), enough),
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(),
+                                                  document.svgElement().entityHandle(), enough)),
               testing::SizeIs(2));
   EXPECT_FALSE(enough.rejected());
 }
@@ -295,7 +296,8 @@ TEST(SVGQuerySelector, QuerySelectorAllDropsMatchesFoundBeforeTheBudgetRunsOut) 
 
   // ...but not to finish the search, so the partial list is not returned.
   css::SelectorTraversalBudget allBudget(kBudget);
-  EXPECT_THAT(details::QuerySelectorAllSearch(maybeSelector.result(), root, allBudget), IsEmpty());
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(), root, allBudget)),
+              IsEmpty());
   EXPECT_TRUE(allBudget.rejected());
 }
 
