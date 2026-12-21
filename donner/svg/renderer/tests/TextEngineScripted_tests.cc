@@ -647,7 +647,7 @@ TEST(TextEngineScriptedTest, CachedGeometryBuildsCharacterGlyphAndBoundsData) {
   EXPECT_THAT(engine.computedObjectBoundingBox(rootHandle).height(), Gt(0.0));
   EXPECT_THAT(engine.getComputedTextLength(rootHandle), Gt(0.0));
   EXPECT_THAT(engine.getSubStringLength(rootHandle, 0, 1), ::testing::Optional(Gt(0.0)));
-  EXPECT_EQ(engine.getStartPositionOfChar(rootHandle, 3), Vector2d());
+  EXPECT_EQ(engine.getStartPositionOfChar(rootHandle, 3), std::nullopt);
   EXPECT_NE(engine.getRotationOfChar(rootHandle, 0), 0.0);
   EXPECT_THAT(engine.getExtentOfChar(rootHandle, 0).value().width(), Gt(0.0));
   EXPECT_EQ(
@@ -3861,10 +3861,11 @@ TEST(TextEngineScriptedTest, GeometryCacheFallsBackToBitmapGlyphExtents) {
   // End position advances by the scripted (10, 12) glyph advance.
   EXPECT_EQ(engine.getEndPositionOfChar(rootHandle, 0), Vector2d(10.0, 12.0));
 
-  // Out-of-range character queries return empty values.
-  EXPECT_EQ(engine.getEndPositionOfChar(rootHandle, 9), Vector2d());
-  EXPECT_EQ(engine.getExtentOfChar(rootHandle, 9), Box2d());
-  EXPECT_DOUBLE_EQ(engine.getRotationOfChar(rootHandle, 9).value(), 0.0);
+  // Out-of-range character queries report no value.
+  EXPECT_EQ(engine.getEndPositionOfChar(rootHandle, 9), std::nullopt);
+  EXPECT_EQ(engine.getExtentOfChar(rootHandle, 9), std::nullopt);
+  EXPECT_EQ(engine.getRotationOfChar(rootHandle, 9), std::nullopt);
+  EXPECT_EQ(engine.getSubStringLength(rootHandle, 9, 1), std::nullopt);
 }
 
 TEST(TextEngineScriptedTest, BitmapGeometryRotatesAboutItsNonzeroGlyphOrigin) {

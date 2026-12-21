@@ -10847,8 +10847,13 @@ std::optional<double> TextEngine::getSubStringLength(EntityHandle handle, std::s
                                                      std::size_t nchars) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
+  if (charnum >= characters.size()) {
+    return std::nullopt;
+  }
+  // A range past the last character is clamped; computing charnum + nchars could overflow.
+  const size_t end = charnum + std::min(nchars, characters.size() - charnum);
   double total = 0.0;
-  for (size_t i = charnum; i < characters.size() && i < charnum + nchars; ++i) {
+  for (size_t i = charnum; i < end; ++i) {
     total += characters[i]->advance;
   }
   return total;
@@ -10859,7 +10864,7 @@ std::optional<Vector2d> TextEngine::getStartPositionOfChar(EntityHandle handle,
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
-    return Vector2d();
+    return std::nullopt;
   }
   return characters[charnum]->startPosition;
 }
@@ -10869,7 +10874,7 @@ std::optional<Vector2d> TextEngine::getEndPositionOfChar(EntityHandle handle,
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
-    return Vector2d();
+    return std::nullopt;
   }
   return characters[charnum]->endPosition;
 }
@@ -10878,7 +10883,7 @@ std::optional<Box2d> TextEngine::getExtentOfChar(EntityHandle handle, std::size_
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
-    return Box2d();
+    return std::nullopt;
   }
   return characters[charnum]->extent;
 }
@@ -10888,7 +10893,7 @@ std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   const auto characters = filteredCharacters(registry_, handle, cache);
   if (charnum >= characters.size()) {
-    return 0.0;
+    return std::nullopt;
   }
   return characters[charnum]->rotation;
 }

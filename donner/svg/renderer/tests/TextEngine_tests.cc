@@ -921,13 +921,14 @@ TEST(TextEngineTest, CachedGeometryApisFilterToRequestedSubtree) {
   EXPECT_DOUBLE_EQ(engine.getComputedTextLength(rootHandle), 11.0);
   EXPECT_DOUBLE_EQ(engine.getSubStringLength(rootHandle, 1, 99).value(), 6.0);
   EXPECT_EQ(engine.getStartPositionOfChar(childHandle, 0), Vector2d(10.0, 0.0));
-  EXPECT_EQ(engine.getStartPositionOfChar(childHandle, 1), Vector2d());
+  EXPECT_EQ(engine.getStartPositionOfChar(childHandle, 1), std::nullopt);
   EXPECT_EQ(engine.getEndPositionOfChar(childHandle, 0), Vector2d(16.0, 0.0));
-  EXPECT_EQ(engine.getEndPositionOfChar(childHandle, 1), Vector2d());
+  EXPECT_EQ(engine.getEndPositionOfChar(childHandle, 1), std::nullopt);
   EXPECT_EQ(engine.getExtentOfChar(childHandle, 0), Box2d::FromXYWH(10.0, 0.0, 6.0, 5.0));
-  EXPECT_EQ(engine.getExtentOfChar(childHandle, 1), Box2d());
+  EXPECT_EQ(engine.getExtentOfChar(childHandle, 1), std::nullopt);
   EXPECT_DOUBLE_EQ(engine.getRotationOfChar(childHandle, 0).value(), 15.0);
-  EXPECT_DOUBLE_EQ(engine.getRotationOfChar(childHandle, 1).value(), 0.0);
+  EXPECT_EQ(engine.getRotationOfChar(childHandle, 1), std::nullopt);
+  EXPECT_EQ(engine.getSubStringLength(childHandle, 1, 1), std::nullopt);
   EXPECT_EQ(engine.getCharNumAtPosition(rootHandle, Vector2d(12.0, 2.0)), 1);
   EXPECT_EQ(engine.getCharNumAtPosition(rootHandle, Vector2d(90.0, 2.0)), -1);
   EXPECT_EQ(engine.computedObjectBoundingBox(rootHandle), Box2d::FromXYWH(0.0, -10.0, 16.0, 20.0));
