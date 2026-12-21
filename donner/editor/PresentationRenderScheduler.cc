@@ -34,6 +34,16 @@ bool SelectedRenderNeedsSelectionHint(const PresentationRenderScheduleInput& inp
          (rasterChanged || input.renderTreeInvalidated);
 }
 
+/// Whether the active drag may ask for its own layer capture this frame. A capture the compositor
+/// already refused for this gesture and version is skipped only while rendered drag frames still
+/// carry each changed pose.
+bool MayRequestActiveDragLayerCapture(const PresentationRenderScheduleInput& input,
+                                      bool deferIdentityActiveDragCapture) {
+  const bool layerCaptureRefused =
+      input.activeDragLayerUnavailable && input.requiresRenderedActiveDragPresentation;
+  return !deferIdentityActiveDragCapture && !layerCaptureRefused;
+}
+
 }  // namespace
 
 void PresentationRenderScheduler::reset() {
@@ -56,11 +66,7 @@ PresentationRenderScheduleDecision PresentationRenderScheduler::evaluate(
       input.activeDragPreview->documentFromCachedDocument.isIdentity() &&
       NearEquals(input.activeDragPreview->translation.x, 0.0) &&
       NearEquals(input.activeDragPreview->translation.y, 0.0);
-  // INVARIANT: Skip a capture the compositor already refused for this gesture and version only
-  // when each changed drag pose still requests rendered pixels below.
-  const bool layerCaptureRefused =
-      input.activeDragLayerUnavailable && input.requiresRenderedActiveDragPresentation;
-  if (!deferIdentityActiveDragCapture && !layerCaptureRefused) {
+  if (MayRequestActiveDragLayerCapture(input, deferIdentityActiveDragCapture)) {
     decision.needsCompositedLayerCapture = presentation.needsCompositedLayerCapture(
         input.activeDragPreview, input.currentVersion, input.currentCanvasSize,
         input.dragTranslationRecaptureDistanceDoc);
