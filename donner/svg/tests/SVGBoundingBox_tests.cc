@@ -657,6 +657,37 @@ TEST(SVGBoundingBoxTests, ClipPathElementsApplyTheirOwnClipPath) {
   EXPECT_THAT(Graphics(document, "#unresolved").getBBox(clipped), IsBox(0, 0, 40, 40));
 }
 
+// Deeper in a chain of `clipPath` elements' own clips, a `userSpaceOnUse` clip follows the
+// `clipPath` it is set on, and an `objectBoundingBox` clip, which has no box of its own, stays in
+// the space the outermost `clipPath` is applied in, as when rendering. A clip child whose own
+// `clip-path` points back to the active `clipPath` keeps its geometry, as when rendering.
+TEST(SVGBoundingBoxTests, ClipPathElementClipsDeeperInTheChain) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <clipPath id="last" clipPathUnits="objectBoundingBox">
+          <rect width="30" height="10" />
+        </clipPath>
+        <clipPath id="middle" clip-path="url(#last)"><rect width="50" height="50" /></clipPath>
+        <clipPath id="first" transform="translate(20 0)" clip-path="url(#middle)">
+          <rect width="100" height="100" />
+        </clipPath>
+        <clipPath id="backReference">
+          <rect width="25" height="25" clip-path="url(#backReference)" />
+        </clipPath>
+      </defs>
+      <rect id="chained" width="200" height="200" clip-path="url(#first)" />
+      <rect id="backReferenced" width="200" height="200" clip-path="url(#backReference)" />
+    </svg>
+  )svg");
+
+  const SVGBoundingBoxOptions clipped{.clipped = true};
+  // first spans (20, 0) to (120, 100) and middle (20, 0) to (70, 50); last stays at (0, 0) to
+  // (30, 10) instead of moving with first's transform.
+  EXPECT_THAT(Graphics(document, "#chained").getBBox(clipped), IsBox(20, 0, 10, 10));
+  EXPECT_THAT(Graphics(document, "#backReferenced").getBBox(clipped), IsBox(0, 0, 25, 25));
+}
+
 TEST(SVGBoundingBoxTests, ClipPathElementChainsAreBounded) {
   std::string clips;
   for (int i = 0; i < 80; ++i) {

@@ -545,7 +545,11 @@ private:
     if (!clipPathElement) {
       return ClipRegion{};
     }
-    // A cycle or an over-deep chain fails closed: the region is empty.
+    // A reference back into the active chain is ignored, as when rendering; an over-deep chain
+    // fails closed: the region is empty.
+    if (activeResources_.contains(clipPathElement->entity())) {
+      return ClipRegion{};
+    }
     if (!beginReference(clipPathElement->entity())) {
       return ClipRegion{.applies = true};
     }
@@ -562,7 +566,8 @@ private:
       targetFromClipRoot = Transform2d::Scale(objectBox->size()) *
                            Transform2d::Translate(objectBox->topLeft) * targetFromUser;
     }
-    const ClipRegion region = clipPathContentRegion(*clipPathElement, targetFromClipRoot);
+    const ClipRegion region =
+        clipPathContentRegion(*clipPathElement, targetFromClipRoot, targetFromClipRoot);
     endReference(clipPathElement->entity());
     return region;
   }
@@ -582,14 +587,17 @@ private:
    * the `clipPath` element's own `clip-path`.
    *
    * @param clipPathElement The `clipPath` element.
-   * @param targetFromClipRoot Maps the space the `clipPath` is applied in (the referencing user
-   *   space, after the object bounding box mapping for `objectBoundingBox` units) into the target.
+   * @param targetFromReference Maps the space this `clipPath` is placed in into the target.
+   * @param targetFromClipRoot Maps the space the outermost `clipPath` of the chain is applied in
+   *   (the referencing user space, after the object bounding box mapping for `objectBoundingBox`
+   *   units) into the target.
    */
   ClipRegion clipPathContentRegion(EntityHandle clipPathElement,
+                                   const Transform2d& targetFromReference,
                                    const Transform2d& targetFromClipRoot) {
     // `clipPath` content does not inherit the `clipPath`'s ancestors' transforms, only its own.
     const Transform2d targetFromClipContent =
-        layout_.getEntityFromWorldTransform(clipPathElement) * targetFromClipRoot;
+        layout_.getEntityFromWorldTransform(clipPathElement) * targetFromReference;
     ClipRegion region{.applies = true};
     const BoundingBoxOptions contentOptions{.clipped = true};
     for (Entity child = clipPathElement.get<TreeComponent>().firstChild(); child != entt::null;
@@ -614,8 +622,8 @@ private:
    * The region of the `clip-path` set on a `clipPath` element itself, placed as the renderer places
    * it: a basic shape or a `userSpaceOnUse` reference in the `clipPath`'s content coordinates, and
    * an `objectBoundingBox` reference, which has no box of its own to use, in the space the
-   * `clipPath` is applied in. A reference back into the active chain is ignored, as when rendering;
-   * an over-deep chain fails closed.
+   * outermost `clipPath` of the chain is applied in. A reference back into the active chain is
+   * ignored, as when rendering; an over-deep chain fails closed.
    */
   ClipRegion ownClipRegion(EntityHandle clipPathElement, const Transform2d& targetFromClipContent,
                            const Transform2d& targetFromClipRoot) {
@@ -638,7 +646,8 @@ private:
         nested->get<ClipPathComponent>().clipPathUnits.value_or(ClipPathUnits::Default) ==
         ClipPathUnits::ObjectBoundingBox;
     const ClipRegion region = clipPathContentRegion(
-        *nested, objectBoundingBoxUnits ? targetFromClipRoot : targetFromClipContent);
+        *nested, objectBoundingBoxUnits ? targetFromClipRoot : targetFromClipContent,
+        targetFromClipRoot);
     endReference(nested->entity());
     return region;
   }
