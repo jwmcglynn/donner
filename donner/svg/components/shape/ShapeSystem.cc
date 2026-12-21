@@ -839,7 +839,9 @@ public:
       failed_ = true;
       return false;
     }
-    if (IsDisplayNone(child, warningSink_)) {
+    const EntityHandle light = LightElement(child);
+    const bool isRoot = child.entity() == root_.entity();
+    if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
       return false;
     }
 
@@ -853,7 +855,7 @@ public:
       return false;
     }
     // Children that are never rendered on their own, such as foreignObject content, add nothing.
-    return !RendersWithoutChildren(LightElement(child).try_get<RenderingBehaviorComponent>());
+    return !RendersWithoutChildren(light.try_get<RenderingBehaviorComponent>());
   }
 
   std::optional<Box2d> result() const { return failed_ ? std::nullopt : bounds_; }
@@ -949,6 +951,52 @@ private:
       return EntityHandle(*child.registry(), shadow->lightEntity);
     }
     return child;
+  }
+
+  /// Whether \p handle is an instantiated shadow-only root (such as a `<use>` copy of `<symbol>`).
+  static bool IsShadowOnlyInstanceRoot(EntityHandle handle, EntityHandle light) {
+    if (handle.all_of<ShadowTreeRootComponent>()) {
+      return true;
+    }
+    const auto* type = light.try_get<ElementTypeComponent>();
+    return handle.entity() == ExternalUseInstanceRoot(*handle.registry()) && type &&
+           type->type() == ElementType::Symbol;
+  }
+
+  /// Whether @p type is an SVG container whose direct bounds query traverses its rendered children
+  /// even though it is not rendered on its own as a descendant of an ancestor container.
+  static bool IsNonrenderedContainerType(ElementType type) {
+    switch (type) {
+      case ElementType::ClipPath:
+      case ElementType::Defs:
+      case ElementType::Marker:
+      case ElementType::Mask:
+      case ElementType::Pattern:
+      case ElementType::Symbol: return true;
+      default: return false;
+    }
+  }
+
+  /// Per SVG 2 section 7.12, never-rendered elements and their subtrees do not contribute to an
+  /// ancestor's bounding box, while container elements still bound their own children when queried
+  /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
+  static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
+    const auto* type = light.try_get<ElementTypeComponent>();
+    if (type && (type->type() == ElementType::Unknown || IsFilterElementFamily(type->type()))) {
+      return true;
+    }
+    if (isRoot && type && IsNonrenderedContainerType(type->type())) {
+      return false;
+    }
+    const auto* behavior = light.try_get<RenderingBehaviorComponent>();
+    if (!behavior) {
+      return false;
+    }
+    if (behavior->behavior == RenderingBehavior::Nonrenderable) {
+      return true;
+    }
+    return behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+           !IsShadowOnlyInstanceRoot(child, light);
   }
 
   void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {

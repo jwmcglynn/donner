@@ -1632,6 +1632,26 @@ public:
 #endif
   }
 
+  /// Whether @p entity renders in the current tree and may contribute to subtree context bounds.
+  bool isRenderedForSubtreeBounds(Entity entity, EntityHandle dataHandle) const {
+    if (!HasRenderableType(dataHandle) ||
+        IsFilterElementFamily(dataHandle.get<ElementTypeComponent>().type())) {
+      return false;
+    }
+    if (const auto* behavior = dataHandle.try_get<RenderingBehaviorComponent>()) {
+      if (behavior->behavior == RenderingBehavior::Nonrenderable && !ignoreNonrenderable_) {
+        return false;
+      }
+      if (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+          !IsInstanceRoot(registry_, entity)) {
+        return false;
+      }
+    }
+    const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
+    return !style || !style->properties() ||
+           style->properties()->display.get().value() != Display::None;
+  }
+
   /**
    * Bounds of @p entity's own geometry plus its descendants, in the coordinate space established
    * by @p entity (i.e. the space its children live in). See \ref computeSubtreeContextBounds.
@@ -1654,6 +1674,9 @@ public:
       const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
       const EntityHandle dataHandle(
           registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
+      if (!isRenderedForSubtreeBounds(entity, dataHandle)) {
+        return std::nullopt;
+      }
       if (const auto* path = ShapeSystem::geometryHandle(EntityHandle(registry_, entity))
                                  .try_get<ComputedPathComponent>();
           path && !path->spline.empty()) {
