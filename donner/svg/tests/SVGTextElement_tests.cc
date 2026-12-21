@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -828,6 +830,131 @@ TEST(SVGTextElementPublicApiTests, TspanApisFilterToOwnSubtree) {
   EXPECT_EQ(span.getExtentOfChar(0), root.getExtentOfChar(1));
   EXPECT_DOUBLE_EQ(span.getRotationOfChar(0).value(), 30.0);
   EXPECT_EQ(span.getStartPositionOfChar(0), root.getStartPositionOfChar(1));
+}
+
+// An index at or past getNumberOfChars() is the spec's IndexSizeError, reported as std::nullopt.
+TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 120 40">
+      <text id="root" x="10" y="20" font-size="12px">AB<tspan id="span" rotate="30">CD</tspan></text>
+      <text id="empty" x="10" y="30"></text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
+  auto empty = doc.querySelector("#empty")->cast<SVGTextElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 4);
+  ASSERT_EQ(span.getNumberOfChars(), 2);
+  ASSERT_EQ(empty.getNumberOfChars(), 0);
+
+  constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
+  for (const std::size_t index : {std::size_t{4}, std::size_t{5}, kHuge}) {
+    SCOPED_TRACE(testing::Message() << "root index " << index);
+    EXPECT_THAT(root.getStartPositionOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getEndPositionOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getExtentOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getRotationOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getSubStringLength(index, 0), Eq(std::nullopt));
+    EXPECT_THAT(root.getSubStringLength(index, 1), Eq(std::nullopt));
+  }
+
+  // Indices on a tspan count from its own first character, so its range ends before the root's.
+  EXPECT_THAT(root.getStartPositionOfChar(3), Ne(std::nullopt));
+  EXPECT_THAT(span.getStartPositionOfChar(1), Optional(Eq(root.getStartPositionOfChar(3))));
+  EXPECT_THAT(span.getRotationOfChar(1), Optional(testing::DoubleEq(30.0)));
+  EXPECT_THAT(span.getStartPositionOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getEndPositionOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getExtentOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getRotationOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getSubStringLength(2, 1), Eq(std::nullopt));
+
+  // An element without addressable characters has no valid index, not even 0.
+  EXPECT_THAT(empty.getStartPositionOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getEndPositionOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getExtentOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getRotationOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getSubStringLength(0, 0), Eq(std::nullopt));
+}
+
+// getSubStringLength clamps a range that runs past the last character instead of failing.
+TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 120 40">
+      <text id="root" x="10" y="20" font-size="12px">ABCD</text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 4);
+  const double total = root.getComputedTextLength();
+  ASSERT_THAT(total, testing::Gt(0.0));
+  const std::optional<double> last = root.getSubStringLength(3, 1);
+  ASSERT_THAT(last, Optional(testing::Gt(0.0)));
+
+  constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
+  EXPECT_THAT(root.getSubStringLength(0, kHuge), Optional(testing::DoubleNear(total, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, 2), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, kHuge), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, kHuge - 2), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, 0), Optional(testing::DoubleEq(0.0)));
+}
+
+// DOM text methods index UTF-16 code units: a supplementary code point is two characters and a
+// combining mark is its own character. Units that belong to one typographic character report its
+// geometry, and only the first of them carries its advance.
+TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Root units: a=0, U+1F600=1,2, e=3, U+0301=4; tspan units: U+1F600=5,6, b=7.
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 200 40">
+      <text id="root" x="10" y="20" font-size="12px">a&#x1F600;e&#x301;<tspan id="span">&#x1F600;b</tspan></text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 8);
+  ASSERT_EQ(span.getNumberOfChars(), 3);
+
+  const auto expectSameTypographicCharacter = [&root](std::size_t first, std::size_t alias) {
+    SCOPED_TRACE(testing::Message() << "units " << first << " and " << alias);
+    ASSERT_THAT(root.getStartPositionOfChar(first), Ne(std::nullopt));
+    EXPECT_THAT(root.getStartPositionOfChar(alias), Eq(root.getStartPositionOfChar(first)));
+    EXPECT_THAT(root.getEndPositionOfChar(alias), Eq(root.getEndPositionOfChar(first)));
+    EXPECT_THAT(root.getExtentOfChar(alias), Eq(root.getExtentOfChar(first)));
+    EXPECT_THAT(root.getRotationOfChar(alias), Eq(root.getRotationOfChar(first)));
+    EXPECT_THAT(root.getSubStringLength(alias, 1), Optional(testing::DoubleEq(0.0)));
+    EXPECT_THAT(root.getSubStringLength(first, 2),
+                Optional(testing::DoubleEq(root.getSubStringLength(first, 1).value())));
+  };
+  expectSameTypographicCharacter(1, 2);  // Surrogate pair.
+  expectSameTypographicCharacter(3, 4);  // Base letter and combining acute.
+  expectSameTypographicCharacter(5, 6);  // Surrogate pair inside the tspan.
+
+  // The unit after each sequence starts a new typographic character.
+  EXPECT_THAT(root.getStartPositionOfChar(3), Ne(root.getStartPositionOfChar(1)));
+  EXPECT_THAT(root.getStartPositionOfChar(5), Ne(root.getStartPositionOfChar(3)));
+  EXPECT_THAT(root.getStartPositionOfChar(7), Ne(root.getStartPositionOfChar(5)));
+
+  // The tspan's indices are the root's, shifted to the tspan's first unit.
+  for (std::size_t index = 0; index < 3; ++index) {
+    SCOPED_TRACE(testing::Message() << "span index " << index);
+    EXPECT_THAT(span.getStartPositionOfChar(index), Eq(root.getStartPositionOfChar(index + 5)));
+    EXPECT_THAT(span.getEndPositionOfChar(index), Eq(root.getEndPositionOfChar(index + 5)));
+    EXPECT_THAT(span.getExtentOfChar(index), Eq(root.getExtentOfChar(index + 5)));
+  }
+  EXPECT_THAT(span.getSubStringLength(0, 3),
+              Optional(testing::DoubleNear(root.getSubStringLength(5, 3).value(), 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(0, 8),
+              Optional(testing::DoubleNear(root.getComputedTextLength(), 1e-9)));
+  EXPECT_THAT(span.getStartPositionOfChar(3), Eq(std::nullopt));
+  EXPECT_THAT(root.getStartPositionOfChar(8), Eq(std::nullopt));
 }
 
 // ── Cache invalidation tests ────────────────────────────────────────────────
