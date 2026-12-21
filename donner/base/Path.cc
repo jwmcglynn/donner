@@ -1398,21 +1398,14 @@ PathHitResult HitTestPathStroke(std::span<const Path::Command> commands,
 
 }  // namespace
 
-bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
-  constexpr double kIsInsideTolerance = 0.1;
-  return isInside(point, fillRule, kIsInsideTolerance);
-}
+namespace {
 
-bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const {
-  if (!std::isfinite(boundaryTolerance) || boundaryTolerance < 0.0) {
-    return false;
-  }
-  // Flattening to the boundary tolerance keeps the winding exact for every point that is not a
-  // boundary hit; the fixed tolerance stays the ceiling so a coarse boundary does not coarsen it.
-  const double windingTolerance =
-      boundaryTolerance > 0.0 ? std::min(kHitTestTolerance, boundaryTolerance) : kHitTestTolerance;
+bool IsInsideWithTolerances(std::span<const Path::Command> commands,
+                            std::span<const Vector2d> points, const Vector2d& point,
+                            FillRule fillRule, double boundaryTolerance,
+                            double windingTolerance) {
   const InsidePathResult result =
-      AccumulateInsidePath(commands_, points_, point, boundaryTolerance, windingTolerance);
+      AccumulateInsidePath(commands, points, point, boundaryTolerance, windingTolerance);
   if (!result.valid) {
     return false;
   }
@@ -1424,6 +1417,26 @@ bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTol
     case FillRule::EvenOdd: return (result.windingNumber % 2) != 0;
   }
   UTILS_UNREACHABLE();  // LCOV_EXCL_LINE
+}
+
+}  // namespace
+
+bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
+  constexpr double kIsInsideTolerance = 0.1;
+  return IsInsideWithTolerances(commands_, points_, point, fillRule, kIsInsideTolerance,
+                                kHitTestTolerance);
+}
+
+bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const {
+  if (!std::isfinite(boundaryTolerance) || boundaryTolerance < 0.0) {
+    return false;
+  }
+  // A point farther than the boundary tolerance from a curve is on the same side of any chord
+  // within that tolerance, so flattening to it keeps the winding exact for every point that is not
+  // a boundary hit, and the flatness target scales with the tolerance the caller chose.
+  const double windingTolerance = boundaryTolerance > 0.0 ? boundaryTolerance : kHitTestTolerance;
+  return IsInsideWithTolerances(commands_, points_, point, fillRule, boundaryTolerance,
+                                windingTolerance);
 }
 
 bool Path::isOnPath(const Vector2d& point, double strokeWidth) const {

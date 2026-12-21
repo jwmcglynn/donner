@@ -88,12 +88,16 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
  * \p dataHandle's computed stroke properties as the renderer builds it.
  *
  * The outline is flattened with a tolerance relative to the stroke width and the path's size, so a
- * curved stroke is not approximated by a coarse polygon at any scale.
+ * curved stroke is not approximated by a coarse polygon at any scale. The size term is a floor of
+ * one millionth of the path's extent that keeps the outline within its point budget, so a stroke
+ * narrower than about a thousandth of its path's extent is tested less exactly than a wider one.
  *
  * @param dataHandle Element that owns the geometry and the computed style.
  * @param properties Computed style of \p dataHandle.
  * @param computedPath The element's computed geometry, the stroke centerline in user space.
- * @param worldFromEntity The element's CTM, used for `vector-effect: non-scaling-stroke`.
+ * @param worldFromEntity Transform from the element's user space to the host coordinate space
+ *   that `vector-effect: non-scaling-stroke` keeps the stroke width in, as the renderer composes
+ *   it.
  * @param point Point to test, in user space.
  */
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,

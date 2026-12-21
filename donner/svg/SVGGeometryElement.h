@@ -76,10 +76,12 @@ public:
    * whether or not the element's fill paints.
    *
    * The geometry is computed even when the element is not rendered, for example inside `<defs>`
-   * or under `display: none`.
+   * or under `display: none`, as SVG 2 asks; this follows the specification rather than browsers
+   * that answer false for an element they do not lay out.
    *
    * @param point Point to test, in the element's user space.
-   * @return False when either coordinate is infinite or NaN, or when the element has no geometry.
+   * @return False when either coordinate is infinite or NaN, or when the element has no geometry
+   *   (where the DOM method throws `InvalidStateError` for an empty path).
    */
   bool isPointInFill(const Vector2d& point) const;
 
@@ -93,11 +95,13 @@ public:
    * style property applies: the answer is the same whether or not the element's stroke paints.
    *
    * The geometry is computed even when the element is not rendered, for example inside `<defs>`
-   * or under `display: none`.
+   * or under `display: none`, as SVG 2 asks; this follows the specification rather than browsers
+   * that answer false for an element they do not lay out.
    *
    * @param point Point to test, in the element's user space.
-   * @return False when either coordinate is infinite or NaN, when the element has no geometry, or
-   *   when the stroke width is zero.
+   * @return False when either coordinate is infinite or NaN, when the element has no geometry
+   *   (where the DOM method throws `InvalidStateError` for an empty path), or when the stroke width
+   *   is zero.
    */
   bool isPointInStroke(const Vector2d& point) const;
 
@@ -105,13 +109,13 @@ public:
    * Returns the point at \p distance along the element's path, as SVG's `getPointAtLength`
    * defines it.
    *
-   * \p distance is in user units and is clamped to `[0, computedPathLength()]`, so a negative
+   * \p distance is in user units and is clamped to `[0, total length]`, so a negative
    * distance returns the start of the path and a distance past the end returns its end. Like
    * \ref computedPathLength, the `pathLength` attribute is not taken into account.
    *
    * @param distance Distance along the path, in user units.
    * @return The point in the element's user space, or \c std::nullopt when the element has no
-   *   geometry, when its length cannot be measured, or when \p distance is NaN or infinite (the
+   *   geometry (where the DOM method throws `InvalidStateError` for an empty path), when its length cannot be measured, or when \p distance is NaN or infinite (the
    *   DOM method accepts only finite values).
    */
   std::optional<Vector2d> getPointAtLength(double distance) const;

@@ -242,8 +242,9 @@ public:
    *
    * Behaves like \ref isInside(const Vector2d&, FillRule) const, with the boundary distance given
    * explicitly in this path's coordinate space. Curves are subdivided until they are flat to within
-   * that distance, so a tolerance far below the curve's size can exceed the subdivision limit near
-   * the curve, which returns false.
+   * that distance; a tolerance of zero flattens them to 0.001 instead. A tolerance so small that a
+   * curve near the point cannot be flattened to it within the subdivision limit returns false, so
+   * pick one in proportion to the path's size.
    *
    * @param point Point to test.
    * @param fillRule Fill rule to use (NonZero or EvenOdd).

@@ -22,6 +22,8 @@ constexpr double kStrokeWidthFlattenFraction = 1e-3;
 /// on a large path does not exceed the stroke outline's point budget.
 constexpr double kRelativeFlattenFloor = 1e-6;
 
+/// Resolves the effective authored `path-length` for \p dataHandle, with CSS `path-length`
+/// (including `none`, `initial`, `unset`) overriding the `pathLength` XML attribute.
 std::optional<double> ResolveAuthoredPathLength(EntityHandle dataHandle,
                                                 const PropertyRegistry& properties) {
   if (properties.pathLength.isSpecified()) {

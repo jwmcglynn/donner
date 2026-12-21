@@ -60,8 +60,8 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
-#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -1227,8 +1227,6 @@ PathShape toPathShape(EntityHandle sourceEntity,
   return shape;
 }
 
-/// Resolves the effective authored `path-length` for \p dataHandle, with CSS `path-length`
-/// (including `none`, `initial`, `unset`) overriding the `pathLength` XML attribute.
 StrokeParams toStrokeParams(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style,
