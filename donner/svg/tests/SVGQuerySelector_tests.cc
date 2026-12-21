@@ -314,8 +314,7 @@ TEST(SVGQuerySelector, MatchesAndClosestFailClosedWhenTheBudgetRunsOut) {
   EXPECT_TRUE(details::MatchesSelector(descendant.result(), b, matchEnough));
 
   css::SelectorTraversalBudget closestBudget(2);
-  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestBudget)),
-              Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestBudget)), Eq(std::nullopt));
   EXPECT_TRUE(closestBudget.rejected());
   css::SelectorTraversalBudget closestEnough(1024);
   EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestEnough)),
