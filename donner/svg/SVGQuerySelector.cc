@@ -123,6 +123,11 @@ std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, En
 
 bool MatchesSelector(const css::Selector& selector, EntityHandle element) {
   css::SelectorTraversalBudget traversalBudget;
+  return MatchesSelector(selector, element, traversalBudget);
+}
+
+bool MatchesSelector(const css::Selector& selector, EntityHandle element,
+                     css::SelectorTraversalBudget& traversalBudget) {
   css::SelectorMatchOptions<SVGElement> options;
   TraversalElement scope(element);
   options.scopeElement = &scope;
@@ -137,6 +142,11 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element) {
 
 std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element) {
   css::SelectorTraversalBudget traversalBudget;
+  return ClosestSearch(selector, element, traversalBudget);
+}
+
+std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element,
+                                        css::SelectorTraversalBudget& traversalBudget) {
   css::SelectorMatchOptions<SVGElement> options;
   TraversalElement scope(element);
   options.scopeElement = &scope;

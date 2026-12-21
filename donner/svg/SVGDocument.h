@@ -699,8 +699,9 @@ public:
 
   /**
    * Find every descendant of the root `<svg>` element that matches the given CSS selector, in
-   * document order. Like \ref querySelector, the root element itself is not matched. Elements
-   * inside `<use>` shadow trees are never returned.
+   * document order. Like \ref querySelector, the root element itself is not matched, and `:scope`
+   * refers to the root `<svg>` element, so `":scope > g"` finds its `g` children. Elements inside
+   * `<use>` shadow trees are never returned.
    *
    * ```
    * for (SVGElement rect : document.querySelectorAll("g.layer rect")) { ... }

@@ -37,7 +37,8 @@ std::optional<SVGElement> QuerySelectorSearch(const css::Selector& selector, Ent
  */
 std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root);
 
-/// Test seam that uses an explicitly reduced shared traversal budget.
+/// Test seam that uses an explicitly reduced shared traversal budget; the result is empty when
+/// that budget is exhausted.
 std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, EntityHandle root,
                                                css::SelectorTraversalBudget& traversalBudget);
 
@@ -48,6 +49,10 @@ std::vector<SVGElement> QuerySelectorAllSearch(const css::Selector& selector, En
  */
 bool MatchesSelector(const css::Selector& selector, EntityHandle element);
 
+/// Test seam that uses an explicitly reduced traversal budget; returns false when it is exhausted.
+bool MatchesSelector(const css::Selector& selector, EntityHandle element,
+                     css::SelectorTraversalBudget& traversalBudget);
+
 /**
  * Find the nearest inclusive ancestor of \p element that matches \p selector, with `:scope`
  * bound to \p element. One traversal budget is shared across all candidates.
@@ -55,6 +60,11 @@ bool MatchesSelector(const css::Selector& selector, EntityHandle element);
  * The caller must already hold appropriate document access for \p element.
  */
 std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element);
+
+/// Test seam that uses an explicitly reduced shared traversal budget; returns `std::nullopt` when
+/// it is exhausted.
+std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHandle element,
+                                        css::SelectorTraversalBudget& traversalBudget);
 
 /**
  * Find the first element in document order within the inclusive subtree of \p root whose id is

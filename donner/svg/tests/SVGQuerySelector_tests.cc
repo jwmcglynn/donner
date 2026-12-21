@@ -276,4 +276,50 @@ TEST(SVGQuerySelector, QuerySelectorAllSharesOneTraversalBudget) {
   EXPECT_FALSE(enough.rejected());
 }
 
+TEST(SVGQuerySelector, QuerySelectorAllDropsMatchesFoundBeforeTheBudgetRunsOut) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="first"/>
+      <g><circle/><circle/><circle/><circle/><circle/><circle/><circle/><circle/></g>
+    </svg>
+  )");
+  auto maybeSelector = css::parser::SelectorParser::Parse("rect");
+  ASSERT_THAT(maybeSelector, NoParseError());
+  const EntityHandle root = document.svgElement().entityHandle();
+  constexpr std::size_t kBudget = 8;
+
+  // The same budget is enough to reach the first match...
+  css::SelectorTraversalBudget firstBudget(kBudget);
+  EXPECT_THAT(QueriedId(details::QuerySelectorSearch(maybeSelector.result(), root, firstBudget)),
+              Optional(Eq("first")));
+
+  // ...but not to finish the search, so the partial list is not returned.
+  css::SelectorTraversalBudget allBudget(kBudget);
+  EXPECT_THAT(details::QuerySelectorAllSearch(maybeSelector.result(), root, allBudget), IsEmpty());
+  EXPECT_TRUE(allBudget.rejected());
+}
+
+TEST(SVGQuerySelector, MatchesAndClosestFailClosedWhenTheBudgetRunsOut) {
+  SVGDocument document = ParseSVG(kTree);
+  const EntityHandle b = document.querySelector("#b").value().entityHandle();
+  auto descendant = css::parser::SelectorParser::Parse("#outer rect");
+  ASSERT_THAT(descendant, NoParseError());
+  auto root = css::parser::SelectorParser::Parse("svg");
+  ASSERT_THAT(root, NoParseError());
+
+  css::SelectorTraversalBudget matchBudget(1);
+  EXPECT_FALSE(details::MatchesSelector(descendant.result(), b, matchBudget));
+  EXPECT_TRUE(matchBudget.rejected());
+  css::SelectorTraversalBudget matchEnough(1024);
+  EXPECT_TRUE(details::MatchesSelector(descendant.result(), b, matchEnough));
+
+  css::SelectorTraversalBudget closestBudget(2);
+  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestBudget)),
+              Eq(std::nullopt));
+  EXPECT_TRUE(closestBudget.rejected());
+  css::SelectorTraversalBudget closestEnough(1024);
+  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestEnough)),
+              Optional(Eq("root")));
+}
+
 }  // namespace donner::svg
