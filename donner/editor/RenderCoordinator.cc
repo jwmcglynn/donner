@@ -1068,6 +1068,7 @@ void RenderCoordinator::resetForLoadedDocument(std::uint64_t documentGeneration)
   selectedPrewarmFallback_.reset();
   selectedPrewarmRecoveryPending_ = false;
   unavailableSelectedPromotion_.reset();
+  unavailableActiveDragPromotion_.reset();
   nothingToPresentRetry_.reset();
   setDocumentPixelCaptureEnabled(false);
   lastFrameCostBreakdown_ = FrameCostBreakdown{};
@@ -1182,11 +1183,23 @@ void RenderCoordinator::noteSelectedPromotionAvailability(const RenderResult& re
   const RenderResult::CompositedPreview& preview = *result.compositedPreview;
   if (preview.entity != entt::null) {
     unavailableSelectedPromotion_.reset();
+    unavailableActiveDragPromotion_.reset();
     return;
   }
-  if (preview.interactionKind != svg::compositor::InteractionHint::Selection ||
-      !preview.representedDragPreview.has_value() ||
+  if (!preview.representedDragPreview.has_value() ||
       preview.representedDragPreview->entity == entt::null) {
+    return;
+  }
+  if (preview.interactionKind == svg::compositor::InteractionHint::ActiveDrag) {
+    unavailableActiveDragPromotion_ = UnavailableActiveDragPromotion{
+        .documentGeneration = result.documentGeneration,
+        .version = result.version,
+        .entity = preview.representedDragPreview->entity,
+        .dragGeneration = preview.representedDragPreview->dragGeneration,
+    };
+    return;
+  }
+  if (preview.interactionKind != svg::compositor::InteractionHint::Selection) {
     return;
   }
   unavailableSelectedPromotion_ = UnavailableSelectedPromotion{
@@ -1195,6 +1208,16 @@ void RenderCoordinator::noteSelectedPromotionAvailability(const RenderResult& re
       .selectedEntity = preview.representedDragPreview->entity,
       .visibleRaster = result.viewport.rasterViewport(),
   };
+}
+
+bool RenderCoordinator::activeDragLayerUnavailable(
+    std::uint64_t documentGeneration, std::uint64_t version,
+    const std::optional<SelectTool::ActiveDragPreview>& preview) const {
+  return preview.has_value() && unavailableActiveDragPromotion_.has_value() &&
+         unavailableActiveDragPromotion_->documentGeneration == documentGeneration &&
+         unavailableActiveDragPromotion_->version == version &&
+         unavailableActiveDragPromotion_->entity == preview->entity &&
+         unavailableActiveDragPromotion_->dragGeneration == preview->dragGeneration;
 }
 
 std::optional<float> RenderCoordinator::nextViewportSettleWakeSeconds() {
@@ -2446,6 +2469,8 @@ bool RenderCoordinator::maybeRequestRender(EditorApp& app, SelectTool& selectToo
                         &input.forcePresentationRefresh);
   input.renderTreeInvalidated = pendingRenderTreeRebuild_;
   prepareRenderPresentation(app, viewport, textures, input);
+  input.activeDragLayerUnavailable =
+      activeDragLayerUnavailable(app.document().documentGeneration(), currentVersion, dragPreview);
   // A paced retry retains the render demand consumed by the failed post.
   input.forcePresentationRefresh = input.forcePresentationRefresh || requestOverviewInfill ||
                                    nothingToPresentRetry_.retryScheduled();

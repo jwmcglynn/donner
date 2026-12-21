@@ -43,6 +43,11 @@ struct PresentationRenderScheduleInput {
   /// True when an identity drag started by mouse-down should wait for actual pointer movement
   /// before capturing its layer. The unchanged document remains presentable in the meantime.
   bool deferIdentityActiveDragCapture = false;
+  /// True when the newest result for this drag gesture and document version could not give the
+  /// dragged entity its own layer, so a layer capture cannot be satisfied. Honored only with
+  /// \ref requiresRenderedActiveDragPresentation; without it a held drag would request the same
+  /// capture, and re-render the same document, every frame.
+  bool activeDragLayerUnavailable = false;
   /// True when an otherwise-current frame may be rendered solely to warm selected-layer textures.
   /// Cached-texture presenters use this to make the first drag frame immediate. Direct worker
   /// surfaces cannot consume that cache on the UI thread, so they disable selection-only renders.
