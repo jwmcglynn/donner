@@ -119,6 +119,8 @@ var LibraryDonnerGpu = {
     deviceIdentity: 0,
 
     lastCompletionProgressAtMs: -Infinity,
+    // Serves the progress queries made inside the current interval once it ends, or null.
+    completionProgressTimer: null,
 
     logical: null, // Map from logical-device handle to its own state; see openLogical.
     // Map from share identifier to the texture it holds; see donner_gpu_share_texture.
@@ -353,7 +355,10 @@ var LibraryDonnerGpu = {
     kPublishedLost: 2,
 
     // A pending completion can need another queue operation before the browser delivers it.
-    // Coalesce progress across logical devices, without recording another frame or callback.
+    // Coalesce progress across logical devices to one queue operation per interval, without
+    // recording another frame or callback. A query made inside the interval is served when the
+    // interval ends, not dropped: an earlier operation can predate the query's submission, and the
+    // caller does not ask again until its own interval has passed.
     requestCompletionProgress: function(record) {
       if (
         !record || !(record.pendingSubmissions > 0)
@@ -362,21 +367,75 @@ var LibraryDonnerGpu = {
         return;
       }
       record.pendingProgressQueries = (record.pendingProgressQueries || 0) + 1;
-      var now = performance.now();
-      if (now - DonnerGpu.lastCompletionProgressAtMs < DonnerGpu.completionProgressIntervalMs) {
+      record.progressQueued = true;
+      var waitMs = DonnerGpu.lastCompletionProgressAtMs + DonnerGpu.completionProgressIntervalMs
+        - performance.now();
+      if (waitMs > 0) {
+        DonnerGpu.scheduleCompletionProgress(waitMs);
         return;
       }
-      DonnerGpu.lastCompletionProgressAtMs = now;
-      DonnerGpu.perform(record, function() {
-        var startedAt = performance.now();
-        DonnerGpu.completionProgressKicks += 1;
-        try {
-          DonnerGpu.queue.submit([]);
-          record.pendingProgressKicks = (record.pendingProgressKicks || 0) + 1;
-        } finally {
-          DonnerGpu.completionProgressKickMs += performance.now() - startedAt;
+      DonnerGpu.kickCompletionProgress();
+    },
+
+    // Arms the timer that serves queued progress queries in `waitMs`, unless one is armed.
+    scheduleCompletionProgress: function(waitMs) {
+      if (DonnerGpu.completionProgressTimer !== null || typeof setTimeout !== "function") {
+        return;
+      }
+      var timer = setTimeout(function() {
+        DonnerGpu.completionProgressTimer = null;
+        // A timer can fire slightly early; the interval still bounds the queue operations.
+        var remainingMs = DonnerGpu.lastCompletionProgressAtMs
+          + DonnerGpu.completionProgressIntervalMs - performance.now();
+        if (remainingMs > 0) {
+          DonnerGpu.scheduleCompletionProgress(remainingMs);
+          return;
+        }
+        DonnerGpu.kickCompletionProgress();
+      }, waitMs);
+      if (timer && typeof timer.unref === "function") {
+        timer.unref();
+      }
+      DonnerGpu.completionProgressTimer = timer;
+    },
+
+    cancelCompletionProgress: function() {
+      if (DonnerGpu.completionProgressTimer !== null) {
+        clearTimeout(DonnerGpu.completionProgressTimer);
+        DonnerGpu.completionProgressTimer = null;
+      }
+    },
+
+    // One queue operation on behalf of every logical device whose queued query still has work
+    // pending on a live device. A device that retired its work or was lost meanwhile needs none.
+    kickCompletionProgress: function() {
+      DonnerGpu.cancelCompletionProgress();
+      var served = [];
+      DonnerGpu.logical.forEach(function(record) {
+        if (!record.progressQueued) {
+          return;
+        }
+        record.progressQueued = false;
+        if (record.pendingSubmissions > 0 && DonnerGpu.guard(record) === DonnerGpu.kSuccess) {
+          served.push(record);
         }
       });
+      if (served.length === 0) {
+        return;
+      }
+      var startedAt = performance.now();
+      DonnerGpu.lastCompletionProgressAtMs = startedAt;
+      DonnerGpu.completionProgressKicks += 1;
+      try {
+        DonnerGpu.queue.submit([]);
+        served.forEach(function(record) {
+          record.pendingProgressKicks = (record.pendingProgressKicks || 0) + 1;
+        });
+      } catch (e) {
+        // A refused operation credits no device; each asks again after its own interval.
+      } finally {
+        DonnerGpu.completionProgressKickMs += performance.now() - startedAt;
+      }
     },
 
     // Opens the logical device `handle` if it is not open yet, and returns its state. Handle zero
@@ -630,6 +689,7 @@ var LibraryDonnerGpu = {
       DonnerGpu.lostReason = "";
       DonnerGpu.deviceIdentity = 0;
       DonnerGpu.lastCompletionProgressAtMs = -Infinity;
+      DonnerGpu.cancelCompletionProgress();
     },
 
     // Marks the share holding `entry`'s texture, if any, as the only holder left: the producer has
