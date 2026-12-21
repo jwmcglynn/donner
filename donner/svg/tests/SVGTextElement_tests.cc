@@ -299,11 +299,10 @@ TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdva
       const double advance = adjusted ? 24.0 : ordinary.getComputedTextLength();
       ASSERT_THAT(advance, testing::Gt(0.0));
       EXPECT_THAT(onPath.getComputedTextLength(), testing::DoubleNear(advance, 1e-6));
-      EXPECT_THAT(onPath.getSubStringLength(0, 1),
-                  ::testing::Optional(testing::DoubleNear(advance, 1e-6)));
+      EXPECT_THAT(onPath.getSubStringLength(0, 1), Optional(testing::DoubleNear(advance, 1e-6)));
       const Vector2d start = onPath.getStartPositionOfChar(0).value();
       EXPECT_THAT(onPath.getEndPositionOfChar(0),
-                  ::testing::Optional(Vector2Near(start.x, start.y + advance)));
+                  Optional(Vector2Near(start.x, start.y + advance)));
     }
   }
 }
@@ -322,7 +321,7 @@ TEST(SVGTextElementPublicApiTests, AlignEndpointFollowsTheSlopedPathFrame) {
     ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
     const Vector2d start = text.getStartPositionOfChar(0).value();
     EXPECT_THAT(text.getEndPositionOfChar(0),
-                ::testing::Optional(Vector2Near(start.x + 16.0, start.y + 12.0)));
+                Optional(Vector2Near(start.x + 16.0, start.y + 12.0)));
   }
 }
 
@@ -343,7 +342,7 @@ TEST(SVGTextElementPublicApiTests, PathEndpointIncludesAuthoredRotationInBothWri
       ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
       const Vector2d start = text.getStartPositionOfChar(0).value();
       EXPECT_THAT(text.getEndPositionOfChar(0),
-                  ::testing::Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
     }
   }
 }
@@ -400,7 +399,7 @@ TEST(SVGTextElementPublicApiTests, UprightPathEndpointIncludesAuthoredRotation) 
       }
       const Vector2d start = text.getStartPositionOfChar(0).value();
       EXPECT_THAT(text.getEndPositionOfChar(0),
-                  ::testing::Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
     }
   }
 }
@@ -418,10 +417,9 @@ TEST(SVGTextElementPublicApiTests, PathEndpointUsesAdvanceDirectionAcrossAContou
     ASSERT_THAT(element, Optional(testing::_));
     auto text = element->cast<SVGTextElement>();
     ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
-    ASSERT_THAT(text.getRotationOfChar(0), ::testing::Optional(testing::DoubleNear(0.0, 1e-6)));
+    ASSERT_THAT(text.getRotationOfChar(0), Optional(testing::DoubleNear(0.0, 1e-6)));
     const Vector2d start = text.getStartPositionOfChar(0).value();
-    EXPECT_THAT(text.getEndPositionOfChar(0),
-                ::testing::Optional(Vector2Near(start.x + 20.0, start.y)));
+    EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(start.x + 20.0, start.y)));
   }
 }
 
@@ -440,8 +438,7 @@ TEST(SVGTextElementPublicApiTests, FlatEndpointsKeepTheirWritingModeAdvance) {
     const Vector2d start = text.getStartPositionOfChar(0).value();
     const Vector2d expected = writingMode == "horizontal-tb" ? Vector2d(start.x + 20.0, start.y)
                                                              : Vector2d(start.x, start.y + 20.0);
-    EXPECT_THAT(text.getEndPositionOfChar(0),
-                ::testing::Optional(Vector2Near(expected.x, expected.y)));
+    EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(expected.x, expected.y)));
   }
 }
 
@@ -455,7 +452,7 @@ TEST(SVGTextElementPublicApiTests, TextGeometryApisReturnComputedValues) {
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
-  EXPECT_EQ(textElement.getNumberOfChars(), 3);
+  ASSERT_EQ(textElement.getNumberOfChars(), 3);
   EXPECT_NEAR(textElement.getComputedTextLength(), 25.0, 0.05);
   EXPECT_NEAR(textElement.getSubStringLength(0, 2).value(), 16.66, 0.05);
 
@@ -653,14 +650,14 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
   const auto control = document.querySelector("#control")->cast<SVGTSpanElement>();
   for (size_t index = 0; index < 2; ++index) {
     EXPECT_THAT(local.getStartPositionOfChar(index),
-                ::testing::Optional(Vector2Near(control.getStartPositionOfChar(index).value().x,
-                                                control.getStartPositionOfChar(index).value().y)));
+                Optional(Vector2Near(control.getStartPositionOfChar(index).value().x,
+                                     control.getStartPositionOfChar(index).value().y)));
   }
   const auto shiftLocal = document.querySelector("#shift-local")->cast<SVGTSpanElement>();
   const auto shiftControl = document.querySelector("#shift-control")->cast<SVGTSpanElement>();
   EXPECT_THAT(shiftLocal.getStartPositionOfChar(0),
-              ::testing::Optional(Vector2Near(shiftControl.getStartPositionOfChar(0).value().x,
-                                              shiftControl.getStartPositionOfChar(0).value().y)));
+              Optional(Vector2Near(shiftControl.getStartPositionOfChar(0).value().x,
+                                   shiftControl.getStartPositionOfChar(0).value().y)));
   const auto lengthLocal = document.querySelector("#length-local")->cast<SVGTSpanElement>();
   const auto lengthControl = document.querySelector("#length-control")->cast<SVGTSpanElement>();
   const auto lengthDescendant =
@@ -670,34 +667,31 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
   EXPECT_THAT(lengthLocal.getComputedTextLength(),
               testing::DoubleNear(lengthControl.getComputedTextLength(), 1e-6));
   for (size_t index = 0; index < 2; ++index) {
-    EXPECT_THAT(
-        lengthLocal.getStartPositionOfChar(index),
-        ::testing::Optional(Vector2Near(lengthControl.getStartPositionOfChar(index).value().x,
-                                        lengthControl.getStartPositionOfChar(index).value().y)));
+    EXPECT_THAT(lengthLocal.getStartPositionOfChar(index),
+                Optional(Vector2Near(lengthControl.getStartPositionOfChar(index).value().x,
+                                     lengthControl.getStartPositionOfChar(index).value().y)));
   }
   for (const auto& [localId, controlId] :
        {std::pair{"#normal-local", "#normal-control"}, std::pair{"#ex-local", "#ex-control"}}) {
     const auto measured = document.querySelector(localId)->cast<SVGTSpanElement>();
     const auto explicitPixels = document.querySelector(controlId)->cast<SVGTSpanElement>();
-    EXPECT_THAT(
-        measured.getStartPositionOfChar(0),
-        ::testing::Optional(Vector2Near(explicitPixels.getStartPositionOfChar(0).value().x,
-                                        explicitPixels.getStartPositionOfChar(0).value().y)));
+    EXPECT_THAT(measured.getStartPositionOfChar(0),
+                Optional(Vector2Near(explicitPixels.getStartPositionOfChar(0).value().x,
+                                     explicitPixels.getStartPositionOfChar(0).value().y)));
   }
   const auto ancestorLocal =
       document.querySelector("#ancestor-position-local")->cast<SVGTSpanElement>();
   const auto ancestorControl =
       document.querySelector("#ancestor-position-control")->cast<SVGTSpanElement>();
-  EXPECT_THAT(
-      ancestorLocal.getStartPositionOfChar(0),
-      ::testing::Optional(Vector2Near(ancestorControl.getStartPositionOfChar(0).value().x,
-                                      ancestorControl.getStartPositionOfChar(0).value().y)));
+  EXPECT_THAT(ancestorLocal.getStartPositionOfChar(0),
+              Optional(Vector2Near(ancestorControl.getStartPositionOfChar(0).value().x,
+                                   ancestorControl.getStartPositionOfChar(0).value().y)));
   const auto pathLocal = document.querySelector("#path-position-local")->cast<SVGTSpanElement>();
   const auto pathControl =
       document.querySelector("#path-position-control")->cast<SVGTSpanElement>();
   EXPECT_THAT(pathLocal.getStartPositionOfChar(0),
-              ::testing::Optional(Vector2Near(pathControl.getStartPositionOfChar(0).value().x,
-                                              pathControl.getStartPositionOfChar(0).value().y)));
+              Optional(Vector2Near(pathControl.getStartPositionOfChar(0).value().x,
+                                   pathControl.getStartPositionOfChar(0).value().y)));
 }
 
 TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPercentages) {
@@ -824,8 +818,8 @@ TEST(SVGTextElementPublicApiTests, TspanApisFilterToOwnSubtree) {
   auto root = doc.querySelector("#root")->cast<SVGTextElement>();
   auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
 
-  EXPECT_EQ(root.getNumberOfChars(), 3);
-  EXPECT_EQ(span.getNumberOfChars(), 2);
+  ASSERT_EQ(root.getNumberOfChars(), 3);
+  ASSERT_EQ(span.getNumberOfChars(), 2);
   EXPECT_NEAR(span.getComputedTextLength(), root.getSubStringLength(1, 2).value(), 1e-6);
   EXPECT_EQ(span.getExtentOfChar(0), root.getExtentOfChar(1));
   EXPECT_DOUBLE_EQ(span.getRotationOfChar(0).value(), 30.0);
@@ -834,7 +828,6 @@ TEST(SVGTextElementPublicApiTests, TspanApisFilterToOwnSubtree) {
 
 // An index at or past getNumberOfChars() is the spec's IndexSizeError, reported as std::nullopt.
 TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument doc = instantiateSubtree(R"-(
     <svg viewBox="0 0 120 40">
       <text id="root" x="10" y="20" font-size="12px">AB<tspan id="span" rotate="30">CD</tspan></text>
@@ -881,7 +874,6 @@ TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
 
 // getSubStringLength clamps a range that runs past the last character instead of failing.
 TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument doc = instantiateSubtree(R"-(
     <svg viewBox="0 0 120 40">
       <text id="root" x="10" y="20" font-size="12px">ABCD</text>
@@ -908,11 +900,11 @@ TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {
 // combining mark is its own character. Units that belong to one typographic character report its
 // geometry, and only the first of them carries its advance.
 TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
-  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The rotate list is indexed by code point instead, so the b takes its sixth value.
   // Root units: a=0, U+1F600=1,2, e=3, U+0301=4; tspan units: U+1F600=5,6, b=7.
   SVGDocument doc = instantiateSubtree(R"-(
     <svg viewBox="0 0 200 40">
-      <text id="root" x="10" y="20" font-size="12px">a&#x1F600;e&#x301;<tspan id="span">&#x1F600;b</tspan></text>
+      <text id="root" x="10" y="20" font-size="12px" rotate="10 20 30 40 50 60">a&#x1F600;e&#x301;<tspan id="span">&#x1F600;b</tspan></text>
     </svg>
   )-",
                                        kExperimentalOptions);
@@ -929,6 +921,7 @@ TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
     EXPECT_THAT(root.getEndPositionOfChar(alias), Eq(root.getEndPositionOfChar(first)));
     EXPECT_THAT(root.getExtentOfChar(alias), Eq(root.getExtentOfChar(first)));
     EXPECT_THAT(root.getRotationOfChar(alias), Eq(root.getRotationOfChar(first)));
+    ASSERT_THAT(root.getSubStringLength(first, 1), Optional(testing::Gt(0.0)));
     EXPECT_THAT(root.getSubStringLength(alias, 1), Optional(testing::DoubleEq(0.0)));
     EXPECT_THAT(root.getSubStringLength(first, 2),
                 Optional(testing::DoubleEq(root.getSubStringLength(first, 1).value())));
@@ -936,6 +929,12 @@ TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
   expectSameTypographicCharacter(1, 2);  // Surrogate pair.
   expectSameTypographicCharacter(3, 4);  // Base letter and combining acute.
   expectSameTypographicCharacter(5, 6);  // Surrogate pair inside the tspan.
+
+  EXPECT_THAT(root.getRotationOfChar(0), Optional(testing::DoubleEq(10.0)));
+  EXPECT_THAT(root.getRotationOfChar(2), Optional(testing::DoubleEq(20.0)));
+  EXPECT_THAT(root.getRotationOfChar(4), Optional(testing::DoubleEq(30.0)));
+  EXPECT_THAT(root.getRotationOfChar(6), Optional(testing::DoubleEq(50.0)));
+  EXPECT_THAT(root.getRotationOfChar(7), Optional(testing::DoubleEq(60.0)));
 
   // The unit after each sequence starts a new typographic character.
   EXPECT_THAT(root.getStartPositionOfChar(3), Ne(root.getStartPositionOfChar(1)));

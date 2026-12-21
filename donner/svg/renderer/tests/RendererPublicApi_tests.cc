@@ -2809,7 +2809,8 @@ void ReadPostPathOffsetPremises(SVGDocument& document, PostPathSceneResult& resu
       }
     }
   }
-  result.offsetAdvance = offset->cast<SVGTextContentElement>().getSubStringLength(0, 1).value();
+  result.offsetAdvance =
+      offset->cast<SVGTextContentElement>().getSubStringLength(0, 1).value_or(0.0);
 }
 
 /// Prepares self-contained scenes and public text metrics; comparisons remain at each call site.
@@ -2842,9 +2843,9 @@ PostPathSceneResult RenderPostPathScene(std::string_view markup, std::size_t tai
   const std::size_t visibleTailIndex =
       result.characters > 0 ? std::min(tailIndex, static_cast<std::size_t>(result.characters - 1))
                             : 0;
-  result.tailAdvance = label.getSubStringLength(visibleTailIndex, 1).value();
-  result.firstAdvance = label.getSubStringLength(0, 1).value();
-  result.tailExtent = label.getExtentOfChar(visibleTailIndex).value();
+  result.tailAdvance = label.getSubStringLength(visibleTailIndex, 1).value_or(0.0);
+  result.firstAdvance = label.getSubStringLength(0, 1).value_or(0.0);
+  result.tailExtent = label.getExtentOfChar(visibleTailIndex).value_or(Box2d());
   EXPECT_THAT(result.tailAdvance, Gt(0.0));
   EXPECT_THAT(result.tailExtent.size().x, Gt(0.0));
   EXPECT_THAT(result.tailExtent.size().y, Gt(0.0));

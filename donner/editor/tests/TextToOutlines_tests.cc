@@ -976,7 +976,7 @@ TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) 
   EXPECT_THAT(bitmapExtentBefore.isEmpty(), testing::IsFalse());
   EXPECT_THAT(mixedText.convertToOutlineGlyphs(), testing::IsEmpty());
   EXPECT_THAT(mixedText.convertToPath(), testing::IsEmpty());
-  EXPECT_THAT(mixedText.getExtentOfChar(1), ::testing::Optional(Eq(bitmapExtentBefore)));
+  EXPECT_THAT(mixedText.getExtentOfChar(1), Optional(Eq(bitmapExtentBefore)));
 
   const std::string sourceBefore(document.source());
   const std::size_t elementsBefore = document.elementCount();

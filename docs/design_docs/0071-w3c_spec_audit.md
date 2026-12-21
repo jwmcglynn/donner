@@ -550,7 +550,7 @@ Per ledger:
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
 | [structure](../spec_audit/structure.md)                                       | 214   | 85           | 19                    | 35        | 12          | 20        | 39               | 3                | 1        | 1                    | 7      | 59    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 107          | 16                    | 18        | 4           | 5         | 2                | 4                | 0        | 0                    | 0      | 27    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 111          | 8                     | 28        | 9           | 10        | 8                | 3                | 8        | 1                    | 5      | 41    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 112          | 8                     | 28        | 8           | 10        | 8                | 3                | 8        | 1                    | 5      | 40    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 129          | 16                    | 28        | 11          | 8         | 4                | 2                | 1        | 0                    | 14     | 33    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 78           | 2                     | 19        | 8           | 76        | 5                | 4                | 0        | 0                    | 16     | 87    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 147          | 22                    | 23        | 5           | 6         | 4                | 4                | 1        | 0                    | 8      | 26    |
@@ -852,8 +852,8 @@ the non-rendering conditions are conformant with tests.
 
 ### Text layout
 
-Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 111 `conformant`, 8
-`conformant-untested`, 28 `partial`, 9 `divergent`, 10 `missing`, 8 `not-applicable`, 3
+Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 112 `conformant`, 8
+`conformant-untested`, 28 `partial`, 8 `divergent`, 10 `missing`, 8 `not-applicable`, 3
 `spec-ambiguity`, 8 `legacy`.
 
 Per-character positioning lists, the layout algorithm (21 of 28 rows conformant), `textLength`, text
@@ -1456,7 +1456,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | --------------------------------------------------------------------------------------------- | --------------- | -------------------------- |
 | [structure](../spec_audit/structure.md#tests-to-create)                                       | 27              | 19                         |
 | [shapes_paths](../spec_audit/shapes_paths.md#tests-to-create)                                 | 21              | 16                         |
-| [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 35              | 8                          |
+| [text_layout](../spec_audit/text_layout.md#tests-to-create)                                   | 34              | 8                          |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md#tests-to-create) | 36              | 16                         |
 | [clipping_masking](../spec_audit/clipping_masking.md#tests-to-create)                         | 20              | 2                          |
 | [filters_core](../spec_audit/filters_core.md#tests-to-create)                                 | 20              | 22                         |
