@@ -131,6 +131,62 @@ TEST(PresentationRenderSchedulerTest, UnownedTileCacheDoesNotSuppressActiveDragR
   EXPECT_EQ(decision.dragPreview->entity, Entity(7));
 }
 
+TEST(PresentationRenderSchedulerTest, RefusedDragLayerStopsCaptureOnceThePoseIsRepresented) {
+  PresentationRenderScheduler scheduler;
+  CompositedPresentation presentation;
+  scheduler.noteRenderCompleted(/*completedVersion=*/1, kCanvasSize, RasterViewport());
+  const SelectTool::ActiveDragPreview activeDrag{
+      .entity = Entity(7),
+      .translation = Vector2d(4.0, 2.0),
+      .documentFromCachedDocument = Transform2d::Translate(Vector2d(4.0, 2.0)),
+      .dragGeneration = 1,
+  };
+  // An owning-tile result for this pose: complete tiles, but no layer for the dragged entity.
+  presentation.noteCachedTextures(entt::null, /*version=*/1, kCanvasSize, activeDrag);
+
+  PresentationRenderScheduleInput held = Input(Entity(7), /*version=*/1, activeDrag);
+  held.requiresRenderedActiveDragPresentation = true;
+  const PresentationRenderScheduleDecision retry = scheduler.evaluate(presentation, held);
+  EXPECT_TRUE(retry.needsCompositedLayerCapture)
+      << "Until a result reports the refusal, the drag keeps asking for its layer";
+
+  held.activeDragLayerUnavailable = true;
+  const PresentationRenderScheduleDecision still = scheduler.evaluate(presentation, held);
+  EXPECT_FALSE(still.needsCompositedLayerCapture);
+  EXPECT_FALSE(still.shouldRequestRender())
+      << "A held pose the presented frame already represents must not be rendered again";
+
+  SelectTool::ActiveDragPreview movedDrag = activeDrag;
+  movedDrag.translation = Vector2d(9.0, 2.0);
+  movedDrag.documentFromCachedDocument = Transform2d::Translate(Vector2d(9.0, 2.0));
+  PresentationRenderScheduleInput moved = Input(Entity(7), /*version=*/1, movedDrag);
+  moved.requiresRenderedActiveDragPresentation = true;
+  moved.activeDragLayerUnavailable = true;
+  const PresentationRenderScheduleDecision render = scheduler.evaluate(presentation, moved);
+  EXPECT_TRUE(render.shouldRequestRender()) << "A changed held pose still renders its pixels";
+  EXPECT_TRUE(render.needsRenderedActiveDragPresentation);
+  EXPECT_FALSE(render.needsCompositedLayerCapture);
+}
+
+TEST(PresentationRenderSchedulerTest, RefusedDragLayerStillCapturesWithoutRenderedDragFrames) {
+  PresentationRenderScheduler scheduler;
+  CompositedPresentation presentation;
+  scheduler.noteRenderCompleted(/*completedVersion=*/1, kCanvasSize, RasterViewport());
+  presentation.noteCachedTextures(entt::null, /*version=*/1, kCanvasSize);
+  const SelectTool::ActiveDragPreview activeDrag{
+      .entity = Entity(7),
+      .translation = Vector2d(4.0, 2.0),
+      .documentFromCachedDocument = Transform2d::Translate(Vector2d(4.0, 2.0)),
+      .dragGeneration = 1,
+  };
+  PresentationRenderScheduleInput input = Input(Entity(7), /*version=*/1, activeDrag);
+  input.activeDragLayerUnavailable = true;
+
+  const PresentationRenderScheduleDecision decision = scheduler.evaluate(presentation, input);
+  EXPECT_TRUE(decision.needsCompositedLayerCapture)
+      << "Without rendered drag frames the capture is the only request that moves the pixels";
+}
+
 TEST(PresentationRenderSchedulerTest, PresentationSettingChangeForcesCurrentDocumentRender) {
   PresentationRenderScheduler scheduler;
   CompositedPresentation presentation;

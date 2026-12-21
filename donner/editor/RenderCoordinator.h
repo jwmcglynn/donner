@@ -660,6 +660,18 @@ private:
       std::uint64_t documentGeneration, Entity selectedEntity, std::uint64_t version,
       const EditorRasterViewport& visibleRaster) const;
   void noteSelectedPromotionAvailability(const RenderResult& result);
+  /**
+   * Whether the newest active-drag result for @p preview left its entity in owning tiles, so
+   * another layer capture for the same gesture and document version cannot succeed.
+   *
+   * @param documentGeneration Generation of the document being drawn.
+   * @param version Document version the next request would draw.
+   * @param preview The live drag, or nothing when no drag is active.
+   * @return True only for the same document generation, version, entity and drag generation.
+   */
+  [[nodiscard]] bool activeDragLayerUnavailable(
+      std::uint64_t documentGeneration, std::uint64_t version,
+      const std::optional<SelectTool::ActiveDragPreview>& preview) const;
   /// Current time for scheduling decisions; see \ref setSchedulingClockForTesting.
   [[nodiscard]] std::chrono::steady_clock::time_point schedulingNow() const;
   void acceptPixelCaptureResult(RenderResult& result, const EditorApp& app,
@@ -822,6 +834,17 @@ private:
   /// A complete owning-tile result for a selection whose interaction tile was refused. Avoid
   /// posting the identical selection-only prewarm every idle frame; retry on any identity change.
   std::optional<UnavailableSelectedPromotion> unavailableSelectedPromotion_;
+  /// Identity of an active-drag result that kept its dragged entity in owning tiles.
+  struct UnavailableActiveDragPromotion {
+    std::uint64_t documentGeneration = 0;  ///< Document generation of the result.
+    std::uint64_t version = 0;             ///< Document version the result drew.
+    Entity entity = entt::null;            ///< Dragged entity that received no layer.
+    std::uint64_t dragGeneration = 0;      ///< Gesture the result represented.
+  };
+  /// A complete active-drag result whose entity stayed in owning tiles (for example under a clip
+  /// or mask). Requesting the layer again would re-render the unchanged document every frame while
+  /// the pointer is held still; retry on any document version, entity or gesture change.
+  std::optional<UnavailableActiveDragPromotion> unavailableActiveDragPromotion_;
   /// Paces re-posting a request whose result had nothing to present.
   NothingToPresentRetry nothingToPresentRetry_;
   /// Cumulative count of worker results that had nothing to present.
