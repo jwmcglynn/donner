@@ -577,6 +577,25 @@ public:
   std::optional<SVGElement> nextSibling(css::SelectorTraversalBudget* budget) const;
 
   /**
+   * Get the nearest ancestor \ref xml_svg element, matching the SVG DOM `ownerSVGElement`
+   * attribute. Cast the result with `cast<SVGSVGElement>()` to use its accessors.
+   *
+   * @return The nearest ancestor \ref xml_svg, or \c std::nullopt for the outermost \ref xml_svg
+   * and for elements without an \ref xml_svg ancestor.
+   */
+  std::optional<SVGElement> ownerSVGElement() const;
+
+  /**
+   * Get the nearest ancestor element that establishes an SVG viewport, matching the SVG DOM
+   * `viewportElement` attribute: an \ref xml_svg or \ref xml_symbol ancestor. \ref
+   * SVGGraphicsElement::getCTM maps into the coordinate system the returned element is placed in.
+   *
+   * @return The nearest viewport-establishing ancestor, or \c std::nullopt for the outermost
+   * \ref xml_svg and for elements without such an ancestor.
+   */
+  std::optional<SVGElement> viewportElement() const;
+
+  /**
    * Insert \p newNode as a child, before \p referenceNode. If \p referenceNode is std::nullopt,
    * append the child.
    *

@@ -136,6 +136,14 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
+std::optional<Transform2d> SVGGraphicsElement::getCTM() const {
+  return elementFromWorld();
+}
+
+std::optional<Transform2d> SVGGraphicsElement::getScreenCTM() const {
+  return elementFromWorld();
+}
+
 double SVGGraphicsElement::computedStrokeWidth() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();

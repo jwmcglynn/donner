@@ -1302,6 +1302,14 @@ std::optional<SVGElement> SVGElement::nextSibling(css::SelectorTraversalBudget* 
   return std::nullopt;
 }
 
+std::optional<SVGElement> SVGElement::ownerSVGElement() const {
+  return parentElement();
+}
+
+std::optional<SVGElement> SVGElement::viewportElement() const {
+  return parentElement();
+}
+
 void SVGElement::insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
