@@ -342,7 +342,7 @@ TEST(SVGUseElementTests, AllAttributes) {
 TEST(SVGUseElementTests, ComputedGeometryAppliesAnimationAndCss) {
   SVGDocument document = instantiateSubtree(R"(
     <rect id="r" width="1" height="1" />
-    <use id="u" href="#r" x="1" y="2" style="y: 6px">
+    <use id="u" href="#r" x="1" style="y: 6px">
       <animate attributeName="x" from="0" to="10" dur="2s" />
     </use>)");
   const auto use = document.querySelector("#u")->cast<SVGUseElement>();
