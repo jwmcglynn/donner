@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/core/ClipRule.h"
@@ -44,6 +45,15 @@ struct ComputedClipPathsComponent {
     /// Nonzero for a group marker: number of immediately preceding records forming its geometry.
     std::size_t groupPathCount = 0;
   };
+
+  /// Total clip records retained across \p registry, counting shared record lists once.
+  static std::size_t retainedRecordCount(const Registry& registry) {
+    std::size_t records = 0;
+    for (const auto& [entity, clip] : registry.view<const ComputedClipPathsComponent>().each()) {
+      records += clip.clipPaths.size();
+    }
+    return records;
+  }
 
   /// All clip paths, in order they need to be applied based on their layer.
   std::vector<ClipPath> clipPaths;
