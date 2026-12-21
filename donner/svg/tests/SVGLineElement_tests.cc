@@ -242,6 +242,22 @@ TEST(SVGLineElementTests, ComputedCoordinatesApplyAnimation) {
   EXPECT_THAT(line.computedX2(), LengthIs(4.0, Lengthd::Unit::None));
 }
 
+/// A font-relative animated coordinate is sampled with the element's own font size, as the
+/// renderer samples it.
+TEST(SVGLineElementTests, ComputedCoordinatesUseElementFontSize) {
+  SVGDocument document = instantiateSubtree(R"(
+    <line id="line" x2="1em" style="font-size: 8px">
+      <animate attributeName="x2" from="1em" to="3em" dur="2s"/>
+    </line>)");
+  const SVGLineElement line = document.querySelector("#line")->cast<SVGLineElement>();
+
+  PrepareAtTime(document, 1);
+  EXPECT_THAT(line.computedX2().toPixels(Box2d::WithSize(Vector2d(16, 16)),
+                                         FontMetrics::DefaultsWithFontSize(8),
+                                         Lengthd::Extent::X),
+              testing::DoubleNear(16.0, 1e-9));
+}
+
 /// Without animation the computed coordinates are the authored coordinates, units included.
 TEST(SVGLineElementTests, ComputedCoordinatesWithoutAnimation) {
   auto line = instantiateSubtreeElementAs<SVGLineElement>(

@@ -1799,6 +1799,15 @@ ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
   return PrepareShapePath(handle, line, style, fontMetrics, warningSink, output);
 }
 
+LineComponent ShapeSystem::computeEffectiveLine(EntityHandle handle, const LineComponent& line,
+                                                ParseWarningSink& warningSink) {
+  const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, warningSink);
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity(),
+                                                    ShapeUsesFontMetricUnit(line, style));
+  PublishedShapePaths output;
+  return EffectiveLine(handle, line, style, metrics, output);
+}
+
 ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
     EntityHandle handle, const PathComponent& path, const ComputedStyleComponent& style,
     const FontMetrics& fontMetrics, ParseWarningSink& warningSink) {

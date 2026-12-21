@@ -186,8 +186,6 @@ private:
   /// Invalidates cached data from the render tree.
   void invalidate() const;
 
-  /// Brings pending style and layout up to date before reading computed values.
-  void compute() const;
 };
 
 }  // namespace donner::svg

@@ -111,6 +111,18 @@ public:
                                                    ParseWarningSink& warningSink);
 
   /**
+   * Resolve the coordinates that the path of a \ref xml_line is built from: \p line with any
+   * animated coordinate sampled for this element, using the element's font metrics as
+   * \ref instantiateAllComputedPaths does.
+   *
+   * @param handle Entity handle of the line
+   * @param line Line component attached to \p handle
+   * @param warningSink Containing any warnings found
+   */
+  LineComponent computeEffectiveLine(EntityHandle handle, const LineComponent& line,
+                                     ParseWarningSink& warningSink);
+
+  /**
    * Create \ref ComputedPathComponent for all entities in the registry that have a shape component.
    *
    * This assumes that \ref StyleSystem::computeAllStyles has already been called.
