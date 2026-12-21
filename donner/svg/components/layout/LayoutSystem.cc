@@ -1190,6 +1190,72 @@ Transform2d LayoutSystem::getEntityFromWorldTransform(EntityHandle entity) {
   return getAbsoluteTransformComponent(entity).worldFromEntity;
 }
 
+namespace {
+
+/// Whether \p entity is the document root or one of its descendants.
+bool IsConnectedToDocument(const Registry& registry, Entity entity) {
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  for (Entity current = entity; current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    if (current == rootEntity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Compose the document-tree transforms from \p entity upward. A `symbol` in the document tree has
+ * no viewport size of its own, so it contributes nothing.
+ *
+ * @param layout Layout system computing each element's transform.
+ * @param entity Element entity in the document tree.
+ * @param stopAtNearestViewport Stop after the nearest viewport-establishing ancestor instead of
+ *   continuing to the canvas.
+ * @return The ancestor-from-entity transform, or std::nullopt if \p entity is not connected to the
+ * document root.
+ */
+std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, EntityHandle entity,
+                                                        bool stopAtNearestViewport) {
+  Registry& registry = *entity.registry();
+  if (!IsConnectedToDocument(registry, entity.entity())) {
+    return std::nullopt;
+  }
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  Transform2d ancestorFromEntity;
+  for (Entity current = entity.entity(); current != rootEntity;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* type = registry.try_get<ElementTypeComponent>(current);
+    if (type == nullptr || type->type() != ElementType::Symbol) {
+      ancestorFromEntity = ancestorFromEntity * layout.getEntityContentFromParentTransform(
+                                                    EntityHandle(registry, current));
+    }
+    if (stopAtNearestViewport && current != entity.entity() && type != nullptr &&
+        LayoutSystem::establishesViewport(type->type())) {
+      return ancestorFromEntity;
+    }
+  }
+  return ancestorFromEntity * layout.getCanvasFromDocumentTransform(registry);
+}
+
+}  // namespace
+
+bool LayoutSystem::establishesViewport(ElementType type) {
+  // SVG 2 coords 8.8 lists `svg` and a `symbol` instanced by `use`. A document-tree `symbol` is
+  // never the instance, so the spec does not cover it; like Chrome, treat it as a viewport too.
+  // `foreignObject` and `image` establish CSS boxes, not SVG viewports.
+  return type == ElementType::SVG || type == ElementType::Symbol;
+}
+
+std::optional<Transform2d> LayoutSystem::getNearestViewportFromEntityTransform(
+    EntityHandle entity) {
+  return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/true);
+}
+
+std::optional<Transform2d> LayoutSystem::getCanvasFromEntityTransform(EntityHandle entity) {
+  return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/false);
+}
+
 void LayoutSystem::invalidateAbsoluteTransforms(EntityHandle entity) {
   Registry& registry = *entity.registry();
   std::vector<Entity> stack{entity.entity()};
