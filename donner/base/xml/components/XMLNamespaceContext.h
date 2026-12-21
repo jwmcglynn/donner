@@ -89,10 +89,10 @@ public:
     }
 
     recordDeclarationMutationLookup(entity);
-    if (auto* it = declarations_.find(entity); it != declarations_.end()) {
+    if (auto it = declarations_.find(entity); it != declarations_.end()) {
       it->second.erase(prefix.value());
       if (it->second.empty()) {
-        declarations_.eraseUnsorted(it);
+        declarations_.erase(it);
       }
     }
 
@@ -297,18 +297,18 @@ private:
   }
 
   const DeclarationMap* findDeclarations(Entity entity) const {
-    const auto* it = declarations_.find(entity);
-    scopeCacheProbes_ += it != declarations_.end()
-                             ? static_cast<std::size_t>(it - declarations_.begin()) + 1
-                             : declarations_.size();
+    if (declarations_.bucket_count() != 0) {
+      scopeCacheProbes_ += declarations_.bucket_size(declarations_.bucket(entity));
+    }
+    const auto it = declarations_.find(entity);
     return it != declarations_.end() ? &it->second : nullptr;
   }
 
   void recordDeclarationMutationLookup(Entity entity) const {
-    const auto* it = declarations_.find(entity);
-    scopeMaintenanceWork_ += it != declarations_.end()
-                                 ? static_cast<std::size_t>(it - declarations_.begin()) + 1
-                                 : declarations_.size();
+    if (declarations_.bucket_count() != 0) {
+      scopeMaintenanceWork_ +=
+          std::max<std::size_t>(1, declarations_.bucket_size(declarations_.bucket(entity)));
+    }
   }
 
   void acquireScopeRef(const std::shared_ptr<CachedScope>& scope) const {
@@ -459,7 +459,7 @@ private:
   }
 
   /// Namespace declarations made by each element that has any.
-  VectorMap<Entity, DeclarationMap> declarations_;
+  std::unordered_map<Entity, DeclarationMap> declarations_;
 
   /**
    * Resolved scopes, rebuilt on demand after any declaration or tree-structure change.

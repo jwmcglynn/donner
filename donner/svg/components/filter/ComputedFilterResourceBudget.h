@@ -1,14 +1,17 @@
 #pragma once
 /// @file
 
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
-#include "donner/base/VectorMap.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -45,16 +48,17 @@ public:
   ComputedFilterResourceBudget(ComputedFilterResourceBudget&& other) noexcept
       : family_(std::move(other.family_)),
         structuralBytes_(other.structuralBytes_),
-        sharedImageBytes_(other.sharedImageBytes_),
+        sharedImageBytes_(
+            std::exchange(other.sharedImageBytes_, std::make_shared<std::atomic<std::size_t>>(0))),
         sharedImageMaterializations_(other.sharedImageMaterializations_),
         sharedImageComparedBytes_(other.sharedImageComparedBytes_),
         rejected_(other.rejected_),
         limits_(other.limits_),
         reservations_(std::move(other.reservations_)),
         sharedImages_(std::move(other.sharedImages_)),
+        nextSharedImagePruneThreshold_(other.nextSharedImagePruneThreshold_),
         lookupProbes_(other.lookupProbes_) {
     other.structuralBytes_ = 0;
-    other.sharedImageBytes_ = 0;
   }
   ComputedFilterResourceBudget& operator=(ComputedFilterResourceBudget&&) = delete;
 
@@ -63,16 +67,11 @@ public:
   /// @param bytes New retained structural-byte reservation for this entity.
   /// @return False if an increase exceeds either the local or shared family limit.
   bool reserve(Entity entity, std::size_t bytes) {
-    pruneExpiredSharedImages();
     const std::size_t previous = reservedBytes(entity);
     if (bytes <= previous) {
       const std::size_t released = previous - bytes;
       structuralBytes_ -= released;
-      if (bytes == 0) {
-        eraseReservation(entity);
-      } else {
-        upsertReservation(entity, bytes);
-      }
+      setReservation(entity, bytes);
       releaseFamilyBytes(released);
       return true;
     }
@@ -88,21 +87,20 @@ public:
       return false;
     }
     structuralBytes_ += additional;
-    upsertReservation(entity, bytes);
+    setReservation(entity, bytes);
     return true;
   }
 
-  /// Release an entity's structural reservation and prune expired shared image entries.
+  /// Release an entity's structural reservation.
   /// @param entity Owner whose structural reservation is removed.
   void release(Entity entity) {
-    auto* it = findReservation(entity);
-    if (it != reservations_.end()) {
+    recordReservationLookup(entity);
+    if (const auto it = reservations_.find(entity); it != reservations_.end()) {
       const std::size_t bytes = it->second;
-      reservations_.eraseUnsorted(it);
+      reservations_.erase(it);
       structuralBytes_ -= bytes;
       releaseFamilyBytes(bytes);
     }
-    pruneExpiredSharedImages();
   }
 
   /**
@@ -119,12 +117,11 @@ public:
   std::shared_ptr<const std::vector<std::uint8_t>> shareImage(
       Entity sourceEntity, std::uint64_t sourceRevision,
       const std::vector<std::uint8_t>& sourcePixels) {
-    pruneExpiredSharedImages();
     if (sourcePixels.empty()) {
       return nullptr;
     }
 
-    const SharedImageKey key{sourceEntity, sourceRevision, nullptr, sourcePixels.size()};
+    const SharedImageKey key{sourceEntity, sourceRevision, sourcePixels.size()};
     if (auto existing = lockSharedImage(key)) {
       return existing;
     }
@@ -137,7 +134,7 @@ public:
     }
 
     auto pixels = makeSharedPixels(std::vector<std::uint8_t>(sourcePixels));
-    upsertSharedImage(key, pixels, bytes);
+    upsertSharedImage(key, pixels);
     return pixels;
   }
 
@@ -149,7 +146,6 @@ public:
    */
   std::shared_ptr<const std::vector<std::uint8_t>> adoptImage(
       std::vector<std::uint8_t>&& sourcePixels) {
-    pruneExpiredSharedImages();
     if (sourcePixels.empty()) {
       return nullptr;
     }
@@ -161,10 +157,7 @@ public:
       return nullptr;
     }
 
-    auto pixels = makeSharedPixels(std::move(sourcePixels));
-    const SharedImageKey key{entt::null, 0, pixels->data(), pixels->size()};
-    upsertSharedImage(key, pixels, bytes);
-    return pixels;
+    return makeSharedPixels(std::move(sourcePixels));
   }
 
   /**
@@ -175,25 +168,17 @@ public:
    * @return Token that holds the charge, or null when admission fails.
    */
   std::shared_ptr<const void> admitExternalImage(std::size_t bytes) {
-    pruneExpiredSharedImages();
     if (bytes == 0 || rejected_ || !canReserveLocal(bytes) ||
         (family_ && !family_->reserve(DocumentResourceFamilyBudget::Kind::ComputedFilter, bytes))) {
       rejected_ = true;
       return nullptr;
     }
-    std::shared_ptr<const void> token = std::make_shared<FamilyReservation>(family_, bytes);
-    const SharedImageKey key{entt::null, 0, static_cast<const std::uint8_t*>(token.get()), bytes};
-    upsertSharedImage(key, token, bytes);
-    sharedImageBytes_ += bytes;
     ++sharedImageMaterializations_;
-    return token;
+    return std::make_shared<FamilyReservation>(family_, sharedImageBytes_, bytes);
   }
 
   /// Current structural bytes plus live shared image bytes retained by this budget.
-  std::size_t retainedBytes() const {
-    pruneExpiredSharedImages();
-    return structuralBytes_ + sharedImageBytes_;
-  }
+  std::size_t retainedBytes() const { return structuralBytes_ + currentSharedImageBytes(); }
   /// Number of shared image payloads materialized through this budget.
   std::size_t sharedImageMaterializations() const { return sharedImageMaterializations_; }
   /// Reserved diagnostic counter for shared-image byte comparisons; currently remains zero.
@@ -208,96 +193,115 @@ public:
   [[nodiscard]] std::uint64_t lookupProbesForTesting() const { return lookupProbes_; }
 
 private:
+  static constexpr std::size_t kInitialSharedImagePruneThreshold = 64;
+
   struct FamilyReservation {
-    FamilyReservation(std::shared_ptr<DocumentResourceFamilyBudget> family, std::size_t bytes)
-        : family(std::move(family)), bytes(bytes) {}
+    FamilyReservation(std::shared_ptr<DocumentResourceFamilyBudget> family,
+                      std::shared_ptr<std::atomic<std::size_t>> localSharedBytes, std::size_t bytes)
+        : family(std::move(family)), localSharedBytes(std::move(localSharedBytes)), bytes(bytes) {
+      if (this->localSharedBytes) {
+        this->localSharedBytes->fetch_add(bytes, std::memory_order_relaxed);
+      }
+    }
     ~FamilyReservation() {
+      if (localSharedBytes) {
+        localSharedBytes->fetch_sub(bytes, std::memory_order_relaxed);
+      }
       if (family) {
         family->release(DocumentResourceFamilyBudget::Kind::ComputedFilter, bytes);
       }
     }
     std::shared_ptr<DocumentResourceFamilyBudget> family;
+    std::shared_ptr<std::atomic<std::size_t>> localSharedBytes;
     std::size_t bytes = 0;
   };
 
   struct SharedImageKey {
     Entity entity = entt::null;
     std::uint64_t revision = 0;
-    const std::uint8_t* data = nullptr;
     std::size_t size = 0;
     bool operator==(const SharedImageKey&) const = default;
   };
 
-  struct SharedImageEntry {
-    /// Shared pixels, or the token of an external image; the charge ends when it expires.
-    std::weak_ptr<const void> pixels;
-    std::size_t bytes = 0;
+  struct SharedImageKeyHash {
+    std::size_t operator()(const SharedImageKey& key) const noexcept {
+      std::size_t hash = std::hash<Entity>{}(key.entity);
+      hash ^= std::hash<std::uint64_t>{}(key.revision) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+      hash ^= std::hash<std::size_t>{}(key.size) + 0x9e3779b9u + (hash << 6) + (hash >> 2);
+      return hash;
+    }
   };
 
-  VectorMap<Entity, std::size_t>::iterator findReservation(Entity entity) {
-    auto* it = reservations_.find(entity);
-    lookupProbes_ += it != reservations_.end()
-                         ? static_cast<std::size_t>(it - reservations_.begin()) + 1
-                         : reservations_.size();
-    return it;
+  using Reservations = std::unordered_map<Entity, std::size_t>;
+  using SharedImages =
+      std::unordered_map<SharedImageKey, std::weak_ptr<const std::vector<std::uint8_t>>,
+                         SharedImageKeyHash>;
+
+  std::size_t currentSharedImageBytes() const {
+    return sharedImageBytes_ ? sharedImageBytes_->load(std::memory_order_relaxed) : 0;
+  }
+
+  void recordReservationLookup(Entity entity) const {
+    if (reservations_.bucket_count() != 0) {
+      lookupProbes_ += reservations_.bucket_size(reservations_.bucket(entity));
+    }
   }
 
   std::size_t reservedBytes(Entity entity) const {
-    const auto* it = reservations_.find(entity);
-    lookupProbes_ += it != reservations_.end()
-                         ? static_cast<std::size_t>(it - reservations_.begin()) + 1
-                         : reservations_.size();
+    recordReservationLookup(entity);
+    const auto it = reservations_.find(entity);
     return it != reservations_.end() ? it->second : 0;
   }
 
-  void upsertReservation(Entity entity, std::size_t bytes) {
-    const auto* it = reservations_.find(entity);
-    lookupProbes_ += it != reservations_.end()
-                         ? static_cast<std::size_t>(it - reservations_.begin()) + 1
-                         : reservations_.size();
-    reservations_.insertOrAssign(entity, bytes);
-  }
-
-  void eraseReservation(Entity entity) {
-    if (auto* it = findReservation(entity); it != reservations_.end()) {
-      reservations_.eraseUnsorted(it);
+  void setReservation(Entity entity, std::size_t bytes) {
+    recordReservationLookup(entity);
+    if (bytes == 0) {
+      reservations_.erase(entity);
+    } else {
+      reservations_.insert_or_assign(entity, bytes);
     }
   }
 
   std::shared_ptr<const std::vector<std::uint8_t>> lockSharedImage(const SharedImageKey& key) {
-    auto* it = sharedImages_.find(key);
-    lookupProbes_ += it != sharedImages_.end()
-                         ? static_cast<std::size_t>(it - sharedImages_.begin()) + 1
-                         : sharedImages_.size();
+    if (sharedImages_.bucket_count() != 0) {
+      lookupProbes_ += sharedImages_.bucket_size(sharedImages_.bucket(key));
+    }
+    const auto it = sharedImages_.find(key);
     if (it == sharedImages_.end()) {
       return nullptr;
     }
-    if (std::shared_ptr<const void> pixels = it->second.pixels.lock()) {
-      return std::static_pointer_cast<const std::vector<std::uint8_t>>(std::move(pixels));
+    if (std::shared_ptr<const std::vector<std::uint8_t>> pixels = it->second.lock()) {
+      return pixels;
     }
-    sharedImageBytes_ -= it->second.bytes;
-    sharedImages_.eraseUnsorted(it);
+    sharedImages_.erase(it);
     return nullptr;
   }
 
-  void upsertSharedImage(const SharedImageKey& key, const std::shared_ptr<const void>& pixels,
-                         std::size_t bytes) {
-    const auto* it = sharedImages_.find(key);
-    lookupProbes_ += it != sharedImages_.end()
-                         ? static_cast<std::size_t>(it - sharedImages_.begin()) + 1
-                         : sharedImages_.size();
-    sharedImages_.insertOrAssign(key, SharedImageEntry{pixels, bytes});
+  void upsertSharedImage(const SharedImageKey& key,
+                         const std::shared_ptr<const std::vector<std::uint8_t>>& pixels) {
+    if (sharedImages_.size() >= nextSharedImagePruneThreshold_) {
+      std::erase_if(sharedImages_, [this](const auto& entry) {
+        ++lookupProbes_;
+        return entry.second.expired();
+      });
+      nextSharedImagePruneThreshold_ =
+          std::max<std::size_t>(kInitialSharedImagePruneThreshold, sharedImages_.size() * 2);
+    }
+    if (sharedImages_.bucket_count() != 0) {
+      lookupProbes_ += sharedImages_.bucket_size(sharedImages_.bucket(key));
+    }
+    sharedImages_.insert_or_assign(key, pixels);
   }
 
   bool canReserveLocal(std::size_t additional) const {
-    const std::size_t retained = structuralBytes_ + sharedImageBytes_;
+    const std::size_t retained = retainedBytes();
     return retained <= limits_.maximumBytes && additional <= limits_.maximumBytes - retained;
   }
 
   std::shared_ptr<const std::vector<std::uint8_t>> makeSharedPixels(
       std::vector<std::uint8_t>&& sourcePixels) {
     const std::size_t bytes = sourcePixels.size();
-    auto familyReservation = std::make_shared<FamilyReservation>(family_, bytes);
+    auto familyReservation = std::make_shared<FamilyReservation>(family_, sharedImageBytes_, bytes);
     auto pixels = std::shared_ptr<const std::vector<std::uint8_t>>(
         new std::vector<std::uint8_t>(std::move(sourcePixels)),
         [reservation =
@@ -305,20 +309,8 @@ private:
           delete value;
           reservation.reset();
         });
-    sharedImageBytes_ += bytes;
     ++sharedImageMaterializations_;
     return pixels;
-  }
-
-  void pruneExpiredSharedImages() const {
-    sharedImages_.eraseIf([this](const auto& entry) {
-      ++lookupProbes_;
-      if (!entry.second.pixels.expired()) {
-        return false;
-      }
-      sharedImageBytes_ -= entry.second.bytes;
-      return true;
-    });
   }
 
   void releaseFamilyBytes(std::size_t bytes) {
@@ -329,13 +321,15 @@ private:
 
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
   std::size_t structuralBytes_ = 0;
-  mutable std::size_t sharedImageBytes_ = 0;
+  std::shared_ptr<std::atomic<std::size_t>> sharedImageBytes_ =
+      std::make_shared<std::atomic<std::size_t>>(0);
   std::size_t sharedImageMaterializations_ = 0;
   std::size_t sharedImageComparedBytes_ = 0;
   bool rejected_ = false;
   Limits limits_;
-  VectorMap<Entity, std::size_t> reservations_;
-  mutable VectorMap<SharedImageKey, SharedImageEntry> sharedImages_;
+  Reservations reservations_;
+  SharedImages sharedImages_;
+  std::size_t nextSharedImagePruneThreshold_ = kInitialSharedImagePruneThreshold;
   mutable std::uint64_t lookupProbes_ = 0;
 };
 

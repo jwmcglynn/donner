@@ -14,6 +14,7 @@
 #include <thread>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -3964,7 +3965,7 @@ void ConsiderCustomProperty(CustomPropertyQueryEntry& entry, const css::Declarat
   }
 }
 
-using CustomPropertyEntryIndex = VectorMap<std::string_view, std::size_t>;
+using CustomPropertyEntryIndex = std::unordered_map<std::string_view, std::size_t>;
 
 struct CustomPropertySearch {
   const ShadowedElementAdapter& adapter;
@@ -4005,7 +4006,7 @@ struct CustomPropertySearch {
       if (!ChargeDeclarationScan(work, declaration)) {
         return false;
       }
-      if (const auto* found = entriesByName.find(std::string_view(declaration.name));
+      if (const auto found = entriesByName.find(std::string_view(declaration.name));
           found != entriesByName.end()) {
         ConsiderCustomProperty(entries[found->second], declaration, priority, sourceEntity);
       }
@@ -4104,7 +4105,7 @@ struct StylesheetSourceIndexEntry {
 struct StylesheetSourceIndexCache {
   std::weak_ptr<xml::XMLSourceStore> source;
   std::uint64_t sourceVersion = 0;
-  VectorMap<Entity, StylesheetSourceIndexEntry> entries;
+  std::unordered_map<Entity, StylesheetSourceIndexEntry> entries;
   std::size_t retainedBytes = 0;
   std::size_t maximumRetainedBytes = kMaximumStylesheetSourceIndexRetainedBytes;
   Entity transientEntity = entt::null;
@@ -4112,6 +4113,12 @@ struct StylesheetSourceIndexCache {
   std::optional<xml::XMLDecodedTextSourceMap> transientMapping;
   std::size_t builds = 0;
   std::uint64_t probes = 0;
+
+  void recordLookup(Entity entity) {
+    if (entries.bucket_count() != 0) {
+      probes += entries.bucket_size(entries.bucket(entity));
+    }
+  }
 
   void reset(const std::shared_ptr<xml::XMLSourceStore>& newSource, std::uint64_t newSourceVersion,
              std::size_t newMaximumRetainedBytes) {
@@ -4150,10 +4157,8 @@ struct StylesheetSourceIndexCache {
     if (budgetRefused) {
       mappingBytes = 0;
     }
-    const auto* existing = entries.find(entity);
-    probes += existing != entries.end() ? static_cast<std::size_t>(existing - entries.begin()) + 1
-                                        : entries.size();
-    auto [inserted, didInsert] = entries.tryEmplace(
+    recordLookup(entity);
+    auto [inserted, didInsert] = entries.try_emplace(
         entity, StylesheetSourceIndexEntry{stylesheetRevision, mappingBytes,
                                            budgetRefused ? std::nullopt : std::move(mapping),
                                            budgetRefused});
@@ -4173,10 +4178,8 @@ struct StylesheetSourceIndexCache {
     if (mode == StylesheetSourceMapMode::Bounded) {
       clearTransient();
     }
-    auto* it = entries.find(entity);
-    probes +=
-        it != entries.end() ? static_cast<std::size_t>(it - entries.begin()) + 1 : entries.size();
-    if (it != entries.end()) {
+    recordLookup(entity);
+    if (auto it = entries.find(entity); it != entries.end()) {
       auto& existing = it->second;
       if (existing.stylesheetRevision == stylesheetRevision) {
         if (existing.mapping) {
@@ -4187,7 +4190,7 @@ struct StylesheetSourceIndexCache {
                    : nullptr;
       }
       retainedBytes -= existing.retainedBytes;
-      entries.eraseUnsorted(it);
+      entries.erase(it);
     }
     if (entries.size() >= kMaximumStylesheetSourceIndices) {
       return mode == StylesheetSourceMapMode::Exact ? transient(entity, stylesheetRevision, build)
@@ -4299,7 +4302,7 @@ bool BuildCustomPropertyQueryEntries(std::span<const std::string_view> names,
     if (name.size() <= 2 || !name.starts_with("--")) {
       continue;
     }
-    const auto [found, inserted] = entriesByName.tryEmplace(name, entries.size());
+    const auto [found, inserted] = entriesByName.try_emplace(name, entries.size());
     if (inserted) {
       entries.push_back(CustomPropertyQueryEntry{.name = name});
     }
@@ -4426,7 +4429,8 @@ bool ChargeCustomPropertySourceMapping(const Registry& registry, const CustomPro
   return !sheet || work.consume(sheet->text.size());
 }
 
-using InlineStyleSourceMaps = VectorMap<Entity, std::optional<xml::XMLDecodedTextSourceMap>>;
+using InlineStyleSourceMaps =
+    std::unordered_map<Entity, std::optional<xml::XMLDecodedTextSourceMap>>;
 
 std::uint64_t& InlineStyleSourceMapProbes() {
   thread_local std::uint64_t probes = 0;
@@ -4439,11 +4443,10 @@ const xml::XMLDecodedTextSourceMap* InlineStyleSourceMapFor(Registry& registry, 
   if (owner == entt::null) {
     return nullptr;
   }
-  const auto* existing = maps.find(owner);
-  InlineStyleSourceMapProbes() += existing != maps.end()
-                                      ? static_cast<std::size_t>(existing - maps.begin()) + 1
-                                      : maps.size();
-  const auto [entry, inserted] = maps.tryEmplace(owner);
+  if (maps.bucket_count() != 0) {
+    InlineStyleSourceMapProbes() += maps.bucket_size(maps.bucket(owner));
+  }
+  const auto [entry, inserted] = maps.try_emplace(owner);
   if (inserted) {
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, owner));
     const xml::XMLQualifiedNameRef attr("style");
