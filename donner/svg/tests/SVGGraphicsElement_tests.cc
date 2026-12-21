@@ -122,7 +122,9 @@ TEST(SVGGraphicsElementTests, GetScreenCTMFollowsCanvasSize) {
   SVGDocument document = ParseDocument(kNestedViewports);
   document.setCanvasSize(800, 400);
   const Transform2d canvasFromDocument = document.canvasFromDocumentTransform();
-  ASSERT_THAT(canvasFromDocument.data[0], testing::DoubleNear(4.0, 1e-9));
+  // The 100x100 viewBox now fits the 800x400 viewport with scale 4 and a horizontal centering
+  // offset of 200, and the root's `translate(5 7)` moves the result.
+  ASSERT_THAT(canvasFromDocument, TransformIs(4.0, 0.0, 0.0, 4.0, 205.0, 7.0));
 
   EXPECT_THAT(Graphics(document, "#innerRect").getScreenCTM(),
               Optional(TransformEq(Transform2d::Translate(26.0, 29.5) * canvasFromDocument)));
@@ -205,7 +207,7 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
       </g>
     </svg>
   )svg");
-  const SVGUseElement use = document.querySelector("#instance")->cast<SVGUseElement>();
+  const SVGUseElement use = Graphics(document, "#instance").cast<SVGUseElement>();
 
   // The referenced rect, (3, 4) to (7, 8), moved by the use's x/y.
   const Box2d useBox = Box2d::FromXYWH(8, 10, 4, 4);
