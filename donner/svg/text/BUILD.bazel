@@ -83,6 +83,79 @@ donner_cc_library(
     ],
 )
 
+donner_cc_library(
+    name = "open_type_svg_glyph",
+    srcs = ["OpenTypeSvgGlyph.cc"],
+    hdrs = ["OpenTypeSvgGlyph.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/base/encoding:decompress",
+        "//donner/svg/resources:font_manager_headers",
+    ],
+)
+
+donner_cc_library(
+    name = "sfnt_table_test_utils",
+    testonly = True,
+    hdrs = ["tests/SfntTableTestUtils.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["@com_google_gtest//:gtest"],
+)
+
+donner_cc_test(
+    name = "open_type_svg_glyph_tests",
+    srcs = ["tests/OpenTypeSvgGlyph_tests.cc"],
+    data = ["//third_party/resvg-test-suite:fonts"],
+    deps = [
+        ":open_type_svg_glyph",
+        ":sfnt_table_test_utils",
+        ":text_backend_simple",
+        "//donner/base:runfiles",
+        "//donner/svg/resources:font_manager",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# Each seed is one selector byte (even mutates `SVG `, odd mutates GSUB) followed by three-byte
+# (position, XOR mask) groups applied to that table of the case-scoped Twitter Color Emoji subset;
+# see //third_party/resvg-test-suite for the font's license. The seeds were written by hand:
+# `svg-unmodified` and `gsub-unmodified` replay the face as shipped, and the others each flip one
+# byte of the SVG document list's entry count, first record start or first document length, or of
+# the GSUB feature or lookup list offset.
+donner_cc_fuzzer(
+    name = "open_type_svg_glyph_fuzzer",
+    srcs = ["tests/OpenTypeSvgGlyph_fuzzer.cc"],
+    corpus = "tests/opentype_svg_glyph_corpus",
+    data = [
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/color-font/svg-font/TwitterColorEmoji.subset.ttf",
+    ],
+    deps = [
+        ":open_type_svg_glyph",
+        ":text_backend_simple",
+        "//donner/base",
+        "//donner/base:runfiles",
+        "//donner/base/fonts:sfnt_utils",
+        "//donner/svg/resources:font_manager",
+    ],
+)
+
+donner_cc_test(
+    name = "open_type_svg_glyph_placement_tests",
+    srcs = ["tests/OpenTypeSvgGlyphPlacement_tests.cc"],
+    data = ["//third_party/resvg-test-suite:fonts"],
+    deps = [
+        ":open_type_svg_glyph",
+        ":text_backend_simple",
+        ":text_engine",
+        "//donner/base:runfiles",
+        "//donner/css:core",
+        "//donner/svg/components/text:components",
+        "//donner/svg/resources:font_manager",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Reports the configured text tier at run time. The tier macros are local to the libraries that
 # implement text, so every other target compiles identically in each text configuration and asks
 # this library instead.
@@ -152,7 +225,10 @@ donner_cc_library(
     srcs = ["TextBackendSimple.cc"],
     hdrs = ["TextBackendSimple.h"],
     implementation_deps = select({
-        "//donner/svg/renderer:text_enabled": [":bidi_paragraph"],
+        "//donner/svg/renderer:text_enabled": [
+            ":bidi_paragraph",
+            ":grapheme_break",
+        ],
         "//conditions:default": [],
     }),
     local_defines = select({
@@ -220,7 +296,10 @@ donner_cc_library(
     # them out of the public compilation context stops their include paths and defines from
     # reaching every library that depends on the text engine.
     implementation_deps = select({
-        "//donner/svg/renderer:text_enabled": [":bidi_paragraph"],
+        "//donner/svg/renderer:text_enabled": [
+            ":bidi_paragraph",
+            ":open_type_svg_glyph",
+        ],
         "//conditions:default": [],
     }) + select({
         "//donner/svg/renderer:text_full_enabled": [":text_backend_full"],

@@ -7,7 +7,9 @@ bitmap-only fonts and `TextBackendFull` extracts BGRA bitmaps through FreeType. 
 decode a bounded subset of trusted OpenType `sbix` tables: PNG strikes and bounded `dupe` chains.
 `RendererTinySkia` and `RendererGeode` place these resources in glyph and `paint-order`, scale them
 through the image path, and use a scalable outline instead when a bitmap cannot be placed on a
-stretched text path. COLR/CPAL and the SVG glyph table remain unimplemented in this design state.
+stretched text path. Subject to each tier's normal font trust policy, both tiers also render bounded
+OpenType SVG glyph documents through a secure-static child document and backend-matched offscreen;
+Geode retains the result as a texture. COLR/CPAL remains unimplemented in this design state.
 See [text/0052-3-rtl_and_complex_scripts.md](text/0052-3-rtl_and_complex_scripts.md#color-emoji) for the
 current implementation summary and test coverage; the rest of this document is the original design
 proposal, kept for rationale (git history has the full text if this summary is later trimmed).
@@ -28,6 +30,22 @@ Enable rendering of color emoji in SVG `<text>` elements, targeting fonts that u
 - Text inside a `clipPath` clips with the scalable contour of a glyph that paints a bitmap.
 - `tech(color-sbix)` remains parse-only. The font format working does not yet make CSS source
   technology hints select or skip a source.
+- `OpenTypeSvgGlyph` admits version-0 SVG tables with bounded ordered records and plain or gzip
+  documents of at most 1 MiB encoded and decoded. Secure-static parsing with no resource loader
+  preserves internal styles and references and propagates supported solid `context-fill`,
+  `context-stroke` and `currentColor` values.
+- Whether a glyph is drawn from its SVG document is resolved once, before any draw, as a function
+  of the font bytes alone: the document must parse within 4,096 elements and 64 levels under its
+  own fixed resource budget, contain no element the OpenType SVG profile forbids and no `image`,
+  and have ink that can be bounded without rendering (no filter, marker or non-scaling stroke).
+  Text geometry, ink bounds, outline conversion and both renderers share that resolution, so none
+  of them changes after a first draw. Each text element resolves at most 256 distinct glyph
+  documents and 8 MiB of document bytes; later glyphs keep their bitmap or outline.
+- A glyph whose root does not carry its `glyphN` id is drawn as a reference to its own element,
+  so the rest of a shared document stays available to it and is not drawn.
+- Both renderers prefer an eligible SVG glyph over sbix/CBDT and the scalable outline. An absent or
+  ineligible document falls through without suppressing the next representation. Stretched text
+  paths use the scalable outline because the prepared image cannot follow a warped glyph.
 
 ## Font Format Landscape
 
@@ -39,10 +57,11 @@ Color emoji fonts use one of four table formats:
 | **sbix** | Embedded bitmap strikes and duplicate records | Apple-platform color fonts | Shared bounded PNG decoder |
 | **COLR/CPAL** v0 | Layered color vector glyphs | Windows emoji, Twemoji | Not implemented here |
 | **COLR** v1 | Gradient/transform-extended vectors | Google Fonts (newer) | Not implemented here |
-| **SVG** table | Embedded SVG documents per glyph | Firefox emoji, Adobe fonts | Not implemented here |
+| **SVG** table | Embedded SVG documents per glyph | Firefox emoji, Adobe fonts | Shared bounded secure-static renderer |
 
-The original implementation targeted CBDT/CBLC. The shipped follow-through adds only the bounded
-trusted `sbix` subset described above; COLR and SVG table support remain separate work.
+The original implementation targeted CBDT/CBLC. The shipped follow-through adds the bounded
+trusted `sbix` subset and bounded OpenType SVG glyph documents described above; COLR remains
+separate work.
 
 ## Design
 
@@ -129,7 +148,12 @@ CBDT fonts contain bitmap strikes at fixed sizes (e.g., 128px for NotoColorEmoji
 ### What This Does NOT Support
 
 - **COLR/CPAL** (layered color vectors): Requires iterating color layers via `FT_Get_Color_Glyph_Layer` and rendering each layer with its palette color. Future work.
-- **SVG table**: Requires an SVG parser to render per-glyph SVG documents. Complex, future work.
+- **OpenType SVG profile gaps**: Context opacity, context-value stroke metrics and paint-server
+  context values are not represented. A document that holds a profile-forbidden element, an
+  `image`, or ink that cannot be bounded without rendering is refused as a whole, where the
+  profile would only hide the offending element. A group property on the root of a shared document
+  does not apply to a glyph drawn through its own element. Stretched text paths use another glyph
+  representation.
 - **Simple-tier CBDT/CBLC**: CBDT requires FreeType. The simple tier supports only the separate
   trusted `sbix` PNG subset.
 - **Emoji sequences**: ZWJ sequences (e.g., family emoji) require HarfBuzz cluster mapping, which is already handled by the shaping pipeline. The rendering change is per-glyph.
@@ -142,18 +166,30 @@ Resvg test suite tests that exercise emoji:
 - `e-text-029.svg`: Emoji with Noto Color Emoji, different codepoints
 - `text/color-font/sbix.svg`: trusted CFF outline plus sbix PNG strike, exercised in simple, full
   and Geode lanes
+- Five resvg `text/color-font` SVG-glyph cases cover selection, joining, coordinates and direction
+  across the renderer variants. The release's sixth case, `writing-mode=tb`, is not in the corpus
+  yet: placement agrees with its reference, and the sub-pixel details of its small glyphs exceed
+  the pixel limit on both renderers. `OpenTypeSvgGlyphPlacementTest` covers the vertical origin
+  directly.
 
 Focused `SbixGlyph` tests cover PNG admission, premultiplication, strike selection, `dupe` bounds,
 origins and malformed/unsupported fallback. `BitmapGlyphPaintOrderTest` covers same-face outline and
 bitmap ordering, fill/stroke order, transforms, budgets, stretched-path outline fallback and the
 scalable contours of text clips.
+`OpenTypeSvgGlyphTest`, `OpenTypeSvgGlyphPlacementTest` and `OpenTypeSvgGlyphRendererTest` cover
+table, gzip, element, depth, byte, per-text and image-size bounds at the bound, exact placement
+and ink bounds, context paint, internal styling, refused content, shared-document isolation,
+cancellation and retry, paint order, backend-native payloads and zero Geode readback.
 
 ### Migration / Rollout
 
 1. FontManager's bitmap-only faces remain full-tier; trusted scalable faces with supported sbix
    strikes are usable in both tiers.
-2. No API changes — emoji rendering is automatic when the font is available.
-3. The CBDT/CBLC path is gated by `DONNER_TEXT_FULL`; the shared sbix subset has no full-tier gate.
+2. OpenType SVG glyph rendering is automatic in both tiers when the resolved face passes that
+   tier's trust policy and has an admitted document. It shares the frame text budget and fails
+   closed to the next glyph representation.
+3. The CBDT/CBLC path is gated by `DONNER_TEXT_FULL`; the shared sbix and OpenType SVG paths have no
+   full-tier gate.
 
 ### Estimated Complexity
 

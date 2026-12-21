@@ -287,7 +287,7 @@ TEST_P(ImageComparisonTestFixture, ResvgTest) {
               CreateResvgResourceLoaderForTesting(
                   resourceRoot, testcase.svgFilename,
                   Runfiles::instance().Rlocation("donner/svg/renderer/testdata/http_resources")),
-              testcase.params.fontDirectory);
+              testcase.params.fontDirectory, testcase.params.includeDefaultFonts);
   renderAndCompare(document, testcase.svgFilename, goldenFilename.string().c_str());
 }
 
@@ -1382,6 +1382,33 @@ INSTANTIATE_TEST_SUITE_P(
                          .withFontDirectory("fonts/case-scoped/text/color-font/cbdt")
                          .onlyTextFull()
                          .withReason("CBDT color bitmap glyphs require FreeType (text-full)")},
+                    {"compound-emojis-and-coordinates-list.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/"
+                         "donner-svg-font-compound-emojis-and-coordinates-list.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: the joined SVG glyph uses the first "
+                         "addressable character's coordinate")
+                         .withFontDirectory("fonts/case-scoped/text/color-font/svg-font")},
+                    {"compound-emojis.svg",
+                     Params().withFontDirectory("fonts/case-scoped/text/color-font/svg-font")},
+                    {"mixed-text-rtl.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/"
+                         "donner-svg-font-mixed-text-rtl.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: the release image draws neither the "
+                         "right-to-left text nor its SVG color glyphs")
+                         .withGeodeGoldenOverride("donner/svg/renderer/testdata/golden/geode/"
+                                                  "donner-svg-font-mixed-text-rtl.png")
+                         .withFontDirectory("fonts/case-scoped/text/color-font/svg-font",
+                                            /*includeDefaults=*/true)
+                         .onlyTextFull()},
+                    {"mixed-text.svg",
+                     Params().withFontDirectory("fonts/case-scoped/text/color-font/svg-font",
+                                                /*includeDefaults=*/true)},
+                    {"svg.svg",
+                     Params().withFontDirectory("fonts/case-scoped/text/color-font/svg-font")},
                     {"sbix.svg",
                      Params().withFontDirectory("fonts/case-scoped/text/color-font/sbix")},
                 })),

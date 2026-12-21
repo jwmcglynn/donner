@@ -16,6 +16,9 @@
 #include "donner/base/Utf8.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/SbixGlyph.h"
+#ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/text/GraphemeBreak.h"
+#endif
 #define STBTT_DEF extern
 #include <stb/stb_truetype.h>
 
@@ -213,13 +216,13 @@ public:
     }
     size_t subtableCount = 0;
     const uint16_t lookupCount = reader.u16(*lookupList).value_or(0);
-    for (const uint16_t index : SmcpLookupIndices(reader, langSys, steps)) {
+    for (const uint16_t index : FeatureLookupIndices(reader, langSys, steps, "smcp")) {
       const auto lookupOffset = reader.u16(*lookupList + 2 + size_t{index} * 2);
       if (index >= lookupCount || !lookupOffset) {
         continue;
       }
       std::vector<size_t> subtables =
-          SingleSubstitutionSubtables(reader, size_t{*lookupList} + *lookupOffset, steps);
+          SubstitutionSubtables(reader, size_t{*lookupList} + *lookupOffset, steps, 1);
       subtableCount += subtables.size();
       if (!subtables.empty()) {
         result.lookups_.push_back(std::move(subtables));
@@ -261,6 +264,8 @@ public:
   }
 
 private:
+  friend class JoinedColorSubstitutions;
+
   /// Spends one of \p steps, returning false once none are left.
   static bool Spend(size_t& steps) {
     if (steps == 0) {
@@ -297,21 +302,22 @@ private:
   }
 
   /// Returns the sorted, distinct lookup indices for the selected language system.
-  static std::vector<uint16_t> SmcpLookupIndices(const SfntTableReader& reader, size_t langSys,
-                                                 size_t& steps) {
+  static std::vector<uint16_t> FeatureLookupIndices(const SfntTableReader& reader, size_t langSys,
+                                                    size_t& steps, std::string_view featureTag) {
     std::vector<uint16_t> indices;
     const auto featureList = reader.u16(6);
     if (featureList && *featureList != 0) {
-      AppendSmcpLookups(reader, *featureList, langSys, indices, steps);
+      AppendFeatureLookups(reader, *featureList, langSys, indices, steps, featureTag);
     }
     donner::CompactSort(indices.begin(), indices.end());
     indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
     return indices;
   }
 
-  /// Appends the lookup indices of the `smcp` features the language system at \p langSys lists.
-  static void AppendSmcpLookups(const SfntTableReader& reader, size_t featureList, size_t langSys,
-                                std::vector<uint16_t>& indices, size_t& steps) {
+  /// Appends the lookup indices of the requested features the language system at \p langSys lists.
+  static void AppendFeatureLookups(const SfntTableReader& reader, size_t featureList,
+                                   size_t langSys, std::vector<uint16_t>& indices, size_t& steps,
+                                   std::string_view featureTag) {
     const uint16_t featureRecords = reader.u16(featureList).value_or(0);
     const uint16_t featureCount = reader.u16(langSys + 4).value_or(0);
     for (size_t i = 0; i <= featureCount && Spend(steps); ++i) {
@@ -319,7 +325,7 @@ private:
       const size_t record = featureList + 2 + size_t{featureIndex.value_or(0)} * 6;
       const auto featureOffset = reader.u16(record + 4);
       if (!featureIndex || *featureIndex >= featureRecords || !featureOffset ||
-          !reader.hasTag(record, "smcp")) {
+          !reader.hasTag(record, featureTag)) {
         continue;
       }
       const size_t feature = featureList + *featureOffset;
@@ -332,13 +338,13 @@ private:
     }
   }
 
-  /// Returns the single substitution subtables of the lookup at \p lookup, resolving extension
+  /// Returns the requested substitution subtables of the lookup at \p lookup, resolving extension
   /// subtables; any other lookup type has none.
-  static std::vector<size_t> SingleSubstitutionSubtables(const SfntTableReader& reader,
-                                                         size_t lookup, size_t& steps) {
+  static std::vector<size_t> SubstitutionSubtables(const SfntTableReader& reader, size_t lookup,
+                                                   size_t& steps, uint16_t requestedType) {
     std::vector<size_t> subtables;
     const auto type = reader.u16(lookup);
-    if (type != 1 && type != 7) {
+    if (type != requestedType && type != 7) {
       return subtables;
     }
     const uint16_t subtableCount = reader.u16(lookup + 4).value_or(0);
@@ -348,12 +354,13 @@ private:
         continue;
       }
       const size_t subtable = lookup + *subtableOffset;
-      if (type == 1) {
+      if (type == requestedType) {
         subtables.push_back(subtable);
         // Requiring the 32-bit offset to be smaller than the table keeps the sum from wrapping
         // where size_t has 32 bits; the bounds-checked reads keep every access inside the table.
       } else if (const auto extension = reader.u32(subtable + 4);
-                 extension && *extension < reader.size() && reader.u16(subtable + 2) == 1) {
+                 extension && *extension < reader.size() &&
+                 reader.u16(subtable + 2) == requestedType) {
         subtables.push_back(subtable + *extension);
       }
     }
@@ -937,14 +944,13 @@ private:
     if (manager.sfntTable(font, "VORG")) {
       return 0;
     }
-    const auto hhea = manager.sfntTable(font, "hhea");
-    return hhea && hhea->size() >= 6 ? ReadInt16Be(*hhea, 4) : 0;
+    return SynthesizedVerticalOriginAscent(manager, font);
   }
 
   std::optional<std::span<const uint8_t>> vmtx_;
   size_t longMetrics_ = 0;  //!< Clamped `numOfLongVerMetrics`; nonzero whenever vmtx_ is set.
   int cell_ = 0;            //!< Ascent minus descent of the synthesized vertical em cell.
-  int fallbackAscent_ = 0;  //!< Nonpositive when the face cannot supply a fallback from hhea.
+  int fallbackAscent_ = 0;  //!< Nonpositive when the face supplies no fallback ascent.
 };
 
 /// Sets the advance axis for horizontal, sideways, or upright vertical text.
@@ -1047,14 +1053,16 @@ private:
   void prepareBackward() {
     std::vector<SimpleScalar> scalars;
     std::vector<std::pair<size_t, size_t>> groups;
-    bool previousJoiner = false;
+    // Reverse whole graphemes, leaving the components of a joined glyph in logical order.
+    // The joiner itself is not a nonspacing mark. Starting a group there would separate
+    // it from the first pictograph and lose the source cluster used by SVG coordinate lists.
+    GraphemeBreaker graphemes;
     while (const auto scalar = nextForward()) {
-      if (groups.empty() || (!BidiParagraph::IsNonspacing(scalar->codepoint) && !previousJoiner)) {
+      if (graphemes.breakBefore(scalar->codepoint)) {
         groups.emplace_back(scalars.size(), scalars.size());
       }
       scalars.push_back(*scalar);
       groups.back().second = scalars.size();
-      previousJoiner = scalar->codepoint == 0x200d;
     }
     ordered_.reserve(scalars.size());
     for (auto group = groups.rbegin(); group != groups.rend(); ++group) {
@@ -1085,7 +1093,8 @@ struct SimpleShapingMetrics {
   const SimpleSmallCapsSubstitution* smallCaps;
 
   TextBackend::ShapedGlyph glyph(SimpleScalar scalar, int previousGlyph,
-                                 const TextBackend::ShapedGlyph* uprightBase) const {
+                                 const TextBackend::ShapedGlyph* uprightBase,
+                                 int replacement = 0) const {
     const bool nativeSmallCaps = smallCaps && !smallCaps->empty();
     // Without native small caps, lowercase ASCII is synthesized as scaled capitals.
     const bool smallCap = variant == FontVariant::SmallCaps && !nativeSmallCaps &&
@@ -1098,6 +1107,9 @@ struct SimpleShapingMetrics {
       // stb_truetype does not range-check glyph metrics, so a substitute past the face is ignored.
       const int substitute = smallCaps->substitute(index);
       index = substitute < info->numGlyphs ? substitute : index;
+    }
+    if (replacement != 0) {
+      index = replacement;
     }
     int advanceWidth = 0;
     int lsb = 0;
@@ -1116,6 +1128,187 @@ struct SimpleShapingMetrics {
     return result;
   }
 };
+
+/// The basic backend keeps ordinary text shaping simple. For a joined sequence in a color
+/// font, use the face's standard ligature substitution when it fits in this shaping range.
+/// Resolve supported type-4 GSUB records in font order, including extension wrappers.
+constexpr size_t kMaximumJoinedColorComponents = 32;
+
+class JoinedColorSubstitutions {
+public:
+  struct Match {
+    int glyph;
+    std::size_t length;
+  };
+
+  JoinedColorSubstitutions(std::span<const uint8_t> table, size_t language, int glyphCount)
+      : reader_(table), glyphCount_(glyphCount) {
+    const auto lookupList = reader_.u16(8);
+    if (!lookupList || *lookupList == 0 || language == 0) {
+      return;
+    }
+    const auto indices = Gsub::FeatureLookupIndices(reader_, language, steps_, "liga");
+    const auto count = reader_.u16(*lookupList).value_or(0);
+    for (const auto index : indices) {
+      const auto offset = reader_.u16(*lookupList + 2 + size_t{index} * 2);
+      if (index < count && offset && *offset != 0) {
+        appendSubtables(*lookupList + *offset);
+      }
+    }
+  }
+
+  /// An incomplete or unsupported lookup always leaves the original glyphs intact.
+  std::optional<Match> match(std::span<const TextBackend::ShapedGlyph> glyphs,
+                             std::string_view text) {
+    for (const size_t subtable : subtables_) {
+      if (!Gsub::Spend(steps_)) {
+        break;
+      }
+      const auto set = ligatureSet(subtable, glyphs.front().glyphIndex);
+      if (set) {
+        if (const auto candidate = findMatch(*set, glyphs, text)) {
+          return candidate;
+        }
+      }
+    }
+    return std::nullopt;
+  }
+
+private:
+  using Gsub = SimpleSmallCapsSubstitution;
+
+  void appendSubtables(size_t lookup) {
+    // Mark filtering and lookup flags require contextual shaping.
+    if (reader_.u16(lookup + 2) != 0 || steps_ == 0) {
+      return;
+    }
+    for (const auto subtable : Gsub::SubstitutionSubtables(reader_, lookup, steps_, 4)) {
+      if (subtables_.size() == Gsub::kMaximumSubtables) {
+        subtables_.clear();
+        steps_ = 0;
+        return;
+      }
+      if (reader_.u16(subtable) == 1) {
+        subtables_.push_back(subtable);
+      }
+    }
+  }
+
+  std::optional<size_t> ligatureSet(size_t subtable, int first) const {
+    const auto offset = reader_.u16(subtable + 2);
+    if (!offset || *offset == 0 || first <= 0) {
+      return std::nullopt;
+    }
+    const auto index = Gsub::CoverageIndex(reader_, subtable + *offset, first);
+    if (!index || *index >= reader_.u16(subtable + 4).value_or(0)) {
+      return std::nullopt;
+    }
+    const auto set = reader_.u16(subtable + 6 + *index * 2).value_or(0);
+    return set == 0 ? std::nullopt : std::optional(subtable + set);
+  }
+
+  bool matchesComponents(size_t record, std::span<const TextBackend::ShapedGlyph> glyphs,
+                         std::string_view text) const {
+    bool joined = false;
+    size_t cursor = glyphs.front().cluster;
+    for (size_t i = 0; i < glyphs.size(); ++i) {
+      if (cursor >= text.size() || glyphs[i].cluster != cursor) {
+        return false;
+      }
+      joined |= decodeUtf8(text, cursor) == 0x200d;
+      if (i != 0 && reader_.u16(record + 2 + 2 * i) != glyphs[i].glyphIndex) {
+        return false;
+      }
+    }
+    return joined;
+  }
+
+  std::optional<Match> findMatch(size_t set, std::span<const TextBackend::ShapedGlyph> glyphs,
+                                 std::string_view text) {
+    const uint16_t records = reader_.u16(set).value_or(0);
+    for (size_t i = 0; i < records && Gsub::Spend(steps_); ++i) {
+      const auto offset = reader_.u16(set + 2 + 2 * i).value_or(0);
+      if (offset == 0) {
+        continue;
+      }
+      const size_t record = set + offset;
+      const auto n = reader_.u16(record + 2).value_or(0);
+      const auto glyph = reader_.u16(record).value_or(0);
+      if (n >= 2 && n <= glyphs.size() && n <= kMaximumJoinedColorComponents && glyph > 0 &&
+          glyph < glyphCount_ && matchesComponents(record, glyphs.first(n), text)) {
+        return Match{glyph, n};
+      }
+    }
+    return std::nullopt;
+  }
+
+  SfntTableReader reader_;
+  int glyphCount_;
+  size_t steps_ = Gsub::kMaximumReadSteps;
+  std::vector<size_t> subtables_;
+};
+
+std::vector<bool> JoinedColorCandidateStarts(std::span<const TextBackend::ShapedGlyph> glyphs,
+                                             std::string_view text) {
+  std::vector<bool> result(glyphs.size(), false);
+  std::size_t nextJoiner = glyphs.size();
+  for (std::size_t i = glyphs.size(); i-- > 0;) {
+    std::size_t byte = glyphs[i].cluster;
+    if (byte < text.size() && decodeUtf8(text, byte) == 0x200d) {
+      nextJoiner = i;
+    }
+    if (nextJoiner - i < kMaximumJoinedColorComponents) {
+      result[i] = true;
+    }
+  }
+  return result;
+}
+
+void ApplyJoinedColorGlyphs(std::vector<TextBackend::ShapedGlyph>& glyphs,
+                            const SimpleShapingMetrics& metrics, std::string_view text,
+                            JoinedColorSubstitutions& ligatures) {
+  const std::vector<bool> candidates = JoinedColorCandidateStarts(glyphs, text);
+  size_t output = 0;
+  int previous = 0;
+  bool upright = false;
+  for (size_t i = 0; i < glyphs.size();) {
+    auto glyph = glyphs[i];
+    const auto joined =
+        candidates[i] ? ligatures.match(std::span(glyphs).subspan(i), text) : std::nullopt;
+    size_t byte = glyph.cluster;
+    const SimpleScalar scalar{byte, decodeUtf8(text, byte)};
+    if (joined || output != i) {
+      const auto* base = upright ? &glyphs[output - 1] : nullptr;
+      glyph = metrics.glyph(scalar, previous, base, joined ? joined->glyph : glyph.glyphIndex);
+    }
+    glyphs[output++] = glyph;
+    previous = glyph.glyphIndex;
+    upright = metrics.vertical && !UsesSidewaysMetrics(metrics.orientation, scalar.codepoint);
+    i += joined ? joined->length : 1;
+  }
+  glyphs.resize(output);
+}
+
+void ResolveJoinedColorGlyphs(const FontManager& manager, FontHandle font,
+                              const SimpleShapingMetrics& metrics, std::string_view text,
+                              std::string_view range, const TextBackend::ShapingContext* context,
+                              TextBackend::ShapedRun& run) {
+  if (range.find("\xe2\x80\x8d") == std::string_view::npos ||
+      (context && context->suppressOptionalSubstitutions) || !manager.isTrustedFont(font) ||
+      !manager.sfntTable(font, "SVG ")) {
+    return;
+  }
+  const auto table = manager.sfntTable(font, "GSUB");
+  if (!table) {
+    return;
+  }
+  const auto languages = context ? std::span<const uint32_t>(context->openTypeLanguageTags)
+                                 : std::span<const uint32_t>();
+  const auto language =
+      SimpleSmallCapsSubstitution::LanguageSystem(*table, DetectUnicodeScript(range), languages);
+  JoinedColorSubstitutions ligatures(*table, language, metrics.info->numGlyphs);
+  ApplyJoinedColorGlyphs(run.glyphs, metrics, text, ligatures);
+}
 
 /// Keep upright ranges in their vertical shaping profile; sideways runs use horizontal ordering.
 bool SimpleRangeUsesSidewaysComposition(std::string_view text, TextOrientation orientation) {
@@ -1182,6 +1375,8 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(FontHandle font, float fo
     previousGlyph = result.glyphs.back().glyphIndex;
     previousUpright = isVertical && !UsesSidewaysMetrics(textOrientation, scalar->codepoint);
   }
+  ResolveJoinedColorGlyphs(fontManager_, font, metrics, spanText,
+                           spanText.substr(byteOffset, byteLength), context, result);
   return result;
 }
 

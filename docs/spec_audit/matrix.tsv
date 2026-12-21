@@ -2141,7 +2141,7 @@ text_font_properties	feat:font-format/woff2	partial	medium	S	yes
 text_font_properties	feat:font-format/collections	missing	low	M	no
 text_font_properties	feat:font-format/colr-v0	missing	medium	L	no
 text_font_properties	feat:font-format/colr-v1	missing	medium	XL	no
-text_font_properties	feat:font-format/svg-table	missing	low	L	no
+text_font_properties	feat:font-format/svg-table	partial	low	M	yes
 text_font_properties	feat:font-format/cbdt	partial	medium	M	yes
 text_font_properties	feat:font-format/sbix	partial	low	S	no
 text_font_properties	feat:font-format/kern-gpos-gsub	partial	medium	L	yes
@@ -2745,8 +2745,8 @@ styling_properties	feat:svg2/styling-ua-link-visited-cursor	missing	low	S	yes
 styling_properties	feat:svg2/styling-ua-focus-style	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-ua-selection-style	not-applicable	-	-	no
 styling_properties	feat:svg2/styling-ua-style-display-none	conformant	-	-	yes
-styling_properties	feat:svg2/styling-ua-opentype-text-foreignobject-none	not-applicable	-	-	no
-styling_properties	feat:svg2/styling-ua-opentype-root-context	not-applicable	-	-	no
+styling_properties	feat:svg2/styling-ua-opentype-text-foreignobject-none	partial	low	M	yes
+styling_properties	feat:svg2/styling-ua-opentype-root-context	partial	medium	M	yes
 styling_properties	feat:svg2/styling-ua-extra-symbol-display-none	not-applicable	-	-	yes
 styling_properties	feat:svg2/styling-css-xml-stylesheet-pi	missing	high	M	yes
 styling_properties	feat:svg2/styling-css-at-media	missing	high	M	yes

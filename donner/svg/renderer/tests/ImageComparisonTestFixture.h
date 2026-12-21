@@ -134,6 +134,8 @@ struct ImageComparisonParams {
   /// directory for this test case (for example, a case-scoped font subset that would collide with
   /// a global font of the same family name).
   std::string fontDirectory;
+  /// Keep the corpus faces available after the case-specific faces for mixed-family runs.
+  bool includeDefaultFonts = false;
   /// If false, skip the test when the active backend is TinySkia.
   bool allowTinySkia = true;
   /// If false, skip the test when the active backend is Geode.
@@ -288,10 +290,12 @@ struct ImageComparisonParams {
    *
    * @param dir Relative path under the resource root (e.g.
    * `"fonts/case-scoped/text/color-font/cbdt"`).
+   * @param includeDefaults Also register the ordinary corpus fonts after this directory.
    * @return Reference to this ImageComparisonParams object.
    */
-  ImageComparisonParams& withFontDirectory(std::string_view dir) {
+  ImageComparisonParams& withFontDirectory(std::string_view dir, bool includeDefaults = false) {
     fontDirectory = std::string(dir);
+    includeDefaultFonts = includeDefaults;
     return *this;
   }
 
@@ -727,12 +731,13 @@ protected:
    * @param resourceLoader Optional explicit test loader; otherwise files use the sandboxed loader.
    * @param fontDirRelative Optional font directory relative to @p resourceDir, replacing the
    *                        default `fonts/` directory for this document and its SVG sub-documents.
+   * @param includeDefaultFonts Retain default corpus faces after the scoped directory.
    * @return The loaded \ref SVGDocument.
    */
   SVGDocument loadSVG(const char* filename,
                       const std::optional<std::filesystem::path>& resourceDir = std::nullopt,
                       std::unique_ptr<ResourceLoaderInterface> resourceLoader = nullptr,
-                      std::string_view fontDirRelative = {});
+                      std::string_view fontDirRelative = {}, bool includeDefaultFonts = false);
 
   /**
    * @brief Renders the given SVG document and compares it against a golden image.

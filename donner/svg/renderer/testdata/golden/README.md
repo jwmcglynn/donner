@@ -631,6 +631,41 @@ UPDATE_GOLDEN_IMAGES_DIR=$(bazel info workspace) bazel run \
   //donner/svg/renderer/tests:resvg_test_suite_max -- '--gtest_filter=*TextText*emojis*'
 ```
 
+## SVG color glyph placement references
+
+The three `donner-svg-font-*.png` images are 300x300 renderings of two unchanged
+`text/color-font` fixtures that use the case-scoped Twitter Color Emoji OpenType SVG font. They
+compare at the default 0.02 threshold and 100-pixel limit. The other three SVG glyph rows of that
+directory (`compound-emojis`, `mixed-text` and `svg`) compare with the release references. The
+release's `writing-mode=tb` row is not part of the corpus yet and has no Donner reference: its
+glyphs land where the release image puts them, but the mouth and eye details of its four 30-pixel
+glyphs are thinner than a pixel and count 174 (TinySkia) and 152 (Geode) pixels against that
+image's sub-scanline coverage.
+
+`donner-svg-font-compound-emojis-and-coordinates-list.png` is one CPU rendering shared by both
+renderers and both text tiers. The release image splits the joined rainbow flag into separate
+flag and rainbow artwork at the second and third `y` values. The SVG 2 text layout algorithm
+applies an `x`, `y`, `dx`, `dy` or `rotate` value only to the first addressable character of a
+typographic character and skips the values of its other characters, so the flag stays joined.
+`OpenTypeSvgGlyphPlacementTest.CoordinateListPositionsJoinedGlyphAtFirstAddressableCharacter`
+requires three glyphs, the joined SVG glyph ID 11, and baselines 90, 111 and 130.
+
+`mixed-text-rtl` runs in the full text tier only, as the other Arabic rows do, because its
+ordinary text needs complex shaping. The release image contains neither the ordinary text nor the
+two SVG glyphs, so `donner-svg-font-mixed-text-rtl.png` records the CPU rendering.
+`OpenTypeSvgGlyphPlacementTest.RightToLeftShapingRetainsBothSvgColorGlyphs` independently requires
+the visual glyph order 7 then 5 and verifies that both IDs have SVG documents. Geode has its own
+image, `geode/donner-svg-font-mixed-text-rtl.png`, because its analytic coverage of the Arabic
+outlines counts 183 pixels against the CPU reference, above the unchanged 100-pixel limit.
+Color-mask measurements show the same placement with each rasterizer's own coverage:
+
+| Fixture | CPU center `(x, y)` | Geode center `(x, y)` | CPU/Geode alpha mass |
+| --- | ---: | ---: | ---: |
+| `mixed-text-rtl` | `(181.368, 143.119)` | `(181.368, 142.982)` | `169660 / 170097` |
+
+Return to release references when they keep the joined glyph and draw the right-to-left run. The
+Geode image goes away when the two renderers converge at the default limits.
+
 ## Donner renderings of `text/font-size/named-value` and `named-value-without-a-parent`
 
 The 500x500 named-size goldens preserve content from the software renderer with simple text at
@@ -1915,6 +1950,8 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` | Donner renderings of disputed rows |
 | `donner-pattern-recursive-on-child.png` | `52f05db1cdf008bd95245a6c635bf7101858f885d200f45193905332721c2d65` | Donner renderings of recursive pattern references |
 | `donner-pattern-self-recursive.png` | `0095bce42a5f9fde3bd33886679e07ba7d247a8265087e82fc8aed9175d7bb17` | Donner renderings of recursive pattern references |
+| `donner-svg-font-compound-emojis-and-coordinates-list.png` | `fd4084ba49e704f4421e9dd72d163dc74501c32bd9c8c990a87779fab9f6c1a3` | SVG color glyph placement references |
+| `donner-svg-font-mixed-text-rtl.png` | `3e90231f40d55da2c1e6758f68d7a86c8a36f02c0f90c7acb15c9ba0b2d44cfe` | SVG color glyph placement references |
 | `donner-rect-ex-values.png` | `9a4fb04e46e8a160cd4bddd6a9a0eb342be26ca5f49b630b53a780f5359f2520` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-rect-ic-values.png` | `a28139d52c1e460abb2321f4e63f6c4e9bb41396cea4d9353564db52b3ac5748` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-rect-lh-values.png` | `fccf3ce6960f55a4dac75c75027f4c2a3f3ba1c4d7ea889aba0f7b4690e8ec8c` | Donner renderings of CSS Values 4 relative-unit rows |
@@ -1942,6 +1979,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `geode/donner-color-adjust-functions-200percent.png` | `7872a95c6ad4b81072f6c0dcbb3c68818add843a3762d9f15f234645293dd3cc` | Color-adjust filter references |
 | `geode/donner-color-adjust-functions-50percent.png` | `d17790f2c6ee6d19c152cc42f932ca44740f6076eb34a49248fb21ac9fdfa3bc` | Color-adjust filter references |
 | `geode/donner-color-adjust-functions-negative.png` | `21ac65ab93ac649542f122e75ea04b88db85a9abb11970da46729b14301014d8` | Color-adjust filter references |
+| `geode/donner-svg-font-mixed-text-rtl.png` | `6855ae26215ace4b47e9010701ae984aa5561bf59285fb6d2cdcd13b741a85ce` | SVG color glyph placement references |
 | `geode/filters_feGaussianBlur_complex-transform.png` | `871da8f754631be06f0c5dd6d81ac07b4ca10287845f67ecc29f3796a131a718` | Geode feGaussianBlur complex-transform golden |
 | `geode/painting_marker_with-an-image-child.png` | `d61a148c5d254fd839e2c543fb38650169f177d30b80a61c174957b1617afaab` | Geode painting/marker/with-an-image-child golden |
 | `geode/painting_stroke_linear-gradient-on-text.png` | `abb34a4510ae98c4c7545d8149d0a819e3f5fcd01037c4e08d8ac8e0a7c7ea5c` | Gradient strokes on text |

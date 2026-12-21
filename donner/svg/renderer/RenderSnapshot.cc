@@ -22,6 +22,7 @@
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/OpenTypeSvgGlyph.h"
 #include "donner/svg/text/TextEngine.h"
 #endif
 
@@ -146,6 +147,10 @@ struct SnapshotReplayFontState {
   }
 
   std::vector<std::unique_ptr<Domain>> domains;
+#ifdef DONNER_TEXT_ENABLED
+  /// Replayed SVG glyph selection of each recorded text root.
+  std::unordered_map<size_t, std::shared_ptr<OpenTypeSvgGlyphSelector>> svgGlyphRoots;
+#endif
 };
 
 struct DrawTextCommand {
@@ -157,6 +162,10 @@ struct DrawTextCommand {
   std::vector<SnapshotFont> preparedFonts;
   /// Fallback faces of prepared glyphs, keyed by the glyph's ordinal across all prepared runs.
   std::vector<std::pair<size_t, SnapshotFont>> preparedGlyphFonts;
+  /// Text root whose SVG glyph selection this group draw shares, numbered in recording order.
+  std::optional<size_t> svgGlyphRoot;
+  /// That root's selection order, on the first recorded draw of the root only.
+  std::vector<std::pair<SnapshotFont, int>> svgGlyphOrder;
 #endif
 };
 
@@ -569,6 +578,23 @@ void LoadPreparedTextFonts(PreparedTextDraw& prepared, const DrawTextCommand& co
   }
 }
 
+/// The replayed selection of the text root that \p command draws a group of. The first draw of a
+/// root repeats the recorded selection order with the replay faces, so every group of the root
+/// sees the decisions recording made, under one set of per-root caps.
+std::shared_ptr<OpenTypeSvgGlyphSelector> ReplaySvgGlyphRoot(
+    const DrawTextCommand& command, Registry& registry, FontManager& manager,
+    SnapshotReplayFontState::Domain& domain, SnapshotReplayFontState& replayFonts) {
+  auto& selector = replayFonts.svgGlyphRoots[*command.svgGlyphRoot];
+  if (!selector) {
+    selector = std::make_shared<OpenTypeSvgGlyphSelector>();
+    for (const auto& [font, glyphIndex] : command.svgGlyphOrder) {
+      (void)selector->select(registry, manager, LoadSnapshotFont(manager, font, domain),
+                             glyphIndex);
+    }
+  }
+  return selector;
+}
+
 /// Rebuilds each span's decoration origins with faces loaded into \p manager, owned by the
 /// replay domain's decoration budget.
 void LoadDecorationFonts(components::ComputedTextComponent& text, FontManager& manager,
@@ -672,6 +698,10 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
               LoadPreparedTextFonts(*prepared, value, fontManager, domain);
               params.preparedTextDraw = std::move(prepared);
             }
+            if (value.svgGlyphRoot && value.fontDomain) {
+              params.svgGlyphSelector =
+                  ReplaySvgGlyphRoot(value, textRegistry, fontManager, domain, replayFonts);
+            }
             components::ComputedTextComponent text = value.text;
             LoadDecorationFonts(text, fontManager, domain);
             renderer.drawText(textRegistry, text, params);
@@ -690,6 +720,13 @@ struct RenderSnapshot::Impl {
   Registry resourceRegistry;
   SnapshotResourceMapper resourceMapper{resourceRegistry};
   std::vector<RenderCommand> commands;
+#ifdef DONNER_TEXT_ENABLED
+  /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
+  /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
+  /// address in the map.
+  std::unordered_map<const OpenTypeSvgGlyphSelector*, size_t> svgGlyphRoots;
+  std::vector<std::shared_ptr<const OpenTypeSvgGlyphSelector>> recordedSvgGlyphRoots;
+#endif
 };
 
 RenderSnapshot::RenderSnapshot() : impl_(std::make_unique<Impl>()) {}
@@ -1034,6 +1071,7 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                                                  command.fontDomain.has_value());
   command.params = params;
   command.params.fontFaces = {};
+  command.params.shouldCancel = {};
   command.params.textRootEntity = entt::null;
   command.fontFaces.assign(params.fontFaces.begin(), params.fontFaces.end());
 #ifdef DONNER_TEXT_ENABLED
@@ -1059,7 +1097,23 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
     }
     command.params.preparedTextDraw = std::move(prepared);
   }
-
+  command.params.svgGlyphSelector = nullptr;
+  if (params.svgGlyphSelector && command.fontDomain) {
+    // The selection names source-registry fonts. Record its order with captured faces once per
+    // root, and let every group draw of the root share the selection replay rebuilds from it.
+    // Without a font domain each replayed draw gets a temporary registry of its own, whose font
+    // entities mean nothing to another draw, so such a draw keeps a selection of its own.
+    auto& roots = snapshot_.impl_->svgGlyphRoots;
+    const auto [root, inserted] = roots.try_emplace(params.svgGlyphSelector.get(),
+                                                    snapshot_.impl_->recordedSvgGlyphRoots.size());
+    if (inserted) {
+      snapshot_.impl_->recordedSvgGlyphRoots.push_back(params.svgGlyphSelector);
+      for (const auto& [font, glyphIndex] : params.svgGlyphSelector->selectionOrder()) {
+        command.svgGlyphOrder.emplace_back(captureFont(font), glyphIndex);
+      }
+    }
+    command.svgGlyphRoot = root->second;
+  }
 #endif
   snapshot_.impl_->commands.push_back(std::move(command));
 }

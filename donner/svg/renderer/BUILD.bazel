@@ -190,6 +190,7 @@ donner_perf_sensitive_cc_library(
         ":text_enabled": [
             ":placed_text_geometry",
             "//donner/svg/resources:font_manager",
+            "//donner/svg/text:open_type_svg_glyph",
             "//donner/svg/text:text_engine",
         ],
         "//conditions:default": [],
@@ -225,10 +226,38 @@ donner_perf_sensitive_cc_library(
     ] + select({
         ":text_enabled": [
             ":placed_text_geometry",
+            "//donner/svg/text:open_type_svg_glyph",
             "//donner/svg/text:text_engine",
         ],
         "//conditions:default": [],
     }),
+)
+
+donner_cc_library(
+    name = "open_type_svg_glyph_renderer",
+    srcs = ["OpenTypeSvgGlyphRenderer.cc"],
+    hdrs = ["OpenTypeSvgGlyphRenderer.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        ":renderer_driver",
+        ":renderer_interface",
+        ":renderer_utils",
+        ":rendering_context",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/style:style_system",
+        "//donner/svg/core",
+        "//donner/svg/parser",
+        "//donner/svg/resources:font_manager",
+        "//donner/svg/resources:resource_loader_interface",
+        "//donner/svg/text:open_type_svg_glyph",
+        "//donner/svg/text:text_types",
+    ],
+    variant_neutral = False,
+    # Registers the SVG glyph resolver with the text layer during static initialization.
+    alwayslink = True,
 )
 
 donner_cc_library(
@@ -521,6 +550,7 @@ _RENDERER_GEODE_COMMON_DEPS = [
     "//donner/svg/resources:image_resource",
 ] + select({
     ":text_enabled": [
+        ":open_type_svg_glyph_renderer",
         ":placed_text_geometry",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_layout_params",
@@ -680,6 +710,7 @@ donner_perf_sensitive_cc_library(
         "@tiny-skia-cpp//src/tiny_skia/filter:color_space",
     ] + select({
         ":text_enabled": [
+            ":open_type_svg_glyph_renderer",
             ":placed_text_geometry",
             "//donner/svg/text:text_engine",
         ],
