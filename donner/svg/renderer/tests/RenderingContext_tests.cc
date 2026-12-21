@@ -651,8 +651,9 @@ TEST_F(RenderingContextTest, NestedClipOverflowClearsStoredGeometry) {
   ASSERT_TRUE(target.has_value());
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
-  EXPECT_THAT(clips->clipPaths, testing::SizeIs(0));
-  for (const auto& shape : clips->clipPaths) {
+  const auto flattened = clips->flattenedClipPaths();
+  EXPECT_THAT(flattened, testing::SizeIs(0));
+  for (const auto& shape : flattened) {
     EXPECT_THAT(shape.parentFromEntity.data,
                 testing::Each(testing::Truly([](double value) { return std::isfinite(value); })));
   }
@@ -695,7 +696,7 @@ TEST_F(RenderingContextTest, UseInsideDefinitionClipPathStillClipsPresentedShape
   const auto* clipPaths =
       document.querySelector("#target")->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clipPaths, NotNull());
-  EXPECT_THAT(clipPaths->clipPaths, testing::SizeIs(1));
+  EXPECT_THAT(clipPaths->flattenedClipPaths(), testing::SizeIs(1));
 }
 
 TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
@@ -732,7 +733,7 @@ TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
       const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
       ASSERT_THAT(clips, NotNull());
       const std::size_t expectedPaths = clipOnElement ? (2 * depth - 1) : depth;
-      EXPECT_EQ(clips->clipPaths.size(), expectedPaths);
+      EXPECT_EQ(clips->flattenedCount(), expectedPaths);
       EXPECT_EQ(stats.stats().copiedEntries, 0u);
       EXPECT_EQ(stats.stats().addCount, depth);
       EXPECT_EQ(stats.stats().removeCount, depth - 1);
@@ -772,7 +773,7 @@ TEST_F(RenderingContextTest, OverBudgetAcyclicClipPathChainFailsClosedWithoutCra
       ASSERT_THAT(target, testing::Optional(testing::_));
       const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
       ASSERT_THAT(clips, NotNull());
-      EXPECT_THAT(clips->clipPaths, testing::IsEmpty());
+      EXPECT_THAT(clips->flattenedClipPaths(), testing::IsEmpty());
     }
   }
 }
@@ -800,7 +801,7 @@ TEST_F(RenderingContextTest, NestedClipPathCycleBreaksWithoutInfiniteRecursion) 
   ASSERT_THAT(target, testing::Optional(testing::_));
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
-  EXPECT_THAT(clips->clipPaths, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(clips->flattenedClipPaths(), testing::Not(testing::IsEmpty()));
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
@@ -831,7 +832,7 @@ TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSi
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
   // Both sibling rects visit #shared (2 shared shapes + 2 sibling shapes).
-  EXPECT_EQ(clips->clipPaths.size(), 4u);
+  EXPECT_EQ(clips->flattenedCount(), 4u);
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
@@ -843,22 +844,22 @@ std::uint64_t RetainedClipGeometryBytes(Registry& registry) {
   std::set<const Path*> counted;
   std::uint64_t bytes = 0;
   for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
-    for (const auto& clip : clips.clipPaths) {
+    clips.forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& clip) {
       if (counted.insert(clip.path.get()).second) {
         bytes += clip.path->retainedBytes().value_or(0);
       }
-    }
+    });
   }
   return bytes;
 }
 
-/// Number of clip records in \p registry whose path has \p commands commands.
+/// Number of resolved clip shapes in \p registry whose path has \p commands commands.
 std::size_t ClipRecordsWithCommandCount(Registry& registry, std::size_t commands) {
   std::size_t records = 0;
   for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
-    for (const auto& clip : clips.clipPaths) {
+    clips.forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& clip) {
       records += clip.path->commands().size() == commands ? 1 : 0;
-    }
+    });
   }
   return records;
 }
@@ -951,7 +952,7 @@ TEST_F(RenderingContextTest, ClipUseInstancesWithOwnFontSizeKeepTheirOwnGeometry
         document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
     EXPECT_THAT(clip, NotNull());
     if (clip) {
-      for (const auto& record : clip->clipPaths) {
+      for (const auto& record : clip->flattenedClipPaths()) {
         widths.push_back(record.path->bounds().width());
       }
     }
@@ -980,13 +981,18 @@ TEST_F(RenderingContextTest, ClearingTheRenderTreeReleasesSharedClipGeometry) {
   };
   ASSERT_THAT(clipOf("#a"), NotNull());
   ASSERT_THAT(clipOf("#b"), NotNull());
-  ASSERT_THAT(clipOf("#a")->clipPaths, testing::SizeIs(1));
-  ASSERT_THAT(clipOf("#b")->clipPaths, testing::SizeIs(1));
-  EXPECT_EQ(clipOf("#a")->clipPaths.front().path, clipOf("#b")->clipPaths.front().path);
+  const auto flattenedA = clipOf("#a")->flattenedClipPaths();
+  const auto flattenedB = clipOf("#b")->flattenedClipPaths();
+  ASSERT_THAT(flattenedA, testing::SizeIs(1));
+  ASSERT_THAT(flattenedB, testing::SizeIs(1));
+  EXPECT_EQ(flattenedA.front().path, flattenedB.front().path);
+  EXPECT_EQ(clipOf("#a")->sharedList, clipOf("#b")->sharedList);
   EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 1u);
+  EXPECT_EQ(document.registry().view<SharedClipPathsComponent>().size(), 1u);
 
   context.invalidateRenderTree();
   EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 0u);
+  EXPECT_EQ(document.registry().view<SharedClipPathsComponent>().size(), 0u);
 }
 
 TEST_F(RenderingContextTest, SharedClipPathRetainsRecordsProportionalToElementsPlusChildren) {
@@ -1119,8 +1125,8 @@ TEST_F(RenderingContextTest, SharedClipPathPreservesDepthBoundsRegardlessOfEleme
         document.querySelector("#deep")->entityHandle().try_get<ComputedClipPathsComponent>();
     ASSERT_THAT(shallowClip, NotNull());
     ASSERT_THAT(deepClip, NotNull());
-    EXPECT_THAT(shallowClip->clipPaths, testing::SizeIs(63));
-    EXPECT_THAT(deepClip->clipPaths, testing::IsEmpty());
+    EXPECT_EQ(shallowClip->flattenedCount(), 63u);
+    EXPECT_THAT(deepClip->flattenedClipPaths(), testing::IsEmpty());
   }
 }
 
