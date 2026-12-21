@@ -455,25 +455,32 @@ private:
   /// more than parsing a typical paint value, so values that cannot reference a CSS variable reuse
   /// one registry, with its paint properties reset before each parse.
   ParsedPaint parseValuePaint(PaintProperty property, std::string_view value) {
+    const std::uint64_t tokenizationsBefore =
+        svg::parser::PropertyParseFnParams::componentValueTokenizationsForTesting();
+    ParsedPaint result;
     // A value with a `var()` reference leaves deferred state in the registry beyond the paint
     // property, so it gets a fresh registry. Every spelling of `var(`, escaped or not, contains
     // `v`, `V` or a backslash.
     if (value.find_first_of("vV\\") != std::string_view::npos) {
       ++index_.paintParseRegistries_;
-      return ParseValuePaint(property, value);
+      result = ParseValuePaint(property, value);
+    } else {
+      if (!scratch_.has_value()) {
+        ++index_.paintParseRegistries_;
+        scratch_.emplace();
+      }
+      scratch_->registry.fill = scratch_->fill;
+      scratch_->registry.stroke = scratch_->stroke;
+      const ParseResult<bool> parsed =
+          scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
+      if (!parsed.hasError() && parsed.result()) {
+        result = ReadParsedPaint(scratch_->registry, property);
+      }
     }
-    if (!scratch_.has_value()) {
-      ++index_.paintParseRegistries_;
-      scratch_.emplace();
-    }
-    scratch_->registry.fill = scratch_->fill;
-    scratch_->registry.stroke = scratch_->stroke;
-    const ParseResult<bool> parsed =
-        scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
-    if (parsed.hasError() || !parsed.result()) {
-      return ParsedPaint{};
-    }
-    return ReadParsedPaint(scratch_->registry, property);
+    index_.paintValueTokenizations_ +=
+        svg::parser::PropertyParseFnParams::componentValueTokenizationsForTesting() -
+        tokenizationsBefore;
+    return result;
   }
 
   /// Remember the id named by an unresolved same-document \p reference.
