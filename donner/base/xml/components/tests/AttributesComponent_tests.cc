@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -533,6 +534,7 @@ TEST(AttributesComponent, NamespaceScopeRemovalUpdatesBindingsWithoutScanningCac
   const double workPerOperation =
       static_cast<double>(namespaceContext.scopeMaintenanceWorkForTesting() - workBeforeRemovals) /
       static_cast<double>(kTotalRemovalOperations);
+  RecordProperty("workPerOperation", std::to_string(workPerOperation));
   EXPECT_THAT(workPerOperation, testing::Le(8.0));
   EXPECT_EQ(namespaceContext.cachedScopeBindingsForTesting(), 1u);
 

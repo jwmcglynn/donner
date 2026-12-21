@@ -1322,7 +1322,13 @@ TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
   for (const std::string_view childTagName : {std::string_view("tspan"), std::string_view("g")}) {
     for (const int childCount : {500, 2000}) {
       SCOPED_TRACE(testing::Message() << childCount << " <" << childTagName << "> children");
-      EXPECT_THAT(CountProjectedTextRemovalWork(childTagName, childCount),
+      const ProjectedTextRemovalWork work = CountProjectedTextRemovalWork(childTagName, childCount);
+      const std::string prefix = std::string(childTagName) + "_" + std::to_string(childCount) + "_";
+      RecordProperty(prefix + "namespaceScopeMaintenancePerNode",
+                     std::to_string(work.namespaceScopeMaintenancePerNode));
+      RecordProperty(prefix + "anchorRetirementWorkPerNode",
+                     std::to_string(work.anchorRetirementWorkPerNode));
+      EXPECT_THAT(work,
                   AllOf(testing::Field("namespaceScopeMaintenancePerNode",
                                        &ProjectedTextRemovalWork::namespaceScopeMaintenancePerNode,
                                        testing::Le(kMaximumWorkPerRemovedTextNode)),

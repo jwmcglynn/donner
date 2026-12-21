@@ -615,6 +615,7 @@ TEST(XMLSourceStore, InterleavedInvalidationEditRebasingAndCompactionRemainBound
 
   const double retirementWorkPerCall = static_cast<double>(store.anchorRetirementWorkForTesting()) /
                                        static_cast<double>(explicitInvalidations);
+  RecordProperty("retirementWorkPerCall", std::to_string(retirementWorkPerCall));
   EXPECT_THAT(retirementWorkPerCall, testing::Le(16.0));
 }
 

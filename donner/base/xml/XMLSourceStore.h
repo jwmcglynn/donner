@@ -256,6 +256,7 @@ private:
   struct Anchor {
     std::size_t offset = 0;
     SourceAnchorBias bias = SourceAnchorBias::Before;
+    bool retired = false;
   };
 
   struct AnchorEntry {
@@ -267,6 +268,9 @@ private:
   [[nodiscard]] static bool IsValidUtf8(std::string_view value);
   [[nodiscard]] Anchor* findAnchor(SourceAnchorId id);
   [[nodiscard]] const Anchor* findAnchor(SourceAnchorId id) const;
+  [[nodiscard]] bool shouldCompactRetiredAnchors() const;
+  void compactRetiredAnchors();
+  void maybeShrinkAnchorCapacity();
 
   void recordCreatedAnchor();
   void recordRetiredAnchor();
@@ -276,6 +280,7 @@ private:
   std::uint64_t sourceVersion_ = 0;
   std::uint32_t nextAnchorId_ = 1;
   std::vector<AnchorEntry> anchors_;
+  std::size_t liveAnchorCount_ = 0;
   std::size_t peakLiveAnchorCount_ = 0;
   std::uint64_t totalCreatedAnchors_ = 0;
   std::uint64_t totalRetiredAnchors_ = 0;
