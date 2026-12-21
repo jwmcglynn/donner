@@ -898,6 +898,94 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceBatchDistinguishesUnpreparedFromB
   EXPECT_EQ(noWork.work, 0u);
 }
 
+TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchNothing) {
+  auto doc = instantiateSubtree(R"svg(
+    <style><![CDATA[
+      rect { fill: black; stroke: black; }
+      [a] { stroke: blue; }
+      [a=""] { fill: green; }
+      [a="" i] { opacity: 0.5; }
+      [a*=""] { fill: red; }
+      [a^=""] { fill: red; }
+      [a$=""] { fill: red; }
+      [a*="" i] { stroke: red; }
+      [a^="" i] { stroke: red; }
+      [a$="" i] { stroke: red; }
+      [|a*=""] { fill: red; }
+      [*|a*=""] { fill: red; }
+      [ns|a*=""] { fill: red; }
+    ]]></style>
+    <g id="container" xmlns:ns="urn:example:ns">
+      <rect id="non-empty" a="x" ns:a="x" width="10" height="10" />
+      <rect id="empty-val" a="" ns:a="" width="10" height="10" />
+      <rect id="absent" width="10" height="10" />
+    </g>
+  )svg");
+
+  auto container = doc.querySelector("#container");
+  auto nonEmpty = doc.querySelector("#non-empty");
+  auto emptyVal = doc.querySelector("#empty-val");
+  auto absent = doc.querySelector("#absent");
+  ASSERT_THAT(container, Optional(testing::_));
+  ASSERT_THAT(nonEmpty, Optional(testing::_));
+  ASSERT_THAT(emptyVal, Optional(testing::_));
+  ASSERT_THAT(absent, Optional(testing::_));
+
+  for (const std::string_view selector : {
+           "[a*=\"\"]",
+           "[a^=\"\"]",
+           "[a$=\"\"]",
+           "[a*=\"\" i]",
+           "[a^=\"\" i]",
+           "[a$=\"\" i]",
+           "[a*=\"\" s]",
+           "[a^=\"\" s]",
+           "[a$=\"\" s]",
+           "[|a*=\"\"]",
+           "[*|a*=\"\"]",
+           "[ns|a*=\"\"]",
+           "[a~=\"\"]",
+           "[a~=\"\" i]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(doc.querySelector(selector), testing::Eq(std::nullopt));
+    EXPECT_THAT(container->querySelector(selector), testing::Eq(std::nullopt));
+  }
+
+  EXPECT_THAT(doc.querySelector("[a]"),
+              Optional(testing::Property("id", &SVGElement::id, testing::Eq("non-empty"))));
+  EXPECT_THAT(doc.querySelector("[a=\"\"]"),
+              Optional(testing::Property("id", &SVGElement::id, testing::Eq("empty-val"))));
+  EXPECT_THAT(doc.querySelector("[a=\"\" i]"),
+              Optional(testing::Property("id", &SVGElement::id, testing::Eq("empty-val"))));
+
+  const PaintServer black = PaintServer::Solid(Color(RGBA(0, 0, 0, 255)));
+  const PaintServer blue = PaintServer::Solid(Color(RGBA(0, 0, 255, 255)));
+  const PaintServer green = PaintServer::Solid(Color(RGBA(0, 128, 0, 255)));
+
+  const auto& nonEmptyStyle = nonEmpty->getComputedStyle();
+  EXPECT_THAT(nonEmptyStyle.fill.get(), Optional(black));
+  EXPECT_THAT(nonEmptyStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(nonEmptyStyle.opacity.get(), Optional(testing::DoubleEq(1.0)));
+
+  const auto& emptyValStyle = emptyVal->getComputedStyle();
+  EXPECT_THAT(emptyValStyle.fill.get(), Optional(green));
+  EXPECT_THAT(emptyValStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(emptyValStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
+
+  const auto& absentStyle = absent->getComputedStyle();
+  EXPECT_THAT(absentStyle.fill.get(), Optional(black));
+  EXPECT_THAT(absentStyle.stroke.get(), Optional(black));
+  EXPECT_THAT(absentStyle.opacity.get(), Optional(testing::DoubleEq(1.0)));
+
+  absent->setAttribute("a", "");
+  const auto& mutatedEmptyStyle = absent->getComputedStyle();
+  EXPECT_THAT(mutatedEmptyStyle.fill.get(), Optional(green));
+  EXPECT_THAT(mutatedEmptyStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(mutatedEmptyStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
+  EXPECT_THAT(doc.querySelector("[a*=\"\"]"), testing::Eq(std::nullopt));
+}
+
 }  // namespace
 TEST(SVGStyleCascadeTests, CustomPropertySourceChargesEncodedInlineOwnerOnlyOncePerBatch) {
   constexpr std::string_view encodedName = "--o&#110;e";

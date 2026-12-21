@@ -3,9 +3,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <limits>
 #include <map>
+#include <string_view>
 #include <tuple>
+#include <utility>
+#include <vector>
 
 #include "donner/base/RcString.h"
 #include "donner/base/element/tests/FakeElement.h"
@@ -455,6 +459,107 @@ TEST_F(SelectorTests, AttributeMatch) {
   EXPECT_FALSE(matches("[dash=INVALID i]", root));
   EXPECT_TRUE(matches("[long=\"THE QUICK BROWN FOX\" i]", root));
   EXPECT_FALSE(matches("[long=\"THE QUICK BROWN\" i]", root));
+}
+
+TEST_F(SelectorTests, EmptySubstringPrefixAndSuffixAttributeSelectorsNeverMatch) {
+  FakeElement nonEmpty("rect");
+  nonEmpty.setAttribute(XMLQualifiedName("a"), "x");
+  nonEmpty.setAttribute(XMLQualifiedName("ns", "a"), "x");
+
+  FakeElement emptyVal("rect");
+  emptyVal.setAttribute(XMLQualifiedName("a"), "");
+  emptyVal.setAttribute(XMLQualifiedName("ns", "a"), "");
+
+  FakeElement spaced("rect");
+  spaced.setAttribute(XMLQualifiedName("a"), "x y");
+  spaced.setAttribute(XMLQualifiedName("ns", "a"), " ");
+
+  FakeElement absent("rect");
+  absent.setAttribute(XMLQualifiedName("other"), "x");
+
+  const std::array<std::pair<std::string_view, const FakeElement*>, 4> candidates = {{
+      {"nonEmpty", &nonEmpty},
+      {"emptyVal", &emptyVal},
+      {"spaced", &spaced},
+      {"absent", &absent},
+  }};
+
+  const auto matchingLabels = [&](std::string_view selector) -> std::vector<std::string_view> {
+    auto parsed = SelectorParser::Parse(selector);
+    EXPECT_THAT(parsed, NoParseError()) << selector;
+    if (parsed.hasError()) {
+      return {"<parse-error>"};
+    }
+    std::vector<std::string_view> hits;
+    for (const auto& [label, element] : candidates) {
+      if (parsed.result().matches(*element).matched) {
+        hits.push_back(label);
+      }
+    }
+    return hits;
+  };
+
+  // Selectors Level 4 section 6.3.2: for [att^=val], [att$=val], and [att*=val], if val is the
+  // empty string then the selector does not represent anything.
+  for (const std::string_view selector : {
+           "[a*=\"\"]",      "[a^=\"\"]",      "[a$=\"\"]",      "[a*='']",      "[a^='']",
+           "[a$='']",        "[a*=\"\" i]",    "[a^=\"\" i]",    "[a$=\"\" i]",  "[a*=\"\" I]",
+           "[a^=\"\" I]",    "[a$=\"\" I]",    "[a*=\"\" s]",    "[a^=\"\" s]",  "[a$=\"\" s]",
+           "[|a*=\"\"]",     "[|a^=\"\"]",     "[|a$=\"\"]",     "[|a*=\"\" i]", "[|a^=\"\" i]",
+           "[|a$=\"\" i]",   "[*|a*=\"\"]",    "[*|a^=\"\"]",    "[*|a$=\"\"]",  "[*|a*=\"\" i]",
+           "[*|a^=\"\" i]",  "[*|a$=\"\" i]",  "[ns|a*=\"\"]",   "[ns|a^=\"\"]", "[ns|a$=\"\"]",
+           "[ns|a*=\"\" i]", "[ns|a^=\"\" i]", "[ns|a$=\"\" i]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), testing::IsEmpty());
+  }
+
+  // Selectors Level 4 section 6.3.1: for [att~=val], an empty string or whitespace-containing
+  // value never represents anything.
+  for (const std::string_view selector : {
+           "[a~=\"\"]",
+           "[a~=\"\" i]",
+           "[a~=\"\" s]",
+           "[a~=\" \"]",
+           "[a~=\"x y\"]",
+           "[*|a~=\"\"]",
+           "[ns|a~=\"\"]",
+           "[ns|a~=\" \"]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), testing::IsEmpty());
+  }
+
+  // Negating never-matching empty substring/prefix/suffix selectors matches every element.
+  for (const std::string_view selector : {
+           ":not([a*=\"\"])",
+           ":not([a^=\"\"])",
+           ":not([a$=\"\"])",
+           ":not([*|a*=\"\" i])",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), ElementsAre("nonEmpty", "emptyVal", "spaced", "absent"));
+  }
+
+  // Positive controls: presence and exact empty-string matchers continue to match as specified.
+  EXPECT_THAT(matchingLabels("[a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[*|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[ns|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+
+  EXPECT_THAT(matchingLabels("[a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[a=\"\" i]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[a=\"\" s]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[*|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[ns|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[ns|a=\"\" i]"), ElementsAre("emptyVal"));
+
+  EXPECT_THAT(matchingLabels("[a=\"x\"]"), ElementsAre("nonEmpty"));
+  EXPECT_THAT(matchingLabels("[a=\"X\" i]"), ElementsAre("nonEmpty"));
+  EXPECT_THAT(matchingLabels("[a*=\"x\"]"), ElementsAre("nonEmpty", "spaced"));
+  EXPECT_THAT(matchingLabels("[a^=\"x\"]"), ElementsAre("nonEmpty", "spaced"));
+  EXPECT_THAT(matchingLabels("[a$=\"x\"]"), ElementsAre("nonEmpty"));
 }
 
 TEST_F(SelectorTests, PseudoClassSelectorSimple) {
