@@ -175,77 +175,106 @@ public:
     const EntityHandle data = LightElement(element);
     const ElementType type = TypeOf(data);
 
+    OptionalBox box;
 #ifdef DONNER_TEXT_ENABLED
     if (std::optional<OptionalBox> text = measureText(element, data, targetFromElement, options)) {
       return clip(element, *text, targetFromElement, options);
     }
 #endif
-
-    OptionalBox box;
     if (type == ElementType::Image || type == ElementType::ForeignObject) {
       // The positioning rectangle; fill, stroke and markers do not affect it.
       if (const OptionalBox position = sizedBounds(element, data)) {
         box = targetFromElement.transformBox(*position);
       }
-      return clip(element, box, targetFromElement, options);
-    }
-
-    if (IsShapeType(type)) {
-      // A shape whose geometry is missing or invalid has no path and contributes nothing.
-      if (const ComputedPathComponent* path = shapePath(element)) {
-        if (options.fill) {
-          box = path->spline.transformedBounds(targetFromElement);
-        }
-        if (options.stroke) {
-          // The outline ignores the dash pattern; an unpainted stroke yields no outline.
-          const Path outline =
-              shapes_.strokeOutlineInWorld(element, path->spline, targetFromElement);
-          if (!outline.empty()) {
-            Unite(box, outline.transformedBounds(Transform2d()));
-          }
-        }
-        if (options.markers) {
-          Unite(box, measureMarkers(element, data, path->spline, targetFromElement, options));
-        }
-      }
-      return clip(element, box, targetFromElement, options);
-    }
-
-    // Containers and `use`. A container that never renders its children, such as `defs`, still
-    // contributes nothing when queried directly.
-    const auto* behavior = data.try_get<RenderingBehaviorComponent>();
-    const bool rendersChildren =
-        !behavior || (behavior->behavior != RenderingBehavior::Nonrenderable &&
-                      behavior->behavior != RenderingBehavior::NoTraverseChildren);
-    if (type == ElementType::Use && !hasInstance(element)) {
-      box = measureUninstancedUse(element, data, targetFromElement, options);
-    }
-
-    if (rendersChildren) {
-      const Entity selected =
-          type == ElementType::Switch
-              ? SelectSwitchChild(registry_, element.entity(), conditionalContext())
-              : entt::null;
-      for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
-           child = registry_.get<TreeComponent>(child).nextSibling()) {
-        const EntityHandle childHandle(registry_, child);
-        if ((type == ElementType::Switch && child != selected) || !isRendered(childHandle)) {
-          continue;
-        }
-        Unite(box, measure(childHandle, childTransform(childHandle, targetFromElement), options));
-      }
-    }
-
-    if (options.clipped && (type == ElementType::SVG || type == ElementType::Symbol)) {
-      if (const std::optional<OptionalBox> viewport =
-              overflowClip(element, data, targetFromElement)) {
-        box = Intersect(box, *viewport);
-      }
+    } else if (IsShapeType(type)) {
+      box = measureShape(element, data, targetFromElement, options);
+    } else {
+      box = measureContainer(element, data, type, targetFromElement, options);
     }
     return clip(element, box, targetFromElement, options);
   }
 
 private:
+  /// Fill, stroke and marker geometry of a basic shape or path.
+  OptionalBox measureShape(EntityHandle element, EntityHandle data,
+                           const Transform2d& targetFromElement,
+                           const BoundingBoxOptions& options) {
+    // A shape whose geometry is missing or invalid has no path and contributes nothing.
+    const ComputedPathComponent* path = shapePath(element);
+    if (!path) {
+      return std::nullopt;
+    }
+    OptionalBox box;
+    if (options.fill) {
+      box = path->spline.transformedBounds(targetFromElement);
+    }
+    if (options.stroke) {
+      Unite(box, strokeBounds(element, path->spline, targetFromElement));
+    }
+    if (options.markers) {
+      Unite(box, measureMarkers(element, data, path->spline, targetFromElement, options));
+    }
+    return box;
+  }
+
+  /// The stroke shape of \p path, ignoring the dash pattern; an unpainted stroke adds nothing.
+  OptionalBox strokeBounds(EntityHandle styleElement, const Path& path,
+                           const Transform2d& targetFromPath) {
+    const Path outline = shapes_.strokeOutlineInWorld(styleElement, path, targetFromPath);
+    if (outline.empty()) {
+      return std::nullopt;
+    }
+    return outline.transformedBounds(Transform2d());
+  }
+
+  /// Whether a container renders its children; one that never does, such as `defs`, still
+  /// contributes nothing when queried directly.
+  static bool RendersChildren(EntityHandle data) {
+    const auto* behavior = data.try_get<RenderingBehaviorComponent>();
+    return !behavior || (behavior->behavior != RenderingBehavior::Nonrenderable &&
+                         behavior->behavior != RenderingBehavior::NoTraverseChildren);
+  }
+
+  /// The union of a container's or `use` instance's rendered children.
+  OptionalBox measureContainer(EntityHandle element, EntityHandle data, ElementType type,
+                               const Transform2d& targetFromElement,
+                               const BoundingBoxOptions& options) {
+    OptionalBox box;
+    if (type == ElementType::Use && !hasInstance(element)) {
+      box = measureUninstancedUse(element, data, targetFromElement, options);
+    }
+    if (RendersChildren(data)) {
+      Unite(box, measureChildren(element, type, targetFromElement, options));
+    }
+    const bool establishesViewport = type == ElementType::SVG || type == ElementType::Symbol;
+    if (options.clipped && establishesViewport) {
+      if (const std::optional<OptionalBox> viewport =
+              overflowClip(element, data, targetFromElement)) {
+        box = Intersect(box, *viewport);
+      }
+    }
+    return box;
+  }
+
+  OptionalBox measureChildren(EntityHandle element, ElementType type,
+                              const Transform2d& targetFromElement,
+                              const BoundingBoxOptions& options) {
+    const bool isSwitch = type == ElementType::Switch;
+    const Entity selected =
+        isSwitch ? SelectSwitchChild(registry_, element.entity(), conditionalContext())
+                 : entt::null;
+    OptionalBox box;
+    for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
+         child = registry_.get<TreeComponent>(child).nextSibling()) {
+      const EntityHandle childHandle(registry_, child);
+      if ((isSwitch && child != selected) || !isRendered(childHandle)) {
+        continue;
+      }
+      Unite(box, measure(childHandle, childTransform(childHandle, targetFromElement), options));
+    }
+    return box;
+  }
+
   ConditionalProcessingContext conditionalContext() const {
     return ConditionalProcessingContext{.userLanguages = userLanguages_,
                                         .supportedExtensions = supportedExtensions_};
@@ -560,6 +589,33 @@ private:
     return region;
   }
 
+  /// The marker property and resolved lengths for one vertex of a shape.
+  struct VertexMarker {
+    std::optional<Reference> reference;
+    std::optional<ResolvedMarkerLengths> lengths;
+  };
+
+  static VertexMarker MarkerForVertex(const PropertyRegistry& properties,
+                                      const RenderingInstanceComponent* instance, bool isStart,
+                                      bool isEnd) {
+    if (isStart) {
+      return VertexMarker{properties.markerStart.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerStart)};
+    }
+    if (isEnd) {
+      return VertexMarker{properties.markerEnd.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerEnd)};
+    }
+    return VertexMarker{properties.markerMid.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerMid)};
+  }
+
+  static std::optional<ResolvedMarkerLengths> AnimatedLengths(
+      const RenderingInstanceComponent* instance,
+      std::optional<ResolvedMarker> RenderingInstanceComponent::*member) {
+    if (!instance || !(instance->*member).has_value()) {
+      return std::nullopt;
+    }
+    return (instance->*member)->animatedLengths;
+  }
+
   /// Marker content rendered on a shape, following the placement the renderer uses.
   OptionalBox measureMarkers(EntityHandle element, EntityHandle data, const Path& path,
                              const Transform2d& targetFromElement,
@@ -574,66 +630,55 @@ private:
     for (size_t i = 0; i < vertices.size(); ++i) {
       const bool isStart = i == 0;
       const bool isEnd = !isStart && i == vertices.size() - 1;
-      const auto& property =
-          isStart ? properties.markerStart : (isEnd ? properties.markerEnd : properties.markerMid);
-      const std::optional<ResolvedMarker>* resolvedMarker = nullptr;
-      if (instance) {
-        resolvedMarker = isStart ? &instance->markerStart
-                                 : (isEnd ? &instance->markerEnd : &instance->markerMid);
-      }
-      const std::optional<Reference> reference = property.get();
-      if (!reference) {
+      const VertexMarker marker = MarkerForVertex(properties, instance, isStart, isEnd);
+      if (!marker.reference) {
         continue;
       }
-      Unite(box,
-            measureMarker(
-                element, data, *reference,
-                resolvedMarker && resolvedMarker->has_value() ? (*resolvedMarker)->animatedLengths
-                                                              : std::nullopt,
-                vertices[i],
-                isStart ? MarkerOrient::MarkerType::Start : MarkerOrient::MarkerType::Default,
-                targetFromElement, options));
+      const MarkerOrient::MarkerType orientType =
+          isStart ? MarkerOrient::MarkerType::Start : MarkerOrient::MarkerType::Default;
+      Unite(box, measureMarker(element, data, *marker.reference, marker.lengths, vertices[i],
+                               orientType, targetFromElement, options));
     }
     return box;
   }
 
-  OptionalBox measureMarker(EntityHandle element, EntityHandle data, const Reference& reference,
-                            const std::optional<ResolvedMarkerLengths>& lengths,
-                            const Path::Vertex& vertex, MarkerOrient::MarkerType orientType,
-                            const Transform2d& targetFromElement,
-                            const BoundingBoxOptions& options) {
+  /// The marker element \p reference names, when it is a usable `marker`.
+  std::optional<EntityHandle> resolveMarker(const Reference& reference) {
     const std::optional<ResolvedReference> resolved = reference.resolve(registry_);
     if (!resolved || TypeOf(resolved->handle) != ElementType::Marker ||
         !resolved->handle.all_of<MarkerComponent, PreserveAspectRatioComponent, TreeComponent>()) {
       return std::nullopt;
     }
-    const EntityHandle markerElement = resolved->handle;
-    const MarkerComponent& marker = markerElement.get<MarkerComponent>();
+    return resolved->handle;
+  }
 
+  /**
+   * Maps marker content coordinates into the referencing shape's coordinates at \p vertex, the
+   * same placement as the renderer's marker drawing: viewBox scale, reference offset, stroke-width
+   * scale, orientation, then the vertex position. Nothing when the marker renders nothing.
+   */
+  std::optional<Transform2d> markerPlacement(EntityHandle element, EntityHandle data,
+                                             EntityHandle markerElement,
+                                             const std::optional<ResolvedMarkerLengths>& lengths,
+                                             const Path::Vertex& vertex,
+                                             MarkerOrient::MarkerType orientType) {
+    const MarkerComponent& marker = markerElement.get<MarkerComponent>();
     // Marker percentages use the referencing shape's viewport.
     const Box2d percentViewport = layout_.getViewBox(data);
-    const Vector2d dimensions =
-        lengths
-            ? Vector2d(lengths->width, lengths->height)
-            : Vector2d(
-                  marker.markerWidth.toPixels(percentViewport, FontMetrics(), Lengthd::Extent::X),
-                  marker.markerHeight.toPixels(percentViewport, FontMetrics(), Lengthd::Extent::Y));
+    const Vector2d dimensions = lengths ? Vector2d(lengths->width, lengths->height)
+                                        : MarkerSize(marker, percentViewport);
     if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
       return std::nullopt;
     }
-    const std::optional<Box2d> viewBox =
-        layout_.overridesViewBox(markerElement)
-            ? std::optional<Box2d>(layout_.getViewBox(markerElement))
-            : std::nullopt;
-    if (viewBox && viewBox->isEmpty()) {
-      return std::nullopt;
+    std::optional<Box2d> viewBox;
+    if (layout_.overridesViewBox(markerElement)) {
+      viewBox = layout_.getViewBox(markerElement);
+      if (viewBox->isEmpty()) {
+        return std::nullopt;
+      }
     }
-    const Box2d referenceViewport = viewBox.value_or(percentViewport);
-    const Vector2d referencePoint =
-        lengths
-            ? Vector2d(lengths->refX, lengths->refY)
-            : Vector2d(marker.refX.toPixels(referenceViewport, FontMetrics(), Lengthd::Extent::X),
-                       marker.refY.toPixels(referenceViewport, FontMetrics(), Lengthd::Extent::Y));
+    const Vector2d referencePoint = lengths ? Vector2d(lengths->refX, lengths->refY)
+                                            : MarkerReferencePoint(marker, viewBox.value_or(percentViewport));
     const double markerScale =
         marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
     const Transform2d markerUnitsFromViewBox =
@@ -642,23 +687,42 @@ private:
                 Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y), viewBox);
     const double scaleX = markerUnitsFromViewBox.data[0];
     const double scaleY = markerUnitsFromViewBox.data[3];
-    // The same placement as the renderer's marker drawing: viewBox scale, reference offset,
-    // stroke-width scale, orientation, then the vertex position in the shape's coordinates.
-    const Transform2d elementFromMarkerContent =
-        Transform2d::Scale(scaleX, scaleY) *
-        Transform2d::Translate(-referencePoint.x * scaleX, -referencePoint.y * scaleY) *
-        Transform2d::Scale(markerScale) *
-        Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
-        Transform2d::Translate(vertex.point);
-    const Transform2d targetFromMarkerContent = elementFromMarkerContent * targetFromElement;
-    const BoundingBoxOptions contentOptions{
-        .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
+    return Transform2d::Scale(scaleX, scaleY) *
+           Transform2d::Translate(-referencePoint.x * scaleX, -referencePoint.y * scaleY) *
+           Transform2d::Scale(markerScale) *
+           Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
+           Transform2d::Translate(vertex.point);
+  }
 
-    if (!beginReference(markerElement.entity())) {
+  static Vector2d MarkerSize(const MarkerComponent& marker, const Box2d& viewport) {
+    return Vector2d(marker.markerWidth.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
+                    marker.markerHeight.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y));
+  }
+
+  static Vector2d MarkerReferencePoint(const MarkerComponent& marker, const Box2d& viewport) {
+    return Vector2d(marker.refX.toPixels(viewport, FontMetrics(), Lengthd::Extent::X),
+                    marker.refY.toPixels(viewport, FontMetrics(), Lengthd::Extent::Y));
+  }
+
+  OptionalBox measureMarker(EntityHandle element, EntityHandle data, const Reference& reference,
+                            const std::optional<ResolvedMarkerLengths>& lengths,
+                            const Path::Vertex& vertex, MarkerOrient::MarkerType orientType,
+                            const Transform2d& targetFromElement,
+                            const BoundingBoxOptions& options) {
+    const std::optional<EntityHandle> markerElement = resolveMarker(reference);
+    if (!markerElement) {
       return std::nullopt;
     }
+    const std::optional<Transform2d> elementFromMarkerContent =
+        markerPlacement(element, data, *markerElement, lengths, vertex, orientType);
+    if (!elementFromMarkerContent || !beginReference(markerElement->entity())) {
+      return std::nullopt;
+    }
+    const Transform2d targetFromMarkerContent = *elementFromMarkerContent * targetFromElement;
+    const BoundingBoxOptions contentOptions{
+        .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
     OptionalBox box;
-    for (Entity child = markerElement.get<TreeComponent>().firstChild(); child != entt::null;
+    for (Entity child = markerElement->get<TreeComponent>().firstChild(); child != entt::null;
          child = registry_.get<TreeComponent>(child).nextSibling()) {
       const EntityHandle childHandle(registry_, child);
       if (!isRendered(childHandle)) {
@@ -667,31 +731,24 @@ private:
       Unite(box, measure(childHandle, childTransform(childHandle, targetFromMarkerContent),
                          contentOptions));
     }
-    endReference(markerElement.entity());
+    endReference(markerElement->entity());
     return box;
   }
 
 #ifdef DONNER_TEXT_ENABLED
-  /// Measure a text content element from its glyph cells. Returns nullopt when \p element is not
-  /// text content, otherwise its (possibly empty) box.
-  std::optional<OptionalBox> measureText(EntityHandle element, EntityHandle data,
-                                         const Transform2d& targetFromElement,
-                                         const BoundingBoxOptions& options) {
-    const ElementType type = TypeOf(data);
-    if (type != ElementType::Text && type != ElementType::TSpan && type != ElementType::TextPath &&
-        type != ElementType::A) {
-      return std::nullopt;
-    }
-    auto* textEngine = registry_.ctx().find<TextEngine>();
-    if (!textEngine) {
-      return std::nullopt;
-    }
-    const Entity textRoot = textEngine->textRootEntity(data);
-    if (textRoot == entt::null) {
-      return std::nullopt;
-    }
-    // Glyph positions are in the text root's coordinates. Find this occurrence of the root and the
-    // transform from it to \p element, which is the identity unless a span carries a transform.
+  static bool IsTextContentType(ElementType type) {
+    return type == ElementType::Text || type == ElementType::TSpan ||
+           type == ElementType::TextPath || type == ElementType::A;
+  }
+
+  /**
+   * Maps the text root's coordinates, where glyphs are positioned, into the target, given \p
+   * element's mapping. The transform between them is the identity unless a span carries a
+   * transform. Nothing when \p element is not inside an occurrence of \p textRoot or the mapping
+   * cannot be inverted.
+   */
+  std::optional<Transform2d> textRootTransform(EntityHandle element, Entity textRoot,
+                                               const Transform2d& targetFromElement) {
     EntityHandle rootOccurrence = element;
     Transform2d rootFromElement;
     while (LightElement(rootOccurrence).entity() != textRoot) {
@@ -699,33 +756,60 @@ private:
           rootFromElement * layout_.getEntityContentFromParentTransform(rootOccurrence);
       const Entity parent = rootOccurrence.get<TreeComponent>().parent();
       if (parent == entt::null) {
-        return OptionalBox();
+        return std::nullopt;
       }
       rootOccurrence = EntityHandle(registry_, parent);
     }
     if (rootFromElement.determinant() == 0.0) {
+      return std::nullopt;
+    }
+    return rootFromElement.inverse() * targetFromElement;
+  }
+
+  /// Measure a text content element from its glyph cells. Returns nullopt when \p element is not
+  /// text content, otherwise its (possibly empty) box.
+  std::optional<OptionalBox> measureText(EntityHandle element, EntityHandle data,
+                                         const Transform2d& targetFromElement,
+                                         const BoundingBoxOptions& options) {
+    auto* textEngine = registry_.ctx().find<TextEngine>();
+    if (!IsTextContentType(TypeOf(data)) || !textEngine) {
+      return std::nullopt;
+    }
+    const Entity textRoot = textEngine->textRootEntity(data);
+    if (textRoot == entt::null) {
+      return std::nullopt;
+    }
+    const std::optional<Transform2d> targetFromText =
+        textRootTransform(element, textRoot, targetFromElement);
+    if (!targetFromText) {
       return OptionalBox();
     }
-    const Transform2d targetFromText = rootFromElement.inverse() * targetFromElement;
 
     OptionalBox box;
     if (options.fill) {
       const Box2d cells = textEngine->computedObjectBoundingBox(data);
       if (!cells.isEmpty()) {
-        box = targetFromText.transformBox(cells);
+        box = targetFromText->transformBox(cells);
       }
     }
     if (options.stroke) {
-      std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
-      if (const auto geometry = textEngine->referenceGeometry(data, true, remainingWork)) {
-        for (const auto& glyph : geometry->outlines) {
-          const Path outline = shapes_.strokeOutlineInWorld(
-              EntityHandle(registry_, glyph.sourceEntity), glyph.path, targetFromText);
-          if (!outline.empty()) {
-            Unite(box, outline.transformedBounds(Transform2d()));
-          }
-        }
-      }
+      Unite(box, textStrokeBounds(*textEngine, data, *targetFromText));
+    }
+    return box;
+  }
+
+  /// The stroke shapes of a text element's glyph outlines.
+  OptionalBox textStrokeBounds(TextEngine& textEngine, EntityHandle data,
+                               const Transform2d& targetFromText) {
+    std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
+    const auto geometry = textEngine.referenceGeometry(data, true, remainingWork);
+    if (!geometry) {
+      return std::nullopt;
+    }
+    OptionalBox box;
+    for (const auto& glyph : geometry->outlines) {
+      Unite(box, strokeBounds(EntityHandle(registry_, glyph.sourceEntity), glyph.path,
+                              targetFromText));
     }
     return box;
   }
