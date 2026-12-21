@@ -15,6 +15,7 @@ The following structural elements are supported:
 - \subpage xml_use (\ref donner::svg::SVGUseElement "SVGUseElement")
 - \subpage xml_switch (\ref donner::svg::SVGSwitchElement "SVGSwitchElement")
 - \subpage xml_symbol (\ref donner::svg::SVGSymbolElement "SVGSymbolElement")
+- \subpage xml_view (\ref donner::svg::SVGViewElement "SVGViewElement")
 
 Descriptive elements provide human-readable and machine-readable information about the document or
 their parent element. They are never rendered, but their text content is retained and exposed

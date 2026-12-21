@@ -194,6 +194,7 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGTSpanElement          | \ref xml_tspan          |
 | \ref donner::svg::SVGUnknownElement        | _any unknown tag_       |
 | \ref donner::svg::SVGUseElement            | \ref xml_use            |
+| \ref donner::svg::SVGViewElement           | \ref xml_view           |
 
 #### Manipulating the tree
 

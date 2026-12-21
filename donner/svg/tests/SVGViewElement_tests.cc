@@ -1,8 +1,11 @@
+#include "donner/svg/SVGViewElement.h"
+
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGUnknownElement.h"
+#include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -18,6 +21,8 @@ TEST(SVGViewElementTests, RecognizedElementType) {
   EXPECT_THAT(view->type(), Ne(ElementType::Unknown));
   EXPECT_THAT(view->tryCast<SVGUnknownElement>(), Eq(std::nullopt));
   EXPECT_EQ(view->tagName(), "view");
+  EXPECT_THAT(view->type(), Eq(ElementType::View));
+  EXPECT_THAT(view->tryCast<SVGViewElement>(), Ne(std::nullopt));
 }
 
 /// @test `SVGViewElement` derives from `SVGElement`, not `SVGGraphicsElement`, per the IDL.
@@ -25,6 +30,68 @@ TEST(SVGViewElementTests, IsNotAGraphicsElement) {
   auto view = instantiateSubtreeElement(R"(<view viewBox="0 0 10 10" />)");
 
   EXPECT_THAT(view->tryCast<SVGGraphicsElement>(), Eq(std::nullopt));
+}
+
+/// @test A `<view>` without attributes has no viewBox and the initial `xMidYMid meet`.
+TEST(SVGViewElementTests, Defaults) {
+  auto view = instantiateSubtreeElementAs<SVGViewElement>("<view />");
+
+  EXPECT_THAT(view->viewBox(), Eq(std::nullopt));
+  EXPECT_THAT(view->preserveAspectRatio(),
+              Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMidYMid,
+                                     PreserveAspectRatio::MeetOrSlice::Meet}));
+}
+
+/// @test `viewBox` and `preserveAspectRatio` are parsed into typed values.
+TEST(SVGViewElementTests, ParsesViewBoxAndPreserveAspectRatio) {
+  auto view = instantiateSubtreeElementAs<SVGViewElement>(
+      R"(<view viewBox="10 20 30 40" preserveAspectRatio="xMinYMax slice" />)");
+
+  EXPECT_THAT(view->viewBox(),
+              testing::Optional(Eq(Box2d::FromXYWH(10.0, 20.0, 30.0, 40.0))));
+  EXPECT_THAT(view->preserveAspectRatio(),
+              Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMinYMax,
+                                     PreserveAspectRatio::MeetOrSlice::Slice}));
+}
+
+/// @test Invalid values fall back to no viewBox and the initial preserveAspectRatio.
+TEST(SVGViewElementTests, InvalidValuesFallBack) {
+  auto view = instantiateSubtreeElementAs<SVGViewElement>(
+      R"(<view viewBox="0 0 -1" preserveAspectRatio="sideways" />)");
+
+  EXPECT_THAT(view->viewBox(), Eq(std::nullopt));
+  EXPECT_THAT(view->preserveAspectRatio(), Eq(PreserveAspectRatio()));
+}
+
+/// @test The setters update the values the getters return, for a view created through the DOM.
+TEST(SVGViewElementTests, SetViewBoxAndPreserveAspectRatio) {
+  SVGDocument document;
+  SVGViewElement view = SVGViewElement::Create(document);
+  EXPECT_THAT(view.type(), Eq(ElementType::View));
+  EXPECT_EQ(view.tagName(), "view");
+
+  const Box2d viewBox = Box2d::FromXYWH(1.0, 2.0, 11.0, 22.0);
+  view.setViewBox(viewBox);
+  view.setPreserveAspectRatio(PreserveAspectRatio::None());
+
+  EXPECT_THAT(view.viewBox(), testing::Optional(Eq(viewBox)));
+  EXPECT_THAT(view.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
+
+  view.setViewBox(std::nullopt);
+  EXPECT_THAT(view.viewBox(), Eq(std::nullopt));
+}
+
+/// @test Editing the attributes through `setAttribute` updates the typed values.
+TEST(SVGViewElementTests, SetAttributeUpdatesTypedValues) {
+  auto view = instantiateSubtreeElementAs<SVGViewElement>(R"(<view viewBox="0 0 10 10" />)");
+
+  view->setAttribute("viewBox", "5 5 20 20");
+  view->setAttribute("preserveAspectRatio", "xMaxYMid meet");
+
+  EXPECT_THAT(view->viewBox(), testing::Optional(Eq(Box2d::FromXYWH(5.0, 5.0, 20.0, 20.0))));
+  EXPECT_THAT(view->preserveAspectRatio(),
+              Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMaxYMid,
+                                     PreserveAspectRatio::MeetOrSlice::Meet}));
 }
 
 /// @test A `<view>` element, with a viewBox and children, changes no pixels.

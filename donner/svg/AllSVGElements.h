@@ -71,6 +71,7 @@
 #include "donner/svg/SVGTextPathElement.h"             // IWYU pragma: export
 #include "donner/svg/SVGTitleElement.h"                // IWYU pragma: export
 #include "donner/svg/SVGUseElement.h"                  // IWYU pragma: export
+#include "donner/svg/SVGViewElement.h"                 // IWYU pragma: export
 
 // Types that are not fully-fledged SVG elements by themselves, so they aren't included in \ref
 // AllSVGElements.
@@ -143,7 +144,8 @@ using AllSVGElements = entt::type_list<  //
     SVGTextPathElement,                  //
     SVGTitleElement,                     //
     SVGTSpanElement,                     //
-    SVGUseElement>;
+    SVGUseElement,                       //
+    SVGViewElement>;
 
 namespace details {
 
