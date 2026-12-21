@@ -52,19 +52,19 @@ std::optional<Lengthd> SVGSVGElement::height() const {
 }
 
 Lengthd SVGSVGElement::computedX() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::x).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
 }
 
 Lengthd SVGSVGElement::computedY() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::y).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
 }
 
 std::optional<Lengthd> SVGSVGElement::computedWidth() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::width);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
 }
 
 std::optional<Lengthd> SVGSVGElement::computedHeight() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::height);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
 void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {

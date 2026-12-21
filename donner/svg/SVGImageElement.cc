@@ -101,19 +101,19 @@ std::optional<Lengthd> SVGImageElement::height() const {
 }
 
 Lengthd SVGImageElement::computedX() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::x).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
 }
 
 Lengthd SVGImageElement::computedY() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::y).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
 }
 
 std::optional<Lengthd> SVGImageElement::computedWidth() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::width);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
 }
 
 std::optional<Lengthd> SVGImageElement::computedHeight() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::height);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
 std::optional<Box2d> SVGImageElement::computedBounds() const {

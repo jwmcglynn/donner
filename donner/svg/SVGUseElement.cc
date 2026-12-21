@@ -10,6 +10,8 @@
 
 namespace donner::svg {
 
+using components::SizedElementProperties;
+
 std::optional<SVGUseElement::InstanceReference> SVGUseElement::instanceReference() const {
   [[maybe_unused]] const auto access = handle_.writeAccess();
   restoreStandaloneState();
@@ -129,19 +131,19 @@ std::optional<Lengthd> SVGUseElement::height() const {
 }
 
 Lengthd SVGUseElement::computedX() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::x).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
 }
 
 Lengthd SVGUseElement::computedY() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::y).value();
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
 }
 
 std::optional<Lengthd> SVGUseElement::computedWidth() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::width);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
 }
 
 std::optional<Lengthd> SVGUseElement::computedHeight() const {
-  return details::GetComputedSizedElementLength(handle_, &components::SizedElementProperties::height);
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
 }  // namespace donner::svg

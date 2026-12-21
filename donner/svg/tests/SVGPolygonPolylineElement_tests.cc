@@ -1,12 +1,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGPolylineElement.h"
 #include "donner/svg/core/tests/PathTestUtils.h"
-#include "donner/base/ParseWarningSink.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 

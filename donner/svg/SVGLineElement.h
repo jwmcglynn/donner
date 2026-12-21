@@ -185,7 +185,6 @@ public:
 private:
   /// Invalidates cached data from the render tree.
   void invalidate() const;
-
 };
 
 }  // namespace donner::svg

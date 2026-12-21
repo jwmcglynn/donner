@@ -3,11 +3,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"  // For a negative cast test.
 #include "donner/svg/core/tests/PathTestUtils.h"
-#include "donner/base/ParseWarningSink.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -207,7 +207,6 @@ TEST(SVGLineElementTests, ComputedSplineDefaults) {
   EXPECT_THAT(fragment.element.computedSpline(), Eq(std::nullopt));
 }
 
-
 namespace {
 
 /// Advances \p document to \p seconds and prepares it for rendering, which applies animation.
@@ -254,15 +253,13 @@ TEST(SVGLineElementTests, ComputedCoordinatesUseElementFontSize) {
 
   PrepareAtTime(document, 1);
   EXPECT_THAT(line.computedX2().toPixels(Box2d::WithSize(Vector2d(16, 16)),
-                                         FontMetrics::DefaultsWithFontSize(8),
-                                         Lengthd::Extent::X),
+                                         FontMetrics::DefaultsWithFontSize(8), Lengthd::Extent::X),
               testing::DoubleNear(16.0, 1e-9));
 }
 
 /// Without animation the computed coordinates are the authored coordinates, units included.
 TEST(SVGLineElementTests, ComputedCoordinatesWithoutAnimation) {
-  auto line = instantiateSubtreeElementAs<SVGLineElement>(
-      R"(<line x1="1em" y1="2" x2="30%" />)");
+  auto line = instantiateSubtreeElementAs<SVGLineElement>(R"(<line x1="1em" y1="2" x2="30%" />)");
   EXPECT_THAT(line->computedX1(), LengthIs(1.0, Lengthd::Unit::Em));
   EXPECT_THAT(line->computedY1(), LengthIs(2.0, Lengthd::Unit::None));
   EXPECT_THAT(line->computedX2(), LengthIs(30.0, Lengthd::Unit::Percent));

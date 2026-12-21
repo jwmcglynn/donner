@@ -3,12 +3,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
-#include "donner/base/ParseWarningSink.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;

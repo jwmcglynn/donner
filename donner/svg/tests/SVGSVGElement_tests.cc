@@ -7,9 +7,9 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"  // For a negative cast test.
+#include "donner/svg/SVGDocument.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
-#include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -498,7 +498,6 @@ TEST(SVGSVGElementTests, FullAttributeCombination) {
               Eq(PreserveAspectRatio{PreserveAspectRatio::Align::XMinYMin,
                                      PreserveAspectRatio::MeetOrSlice::Slice}));
 }
-
 
 /// Computed geometry of a nested `svg` applies CSS geometry properties and the animation of the
 /// last render.
