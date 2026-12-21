@@ -25,6 +25,7 @@
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -113,51 +114,63 @@ struct ClipRegion {
 };
 
 /**
- * One evaluation of the SVG 2 bounding box algorithm. Boxes are accumulated in a target space,
- * reached from each entity through its absolute (world-from-entity) transform followed by the
- * target-from-world transform the caller supplies; markers and clip paths substitute their own
- * coordinate spaces for "world".
+ * One evaluation of the SVG 2 bounding box algorithm. Each element is measured with the transform
+ * from its content coordinates (the space its children are placed in) to the target space, built
+ * by composing local transforms downward from the queried element. Composing downward instead of
+ * dividing out absolute transforms keeps the result exact when an ancestor's transform cannot be
+ * inverted, such as `scale(0)`.
  */
 class BoundingBoxQuery {
 public:
+  /// Nesting limit for markers, clip paths and uninstanced `use` targets, matching the renderer's
+  /// offscreen reference depth limit, so deep reference chains fail closed.
+  static constexpr std::size_t kMaximumReferenceDepth = 64;
+  /// Elements measured inside markers, clip paths and `use` targets before the query gives up,
+  /// which bounds the fan-out of marker content that itself carries markers.
+  static constexpr std::size_t kMaximumReferenceWork = 1 << 16;
+
   explicit BoundingBoxQuery(Registry& registry) : registry_(registry) {
     if (const auto* document = registry.ctx().find<SVGDocumentContext>()) {
       userLanguages_ = document->userLanguages;
       supportedExtensions_ = document->supportedExtensions;
+      rootEntity_ = document->rootEntity;
     }
   }
 
-  /// Maps world coordinates into the coordinate system \ref SVGGraphicsElement::getBBox reports
-  /// for \p element: the space its children live in, except that a `use` reports the space its
-  /// `x` and `y` translate (SVG 2 section 8.10 example table, and Chromium).
-  Transform2d boxSpaceFromWorld(EntityHandle element) {
-    const Transform2d worldFromElement = layout_.getEntityFromWorldTransform(element);
+  /// Maps \p element's content coordinates into the coordinate system \ref
+  /// SVGGraphicsElement::getBBox reports: the space its children live in, except that a `use`
+  /// reports the space its `x` and `y` translate (SVG 2 section 8.10 example table, and Chromium).
+  Transform2d boxSpaceFromContent(EntityHandle element) {
     if (TypeOf(LightElement(element)) == ElementType::Use) {
-      return worldFromElement.inverse() * layout_.getEntityContentFromEntityTransform(element);
+      return layout_.getEntityContentFromEntityTransform(element);
     }
-    return worldFromElement.inverse();
+    return Transform2d();
   }
+
+  /// Whether the query ran out of work, in which case its result is incomplete.
+  bool exhausted() const { return referenceWork_ > kMaximumReferenceWork; }
 
   /**
    * The bounding box algorithm for one element.
    *
    * @param element Element or shadow instance to measure.
-   * @param targetFromWorld Maps \p element's world space into the target space.
+   * @param targetFromElement Maps \p element's content coordinates into the target space.
    * @param options Parts to include.
    *
    * The element itself is measured as if it were rendered; callers skip descendants that are
    * not rendered before measuring them.
    */
-  OptionalBox measure(EntityHandle element, const Transform2d& targetFromWorld,
+  OptionalBox measure(EntityHandle element, const Transform2d& targetFromElement,
                       const BoundingBoxOptions& options) {
+    if (!activeResources_.empty() && ++referenceWork_ > kMaximumReferenceWork) {
+      return std::nullopt;
+    }
     const EntityHandle data = LightElement(element);
     const ElementType type = TypeOf(data);
-    const Transform2d worldFromElement = layout_.getEntityFromWorldTransform(element);
-    const Transform2d targetFromElement = worldFromElement * targetFromWorld;
 
 #ifdef DONNER_TEXT_ENABLED
-    if (std::optional<OptionalBox> text = measureText(element, data, targetFromWorld, options)) {
-      return clip(element, *text, worldFromElement, targetFromWorld, options);
+    if (std::optional<OptionalBox> text = measureText(element, data, targetFromElement, options)) {
+      return clip(element, *text, targetFromElement, options);
     }
 #endif
 
@@ -167,7 +180,7 @@ public:
       if (const OptionalBox position = sizedBounds(element, data)) {
         box = targetFromElement.transformBox(*position);
       }
-      return clip(element, box, worldFromElement, targetFromWorld, options);
+      return clip(element, box, targetFromElement, options);
     }
 
     if (IsShapeType(type)) {
@@ -179,18 +192,16 @@ public:
         if (options.stroke) {
           // The outline ignores the dash pattern; an unpainted stroke yields no outline.
           const Path outline =
-              shapes_.strokeOutlineInWorld(element, path->spline, worldFromElement);
+              shapes_.strokeOutlineInWorld(element, path->spline, targetFromElement);
           if (!outline.empty()) {
-            Unite(box, outline.transformedBounds(targetFromWorld));
+            Unite(box, outline.transformedBounds(Transform2d()));
           }
         }
         if (options.markers) {
-          Unite(box,
-                measureMarkers(element, data, path->spline, worldFromElement, targetFromWorld,
-                               options));
+          Unite(box, measureMarkers(element, data, path->spline, targetFromElement, options));
         }
       }
-      return clip(element, box, worldFromElement, targetFromWorld, options);
+      return clip(element, box, targetFromElement, options);
     }
 
     // Containers and `use`. A container that never renders its children, such as `defs`, still
@@ -200,8 +211,7 @@ public:
         !behavior || (behavior->behavior != RenderingBehavior::Nonrenderable &&
                       behavior->behavior != RenderingBehavior::NoTraverseChildren);
     if (type == ElementType::Use && !hasInstance(element)) {
-      // An unresolved reference keeps the position its attributes define (SVG 2 section 8.10).
-      box = targetFromElement.transformBox(Box2d());
+      box = measureUninstancedUse(element, data, targetFromElement, options);
     }
 
     if (rendersChildren) {
@@ -215,17 +225,17 @@ public:
         if ((type == ElementType::Switch && child != selected) || !isRendered(childHandle)) {
           continue;
         }
-        Unite(box, measure(childHandle, targetFromWorld, options));
+        Unite(box, measure(childHandle, childTransform(childHandle, targetFromElement), options));
       }
     }
 
     if (options.clipped && (type == ElementType::SVG || type == ElementType::Symbol)) {
-      if (const OptionalBox viewport =
-              overflowClip(element, data, worldFromElement, targetFromWorld)) {
-        box = Intersect(box, viewport);
+      if (const std::optional<OptionalBox> viewport =
+              overflowClip(element, data, targetFromElement)) {
+        box = Intersect(box, *viewport);
       }
     }
-    return clip(element, box, worldFromElement, targetFromWorld, options);
+    return clip(element, box, targetFromElement, options);
   }
 
 private:
@@ -236,6 +246,40 @@ private:
 
   const PropertyRegistry& style(EntityHandle element) {
     return *StyleSystem().computeStyle(element, warningSink_).properties();
+  }
+
+  /// Maps \p child's content coordinates into the target, given its parent's mapping.
+  Transform2d childTransform(EntityHandle child, const Transform2d& targetFromParent) {
+    return layout_.getEntityContentFromParentTransform(child) * targetFromParent;
+  }
+
+  /// Whether \p entity is a `use` instance's copy whose shadow-only children render, as the
+  /// renderer decides it.
+  bool isInstanceRoot(Entity entity) const {
+    if (registry_.all_of<ShadowTreeRootComponent>(entity)) {
+      return true;
+    }
+    const auto* type = registry_.try_get<ElementTypeComponent>(entity);
+    return entity == ExternalUseInstanceRoot(registry_) && type &&
+           type->type() == ElementType::Symbol;
+  }
+
+  /// Whether a sized element (`svg`, `image`, `foreignObject`, an instanced `symbol`) has a zero
+  /// size, which disables its rendering.
+  bool isSizedElementEmpty(EntityHandle element, EntityHandle data) const {
+    if (const auto* sized = element.try_get<ComputedShadowSizedElementComponent>()) {
+      return sized->bounds.isEmpty();
+    }
+    if (const auto* sized = element.try_get<ComputedSizedElementComponent>()) {
+      return sized->bounds.isEmpty();
+    }
+    if (const auto* sized = data.try_get<ComputedShadowSizedElementComponent>()) {
+      return sized->bounds.isEmpty();
+    }
+    if (const auto* sized = data.try_get<ComputedSizedElementComponent>()) {
+      return sized->bounds.isEmpty();
+    }
+    return false;
   }
 
   /// Whether a descendant renders, and so contributes to its ancestors' boxes.
@@ -255,11 +299,14 @@ private:
       }
       // A `symbol` renders only as the root of a `use` instance.
       if (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
-          !child.all_of<ShadowTreeRootComponent>()) {
+          !isInstanceRoot(child.entity())) {
         return false;
       }
     }
-    return style(child).display.get().value() != Display::None;
+    if (style(child).display.get().value() == Display::None) {
+      return false;
+    }
+    return !isSizedElementEmpty(child, data);
   }
 
   /// Whether a `use` has instantiated content.
@@ -272,6 +319,50 @@ private:
     }
     return false;
   }
+
+  /**
+   * A `use` without an instance: one that is unresolved, or that the render tree leaves
+   * unexpanded because it is inside `defs` or detached. The referenced element is measured in
+   * place of its instance when it is a graphics element; an unresolved reference, or a `symbol` or
+   * `svg` target, keeps the position the `use` attributes define (SVG 2 section 8.10).
+   */
+  OptionalBox measureUninstancedUse(EntityHandle use, EntityHandle data,
+                                    const Transform2d& targetFromUse,
+                                    const BoundingBoxOptions& options) {
+    const OptionalBox position = targetFromUse.transformBox(Box2d());
+    const auto* shadowTree = data.try_get<ShadowTreeComponent>();
+    if (!shadowTree) {
+      return position;
+    }
+    const std::optional<ResolvedReference> resolved = shadowTree->mainTargetEntity(registry_);
+    if (!resolved || !resolved->handle.all_of<TreeComponent>()) {
+      return position;
+    }
+    const EntityHandle target = resolved->handle;
+    const ElementType targetType = TypeOf(target);
+    if (targetType == ElementType::Symbol || targetType == ElementType::SVG ||
+        !beginReference(target.entity())) {
+      return position;
+    }
+    OptionalBox box;
+    if (isRendered(target)) {
+      box = measure(target, childTransform(target, targetFromUse), options);
+    }
+    endReference(target.entity());
+    return box;
+  }
+
+  /// Enter a marker, clip path or `use` target; false when it is already being measured (a
+  /// reference cycle) or the nesting limit is reached.
+  bool beginReference(Entity entity) {
+    if (activeResources_.size() >= kMaximumReferenceDepth || activeResources_.contains(entity)) {
+      return false;
+    }
+    activeResources_.insert(entity);
+    return true;
+  }
+
+  void endReference(Entity entity) { activeResources_.erase(entity); }
 
   const ComputedPathComponent* shapePath(EntityHandle element) {
     if (const auto* shadow = element.try_get<ShadowEntityComponent>()) {
@@ -307,18 +398,19 @@ private:
     return std::nullopt;
   }
 
-  /// The viewport of a nested `svg` or an instanced `symbol` whose `overflow` clips, in the target
-  /// space, or nothing when the element does not clip its content.
-  OptionalBox overflowClip(EntityHandle element, EntityHandle data,
-                           const Transform2d& worldFromElement,
-                           const Transform2d& targetFromWorld) {
+  /**
+   * The viewport of a nested `svg` or an instanced `symbol` whose `overflow` clips, in the target
+   * space (an absent box when the viewport is empty), or nothing when the element does not clip
+   * its content.
+   */
+  std::optional<OptionalBox> overflowClip(EntityHandle element, EntityHandle data,
+                                          const Transform2d& targetFromElement) {
     const Overflow overflow = style(element).overflow.get().value();
     if (overflow == Overflow::Visible || overflow == Overflow::Auto) {
       return std::nullopt;
     }
     // The outermost `svg` viewport is the canvas, which a standalone document does not bound.
-    if (!element.all_of<ShadowEntityComponent>() &&
-        element.get<TreeComponent>().parent() == entt::null) {
+    if (element.entity() == rootEntity_) {
       return std::nullopt;
     }
     const OptionalBox viewport = sizedBounds(element, data);
@@ -326,16 +418,16 @@ private:
       return std::nullopt;
     }
     // The viewport rectangle is outside the element's viewBox mapping.
-    const Transform2d targetFromEntity =
-        layout_.getEntityContentFromEntityTransform(element).inverse() * worldFromElement *
-        targetFromWorld;
-    return targetFromEntity.transformBox(*viewport);
+    const Transform2d contentFromEntity = layout_.getEntityContentFromEntityTransform(element);
+    if (contentFromEntity.determinant() == 0.0) {
+      return OptionalBox();
+    }
+    return (contentFromEntity.inverse() * targetFromElement).transformBox(*viewport);
   }
 
   /// Apply the element's own `clip-path` when \p options asks for clipped boxes.
   OptionalBox clip(EntityHandle element, const OptionalBox& box,
-                   const Transform2d& worldFromElement, const Transform2d& targetFromWorld,
-                   const BoundingBoxOptions& options) {
+                   const Transform2d& targetFromElement, const BoundingBoxOptions& options) {
     if (!options.clipped || !box) {
       return box;
     }
@@ -343,11 +435,9 @@ private:
     if (!clipPath) {
       return box;
     }
-    // Clip paths are in the user space of the referencing element, outside its content mapping.
-    const Transform2d targetFromUser =
-        layout_.getEntityContentFromEntityTransform(element).inverse() * worldFromElement *
-        targetFromWorld;
-    const ClipRegion region = clipRegion(element, *clipPath, targetFromUser);
+    // The clip region is in the element's user space, the coordinates its content is placed in,
+    // as the renderer applies it.
+    const ClipRegion region = clipRegion(element, *clipPath, targetFromElement);
     return region.applies ? Intersect(box, region.bounds) : box;
   }
 
@@ -375,8 +465,9 @@ private:
           }
         },
         clipPath.value);
+    // A basic shape that resolves to no geometry clips everything away, as when rendering.
     if (shape.empty()) {
-      return ClipRegion{};
+      return ClipRegion{.applies = true};
     }
     return ClipRegion{.applies = true, .bounds = shape.transformedBounds(targetFromUser)};
   }
@@ -386,32 +477,32 @@ private:
     // A reference to anything but a `clipPath` is treated as no clip (CSS Masking 1).
     const std::optional<ResolvedReference> resolved = reference.resolve(registry_);
     if (!resolved || TypeOf(resolved->handle) != ElementType::ClipPath ||
-        !resolved->handle.all_of<ClipPathComponent>() ||
-        activeResources_.contains(resolved->handle.entity())) {
+        !resolved->handle.all_of<ClipPathComponent, TreeComponent>()) {
       return ClipRegion{};
     }
     const EntityHandle clipPathElement = resolved->handle;
-    activeResources_.insert(clipPathElement.entity());
+    // A cycle or an over-deep chain fails closed: the region is empty.
+    if (!beginReference(clipPathElement.entity())) {
+      return ClipRegion{.applies = true};
+    }
 
-    Transform2d targetFromClip = targetFromUser;
+    // `clipPath` content does not inherit the `clipPath`'s ancestors' transforms, only its own.
+    Transform2d targetFromClipContent =
+        layout_.getEntityFromWorldTransform(clipPathElement) * targetFromUser;
     ClipRegion region{.applies = true};
     if (clipPathElement.get<ClipPathComponent>().clipPathUnits.value_or(ClipPathUnits::Default) ==
         ClipPathUnits::ObjectBoundingBox) {
-      // The object bounding box in the same user space as the clip, outside any viewBox mapping.
-      const Transform2d userFromWorld =
-          layout_.getEntityFromWorldTransform(element).inverse() *
-          layout_.getEntityContentFromEntityTransform(element);
-      const OptionalBox objectBox = measure(element, userFromWorld, {});
+      // The object bounding box, in the same user space as the clip.
+      const OptionalBox objectBox = measure(element, Transform2d(), {});
       if (!objectBox) {
-        activeResources_.erase(clipPathElement.entity());
+        endReference(clipPathElement.entity());
         return region;
       }
-      targetFromClip = Transform2d::Scale(objectBox->size()) *
-                       Transform2d::Translate(objectBox->topLeft) * targetFromUser;
+      targetFromClipContent = layout_.getEntityFromWorldTransform(clipPathElement) *
+                              Transform2d::Scale(objectBox->size()) *
+                              Transform2d::Translate(objectBox->topLeft) * targetFromUser;
     }
 
-    // `clipPath` content is placed relative to the `clipPath`, which does not inherit its
-    // ancestors' transforms, so the content's world space is the clip's coordinate system.
     const BoundingBoxOptions contentOptions{.clipped = true};
     for (Entity child = clipPathElement.get<TreeComponent>().firstChild(); child != entt::null;
          child = registry_.get<TreeComponent>(child).nextSibling()) {
@@ -420,16 +511,17 @@ private:
           style(childHandle).visibility.get().value() != Visibility::Visible) {
         continue;
       }
-      Unite(region.bounds, measure(childHandle, targetFromClip, contentOptions));
+      Unite(region.bounds,
+            measure(childHandle, childTransform(childHandle, targetFromClipContent),
+                    contentOptions));
     }
-    activeResources_.erase(clipPathElement.entity());
+    endReference(clipPathElement.entity());
     return region;
   }
 
   /// Marker content rendered on a shape, following the placement the renderer uses.
   OptionalBox measureMarkers(EntityHandle element, EntityHandle data, const Path& path,
-                             const Transform2d& worldFromElement,
-                             const Transform2d& targetFromWorld,
+                             const Transform2d& targetFromElement,
                              const BoundingBoxOptions& options) {
     if (path.commands().size() < 2) {
       return std::nullopt;
@@ -459,7 +551,7 @@ private:
                                vertices[i],
                                isStart ? MarkerOrient::MarkerType::Start
                                        : MarkerOrient::MarkerType::Default,
-                               worldFromElement, targetFromWorld, options));
+                               targetFromElement, options));
     }
     return box;
   }
@@ -467,13 +559,11 @@ private:
   OptionalBox measureMarker(EntityHandle element, EntityHandle data, const Reference& reference,
                             const std::optional<ResolvedMarkerLengths>& lengths,
                             const Path::Vertex& vertex, MarkerOrient::MarkerType orientType,
-                            const Transform2d& worldFromElement,
-                            const Transform2d& targetFromWorld,
+                            const Transform2d& targetFromElement,
                             const BoundingBoxOptions& options) {
     const std::optional<ResolvedReference> resolved = reference.resolve(registry_);
     if (!resolved || TypeOf(resolved->handle) != ElementType::Marker ||
-        !resolved->handle.all_of<MarkerComponent, PreserveAspectRatioComponent>() ||
-        activeResources_.contains(resolved->handle.entity())) {
+        !resolved->handle.all_of<MarkerComponent, PreserveAspectRatioComponent, TreeComponent>()) {
       return std::nullopt;
     }
     const EntityHandle markerElement = resolved->handle;
@@ -520,16 +610,13 @@ private:
         Transform2d::Scale(markerScale) *
         Transform2d::Rotate(marker.orient.computeAngleRadians(vertex.orientation, orientType)) *
         Transform2d::Translate(vertex.point);
-
-    // Marker content does not inherit the marker's ancestors' transforms; dividing out the
-    // marker's own absolute transform leaves each child's placement inside the marker.
-    const Transform2d targetFromMarkerWorld =
-        layout_.getEntityFromWorldTransform(markerElement).inverse() * elementFromMarkerContent *
-        worldFromElement * targetFromWorld;
+    const Transform2d targetFromMarkerContent = elementFromMarkerContent * targetFromElement;
     const BoundingBoxOptions contentOptions{
         .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
 
-    activeResources_.insert(markerElement.entity());
+    if (!beginReference(markerElement.entity())) {
+      return std::nullopt;
+    }
     OptionalBox box;
     for (Entity child = markerElement.get<TreeComponent>().firstChild(); child != entt::null;
          child = registry_.get<TreeComponent>(child).nextSibling()) {
@@ -537,9 +624,10 @@ private:
       if (!isRendered(childHandle)) {
         continue;
       }
-      Unite(box, measure(childHandle, targetFromMarkerWorld, contentOptions));
+      Unite(box, measure(childHandle, childTransform(childHandle, targetFromMarkerContent),
+                         contentOptions));
     }
-    activeResources_.erase(markerElement.entity());
+    endReference(markerElement.entity());
     return box;
   }
 
@@ -547,7 +635,7 @@ private:
   /// Measure a text content element from its glyph cells. Returns nullopt when \p element is not
   /// text content, otherwise its (possibly empty) box.
   std::optional<OptionalBox> measureText(EntityHandle element, EntityHandle data,
-                                         const Transform2d& targetFromWorld,
+                                         const Transform2d& targetFromElement,
                                          const BoundingBoxOptions& options) {
     const ElementType type = TypeOf(data);
     if (type != ElementType::Text && type != ElementType::TSpan &&
@@ -562,22 +650,28 @@ private:
     if (textRoot == entt::null) {
       return std::nullopt;
     }
-    // Glyph positions are in the text root's coordinates; find this occurrence of the root.
+    // Glyph positions are in the text root's coordinates. Find this occurrence of the root and the
+    // transform from it to \p element, which is the identity unless a span carries a transform.
     EntityHandle rootOccurrence = element;
+    Transform2d rootFromElement;
     while (LightElement(rootOccurrence).entity() != textRoot) {
+      rootFromElement = rootFromElement * layout_.getEntityContentFromParentTransform(rootOccurrence);
       const Entity parent = rootOccurrence.get<TreeComponent>().parent();
       if (parent == entt::null) {
         return OptionalBox();
       }
       rootOccurrence = EntityHandle(registry_, parent);
     }
-    const Transform2d worldFromText = layout_.getEntityFromWorldTransform(rootOccurrence);
+    if (rootFromElement.determinant() == 0.0) {
+      return OptionalBox();
+    }
+    const Transform2d targetFromText = rootFromElement.inverse() * targetFromElement;
 
     OptionalBox box;
     if (options.fill) {
       const Box2d cells = textEngine->computedObjectBoundingBox(data);
       if (!cells.isEmpty()) {
-        box = (worldFromText * targetFromWorld).transformBox(cells);
+        box = targetFromText.transformBox(cells);
       }
     }
     if (options.stroke) {
@@ -585,9 +679,9 @@ private:
       if (const auto geometry = textEngine->referenceGeometry(data, true, remainingWork)) {
         for (const auto& glyph : geometry->outlines) {
           const Path outline = shapes_.strokeOutlineInWorld(
-              EntityHandle(registry_, glyph.sourceEntity), glyph.path, worldFromText);
+              EntityHandle(registry_, glyph.sourceEntity), glyph.path, targetFromText);
           if (!outline.empty()) {
-            Unite(box, outline.transformedBounds(targetFromWorld));
+            Unite(box, outline.transformedBounds(Transform2d()));
           }
         }
       }
@@ -602,16 +696,20 @@ private:
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::vector<RcString> userLanguages_ = {RcString("en")};
   std::vector<RcString> supportedExtensions_;
-  /// Markers and clip paths being measured, so that a reference cycle ends the recursion.
+  Entity rootEntity_ = entt::null;
+  /// Markers, clip paths and `use` targets being measured, so that a reference cycle ends the
+  /// recursion and the nesting depth is bounded.
   std::set<Entity> activeResources_;
+  std::size_t referenceWork_ = 0;
 };
 
 }  // namespace
 
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
   BoundingBoxQuery query(*handle.registry());
-  const OptionalBox box = query.measure(handle, query.boxSpaceFromWorld(handle), options);
-  if (!box || !IsFiniteBox(*box)) {
+  const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
+  // A query that ran out of work has an incomplete result, so it reports nothing.
+  if (!box || query.exhausted() || !IsFiniteBox(*box)) {
     return Box2d();
   }
   return *box;

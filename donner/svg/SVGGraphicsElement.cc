@@ -8,6 +8,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -145,9 +146,15 @@ Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
   if (!registry.ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(registry);
   }
-  // `use` shadow trees, computed styles and shape paths come from the render tree preparation.
+  // `use` shadow trees, computed styles and shape paths come from the render tree preparation,
+  // which must not consume the invalidations the next draw depends on.
+  components::ScopedRenderInvalidationRestore restoreInvalidation(registry);
+  auto* context = registry.ctx().find<components::RenderingContext>();
+  if (!context) {
+    context = &registry.ctx().emplace<components::RenderingContext>(registry);
+  }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  components::RenderingContext(registry).instantiateRenderTree(false, disabledSink);
+  context->instantiateRenderTree(false, disabledSink);
   return components::ComputeBoundingBox(handle_, components::BoundingBoxOptions{
                                                      .fill = options.fill,
                                                      .stroke = options.stroke,
