@@ -599,17 +599,20 @@ private:
                                       const RenderingInstanceComponent* instance, bool isStart,
                                       bool isEnd) {
     if (isStart) {
-      return VertexMarker{properties.markerStart.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerStart)};
+      return VertexMarker{properties.markerStart.get(),
+                          AnimatedLengths(instance, &RenderingInstanceComponent::markerStart)};
     }
     if (isEnd) {
-      return VertexMarker{properties.markerEnd.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerEnd)};
+      return VertexMarker{properties.markerEnd.get(),
+                          AnimatedLengths(instance, &RenderingInstanceComponent::markerEnd)};
     }
-    return VertexMarker{properties.markerMid.get(), AnimatedLengths(instance, &RenderingInstanceComponent::markerMid)};
+    return VertexMarker{properties.markerMid.get(),
+                        AnimatedLengths(instance, &RenderingInstanceComponent::markerMid)};
   }
 
   static std::optional<ResolvedMarkerLengths> AnimatedLengths(
       const RenderingInstanceComponent* instance,
-      std::optional<ResolvedMarker> RenderingInstanceComponent::*member) {
+      std::optional<ResolvedMarker> RenderingInstanceComponent::* member) {
     if (!instance || !(instance->*member).has_value()) {
       return std::nullopt;
     }
@@ -665,8 +668,8 @@ private:
     const MarkerComponent& marker = markerElement.get<MarkerComponent>();
     // Marker percentages use the referencing shape's viewport.
     const Box2d percentViewport = layout_.getViewBox(data);
-    const Vector2d dimensions = lengths ? Vector2d(lengths->width, lengths->height)
-                                        : MarkerSize(marker, percentViewport);
+    const Vector2d dimensions =
+        lengths ? Vector2d(lengths->width, lengths->height) : MarkerSize(marker, percentViewport);
     if (dimensions.x <= 0.0 || dimensions.y <= 0.0) {
       return std::nullopt;
     }
@@ -677,8 +680,9 @@ private:
         return std::nullopt;
       }
     }
-    const Vector2d referencePoint = lengths ? Vector2d(lengths->refX, lengths->refY)
-                                            : MarkerReferencePoint(marker, viewBox.value_or(percentViewport));
+    const Vector2d referencePoint =
+        lengths ? Vector2d(lengths->refX, lengths->refY)
+                : MarkerReferencePoint(marker, viewBox.value_or(percentViewport));
     const double markerScale =
         marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
     const Transform2d markerUnitsFromViewBox =
@@ -808,8 +812,8 @@ private:
     }
     OptionalBox box;
     for (const auto& glyph : geometry->outlines) {
-      Unite(box, strokeBounds(EntityHandle(registry_, glyph.sourceEntity), glyph.path,
-                              targetFromText));
+      Unite(box,
+            strokeBounds(EntityHandle(registry_, glyph.sourceEntity), glyph.path, targetFromText));
     }
     return box;
   }
