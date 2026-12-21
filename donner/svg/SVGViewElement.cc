@@ -12,6 +12,7 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
   // A view only describes how to display the document: it and its children are never rendered.
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::Nonrenderable);
+  // Stores the values in the viewport components; a view does not establish a viewport itself.
   handle.emplace<components::ViewBoxComponent>();
   handle.emplace<components::PreserveAspectRatioComponent>();
   return SVGViewElement(handle);
