@@ -296,6 +296,26 @@ TEST(SVGBoundingBoxTests, ClippedMarkersStopAtTheMarkerViewport) {
               IsBox(50, 50, 110, 100));
 }
 
+// The viewport, not the viewBox, clips: with `meet`, a 4x2 viewport around a 10x10 viewBox is wider
+// than the content. The stroke-width scale applies to both the content and the clip.
+TEST(SVGBoundingBoxTests, ClippedMarkersUseTheViewportUnderViewBoxAndStrokeWidth) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <marker id="fitted" viewBox="0 0 10 10" markerWidth="4" markerHeight="2">
+        <rect width="100" height="100" />
+      </marker>
+      <path id="path" d="M 50 50 L 60 50" stroke-width="2" marker-end="url(#fitted)" />
+    </svg>
+  )svg");
+
+  // The viewBox scale 0.2 and stroke width 2 map content p to 0.4p + (60, 50): the rect spans
+  // (60, 50) to (100, 90). The viewport is (-5, 0) to (15, 10) in content units, which lands at
+  // (58, 50) to (66, 54).
+  const SVGGraphicsElement path = Graphics(document, "#path");
+  EXPECT_THAT(path.getBBox({.markers = true}), IsBox(50, 50, 50, 40));
+  EXPECT_THAT(path.getBBox({.markers = true, .clipped = true}), IsBox(50, 50, 16, 4));
+}
+
 TEST(SVGBoundingBoxTests, PositionedElementsIgnoreFillStrokeAndMarkers) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

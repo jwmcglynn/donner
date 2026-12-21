@@ -80,14 +80,15 @@ public:
    * not in the document tree.
    *
    * With \ref SVGBoundingBoxOptions::clipped, a clipping path narrows the box to the bounding box
-   * of the clip region, and a marker whose `overflow` is not visible narrows its content to its
-   * viewport; for a clip region that is not a rectangle aligned with the box, the result can be
-   * larger than the tightest box around the clipped geometry.
+   * of the clip region, and a marker whose `overflow` is neither `visible` nor `auto` narrows its
+   * content to its viewport; for a clip region that is not a rectangle aligned with the box, the
+   * result can be larger than the tightest box around the clipped geometry.
    *
    * Text is measured from the union of its glyph cells in the text element's coordinates, mapped
    * into the box's coordinates, so under a rotation or skew between the two the box can be larger
    * than one formed from each cell separately. A text content element whose own `display` is
-   * `none` reports a box with zero position and size, because its glyphs are not laid out.
+   * `none` currently reports a box with zero position and size, because its glyphs are not laid
+   * out; this limitation may be lifted.
    *
    * Reference chains are bounded: markers, clipping paths and `use` targets nest at most 64 deep,
    * and content measured inside nested references (such as markers in marker content) is limited
