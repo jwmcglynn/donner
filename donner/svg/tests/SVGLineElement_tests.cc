@@ -242,12 +242,13 @@ TEST(SVGLineElementTests, ComputedCoordinatesApplyAnimation) {
   EXPECT_THAT(line.computedX2(), LengthIs(4.0, Lengthd::Unit::None));
 }
 
-/// A font-relative animated coordinate is sampled with the element's own font size, as the
-/// renderer samples it.
+/// An animation between font-relative and absolute lengths is sampled with the element's own font
+/// size, as the renderer samples it: halfway from 8px to 24px is 16px, where the default 16px font
+/// size would give 20px.
 TEST(SVGLineElementTests, ComputedCoordinatesUseElementFontSize) {
   SVGDocument document = instantiateSubtree(R"(
     <line id="line" x2="1em" style="font-size: 8px">
-      <animate attributeName="x2" from="1em" to="3em" dur="2s"/>
+      <animate attributeName="x2" from="1em" to="24px" dur="2s"/>
     </line>)");
   const SVGLineElement line = document.querySelector("#line")->cast<SVGLineElement>();
 

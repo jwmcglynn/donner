@@ -113,7 +113,8 @@ public:
   /**
    * Resolve the coordinates that the path of a \ref xml_line is built from: \p line with any
    * animated coordinate sampled for this element, using the element's font metrics as
-   * \ref instantiateAllComputedPaths does.
+   * \ref instantiateAllComputedPaths does. The query admits the same bounded sampling work as
+   * preparation without charging the preparation's allowance.
    *
    * @param handle Entity handle of the line
    * @param line Line component attached to \p handle

@@ -322,26 +322,34 @@ bool ReserveShapeStyleWork(EntityHandle handle, const ComputedStyleComponent& st
          budget->reserveContextualWork(bytes * 6);
 }
 
-bool ReserveShapeRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
-  auto* budget = handle.registry()->ctx().find<AnimationResourceBudget>();
-  if (!budget) {
-    return false;
-  }
+/// Contextual work to sample the shape's animated lengths, or \c std::nullopt if it exceeds the
+/// per-preparation limit.
+std::optional<std::size_t> ShapeRecipeWork(EntityHandle handle,
+                                           const ComputedStyleComponent& style) {
   const auto bytes = style.properties()->complexPropertyBytes();
   if (bytes > AnimationResourceBudget::kMaximumContextualWork / 6) {
-    return false;
+    return std::nullopt;
   }
   std::size_t work = bytes * 6;
   for (std::string_view name : kShapeLengthAttributes) {
     const auto recipe = ContextualLengthFor(*handle.registry(), handle.entity(), name);
     if (recipe) {
       if (recipe->evaluationWork > AnimationResourceBudget::kMaximumContextualWork - work) {
-        return false;
+        return std::nullopt;
       }
       work += recipe->evaluationWork;
     }
   }
-  return budget->reserveContextualWork(work);
+  return work;
+}
+
+bool ReserveShapeRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
+  auto* budget = handle.registry()->ctx().find<AnimationResourceBudget>();
+  if (!budget) {
+    return false;
+  }
+  const std::optional<std::size_t> work = ShapeRecipeWork(handle, style);
+  return work.has_value() && budget->reserveContextualWork(*work);
 }
 
 template <typename Properties>
@@ -1801,11 +1809,19 @@ ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
 
 LineComponent ShapeSystem::computeEffectiveLine(EntityHandle handle, const LineComponent& line,
                                                 ParseWarningSink& warningSink) {
+  // A query admits the same bounded work as preparation without drawing on the frame's allowance.
+  struct QueryAdmission {
+    static bool admitRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
+      return handle.registry()->ctx().contains<AnimationResourceBudget>() &&
+             ShapeRecipeWork(handle, style).has_value();
+    }
+  };
+
   const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, warningSink);
   const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity(),
                                                     ShapeUsesFontMetricUnit(line, style));
-  PublishedShapePaths output;
-  return EffectiveLine(handle, line, style, metrics, output);
+  QueryAdmission admission;
+  return EffectiveLine(handle, line, style, metrics, admission);
 }
 
 ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
