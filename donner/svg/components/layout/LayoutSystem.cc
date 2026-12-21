@@ -1205,6 +1205,32 @@ bool IsConnectedToDocument(const Registry& registry, Entity entity) {
 }
 
 /**
+ * The parent-from-element transform that \p element contributes to its own or a descendant's CTM.
+ *
+ * @param layout Layout system computing the transform.
+ * @param element Element in the document tree.
+ * @param isQueried Whether \p element is the element whose CTM is being computed.
+ */
+Transform2d DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool isQueried) {
+  const auto* type = element.try_get<ElementTypeComponent>();
+  if (type == nullptr) {
+    return layout.getEntityContentFromParentTransform(element);
+  }
+  if (type->type() == ElementType::Symbol) {
+    // A `symbol` in the document tree has no viewport size of its own.
+    return Transform2d();
+  }
+  if (isQueried && type->type() == ElementType::Use) {
+    // SVG 2 is ambiguous about whether a use element's x/y are part of its own matrix. Like
+    // Chromium, leave them out: they are inside the use element's bounding box instead. Only the
+    // queried element drops them; a use ancestor of non-rendered document-tree children keeps its
+    // full content transform.
+    return layout.getEntityFromParentTransform(element);
+  }
+  return layout.getEntityContentFromParentTransform(element);
+}
+
+/**
  * Compose the document-tree transforms from \p entity upward. A `symbol` in the document tree has
  * no viewport size of its own, so it contributes nothing.
  *
@@ -1226,17 +1252,9 @@ std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, En
   for (Entity current = entity.entity(); current != rootEntity;
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
     const auto* type = registry.try_get<ElementTypeComponent>(current);
-    const EntityHandle currentHandle(registry, current);
-    if (current == entity.entity() && type != nullptr && type->type() == ElementType::Use) {
-      // SVG 2 is ambiguous about whether a use element's x/y are part of its own matrix. Like
-      // Chromium, leave them out: they are inside the use element's bounding box instead. Only the
-      // queried element drops them; a use ancestor of non-rendered document-tree children keeps
-      // its full content transform.
-      ancestorFromEntity = ancestorFromEntity * layout.getEntityFromParentTransform(currentHandle);
-    } else if (type == nullptr || type->type() != ElementType::Symbol) {
-      ancestorFromEntity =
-          ancestorFromEntity * layout.getEntityContentFromParentTransform(currentHandle);
-    }
+    ancestorFromEntity =
+        ancestorFromEntity *
+        DocumentTreeStep(layout, EntityHandle(registry, current), current == entity.entity());
     if (stopAtNearestViewport && current != entity.entity() && type != nullptr &&
         LayoutSystem::establishesViewport(type->type())) {
       return ancestorFromEntity;
