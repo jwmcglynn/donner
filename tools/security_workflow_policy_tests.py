@@ -282,7 +282,13 @@ def _cache_write_violations(files):
 
 
 BUILDBUDDY_ACTION = "./.github/actions/buildbuddy-cache"
+APT_INSTALL_ACTION = "./.github/actions/apt-install"
 PR_TRUST_ACTION = "./.github/actions/pr-trust"
+# Headless X11 server helpers installed only for local `no-cache` `requires_xvfb` tests
+# (`editor_window_vulkan_*_tests`). Compile, link, host-tool and cacheable test actions never
+# read them, so excluding them lets hosted Linux jobs with identical build toolchains share a
+# partition.
+BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES = frozenset({"xvfb", "xauth"})
 # Every Bazel lane on the BuildBuddy remote cache. The release-candidate CLI builds in
 # bcr_preflight.yml stay off it: their attested bytes must not depend on a third-party cache.
 BUILDBUDDY_JOBS = {
@@ -521,6 +527,45 @@ def _buildbuddy_violations(files):
 def _fallback_lines(fragment):
     """A generated fragment's lines that name any local fallback flag, sorted."""
     return sorted(line for line in fragment.splitlines() if "fallback" in line)
+
+
+def _apt_step_packages(where, step):
+    values = [line for line in _step_values(step, "packages") if not line.startswith("#")]
+    if not values:
+        raise AssertionError("%s apt-install step has no packages" % where)
+    return " ".join(values).split()
+
+
+def _buildbuddy_linux_apt_packages(files):
+    """(jobs, packages) for every BuildBuddy workflow job that installs apt packages."""
+    jobs = set()
+    packages = set()
+    for path, name in sorted(BUILDBUDDY_JOBS):
+        apt_steps = [step for step in _steps(_jobs(files[path])[name])
+                     if _step_action(step, 8) == APT_INSTALL_ACTION]
+        if apt_steps:
+            jobs.add((path, name))
+        for step in apt_steps:
+            packages.update(_apt_step_packages("%s:%s" % (path, name), step))
+    return jobs, packages
+
+
+def _linux_fragment_package_identity(fragment):
+    """(instance line, DONNER_LINUX_PACKAGES_SHA256 value) from a Linux BuildBuddy fragment."""
+    lines = fragment.splitlines()
+    [instance] = [line for line in lines if line.startswith("build --remote_instance_name=")]
+    prefix = "build --action_env=DONNER_LINUX_PACKAGES_SHA256="
+    [action_env] = [line for line in lines if line.startswith(prefix)]
+    digest = action_env[len(prefix):]
+    expected = [
+        "build --action_env=DONNER_LINUX_PACKAGES_SHA256=" + digest,
+        "build --host_action_env=DONNER_LINUX_PACKAGES_SHA256=" + digest,
+        "test --test_env=DONNER_LINUX_PACKAGES_SHA256=" + digest,
+    ]
+    actual = [line for line in lines if "DONNER_LINUX_PACKAGES_SHA256=" in line]
+    if actual != expected:
+        raise AssertionError("unexpected Linux package env lines: %s" % actual)
+    return instance, digest
 
 
 def _buildbuddy_path_filter_violations(files, lanes):
@@ -4034,6 +4079,98 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 self.assertNotEqual(instances[0], instances[1],
                                     "Package updates must not reuse the previous action cache")
 
+    def _linux_package_run(self, package_identity):
+        with tempfile.TemporaryDirectory() as directory:
+            code, fragment, _, output = self._run_buildbuddy_action(
+                Path(directory), event="push", write="fixture-key",
+                package_identity=package_identity)
+            self.assertEqual(0, code, output)
+            return _linux_fragment_package_identity(fragment)
+
+    def test_linux_package_digest_ignores_unrelated_runner_packages(self):
+        base_rows = [
+            "libc6-dev:amd64\t2.40-1ubuntu3\tamd64\tii ",
+            "libc6:amd64\t2.40-1ubuntu3\tamd64\tii ",
+            "libfreetype6:amd64\t2.13.3+dfsg-1\tamd64\tii ",
+            "libstdc++-14-dev:amd64\t14.2.0-4ubuntu2\tamd64\tii ",
+            "mesa-vulkan-drivers:amd64\t24.2.8-1ubuntu1\tamd64\tii ",
+        ]
+        runner_a_extra = [
+            "azure-cli\t2.65.0-1\tall\tii ",
+            "docker-ce\t5:27.3.1-1\tamd64\tii ",
+            "gh\t2.62.0\tamd64\tii ",
+            "kubectl\t1.31.2-1.1\tamd64\tii ",
+            "temurin-21-jdk\t21.0.5.0.0+11\tamd64\tii ",
+        ]
+        runner_b_extra = [
+            "dotnet-sdk-9.0\t9.0.100-1\tamd64\tii ",
+            "firefox\t133.0+build1\tamd64\tii ",
+            "google-cloud-cli\t502.0.0-0\tall\tii ",
+            "libglib2.0-0t64:amd64\t2.80.0-6ubuntu3\tamd64\tii ",
+            "postgresql-16\t16.6-1\tamd64\tii ",
+            "powershell\t7.4.6-1.deb\tamd64\tii ",
+            "snapd\t2.66.1+24.04\tamd64\tii ",
+            "xauth\t1:1.1.2-1\tamd64\tii ",
+            "xvfb\t2:21.1.12-1ubuntu1\tamd64\tii ",
+        ]
+        expected_digest = hashlib.sha256(
+            ("\n".join(sorted(base_rows)) + "\n").encode("utf-8")).hexdigest()
+        base = self._linux_package_run("\n".join(base_rows) + "\n")
+        runner_a = self._linux_package_run("\n".join(base_rows + runner_a_extra) + "\n")
+        runner_b = self._linux_package_run("\n".join(runner_b_extra + base_rows) + "\n")
+        self.assertEqual(base, runner_a)
+        self.assertEqual(base, runner_b)
+        self.assertEqual(expected_digest, base[1])
+        self.assertTrue(base[0].endswith("-dpkg-" + expected_digest), base[0])
+
+    def test_linux_build_package_updates_invalidate_cache_and_action_env(self):
+        base = "libc6:amd64\t2.40-1\tamd64\tii \n"
+        packages = (
+            "binutils-gold", "clang-19", "cpp-14", "g++-14", "gcc-14",
+            "libasan8:amd64", "libbrotli-dev:amd64", "libbz2-dev:amd64",
+            "libc++1-19:amd64", "libc-dev-bin", "libc6-dev:amd64",
+            "libclang-cpp19:amd64", "libdrm-dev:amd64", "libegl-dev:amd64",
+            "libexpat1-dev:amd64", "libfontconfig1-dev:amd64", "libfreetype6:amd64",
+            "libgbm-dev:amd64", "libgcc-14-dev:amd64", "libgl1-mesa-dev:amd64",
+            "libglvnd-dev:amd64", "libllvm19:amd64", "libncurses-dev:amd64",
+            "libosmesa6:amd64", "libpng-dev:amd64", "libstdc++-14-dev:amd64",
+            "libubsan1:amd64", "libvulkan-dev:amd64", "libwayland-dev:amd64",
+            "libx11-dev:amd64", "libxcb1-dev:amd64", "libxcursor-dev:amd64",
+            "libxext-dev:amd64", "libxfixes-dev:amd64", "libxi-dev:amd64",
+            "libxinerama-dev:amd64", "libxrandr-dev:amd64", "libxrender-dev:amd64",
+            "linux-libc-dev", "lld-19", "llvm-19", "mesa-vulkan-drivers:amd64",
+            "pkgconf", "zlib1g-dev:amd64",
+        )
+        for package in packages:
+            with self.subTest(package=package):
+                before = self._linux_package_run(base + "%s\t1.0-1\tamd64\tii \n" % package)
+                after = self._linux_package_run(base + "%s\t1.0-2\tamd64\tii \n" % package)
+                self.assertNotEqual(before[0], after[0], package)
+                self.assertNotEqual(before[1], after[1], package)
+
+    def test_linux_buildbuddy_apt_packages_are_accounted_for_in_package_digest(self):
+        jobs, packages = _buildbuddy_linux_apt_packages(self.supply_chain_files)
+        self.assertEqual({
+            (".github/workflows/github_hosted_nightly.yml", "build"),
+            (".github/workflows/main.yml", "linux"),
+            (".github/workflows/sanitizers-pr.yml", "asan-geode"),
+            (".github/workflows/sanitizers.yml", "asan"),
+            (".github/workflows/sanitizers.yml", "ubsan"),
+        }, jobs)
+        # `ci_runtime_workflow_tests` pins `no-cache` on the `requires_xvfb` targets that run them.
+        self.assertLessEqual(BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES, packages)
+        base = "libc6:amd64\t2.40-1\tamd64\tii \n"
+        baseline = self._linux_package_run(base)
+        for package in sorted(packages):
+            with self.subTest(package=package):
+                candidate = self._linux_package_run(
+                    base + "%s:amd64\t1.0-1\tamd64\tii \n" % package)
+                if package in BUILDBUDDY_RUNTIME_ONLY_APT_PACKAGES:
+                    self.assertEqual(baseline, candidate, package)
+                else:
+                    self.assertNotEqual(baseline[0], candidate[0], package)
+                    self.assertNotEqual(baseline[1], candidate[1], package)
+
     def test_linux_package_identity_is_canonical_and_fails_closed(self):
         rows = ["libfontconfig1:amd64\t2.15-1\tamd64\tii ",
                 "libfreetype6:amd64\t2.13-1\tamd64\tii "]
@@ -4047,14 +4184,27 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 instances.append(next(line for line in fragment.splitlines()
                                       if line.startswith("build --remote_instance_name=")))
         self.assertEqual(instances[0], instances[1], "Package enumeration order is not identity")
-        for identity, status in (("", "0"), ("x" * 1048577, "0"), ("package", "1")):
-            with self.subTest(size=len(identity), status=status), tempfile.TemporaryDirectory() as directory:
+        oversized_mixed = ("libc6:amd64\t2.40-1\tamd64\tii \n" +
+                           "azure-cli\t1.0\tall\tii \n" * 50000)
+        self.assertGreater(len(oversized_mixed), 1048576)
+        invalid_cases = (
+            ("empty", "", "0"),
+            ("oversized", "x" * 1048577, "0"),
+            ("oversized-with-build-package", oversized_mixed, "0"),
+            ("dpkg-query-failed", "libc6:amd64\t2.40-1\tamd64\tii \n", "1"),
+            ("zero-matched-build-packages",
+             "azure-cli\t2.65.0-1\tall\tii \nfirefox\t133.0\tamd64\tii \n", "0"),
+            ("malformed-columns", "libc6:amd64 2.40-1 amd64 ii\n", "0"),
+        )
+        for label, identity, status in invalid_cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as directory:
                 code, fragment, credential, output = self._run_buildbuddy_action(
                     Path(directory), event="push", write="fixture-key",
                     package_identity=identity, DPKG_STATUS=status)
                 self.assertNotEqual(0, code, output)
                 self.assertIsNone(fragment)
                 self.assertIsNone(credential)
+                self.assertFalse((Path(directory) / "runner-temp" / "buildbuddy").exists())
 
     def test_buildbuddy_cache_partition_replaces_only_the_image_identity(self):
         write = "write-key-fixture"
