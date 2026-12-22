@@ -347,6 +347,55 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+TEST_F(RendererRegressionTests, PlusLighterClampsPremultipliedColorAndAlpha) {
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="#c8140a"/>
+      <rect width="64" height="64" fill="#64fa1e" style="mix-blend-mode: plus-lighter"/>)svg");
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="#ffff28"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "plus_lighter_clamped_sum",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, PlusLighterAppliesGroupOpacityBeforeAddition) {
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="#0a141e"/>
+      <rect width="64" height="64" fill="#283c50" opacity="0.5"
+            style="mix-blend-mode: plus-lighter"/>)svg");
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="#1e3246"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "plus_lighter_group_opacity",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, PlusLighterAddsPremultipliedAlpha) {
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="red" opacity="0.25"/>
+      <rect width="64" height="64" fill="blue" opacity="0.25"
+            style="mix-blend-mode: plus-lighter"/>)svg");
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="#800080"
+                                         opacity="0.5"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "plus_lighter_alpha_sum",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, PlusLighterAddsOnlyWithinItsIsolatedGroup) {
+  // A non-isolated group passes the page backdrop through, so the sum is #400040. An isolated
+  // group starts from transparent black: the sum is the source alone, which then covers the page.
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="#400000"/>
+      <g><rect width="32" height="64" fill="#000040" style="mix-blend-mode: plus-lighter"/></g>
+      <g style="isolation: isolate">
+        <rect x="32" width="32" height="64" fill="#000040" style="mix-blend-mode: plus-lighter"/>
+      </g>)svg");
+  const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect width="32" height="64" fill="#400040"/>
+      <rect x="32" width="32" height="64" fill="#000040"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "plus_lighter_isolation",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, MixBlendModePreservesTranslucentBackdropOutsideSource) {
   // Multiplying red by red leaves red. The rest of the isolated layer is transparent, so
   // each uncovered pixel must retain the backdrop's original alpha.
@@ -357,6 +406,19 @@ TEST_F(RendererRegressionTests, MixBlendModePreservesTranslucentBackdropOutsideS
       <rect width="64" height="64" fill="#ff000080"/>
       <rect width="16" height="64" fill="red"/>)svg");
   editor::tests::CompareBitmapToBitmap(actual, expected, "mix_blend_translucent_backdrop",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, FeBlendPlusLighterRemainsInvalidAndFallsBackToNormal) {
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feFlood flood-color="blue"/>
+        <feBlend mode="plus-lighter" in2="SourceGraphic"/>
+      </filter></defs>
+      <rect width="64" height="64" fill="red" filter="url(#f)"/>)svg");
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="64" height="64" fill="blue"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "fe_blend_plus_lighter_invalid",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
