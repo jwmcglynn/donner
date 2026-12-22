@@ -14,6 +14,7 @@
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/VectorSet.h"
+#include "donner/css/Color.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
 #include "donner/css/selectors/ComplexSelector.h"
@@ -69,6 +70,12 @@ struct UnindexedCascadeForTesting {};
 
 /// Runs the ordinary cascade without its ancestor filter for differential comparisons.
 struct UnfilteredCascadeForTesting {};
+
+/// Optional User-Agent `:root { color: ... }` value for host-driven subdocuments such as OpenType
+/// SVG glyphs, allowing host `currentColor` changes without reparsing User-Agent stylesheet text.
+struct UserAgentRootColorContext {
+  css::RGBA color = css::RGBA(0, 0, 0, 255);  //!< User-Agent `:root` `color` fallback.
+};
 
 /// Test-only rule-to-element allowance for the old-and-new stylesheet edit scan.
 struct StylesheetEditScanLimitsForTesting {
