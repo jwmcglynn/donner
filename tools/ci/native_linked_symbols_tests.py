@@ -19,6 +19,8 @@ SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_DYNSYM = 11
 SHN_UNDEF = 0
+STB_GLOBAL = 1
+STT_OBJECT = 1
 STT_FUNC = 2
 STT_SECTION = 3
 STT_FILE = 4
@@ -26,6 +28,7 @@ LC_UUID = 0x1B
 LC_SYMTAB = 0x2
 N_UNDF = 0x0
 N_SECT = 0x0E
+N_EXT = 0x01
 N_STAB = 0x20
 
 
@@ -107,16 +110,37 @@ class ReadElfSymbolsTest(unittest.TestCase):
             {"_ZN6donner3svg8Renderer4drawEv"},
         )
 
-    def test_reads_dynsym_and_extended_section_counts(self):
+    def test_reads_extended_section_counts_and_rejects_dynsym_only_or_local_stripped_elf(self):
         binary = elf_with_symbols(
             [("_ZN6donner3svg11SVGDocumentD2Ev", STT_FUNC, 1)],
-            section_type=SHT_DYNSYM,
+            section_type=SHT_SYMTAB,
             extended_count=True,
         )
         self.assertEqual(
             symbols.read_elf_defined_symbols(binary),
             {"_ZN6donner3svg11SVGDocumentD2Ev"},
         )
+
+        dynsym_only = elf_with_symbols(
+            [("stdout", (STB_GLOBAL << 4) | STT_OBJECT, 1)],
+            section_type=SHT_DYNSYM,
+        )
+        with self.assertRaisesRegex(ValueError, "no .symtab section"):
+            symbols.read_elf_defined_symbols(dynsym_only)
+
+        globals_only = elf_with_symbols(
+            [("main", (STB_GLOBAL << 4) | STT_FUNC, 1)],
+            section_type=SHT_SYMTAB,
+        )
+        with self.assertRaisesRegex(ValueError, "no local defined symbols"):
+            symbols.read_elf_defined_symbols(globals_only)
+
+        objects_only = elf_with_symbols(
+            [("kConstant", STT_OBJECT, 1)],
+            section_type=SHT_SYMTAB,
+        )
+        with self.assertRaisesRegex(ValueError, "no defined function symbols"):
+            symbols.read_elf_defined_symbols(objects_only)
 
     def test_refuses_32_bit_or_truncated_elf(self):
         thirty_two_bit = bytearray(elf_with_symbols([("main", STT_FUNC, 1)]))
@@ -139,10 +163,14 @@ class ReadMachOSymbolsTest(unittest.TestCase):
             {"__ZN6donner3svg8Renderer4drawEv"},
         )
 
-    def test_refuses_truncated_macho_tables(self):
+    def test_refuses_truncated_or_local_stripped_macho_tables(self):
         binary = macho_with_symbols([("_main", N_SECT)])
         with self.assertRaisesRegex(ValueError, "truncated"):
             symbols.read_macho_defined_symbols(binary[:-4])
+
+        globals_only = macho_with_symbols([("__mh_execute_header", N_SECT | N_EXT)])
+        with self.assertRaisesRegex(ValueError, "no local defined symbols"):
+            symbols.read_macho_defined_symbols(globals_only)
 
 
 class CliTest(unittest.TestCase):
@@ -205,7 +233,21 @@ class CliTest(unittest.TestCase):
                 "--forbid=insertNode",
             ])
             self.assertEqual(code, 2)
-            self.assertIn("no defined symbols", err)
+            self.assertIn("unstripped symbol table required", err)
+
+            dynsym_stripped = Path(directory) / "dynsym_stripped"
+            dynsym_stripped.write_bytes(
+                elf_with_symbols(
+                    [("stdout", (STB_GLOBAL << 4) | STT_OBJECT, 1)],
+                    section_type=SHT_DYNSYM,
+                )
+            )
+            code, _, err = self._run_cli([
+                f"--product=dynsym_stripped={dynsym_stripped}",
+                "--forbid=insertNode",
+            ])
+            self.assertEqual(code, 2)
+            self.assertIn("no .symtab section", err)
 
             fat = Path(directory) / "fat"
             fat.write_bytes(struct.pack(">I", 0xCAFEBABE) + bytes(32))

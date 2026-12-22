@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Checks that shipped native executables do not link forbidden defined symbols.
 
-Reads the defined symbol table directly from 64-bit little-endian ELF (`.symtab` and `.dynsym`)
-and thin 64-bit little-endian Mach-O (`LC_SYMTAB`) executables without external binary tools.
-Stripped executables with no defined symbol entries fail closed so the check cannot pass vacuously.
+Reads the unstripped defined symbol table directly from 64-bit little-endian ELF (`.symtab`) and
+thin 64-bit little-endian Mach-O (`LC_SYMTAB`) executables without external binary tools. Stripped
+executables (including `.dynsym`-only ELF binaries or local-stripped binaries) fail closed so the
+check cannot pass vacuously.
 
 Usage:
   native_linked_symbols.py --product NAME=PATH ... [--forbid SUBSTRING ...]
@@ -23,8 +24,9 @@ MACHO_FAT_MAGICS = (0xCAFEBABE, 0xCAFEBABF)
 
 SHT_SYMTAB = 2
 SHT_STRTAB = 3
-SHT_DYNSYM = 11
 SHN_UNDEF = 0
+STB_LOCAL = 0
+STT_FUNC = 2
 STT_SECTION = 3
 STT_FILE = 4
 
@@ -32,6 +34,7 @@ LC_SYMTAB = 0x2
 N_STAB = 0xE0
 N_TYPE = 0x0E
 N_SECT = 0x0E
+N_EXT = 0x01
 
 
 def _unpack(fmt: str, data: bytes, offset: int) -> tuple:
@@ -77,39 +80,67 @@ def _read_elf_strtab(data: bytes, sections: list[tuple], sh_link: int) -> bytes:
 
 def _collect_elf_symtab_entries(
     data: bytes, sh_offset: int, sh_size: int, sh_entsize: int, strtab: bytes, symbols: set[str]
-) -> None:
+) -> tuple[bool, bool]:
     if sh_entsize != 24 or sh_size % 24 != 0:
         raise ValueError(f"unexpected ELF symbol entry size {sh_entsize} (section size {sh_size})")
     if sh_offset + sh_size > len(data):
         raise ValueError("truncated ELF symbol table section")
+    has_defined_func = False
+    has_local_defined = False
     for sym_offset in range(sh_offset, sh_offset + sh_size, 24):
         st_name, st_info, _, st_shndx, _, _ = _unpack("<IBBHQQ", data, sym_offset)
-        if st_shndx == SHN_UNDEF or (st_info & 0x0F) in (STT_SECTION, STT_FILE):
+        st_type = st_info & 0x0F
+        st_bind = st_info >> 4
+        if st_shndx == SHN_UNDEF or st_type in (STT_SECTION, STT_FILE):
             continue
         name = _extract_cstring(strtab, st_name, "ELF")
         if name:
             symbols.add(name)
+            has_defined_func |= st_type == STT_FUNC
+            has_local_defined |= st_bind == STB_LOCAL
+    return has_defined_func, has_local_defined
 
 
 def read_elf_defined_symbols(data: bytes) -> set[str]:
-    """Returns defined non-section, non-file symbol names from a 64-bit little-endian ELF file."""
+    """Returns defined non-section, non-file `.symtab` symbol names from an unstripped ELF64 file."""
     sections = _read_elf_section_headers(data)
     symbols: set[str] = set()
+    found_symtab = False
+    has_defined_func = False
+    has_local_defined = False
     for _, sh_type, _, _, sh_offset, sh_size, sh_link, _, _, sh_entsize in sections:
-        if sh_type not in (SHT_SYMTAB, SHT_DYNSYM):
+        if sh_type != SHT_SYMTAB:
             continue
+        found_symtab = True
         strtab = _read_elf_strtab(data, sections, sh_link)
-        _collect_elf_symtab_entries(data, sh_offset, sh_size, sh_entsize, strtab, symbols)
+        sec_func, sec_local = _collect_elf_symtab_entries(
+            data, sh_offset, sh_size, sh_entsize, strtab, symbols
+        )
+        has_defined_func = has_defined_func or sec_func
+        has_local_defined = has_local_defined or sec_local
+    if not found_symtab:
+        raise ValueError("ELF executable has no .symtab section; unstripped symbol table required")
+    if not symbols or not has_defined_func:
+        raise ValueError(
+            "ELF .symtab has no defined function symbols; unstripped symbol table required"
+        )
+    if not has_local_defined:
+        raise ValueError(
+            "ELF .symtab has no local defined symbols; unstripped symbol table required"
+        )
     return symbols
 
 
-def _collect_macho_symtab_command(data: bytes, offset: int, command_size: int, symbols: set[str]) -> None:
+def _collect_macho_symtab_command(
+    data: bytes, offset: int, command_size: int, symbols: set[str]
+) -> bool:
     if command_size < 24:
         raise ValueError(f"truncated Mach-O LC_SYMTAB command at byte {offset}")
     _, _, symoff, nsyms, stroff, strsize = _unpack("<IIIIII", data, offset)
     if symoff + nsyms * 16 > len(data) or stroff + strsize > len(data):
         raise ValueError("truncated Mach-O symbol or string table")
     strtab = data[stroff : stroff + strsize]
+    has_local_defined = False
     for index in range(nsyms):
         n_strx, n_type, _, _, _ = _unpack("<IBBHQ", data, symoff + index * 16)
         if n_type & N_STAB or (n_type & N_TYPE) != N_SECT:
@@ -117,20 +148,34 @@ def _collect_macho_symtab_command(data: bytes, offset: int, command_size: int, s
         name = _extract_cstring(strtab, n_strx, "Mach-O")
         if name:
             symbols.add(name)
+            has_local_defined |= (n_type & N_EXT) == 0
+    return has_local_defined
 
 
 def read_macho_defined_symbols(data: bytes) -> set[str]:
-    """Returns section-defined non-STAB symbol names from a thin 64-bit little-endian Mach-O file."""
+    """Returns section-defined non-STAB symbol names from an unstripped thin Mach-O 64 file."""
     _, _, _, _, command_count, _, _, _ = _unpack("<IiiIIIII", data, 0)
     offset = 32
     symbols: set[str] = set()
+    found_symtab = False
+    has_local_defined = False
     for _ in range(command_count):
         command, command_size = _unpack("<II", data, offset)
         if command_size < 8 or offset + command_size > len(data):
             raise ValueError(f"malformed Mach-O load command at byte {offset}")
         if command == LC_SYMTAB:
-            _collect_macho_symtab_command(data, offset, command_size, symbols)
+            found_symtab = True
+            sec_local = _collect_macho_symtab_command(data, offset, command_size, symbols)
+            has_local_defined = has_local_defined or sec_local
         offset += command_size
+    if not found_symtab or not symbols:
+        raise ValueError(
+            "Mach-O executable has no defined symbols; unstripped symbol table required"
+        )
+    if not has_local_defined:
+        raise ValueError(
+            "Mach-O LC_SYMTAB has no local defined symbols; unstripped symbol table required"
+        )
     return symbols
 
 
