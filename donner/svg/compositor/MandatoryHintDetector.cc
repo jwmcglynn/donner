@@ -26,21 +26,17 @@ bool MandatoryHintDetector::qualifies(const components::RenderingInstanceCompone
 
 namespace {
 
-/// Returns true if any ancestor of @p entity carries a compositing context
-/// that would be broken if the descendant were extracted into its own cached
-/// layer - the ancestor's context is applied by the main tree walk, not
-/// replayed when the extracted layer bitmap is composited back. Returning
-/// true is a signal to NOT auto-promote.
+/// Returns true if any ancestor of @p entity establishes a compositing group
+/// (`clip-path`, `mask`, `filter`, or `isolatedLayer` covering `opacity < 1`,
+/// non-normal `mix-blend-mode`, and `isolation: isolate`).
 ///
-/// Under `All`, clip-path / mask / filter ancestors qualify; an isolation
-/// ancestor (opacity < 1, blend mode) does not need to, because it is itself
-/// promoted. Under `FilterOnly`, isolation ancestors stay INLINE (their
-/// signal is out of scope), so extracting a descendant filter would split
-/// the group: trailing in-group content would land in a segment slice that
-/// re-enters the group at full alpha, and the tile blit resets paint before
-/// composing. Treat unhinted isolation ancestors as breaking too; the nested
-/// filter then renders fully inline - pixel-correct, merely uncached.
-bool HasCompositingBreakingAncestor(Registry& registry, Entity entity, MandatoryHintScope scope) {
+/// Under `MandatoryHintScope::All`, an isolated ancestor is itself promoted and
+/// `RendererDriver::drawEntityRange` rasterizes its entire subtree inside that
+/// group's context, so promoting a descendant into a second layer would
+/// composite the descendant twice and escape the ancestor's opacity or blend
+/// mode. Under `MandatoryHintScope::FilterOnly`, unpromoted isolation ancestors
+/// render inline, so extracting a descendant filter would split the group.
+bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
   const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
   if (tree == nullptr) {
     return false;
@@ -50,10 +46,7 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity, Mandatory
     if (const auto* ancestorInstance =
             registry.try_get<components::RenderingInstanceComponent>(cursor)) {
       if (ancestorInstance->hasClipPath() || ancestorInstance->mask.has_value() ||
-          ancestorInstance->resolvedFilter.has_value()) {
-        return true;
-      }
-      if (scope == MandatoryHintScope::FilterOnly && ancestorInstance->isolatedLayer) {
+          ancestorInstance->resolvedFilter.has_value() || ancestorInstance->isolatedLayer) {
         return true;
       }
     }
@@ -87,11 +80,9 @@ void MandatoryHintDetector::reconcile(Registry& registry) {
     if (InDrawOrderRanges(drawnContent, instance.drawOrder)) {
       continue;
     }
-    // Don't auto-promote if an ancestor's clip-path / mask / filter would be
-    // lost by extracting the subtree into its own cached layer. Such entities
-    // fall through to the driver's inline `pushClip` / `pushMask` /
-    // `pushFilterLayer` path, which handles the context correctly.
-    if (HasCompositingBreakingAncestor(registry, entity, scope_)) {
+    // Don't auto-promote if an ancestor's compositing group would be split or
+    // double-composited by extracting the subtree into its own cached layer.
+    if (HasCompositingBreakingAncestor(registry, entity)) {
       continue;
     }
     qualifying.insert(entity);

@@ -790,7 +790,7 @@ TEST_F(CompositorGoldenTest, RootBackgroundColorIsBelowADefaultRegionRootFilterR
 // mandatory layer is a cached raster rather than a direct draw. The canvas background is inside
 // the root group (Compositing 1 section 8.3), so the root opacity is deferred to the layer and
 // applied to the whole raster at composition, and the opaque background corner composes at half
-// alpha. A clipped, masked or filtered child would hit issue #3201 instead.
+// alpha.
 TEST_F(CompositorGoldenTest, RootBackgroundColorOnCachedRootLayerWithOpacityAndNoFilter) {
   constexpr uint8_t kBackgroundAlpha = 128;
   SVGDocument document = parseDocument(R"svg(

@@ -238,11 +238,14 @@ TEST(MandatoryHintDetectorTest, FilterOnlyScopeSkipsFilterUnderInlineIsolationAn
       << "A filter under an inline isolation ancestor must not be extracted in FilterOnly scope";
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filtered));
 
-  // The same topology under the default All scope promotes (the ancestor is
-  // itself promoted, so the group's isolation is not broken by extraction).
+  // Under the default All scope, only the isolation ancestor promotes; promoting
+  // the child too would composite the filtered subtree a second time outside the
+  // ancestor group.
   MandatoryHintDetector allScopeDetector;
   allScopeDetector.reconcile(registry);
-  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(filtered));
+  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(group));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filtered));
+  EXPECT_EQ(allScopeDetector.stats().hintsPublished, 1u);
 }
 
 TEST(MandatoryHintDetectorTest, ReconcileIsIdempotent) {
