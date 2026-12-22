@@ -32,6 +32,12 @@ import {
  * JavaScript is blocked cannot answer; it is recorded as a timeout, with the time it was asked:
  * on the page clock when the page answered, otherwise in epoch milliseconds.
  *
+ * One `failure-progress` line sums those answers up before the raw records are printed, because
+ * the raw ones have been read wrongly (#3228). `gpuProgress` names the oldest submission the
+ * browser has not reported finished, and when it last reported any work finished. `workerAnswers`
+ * sets the unanswered workers against the task scheduler's, which never answer. `startupStep` is
+ * how far the editor got.
+ *
  * An armed case also keeps the fatal console messages and uncaught page errors its page reports
  * (an Emscripten abort, a worker error), with stacks, and takes the same GPU state snapshot as the
  * first one arrives, since an abort can end the worker that would otherwise answer at capture.
@@ -178,6 +184,146 @@ function workersOnPageClock(workers: unknown[], origin: number): unknown[] {
 }
 
 /**
+ * Time without a completion, while submitted work is outstanding, after which the evidence calls
+ * the browser's completions stalled. It is the editor's own default bound for a GPU wait that sees
+ * no progress (`kDefaultGpuWaitTimeout` in GeodeGpuWait.h). It labels a report and decides nothing.
+ */
+const kGpuStallMs = 5_000;
+
+/** A submission the browser had not reported finished when its worker answered. */
+interface UnfinishedSubmission {
+  /** The logical device's handle; each device numbers its submissions on its own. */
+  device: number;
+  serial: number;
+  /** On the same clock as the worker's answer. */
+  submittedAt: number;
+  /** Time from the submission to the worker's answer. */
+  ageMs: number;
+}
+
+/** The browser's progress through submitted GPU work, from one worker's queue timeline. */
+interface GpuProgress {
+  answeredAt: number;
+  /**
+   * Null when every submission in the timeline finished. A healthy editor that is drawing has one
+   * a few milliseconds old; `stalled` tells that apart from work the browser never reported.
+   */
+  oldestUnfinishedSubmission: UnfinishedSubmission | null;
+  /**
+   * Whether that submission has waited `kGpuStallMs` and nothing at all finished in that time. Null
+   * after a device loss: work the lost device never reports is not a stall.
+   */
+  stalled: boolean | null;
+  /** Unfinished submissions of the logical devices still open, by the bridge's own count. */
+  pendingSubmissions: number | null;
+  /**
+   * At least this many unfinished submissions are older than the bounded timeline; null when the
+   * bridge gave no count. A closed device's submissions can hide some. Above zero, the oldest one
+   * is among these, and the submission named here is a younger one.
+   */
+  unfinishedBeforeTimeline: number | null;
+  /** The latest finish of a submission or buffer map in the timeline, on any device, or null. */
+  lastCompletionAt: number | null;
+  sinceLastCompletionMs: number | null;
+}
+
+const roundedMs = (value: number) => Math.round(value * 10) / 10;
+
+/**
+ * Summarize the queue timeline of each worker that published one. The timeline's entries are
+ * `["s", device, serial, buffers, draws, submitted, finished]` for a submission and
+ * `["m", device, bytes, requested, mapped]` for a map, with zero for what has not happened.
+ *
+ * @param workers The workers' answers, all on one clock.
+ * @param deviceLost Whether the page reported a device loss.
+ */
+function gpuProgressOf(workers: unknown[], deviceLost: boolean): GpuProgress[] {
+  const progress: GpuProgress[] = [];
+  for (const worker of workers as Record<string, unknown>[]) {
+    const { answeredAt, gpuTimeline } = worker;
+    if (typeof answeredAt !== "number" || !Array.isArray(gpuTimeline)) continue;
+    const entries = gpuTimeline as [string, ...number[]][];
+    const unfinished = entries
+      .filter((entry) => entry[0] === "s" && entry[6] === 0)
+      .map(([, device, serial, , , submittedAt]) => ({
+        device,
+        serial,
+        submittedAt,
+        ageMs: roundedMs(answeredAt - submittedAt),
+      }));
+    const completions = entries
+      .map((entry) => (entry[0] === "s" ? entry[6] : entry[0] === "m" ? entry[4] : 0))
+      .filter((at) => at > 0);
+    const lastCompletionAt = completions.length > 0 ? Math.max(...completions) : null;
+    const sinceLastCompletionMs = lastCompletionAt === null
+      ? null
+      : roundedMs(answeredAt - lastCompletionAt);
+    const oldest = unfinished.reduce<UnfinishedSubmission | null>(
+      (earliest, entry) =>
+        earliest === null || entry.submittedAt < earliest.submittedAt ? entry : earliest,
+      null,
+    );
+    const pending = (worker.gpuObjects as Record<string, unknown> | null)?.pendingSubmissions;
+    const pendingSubmissions = typeof pending === "number" ? pending : null;
+    progress.push({
+      answeredAt,
+      oldestUnfinishedSubmission: oldest,
+      stalled: deviceLost
+        ? null
+        : oldest !== null && oldest.ageMs >= kGpuStallMs
+          && (sinceLastCompletionMs === null || sinceLastCompletionMs >= kGpuStallMs),
+      pendingSubmissions,
+      unfinishedBeforeTimeline: pendingSubmissions === null
+        ? null
+        : Math.max(0, pendingSubmissions - unfinished.length),
+      lastCompletionAt,
+      sinceLastCompletionMs,
+    });
+  }
+  return progress;
+}
+
+/**
+ * How many workers did not answer, against how many never do. A task scheduler worker runs one loop
+ * for the editor's lifetime and never returns to its event loop, so it cannot answer whether it is
+ * busy or parked. The editor publishes how many it has once its shell is built; before that the
+ * count is unknown, and the current build asks for two.
+ *
+ * @param workers The workers' answers.
+ * @param schedulerStartup The page's `__donnerTaskSchedulerStartup`, if it was published.
+ */
+function workerAnswersOf(workers: unknown[], schedulerStartup: unknown): Record<string, unknown> {
+  const unanswered = (workers as Record<string, unknown>[])
+    .filter((worker) => worker.timeout === true).length;
+  const count = (schedulerStartup as Record<string, unknown> | null)?.workerCount;
+  const schedulerWorkers = typeof count === "number" ? count : null;
+  return {
+    workers: workers.length,
+    unanswered,
+    schedulerWorkersThatNeverAnswer: schedulerWorkers,
+    unexpectedlyUnanswered: schedulerWorkers === null
+      ? null
+      : Math.max(0, unanswered - schedulerWorkers),
+  };
+}
+
+/**
+ * The last startup step the page's published state shows the editor finished. The frame counters
+ * are published only after a frame has been drawn, and a frame counts as presented only once its
+ * GPU work is reported finished, so neither absence says that the frame loop is not running.
+ */
+function startupStepOf(state: Record<string, unknown>): string {
+  if (state.firstFramePresented) return "first frame presented";
+  const callbacks = (state.frameLoop as Record<string, unknown> | null)?.callbacks;
+  if (typeof callbacks === "number" && callbacks > 0) {
+    return "a frame drawn, none reported presented";
+  }
+  return state.schedulerStartup
+    ? "editor shell built, no frame drawn"
+    : "editor shell not built";
+}
+
+/**
  * What each worker of the page publishes about the browser GPU bridge, read on demand. Times are
  * epoch milliseconds; every read is bounded by `stepMs`.
  */
@@ -303,9 +449,11 @@ export async function captureFailureCanvasEvidence(
   gpuSession?: GpuSessionRecord,
 ): Promise<void> {
   const record: Record<string, unknown> = { stepMs };
+  let deviceLost = false;
   if (gpuSession !== undefined) {
     const classification = classifyGpuSession(gpuSession.traceLines, gpuSession.acquireLines);
     record.gpuSession = classification;
+    deviceLost = classification.deviceLostReason !== null;
     console.log(`failure-gpu-session ${JSON.stringify(classification)}`);
   }
   const startedAt = Date.now();
@@ -329,6 +477,7 @@ export async function captureFailureCanvasEvidence(
         overlay: w.__donnerOverlayStats ?? null,
         interaction: w.__donnerInteractionStats ?? null,
         firstFramePresented: w.__donnerFirstFramePresented ?? null,
+        schedulerStartup: w.__donnerTaskSchedulerStartup ?? null,
         // Abort and uncaught worker error records, with the failing thread's stack.
         abortRecords: w.__donnerAbortRecords ?? null,
         visibility: document.visibilityState,
@@ -348,7 +497,18 @@ export async function captureFailureCanvasEvidence(
     });
   }
   const workers = await workersAnswer;
-  record.workers = pageTimeOrigin === null ? workers : workersOnPageClock(workers, pageTimeOrigin);
+  const alignedWorkers = pageTimeOrigin === null
+    ? workers
+    : workersOnPageClock(workers, pageTimeOrigin);
+  record.workers = alignedWorkers;
+  const answered = typeof state === "object" && "timeOrigin" in state ? state : null;
+  const progress = {
+    startupStep: answered === null ? null : startupStepOf(answered),
+    gpuProgress: gpuProgressOf(alignedWorkers, deviceLost),
+    workerAnswers: workerAnswersOf(alignedWorkers, answered?.schedulerStartup ?? null),
+  };
+  Object.assign(record, progress);
+  console.log(`failure-progress ${JSON.stringify(progress)}`);
   // The test output carries the tail of each history; the attached record keeps all of it.
   const tail = (value: unknown, count: number) =>
     Array.isArray(value) ? value.slice(-count) : value;
