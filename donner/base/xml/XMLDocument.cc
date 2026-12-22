@@ -1275,91 +1275,87 @@ void ApplyParentInsertionPlan(XMLNode& parent, const NodeInsertionPlan& plan) {
   }
 }
 
-std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& document,
-                                                      const XMLNode& parent,
-                                                      const std::optional<XMLNode>& referenceNode,
-                                                      std::string_view serializedNode,
-                                                      InsertionFormatting formatting) {
-  const std::string_view source = document.source();
-  const bool structural = (formatting == InsertionFormatting::kStructural);
-
-  // Scenario A: insert before an existing sibling. The whitespace already in front of the
-  // reference node becomes the new node's leading indentation; a trailing newline plus the
-  // reference node's own indentation pushes the reference node back onto its own line.
-  if (referenceNode.has_value()) {
-    std::optional<XMLNode> referenceParent = referenceNode->parentElement();
-    if (!referenceParent.has_value() || *referenceParent != parent) {
-      return std::nullopt;
-    }
-
-    std::optional<SourceRange> referenceLocation = referenceNode->getNodeLocation();
-    if (!referenceLocation.has_value() || !referenceLocation->start.offset.has_value()) {
-      return std::nullopt;
-    }
-
-    const std::size_t offset = *referenceLocation->start.offset;
-    std::string suffix;
-    if (structural) {
-      if (std::optional<std::string_view> refIndent = LineIndentBefore(source, offset)) {
-        suffix.push_back('\n');
-        suffix.append(*refIndent);
-      }
-    }
-    return NodeInsertionPlan{
-        .replacementOffset = offset,
-        .replacementLength = 0,
-        .suffix = std::move(suffix),
-        .insertedNodeOffset = offset,
-    };
+/// Plans an insertion before an existing sibling. The whitespace already in front of the reference
+/// node becomes the new node's leading indentation; a trailing newline plus the reference node's
+/// own indentation pushes the reference node back onto its own line.
+std::optional<NodeInsertionPlan> PlanInsertionBeforeSibling(const XMLDocument& document,
+                                                            const XMLNode& parent,
+                                                            const XMLNode& referenceNode,
+                                                            InsertionFormatting formatting) {
+  std::optional<XMLNode> referenceParent = referenceNode.parentElement();
+  if (!referenceParent.has_value() || *referenceParent != parent) {
+    return std::nullopt;
   }
 
-  // Scenario B: append as the last child, immediately before the parent's closing tag.
-  if (std::optional<std::size_t> closingTagOffset =
-          FindParentClosingTagInsertionOffset(document, parent);
-      closingTagOffset.has_value()) {
-    const std::size_t offset = *closingTagOffset;
-
-    if (structural) {
-      // Append the child on its own line right after the last existing sibling, leaving the
-      // whitespace that already indents the closing tag untouched. This stays a pure
-      // insertion (nothing removed), which the text-mirror's echo-suppression relies on.
-      std::size_t wsStart = offset;
-      while (wsStart > 0 && IsXmlSpace(source[wsStart - 1])) {
-        --wsStart;
-      }
-      const std::string_view whitespace = source.substr(wsStart, offset - wsStart);
-      if (whitespace.find('\n') != std::string_view::npos) {
-        const std::string_view closingIndent = LineIndentContaining(source, offset);
-        std::string_view childIndent = LineIndentContaining(source, wsStart);
-        std::string childIndentStorage;
-        if (childIndent.size() <= closingIndent.size()) {
-          // No deeper existing sibling to match (an empty but multi-line parent): indent one
-          // detected unit past the closing tag.
-          childIndentStorage = std::string(closingIndent) + DetectIndentUnit(source);
-          childIndent = childIndentStorage;
-        }
-
-        std::string prefix = "\n";
-        prefix.append(childIndent);
-
-        return NodeInsertionPlan{
-            .replacementOffset = wsStart,
-            .replacementLength = 0,
-            .prefix = std::move(prefix),
-            .insertedNodeOffset = wsStart + 1 + childIndent.size(),
-        };
-      }
-    }
-
-    return NodeInsertionPlan{
-        .replacementOffset = offset,
-        .replacementLength = 0,
-        .insertedNodeOffset = offset,
-    };
+  std::optional<SourceRange> referenceLocation = referenceNode.getNodeLocation();
+  if (!referenceLocation.has_value() || !referenceLocation->start.offset.has_value()) {
+    return std::nullopt;
   }
 
-  // Scenario C: the parent is self-closing (`<g/>`); expand it into an open/close pair with
-  // the new child inside.
+  const std::size_t offset = *referenceLocation->start.offset;
+  std::string suffix;
+  if (formatting == InsertionFormatting::kStructural) {
+    if (std::optional<std::string_view> refIndent = LineIndentBefore(document.source(), offset)) {
+      suffix.push_back('\n');
+      suffix.append(*refIndent);
+    }
+  }
+  return NodeInsertionPlan{
+      .replacementOffset = offset,
+      .replacementLength = 0,
+      .suffix = std::move(suffix),
+      .insertedNodeOffset = offset,
+  };
+}
+
+/// Plans an insertion as the last child, immediately before the parent's closing tag at \p offset.
+NodeInsertionPlan PlanInsertionBeforeClosingTag(std::string_view source, std::size_t offset,
+                                                InsertionFormatting formatting) {
+  if (formatting == InsertionFormatting::kStructural) {
+    // Append the child on its own line right after the last existing sibling, leaving the
+    // whitespace that already indents the closing tag untouched. This stays a pure
+    // insertion (nothing removed), which the text-mirror's echo-suppression relies on.
+    std::size_t wsStart = offset;
+    while (wsStart > 0 && IsXmlSpace(source[wsStart - 1])) {
+      --wsStart;
+    }
+    const std::string_view whitespace = source.substr(wsStart, offset - wsStart);
+    if (whitespace.find('\n') != std::string_view::npos) {
+      const std::string_view closingIndent = LineIndentContaining(source, offset);
+      std::string_view childIndent = LineIndentContaining(source, wsStart);
+      std::string childIndentStorage;
+      if (childIndent.size() <= closingIndent.size()) {
+        // No deeper existing sibling to match (an empty but multi-line parent): indent one
+        // detected unit past the closing tag.
+        childIndentStorage = std::string(closingIndent) + DetectIndentUnit(source);
+        childIndent = childIndentStorage;
+      }
+
+      std::string prefix = "\n";
+      prefix.append(childIndent);
+
+      return NodeInsertionPlan{
+          .replacementOffset = wsStart,
+          .replacementLength = 0,
+          .prefix = std::move(prefix),
+          .insertedNodeOffset = wsStart + 1 + childIndent.size(),
+      };
+    }
+  }
+
+  return NodeInsertionPlan{
+      .replacementOffset = offset,
+      .replacementLength = 0,
+      .insertedNodeOffset = offset,
+  };
+}
+
+/// Plans an insertion into a self-closing parent (`<g/>`), which expands into an open/close pair
+/// with the new child inside.
+std::optional<NodeInsertionPlan> PlanInsertionIntoSelfClosingTag(std::string_view source,
+                                                                 const XMLNode& parent,
+                                                                 std::string_view serializedNode,
+                                                                 InsertionFormatting formatting) {
   std::optional<SourceRange> nodeLocation = parent.getNodeLocation();
   if (!nodeLocation.has_value() || !nodeLocation->start.offset.has_value() ||
       !nodeLocation->end.offset.has_value() || *nodeLocation->end.offset < 2 ||
@@ -1382,7 +1378,7 @@ std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& documen
 
   std::string prefix = ">";
   std::string suffix = closingTag;
-  if (structural) {
+  if (formatting == InsertionFormatting::kStructural) {
     if (std::optional<std::string_view> parentIndent =
             LineIndentBefore(source, *nodeLocation->start.offset)) {
       const std::string childIndent = std::string(*parentIndent) + DetectIndentUnit(source);
@@ -1408,6 +1404,23 @@ std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& documen
                       FileOffset::Offset(closingTagStart + closingTag.size())},
       .parentEndOffset = FileOffset::Offset(closingTagStart + closingTag.size()),
   };
+}
+
+std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& document,
+                                                      const XMLNode& parent,
+                                                      const std::optional<XMLNode>& referenceNode,
+                                                      std::string_view serializedNode,
+                                                      InsertionFormatting formatting) {
+  if (referenceNode.has_value()) {
+    return PlanInsertionBeforeSibling(document, parent, *referenceNode, formatting);
+  }
+
+  if (const std::optional<std::size_t> closingTagOffset =
+          FindParentClosingTagInsertionOffset(document, parent)) {
+    return PlanInsertionBeforeClosingTag(document.source(), *closingTagOffset, formatting);
+  }
+
+  return PlanInsertionIntoSelfClosingTag(document.source(), parent, serializedNode, formatting);
 }
 
 SourceRange OffsetRange(SourceRange range, std::size_t sourceOffsetBase);
