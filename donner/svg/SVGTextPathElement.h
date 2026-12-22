@@ -150,8 +150,9 @@ public:
   void setMethod(TextPathMethod method);
 
   /**
-   * Get the `method` attribute value. Returns \ref TextPathMethod::Align, the initial value, when
-   * the attribute is absent or invalid.
+   * Get the authored value of the `method` attribute, which an animation does not change. Returns
+   * the initial value, \ref TextPathMethod::Align, if the attribute is missing or is not one of its
+   * keywords.
    */
   TextPathMethod method() const;
 
@@ -165,8 +166,9 @@ public:
   void setSpacing(TextPathSpacing spacing);
 
   /**
-   * Get the `spacing` attribute value. Returns \ref TextPathSpacing::Exact, the initial value,
-   * when the attribute is absent or invalid.
+   * Get the authored value of the `spacing` attribute, which an animation does not change. Returns
+   * the initial value, \ref TextPathSpacing::Exact, if the attribute is missing or is not one of
+   * its keywords.
    */
   TextPathSpacing spacing() const;
 
@@ -179,8 +181,9 @@ public:
   void setSide(TextPathSide side);
 
   /**
-   * Get the `side` attribute value. Returns \ref TextPathSide::Left, the initial value, when the
-   * attribute is absent or invalid.
+   * Get the authored value of the `side` attribute, which an animation does not change. Returns the
+   * initial value, \ref TextPathSide::Left, if the attribute is missing or is not one of its
+   * keywords.
    */
   TextPathSide side() const;
 

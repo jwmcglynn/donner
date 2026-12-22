@@ -2298,14 +2298,13 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
   } else if (name == XMLQualifiedNameRef("method")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
-        value == "stretch" ? components::TextPathMethod::Stretch
-                           : components::TextPathMethod::Align;
+        components::TextPathComponent::MethodFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
-        value == "right" ? components::TextPathSide::Right : components::TextPathSide::Left;
+        components::TextPathComponent::SideFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
-        value == "auto" ? components::TextPathSpacing::Auto : components::TextPathSpacing::Exact;
+        components::TextPathComponent::SpacingFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("x")) {
     SmallVector<Lengthd, 1> list;
     if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {

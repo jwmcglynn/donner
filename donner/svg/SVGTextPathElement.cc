@@ -54,8 +54,7 @@ void SVGTextPathElement::setMethod(TextPathMethod method) {
 }
 
 TextPathMethod SVGTextPathElement::method() const {
-  const auto* component = handle_.try_get<components::TextPathComponent>();
-  return component ? component->method : TextPathMethod::Default;
+  return components::TextPathComponent::MethodFromAttribute(getAttribute("method").value_or(""));
 }
 
 void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
@@ -67,8 +66,7 @@ void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
 }
 
 TextPathSpacing SVGTextPathElement::spacing() const {
-  const auto* component = handle_.try_get<components::TextPathComponent>();
-  return component ? component->spacing : TextPathSpacing::Default;
+  return components::TextPathComponent::SpacingFromAttribute(getAttribute("spacing").value_or(""));
 }
 
 void SVGTextPathElement::setSide(TextPathSide side) {
@@ -80,8 +78,7 @@ void SVGTextPathElement::setSide(TextPathSide side) {
 }
 
 TextPathSide SVGTextPathElement::side() const {
-  const auto* component = handle_.try_get<components::TextPathComponent>();
-  return component ? component->side : TextPathSide::Default;
+  return components::TextPathComponent::SideFromAttribute(getAttribute("side").value_or(""));
 }
 
 }  // namespace donner::svg

@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <string_view>
 
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
@@ -40,6 +41,36 @@ struct TextPathComponent {
 
   /// Spacing control.
   TextPathSpacing spacing = TextPathSpacing::Default;
+
+  /**
+   * Parse a `method` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `align` if \p value is not one of the keywords.
+   */
+  static TextPathMethod MethodFromAttribute(std::string_view value) {
+    return value == "stretch" ? TextPathMethod::Stretch : TextPathMethod::Default;
+  }
+
+  /**
+   * Parse a `side` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `left` if \p value is not one of the keywords.
+   */
+  static TextPathSide SideFromAttribute(std::string_view value) {
+    return value == "right" ? TextPathSide::Right : TextPathSide::Default;
+  }
+
+  /**
+   * Parse a `spacing` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `exact` if \p value is not one of the keywords.
+   */
+  static TextPathSpacing SpacingFromAttribute(std::string_view value) {
+    return value == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Default;
+  }
 };
 
 /**
