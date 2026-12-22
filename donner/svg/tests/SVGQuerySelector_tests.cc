@@ -258,6 +258,97 @@ TEST(SVGQuerySelector, GetElementByIdReturnsTheFirstElementInTreeOrder) {
   EXPECT_THAT(Ids(document.querySelectorAll("#dup")), ElementsAre("dup"));
 }
 
+TEST(SVGQuerySelector, SvgElementGetElementByIdSearchesOnlyItsDescendants) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root">
+      <rect id="before"/>
+      <rect id="dup" class="outside"/>
+      <svg id="nested">
+        <g id="group"><rect id="dup" class="first"/></g>
+        <rect id="dup" class="second"/>
+        <svg id="inner"><rect id="a.b"/></svg>
+      </svg>
+      <rect id="after"/>
+    </svg>
+  )");
+  const SVGSVGElement root = document.svgElement();
+  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+
+  EXPECT_THAT(QueriedId(nested.getElementById("group")), Optional(Eq("group")));
+  EXPECT_THAT(QueriedId(nested.getElementById("inner")), Optional(Eq("inner")));
+  EXPECT_THAT(QueriedId(nested.getElementById("a.b")), Optional(Eq("a.b")));
+
+  // Siblings and ancestors are outside the subtree.
+  EXPECT_THAT(QueriedId(nested.getElementById("before")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(nested.getElementById("after")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(nested.getElementById("root")), Eq(std::nullopt));
+
+  // The element is not its own descendant, but a nested <svg> is a descendant of the root.
+  EXPECT_THAT(QueriedId(nested.getElementById("nested")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(root.getElementById("root")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(root.getElementById("nested")), Optional(Eq("nested")));
+
+  EXPECT_THAT(QueriedId(nested.getElementById("missing")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(nested.getElementById("")), Eq(std::nullopt));
+
+  // Among duplicate ids, the first descendant in tree order wins, whatever its depth.
+  const std::optional<SVGElement> nestedDup = nested.getElementById("dup");
+  ASSERT_THAT(QueriedId(nestedDup), Optional(Eq("dup")));
+  EXPECT_THAT(nestedDup->className(), Eq("first"));
+  const std::optional<SVGElement> rootDup = root.getElementById("dup");
+  ASSERT_THAT(QueriedId(rootDup), Optional(Eq("dup")));
+  EXPECT_THAT(rootDup->className(), Eq("outside"));
+}
+
+TEST(SVGQuerySelector, SvgElementGetElementByIdSkipsItselfWhenADescendantSharesItsId) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="same" class="self">
+      <g id="same" class="child"/>
+    </svg>
+  )");
+
+  const std::optional<SVGElement> found = document.svgElement().getElementById("same");
+  ASSERT_THAT(QueriedId(found), Optional(Eq("same")));
+  EXPECT_THAT(found->className(), Eq("child"));
+}
+
+TEST(SVGQuerySelector, SvgElementGetElementByIdFollowsTreeChangesAndDetachedTrees) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <svg id="nested"><rect id="target"/></svg>
+      <g id="sibling"/>
+    </svg>
+  )");
+  SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  SVGElement target = document.querySelector("#target").value();
+
+  document.querySelector("#sibling")->appendChild(target);
+  EXPECT_THAT(QueriedId(nested.getElementById("target")), Eq(std::nullopt));
+
+  nested.appendChild(target);
+  EXPECT_THAT(QueriedId(nested.getElementById("target")), Optional(Eq("target")));
+
+  // A detached <svg> still finds its own descendants, which the document no longer sees.
+  nested.remove();
+  EXPECT_THAT(QueriedId(document.getElementById("target")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(nested.getElementById("target")), Optional(Eq("target")));
+}
+
+TEST(SVGQuerySelector, SvgElementGetElementByIdIgnoresUseShadowTrees) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+      <defs><g id="template"><rect id="shape" width="5" height="5"/></g></defs>
+      <svg id="nested"><use id="instance" href="#template"/></svg>
+    </svg>
+  )");
+  Renderer renderer;
+  renderer.draw(document);
+
+  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  EXPECT_THAT(QueriedId(nested.getElementById("instance")), Optional(Eq("instance")));
+  EXPECT_THAT(QueriedId(nested.getElementById("shape")), Eq(std::nullopt));
+}
+
 TEST(SVGQuerySelector, QuerySelectorAllSharesOneTraversalBudget) {
   SVGDocument document =
       ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/><circle/></svg>)");

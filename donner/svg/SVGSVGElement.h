@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <string_view>
 
 #include "donner/base/Box.h"
 #include "donner/base/Length.h"
@@ -268,6 +269,24 @@ public:
    * @param preserveAspectRatio Preserve aspect ratio.
    */
   void setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio);
+
+  /**
+   * Find the first descendant of this `<svg>` element, in document order, whose `id` is exactly
+   * \p id. Only this element's own subtree is searched, and the element itself is not a candidate,
+   * unlike \ref SVGDocument::getElementById, which searches the whole document and can return the
+   * root `<svg>`. Elements inside `<use>` shadow trees are never returned.
+   *
+   * ```
+   * std::optional<SVGElement> icon = nestedSvg.getElementById("icon");
+   * ```
+   *
+   * As in \ref SVGDocument::getElementById, \p id is compared literally, so characters that are
+   * special in CSS need no escaping.
+   *
+   * @param id Element id to find. An empty id matches nothing.
+   * @return The first descendant with that id, or `std::nullopt` if none exists.
+   */
+  std::optional<SVGElement> getElementById(std::string_view id) const;
 };
 
 }  // namespace donner::svg

@@ -105,4 +105,9 @@ void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
                                  value);
 }
 
+std::optional<SVGElement> SVGSVGElement::getElementById(std::string_view id) const {
+  SVGSVGElement self = *this;
+  return self.ownerDocument().getElementById(id);
+}
+
 }  // namespace donner::svg
