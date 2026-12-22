@@ -1213,8 +1213,8 @@ PathHitResult AccumulateInsideLine(const Vector2d& point, const Vector2d& start,
 
 PathHitResult AccumulateInsideCubic(const Vector2d& point, const Vector2d& start,
                                     const Vector2d& c1, const Vector2d& c2, const Vector2d& end,
-                                    double boundaryTolerance, int& windingNumber,
-                                    GeometryQueryWorkBudget& workBudget) {
+                                    double boundaryTolerance, double windingTolerance,
+                                    int& windingNumber, GeometryQueryWorkBudget& workBudget) {
   const auto isOnCurve =
       IsPointOnCubicBezier(point, start, c1, c2, end, boundaryTolerance, workBudget);
   if (!isOnCurve.has_value()) {
@@ -1224,7 +1224,7 @@ PathHitResult AccumulateInsideCubic(const Vector2d& point, const Vector2d& start
     return PathHitResult::Hit;
   }
   const auto contribution =
-      WindingNumberContributionCurve(start, c1, c2, end, point, kHitTestTolerance, workBudget);
+      WindingNumberContributionCurve(start, c1, c2, end, point, windingTolerance, workBudget);
   if (!contribution.has_value()) {
     return PathHitResult::Rejected;
   }
@@ -1234,9 +1234,9 @@ PathHitResult AccumulateInsideCubic(const Vector2d& point, const Vector2d& start
 
 PathHitResult AccumulateInsideCommand(const Path::Command& command,
                                       std::span<const Vector2d> points, const Vector2d& point,
-                                      double boundaryTolerance, Vector2d& currentPoint,
-                                      Vector2d& subpathStart, int& windingNumber,
-                                      GeometryQueryWorkBudget& workBudget) {
+                                      double boundaryTolerance, double windingTolerance,
+                                      Vector2d& currentPoint, Vector2d& subpathStart,
+                                      int& windingNumber, GeometryQueryWorkBudget& workBudget) {
   switch (command.verb) {
     case Path::Verb::MoveTo:
       currentPoint = points[command.pointIndex];
@@ -1254,8 +1254,9 @@ PathHitResult AccumulateInsideCommand(const Path::Command& command,
       const Vector2d& end = points[command.pointIndex + 1];
       const Vector2d c1 = currentPoint + (control - currentPoint) * (2.0 / 3.0);
       const Vector2d c2 = end + (control - end) * (2.0 / 3.0);
-      const PathHitResult result = AccumulateInsideCubic(
-          point, currentPoint, c1, c2, end, boundaryTolerance, windingNumber, workBudget);
+      const PathHitResult result =
+          AccumulateInsideCubic(point, currentPoint, c1, c2, end, boundaryTolerance,
+                                windingTolerance, windingNumber, workBudget);
       currentPoint = end;
       return result;
     }
@@ -1263,8 +1264,9 @@ PathHitResult AccumulateInsideCommand(const Path::Command& command,
       const Vector2d& c1 = points[command.pointIndex];
       const Vector2d& c2 = points[command.pointIndex + 1];
       const Vector2d& end = points[command.pointIndex + 2];
-      const PathHitResult result = AccumulateInsideCubic(
-          point, currentPoint, c1, c2, end, boundaryTolerance, windingNumber, workBudget);
+      const PathHitResult result =
+          AccumulateInsideCubic(point, currentPoint, c1, c2, end, boundaryTolerance,
+                                windingTolerance, windingNumber, workBudget);
       currentPoint = end;
       return result;
     }
@@ -1278,30 +1280,48 @@ PathHitResult AccumulateInsideCommand(const Path::Command& command,
   UTILS_UNREACHABLE();
 }
 
+/// Accumulates the winding number of \p point around the fill area of a path, closing each open
+/// subpath with a line back to its start as filling does.
+///
+/// A point within \p boundaryTolerance of an edge, the implicit closing lines included, is a
+/// boundary hit. Curves are flattened to \p windingTolerance for winding: a point farther than that
+/// from a curve lies on the same side of the flattened curve as of the curve itself.
 InsidePathResult AccumulateInsidePath(std::span<const Path::Command> commands,
                                       std::span<const Vector2d> points, const Vector2d& point,
-                                      double boundaryTolerance) {
+                                      double boundaryTolerance, double windingTolerance) {
   GeometryQueryWorkBudget workBudget;
   InsidePathResult result;
   Vector2d currentPoint;
   Vector2d subpathStart;
+  bool subpathOpen = false;
+  const auto record = [&result](PathHitResult commandResult) {
+    if (commandResult == PathHitResult::Hit) {
+      result.boundaryHit = true;
+    } else if (commandResult == PathHitResult::Rejected) {
+      result.valid = false;
+    }
+    return commandResult == PathHitResult::Continue;
+  };
+  const auto closeOpenSubpath = [&]() {
+    return !subpathOpen || record(AccumulateInsideLine(point, currentPoint, subpathStart,
+                                                       boundaryTolerance, result.windingNumber));
+  };
   for (const Path::Command& command : commands) {
     if (!workBudget.consume()) {
       result.valid = false;
       return result;
     }
-    const PathHitResult commandResult =
-        AccumulateInsideCommand(command, points, point, boundaryTolerance, currentPoint,
-                                subpathStart, result.windingNumber, workBudget);
-    if (commandResult == PathHitResult::Hit) {
-      result.boundaryHit = true;
+    if (command.verb == Path::Verb::MoveTo && !closeOpenSubpath()) {
       return result;
     }
-    if (commandResult == PathHitResult::Rejected) {
-      result.valid = false;
+    if (!record(AccumulateInsideCommand(command, points, point, boundaryTolerance, windingTolerance,
+                                        currentPoint, subpathStart, result.windingNumber,
+                                        workBudget))) {
       return result;
     }
+    subpathOpen = command.verb != Path::Verb::MoveTo && command.verb != Path::Verb::ClosePath;
   }
+  closeOpenSubpath();
   return result;
 }
 
@@ -1378,10 +1398,13 @@ PathHitResult HitTestPathStroke(std::span<const Path::Command> commands,
 
 }  // namespace
 
-bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
-  constexpr double kIsInsideTolerance = 0.1;
+namespace {
+
+bool IsInsideWithTolerances(std::span<const Path::Command> commands,
+                            std::span<const Vector2d> points, const Vector2d& point,
+                            FillRule fillRule, double boundaryTolerance, double windingTolerance) {
   const InsidePathResult result =
-      AccumulateInsidePath(commands_, points_, point, kIsInsideTolerance);
+      AccumulateInsidePath(commands, points, point, boundaryTolerance, windingTolerance);
   if (!result.valid) {
     return false;
   }
@@ -1393,6 +1416,26 @@ bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
     case FillRule::EvenOdd: return (result.windingNumber % 2) != 0;
   }
   UTILS_UNREACHABLE();  // LCOV_EXCL_LINE
+}
+
+}  // namespace
+
+bool Path::isInside(const Vector2d& point, FillRule fillRule) const {
+  constexpr double kIsInsideTolerance = 0.1;
+  return IsInsideWithTolerances(commands_, points_, point, fillRule, kIsInsideTolerance,
+                                kHitTestTolerance);
+}
+
+bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const {
+  if (!std::isfinite(boundaryTolerance) || boundaryTolerance < 0.0) {
+    return false;
+  }
+  // A point farther than the boundary tolerance from a curve is on the same side of any chord
+  // within that tolerance, so flattening to it keeps the winding exact for every point that is not
+  // a boundary hit, and the flatness target scales with the tolerance the caller chose.
+  const double windingTolerance = boundaryTolerance > 0.0 ? boundaryTolerance : kHitTestTolerance;
+  return IsInsideWithTolerances(commands_, points_, point, fillRule, boundaryTolerance,
+                                windingTolerance);
 }
 
 bool Path::isOnPath(const Vector2d& point, double strokeWidth) const {

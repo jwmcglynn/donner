@@ -227,13 +227,31 @@ public:
   /**
    * Returns true if the given point is inside this path's fill region.
    *
-   * Uses a winding-number ray-casting algorithm. Points within 0.1 units of the path boundary are
-   * also considered inside. Returns false if the query exceeds its work or subdivision limits.
+   * Uses a winding-number ray-casting algorithm. Open subpaths are closed implicitly, as filling
+   * closes them. Points within 0.1 units of the path boundary are also considered inside. Returns
+   * false if the query exceeds its work or subdivision limits.
    *
    * @param point Point to test.
    * @param fillRule Fill rule to use (NonZero or EvenOdd).
    */
   bool isInside(const Vector2d& point, FillRule fillRule = FillRule::NonZero) const;
+
+  /**
+   * Returns true if the given point is inside this path's fill region, counting points within
+   * \p boundaryTolerance of the boundary as inside.
+   *
+   * Behaves like \ref isInside(const Vector2d&, FillRule) const, with the boundary distance given
+   * explicitly in this path's coordinate space. Curves are subdivided until they are flat to within
+   * that distance; a tolerance of zero flattens them to 0.001 instead. A tolerance so small that a
+   * curve near the point cannot be flattened to it within the subdivision limit returns false, so
+   * pick one in proportion to the path's size.
+   *
+   * @param point Point to test.
+   * @param fillRule Fill rule to use (NonZero or EvenOdd).
+   * @param boundaryTolerance Distance from the boundary that still counts as inside. Must be
+   *   finite and non-negative; otherwise the result is false.
+   */
+  bool isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const;
 
   /**
    * Returns true if the given point is within \p strokeWidth of any path segment.

@@ -61,6 +61,7 @@
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -677,31 +678,7 @@ Entity AuthoredTextEntity(Registry& registry, Entity styleEntity) {
   return shadow ? shadow->lightEntity : styleEntity;
 }
 
-/// Resolves stroke widths, dashes and offsets in the rendered occurrence's coordinate system.
-class StrokeLengthResolver {
-public:
-  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0)
-      : style_(style), viewBox_(viewBox), scale_(scale) {}
-
-  double operator()(const Lengthd& length) {
-    if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
-      return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
-    }
-    // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
-    // context once when a width or dash actually needs it.
-    if (!metrics_) {
-      metrics_ = components::LayoutSystem::resolveFontMetrics(*style_.registry(), style_.entity(),
-                                                              viewBox_);
-    }
-    return length.toPixels(viewBox_, *metrics_, Lengthd::Extent::Mixed) * scale_;
-  }
-
-private:
-  EntityHandle style_;
-  Box2d viewBox_;
-  double scale_;
-  std::optional<FontMetrics> metrics_;
-};
+using components::StrokeLengthResolver;
 
 /// The stroke width of the shape drawn for \p instance, in user units: its authored length
 /// resolved as `toStrokeParams` resolves it, before any `non-scaling-stroke` adjustment. Font,
@@ -1257,62 +1234,6 @@ PathShape toPathShape(EntityHandle sourceEntity,
   return shape;
 }
 
-/// Resolves the effective authored `path-length` for \p dataHandle, with CSS `path-length`
-/// (including `none`, `initial`, `unset`) overriding the `pathLength` XML attribute.
-std::optional<double> ResolveAuthoredPathLength(EntityHandle dataHandle,
-                                                const PropertyRegistry& properties) {
-  if (properties.pathLength.isSpecified()) {
-    return properties.pathLength.get();
-  }
-  if (const auto* pathLengthComp = dataHandle.try_get<components::PathLengthComponent>()) {
-    if (pathLengthComp->value >= 0.0) {
-      return pathLengthComp->value;
-    }
-  }
-  return std::nullopt;
-}
-
-double SmallestPositiveNonPercentDash(double dashOffsetPx, bool dashOffsetIsPercent,
-                                      const std::optional<StrokeDasharray>& dashArray,
-                                      StrokeLengthResolver& toPixels) {
-  double minPositive = std::numeric_limits<double>::infinity();
-  if (!dashOffsetIsPercent && std::abs(dashOffsetPx) > 0.0) {
-    minPositive = std::min(minPositive, std::abs(dashOffsetPx));
-  }
-  if (!dashArray) {
-    return minPositive;
-  }
-  for (const Lengthd& dashLength : *dashArray) {
-    if (!dashLength.usesPercentage()) {
-      const double px = toPixels(dashLength);
-      if (px > 0.0) {
-        minPositive = std::min(minPositive, px);
-      }
-    }
-  }
-  return minPositive;
-}
-
-/// Computes the scaling factor applied to non-percentage stroke dash/offset lengths for
-/// \p authoredPathLength on a path of \p actualLength. Returns 1.0 when `pathLength` is `none`
-/// or the path has zero length. When `pathLength == 0`, returns a finite scale large enough that
-/// the smallest positive non-percentage distance exceeds \p actualLength while preserving relative
-/// proportions between dashes and `stroke-dashoffset`.
-double ComputeStrokePathLengthScale(std::optional<double> authoredPathLength, double actualLength,
-                                    double dashOffsetPx, bool dashOffsetIsPercent,
-                                    const std::optional<StrokeDasharray>& dashArray,
-                                    StrokeLengthResolver& toPixels) {
-  if (!authoredPathLength.has_value() || actualLength <= 0.0) {
-    return 1.0;
-  }
-  if (*authoredPathLength > 0.0 && !NearZero(*authoredPathLength)) {
-    return actualLength / *authoredPathLength;
-  }
-  const double minPositive =
-      SmallestPositiveNonPercentDash(dashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
-  return std::isfinite(minPositive) ? (actualLength * 2.0 + 1.0) / minPositive : 1.0;
-}
-
 StrokeParams toStrokeParams(Registry& registry,
                             const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style,
@@ -1323,58 +1244,17 @@ StrokeParams toStrokeParams(Registry& registry,
   const EntityHandle dataHandle = instance.dataHandle(registry);
   const EntityHandle styleHandle = instance.styleHandle(registry);
   const EntityHandle geometryHandle = components::ShapeSystem::geometryHandle(styleHandle);
-  const Box2d viewBox = components::LayoutSystem().getViewBox(dataHandle);
-  StrokeLengthResolver toPixels(styleHandle, viewBox);
 
-  stroke.strokeWidth = toPixels(properties.strokeWidth.get().value());
+  components::ShapeStrokeLengths lengths = components::ResolveShapeStrokeLengths(
+      dataHandle, styleHandle, properties,
+      geometryHandle.try_get<components::ComputedPathComponent>(), strokeMode,
+      instance.worldFromEntityTransform);
+  stroke.strokeWidth = lengths.width;
   stroke.lineCap = properties.strokeLinecap.get().value();
   stroke.lineJoin = properties.strokeLinejoin.get().value();
   stroke.miterLimit = properties.strokeMiterlimit.get().value();
-
-  const std::optional<double> authoredPathLength =
-      ResolveAuthoredPathLength(dataHandle, properties);
-  const auto* computedPath = geometryHandle.try_get<components::ComputedPathComponent>();
-  const double actualLength = (authoredPathLength.has_value() && computedPath != nullptr)
-                                  ? computedPath->localPathLength()
-                                  : 0.0;
-
-  const Lengthd rawDashOffset = properties.strokeDashoffset.get().value();
-  const double rawDashOffsetPx = toPixels(rawDashOffset);
-  const bool dashOffsetIsPercent = rawDashOffset.usesPercentage();
-  const std::optional<StrokeDasharray> dashArray = properties.strokeDasharray.get();
-
-  const double pathLengthScale = ComputeStrokePathLengthScale(
-      authoredPathLength, actualLength, rawDashOffsetPx, dashOffsetIsPercent, dashArray, toPixels);
-
-  stroke.dashOffset = dashOffsetIsPercent ? rawDashOffsetPx : rawDashOffsetPx * pathLengthScale;
-  if (dashArray) {
-    stroke.dashArray.reserve(dashArray->size());
-    for (const Lengthd& dashLength : *dashArray) {
-      const double px = toPixels(dashLength);
-      stroke.dashArray.push_back(dashLength.usesPercentage() ? px : px * pathLengthScale);
-    }
-  }
-
-  // `vector-effect: non-scaling-stroke` keeps the stroke geometry constant in host (root canvas)
-  // space. A `HostSpace` draw reaches that exactly by stroking the centerline after the element
-  // CTM has been applied (see `drawHostSpaceStroke`), so it receives the authored width here.
-  //
-  // A `ScaledLocal` draw strokes local geometry, so the local width and dash pattern are
-  // pre-divided by sqrt(|det(CTM)|) to land at the authored width once the CTM is applied. That
-  // scalar is exact under a similarity CTM; text and pattern strokes are stroked in local space
-  // under any CTM, so under an anisotropic one their drawn width is the geometric mean of the two
-  // axis widths.
-  const double effectiveWidth =
-      EffectiveStrokeWidth(stroke.strokeWidth, strokeMode, instance.worldFromEntityTransform);
-  if (stroke.strokeWidth > 0.0 && effectiveWidth != stroke.strokeWidth) {
-    const double widthScale = effectiveWidth / stroke.strokeWidth;
-    stroke.strokeWidth = effectiveWidth;
-    stroke.dashOffset *= widthScale;
-    for (double& dashLength : stroke.dashArray) {
-      dashLength *= widthScale;
-    }
-  }
-
+  stroke.dashArray = std::move(lengths.dashArray);
+  stroke.dashOffset = lengths.dashOffset;
   return stroke;
 }
 
