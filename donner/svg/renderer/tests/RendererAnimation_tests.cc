@@ -19,8 +19,11 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/PolyComponent.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -836,6 +839,27 @@ TEST(RendererAnimation, AnimatedSizedGeometryRespectsImportantStylesAndTypedMuta
               testing::StartsWith("....@@@@........"));
   EXPECT_THAT(importantUse.x(), LengthIs(1.0, Lengthd::Unit::None));
   EXPECT_THAT(importantUse.computedX(), LengthIs(4.0, Lengthd::Unit::Px));
+
+  ParseWarningSink rootWarnings = ParseWarningSink::Disabled();
+  auto rootAnimatedResult = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" style="font-size: 8px">
+      <set attributeName="width" to="4em" dur="2s"/>
+    </svg>)svg",
+                                                        rootWarnings);
+  ASSERT_THAT(rootAnimatedResult, NoParseError());
+  SVGDocument rootAnimated = std::move(rootAnimatedResult).result();
+  rootAnimated.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(rootAnimated, /*verbose=*/false, rootWarnings);
+  EXPECT_THAT(rootAnimated.svgElement().width(),
+              testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(rootAnimated.svgElement().computedWidth(),
+              testing::Optional(LengthIs(4.0, Lengthd::Unit::Em)));
+  rootAnimated.registry()
+      .remove<components::ComputedStyleComponent, components::ComputedSizedElementComponent>(
+          rootAnimated.svgElement().entityHandle().entity());
+  EXPECT_EQ(rootAnimated.canvasSize(), Vector2i(32, 10));
+  EXPECT_THAT(rootAnimated.svgElement().width(),
+              testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg

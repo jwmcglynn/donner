@@ -26,7 +26,6 @@ std::optional<Lengthd> GetComputedSizedElementLength(const ElementAnchor& handle
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const components::ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(handle, disabledSink);
-
   // Document sizing reads the outermost svg's width and height with its own rules.
   if ((property == &components::SizedElementProperties::width ||
        property == &components::SizedElementProperties::height) &&
@@ -34,10 +33,9 @@ std::optional<Lengthd> GetComputedSizedElementLength(const ElementAnchor& handle
     return (components::LayoutSystem().resolveRootSizeProperties(registry).*property).get();
   }
 
-  const auto* component = handle.try_get<components::SizedElementComponent>();
   const components::SizedElementProperties properties =
       components::LayoutSystem().resolveSizeProperties(
-          component ? component->properties : components::SizedElementProperties(),
+          components::PresentedSizedElementProperties(registry, handle.entity()),
           style.properties()->unparsedProperties, disabledSink);
   return (properties.*property).get();
 }

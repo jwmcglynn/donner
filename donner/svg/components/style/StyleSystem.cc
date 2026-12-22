@@ -3163,7 +3163,7 @@ std::optional<Vector2d> ResolveAutomaticViewportSize(const Registry& registry,
   if (const auto published = PublishedAutomaticViewportSize(registry, root)) {
     return published;
   }
-  SizedElementProperties size = registry.get<SizedElementComponent>(root).properties;
+  SizedElementProperties size = PresentedSizedElementProperties(registry, root);
   const PropertyRegistry* properties = ReadOnlyRootProperties(registry, root);
   if (properties) {
     ApplyRootSizeDeclarations(*properties, size);
