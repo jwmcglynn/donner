@@ -572,10 +572,18 @@ TEST(ColorParser, OutOfRangeAndOverflowedHueNormalizesToZeroDegrees) {
               ParseResultIs(Color(RGBA(255, 0, 0, 0))));
   EXPECT_THAT(ColorParser::ParseString("lab(50 -1e999 0)"),
               ParseResultIs(Color(RGBA(0, 255, 0, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e100 -1e40)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e305 -1e200)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e305 -1e50)"),
+              ParseResultIs(Color(RGBA(0, 255, 0, 255))));
   EXPECT_THAT(ColorParser::ParseString("lab(50 1e999 -1e999)"),
               ParseResultIs(Color(RGBA(0, 0, 255, 255))));
   EXPECT_THAT(ColorParser::ParseString("lch(50 1e999 0)"),
               ParseResultIs(Color(RGBA(255, 0, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lch(50 1e120 180.00000000001deg)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
 }
 
 TEST(ColorParser, SyntheticNonFiniteComponentValuesClampWithoutNan) {

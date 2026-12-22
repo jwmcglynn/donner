@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <numeric>
+#include <utility>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
@@ -511,8 +512,8 @@ public:
                         150.0);
     }
     if (chromaResult.result().is<Token::Number>()) {
-      constexpr double kMaxLabAxis = 1e80;
-      return clampRange(chromaResult.result().get<Token::Number>().value, 0.0, kMaxLabAxis);
+      return clampRange(chromaResult.result().get<Token::Number>().value, 0.0,
+                        std::numeric_limits<double>::max());
     }
     return unexpectedTokenError(functionName, chromaResult.result());
   }
@@ -730,37 +731,67 @@ private:
 
   // Convert Lab to XYZ
   void labToXYZ(double L, double a, double b, double& X, double& Y, double& Z) {
-    // Scale extreme chromaticity rays proportionally so cubing fx and fz stays finite.
-    constexpr double kMaxLabAxis = 1e80;
-    const double maxAxis = std::max(std::abs(a), std::abs(b));
-    if (maxAxis > kMaxLabAxis) {
-      const double scale = kMaxLabAxis / maxAxis;
-      a *= scale;
-      b *= scale;
-    }
-
     // Normalize L*, a*, b*
-    const double κ = 24389.0 / 27.0;   // 29^3 / 3^3
-    const double ε = 216.0 / 24389.0;  // 6^3 / 29^3
+    constexpr double kKappa = 24389.0 / 27.0;     // 29^3 / 3^3
+    constexpr double kEpsilon = 216.0 / 24389.0;  // 6^3 / 29^3
+    constexpr double kCbrtEpsilon = 6.0 / 29.0;
 
     const double fy = (L + 16.0) / 116.0;
     const double fx = fy + (a / 500.0);
     const double fz = fy - (b / 200.0);
 
-    const double fx3 = fx * fx * fx;
-    const double fz3 = fz * fz * fz;
+    const double yr = L > (kKappa * kEpsilon) ? pow(fy, 3) : L / kKappa;
 
-    const double xr = fx3 > ε ? fx3 : (116.0 * fx - 16.0) / κ;
-    const double yr = L > (κ * ε) ? pow((L + 16.0) / 116.0, 3) : L / κ;
-    const double zr = fz3 > ε ? fz3 : (116.0 * fz - 16.0) / κ;
+    // When both nonlinear branch outputs fit within IEEE-754 double range with headroom for the
+    // D50->D65 and XYZ->sRGB matrix multiplications, evaluate directly with zero rescaling.
+    constexpr double kMaxUnscaledCubicInput = 1e100;
+    constexpr double kMinUnscaledLinearInput = -1e300;
+    double xr = 0.0;
+    double yrScaled = yr;
+    double zr = 0.0;
+    if (fx >= kMinUnscaledLinearInput && fx <= kMaxUnscaledCubicInput &&
+        fz >= kMinUnscaledLinearInput && fz <= kMaxUnscaledCubicInput) {
+      xr = fx > kCbrtEpsilon ? (fx * fx * fx) : (116.0 * fx - 16.0) / kKappa;
+      zr = fz > kCbrtEpsilon ? (fz * fz * fz) : (116.0 * fz - 16.0) / kKappa;
+    } else {
+      // Downstream D50->D65 and XYZ->linear-sRGB stages are linear in (X, Y, Z) before clamping to
+      // [0, 1]. Evaluate the nonlinear Lab branches in (mantissa, exponent) form and rescale
+      // (xr, yr, zr) together by a shared power of two so their relative nonlinear contributions
+      // are preserved without overflowing double.
+      const auto evalBranchMantissaExp = [](double f) -> std::pair<double, int> {
+        if (f > kCbrtEpsilon) {
+          int exp = 0;
+          const double mantissa = std::frexp(f, &exp);
+          int cubedExp = 0;
+          const double cubedMantissa = std::frexp(mantissa * mantissa * mantissa, &cubedExp);
+          return {cubedMantissa, 3 * exp + cubedExp};
+        }
+        const double linear = (116.0 / kKappa) * f - (16.0 / kKappa);
+        int exp = 0;
+        const double mantissa = std::frexp(linear, &exp);
+        return {mantissa, exp};
+      };
+
+      const auto [xMantissa, xExp] = evalBranchMantissaExp(fx);
+      int yExp = 0;
+      const double yMantissa = std::frexp(yr, &yExp);
+      const auto [zMantissa, zExp] = evalBranchMantissaExp(fz);
+
+      constexpr int kTargetMaxExponent = 900;
+      const int maxExp = std::max({xExp, yExp, zExp});
+      const int shift = std::max(0, maxExp - kTargetMaxExponent);
+      xr = std::ldexp(xMantissa, xExp - shift);
+      yrScaled = std::ldexp(yMantissa, yExp - shift);
+      zr = std::ldexp(zMantissa, zExp - shift);
+    }
 
     // Reference white D50
-    const double Xn = 0.96422;  // Xn, Yn, Zn for D50
-    const double Yn = 1.0;
-    const double Zn = 0.82521;
+    constexpr double Xn = 0.96422;  // Xn, Yn, Zn for D50
+    constexpr double Yn = 1.0;
+    constexpr double Zn = 0.82521;
 
     X = xr * Xn;
-    Y = yr * Yn;
+    Y = yrScaled * Yn;
     Z = zr * Zn;
   }
 
