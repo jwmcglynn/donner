@@ -235,10 +235,15 @@ TEST(SVGGraphicsElementTests, GetCTMOfOverflowingTransformsIsZeroScale) {
       <g transform="translate(10 20)">
         <rect id="ownTransform" width="1" height="1" transform="scale(1e200) scale(1e200)"/>
       </g>
+      <svg x="5" y="5" width="20" height="20">
+        <g transform="translate(10 20) scale(1e200)">
+          <rect id="inNestedViewport" width="1" height="1" transform="scale(1e200)"/>
+        </g>
+      </svg>
     </svg>
   )svg");
 
-  for (const std::string_view selector : {"#product", "#ownTransform"}) {
+  for (const std::string_view selector : {"#product", "#ownTransform", "#inNestedViewport"}) {
     SCOPED_TRACE(selector);
     const SVGGraphicsElement element = Graphics(document, selector);
     EXPECT_THAT(element.elementFromWorld(), TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));

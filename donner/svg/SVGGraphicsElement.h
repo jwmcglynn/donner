@@ -104,8 +104,9 @@ public:
    * tree under a `<use>`, which do not render, still include its `x` and `y`.
    *
    * Elements that are not rendered, such as those inside `<defs>` or under `display="none"`,
-   * still return the matrix implied by their position in the document tree. If a transform
-   * in the chain overflows to a non-finite matrix, the result is zero scale.
+   * still return the matrix implied by their position in the document tree. If any
+   * transform in the chain, or their product, overflows to a non-finite matrix, the result is zero
+   * scale.
    *
    * @return The viewport-from-element transform, or \c std::nullopt if this element is not
    * connected to the document tree.

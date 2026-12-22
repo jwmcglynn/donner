@@ -236,8 +236,8 @@ public:
    * of its own, so it ends the walk without contributing a transform.
    *
    * @param entity Element entity in the document tree.
-   * @return The viewport-from-entity transform, or std::nullopt if \p entity is not connected to
-   * the document root.
+   * @return The viewport-from-entity transform, zero scale if the chain overflows to a non-finite
+   * matrix, or std::nullopt if \p entity is not connected to the document root.
    */
   std::optional<Transform2d> getNearestViewportFromEntityTransform(EntityHandle entity);
 
@@ -252,8 +252,8 @@ public:
    * `svg` and its \ref getCanvasFromDocumentTransform.
    *
    * @param entity Element entity in the document tree.
-   * @return The canvas-from-entity transform, or std::nullopt if \p entity is not connected to the
-   * document root.
+   * @return The canvas-from-entity transform, zero scale if the chain overflows to a non-finite
+   * matrix, or std::nullopt if \p entity is not connected to the document root.
    */
   std::optional<Transform2d> getCanvasFromEntityTransform(EntityHandle entity);
 

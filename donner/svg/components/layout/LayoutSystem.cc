@@ -1301,7 +1301,8 @@ Transform2d FiniteOrZeroScale(const Transform2d& destFromSource) {
  * @param isQueried Whether \p element is the element whose CTM is being computed.
  * @return The transform, or std::nullopt if it overflowed to a non-finite matrix.
  */
-std::optional<Transform2d> DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool isQueried) {
+std::optional<Transform2d> DocumentTreeStep(LayoutSystem& layout, EntityHandle element,
+                                            bool isQueried) {
   const auto* type = element.try_get<ElementTypeComponent>();
   if (type == nullptr) {
     return layout.tryGetEntityContentFromParentTransform(element);
