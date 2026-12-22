@@ -44,22 +44,44 @@ std::optional<Lengthd> SVGTextPathElement::startOffset() const {
   return std::nullopt;
 }
 
-void SVGTextPathElement::setMethod(TextPathMethod /*method*/) {}
+void SVGTextPathElement::setMethod(TextPathMethod method) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).method = method;
+  // setAttribute() only reapplies typed values when the SVG parser is linked in, so both are set.
+  setAttribute("method", method == TextPathMethod::Stretch ? "stretch" : "align");
+  invalidateTextGeometry();
+}
 
 TextPathMethod SVGTextPathElement::method() const {
-  return TextPathMethod::Default;
+  const auto* component = handle_.try_get<components::TextPathComponent>();
+  return component ? component->method : TextPathMethod::Default;
 }
 
-void SVGTextPathElement::setSpacing(TextPathSpacing /*spacing*/) {}
+void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).spacing = spacing;
+  setAttribute("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
+  invalidateTextGeometry();
+}
 
 TextPathSpacing SVGTextPathElement::spacing() const {
-  return TextPathSpacing::Default;
+  const auto* component = handle_.try_get<components::TextPathComponent>();
+  return component ? component->spacing : TextPathSpacing::Default;
 }
 
-void SVGTextPathElement::setSide(TextPathSide /*side*/) {}
+void SVGTextPathElement::setSide(TextPathSide side) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).side = side;
+  setAttribute("side", side == TextPathSide::Right ? "right" : "left");
+  invalidateTextGeometry();
+}
 
 TextPathSide SVGTextPathElement::side() const {
-  return TextPathSide::Default;
+  const auto* component = handle_.try_get<components::TextPathComponent>();
+  return component ? component->side : TextPathSide::Default;
 }
 
 }  // namespace donner::svg
