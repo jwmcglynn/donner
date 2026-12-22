@@ -17,6 +17,7 @@ on:
       - ".github/actions/cache-bazel-actions/**"
       - "tools/ci_disk_cache.py"
       - ".github/actions/buildbuddy-cache/**"
+      - ".github/actions/upload-artifact-with-retry/**"
       - "BUILD.bazel"
       - "MODULE.bazel"
       - "MODULE.bazel.lock"
@@ -43,6 +44,7 @@ on:
       - ".github/actions/cache-bazel-actions/**"
       - "tools/ci_disk_cache.py"
       - ".github/actions/buildbuddy-cache/**"
+      - ".github/actions/upload-artifact-with-retry/**"
       - "BUILD.bazel"
       - "MODULE.bazel"
       - "MODULE.bazel.lock"
@@ -274,7 +276,7 @@ jobs:
 
       - name: Upload Geode package artifact
         if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact-with-retry
         with:
           name: editor-wasm-package-geode-${{ github.sha }}
           path: ${{ steps.stage-package.outputs.handoff_dir }}
@@ -282,37 +284,16 @@ jobs:
           retention-days: 3
 
       # Each Bazel browser action owns its outputs. Keep the per-target archives and
-      # positive case counts together. Retry an evidence upload under a distinct name.
+      # positive case counts together. Nothing looks this artifact up by name.
       - name: Upload Playwright evidence
-        id: upload-playwright-evidence-1
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact-with-retry
         with:
           name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/editor-wasm-browser-evidence
           if-no-files-found: warn
           retention-days: 14
-
-      - name: Upload Playwright evidence (attempt 2)
-        id: upload-playwright-evidence-2
-        if: ${{ !cancelled() && steps.upload-playwright-evidence-1.outcome == 'failure' }}
-        continue-on-error: true
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}-upload-2
-          path: ${{ runner.temp }}/editor-wasm-browser-evidence
-          if-no-files-found: warn
-          retention-days: 14
-
-      - name: Upload Playwright evidence (attempt 3)
-        if: ${{ !cancelled() && steps.upload-playwright-evidence-1.outcome == 'failure' && steps.upload-playwright-evidence-2.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: editor-wasm-playwright-evidence-${{ github.sha }}-${{ github.run_attempt }}-upload-3
-          path: ${{ runner.temp }}/editor-wasm-browser-evidence
-          if-no-files-found: warn
-          retention-days: 14
+          distinct-retry-names: "true"
 
       - name: Stage immutable Geode deployment candidate
         if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
@@ -324,7 +305,7 @@ jobs:
       - name: Upload Geode deployment candidate
         if: env.HOSTED_EDITOR_BROWSER_TARGETS == ''
         id: upload-candidate
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact-with-retry
         with:
           name: donner-editor-wasm-geode-${{ github.sha }}
           path: ${{ steps.stage-candidate.outputs.candidate_dir }}

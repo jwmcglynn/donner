@@ -2865,6 +2865,129 @@ class CiLaneParityTest(unittest.TestCase):
         })
 
 
+RETRYING_UPLOAD = "./.github/actions/upload-artifact-with-retry"
+
+
+def _rendered(text, lookup):
+    """`text` with each `${{ }}` expression replaced by its value."""
+    def value(match):
+        result = _Expression(match.group(1), lookup).evaluate()
+        return str(result).lower() if isinstance(result, bool) else str(result)
+
+    return re.sub(r"\$\{\{ (.*?) \}\}", value, text)
+
+
+class _UploadActionRun:
+    """The composite action's control flow, run against an uploader with the given results.
+
+    Each result is the digest a successful attempt reports, or None for a failed one. `events`
+    holds each attempt's upload inputs and each wait's seconds, in order.
+    """
+
+    def __init__(self, action, inputs, results):
+        defaults = {name: entry.get("default", "") for name, entry in action["inputs"].items()}
+        self.inputs = {**defaults, **inputs}
+        self.results = iter(results)
+        self.steps = {}
+        self.events = []
+        self.succeeded = True
+        for step in action["runs"]["steps"]:
+            self._step(step)
+        self.digest = _rendered(action["outputs"]["artifact-digest"]["value"], self._lookup)
+
+    def _lookup(self, name):
+        scope, name, *field = name.split(".")
+        if scope == "inputs":
+            return self.inputs[name]
+        outcome, digest = self.steps.get(name, ("", ""))
+        return outcome if field == ["outcome"] else digest
+
+    def _step(self, step):
+        outcome, digest = self._outcome(step) if self._runs(step) else ("skipped", "")
+        if step.get("id"):
+            self.steps[step["id"]] = (outcome, digest)
+        if outcome == "failure" and step.get("continue-on-error") != "true":
+            self.succeeded = False
+
+    def _runs(self, step):
+        # A step without a status function in its condition runs only while the action succeeds.
+        return self.succeeded and _truthy(
+            _Expression(step.get("if", "true"), self._lookup).evaluate())
+
+    def _outcome(self, step):
+        if "run" in step:
+            self.events.append(int(re.fullmatch(r"sleep (\d+)", step["run"]).group(1)))
+            return "success", ""
+        self.events.append({key: _rendered(value, self._lookup)
+                            for key, value in step["with"].items()})
+        digest = next(self.results)
+        return ("failure", "") if digest is None else ("success", digest)
+
+
+class UploadRetryTest(unittest.TestCase):
+    """A short network fault during an artifact upload must not fail a job that passed."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.build = _jobs(parse_workflow(_read(".github/workflows/editor_wasm.yml")))["build"]
+        cls.action = parse_workflow(_read(RETRYING_UPLOAD.removeprefix("./") + "/action.yml"))
+
+    def test_every_editor_wasm_upload_retries_and_can_fail_the_job(self):
+        self.assertEqual([_step_name(step) for step in self.build["steps"]
+                          if "actions/upload-artifact@" in str(step.get("uses"))], [])
+        uploads = {_step_name(step): step for step in self.build["steps"]
+                   if step.get("uses") == RETRYING_UPLOAD}
+        self.assertEqual(list(uploads), ["Upload Geode package artifact",
+                                         "Upload Playwright evidence",
+                                         "Upload Geode deployment candidate"])
+        required = {name for name, entry in self.action["inputs"].items()
+                    if entry["required"] == "true"}
+        for name, step in uploads.items():
+            with self.subTest(step=name):
+                self.assertNotIn("continue-on-error", step)
+                self.assertLessEqual(required, set(step["with"]))
+                self.assertLessEqual(set(step["with"]), set(self.action["inputs"]))
+        # Only the evidence, which nothing looks up by name, may change its name on a retry.
+        self.assertEqual([name for name, step in uploads.items()
+                          if "distinct-retry-names" in step["with"]],
+                         ["Upload Playwright evidence"])
+        # It is uploaded after a failed build or test too, but not after a cancellation.
+        evidence = uploads["Upload Playwright evidence"]
+        self.assertEqual(evidence["if"], "${{ !cancelled() }}")
+        self.assertEqual(evidence["with"]["path"],
+                         "${{ runner.temp }}/editor-wasm-browser-evidence")
+        self.assertEqual(evidence["with"]["if-no-files-found"], "warn")
+        self.assertEqual(evidence["with"]["retention-days"], "14")
+        self.assertEqual(evidence["with"]["distinct-retry-names"], "true")
+
+    def test_upload_action_waits_between_attempts_and_fails_after_the_last(self):
+        cases = (
+            # Results, success, waits, uploads, digest.
+            (["a"], True, [], 1, "a"),
+            ([None, "b"], True, [15], 2, "b"),
+            ([None, None, "c"], True, [15, 60], 3, "c"),
+            ([None, None, None], False, [15, 60], 3, ""),
+        )
+        inputs = {"name": "package", "path": "out", "if-no-files-found": "error",
+                  "retention-days": "3"}
+        same = [inputs] + [{**inputs, "overwrite": "true"}] * 2
+        distinct = [inputs] + [{**inputs, "name": "package-upload-%d" % attempt,
+                                "overwrite": "false"} for attempt in (2, 3)]
+        for extra, expected in (({}, same), ({"distinct-retry-names": "true"}, distinct)):
+            for results, success, waits, count, digest in cases:
+                with self.subTest(results=results, **extra):
+                    run = _UploadActionRun(self.action, {**inputs, **extra}, results)
+                    self.assertEqual((run.succeeded, run.digest), (success, digest))
+                    self.assertEqual(run.events[1::2], waits)
+                    self.assertEqual(run.events[::2], expected[:count])
+
+    def test_cancelling_the_job_stops_the_retries(self):
+        # Without a status function, a step's condition implies success(), which is false once
+        # the job is cancelled.
+        for step in self.action["runs"]["steps"]:
+            self.assertNotRegex(str(step.get("if")), r"(?:always|cancelled|failure|success)\(")
+
+
 _replacing = lane_view.replacing
 
 

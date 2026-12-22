@@ -3241,69 +3241,6 @@ test("the delayed-completion baseline waits for the picker's last publication fr
   assert.equal(pickerPresentationSettled({ presentation: settled.presentation }), false);
 });
 
-test("Playwright evidence upload retries only transport while retaining terminal failure", () => {
-  const workflow = readFileSync(
-    path.join(repositoryRoot, ".github/workflows/editor_wasm.yml"),
-    "utf8",
-  );
-  const uploads = [...workflow.matchAll(
-    / {6}- name: Upload Playwright evidence[^\n]*\n([\s\S]*?)(?=\n {6}- name:|$)/g,
-  )].map(([text]) => ({
-    id: text.match(/ {8}id: ([\w-]+)/)?.[1],
-    condition: text.match(/ {8}if: \$\{\{ (.*?) \}\}/)?.[1],
-    continueOnError: text.includes("        continue-on-error: true"),
-    action: text.match(/ {8}uses: (.*)/)?.[1],
-    name: text.match(/ {10}name: (.*)/)?.[1],
-    path: text.match(/ {10}path: (.*)/)?.[1],
-    retention: text.match(/ {10}retention-days: (.*)/)?.[1],
-    missing: text.match(/ {10}if-no-files-found: (.*)/)?.[1],
-    overwrite: text.match(/ {10}overwrite: (.*)/)?.[1],
-  }));
-  assert.equal(uploads.length, 3, "bound transport attempts to three");
-  assert.equal(
-    new Set(uploads.map(({ name }) => name)).size,
-    3,
-    "preserve uncertain prior artifacts",
-  );
-  assert.deepEqual(uploads.map(({ continueOnError }) => continueOnError), [true, true, false]);
-  for (const upload of uploads) {
-    assert.match(upload.action, /^actions\/upload-artifact@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
-    assert.equal(upload.path, "${{ runner.temp }}/editor-wasm-browser-evidence");
-    assert.equal(upload.retention, "14");
-    assert.equal(upload.missing, "warn");
-    assert.notEqual(upload.overwrite, "true");
-  }
-  for (
-    const scenario of [
-      { outcomes: ["success"], attempts: 1, failed: false },
-      { outcomes: ["failure", "success"], attempts: 2, failed: false },
-      { outcomes: ["failure", "failure", "success"], attempts: 3, failed: false },
-      { outcomes: ["failure", "failure", "failure"], attempts: 3, failed: true },
-      { outcomes: ["failure"], cancelAfter: 1, attempts: 1, failed: false },
-      { outcomes: [], cancelAfter: 0, attempts: 0, failed: false },
-      { outcomes: ["failure", "success"], browserFailed: true, attempts: 2, failed: true },
-    ]
-  ) {
-    const steps = {};
-    let attempts = 0;
-    let failed = scenario.browserFailed ?? false;
-    for (const upload of uploads) {
-      const cancelled = scenario.cancelAfter !== undefined && attempts >= scenario.cancelAfter;
-      const expression = upload.condition.replaceAll("cancelled()", "cancelled")
-        .replace(/steps\.([\w-]+)\.outcome/g, (_, id) => `steps[${JSON.stringify(id)}].outcome`);
-      if (!new Function("steps", "cancelled", `return (${expression});`)(steps, cancelled)) {
-        continue;
-      }
-      const outcome = scenario.outcomes[attempts++];
-      assert.ok(outcome, "no extra upload attempt after recovery or exhaustion");
-      steps[upload.id] = { outcome };
-      failed ||= outcome === "failure" && !upload.continueOnError;
-    }
-    assert.equal(attempts, scenario.attempts, JSON.stringify(scenario));
-    assert.equal(failed, scenario.failed, JSON.stringify(scenario));
-  }
-});
-
 test("Chromium context diagnostics stay bounded, manual, and independent of the editor", () => {
   const buildFile = readFileSync(path.join(testDirectory, "BUILD.bazel"), "utf8");
   const diagnostic = buildFile.match(
