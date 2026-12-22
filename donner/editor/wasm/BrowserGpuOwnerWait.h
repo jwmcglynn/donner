@@ -60,7 +60,9 @@ struct OwnerCompletionProgressProbeResult {
   std::uint32_t progressRequests;       ///< Nonblocking requests from this client poll only.
 };
 
-/// Starts one detached client production poll and returns immediately.
+/// Starts a detached client that polls as production does until one progress request is accepted
+/// or the submitted work completes, for at most ten seconds, and returns immediately. With nothing
+/// pending it polls once.
 /// @param ownerDevice Live owner device whose physical browser queue the probe device shares.
 /// @param submitPendingWork Whether to submit real work and retire its target before polling.
 /// @return False while an earlier completion-progress probe is still running.
