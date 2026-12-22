@@ -211,6 +211,7 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
 
   // The referenced rect, (3, 4) to (7, 8), moved by the use's x/y.
   const Box2d useBox = Box2d::FromXYWH(8, 10, 4, 4);
+  EXPECT_THAT(use.getBBox(), BoxNear(useBox));
   const std::optional<Box2d> rendered = use.worldBounds();
   ASSERT_THAT(rendered, Ne(std::nullopt));
   const Box2d renderedOnCanvas = document.canvasFromDocumentTransform().transformBox(*rendered);
@@ -221,6 +222,23 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
   const std::optional<Transform2d> ctm = use.getCTM();
   ASSERT_THAT(ctm, Ne(std::nullopt));
   EXPECT_THAT(ctm->transformBox(useBox), BoxNear(renderedOnCanvas));
+}
+
+// Each scale is finite, but their product is not. Like elementFromWorld(), the matrix collapses to
+// zero scale instead of reporting infinities.
+TEST(SVGGraphicsElementTests, GetCTMOfOverflowingTransformsIsZeroScale) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
+      <g transform="scale(1e200)">
+        <rect id="overflowing" width="1" height="1" transform="scale(1e200)"/>
+      </g>
+    </svg>
+  )svg");
+  const SVGGraphicsElement overflowing = Graphics(document, "#overflowing");
+
+  EXPECT_THAT(overflowing.elementFromWorld(), TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+  EXPECT_THAT(overflowing.getCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
+  EXPECT_THAT(overflowing.getScreenCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
 }
 
 TEST(SVGGraphicsElementTests, GetCTMOfNestedSvgWithoutViewBoxUsesPosition) {
