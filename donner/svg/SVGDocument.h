@@ -962,7 +962,7 @@ struct SVGDocument::Settings {
 
   /// Optional override for the root `<svg>` user-agent stylesheet; empty uses the default SVG2
   /// user-agent stylesheet.
-  std::string_view userAgentStylesheet;
+  RcString userAgentStylesheet;
 };
 
 }  // namespace donner::svg
