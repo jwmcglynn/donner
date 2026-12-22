@@ -28,16 +28,16 @@ Everything in this document is the result of reading source at revision `b39a524
 dated specification text. No code was built and no test was run. A behavioral claim is a
 code-reading result until a test confirms it.
 
-The matrix has 4,140 rows in 17 ledgers:
+The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 1,782 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 1,784 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 344   | The code was read and matches; no test asserts it.                     |
 | `partial`             | 540   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 210   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 827   | Not implemented.                                                       |
-| `not-applicable`      | 359   | Outside what a script-free XML renderer must do, with a stated reason. |
+| `not-applicable`      | 358   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 45    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 33    | Donner implements something the CR or the dependent TR removed.        |
 
@@ -74,9 +74,10 @@ The findings that matter most:
   path, text with preserved line breaks and upright vertical text get no UAX #9 reordering.
 
 Core static rendering is otherwise in good shape. Path data, basic shapes, the `transform` attribute
-grammar, `viewBox` and `preserveAspectRatio`, fills, strokes, all sixteen blend modes, `clipPath`,
-`mask` elements, gradients, patterns, markers and every filter primitive are implemented on both
-renderers and run against the resvg suite, with the edge-case gaps listed per area below.
+grammar, `viewBox` and `preserveAspectRatio`, fills, strokes, all sixteen Level 1 blend modes plus
+Level 2 `plus-lighter`, `clipPath`, `mask` elements, gradients, patterns, markers and every filter
+primitive are implemented on both renderers and run against the resvg suite, with the edge-case gaps
+listed per area below.
 
 ## Goals
 
@@ -559,13 +560,13 @@ Per ledger:
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 55           | 6                     | 70        | 9           | 24        | 68               | 1                | 0        | 0                    | 6      | 97    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 128          | 15                    | 21        | 8           | 10        | 4                | 3                | 2        | 1                    | 1      | 37    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 142          | 5                     | 112       | 8           | 261       | 23               | 1                | 14       | 5                    | 71     | 305   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 374   | 119          | 137                   | 18        | 12          | 63        | 20               | 2                | 3        | 3                    | 9      | 81    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 120          | 137                   | 18        | 12          | 63        | 20               | 2                | 3        | 3                    | 9      | 81    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 114          | 14                    | 25        | 17          | 155       | 30               | 0                | 0        | 4                    | 13     | 180   |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 78           | 5                     | 17        | 17          | 33        | 50               | 0                | 0        | 3                    | 11     | 53    |
-| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 127          | 37                    | 18        | 16          | 102       | 45               | 5                | 1        | 1                    | 10     | 125   |
+| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 128          | 37                    | 18        | 16          | 102       | 44               | 5                | 1        | 1                    | 10     | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 112          | 29                    | 37        | 14          | 19        | 39               | 4                | 0        | 7                    | 9      | 54    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 57           | 5                     | 33        | 35          | 20        | 10               | 2                | 0        | 9                    | 7      | 72    |
-| **Total**                                                                     | 4,140 | 1,782        | 344                   | 540       | 210         | 827       | 359              | 45               | 33       | 35                   | 197    | 1,345 |
+| **Total**                                                                     | 4,141 | 1,784        | 344                   | 540       | 210         | 827       | 358              | 45               | 33       | 35                   | 197    | 1,345 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -1075,7 +1076,7 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 374 rows: 119 `conformant`, 137
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 120 `conformant`, 137
 `conformant-untested`, 18 `partial`, 12 `divergent`, 63 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 3 `legacy`.
 
@@ -1158,12 +1159,13 @@ specificity computation, `@import`, origins and `!important` are solid. 30 of th
 
 ### Color, compositing and the rendering model
 
-Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 127 `conformant`, 37
-`conformant-untested`, 18 `partial`, 16 `divergent`, 102 `missing`, 45 `not-applicable`, 5
+Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 128 `conformant`, 37
+`conformant-untested`, 18 `partial`, 16 `divergent`, 102 `missing`, 44 `not-applicable`, 5
 `spec-ambiguity`, 1 `legacy`.
 
-Hex, `rgb()`, `hsl()`, `lab()` and `lch()` parsing, `currentcolor`, all sixteen `mix-blend-mode`
-values and `isolation` (23 rows conformant), group opacity, the painter's order and stacking rules,
+Hex, `rgb()`, `hsl()`, `lab()` and `lch()` parsing, `currentcolor`, all sixteen Level 1
+`mix-blend-mode` values plus Level 2 `plus-lighter`, and `isolation` (24 rows conformant), group
+opacity, the painter's order and stacking rules,
 `display` and `visibility`, and PNG and JPEG decoding are solid on both renderers. 41 `missing` rows
 are CSS Color 5, a Working Draft, and 20 are system colors and related keywords.
 

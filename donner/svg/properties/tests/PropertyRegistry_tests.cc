@@ -1657,6 +1657,7 @@ TEST(PropertyRegistry, AdditionalKeywordProperties) {
         {"saturation", MixBlendMode::Saturation},
         {"color", MixBlendMode::Color},
         {"luminosity", MixBlendMode::Luminosity},
+        {"plus-lighter", MixBlendMode::PlusLighter},
     };
 
     for (const auto& [value, expected] : cases) {
