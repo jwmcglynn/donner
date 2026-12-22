@@ -1,10 +1,11 @@
 """Select the renderer configuration on each private browser or standalone test package."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
+load("//build_defs:wasm_execution.bzl", "WASM_EXECUTION_OPTIONS", "wasm_execution_options")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 
-def _geode_browser_test_transition_impl(_settings, _attr):
-    return {
+def _geode_browser_test_transition_impl(settings, _attr):
+    return wasm_execution_options(settings) | {
         "//donner/svg/renderer/wasm:enable_wasm": True,
         "//donner/svg/renderer:renderer_backend": "geode",
         "//donner/svg/renderer:text": True,
@@ -16,8 +17,8 @@ def _geode_browser_test_transition_impl(_settings, _attr):
 
 _geode_browser_test_transition = transition(
     implementation = _geode_browser_test_transition_impl,
-    inputs = [],
-    outputs = [
+    inputs = WASM_EXECUTION_OPTIONS,
+    outputs = WASM_EXECUTION_OPTIONS + [
         "//donner/svg/renderer/wasm:enable_wasm",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
