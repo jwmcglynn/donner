@@ -496,19 +496,31 @@ Vector2d ResolveIntrinsicImageExtent(EntityHandle entity, const SizedElementProp
   return Vector2d(specifiedWidth, resolvedHeight);
 }
 
-bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name) {
+bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name,
+                               css::Specificity maxSpecificity) {
+  const auto clearIfNotHigher = [maxSpecificity](Property<Lengthd>& property) {
+    if (!property.isSpecified() || property.specificity <= maxSpecificity) {
+      property.clear();
+    }
+  };
   if (name == "x") {
-    properties.x.clear();
+    clearIfNotHigher(properties.x);
   } else if (name == "y") {
-    properties.y.clear();
+    clearIfNotHigher(properties.y);
   } else if (name == "width") {
-    properties.width.clear();
+    clearIfNotHigher(properties.width);
   } else if (name == "height") {
-    properties.height.clear();
+    clearIfNotHigher(properties.height);
   } else {
     return false;
   }
   return true;
+}
+
+void DropCachedSizedElementLayout(EntityHandle handle) {
+  handle.remove<ComputedSizedElementComponent>();
+  handle.remove<ComputedShadowSizedElementComponent>();
+  handle.remove<ComputedViewBoxComponent>();
 }
 
 }  // namespace
@@ -518,18 +530,24 @@ ParseResult<bool> ParseSizedElementPresentationAttribute(
   const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(name);
   if (parseFn != nullptr) {
     SizedElementProperties& properties = handle.get_or_emplace<SizedElementComponent>().properties;
-    // Resetting an override-precedence geometry attribute (such as when `removeAttribute` clears
-    // `x`, `y`, `width`, or `height` from `<use>`) clears the property back to NotSet at default
-    // specificity so matching stylesheet rules can apply, matching a fresh parse without it.
+    // Resetting a sized-element attribute (such as when `removeAttribute` clears `x`, `y`,
+    // `width`, or `height`) clears the property back to NotSet unless a higher-specificity
+    // C++ setter override is active.
     if (params.explicitState == PropertyState::ExplicitInitial &&
-        params.specificity == css::Specificity::Override()) {
-      return ClearSizedElementProperty(properties, name);
+        (params.specificity == css::Specificity::FromABC(0, 0, 0) ||
+         params.specificity == css::Specificity::Override())) {
+      const bool cleared = ClearSizedElementProperty(properties, name, params.specificity);
+      if (cleared) {
+        DropCachedSizedElementLayout(handle);
+      }
+      return cleared;
     }
     auto maybeError = (*parseFn)(properties, params);
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
       // Property found and parsed successfully.
+      DropCachedSizedElementLayout(handle);
       return true;
     }
   }
