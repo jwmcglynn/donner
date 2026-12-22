@@ -17,6 +17,7 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/SpirvEmitter.h"
@@ -154,7 +155,7 @@ protected:
     ASSERT_THAT(commands, HasResult());
     auto serial = device_->submit(std::move(commands).result());
     ASSERT_THAT(serial, HasResult()) << "device error: " << device_->lastErrorForTest();
-    ASSERT_THAT(device_->waitForSerial(serial.result(), 5.0), IsTrue())
+    ASSERT_THAT(device_->waitForSerial(serial.result(), donner::tests::kHangGuardSeconds), IsTrue())
         << "device error: " << device_->lastErrorForTest();
   }
 

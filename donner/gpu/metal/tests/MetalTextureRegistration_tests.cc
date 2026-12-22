@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/metal/MetalDevice.h"
@@ -203,7 +204,8 @@ TEST_F(MetalTextureRegistrationTest, AConsumerReadWaitsOnTheDeviceForAGatedProdu
   EXPECT_THAT(producer_->isLost(), IsFalse());
 
   producer_->resumeSubmissionsForTest();
-  ASSERT_THAT(consumer_->waitForSerial(copied.result(), 5.0), IsTrue());
+  ASSERT_THAT(consumer_->waitForSerial(copied.result(), donner::tests::kHangGuardSeconds),
+              IsTrue());
   EXPECT_THAT(Texels(MapTexels(*consumer_, readback)), Each(Eq(kGreen)));
 }
 
@@ -305,7 +307,7 @@ TEST_F(MetalTextureRegistrationTest, AQueuedWriteRefusesRegistrationUntilItIsSub
       << "the read ran before the gated submission that carried the write";
 
   producer_->resumeSubmissionsForTest();
-  ASSERT_THAT(consumer_->waitForSerial(copied, 5.0), IsTrue());
+  ASSERT_THAT(consumer_->waitForSerial(copied, donner::tests::kHangGuardSeconds), IsTrue());
   EXPECT_THAT(Texels(MapTexels(*consumer_, readback)), Each(Eq(kBlue)));
 }
 
@@ -339,12 +341,8 @@ TEST_F(MetalTextureRegistrationTest, ADeclaredLossReleasesAConsumerWaitingOnTheD
   EXPECT_THAT(std::chrono::steady_clock::now() - waitStart, Lt(std::chrono::seconds(1)))
       << "a bounded wait on a lost root spent its budget";
 
-  const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (consumer->completedSerial() < copied &&
-         std::chrono::steady_clock::now() < releaseDeadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  EXPECT_THAT(consumer->completedSerial(), Ge(copied))
+  EXPECT_THAT(donner::tests::WaitUntil([&] { return consumer->completedSerial() >= copied; }),
+              IsTrue())
       << "the consumer's read is still waiting on the device after the loss";
 
   const auto teardownStart = std::chrono::steady_clock::now();

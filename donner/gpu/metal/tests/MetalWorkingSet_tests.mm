@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/metal/MetalDevice.h"
@@ -51,8 +52,9 @@ constexpr int kFrames = 8;
 /// the warm-up still counts it.
 constexpr uint64_t kResidueAllowanceBytes = kScratchTextureBytes / 2;
 /// How long Metal may take to release a completed frame's scratch. It usually releases it within
-/// about a millisecond; only a frame whose scratch is never released spends it all.
-constexpr std::chrono::seconds kReleaseDeadline{5};
+/// about a millisecond; only a frame whose scratch is never released spends it all, and the first
+/// such frame ends the case.
+constexpr std::chrono::seconds kReleaseDeadline = donner::tests::kHangGuard;
 
 constexpr double kMiB = 1024.0 * 1024.0;
 

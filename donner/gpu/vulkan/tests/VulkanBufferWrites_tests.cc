@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/ModuleInterface.h"
@@ -193,7 +194,8 @@ TEST_F(VulkanBufferWritesTests, InFlightWriteQueuesCopiedBytesBeforeNextSubmissi
   const uint64_t secondSerial = submitRead(input_);
   ASSERT_GT(secondSerial, firstSerial);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(secondSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(secondSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   expectPixel({0, 0, 255, 255});
   readback_ = std::move(firstReadback);
   expectPixel({255, 0, 0, 255});
@@ -210,13 +212,15 @@ TEST_F(VulkanBufferWritesTests, WritesAfterUploadOnlySubmissionStayOrdered) {
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kBlue)), IsOk());
   const uint64_t uploadSerial = submitEmpty();
   ASSERT_EQ(readerGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(readerSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(readerSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   ASSERT_LT(device_->completedSerial(), uploadSerial);
 
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kRed)), IsOk());
   const uint64_t nextReaderSerial = submitRead(input_);
   ASSERT_EQ(uploadGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   expectPixel({255, 0, 0, 255});
 }
 
@@ -231,12 +235,14 @@ TEST_F(VulkanBufferWritesTests, ReadbackWaitsForUploadOnlySubmission) {
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kBlue)), IsOk());
   const uint64_t uploadSerial = submitEmpty();
   ASSERT_EQ(readerGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(readerSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(readerSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   ASSERT_LT(device_->completedSerial(), uploadSerial);
 
   EXPECT_THAT(device_->readBackBuffer(input_), IsGpuError(GpuErrorType::InvalidState));
   ASSERT_EQ(uploadGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(uploadSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(uploadSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   const auto bytes = device_->readBackBuffer(input_);
   ASSERT_THAT(bytes, HasResult());
   EXPECT_THAT(bytes.result(), testing::ElementsAreArray(AsBytes(kBlue)));
@@ -252,7 +258,7 @@ TEST_F(VulkanBufferWritesTests, RetiringBufferDiscardsUnsentWrites) {
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingWrites, 0u);
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingBytes, 0u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   device_->poll();
   ASSERT_GT(submitEmpty(), serial);
   expectPixel({255, 0, 0, 255});
@@ -269,7 +275,8 @@ TEST_F(VulkanBufferWritesTests, UploadOnlyDestinationSurvivesSlotRecycling) {
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kBlue)), IsOk());
   const uint64_t uploadSerial = submitEmpty();
   ASSERT_EQ(readerGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(readerSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(readerSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   ASSERT_LT(device_->completedSerial(), uploadSerial);
 
   const uint32_t oldSlot = input_.slotIndex();
@@ -281,7 +288,8 @@ TEST_F(VulkanBufferWritesTests, UploadOnlyDestinationSurvivesSlotRecycling) {
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kRed)), IsOk());
   const uint64_t nextReaderSerial = submitRead(input_);
   ASSERT_EQ(uploadGate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   EXPECT_EQ(device_->bufferWriteStatsForTest().retainedDestinations, 0u);
   expectPixel({255, 0, 0, 255});
 }
@@ -304,7 +312,7 @@ TEST_F(VulkanBufferWritesTests, OverlappingWritesPreserveOrderWhenBudgetRefusesA
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingBytes, 0u);
   EXPECT_EQ(device_->bufferWriteStatsForTest().inFlightBytes, 24u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   EXPECT_EQ(device_->bufferWriteStatsForTest().inFlightBytes, 0u);
   expectPixel({255, 255, 255, 255});
 }
@@ -327,7 +335,7 @@ TEST_F(VulkanBufferWritesTests, IdenticalRangeReplacementMovesAfterOverlappingWr
   EXPECT_EQ(device_->bufferWriteStatsForTest().stagingAllocations, 1u);
   EXPECT_EQ(device_->bufferWriteStatsForTest().submittedBatches, 1u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   expectPixel({0, 255, 0, 255});
 }
 
@@ -344,7 +352,7 @@ TEST_F(VulkanBufferWritesTests, PendingAndInFlightWritesShareOneBudget) {
               IsGpuError(GpuErrorType::LimitExceeded));
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingWrites, 0u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   EXPECT_EQ(device_->bufferWriteStatsForTest().inFlightBytes, 0u);
   ASSERT_THAT(device_->writeBuffer(input_, 0, AsBytes(kRed)), IsOk());
 }
@@ -371,7 +379,8 @@ TEST_F(VulkanBufferWritesTests, FailedSubmissionPreservesPendingWritesAndSerial)
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingWrites, 0u);
   EXPECT_EQ(device_->bufferWriteStatsForTest().stagingAllocations, 2u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(nextReaderSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   expectPixel({0, 0, 255, 255});
 }
 
@@ -444,19 +453,21 @@ TEST_F(VulkanBufferWritesTests, UnalignedWriteTimesOutWithoutDiscardingPendingWr
   EXPECT_THAT(device_->writeBuffer(input_, 3, zero), IsGpuError(GpuErrorType::InvalidState));
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingWrites, 1u);
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(readerSerial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(readerSerial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   expectPixel({255, 0, 0, 255});
 
   ASSERT_THAT(device_->writeBuffer(input_, 3, zero), IsOk());
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingWrites, 0u);
   EXPECT_EQ(device_->bufferWriteStatsForTest().pendingBytes, 0u);
   const uint64_t serial = submitRead(input_);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   expectPixel({0, 0, 255, 255});
 }
 
 TEST_F(VulkanBufferWritesTests, FreshAndCompletedBuffersDoNotWaitForUnrelatedWork) {
-  ASSERT_THAT(device_->waitForSerial(submitRead(input_), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(submitRead(input_), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   const Buffer other = GetResultOrFail(
       device_->createBuffer({"other", sizeof(kRed), BufferUsage::Uniform | BufferUsage::CopyDst}));
   ASSERT_THAT(device_->writeBuffer(other, 0, AsBytes(kRed)), IsOk());
@@ -471,7 +482,7 @@ TEST_F(VulkanBufferWritesTests, FreshAndCompletedBuffersDoNotWaitForUnrelatedWor
   EXPECT_THAT(device_->writeBuffer(fresh, 0, AsBytes(kBlue)), IsOk());
   EXPECT_THAT(device_->writeBuffer(other, 0, {}), IsOk());
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   expectPixel({255, 0, 0, 255});
 }
 
@@ -486,12 +497,13 @@ TEST_F(VulkanBufferWritesTests, InFlightReadbackFailsUntilItsCopyCompletes) {
   const auto read = device_->readBackBuffer(readback_);
   EXPECT_THAT(read, IsGpuError(GpuErrorType::InvalidState));
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   expectPixel({255, 0, 0, 255});
 }
 
 TEST_F(VulkanBufferWritesTests, IdleReadbacksDoNotWaitForUnrelatedWork) {
-  ASSERT_THAT(device_->waitForSerial(submitRead(input_), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(submitRead(input_), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   const Buffer completed = std::move(readback_);
   const auto expected = device_->readBackBuffer(completed);
   ASSERT_THAT(expected, HasResult());
@@ -514,11 +526,12 @@ TEST_F(VulkanBufferWritesTests, IdleReadbacksDoNotWaitForUnrelatedWork) {
   EXPECT_THAT(freshRead.result(), testing::ElementsAreArray(AsBytes(kRed)));
   EXPECT_THAT(device_->readBackBuffer(Buffer{}), IsGpuError(GpuErrorType::InvalidHandle));
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
 }
 
 TEST_F(VulkanBufferWritesTests, CompletedWritesReportHostCopyCost) {
-  ASSERT_THAT(device_->waitForSerial(submitRead(input_), 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(submitRead(input_), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   constexpr uint32_t kWrites = 20'000;
   for (uint32_t sample = 0; sample < 7; ++sample) {
     Status status = OkStatus();
@@ -560,7 +573,7 @@ TEST_F(VulkanBufferWritesTests, DeviceUsedFromAnotherThreadInTurnIsAllowed) {
   uint64_t second = 0;
   std::thread([&] { second = submitEmpty(); }).join();
   ASSERT_GT(second, first);
-  EXPECT_TRUE(device_->waitForSerial(second, 5.0));
+  EXPECT_TRUE(device_->waitForSerial(second, donner::tests::kHangGuardSeconds));
 }
 
 }  // namespace

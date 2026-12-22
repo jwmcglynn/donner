@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "donner/base/Transform.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/metal/MetalDevice.h"
 #include "donner/gpu/metal/tests/MetalDeviceGate.h"
@@ -588,7 +589,8 @@ TEST_F(MetalSolidFillTest, ASpanAtTheSubmissionBoundDoesNotBlockOnItsOwnCommandB
   ASSERT_THAT(serial, HasResult());
   EXPECT_THAT(serial.result(), testing::Eq(before + 1))
       << Device::kMaxCommandBuffersPerSubmission << " command buffers must consume one serial";
-  EXPECT_THAT(device_->waitForSerial(serial.result(), 10.0), testing::IsTrue())
+  EXPECT_THAT(device_->waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue())
       << "submission " << serial.result() << " did not complete";
   EXPECT_THAT(device_->lastErrorForTest(), testing::IsEmpty());
 }

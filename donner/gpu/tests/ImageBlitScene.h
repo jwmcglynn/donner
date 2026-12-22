@@ -15,6 +15,7 @@
 
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/programs/ImageBlit.h"
@@ -546,7 +547,8 @@ void CheckImageBlit(DeviceType& device, const shader::CompiledShaderView& shader
   ASSERT_THAT(commands, HasResult());
   auto serial = device.submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device.waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device.waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   const auto bytes = readbackBuffer(readback.result());
   ASSERT_THAT(bytes, HasResult());
   ASSERT_THAT(bytes.result(), testing::SizeIs(testing::Ge(kRowBytes * scenario.height())));

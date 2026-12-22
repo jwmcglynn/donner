@@ -1193,11 +1193,12 @@ public:
   /**
    * Test seam: bounds how long \ref donner::editor::gui::EditorWindow::endFrameAndReadPixels
    * "endFrameAndReadPixels" waits for its readback map while the device makes no progress, in
-   * place of the editor's readback bound, so a case can reach the bound without spending it. A map
-   * whose work stops progressing for the bound declares the framebuffer device lost either way.
+   * place of the editor's readback bound, so a case can reach the bound without spending it, or
+   * outlast a slow test host. A map whose work stops progressing for the bound declares the
+   * framebuffer device lost either way.
    *
-   * @param budget Longest the map may wait without progress. Clamped to the editor's bound; zero
-   *   or less restores it.
+   * @param budget Longest the map may wait without progress; zero or less restores the editor's
+   *   bound.
    */
   void setFramebufferReadbackBudgetForTesting(std::chrono::milliseconds budget);
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(DONNER_EDITOR_WGPU)
@@ -51,12 +53,15 @@
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
+#include "donner/editor/tests/TestEditorWindow.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/Handles.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #if defined(__linux__)
 #include "donner/gpu/vulkan/VulkanDevice.h"
+#include "donner/gpu/vulkan/VulkanLoader.h"
 #endif
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
@@ -67,6 +72,7 @@
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeGpuWait.h"
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #endif
@@ -77,6 +83,7 @@ namespace {
 #if defined(DONNER_EDITOR_WGPU)
 using svg::test::Near;
 using svg::test::Rgba;
+using tests::TestEditorWindow;
 
 std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
   const std::size_t offset =
@@ -446,16 +453,8 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
   };
   renderWorker.requestRender(request);
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  std::optional<RenderResult> result;
-  while (std::chrono::steady_clock::now() < deadline) {
-    result = renderWorker.pollResult();
-    if (result.has_value()) {
-      break;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-
+  std::optional<RenderResult> result =
+      tests::PollForResult([&] { return renderWorker.pollResult(); });
   EXPECT_TRUE(result.has_value());
   if (!result.has_value() || !result->compositedPreview.has_value()) {
     return std::nullopt;
@@ -465,15 +464,7 @@ std::optional<RenderResult::CompositedPreview> RenderCompositedPreview(
 }
 
 std::optional<RenderResult> WaitForRenderResult(RenderWorker& renderWorker) {
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < deadline) {
-    std::optional<RenderResult> result = renderWorker.pollResult();
-    if (result.has_value()) {
-      return result;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  return std::nullopt;
+  return tests::PollForResult([&] { return renderWorker.pollResult(); });
 }
 
 std::optional<RenderResult> RenderSelectedPromotedPreview(
@@ -615,7 +606,7 @@ class EditorWindowEmulatedScaleTest : public testing::TestWithParam<double> {};
 // depend on the machine it runs on.
 TEST_P(EditorWindowEmulatedScaleTest, OffscreenScaleWinsOverHostDisplay) {
   const double scale = GetParam();
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Emulated content scale",
       .initialWidth = 320,
       .initialHeight = 200,
@@ -646,7 +637,7 @@ INSTANTIATE_TEST_SUITE_P(Scales, EditorWindowEmulatedScaleTest, testing::Values(
 class EditorShellUiFontTest : public testing::TestWithParam<double> {};
 
 TEST_P(EditorShellUiFontTest, DefaultUiFontKeepsItsLogicalSizeAfterRendererStartup) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Editor font scale regression",
       .initialWidth = 960,
       .initialHeight = 640,
@@ -1540,7 +1531,7 @@ TEST(EditorWindowTest, WasmDiagnosticReadbackCompletionAlwaysRechecksPendingRequ
 
 #if defined(DONNER_EDITOR_WGPU)
 TEST(EditorWindowTest, WgpuReuploadsPrebuiltFontAtlasWhenRuntimeTextureIsMissing) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Prebuilt Font Atlas Test",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1564,7 +1555,7 @@ TEST(EditorWindowTest, WgpuReuploadsPrebuiltFontAtlasWhenRuntimeTextureIsMissing
 
 #if defined(__linux__)
 TEST(EditorWindowTest, WgpuOffscreenTargetSupportsHeadlessReadback) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Headless WGPU Readback Test",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1585,6 +1576,165 @@ TEST(EditorWindowTest, WgpuOffscreenTargetSupportsHeadlessReadback) {
   EXPECT_TRUE(window.usingOffscreenRenderTarget());
 }
 
+/// Options of a small offscreen window whose frames read back.
+EditorWindowOptions StalledReadbackWindowOptions() {
+  return EditorWindowOptions{
+      .title = "Stalled readback",
+      .initialWidth = 64,
+      .initialHeight = 48,
+      .visible = false,
+      .offscreen = true,
+      .clearColor = {0.0f, 0.0f, 1.0f, 1.0f},
+      .enableFramebufferReadback = true,
+  };
+}
+
+/// Makes the Vulkan device behind a window report no completed work until \ref release, as when its
+/// queue is waiting for the GPU. The device's own calls are answered here instead of holding the
+/// queue, because the editor's device does not enable the timeline semaphores `NativeQueueGate`
+/// needs, and Vulkan forbids setting an event that submitted work already waits on.
+///
+/// Create and destroy it on the thread that uses the window. One can exist at a time.
+class HiddenCompletions {
+public:
+  explicit HiddenCompletions(const EditorWindow& window)
+      // The table belongs to the device's loader, which holds it as a mutable member.
+      : api_(const_cast<gpu::vulkan::VulkanApi&>(
+            *static_cast<gpu::vulkan::VulkanDevice&>(
+                 window.geodeFramebufferDevice()->runtimeDevice())
+                 .nativeContextForTest()
+                 .api)) {
+    waitForFences_ = std::exchange(api_.vkWaitForFences, &WaitForFences);
+    getFenceStatus_ = std::exchange(api_.vkGetFenceStatus, &GetFenceStatus);
+    getEventStatus_ = std::exchange(api_.vkGetEventStatus, &GetEventStatus);
+    waitedOn_ = false;
+    hidden_ = true;
+  }
+
+  HiddenCompletions(const HiddenCompletions&) = delete;
+  HiddenCompletions& operator=(const HiddenCompletions&) = delete;
+
+  ~HiddenCompletions() {
+    release();
+    api_.vkWaitForFences = waitForFences_;
+    api_.vkGetFenceStatus = getFenceStatus_;
+    api_.vkGetEventStatus = getEventStatus_;
+  }
+
+  /// Reports completions again. Callable from any thread.
+  void release() {
+    hidden_ = false;
+    waitedOn_ = true;
+    waitedOn_.notify_all();
+  }
+
+  /// Reports completions again \p delay after the device first waits for a hidden one, however long
+  /// the host takes to get there, or returns once \ref release is called before that.
+  /// @param delay Time to keep the first wait blocked.
+  void releaseAfterFirstWait(std::chrono::milliseconds delay) {
+    waitedOn_.wait(false);
+    if (hidden_) {
+      std::this_thread::sleep_for(delay);
+      release();
+    }
+  }
+
+private:
+  static VKAPI_ATTR VkResult VKAPI_CALL WaitForFences(VkDevice device, uint32_t count,
+                                                      const VkFence* fences, VkBool32 waitAll,
+                                                      uint64_t timeoutNs) {
+    constexpr uint64_t kStepNs = 1'000'000;
+    while (hidden_) {
+      waitedOn_ = true;
+      waitedOn_.notify_all();
+      if (timeoutNs == 0) {
+        return VK_TIMEOUT;
+      }
+      const uint64_t stepNs = std::min(timeoutNs, kStepNs);
+      std::this_thread::sleep_for(std::chrono::nanoseconds(stepNs));
+      timeoutNs -= stepNs;
+    }
+    return waitForFences_(device, count, fences, waitAll, timeoutNs);
+  }
+  static VKAPI_ATTR VkResult VKAPI_CALL GetFenceStatus(VkDevice device, VkFence fence) {
+    return hidden_ ? VK_NOT_READY : getFenceStatus_(device, fence);
+  }
+  static VKAPI_ATTR VkResult VKAPI_CALL GetEventStatus(VkDevice device, VkEvent event) {
+    return hidden_ ? VK_EVENT_RESET : getEventStatus_(device, event);
+  }
+
+  static inline std::atomic<bool> hidden_ = false;
+  static inline std::atomic<bool> waitedOn_ = false;
+  static inline PFN_vkWaitForFences waitForFences_ = nullptr;
+  static inline PFN_vkGetFenceStatus getFenceStatus_ = nullptr;
+  static inline PFN_vkGetEventStatus getEventStatus_ = nullptr;
+
+  gpu::vulkan::VulkanApi& api_;
+};
+
+// INVARIANT: An editor window gives up on a GPU that makes no progress for the production bound.
+// Test windows wait longer, and only because they ask to: this window is left as it was created.
+// The frame is timed from before it submits anything, so it cannot measure short, and the upper
+// check only has to tell the production bound from the 30 seconds a test window waits.
+TEST(EditorWindowTest, FramebufferReadbackWaitsTheProductionBoundUnlessATestChangesIt) {
+  static_assert(geode::kDefaultGpuWaitTimeout == std::chrono::seconds(5));
+  EditorWindow window(StalledReadbackWindowOptions());
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+
+  HiddenCompletions stall(window);
+  const auto frameStart = std::chrono::steady_clock::now();
+  window.beginFrame();
+  const svg::RendererBitmap stalled = window.endFrameAndReadPixels();
+  const auto frameTime = std::chrono::steady_clock::now() - frameStart;
+  stall.release();
+
+  EXPECT_THAT(stalled.empty(), testing::IsTrue());
+  const auto lost = window.geodeFramebufferDevice()->lostState();
+  EXPECT_THAT(lost->timedOutSite.load(), testing::Eq(geode::GpuWaitSite::ReadbackMap));
+  EXPECT_THAT(frameTime, testing::Ge(geode::kDefaultGpuWaitTimeout));
+  EXPECT_THAT(std::chrono::milliseconds(lost->timedOutElapsedMs.load()),
+              testing::Lt(tests::kHangGuard));
+}
+
+// INVARIANT: A window given longer test bounds outlasts a stall longer than the production bound,
+// as happens on a host whose GPU is shared with many other tests, and still reads the frame back.
+// The bounds are set here because the ones a test window derives shrink as the run nears its
+// timeout.
+TEST(EditorWindowTest, LongerTestBoundsOutlastAStallLongerThanTheProductionBound) {
+  EditorWindow window(StalledReadbackWindowOptions());
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  window.geodeFramebufferDevice()->setDefaultQueueIdleStallBoundForTesting(tests::kHangGuard);
+  window.setFramebufferReadbackBudgetForTesting(tests::kHangGuard);
+
+  HiddenCompletions stall(window);
+  std::thread releaser([&] {
+    stall.releaseAfterFirstWait(geode::kDefaultGpuWaitTimeout + std::chrono::seconds(1));
+  });
+  window.beginFrame();
+  const svg::RendererBitmap frame = window.endFrameAndReadPixels();
+  stall.release();
+  releaser.join();
+
+  EXPECT_THAT(window.geodeFramebufferDevice()->isDeviceLost(), testing::IsFalse());
+  ASSERT_THAT(frame.empty(), testing::IsFalse());
+  EXPECT_THAT(PixelAt(frame, 8, 8),
+              Rgba(testing::Le(3), testing::Le(3), Near(255, 3), testing::Eq(255)));
+}
+
+// INVARIANT: A test window gives its devices the bound for tests, which shrinks as the run nears
+// its timeout, so it is compared with the bound just before and just after the window is made.
+TEST(EditorWindowTest, ATestWindowGivesItsDevicesTheBoundForTests) {
+  const std::chrono::milliseconds before = geode::TestFrameStallBound();
+  TestEditorWindow window(StalledReadbackWindowOptions());
+  const std::chrono::milliseconds after = geode::TestFrameStallBound();
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  for (const auto& device : {window.geodeDevice(), window.geodeFramebufferDevice()}) {
+    ASSERT_THAT(device, testing::NotNull());
+    EXPECT_THAT(device->defaultQueueIdleStallBound(),
+                testing::AllOf(testing::Ge(after), testing::Le(before)));
+  }
+}
+
 TEST(EditorWindowTest, OffscreenWindowDoesNotPinLaterWindowToNullPlatform) {
   if (std::getenv("DISPLAY") == nullptr && std::getenv("WAYLAND_DISPLAY") == nullptr) {
     GTEST_SKIP() << "A display is needed to distinguish a window surface from the null platform";
@@ -1592,7 +1742,7 @@ TEST(EditorWindowTest, OffscreenWindowDoesNotPinLaterWindowToNullPlatform) {
 
   glfwInitHint(GLFW_PLATFORM, GLFW_ANY_PLATFORM);
   {
-    EditorWindow before(EditorWindowOptions{
+    TestEditorWindow before(EditorWindowOptions{
         .title = "Display Window Before Offscreen",
         .initialWidth = 64,
         .initialHeight = 48,
@@ -1604,7 +1754,7 @@ TEST(EditorWindowTest, OffscreenWindowDoesNotPinLaterWindowToNullPlatform) {
   }
 
   {
-    EditorWindow offscreen(EditorWindowOptions{
+    TestEditorWindow offscreen(EditorWindowOptions{
         .title = "Offscreen Window Between Display Windows",
         .initialWidth = 64,
         .initialHeight = 48,
@@ -1615,7 +1765,7 @@ TEST(EditorWindowTest, OffscreenWindowDoesNotPinLaterWindowToNullPlatform) {
     EXPECT_THAT(glfwGetPlatform(), testing::Eq(GLFW_PLATFORM_NULL));
   }
 
-  EditorWindow after(EditorWindowOptions{
+  TestEditorWindow after(EditorWindowOptions{
       .title = "Display Window After Offscreen",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1646,10 +1796,10 @@ TEST(EditorWindowTest, NativeVulkanWindowsRetainGlfwUntilTheLastWindowCloses) {
     FAIL() << "the companion GLFW window could not open";
   }
   {
-    EditorWindow editor(EditorWindowOptions{.title = "Vulkan Editor Window",
-                                            .initialWidth = 64,
-                                            .initialHeight = 48,
-                                            .visible = false});
+    TestEditorWindow editor(EditorWindowOptions{.title = "Vulkan Editor Window",
+                                                .initialWidth = 64,
+                                                .initialHeight = 48,
+                                                .visible = false});
     EXPECT_TRUE(editor.valid());
     if (editor.valid()) {
       editor.beginFrame();
@@ -1678,7 +1828,7 @@ TEST(EditorWindowTest, LostNativeVulkanSurfaceStopsLaterFrameRetries) {
   if (selected.result() != geode::GpuBackendKind::NativeVulkan) {
     GTEST_SKIP() << "This run did not select native Vulkan";
   }
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Lost Vulkan Editor Surface",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1724,7 +1874,7 @@ TEST(EditorWindowTest, NativeVulkanDefaultWindowPresentsAndResizes) {
   ASSERT_THAT(selected, gpu::HasResult());
   ASSERT_THAT(selected.result(), testing::Eq(geode::GpuBackendKind::NativeVulkan));
 
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Default Native Vulkan Window",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1769,7 +1919,7 @@ TEST(EditorWindowDeathTest, UnprovenNativeRetirementQuarantinesTheWindowAndGlfwC
   // Coverage instrumentation may start threads before any test runs; re-exec the death-test child.
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   ASSERT_EXIT(([&] {
-                auto window = std::make_unique<EditorWindow>(EditorWindowOptions{
+                auto window = std::make_unique<TestEditorWindow>(EditorWindowOptions{
                     .title = "Retained Vulkan Window",
                     .initialWidth = 64,
                     .initialHeight = 48,
@@ -1781,7 +1931,7 @@ TEST(EditorWindowDeathTest, UnprovenNativeRetirementQuarantinesTheWindowAndGlfwC
                 native.forceSurfaceRetirementUnprovenForTest();
                 window.reset();
                 EXPECT_NE(glfwGetPlatform(), GLFW_PLATFORM_NULL);
-                EditorWindow incompatible(EditorWindowOptions{
+                TestEditorWindow incompatible(EditorWindowOptions{
                     .title = "Null Platform After Quarantine",
                     .initialWidth = 32,
                     .initialHeight = 32,
@@ -1796,7 +1946,7 @@ TEST(EditorWindowDeathTest, UnprovenNativeRetirementQuarantinesTheWindowAndGlfwC
 #endif
 
 TEST(EditorWindowTest, NumericDragFieldsSupportSimpleClickToEdit) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Numeric Click To Edit Test",
       .initialWidth = 64,
       .initialHeight = 64,
@@ -1820,7 +1970,7 @@ TEST_P(EditorWindowBackendTest, OpensOnTheBackendTheProcessSelected) {
   ASSERT_THAT(selected, gpu::HasResult());
   SCOPED_TRACE(testing::Message() << "selected backend: " << selected.result());
 
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Selected Backend Window Test",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -1880,7 +2030,7 @@ TEST(EditorWindowTest, NativeMetalWindowSurfacePresentsUiAtRetinaScale) {
 
   // Emulate Retina rather than inherit the main display's scale, so the backing-scale path is
   // covered on a 1x display too. macOS keeps the native Metal surface for an offscreen window.
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Native Metal Retina UI Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -2034,7 +2184,7 @@ protected:
 /// the new extent. Where its frames read back, the frame reads back at that extent, including the
 /// texels the old extent did not cover.
 TEST_P(EditorWindowLifecycleTest, AResizedWindowDrawsAtItsNewExtent) {
-  EditorWindow window(options());
+  TestEditorWindow window(options());
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_NO_FATAL_FAILURE(expectOnTheRequestedArm(window));
   const bool readsBack = framesReadBack(window);
@@ -2076,7 +2226,7 @@ TEST_P(EditorWindowLifecycleTest, AResizedWindowDrawsAtItsNewExtent) {
 /// frame after it spends the readback bound. The loss reaches the window through the condition
 /// its framebuffer context shares with the runtime device on either backend.
 TEST_P(EditorWindowLifecycleTest, FramesAfterADeclaredLossReadBackNothingWithinTheBound) {
-  EditorWindow window(options());
+  TestEditorWindow window(options());
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_NO_FATAL_FAILURE(expectOnTheRequestedArm(window));
   const bool readsBack = framesReadBack(window);
@@ -2122,7 +2272,7 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST(EditorWindowTest, WgpuFramebufferGeodeDeviceSharingMatchesThreadingModel) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Shared WGPU Geode Device Test",
       .initialWidth = 64,
       .initialHeight = 64,
@@ -2164,7 +2314,7 @@ TEST(EditorWindowTest, WgpuFramebufferGeodeDeviceSharingMatchesThreadingModel) {
 }
 
 TEST(EditorWindowTest, IdleGpuTickDrainsUiContextMailboxWithoutRendering) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Idle GPU retirement", .initialWidth = 64, .initialHeight = 64, .visible = false});
   if (!window.valid() || window.geodeDevice() == nullptr ||
       window.geodeFramebufferDevice() == nullptr) {
@@ -2192,7 +2342,7 @@ TEST(EditorWindowTest, WgpuPhysicalDeviceOutlivesWindowWhenContextIsRetained) {
   std::shared_ptr<geode::GeodeDevice> retainedContext;
   std::weak_ptr<geode::GeodePhysicalDeviceOwner> physicalOwner;
   {
-    EditorWindow window(EditorWindowOptions{
+    TestEditorWindow window(EditorWindowOptions{
         .title = "Retained WGPU Context Test",
         .initialWidth = 64,
         .initialHeight = 64,
@@ -2219,7 +2369,7 @@ TEST(EditorWindowTest, WgpuPhysicalDeviceOutlivesWindowWhenContextIsRetained) {
 #endif
 
 TEST(EditorWindowTest, WgpuCheckerboardRejectsAStaleFramebufferExtent) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Stale WGPU Framebuffer Extent Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -2263,7 +2413,7 @@ TEST(EditorWindowTest, WgpuCheckerboardRejectsAStaleFramebufferExtent) {
 }
 
 TEST(EditorWindowTest, WgpuDirectRenderCallbackDrawsBelowImGuiChrome) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Direct WGPU Framebuffer Append Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -2322,7 +2472,7 @@ TEST(EditorWindowTest, WgpuDirectRenderCallbackDrawsBelowImGuiChrome) {
 }
 
 TEST(EditorWindowTest, WgpuUnderlayDirectRenderCallbackDrawsBelowImGui) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Direct WGPU Framebuffer Underlay Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -2381,7 +2531,7 @@ TEST(EditorWindowTest, WgpuUnderlayDirectRenderCallbackDrawsBelowImGui) {
 }
 
 TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Filled Promoted Layer WGPU Presentation Test",
       .initialWidth = 160,
       .initialHeight = 160,
@@ -2473,7 +2623,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPromotedLayerAfterStyleMutation) {
 }
 
 TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutation) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Pen-Created Filled Promoted Layer WGPU Presentation Test",
       .initialWidth = 160,
       .initialHeight = 160,
@@ -2577,7 +2727,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledPenCreatedPromotedLayerAfterStyleMutati
 }
 
 TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Splash Pen Fill WGPU Presentation Test",
       .initialWidth = 220,
       .initialHeight = 180,
@@ -2683,7 +2833,7 @@ TEST(EditorWindowTest, WgpuPresentsFilledSplashPenLayerAfterStyleMutation) {
 }
 
 TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Pen Fill Replay Viewport Layer Texture Test",
       .initialWidth = 220,
       .initialHeight = 180,
@@ -2792,7 +2942,7 @@ TEST(EditorWindowTest, WgpuPenFillReplayViewportPublishesFilledLayerTile) {
 }
 
 TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Pen Fill Live Source Sync Layer Texture Test",
       .initialWidth = 220,
       .initialHeight = 180,
@@ -2918,7 +3068,7 @@ TEST(EditorWindowTest, WgpuPenFillLiveSourceSyncPublishesFilledLayerTile) {
 }
 
 TEST(EditorWindowTest, WgpuPresentsGeodePremultipliedTextureWithoutDarkening) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Premultiplied WGPU Presentation Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -2975,7 +3125,7 @@ svg::compositor::CompositorController::CompositeTileSnapshot CpuDebugThumbnail()
 }
 
 TEST(EditorWindowTest, CompositorDebugPanelUploadsCpuThumbnailThroughRuntime) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor CPU Thumbnail Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3009,7 +3159,7 @@ TEST(EditorWindowTest, CompositorDebugPanelUploadsCpuThumbnailThroughRuntime) {
 }
 
 TEST(EditorWindowTest, CompositorDebugPanelReusesUnchangedCpuThumbnail) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor CPU Thumbnail Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3040,7 +3190,7 @@ TEST(EditorWindowTest, CompositorDebugPanelReusesUnchangedCpuThumbnail) {
 }
 
 TEST(EditorWindowTest, CompositorDebugPanelFailedReplacementKeepsPreviousPreview) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor CPU Thumbnail Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3085,7 +3235,7 @@ TEST(EditorWindowTest, CompositorDebugPanelFailedReplacementKeepsPreviousPreview
 // A thumbnail whose extent has no area cannot be presented at all, so the panel drops whatever it
 // published for that tile rather than leaving the previous preview on screen indefinitely.
 TEST(EditorWindowTest, CompositorDebugPanelDegenerateThumbnailExtentDropsThePreview) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor CPU Thumbnail Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3126,7 +3276,7 @@ TEST(EditorWindowTest, CompositorDebugPanelDegenerateThumbnailExtentDropsThePrev
 }
 
 TEST(EditorWindowTest, CompositorDebugPanelRetiresReplacedUploadAfterPresentationWindow) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor CPU Thumbnail Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3161,7 +3311,7 @@ TEST(EditorWindowTest, CompositorDebugPanelRetiresReplacedUploadAfterPresentatio
 }
 
 TEST(EditorWindowTest, CompositorDebugPanelReusesAnUnchangedSnapshotRegistration) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Compositor Debug Panel Registration Reuse Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3229,7 +3379,7 @@ TEST(EditorWindowTest, CompositorDebugPanelReusesAnUnchangedSnapshotRegistration
 }
 
 TEST(EditorWindowTest, WgpuPresentsUploadedStraightAlphaBitmapWithStraightBlend) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Straight Alpha WGPU Bitmap Upload Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3283,7 +3433,7 @@ TEST(EditorWindowTest, WgpuPresentsUploadedStraightAlphaBitmapWithStraightBlend)
 }
 
 TEST(EditorWindowTest, WgpuLayerThumbnailUploadHonorsPayloadUv) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Layer Thumbnail WGPU UV Test",
       .initialWidth = 96,
       .initialHeight = 96,
@@ -3343,7 +3493,7 @@ TEST(EditorWindowTest, WgpuLayerThumbnailUploadHonorsPayloadUv) {
 }
 
 TEST(EditorWindowTest, WgpuLayersPanelPresentsBackgroundStickerThumbnailLikeGolden) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Layers Panel Thumbnail Presentation Test",
       .initialWidth = 500,
       .initialHeight = 260,
@@ -3471,7 +3621,7 @@ TEST(EditorWindowTest, WgpuLayersPanelPresentsBackgroundStickerThumbnailLikeGold
 }
 
 TEST(EditorWindowTest, WgpuPremultipliedTextureSurvivesOnePresentationOwnerRetiring) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Shared Premultiplied WGPU Texture Ownership Test",
       .initialWidth = 128,
       .initialHeight = 96,
@@ -3539,7 +3689,7 @@ TEST(EditorWindowTest, WgpuPremultipliedTextureSurvivesOnePresentationOwnerRetir
 }
 
 TEST(EditorWindowTest, WgpuPresentsZoomedBlurredPremultipliedTextureWithoutDarkening) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Zoomed Premultiplied WGPU Presentation Test",
       .initialWidth = 368,
       .initialHeight = 232,
@@ -3587,7 +3737,7 @@ TEST(EditorWindowTest, WgpuPresentsZoomedBlurredPremultipliedTextureWithoutDarke
 }
 
 TEST(EditorWindowTest, WgpuPresentsZoomedCompositedBlurredLayerWithoutDarkening) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Zoomed Composited Premultiplied WGPU Presentation Test",
       .initialWidth = 592,
       .initialHeight = 368,
@@ -3641,7 +3791,7 @@ TEST(EditorWindowTest, WgpuPresentsZoomedDonnerSplashFilteredLayerWithoutDarkeni
       donner::tests::ReadRequiredRunfile("donner_splash.svg");
   DONNER_REQUIRE_RUNFILE(splashFile);
 
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Zoomed Donner Splash Premultiplied WGPU Presentation Test",
       .initialWidth = 760,
       .initialHeight = 300,
@@ -3958,10 +4108,10 @@ TEST(EditorWindowPolicyTest, AnOverdueFrameBehindADeviceStillMakingProgressIsNot
 
 #ifdef DONNER_EDITOR_WGPU
 TEST(EditorWindowTest, KnownLossIsObservedBeforeTheUnusableFrameTargetReturns) {
-  EditorWindow window(EditorWindowOptions{.title = "Early loss diagnostics",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Early loss diagnostics",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
   window.geodeFramebufferDevice()->markDeviceLost("test loss before frame preparation");
@@ -3975,10 +4125,10 @@ TEST(EditorWindowTest, KnownLossIsObservedBeforeTheUnusableFrameTargetReturns) {
 }
 
 TEST(EditorWindowTest, PresentationTimeoutPublishesItsWinningAttributionImmediately) {
-  EditorWindow window(EditorWindowOptions{.title = "Timeout loss diagnostics",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Timeout loss diagnostics",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
 
@@ -3991,10 +4141,10 @@ TEST(EditorWindowTest, PresentationTimeoutPublishesItsWinningAttributionImmediat
 }
 
 TEST(EditorWindowTest, StalePresentationCannotAdoptCurrentImGuiPointerIdentity) {
-  EditorWindow window(EditorWindowOptions{.title = "Sealed presentation input",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Sealed presentation input",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ImGuiIO& io = ImGui::GetIO();
   io.MousePos = ImVec2(91.0f, 92.0f);
@@ -4014,10 +4164,10 @@ TEST(EditorWindowTest, StalePresentationCannotAdoptCurrentImGuiPointerIdentity) 
 }
 
 TEST(EditorWindowTest, DocumentAcknowledgmentWaitsForCompletedSubmission) {
-  EditorWindow window(EditorWindowOptions{.title = "Completed document ordering",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Completed document ordering",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
   std::uint64_t completed = 0;
@@ -4069,10 +4219,10 @@ TEST(EditorWindowTest, DocumentAcknowledgmentWaitsForCompletedSubmission) {
 TEST(EditorWindowTest, FailedGpuCompletionRetiresWithoutDocumentAcknowledgment) {
   for (const bool deferred : {false, true}) {
     SCOPED_TRACE(deferred ? "deferred" : "ordinary");
-    EditorWindow window(EditorWindowOptions{.title = "Failed document completion",
-                                            .initialWidth = 64,
-                                            .initialHeight = 64,
-                                            .visible = false});
+    TestEditorWindow window(EditorWindowOptions{.title = "Failed document completion",
+                                                .initialWidth = 64,
+                                                .initialHeight = 64,
+                                                .visible = false});
     ASSERT_THAT(window.valid(), testing::IsTrue());
     ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
     std::uint64_t completed = 0;
@@ -4103,10 +4253,10 @@ TEST(EditorWindowTest, FailedGpuCompletionRetiresWithoutDocumentAcknowledgment) 
 }
 
 TEST(EditorWindowTest, PendingGpuCompletionCoalescesUiFramesAtThree) {
-  EditorWindow window(EditorWindowOptions{.title = "Pending GPU frame test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Pending GPU frame test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
   std::uint64_t completed = 0;
@@ -4134,10 +4284,10 @@ TEST(EditorWindowTest, PendingGpuCompletionCoalescesUiFramesAtThree) {
 }
 
 TEST(EditorWindowTest, CompletedPresentationAdmissionWakesBackgroundPreviewProgress) {
-  EditorWindow window(EditorWindowOptions{.title = "Presentation admission wake test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Presentation admission wake test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
   std::uint64_t completed = 0;
@@ -4160,10 +4310,10 @@ TEST(EditorWindowTest, CompletedPresentationAdmissionWakesBackgroundPreviewProgr
 }
 
 TEST(EditorWindowTest, OldProducerCompletionReleasesPreviewAdmissionWithoutPublishingDocument) {
-  EditorWindow window(EditorWindowOptions{.title = "Producer replacement admission test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Producer replacement admission test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
   std::uint64_t completed = 0;
@@ -4193,10 +4343,10 @@ TEST(EditorWindowTest, OldProducerCompletionReleasesPreviewAdmissionWithoutPubli
 }
 
 TEST(EditorWindowTest, PartialFrameCompletionWakesAPendingPresentationAdmission) {
-  EditorWindow window(EditorWindowOptions{.title = "Partial frame admission wake test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Partial frame admission wake test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
   std::uint64_t completed = 0;
@@ -4230,10 +4380,10 @@ TEST(EditorWindowTest, PartialFrameCompletionWakesAPendingPresentationAdmission)
 }
 
 TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTimes) {
-  EditorWindow window(EditorWindowOptions{.title = "Bounded partial frame wake test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Bounded partial frame wake test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ASSERT_THAT(window.geodeFramebufferDevice(), testing::NotNull());
   std::uint64_t completed = 0;
@@ -4259,7 +4409,7 @@ TEST(EditorWindowTest, RepeatedPartialFramesWakeAPendingAdmissionAtMostThreeTime
 }
 
 TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Input admission test", .initialWidth = 64, .initialHeight = 64, .visible = false});
   ASSERT_THAT(window.valid(), testing::IsTrue());
   ImGui::GetIO().AddMousePosEvent(12.0f, 18.0f);
@@ -4275,10 +4425,10 @@ TEST(EditorWindowTest, FrameRecordsInputQueuedBeforeImGuiConsumption) {
 }
 
 TEST(EditorWindowTest, APublishedManifestRetainsItsUiRegistrationUntilItsLastOwnerLeaves) {
-  EditorWindow window(EditorWindowOptions{.title = "Retained manifest test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Retained manifest test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
   GlTextureCache cache(window.geodeFramebufferDevice());
@@ -4317,10 +4467,10 @@ TEST(EditorWindowTest, APublishedManifestRetainsItsUiRegistrationUntilItsLastOwn
   EXPECT_TRUE(registry->lookup(oldId).hasError()) << "dropping the final lease must release it";
 }
 TEST(EditorWindowTest, PartialUiFailureStillCountsSubmittedDocumentWork) {
-  EditorWindow window(EditorWindowOptions{.title = "Partial UI submission test",
-                                          .initialWidth = 64,
-                                          .initialHeight = 64,
-                                          .visible = false});
+  TestEditorWindow window(EditorWindowOptions{.title = "Partial UI submission test",
+                                              .initialWidth = 64,
+                                              .initialHeight = 64,
+                                              .visible = false});
   ASSERT_TRUE(window.valid());
   ASSERT_NE(window.geodeFramebufferDevice(), nullptr);
   window.setPresentationCompletionProbeForTesting([] { return std::uint64_t(0); });
@@ -4339,7 +4489,7 @@ TEST(EditorWindowTest, PartialUiFailureStillCountsSubmittedDocumentWork) {
 }
 
 TEST(EditorWindowTest, StalledFrameDoesNotRepeatInputTextShortcuts) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "InputText Stalled Frame Repeat Test",
       .initialWidth = 320,
       .initialHeight = 160,
@@ -4541,7 +4691,7 @@ TEST(EditorWindowTest, StalledFrameDoesNotRepeatInputTextShortcuts) {
 }
 
 TEST(EditorWindowTest, BetweenFrameIdleHoldStillRepeatsInputTextKey) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "InputText Idle Hold Repeat Test",
       .initialWidth = 320,
       .initialHeight = 160,
@@ -4599,7 +4749,7 @@ TEST(EditorWindowTest, BetweenFrameIdleHoldStillRepeatsInputTextKey) {
 }
 
 TEST(EditorWindowTest, StalledFrameDoesNotMisclassifyDelayedClicksAsDoubleClick) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Stalled Frame Double Click Test",
       .initialWidth = 320,
       .initialHeight = 160,
@@ -4636,7 +4786,7 @@ TEST(EditorWindowTest, StalledFrameDoesNotMisclassifyDelayedClicksAsDoubleClick)
 }
 
 TEST(EditorWindowTest, StalledFrameAfterRepeatStartedDoesNotReplayConsumedRepeatTick) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Stalled Frame Repeat Interval Continuity Test",
       .initialWidth = 320,
       .initialHeight = 160,
@@ -4676,7 +4826,7 @@ TEST(EditorWindowTest, StalledFrameAfterRepeatStartedDoesNotReplayConsumedRepeat
 }
 
 TEST(EditorWindowTest, ReplayInputOverridePreservesWallClockTimeAndBoundedRepeatDelta) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Replay Timing Domains Test",
       .initialWidth = 320,
       .initialHeight = 160,

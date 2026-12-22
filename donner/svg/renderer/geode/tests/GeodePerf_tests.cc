@@ -187,8 +187,9 @@ protected:
     if (!root) {
       return nullptr;
     }
-    return std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
-        root->physicalDeviceOwner(), root->textureFormat()));
+    return std::shared_ptr<geode::GeodeDevice>(
+        geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+            root->physicalDeviceOwner(), root->textureFormat())));
   }
 };
 
@@ -623,7 +624,7 @@ constexpr std::string_view kEightColorMatrixSvg = R"SVG(
 /// absorbs everything the pools allocate once.
 /// @param svgSource Document to render twice.
 uint64_t steadyStateBufferCreates(std::string_view svgSource) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   if (!device) {
     ADD_FAILURE() << "GeodeDevice::CreateHeadless failed";
     return 0;
@@ -2114,8 +2115,8 @@ TEST_F(GeodePerfTest, GpuResidence_SteadyAcrossRepeatedRenders) {
 TEST_F(GeodePerfTest, GpuResidence_ReUploadsWhenDeviceChanges) {
   // Two INDEPENDENT headless devices (not the shared fixture device): this is
   // the "document crosses devices" scenario.
-  auto deviceA = std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
-  auto deviceB = std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
+  auto deviceA = std::shared_ptr<geode::GeodeDevice>(geode::CreateTestGeodeDevice());
+  auto deviceB = std::shared_ptr<geode::GeodeDevice>(geode::CreateTestGeodeDevice());
   ASSERT_TRUE(deviceA) << "GeodeDevice::CreateHeadless (A) failed";
   ASSERT_TRUE(deviceB) << "GeodeDevice::CreateHeadless (B) failed";
   ASSERT_NE(deviceA->deviceId(), deviceB->deviceId());

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/components/paint/GradientComponent.h"
@@ -181,7 +182,7 @@ TEST(RendererSnapshotTests, ConcurrentDomMutationsCanCompleteWhileSnapshotReplay
   std::future<void> renderFinished =
       std::async(std::launch::async, [&]() { driver.draw(document); });
 
-  ASSERT_EQ(replayStarted.get_future().wait_for(std::chrono::seconds(2)),
+  ASSERT_EQ(replayStarted.get_future().wait_for(donner::tests::kHangGuard),
             std::future_status::ready);
 
   std::future<void> mutationFinished = std::async(std::launch::async, [&]() {
@@ -191,9 +192,9 @@ TEST(RendererSnapshotTests, ConcurrentDomMutationsCanCompleteWhileSnapshotReplay
     appended.remove();
   });
 
-  EXPECT_EQ(mutationFinished.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  EXPECT_EQ(mutationFinished.wait_for(donner::tests::kHangGuard), std::future_status::ready);
   releaseReplay.set_value();
-  EXPECT_EQ(renderFinished.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  EXPECT_EQ(renderFinished.wait_for(donner::tests::kHangGuard), std::future_status::ready);
   EXPECT_FALSE(replayCallbackHadWriteAccess.load(std::memory_order_relaxed));
   rect.withReadAccess([rect](DocumentReadAccess&, EntityHandle) mutable {
     EXPECT_EQ(rect.x(), Lengthd(42, Lengthd::Unit::None));

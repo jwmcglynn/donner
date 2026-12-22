@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
@@ -114,7 +115,7 @@ TEST(VulkanTextureRegistration, ARegistrationOutlivesItsProducerAndReadsExactPix
       encoder->copyTextureToBuffer(TexelCopyTextureInfo{registered}, readback, kLayout, kSize),
       IsOk());
   const uint64_t serial = GetResultOrFail(consumer->submit(GetResultOrFail(encoder->finish())));
-  ASSERT_THAT(consumer->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(consumer->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
   const Result<std::vector<uint8_t>> pixels = consumer->readBackBuffer(readback);
   ASSERT_THAT(pixels, HasResult());
   ASSERT_EQ(pixels.result().size(), uploaded.size());
@@ -176,7 +177,7 @@ TEST(VulkanTextureRegistration, ASubmittedReadRetainsTheImageAfterBothHandlesAre
   ASSERT_THAT(producer->destroyTexture(std::move(source)), IsOk());
   producer.reset();
   ASSERT_EQ(gate.release(), VK_SUCCESS);
-  ASSERT_THAT(consumer->waitForSerial(serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(consumer->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue());
 
   const Result<std::vector<uint8_t>> pixels = consumer->readBackBuffer(readback);
   ASSERT_THAT(pixels, HasResult());
@@ -251,7 +252,8 @@ TEST(VulkanTextureRegistration, HoldsRootOrderFromBarrierEncodingThroughSubmissi
       resume.wait();
     });
     Result<uint64_t> serial = device->submit(std::move(commands).result());
-    if (serial.hasError() || !device->waitForSerial(serial.result(), 5.0)) {
+    if (serial.hasError() ||
+        !device->waitForSerial(serial.result(), donner::tests::kHangGuardSeconds)) {
       workerError = "the encoded submission did not complete";
       return;
     }
@@ -259,7 +261,7 @@ TEST(VulkanTextureRegistration, HoldsRootOrderFromBarrierEncodingThroughSubmissi
   });
 
   const bool reachedGate =
-      encoded.wait_for(std::chrono::seconds(5)) == std::future_status::ready && encoded.get();
+      encoded.wait_for(donner::tests::kHangGuard) == std::future_status::ready && encoded.get();
   const bool heldThroughEncoding = reachedGate && root->executionLockedForTest();
   resumePromise.set_value();
   worker.join();
@@ -349,7 +351,8 @@ TEST(VulkanTextureRegistration, ConcurrentUploadAndRegisteredReadStayWhole) {
             return false;
           }
           Result<uint64_t> serial = consumer->submit(std::move(commands).result());
-          if (serial.hasError() || !consumer->waitForSerial(serial.result(), 0.5)) {
+          if (serial.hasError() ||
+              !consumer->waitForSerial(serial.result(), donner::tests::kHangGuardSeconds)) {
             readerError = std::format("registered read {} did not complete", iteration);
             return false;
           }

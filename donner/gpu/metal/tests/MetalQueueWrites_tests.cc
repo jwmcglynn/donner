@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/metal/MetalDevice.h"
@@ -190,7 +191,8 @@ TEST_F(MetalQueueWritesTest, UniformUpdateDoesNotChangeAnEarlierSubmission) {
       IsOk());
   const Capture second = captureUniform(uniform);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "uniform_before_update");
   expectPixel(second, {0, 0, 255, 255}, "uniform_after_update");
 }
@@ -209,7 +211,8 @@ TEST_F(MetalQueueWritesTest, TextureUpdateDoesNotChangeAnEarlierSubmission) {
   ASSERT_THAT(device_->writeTexture(texture, blue, layout, Extent2d{1, 1}), IsOk());
   const Capture second = captureTexture(texture);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, red, "texture_before_update");
   expectPixel(second, blue, "texture_after_update");
 }
@@ -232,7 +235,8 @@ TEST_F(MetalQueueWritesTest, RepeatedWritesCoalesceAndOverlapsKeepQueueOrder) {
       IsOk());
   const Capture second = captureUniform(uniform);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "coalesced_before_update");
   expectPixel(second, {255, 0, 255, 255}, "coalesced_after_update");
   const MetalDevice::WriteStats stats = device_->writeStatsForTest();
@@ -266,7 +270,8 @@ TEST_F(MetalQueueWritesTest, PartialTextureUploadsPreserveOtherPixelsAndCallerPi
               IsOk());
   const Capture second = captureTexture(texture, {2, 2});
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   const std::array<uint8_t, 16> red = {255, 0, 0, 255, 255, 0, 0, 255,
                                        255, 0, 0, 255, 255, 0, 0, 255};
   const std::array<uint8_t, 16> columns = {0, 0, 255, 255, 255, 0, 0, 255,
@@ -294,7 +299,8 @@ TEST_F(MetalQueueWritesTest, StagedFloatTextureUploadsPreserveAllChannelsAndCall
   ASSERT_THAT(device_->writeTexture(texture, update, {16, 512, 2}, {1, 2}), IsOk());
   const Capture second = captureTexture(texture, {2, 2});
   device_->resumeSubmissionsForTest();
-  ASSERT_THAT(device_->waitForSerial(second.serial, 5.0), testing::IsTrue());
+  ASSERT_THAT(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   const auto beforeBytes = device_->readBackBuffer(first.readback);
   const auto afterBytes = device_->readBackBuffer(second.readback);
   ASSERT_THAT(beforeBytes, HasResult());
@@ -325,12 +331,14 @@ TEST_F(MetalQueueWritesTest, AnUploadOnlySubmissionStillProtectsItsDestination) 
   ASSERT_THAT(device_->pauseSubmissionsForTest(), IsOk());
   auto empty = GetResultOrFail(device_->createCommandEncoder());
   const uint64_t uploadSerial = GetResultOrFail(device_->submit(GetResultOrFail(empty->finish())));
-  ASSERT_TRUE(device_->waitForSerial(first.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(first.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   ASSERT_THAT(device_->completedSerial(), testing::Lt(uploadSerial));
   ASSERT_THAT(writeColor(uniform, {0, 1, 0, 1}), IsOk());
   const Capture third = captureUniform(uniform);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(third.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(third.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "upload_only_before_update");
   expectPixel(third, {0, 255, 0, 255}, "upload_only_after_update");
   EXPECT_EQ(device_->writeStatsForTest().submittedUploadBatches, 2u);
@@ -351,7 +359,8 @@ TEST_F(MetalQueueWritesTest, RetiringADestinationDiscardsItsUnsubmittedWrite) {
       GetResultOrFail(device_->submit(GetResultOrFail(empty->finish())));
   EXPECT_EQ(device_->writeStatsForTest().stagingAllocations, 0u);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(unrelatedSerial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(unrelatedSerial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   device_->poll();
   expectPixel(first, {255, 0, 0, 255}, "retired_destination");
   EXPECT_EQ(device_->writeStatsForTest().pendingWrites, 0u);
@@ -370,7 +379,8 @@ TEST_F(MetalQueueWritesTest, ManagedMemoryPublishesTheBatchedUpload) {
   ASSERT_THAT(writeColor(uniform, {0, 0, 1, 1}), IsOk());
   const Capture second = captureUniform(uniform);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "managed_before_update");
   expectPixel(second, {0, 0, 255, 255}, "managed_after_update");
   EXPECT_EQ(device_->writeStatsForTest().stagingAllocations, 1u);
@@ -390,7 +400,8 @@ TEST_F(MetalQueueWritesTest, ManagedUploadOnlySubmissionPublishesItsHostBuffer) 
   auto empty = GetResultOrFail(device_->createCommandEncoder());
   const uint64_t serial = GetResultOrFail(device_->submit(GetResultOrFail(empty->finish())));
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "managed_upload_only_before_update");
   EXPECT_THAT(
       GetResultOrFail(device_->readBackBuffer(uniform)),
@@ -412,7 +423,8 @@ TEST_F(MetalQueueWritesTest, UploadBudgetRefusesAndRecoversAcrossInFlightSubmiss
   EXPECT_THAT(writeColor(uniform, {0, 1, 0, 1}), IsGpuError(GpuErrorType::LimitExceeded));
   EXPECT_EQ(device_->writeStatsForTest().pendingWrites, 0u);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   EXPECT_EQ(device_->writeStatsForTest().inFlightStagingBytes, 0u);
   expectPixel(first, {255, 0, 0, 255}, "budget_first_submission");
   expectPixel(second, {0, 0, 255, 255}, "budget_refused_write");
@@ -423,7 +435,8 @@ TEST_F(MetalQueueWritesTest, UploadBudgetRefusesAndRecoversAcrossInFlightSubmiss
   const Capture fourth = captureUniform(uniform);
   EXPECT_EQ(device_->writeStatsForTest().inFlightStagingBytes, 256u);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(fourth.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(fourth.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(third, {0, 0, 255, 255}, "budget_recovery_before_update");
   expectPixel(fourth, {0, 255, 0, 255}, "budget_recovery_after_update");
   EXPECT_EQ(device_->writeStatsForTest().inFlightStagingBytes, 0u);
@@ -444,7 +457,8 @@ TEST_F(MetalQueueWritesTest, RaiiRetirementDiscardsABusyBuffersUnsubmittedWrite)
   const uint64_t serial = GetResultOrFail(device_->submit(GetResultOrFail(empty->finish())));
   EXPECT_EQ(device_->writeStatsForTest().stagingAllocations, 0u);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "raii_retired_buffer");
 }
 
@@ -473,7 +487,8 @@ TEST_F(MetalQueueWritesTest, TextureRetirementDiscardsWritesBeforeTheEarlierSubm
     const uint64_t serial = GetResultOrFail(device_->submit(GetResultOrFail(empty->finish())));
     EXPECT_EQ(device_->writeStatsForTest().stagingAllocations, 0u);
     device_->resumeSubmissionsForTest();
-    ASSERT_TRUE(device_->waitForSerial(serial, 5.0)) << device_->lastErrorForTest();
+    ASSERT_TRUE(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds))
+        << device_->lastErrorForTest();
     expectPixel(first, red, explicitDestroy ? "explicit_retired_texture" : "raii_retired_texture");
   }
 }
@@ -503,7 +518,8 @@ TEST_F(MetalQueueWritesTest, SmallPayloadsShareTheLogicalBudgetDespiteStagingAli
   EXPECT_EQ(device_->writeStatsForTest().pendingStagingBytes, 512u);
   const Capture second = captureUniform(uniform);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "logical_budget_before_update");
   expectPixel(second, {255, 0, 255, 255}, "logical_budget_coalesced_ranges");
   EXPECT_EQ(device_->writeStatsForTest().stagingAllocations, 1u);
@@ -537,7 +553,8 @@ TEST_F(MetalQueueWritesTest, TextureBudgetCountsTexelsInsteadOfCallerOrStagingRo
               IsGpuError(GpuErrorType::LimitExceeded));
   EXPECT_EQ(device_->writeStatsForTest().pendingWrites, 0u);
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   const std::array<uint8_t, 8> red = {255, 0, 0, 255, 255, 0, 0, 255};
   const std::array<uint8_t, 8> blue = {0, 0, 255, 255, 0, 0, 255, 255};
   expectPixels(first, red, "logical_texture_budget_before_update");
@@ -562,11 +579,13 @@ TEST_F(MetalQueueWritesTest, UnalignedWriteTimesOutWithoutOverwritingTheBusyBuff
   RecordProperty("unaligned_wait_ms",
                  std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
   device_->resumeSubmissionsForTest();
-  ASSERT_TRUE(device_->waitForSerial(first.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(first.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(first, {255, 0, 0, 255}, "unaligned_timeout_before_update");
   ASSERT_THAT(device_->writeBuffer(uniform, 3, zero), IsOk());
   const Capture second = captureUniform(uniform);
-  ASSERT_TRUE(device_->waitForSerial(second.serial, 5.0)) << device_->lastErrorForTest();
+  ASSERT_TRUE(device_->waitForSerial(second.serial, donner::tests::kHangGuardSeconds))
+      << device_->lastErrorForTest();
   expectPixel(second, {0, 0, 0, 255}, "unaligned_after_completion");
   EXPECT_EQ(device_->writeStatsForTest().unalignedWriteWaits, 1u);
 }
@@ -579,7 +598,7 @@ TEST_F(MetalQueueWritesTest, DeviceUsedFromAnotherThreadInTurnIsAllowed) {
     std::unique_ptr<CommandEncoder> encoder = GetResultOrFail(device_->createCommandEncoder());
     CommandBuffer commands = GetResultOrFail(encoder->finish());
     const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
-    EXPECT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+    EXPECT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue())
         << device_->lastErrorForTest();
   }).join();
   EXPECT_GE(device_->completedSerial(), 1u);
@@ -595,7 +614,7 @@ TEST_F(MetalQueueWritesTest, SameThreadReentryInsideExclusiveUseIsAllowed) {
   CommandBuffer commands = GetResultOrFail(encoder->finish());
   const uint64_t serial = GetResultOrFail(device_->submit(std::move(commands)));
   EXPECT_EQ(hookCalls, 1);
-  EXPECT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+  EXPECT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue())
       << device_->lastErrorForTest();
 
   // An orderly handoff to another thread after reentry proves nesting depth returned to zero.

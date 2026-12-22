@@ -2277,9 +2277,8 @@ void EditorWindow::setFramebufferReadbackBudgetForTesting(std::chrono::milliseco
   if (wgpuState_ == nullptr) {
     return;
   }
-  wgpuState_->readbackBudget = budget > std::chrono::milliseconds::zero()
-                                   ? std::min(budget, geode::kDefaultGpuWaitTimeout)
-                                   : geode::kDefaultGpuWaitTimeout;
+  wgpuState_->readbackBudget =
+      budget > std::chrono::milliseconds::zero() ? budget : geode::kDefaultGpuWaitTimeout;
 }
 
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)

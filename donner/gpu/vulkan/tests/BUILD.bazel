@@ -88,6 +88,7 @@ donner_cc_test(
         "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/renderer/geode:geode_path_encoder",
         "//donner/svg/renderer/geode:geode_test_contexts",
+        "//donner/svg/renderer/geode:shared_geode_test_device",
     ],
 )
 
@@ -143,6 +144,7 @@ donner_cc_test(
     },
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:blur_scene",
         "//donner/gpu:color_matrix_scene",
@@ -307,6 +309,7 @@ donner_cc_library(
     target_compatible_with = ["@platforms//os:linux"],
     visibility = donner_internal_visibility(),
     deps = [
+        "//donner/base:stall_guard",
         "//donner/gpu/vulkan:vulkan_device",
         "@com_google_gtest//:gtest",
     ],
@@ -322,6 +325,7 @@ donner_cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":native_queue_gate",
+        "//donner/base:stall_guard",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
@@ -349,6 +353,7 @@ donner_cc_test(
     },
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//donner/base:stall_guard",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
@@ -484,6 +489,7 @@ donner_cc_test(
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
         ":native_queue_gate",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu/vulkan:vulkan_device",
@@ -521,6 +527,7 @@ donner_cc_test(
     },
     target_compatible_with = ["@platforms//os:linux"],
     deps = [
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu:recording_device_observer",

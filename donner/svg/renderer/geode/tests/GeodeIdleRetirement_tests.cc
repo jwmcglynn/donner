@@ -6,12 +6,15 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #ifdef DONNER_GEODE_WGPU_REFERENCE
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
 #include "donner/svg/renderer/geode/GeodeWgpuAdapterDevice.h"
+#else
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #endif
 
 namespace donner::geode {
@@ -26,7 +29,7 @@ std::unique_ptr<GeodeDevice> CreateContext() {
 #ifdef DONNER_GEODE_WGPU_REFERENCE
   return CreateWgpuReferenceContext();
 #else
-  return GeodeDevice::CreateHeadless();
+  return CreateTestGeodeDevice();
 #endif
 }
 
@@ -76,14 +79,14 @@ TEST(GeodeIdleRetirement, ReclaimsCrossThreadHandlesAndCompletedWorkWithoutAnoth
 
   // Completion may happen before or after the first nonblocking tick. Nothing submits or draws
   // after the copy; the owner only runs its idle maintenance hook.
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  const donner::tests::HangGuard guard;
   do {
     context->pollIdle();
     if (device.completedSerial() >= serial) {
       break;
     }
     std::this_thread::yield();
-  } while (std::chrono::steady_clock::now() < deadline);
+  } while (guard.active());
   ASSERT_THAT(device.completedSerial(), testing::Ge(serial));
   context->pollIdle();
   EXPECT_THAT(context->retiredHandleCountsForTesting().buffers, Eq(0u));

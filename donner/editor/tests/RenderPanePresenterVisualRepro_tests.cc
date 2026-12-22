@@ -25,12 +25,15 @@
 #include "donner/editor/gui/EditorWindow.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/FramePresentationTestAccess.h"
+#include "donner/editor/tests/TestEditorWindow.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
 namespace {
+
+using tests::TestEditorWindow;
 
 using svg::test::Rgba;
 using ::testing::Eq;
@@ -320,7 +323,7 @@ std::array<std::uint8_t, 4> PixelAtLogical(const svg::RendererBitmap& bitmap, in
 }
 
 TEST(RenderPanePresenterVisualReproTest, WritesDisplayNoneSuppressionScreenshots) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Display None Suppression UI Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -363,7 +366,7 @@ TEST(RenderPanePresenterVisualReproTest, WritesDisplayNoneSuppressionScreenshots
 }
 
 TEST(RenderPanePresenterVisualReproTest, IntermediateCompositeReusesUnchangedPresentation) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Document Composite Cache Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -455,7 +458,7 @@ svg::RendererBitmap CaptureSealedSoftwareFrame(gui::EditorWindow& window,
 }
 
 TEST(RenderPanePresenterVisualReproTest, FailedPaintUploadRetainsVisibleFrameAndChromeTogether) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Software Paint Admission",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -549,7 +552,7 @@ TEST(RenderPanePresenterVisualReproTest, FailedPaintUploadRetainsVisibleFrameAnd
 }
 
 TEST(RenderPanePresenterVisualReproTest, PaintUploadPreservesForeignUnpackStateAndPixels) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Software Paint Unpack State",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -611,7 +614,7 @@ TEST(RenderPanePresenterVisualReproTest, PaintUploadPreservesForeignUnpackStateA
 
 TEST(RenderPanePresenterVisualReproTest,
      PremultipliedTileCompositesWithoutDoublePremultiplication) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Premultiplied GL Tile Alpha",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -684,7 +687,7 @@ TEST(RenderPanePresenterVisualReproTest,
 }
 
 TEST(RenderPanePresenterVisualReproTest, DeferredTileOpacityCompositesAtRequestedAlpha) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Deferred Tile Opacity",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -749,7 +752,7 @@ TEST(RenderPanePresenterVisualReproTest, DeferredTileOpacityCompositesAtRequeste
 
 TEST(RenderPanePresenterVisualReproTest,
      ViewMenuCompositorTileOverlayRendersMetadataOverDirectPresentation) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Direct Presentation Compositor Tile Overlay Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -806,7 +809,7 @@ TEST(RenderPanePresenterVisualReproTest,
 
 TEST(RenderPanePresenterVisualReproTest,
      CompositorTileOverlayFollowsPresentedPixelsWhenTheLiveViewportRunsAhead) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Compositor Tile Overlay Presented-Viewport Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -935,7 +938,7 @@ TEST(RenderPanePresenterVisualReproTest,
 }
 
 TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughTransparentActiveTile) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Transparent Active Tile Overview Infill Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -978,7 +981,7 @@ TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughTransp
 }
 
 TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughOldDragTargetBounds) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Drag Target Overview Infill Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -1036,7 +1039,7 @@ TEST(RenderPanePresenterVisualReproTest, OverviewInfillDoesNotBleedThroughOldDra
 }
 
 TEST(RenderPanePresenterVisualReproTest, RotatedDragTileUsesItsQuadInsteadOfAxisAlignedBounds) {
-  gui::EditorWindow window(gui::EditorWindowOptions{
+  TestEditorWindow window(gui::EditorWindowOptions{
       .title = "Rotated Drag Tile Repro",
       .initialWidth = kLogicalWidth,
       .initialHeight = kLogicalHeight,
@@ -1199,7 +1202,7 @@ bool IsBrightReadoutText(int r, int g, int b) {
 }
 
 TEST(RenderPanePresenterVisualReproTest, FpsPillDrawsReadoutInBottomRightCorner) {
-  gui::EditorWindow window(PerfOverlayWindowOptions("Perf Overlay FPS Pill Repro"));
+  TestEditorWindow window(PerfOverlayWindowOptions("Perf Overlay FPS Pill Repro"));
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1231,7 +1234,7 @@ TEST(RenderPanePresenterVisualReproTest, FpsPillDrawsReadoutInBottomRightCorner)
 }
 
 TEST(RenderPanePresenterVisualReproTest, FullGraphMarksBudgetMissesAndWorkerSamples) {
-  gui::EditorWindow window(PerfOverlayWindowOptions("Perf Overlay Frame Graph Repro"));
+  TestEditorWindow window(PerfOverlayWindowOptions("Perf Overlay Frame Graph Repro"));
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }
@@ -1299,7 +1302,7 @@ TEST(RenderPanePresenterVisualReproTest, FullGraphMarksBudgetMissesAndWorkerSamp
 }
 
 TEST(RenderPanePresenterVisualReproTest, FullGraphStacksMemoryBucketsWithPeakLine) {
-  gui::EditorWindow window(PerfOverlayWindowOptions("Perf Overlay Memory Graph Repro"));
+  TestEditorWindow window(PerfOverlayWindowOptions("Perf Overlay Memory Graph Repro"));
   if (!window.valid()) {
     GTEST_SKIP() << "Hidden editor window is unavailable on this host";
   }

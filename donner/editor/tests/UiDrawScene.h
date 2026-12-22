@@ -14,6 +14,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
@@ -249,7 +250,8 @@ void CheckUiSceneWithModes(DeviceType& device, Readback readbackBuffer, const ch
   ASSERT_THAT(commands, gpu::HasResult());
   auto serial = device.submit(std::move(commands).result());
   ASSERT_THAT(serial, gpu::HasResult());
-  ASSERT_THAT(device.waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device.waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
 
   const auto bytes = readbackBuffer(readback.result());
   ASSERT_THAT(bytes, gpu::HasResult());

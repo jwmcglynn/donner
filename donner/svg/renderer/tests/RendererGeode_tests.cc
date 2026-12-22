@@ -36,6 +36,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/css/Color.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
@@ -341,7 +342,7 @@ TEST_F(RendererGeodeTest, TransformedLocalFilterAdmissionCoversItsTileWork) {
   constexpr uint32_t kHeight = 768;
   for (bool changePreference : {false, true}) {
     SCOPED_TRACE(changePreference);
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_TRUE(device);
     RendererGeode renderer(device);
     RenderViewport viewport;
@@ -389,7 +390,7 @@ TEST_F(RendererGeodeTest, FilterFrameRecoveredThroughAMemoryChunkReportsNoRefusa
   constexpr uint32_t kWidth = 1024;
   constexpr uint32_t kHeight = 768;
   constexpr uint64_t kFilters = 24;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(device);
   RendererGeode renderer(device);
   RenderViewport viewport;
@@ -430,7 +431,7 @@ TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationRunsAtFullResolution) {
   auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
   ASSERT_THAT(parsed, NoParseError());
 
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(device);
   RendererGeode renderer(device);
   renderer.draw(parsed.result());
@@ -493,7 +494,7 @@ TEST_F(RendererGeodeTest, TiledBlurNearRasterEdgeMatchesBlurWithRoom) {
       return renderer.takeSnapshot();
     };
 
-    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
     ASSERT_THAT(tiledDevice, testing::NotNull());
     tiledDevice->filterEngine().setMaximumTileExtentForTesting(48);
     const RendererBitmap atEdge = render(tiledDevice, 64, 0);
@@ -575,7 +576,7 @@ TEST_F(RendererGeodeTest, TiledLargeConvolveMatchesUntiledConvolve) {
     return renderer.takeSnapshot();
   };
 
-  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
   ASSERT_THAT(tiledDevice, testing::NotNull());
   tiledDevice->filterEngine().setMaximumTileExtentForTesting(64);
   const RendererBitmap tiled = render(tiledDevice);
@@ -664,7 +665,7 @@ TEST_F(RendererGeodeTest, TiledFilterReadsTheSameBackdropAsUntiled) {
       return renderer.takeSnapshot();
     };
 
-    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
     ASSERT_THAT(tiledDevice, testing::NotNull());
     tiledDevice->filterEngine().setMaximumTileExtentForTesting(96);
     const RendererBitmap tiled = render(tiledDevice);
@@ -688,7 +689,7 @@ TEST_F(RendererGeodeTest, TiledFilterReadsTheSameBackdropAsUntiled) {
 
 TEST_F(RendererGeodeTest, TransformedFilterRestoreFailureAbandonsTheFrame) {
   using namespace components;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -744,7 +745,7 @@ TEST_F(RendererGeodeTest, TransformedFilterRestoreFailureAbandonsTheFrame) {
 
 TEST_F(RendererGeodeTest, TransformedShadowMergeAbandonsWhenItsEncoderCannotClose) {
   using namespace components;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -771,7 +772,7 @@ TEST_F(RendererGeodeTest, TransformedShadowMergeAbandonsWhenItsEncoderCannotClos
 
 TEST_F(RendererGeodeTest, TransformedResampleArenaRefusalSkipsFilterAndRecovers) {
   using namespace components;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -809,7 +810,7 @@ TEST_F(RendererGeodeTest, TransformedResampleArenaRefusalSkipsFilterAndRecovers)
 }
 
 TEST_F(RendererGeodeTest, DiscardedFailedRendererRetiresRecoverableTextures) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   {
     RendererGeode offscreen(device);
@@ -843,7 +844,7 @@ TEST_F(RendererGeodeTest, DiscardedFailedRendererRetiresRecoverableTextures) {
 
 TEST_F(RendererGeodeTest, TransformedFilterFailureUnwindsAnOpenPatternTile) {
   using namespace components;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -887,7 +888,7 @@ components::FilterGraph MultiChunkMorphologyGraph() {
 }
 
 TEST_F(RendererGeodeTest, AcceptedFilterChunkLossAbandonsOrdinaryFrame) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -925,7 +926,7 @@ TEST_F(RendererGeodeTest, AcceptedFilterChunkLossAbandonsOrdinaryFrame) {
 }
 
 TEST_F(RendererGeodeTest, AcceptedFilterChunkLossAbandonsTransformedFrame) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -965,7 +966,7 @@ TEST_F(RendererGeodeTest, AcceptedFilterChunkLossAbandonsTransformedFrame) {
 }
 
 TEST_F(RendererGeodeTest, FilterChunkBoundaryInsideAFrameClosesBuffersWithoutSubmittingOrWaiting) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -1021,7 +1022,7 @@ void DrawFilterGraphPastTheSubmissionBound(RendererGeode& renderer) {
 }
 
 TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   device->filterEngine().setMaximumTileExtentForTesting(16);
   RendererGeode renderer(device);
@@ -1043,7 +1044,7 @@ TEST_F(RendererGeodeTest, AFramePastTheSubmissionBoundSplitsAndStillRenders) {
 
 #ifdef __APPLE__
 TEST_F(RendererGeodeTest, NativeMetalBoundsOutstandingFrameSubmissions) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   if (device->runtimeDevice().shaderSourceKind() != gpu::ShaderSourceKind::Msl) {
     GTEST_SKIP() << "requires native Metal";
@@ -1093,7 +1094,7 @@ TEST_F(RendererGeodeTest, NativeMetalBoundsOutstandingFrameSubmissions) {
 #endif
 
 TEST_F(RendererGeodeTest, AFrameSplitTakesTheCrossSubmitCompletionWait) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   if (!device->requiresChunkBoundaryFilterSync()) {
     GTEST_SKIP() << "requires the cross-submit completion wait";
@@ -1130,7 +1131,7 @@ class FrameEncoderCloseFailureTest : public RendererGeodeTest,
 TEST_P(FrameEncoderCloseFailureTest, APopWhoseCloseFailsAbandonsInsteadOfRecording) {
   using namespace components;
   const std::string_view kind = GetParam();
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -1188,7 +1189,7 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
 /// the return value.
 /// @param closesBeforeFailure Closes to let through, choosing which of the two exits fails.
 void expectMidFrameSplitFailureAbandonsTheFrame(size_t closesBeforeFailure) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RenderViewport viewport;
@@ -1224,7 +1225,7 @@ TEST_F(RendererGeodeTest, AMidFrameSplitAbandonsWhenItsOwnCloseFails) {
 }
 
 TEST_F(RendererGeodeTest, AnAbandonedFrameSubmitsNothingItRecorded) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -1253,7 +1254,7 @@ TEST_F(RendererGeodeTest, AnAbandonedFrameSubmitsNothingItRecorded) {
 }
 
 TEST_F(RendererGeodeTest, EarlyAbandonmentRetainsAnUnmatchedPathClipMask) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -1326,8 +1327,8 @@ TEST_F(RendererGeodeTest, ObjectBoundingBoxHaloUsesTheExecutedScalingOrder) {
         filter_primitive::GaussianBlur{.stdDeviationX = nearAxisShear ? 0.5 : 1.9782261838087567,
                                        .stdDeviationY = nearAxisShear ? 0.0 : 1.9782261838087567};
     graph.nodes.push_back(blur);
-    std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
-    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::CreateTestGeodeDevice();
+    std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
     ASSERT_TRUE(referenceDevice);
     ASSERT_TRUE(tiledDevice);
     tiledDevice->filterEngine().setMaximumTileExtentForTesting(16);
@@ -1447,7 +1448,7 @@ TEST_F(RendererGeodeTest, WaitForSubmittedWorkReportsALostDeviceWithoutWaiting) 
 }
 
 TEST_F(RendererGeodeTest, WaitForSubmittedWorkThatStallsDeclaresTheDeviceLost) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   DrawOpaqueFrame(renderer);
@@ -1468,7 +1469,7 @@ TEST_F(RendererGeodeTest, NestedParameterGrowthPreservesOuterStripAdmission) {
   using namespace components;
   constexpr uint32_t kWidth = 1024;
   constexpr uint32_t kHeight = 64;
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(device);
   RendererGeode renderer(device);
   RenderViewport viewport;
@@ -1532,8 +1533,8 @@ TEST_F(RendererGeodeTest, LargeBlurStripTilesMatchUntiledPixels) {
       <rect width="317" height="64" fill="#3973ad" opacity="0.7"/>
       <rect x="280" y="13.2" width="450" height="26.5" fill="#b75d23" opacity="0.4"/>
     </g></svg>)svg";
-  std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
-  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::CreateTestGeodeDevice();
+  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(referenceDevice);
   ASSERT_TRUE(tiledDevice);
   referenceDevice->filterEngine().setMaximumTileExtentForTesting(16);
@@ -1580,8 +1581,8 @@ TEST_F(RendererGeodeTest, FilterTilesPreservePixelsAcrossSamplingAndClipBoundari
       R"(<feDropShadow dx="2" dy="-1" stdDeviation="1.2" flood-opacity="0.7"/>)",
       R"(<feConvolveMatrix order="3" kernelMatrix="0 1 0 1 4 1 0 1 0" divisor="8" edgeMode="duplicate"/>)",
   };
-  std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
-  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::CreateTestGeodeDevice();
+  std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(referenceDevice);
   ASSERT_TRUE(tiledDevice);
   tiledDevice->filterEngine().setMaximumTileExtentForTesting(64);
@@ -1643,7 +1644,7 @@ std::optional<SVGDocument> ParseFilterDocument(const std::string& source) {
 /// @param maximumTileExtent When nonzero, the largest tile the filter engine executes, which must
 ///   split the filter into several tiles; zero keeps the engine's own extent.
 RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTileExtent = 0) {
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   EXPECT_THAT(device, testing::NotNull());
   std::optional<SVGDocument> document = ParseFilterDocument(source);
   if (!device || !document) {
@@ -2237,7 +2238,7 @@ TEST_F(RendererGeodeTest, ReusedFilterSlotsUploadEditedParameters) {
   ASSERT_THAT(originalDocument, testing::Optional(testing::_));
   ASSERT_THAT(editedDocument, testing::Optional(testing::_));
 
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   renderer.draw(*originalDocument);
@@ -2282,7 +2283,7 @@ TEST_F(RendererGeodeTest, CachedFilterBindingsFollowTextureReuseAndReplacement) 
   const RendererBitmap blurredReference = RenderOnFreshDevice(blurred);
   const RendererBitmap morphedReference = RenderOnFreshDevice(morphed);
 
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   const auto drawAndCompare = [&](SVGDocument& document, const RendererBitmap& reference,
@@ -2321,7 +2322,7 @@ TEST_F(RendererGeodeTest, CachedFilterBindingsFollowTextureReuseAndReplacement) 
 TEST_F(RendererGeodeTest, SettledFilterFramesReuseParameterScratch) {
   for (const bool replaceOpenFrame : {false, true}) {
     SCOPED_TRACE(replaceOpenFrame);
-    const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     if (replaceOpenFrame) {
@@ -2356,7 +2357,7 @@ TEST_F(RendererGeodeTest, SettledFilterFramesReuseParameterScratch) {
 TEST_F(RendererGeodeTest, OverlappingFiltersPreserveEachFramesParameters) {
   for (const bool parentFirst : {false, true}) {
     SCOPED_TRACE(parentFirst);
-    const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode parent(device);
     RendererGeode sibling(device);
@@ -2393,7 +2394,7 @@ TEST_F(RendererGeodeTest, OverlappingFiltersPreserveEachFramesParameters) {
 }
 
 TEST_F(RendererGeodeTest, OverlappingFramesKeepReplayWithTheirOwner) {
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode parent(device);
   RendererGeode sibling(device);
@@ -2416,7 +2417,7 @@ TEST_F(RendererGeodeTest, OverlappingFramesKeepReplayWithTheirOwner) {
 TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
   for (const bool destroy : {false, true}) {
     SCOPED_TRACE(destroy);
-    const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     auto parent = std::make_unique<RendererGeode>(device);
     RendererGeode sibling(device);
@@ -2470,12 +2471,15 @@ TEST_F(RendererGeodeTest, AbandoningOneFramePreservesItsUnsubmittedSibling) {
       beginFrame(*parent);
     }
 
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial, 2.0),
+    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingPending.serial,
+                                                      donner::tests::kHangGuardSeconds),
                 testing::IsTrue());
     sibling.endFrame();
     const uint64_t siblingFrameSerial = device->runtimeDevice().lastSubmittedSerial();
     ASSERT_THAT(siblingFrameSerial, testing::Gt(siblingPending.serial));
-    ASSERT_THAT(device->runtimeDevice().waitForSerial(siblingFrameSerial, 2.0), testing::IsTrue());
+    ASSERT_THAT(
+        device->runtimeDevice().waitForSerial(siblingFrameSerial, donner::tests::kHangGuardSeconds),
+        testing::IsTrue());
     const RendererBitmap pixels = sibling.takeSnapshot();
     ASSERT_THAT(pixels.dimensions, testing::Eq(Vector2i(kViewportSize, kViewportSize)));
     EXPECT_THAT(PixelAt(pixels, 32, 32), Rgba(0, 0, 255, 255));
@@ -2527,7 +2531,7 @@ TEST_F(RendererGeodeTest, PreCancelledInterruptibleSnapshotSkipsGpuReadback) {
 ///
 /// A fresh device, not the suite's shared one, so the injected loss cannot poison other cases.
 TEST_F(RendererGeodeTest, DeviceLostWhileTheMapIsPendingIsReportedWithinASlice) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeode renderer(device);
@@ -2604,7 +2608,7 @@ TEST_F(RendererGeodeTest, InterruptibleSnapshotCancelsPromptlyAfterGpuSubmit) {
 /// idle does not mean the capture's readback has. The test waits for the capture queue itself,
 /// then runs the owner's release point once.
 TEST_F(RendererGeodeTest, ACancelledCaptureStopsHoldingItsSourceOnceItsWorkCompletes) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -2641,7 +2645,7 @@ TEST_F(RendererGeodeTest, ACancelledCaptureStopsHoldingItsSourceOnceItsWorkCompl
 /// releases the lease it must wake that owner, which then polls the capture context without
 /// requiring another draw or submit.
 TEST_F(RendererGeodeTest, CancelledCaptureWakesIdleOwnerWithoutAnotherFrame) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -2676,7 +2680,7 @@ TEST_F(RendererGeodeTest, CancelledCaptureWakesIdleOwnerWithoutAnotherFrame) {
     captured =
         renderer.takeSnapshotInterruptibly([&] { return cancel.load(std::memory_order_acquire); });
   });
-  if (atMap.wait_for(std::chrono::seconds(8)) != std::future_status::ready) {
+  if (atMap.wait_for(donner::tests::kHangGuard) != std::future_status::ready) {
     cancel.store(true, std::memory_order_release);
     resumeCapture.count_down();
     reader.join();
@@ -3019,7 +3023,7 @@ TEST_F(RendererGeodeTest, CheckerboardRejectsInvalidTargetsWithoutUniformWorkOrS
     EXPECT_THAT(counters.submits, testing::Eq(0u));
   };
 
-  std::shared_ptr<geode::GeodeDevice> foreignDevice = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> foreignDevice = geode::CreateTestGeodeDevice();
   ASSERT_THAT(foreignDevice, testing::NotNull());
   gpu::Result<gpu::Texture> foreignResult = foreignDevice->runtimeDevice().createTexture(
       gpu::TextureDescriptor{"foreignCheckerboardTarget", gpu::Extent2d{8, 8},
@@ -5687,11 +5691,11 @@ TEST_F(RendererGeodeTest, GeometryEditKeepsSiblingResidentPaintsIntact) {
 }
 
 TEST_F(RendererGeodeTest, SharedPhysicalOwnerDrawPathExportsTextureSnapshot) {
-  std::shared_ptr<geode::GeodeDevice> host = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> host = geode::CreateTestGeodeDevice();
   ASSERT_TRUE(host != nullptr);
 
-  auto embeddedUnique = geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
-      host->physicalDeviceOwner(), host->textureFormat());
+  auto embeddedUnique = geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+      host->physicalDeviceOwner(), host->textureFormat()));
   ASSERT_NE(embeddedUnique, nullptr);
 
   std::shared_ptr<geode::GeodeDevice> embedded(std::move(embeddedUnique));
@@ -5720,7 +5724,7 @@ TEST_F(RendererGeodeTest, SharedPhysicalOwnerDrawPathExportsTextureSnapshot) {
 
 TEST_F(RendererGeodeTest, BgraTargetSnapshotReturnsStraightRgba) {
   std::shared_ptr<geode::GeodeDevice> bgraContext =
-      geode::GeodeDevice::CreateHeadless(gpu::TextureFormat::BGRA8Unorm);
+      geode::CreateTestGeodeDevice(gpu::TextureFormat::BGRA8Unorm);
   ASSERT_NE(bgraContext, nullptr);
   expectBgraTargetSnapshotIsStraightRgba(bgraContext);
 }
@@ -5729,11 +5733,12 @@ TEST_F(RendererGeodeTest, BgraTargetSnapshotReturnsStraightRgba) {
 /// same way as the selecting context's target.
 TEST_F(RendererGeodeTest, SharedBgraTargetSnapshotReturnsStraightRgba) {
   std::shared_ptr<geode::GeodeDevice> host =
-      geode::GeodeDevice::CreateHeadless(gpu::TextureFormat::BGRA8Unorm);
+      geode::CreateTestGeodeDevice(gpu::TextureFormat::BGRA8Unorm);
   ASSERT_NE(host, nullptr);
 
-  std::shared_ptr<geode::GeodeDevice> embedded = geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
-      host->physicalDeviceOwner(), gpu::TextureFormat::BGRA8Unorm);
+  std::shared_ptr<geode::GeodeDevice> embedded =
+      geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+          host->physicalDeviceOwner(), gpu::TextureFormat::BGRA8Unorm));
   ASSERT_NE(embedded, nullptr);
   expectBgraTargetSnapshotIsStraightRgba(embedded);
 }
@@ -7944,7 +7949,7 @@ TEST_F(RendererGeodeTest, ImageBlitsReleaseViewsBeforeTheirTexturesAreDestroyed)
   const std::array<int, 1> showsA = {0};
   const std::array<int, 1> showsB = {1};
   // A device of its own, so only these renderers hold entries and only this test retires textures.
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode drawing(device);
   RendererGeode holding(device);
@@ -8020,7 +8025,7 @@ TEST_F(RendererGeodeTest, ImageBlitsReleaseViewsWhenAFrameIsAbandoned) {
   const std::array<int, 1> showsA = {0};
   std::optional<SVGDocument> document;
   ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(ImagesDocument(showsA), document));
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   std::optional<SVGElement> image = document->querySelector("#i0");
@@ -8080,7 +8085,7 @@ TEST_F(RendererGeodeTest, ClippedImageBlitsKeepTheirClipMaskViewUntilItGoes) {
   ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, document));
   // A device of its own, so the pool holds only what these renderers put there. A renderer's own
   // trim also releases its retained entries, so the trim comes from another renderer.
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -8394,7 +8399,7 @@ TEST_F(RendererGeodeTest, SurfacesInsideAnExpandedFilterLayerMatchTinySkia) {
 /// thumbnail is cropped to the group's geometry, so the default filter region, which reaches ten
 /// percent past that geometry, starts above and left of the thumbnail and the filter expands.
 TEST_F(RendererGeodeTest, ThumbnailOfAnOffsetFilteredGroupWithAClippedChildMatchesTinySkia) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   std::optional<SVGDocument> document;
   ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
@@ -9810,7 +9815,7 @@ TEST_F(RendererGeodeTest, BatchedArenaUploadsStayWithinNormalMetalLimit) {
   ASSERT_FALSE(simpleParsed.hasError()) << simpleParsed.error();
   SVGDocument simpleDocument = std::move(simpleParsed).result();
 
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
   RendererGeode renderer(device);
   auto& metal = static_cast<gpu::metal::MetalDevice&>(device->runtimeDevice());
@@ -9836,7 +9841,7 @@ TEST_F(RendererGeodeTest, BatchedArenaUploadsStayWithinNormalMetalLimit) {
 }
 
 TEST_F(RendererGeodeTest, RecoverableArenaTexturesWaitForSharedDeviceSubmission) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_THAT(device, testing::NotNull());
   auto& metal = static_cast<gpu::metal::MetalDevice&>(device->runtimeDevice());
   ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
@@ -9887,7 +9892,7 @@ TEST_F(RendererGeodeTest, RecoverableArenaTexturesWaitForSharedDeviceSubmission)
 #endif
 
 TEST_F(RendererGeodeTest, ArenaWriteRefusalBlocksManualFrameSnapshotsBeforeEnd) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   beginFrame(renderer);
@@ -9957,7 +9962,7 @@ TEST_F(RendererGeodeTest, RuntimeSnapshotRejectsInvalidContentBeforeTakingOwners
 }
 
 TEST_F(RendererGeodeTest, RuntimeSnapshotRejectsForeignOwnerWithoutConsumingTheTexture) {
-  auto other = std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
+  auto other = std::shared_ptr<geode::GeodeDevice>(geode::CreateTestGeodeDevice());
   ASSERT_THAT(other, testing::NotNull());
   auto created = sharedDevice()->runtimeDevice().createTexture(
       {"snapshot",
@@ -10051,8 +10056,8 @@ TEST_F(RendererGeodeTest, RuntimeSnapshotCannotAdoptABorrowedRegistration) {
   const std::shared_ptr<geode::GeodeDevice> host = sharedDevice();
   ASSERT_THAT(host, testing::NotNull());
   const std::shared_ptr<geode::GeodeDevice> consumer =
-      geode::GeodeDevice::CreateOverPhysicalDeviceOwner(host->physicalDeviceOwner(),
-                                                        host->textureFormat());
+      geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+          host->physicalDeviceOwner(), host->textureFormat()));
   ASSERT_THAT(consumer, testing::NotNull());
   gpu::Device& producerRuntime = host->runtimeDevice();
   gpu::Device& consumerRuntime = consumer->runtimeDevice();
@@ -10146,7 +10151,7 @@ TEST_F(RendererGeodeTest, BorrowedSnapshotNamesTheSameRuntimeTargetThatDetachmen
 }
 
 TEST(RuntimeSnapshotLifetime, DetachedContentAndDeviceOutliveTheProducer) {
-  auto owner = std::shared_ptr<geode::GeodeDevice>(geode::GeodeDevice::CreateHeadless());
+  auto owner = std::shared_ptr<geode::GeodeDevice>(geode::CreateTestGeodeDevice());
   ASSERT_THAT(owner, testing::NotNull());
   std::weak_ptr<geode::GeodeDevice> lifetime = owner;
   std::shared_ptr<const RendererTextureSnapshot> snapshot;
@@ -10238,7 +10243,7 @@ RendererGeodeTextureSnapshot MakeOwnedSnapshot(const std::shared_ptr<geode::Geod
 /// from one must be refused by the other. A sibling logical context over the renderer's root is
 /// the positive control: it registers and draws the same kind of snapshot.
 TEST_F(RendererGeodeTest, ForeignRuntimeSnapshotIsRejectedBeforeRecording) {
-  const std::shared_ptr<geode::GeodeDevice> owner = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> owner = geode::CreateTestGeodeDevice();
   ASSERT_THAT(owner, testing::NotNull());
   const RendererGeodeTextureSnapshot foreign = MakeOwnedSnapshot(owner);
   ASSERT_THAT(foreign.isValid(), testing::IsTrue());
@@ -10472,8 +10477,8 @@ TEST_F(RendererGeodeTest, RuntimeSnapshotBackingIsReleasedWhenConsumerFrameIsDis
 /// runtime device on the same backend, whichever backend that is.
 std::shared_ptr<geode::GeodeDevice> CreateSharedBackendContext(
     const std::shared_ptr<geode::GeodeDevice>& device) {
-  return geode::GeodeDevice::CreateOverPhysicalDeviceOwner(device->physicalDeviceOwner(),
-                                                           device->textureFormat());
+  return geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+      device->physicalDeviceOwner(), device->textureFormat()));
 }
 
 TEST_F(RendererGeodeTest, SharedBackendSnapshotPreservesIdentityAndCroppedContent) {
@@ -11592,7 +11597,7 @@ TEST_F(RendererGeodeTest, ManyDifferentlySizedFiltersInOneFrameSubmit) {
   }
   source += "</svg>";
   SVGDocument document = ParseDocumentOrFail(source);
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   renderer.draw(document);
@@ -11664,7 +11669,7 @@ TEST_F(RendererGeodeTest, FilterScene1024CreatesZeroTexturesOnSecondFrame) {
   )svg";
 
   SVGDocument document = ParseDocumentOrFail(std::string(kScene));
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
 
@@ -11689,7 +11694,7 @@ TEST_F(RendererGeodeTest, FilterScene1024CreatesZeroTexturesOnSecondFrame) {
 // per evicted texture. With many distinct keys and empty buckets present, bucket inspections per
 // eviction remain bounded independently of the total bucket count.
 TEST_F(RendererGeodeTest, TexturePoolEvictionWorkIsBoundedWithManyBuckets) {
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -11758,7 +11763,7 @@ TEST_F(RendererGeodeTest, TexturePoolEvictionWorkIsBoundedWithManyBuckets) {
 // most of it every frame. This holds while the working set stays under the pool's ceiling.
 TEST_F(RendererGeodeTest, VariedFilterSizesCreateNoTexturesOnceWarm) {
   SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   for (int frame = 0; frame < 3; ++frame) {
@@ -11809,7 +11814,7 @@ TEST_F(RendererGeodeTest, StaleBucketEvictionKeepsThePoolTotalsConsistent) {
 // all of them when the app is hidden.
 TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
   SVGDocument document = ParseDocumentOrFail(VariedGlowSource());
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   for (int frame = 0; frame < 3; ++frame) {
@@ -11835,7 +11840,7 @@ TEST_F(RendererGeodeTest, TrimTexturePoolForgetsTheLastFrameReleases) {
   for (const RendererGeodeTexturePoolTrim level :
        {RendererGeodeTexturePoolTrim::ToFloor, RendererGeodeTexturePoolTrim::All}) {
     SCOPED_TRACE(level == RendererGeodeTexturePoolTrim::All ? "All" : "ToFloor");
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     for (int frame = 0; frame < 3; ++frame) {
@@ -11860,7 +11865,7 @@ TEST_F(RendererGeodeTest, IdleTexturePoolReturnsToItsFloor) {
     SCOPED_TRACE(viaFrame ? "next frame" : "idle trim");
     // Declared first so it outlives the pool whose clock reads it.
     auto now = std::chrono::steady_clock::time_point();
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     renderer.setTexturePoolClockForTesting([&now] { return now; });
@@ -11913,7 +11918,7 @@ TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   // Declared first so it outlives the pool whose clock reads it.
   auto now = std::chrono::steady_clock::time_point();
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   renderer.setTexturePoolClockForTesting([&now] { return now; });
@@ -11956,7 +11961,7 @@ TEST_F(RendererGeodeTest, WithinFrameReleasesStayWithTheirRenderer) {
   };
 
   // A device of their own, so the shared pool starts empty and only these renderers feed it.
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode first(device);
   RendererGeode second(device);
@@ -13390,7 +13395,7 @@ TEST_F(RendererGeodeTest, RetainedCompositesReleaseViewsBeforeThePoolDestroysThe
       plain));
 
   // A device of its own, so the pool holds only what these renderers put there.
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -13467,7 +13472,7 @@ TEST_F(RendererGeodeTest, RetainedCompositesReleaseViewsWhenAFrameIsAbandoned) {
       </svg>)svg",
       document));
 
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   // Claims the first layer entry of the frame and composites through it.
@@ -13554,7 +13559,7 @@ TEST_F(RendererGeodeTest, TileAndClipMaskViewsGoWithTheirTextures) {
       large));
 
   // A device of its own, so the pool holds only what these renderers put there.
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -13624,7 +13629,7 @@ TEST_F(RendererGeodeTest, FilterResourceCacheDropsBindingsBeforePooledTextureDes
       </svg>)svg",
       plain));
 
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -13682,7 +13687,7 @@ TEST_F(RendererGeodeTest, PatternTileViewsDropBeforePooledTextureDestructionAndR
       </svg>)svg",
       document));
 
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -14081,7 +14086,7 @@ TEST_F(RendererGeodeTest, MaskAndClippedCompositesReleaseViewsWithTheirTextures)
       large));
 
   // A device of its own, so the pool holds only what these renderers put there.
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   RendererGeode other(device);
@@ -15620,7 +15625,7 @@ TEST_F(RendererGeodeTest, NestedSvgImageEditReplacesThePreparedOuterRaster) {
 /// A tile extent that splits other filters leaves an `feImage` graph whole: it samples its raster
 /// in one execution, on the device grid, whether the raster is a GPU texture or CPU pixels.
 TEST_F(RendererGeodeTest, TileExtentLeavesAnFeImageGraphWhole) {
-  const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   device->filterEngine().setMaximumTileExtentForTesting(48);
   (void)RenderCountingReadbacks(
@@ -16020,7 +16025,7 @@ TEST_F(RendererGeodeTest, CancelledDrawReleasesItsPreparedFeImageTexture) {
 TEST_F(RendererGeodeTest, DeviceLostWhilePreparingAnFeImageReadsNothingBack) {
   const std::string source = FeImageScenes().front().source;
   {
-    const std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    const std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     std::optional<SVGDocument> document = ParseFilterDocument(source);
     ASSERT_THAT(document, testing::Ne(std::nullopt)) << "the scene must parse";
@@ -16035,7 +16040,7 @@ TEST_F(RendererGeodeTest, DeviceLostWhilePreparingAnFeImageReadsNothingBack) {
     EXPECT_THAT(stats.count, testing::Eq(0));
     EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
   }
-  const std::shared_ptr<geode::GeodeDevice> fresh = geode::GeodeDevice::CreateHeadless();
+  const std::shared_ptr<geode::GeodeDevice> fresh = geode::CreateTestGeodeDevice();
   ASSERT_THAT(fresh, testing::NotNull());
   const CountedRender resident =
       RenderCountingReadbacks(fresh, source, {128, 128}, ThreadingMode::SingleThreaded);

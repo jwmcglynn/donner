@@ -119,6 +119,7 @@ donner_cc_test(
     deps = [
         ":metal_device_gate",
         "//donner/base:base_test_utils",
+        "//donner/base:stall_guard",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/gpu",
         "//donner/gpu:checkerboard_pixel_tests",
@@ -336,6 +337,7 @@ donner_cc_test(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":metal_device_gate",
+        "//donner/base:stall_guard",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
@@ -355,6 +357,7 @@ donner_cc_test(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":metal_device_gate",
+        "//donner/base:stall_guard",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
@@ -466,6 +469,7 @@ objc_library(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":metal_device_gate",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu/metal:metal_device",
@@ -505,6 +509,7 @@ objc_library(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":metal_device_gate",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_limits",
         "//donner/gpu:gpu_test_utils",
@@ -571,6 +576,7 @@ donner_cc_test(
     target_compatible_with = ["@platforms//os:macos"],
     deps = [
         ":metal_device_gate",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu/metal:metal_device",
@@ -620,6 +626,7 @@ donner_cc_test(
     deps = [
         ":metal_device_gate",
         ":metal_wait_test_utils",
+        "//donner/base:stall_guard",
         "//donner/gpu",
         "//donner/gpu:gpu_test_utils",
         "//donner/gpu/metal:metal_device",

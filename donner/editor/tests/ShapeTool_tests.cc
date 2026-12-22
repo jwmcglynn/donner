@@ -16,6 +16,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -512,7 +513,7 @@ TEST_F(ShapeToolTest, DragFramesWaitForTheDocumentInsteadOfBlocking) {
     rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
     rectangle.onMouseUp(app, Vector2d(50, 60));
   });
-  const bool returned = drag.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+  const bool returned = drag.wait_for(tests::kHangGuard) == std::future_status::ready;
   const bool releaseDeferred = returned && rectangle.hasActiveDrag();
   release.set_value();
   renderer.join();

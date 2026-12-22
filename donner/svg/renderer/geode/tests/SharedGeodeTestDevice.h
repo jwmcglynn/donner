@@ -54,6 +54,20 @@ std::chrono::milliseconds TestFrameStallBound();
 /// @param device Device to configure.
 void ConfigureTestGeodeDeviceBudgets(GeodeDevice& device);
 
+/// Applies \ref ConfigureTestGeodeDeviceBudgets to a device a test created for itself, such as a
+/// sibling context or a context over a selected root.
+/// @param device Device to configure, or null when creation failed.
+/// @return \p device.
+std::unique_ptr<GeodeDevice> WithTestBudgets(std::unique_ptr<GeodeDevice> device);
+
+/// Creates a headless device of the test's own, with the budgets a test needs on a loaded host.
+/// Tests that do not need their own device use \ref AcquireSharedGeodeTestDevice. Tests of the
+/// production bounds call \ref GeodeDevice::CreateHeadless.
+/// @param textureFormat Render-target format.
+/// @return The device, or null when this host has no usable GPU.
+std::unique_ptr<GeodeDevice> CreateTestGeodeDevice(
+    gpu::TextureFormat textureFormat = gpu::TextureFormat::RGBA8Unorm);
+
 /**
  * Manages a shared `GeodeDevice` for tests:
  * - Creates the device lazily on first access and configures its test stall/readback budgets.

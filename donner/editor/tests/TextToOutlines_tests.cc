@@ -31,6 +31,7 @@
 #include "donner/editor/AsyncSVGDocument.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -917,7 +918,7 @@ TEST(TextToOutlines, BusyDocumentDefersOutlineReplacementLockCheck) {
     writerReady.set_value();
     releaseFuture.wait();
   });
-  if (writerReady.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+  if (writerReady.get_future().wait_for(tests::kHangGuard) != std::future_status::ready) {
     releaseWriter.set_value();
     writer.wait();
     FAIL() << "worker did not acquire document write access";

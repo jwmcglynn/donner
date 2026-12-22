@@ -11,6 +11,7 @@
 #include "donner/gpu/tests/SlugFillScene.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeShaderSelection.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::geode {
 namespace {
@@ -39,7 +40,7 @@ gpu::Result<std::vector<uint8_t>> ReadSlugBuffer(gpu::Device& device, const gpu:
 }
 }  // namespace
 TEST(GeodeShaders, SlugFillReferenceEvenOdd) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = CreateTestGeodeDevice();
   ASSERT_NE(device, nullptr);
   gpu::Device& runtime = device->runtimeDevice();
   gpu::tests::CheckSlugFill(
@@ -48,7 +49,7 @@ TEST(GeodeShaders, SlugFillReferenceEvenOdd) {
       gpu::tests::slug_fill_scene::Case::EvenOdd);
 }
 TEST(GeodeShaders, SlugFillReferenceLinearGradient) {
-  auto device = GeodeDevice::CreateHeadless();
+  auto device = CreateTestGeodeDevice();
   ASSERT_NE(device, nullptr);
   gpu::Device& runtime = device->runtimeDevice();
   gpu::tests::CheckSlugFill(
@@ -59,7 +60,7 @@ TEST(GeodeShaders, SlugFillReferenceLinearGradient) {
 
 /// Smoke test: the native backend creates the Slug fill module from its frozen projection.
 TEST(GeodeShaders, SlugFillCompiles) {
-  auto geodeDevice = GeodeDevice::CreateHeadless();
+  auto geodeDevice = CreateTestGeodeDevice();
   ASSERT_NE(geodeDevice, nullptr);
 
   gpu::Result<gpu::ShaderModule> module = createSlugFillShader(geodeDevice->runtimeDevice());
@@ -68,7 +69,7 @@ TEST(GeodeShaders, SlugFillCompiles) {
 
 /// Smoke test for the native analytic gradient shader.
 TEST(GeodeShaders, SlugGradientCompiles) {
-  auto geodeDevice = GeodeDevice::CreateHeadless();
+  auto geodeDevice = CreateTestGeodeDevice();
   ASSERT_NE(geodeDevice, nullptr);
 
   gpu::Result<gpu::ShaderModule> module = createSlugGradientShader(geodeDevice->runtimeDevice());
@@ -77,7 +78,7 @@ TEST(GeodeShaders, SlugGradientCompiles) {
 
 /// Smoke test for the path-clip mask shader.
 TEST(GeodeShaders, SlugMaskCompiles) {
-  auto geodeDevice = GeodeDevice::CreateHeadless();
+  auto geodeDevice = CreateTestGeodeDevice();
   ASSERT_NE(geodeDevice, nullptr);
 
   gpu::Result<gpu::ShaderModule> module = createSlugMaskShader(geodeDevice->runtimeDevice());
@@ -86,7 +87,7 @@ TEST(GeodeShaders, SlugMaskCompiles) {
 
 /// Smoke test for the image-blit shader shared by drawImage and the pattern path.
 TEST(GeodeShaders, ImageBlitCompiles) {
-  auto geodeDevice = GeodeDevice::CreateHeadless();
+  auto geodeDevice = CreateTestGeodeDevice();
   ASSERT_NE(geodeDevice, nullptr);
 
   gpu::Result<gpu::ShaderModule> module = createImageBlitShader(geodeDevice->runtimeDevice());

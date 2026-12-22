@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/ModuleInterface.h"
 #include "donner/gpu/shader/SpirvEmitter.h"
@@ -1158,7 +1159,7 @@ protected:
     ASSERT_FALSE(commands.hasError()) << commands.error();
     Result<uint64_t> serial = device_->submit(std::move(commands).result());
     ASSERT_FALSE(serial.hasError()) << serial.error();
-    ASSERT_TRUE(device_->waitForSerial(serial.result(), /*timeoutSeconds=*/5.0))
+    ASSERT_TRUE(device_->waitForSerial(serial.result(), donner::tests::kHangGuardSeconds))
         << device_->lastErrorForTest();
     EXPECT_THAT(device_->lastErrorForTest(), testing::IsEmpty());
   }

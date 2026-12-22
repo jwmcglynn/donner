@@ -41,6 +41,10 @@ constexpr auto kPollInterval = std::chrono::milliseconds(1);
 /// as much time again for its setup and earlier waits.
 constexpr auto kHangGuard = std::chrono::seconds(30);
 
+/// \ref kHangGuard for waits that take their budget in seconds, such as
+/// `gpu::Device::waitForSerial`.
+constexpr double kHangGuardSeconds = std::chrono::duration<double>(kHangGuard).count();
+
 /// A `kHangGuard` window that starts when the guard is constructed. Pump a wait loop while
 /// `active()`, and pass `deadline()` to any blocking wait inside it, so the whole loop shares one
 /// window.

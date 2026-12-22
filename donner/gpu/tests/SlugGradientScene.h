@@ -3,6 +3,7 @@
 /// Native dedicated-gradient rendering against geometric and straight-alpha references.
 #include <optional>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/shader/programs/SlugGradient.h"
 #include "donner/gpu/tests/SlugMaskScene.h"
 #include "tiny_skia/filter/FloatPixmap.h"
@@ -391,7 +392,8 @@ void CheckSlugGradient(DeviceType& device, const shader::CompiledShaderView& sha
   ASSERT_THAT(commands, HasResult());
   auto serial = device.submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device.waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device.waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   auto bytes = readbackBuffer(readback.result());
   ASSERT_THAT(bytes, HasResult());
   ASSERT_THAT(bytes.result(), testing::SizeIs(testing::Ge(kRowBytes * kHeight)));

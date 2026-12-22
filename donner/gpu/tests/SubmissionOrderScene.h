@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/IrModule.h"
 #include "donner/gpu/shader/programs/ErrorLatch.h"
@@ -226,7 +227,8 @@ void CheckSubmissionOrderAcrossCommandBuffers(DeviceType& device,
 
   // One wait for the one serial covers both buffers, and the mapping below is readable only
   // because the readback copy the second buffer recorded is part of that same submission.
-  ASSERT_THAT(device.waitForSerial(serial.result(), 10.0), testing::IsTrue())
+  ASSERT_THAT(device.waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue())
       << "submission " << serial.result() << " did not complete";
   EXPECT_THAT(device.completedSerial(), testing::Ge(serial.result()));
 

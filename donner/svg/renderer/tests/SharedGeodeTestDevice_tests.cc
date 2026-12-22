@@ -218,6 +218,31 @@ TEST(TestFrameStallBoundTest, KeepsTheProductionBoundWhereAShorterWaitWouldDecla
   EXPECT_EQ(StallBound(seconds(60), seconds(8), seconds(0)), production);
 }
 
+TEST(TestGeodeDeviceTest, OnlyDevicesMadeForTestsTakeTheTestBounds) {
+  const std::unique_ptr<geode::GeodeDevice> production = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(production, testing::NotNull());
+  EXPECT_THAT(production->defaultQueueIdleStallBound(), Eq(geode::kDefaultGpuWaitTimeout));
+  EXPECT_THAT(production->snapshotReadbackBudgetForTesting(), Eq(geode::kReadbackMapTimeout));
+
+  // The bound for tests shrinks as the run nears its timeout, so the devices are compared with the
+  // bound just before and just after them, not with a fixed number of seconds.
+  const milliseconds before = geode::TestFrameStallBound();
+  const std::unique_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
+  ASSERT_THAT(device, testing::NotNull());
+  const std::unique_ptr<geode::GeodeDevice> sibling =
+      geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+          device->physicalDeviceOwner(), device->textureFormat()));
+  ASSERT_THAT(sibling, testing::NotNull());
+  const milliseconds after = geode::TestFrameStallBound();
+  for (const geode::GeodeDevice* configured : {device.get(), sibling.get()}) {
+    const milliseconds stallBound = configured->defaultQueueIdleStallBound();
+    EXPECT_THAT(stallBound, testing::AllOf(testing::Ge(after), testing::Le(before)));
+    EXPECT_THAT(configured->snapshotReadbackBudgetForTesting(),
+                Eq(std::max<milliseconds>(geode::kReadbackMapTimeout, stallBound)));
+  }
+  EXPECT_THAT(geode::WithTestBudgets(nullptr), testing::IsNull());
+}
+
 TEST(TestFrameStallBoundTest, WaitsLongerThanProductionWhereTheTestHasTime) {
   // Half the per-case default at the start of a small or a long test.
   EXPECT_EQ(StallBound(seconds(60), seconds(60), seconds(0)), seconds(30));

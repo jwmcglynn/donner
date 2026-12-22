@@ -14,6 +14,7 @@
 #include <span>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/metal/MetalDevice.h"
@@ -215,7 +216,7 @@ protected:
           std::chrono::duration<double, std::nano>(elapsed).count() / options.dispatchCount,
           snapshot.allocationCalls, snapshot.allocationBytes);
     }
-    ASSERT_THAT(device_->waitForSerial(serial, 5.0), testing::IsTrue())
+    ASSERT_THAT(device_->waitForSerial(serial, donner::tests::kHangGuardSeconds), testing::IsTrue())
         << device_->lastErrorForTest();
     auto result = device_->readBackBuffer(readback);
     ASSERT_THAT(result, HasResult());

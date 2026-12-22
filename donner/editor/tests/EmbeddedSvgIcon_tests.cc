@@ -26,6 +26,7 @@
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #endif
 
 namespace donner::editor {
@@ -117,7 +118,7 @@ struct ScopedEmbeddedIconRendererDeviceReset {
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 TEST(EmbeddedSvgIcon, ConfiguredDeviceAvoidsASecondHeadlessDeviceAndPreservesPixels) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   if (device == nullptr) {
     GTEST_SKIP() << "A Geode device is unavailable on this host";
   }
@@ -144,7 +145,7 @@ TEST(EmbeddedSvgIcon, ConfiguredDeviceAvoidsASecondHeadlessDeviceAndPreservesPix
 }
 
 TEST(EmbeddedSvgIcon, GeodePrewarmAndFirstLookupPerformZeroReadbacks) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   if (device == nullptr) {
     GTEST_SKIP() << "A Geode device is unavailable on this host";
   }
@@ -172,7 +173,7 @@ TEST(EmbeddedSvgIcon, GeodePrewarmAndFirstLookupPerformZeroReadbacks) {
 }
 
 TEST(EmbeddedSvgIcon, ResetFromOlderOwnerDoesNotClearNewerRenderer) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   if (device == nullptr) {
     GTEST_SKIP() << "A Geode device is unavailable on this host";
   }

@@ -19,6 +19,7 @@
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -189,17 +190,10 @@ std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
     renderWorker.requestRender(*repostRequest);
   }
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (std::chrono::steady_clock::now() < deadline) {
-    auto result = renderWorker.pollResult();
-    if (result.has_value()) {
-      return result;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-
-  ADD_FAILURE() << "render timed out during " << phase;
-  return std::nullopt;
+  std::optional<RenderResult> result =
+      tests::PollForResult([&] { return renderWorker.pollResult(); });
+  EXPECT_TRUE(result.has_value()) << "render timed out during " << phase;
+  return result;
 }
 
 svg::RendererBitmap RenderReference(std::string_view source, const Vector2i& canvasSize) {
@@ -301,8 +295,7 @@ protected:
     // warmup to a later worker turn (`CompositorConfig::deferFirstFrameWarmup`), which keeps the
     // renderer busy past `pollResult()`. The invariant under test is that the worker always
     // drains, not that it is idle the instant a result is handed over.
-    EXPECT_TRUE(renderWorker_.waitUntilNoRenderInFlightForTesting(std::chrono::steady_clock::now() +
-                                                                  std::chrono::seconds(5)))
+    EXPECT_TRUE(tests::WaitForNoRenderInFlight(renderWorker_))
         << phase << ": worker stayed busy after result";
     EXPECT_TRUE(result.has_value()) << phase;
     return std::move(*result);
@@ -328,12 +321,9 @@ protected:
   }
 
   void WaitForRendererIdle(std::string_view phase) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < deadline) {
-      (void)renderWorker_.pollResult();
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-    ASSERT_FALSE(renderWorker_.isBusy()) << phase << ": renderer stayed busy after cancel";
+    ASSERT_TRUE(tests::PollUntil([&] { (void)renderWorker_.pollResult(); },
+                                 [&] { return !renderWorker_.isBusy(); }))
+        << phase << ": renderer stayed busy after cancel";
   }
 
   void PostSupersededRenderAndCancel(std::string_view phase) {

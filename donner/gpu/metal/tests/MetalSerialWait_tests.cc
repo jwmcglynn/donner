@@ -16,6 +16,7 @@
 #include <memory>
 #include <utility>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/metal/MetalDevice.h"
 #include "donner/gpu/metal/tests/MetalDeviceGate.h"
@@ -113,7 +114,7 @@ TEST_F(MetalSerialWaitTest, AWaitForHeldWorkLooksOnlyWhenCompletionStateChanges)
   const uint64_t looksBefore = device_->serialWaitLooksForTest();
   PacedSteps releaser =
       ReleaseAfterHold([this] { device_->releasePausedCommandBuffersForTest(1); });
-  const bool completed = device_->waitForSerial(serial, /*timeoutSeconds=*/5.0);
+  const bool completed = device_->waitForSerial(serial, donner::tests::kHangGuardSeconds);
   const auto returnedAt = std::chrono::steady_clock::now();
   releaser.join();
   const uint64_t looks = device_->serialWaitLooksForTest() - looksBefore;

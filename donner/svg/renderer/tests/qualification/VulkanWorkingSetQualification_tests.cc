@@ -21,6 +21,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/qualification/WorkingSetDrainVerdict.h"
 
 namespace donner::svg::tests {
@@ -127,7 +128,7 @@ TEST(VulkanWorkingSetQualificationTest, SplashZoom8Dpr2OverlappedThenSerialized)
   ASSERT_THAT(preconditionFailure, Eq(std::nullopt))
       << preconditionFailure.value_or("qualification precondition failed");
 
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   ASSERT_THAT(device->isVulkan(), testing::IsTrue());
   std::optional<SVGDocument> document = ParseSplash();

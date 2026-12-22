@@ -11,8 +11,10 @@
 #include <gtest/gtest.h>
 #include <vulkan/vulkan.h>
 
+#include <chrono>
 #include <cstdint>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/vulkan/VulkanDevice.h"
 #include "donner/gpu/vulkan/VulkanLoader.h"
 
@@ -39,7 +41,9 @@ public:
       EXPECT_EQ(release(), VK_SUCCESS);
     }
     if (submitted_) {
-      const VkResult result = api_.vkWaitForFences(device_, 1, &fence_, VK_TRUE, 5'000'000'000);
+      const VkResult result =
+          api_.vkWaitForFences(device_, 1, &fence_, VK_TRUE,
+                               std::chrono::nanoseconds(donner::tests::kHangGuard).count());
       if (result != VK_SUCCESS) {
         ADD_FAILURE() << "Released native gate did not finish: " << result;
         return;  // Retain possibly in-use objects until the device is destroyed.

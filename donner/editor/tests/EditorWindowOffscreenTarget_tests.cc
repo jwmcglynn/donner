@@ -26,6 +26,7 @@
 #include "donner/editor/gui/EditorWindow.h"
 
 #if defined(DONNER_EDITOR_WGPU)
+#include "donner/editor/tests/TestEditorWindow.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #endif
 
@@ -35,6 +36,7 @@ namespace {
 #if defined(DONNER_EDITOR_WGPU)
 using svg::test::Near;
 using svg::test::Rgba;
+using tests::TestEditorWindow;
 
 std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
   const std::size_t offset =
@@ -106,7 +108,7 @@ TEST(EditorWindowOffscreenTargetTest, HiddenWindowsKeepTheirRequestedSize) {
 #if defined(DONNER_EDITOR_WGPU)
 
 TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetRendersAndReadsBackOnEveryPlatform) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Forced Offscreen WGPU Readback Test",
       .initialWidth = 64,
       .initialHeight = 48,
@@ -156,7 +158,7 @@ TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetRendersAndReadsBackOn
 // rendering into the texture it already created rather than dropping the
 // target after the first present-less frame.
 TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetKeepsRenderingAcrossFrames) {
-  EditorWindow window(EditorWindowOptions{
+  TestEditorWindow window(EditorWindowOptions{
       .title = "Forced Offscreen WGPU Repeat Frame Test",
       .initialWidth = 64,
       .initialHeight = 48,

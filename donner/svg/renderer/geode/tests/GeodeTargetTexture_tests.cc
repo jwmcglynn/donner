@@ -175,7 +175,7 @@ TEST_F(GeodeTargetTextureTest, ClearTargetTextureRevertsToInternal) {
 TEST_F(GeodeTargetTextureTest, ATargetOfAnotherDeviceIsRefused) {
   auto device = sharedDevice();
   ASSERT_NE(device, nullptr);
-  const std::unique_ptr<geode::GeodeDevice> elsewhere = geode::GeodeDevice::CreateHeadless();
+  const std::unique_ptr<geode::GeodeDevice> elsewhere = geode::CreateTestGeodeDevice();
   ASSERT_THAT(elsewhere, testing::NotNull())
       << "Failed to create a second native GPU device. Check driver availability.";
 

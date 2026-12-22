@@ -172,7 +172,7 @@ TEST_F(GeodeSnapshotReadbackTest, ACompletedReadbackAccountsForTheSlicesItRan) {
 /// hung driver will never deliver. A fresh (non-shared) device is used so the
 /// injected loss cannot poison the suite's shared device.
 TEST_F(GeodeSnapshotReadbackTest, SnapshotOnLostDeviceFailsFast) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeodeTextureSnapshot snapshot =
@@ -195,7 +195,7 @@ TEST_F(GeodeSnapshotReadbackTest, SnapshotOnLostDeviceFailsFast) {
 /// be filled by work that will not complete, so the capture reports nothing rather than reading
 /// whatever the abandoned copy left in the buffer.
 TEST_F(GeodeSnapshotReadbackTest, DeviceLostWhileTheMappingIsOpenEndsTheCapture) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeodeTextureSnapshot snapshot =
@@ -257,7 +257,7 @@ TEST_F(GeodeSnapshotReadbackTest, ACaptureBorrowsItsSourceAndLeavesItWithItsProd
 /// caught, so a snapshot refuses to name one device's texture against another's rather than
 /// carry a handle a capture would later resolve against the wrong table.
 TEST_F(GeodeSnapshotReadbackTest, AdoptingATextureOfAnotherDeviceIsRefused) {
-  std::shared_ptr<geode::GeodeDevice> producer(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> producer(geode::CreateTestGeodeDevice());
   ASSERT_NE(producer, nullptr);
   auto consumer = sharedDevice();
   ASSERT_NE(consumer, nullptr);
@@ -285,7 +285,7 @@ TEST_F(GeodeSnapshotReadbackTest, AdoptingATextureOfAnotherDeviceIsRefused) {
 
 /// RendererGeode surfaces the device-lost condition of its backing device.
 TEST_F(GeodeSnapshotReadbackTest, RendererGeodeReportsDeviceLost) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeode renderer(device);
@@ -301,7 +301,7 @@ TEST_F(GeodeSnapshotReadbackTest, RendererGeodeReportsDeviceLost) {
 /// attribution of the bounded wait that declared it, translated into the
 /// backend-neutral vocabulary.
 TEST_F(GeodeSnapshotReadbackTest, ReadbackStatsCarryWaitTimeoutAttribution) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeode renderer(device);
@@ -328,7 +328,7 @@ TEST_F(GeodeSnapshotReadbackTest, ReadbackStatsCarryWaitTimeoutAttribution) {
 /// map stall. The two have different budgets and different callers, so a
 /// report that collapsed them would point at the wrong subsystem.
 TEST_F(GeodeSnapshotReadbackTest, QueueIdleTimeoutIsReportedAsItsOwnWaitSite) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
 
   RendererGeode renderer(device);
@@ -347,7 +347,7 @@ TEST_F(GeodeSnapshotReadbackTest, QueueIdleTimeoutIsReportedAsItsOwnWaitSite) {
 /// measured through them does not lose the memory, and stop reporting them once the last holder
 /// lets go.
 TEST_F(GeodeSnapshotReadbackTest, ReadbackStatsReportBytesHeldAfterTheProducerReleasedThem) {
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   ASSERT_NE(device, nullptr);
   RendererGeode renderer(device);
   gpu::Device& runtime = device->runtimeDevice();

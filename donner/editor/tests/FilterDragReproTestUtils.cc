@@ -41,6 +41,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/repro/ReproFile.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -258,7 +259,7 @@ ReplayResults ReplayRepro(const std::filesystem::path& reproPath,
         // can still be draining at the first scripted frame, and losing the
         // press changes what the repro replays.
         EXPECT_TRUE(renderCoordinator.renderWorker().waitUntilNoRenderInFlightForTesting(
-            std::chrono::steady_clock::now() + std::chrono::seconds(5)));
+            tests::HangGuard().deadline()));
         selectTool.onMouseDown(app, mouseDoc, /*modifiers=*/{});
         results.mouseDownFrameIndices.push_back(frame.index);
       } else if (e.kind == repro::ReproEvent::Kind::MouseUp && e.mouseButton == 0) {

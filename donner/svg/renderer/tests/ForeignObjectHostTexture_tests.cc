@@ -31,6 +31,7 @@
 #include "donner/svg/renderer/GeodeHostTexture.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/HostTextureTestUtils.h"
 
 namespace donner::svg {
@@ -50,13 +51,13 @@ using testing::IsTrue;
 
 /// The device every test that does not tear its device down shares.
 std::shared_ptr<GeodeDevice> SharedDevice() {
-  static std::shared_ptr<GeodeDevice> device(GeodeDevice::CreateHeadless());
+  static std::shared_ptr<GeodeDevice> device(geode::CreateTestGeodeDevice());
   return device;
 }
 
 /// A fresh device, for tests that lose or destroy it.
 std::shared_ptr<GeodeDevice> FreshDevice() {
-  return std::shared_ptr<GeodeDevice>(GeodeDevice::CreateHeadless());
+  return std::shared_ptr<GeodeDevice>(geode::CreateTestGeodeDevice());
 }
 
 constexpr std::string_view kBackdrop = "<rect width='16' height='16' fill='#3070c0'/>";
@@ -575,8 +576,9 @@ TEST(ForeignObjectHostTextureTests, CallbackMayBindTheNextFrame) {
 TEST(ForeignObjectHostTextureTests, RegistrationOfAnotherContextsTexturePaintsNothing) {
   // A texture this device only registered, from another context's export, is not this device's to
   // sample on the host's terms: a registration may hold submission back until its producer is done.
-  std::unique_ptr<GeodeDevice> producer = GeodeDevice::CreateOverPhysicalDeviceOwner(
-      SharedDevice()->physicalDeviceOwner(), gpu::TextureFormat::RGBA8Unorm);
+  std::unique_ptr<GeodeDevice> producer =
+      geode::WithTestBudgets(GeodeDevice::CreateOverPhysicalDeviceOwner(
+          SharedDevice()->physicalDeviceOwner(), gpu::TextureFormat::RGBA8Unorm));
   ASSERT_THAT(producer, testing::NotNull());
   gpu::Texture produced = MakeHostTexture(*producer, kFrameSize, PatternTexel);
   gpu::Result<gpu::TextureExport> exported = producer->runtimeDevice().exportTexture(produced);

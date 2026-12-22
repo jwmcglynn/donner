@@ -35,6 +35,7 @@
 #include <thread>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/Device.h"
 #include "donner/svg/SVGDocument.h"
@@ -92,8 +93,8 @@ protected:
 /// A second logical context over the physical root `root` already holds, or null when the root
 /// refuses to share.
 std::unique_ptr<geode::GeodeDevice> siblingContextOf(const geode::GeodeDevice& root) {
-  return geode::GeodeDevice::CreateOverPhysicalDeviceOwner(root.physicalDeviceOwner(),
-                                                           root.textureFormat());
+  return geode::WithTestBudgets(geode::GeodeDevice::CreateOverPhysicalDeviceOwner(
+      root.physicalDeviceOwner(), root.textureFormat()));
 }
 
 /// Submits one empty command buffer through `runtime` and returns the serial it was given, or 0
@@ -153,7 +154,7 @@ TEST_F(GeodeSharedDeviceFrameTest, ContextsOverOneRootKeepTheirRuntimeStateApart
 /// Native runtime tests own completion-wait mechanics. Here the Geode queue-idle timeout policy
 /// must publish the same sticky loss and attribution to every context over one physical root.
 TEST_F(GeodeSharedDeviceFrameTest, AQueueIdleTimeoutIsSharedByAllLogicalContexts) {
-  std::unique_ptr<geode::GeodeDevice> root = geode::GeodeDevice::CreateHeadless();
+  std::unique_ptr<geode::GeodeDevice> root = geode::CreateTestGeodeDevice();
   ASSERT_NE(root, nullptr) << "no native GPU device is available on this host";
   std::unique_ptr<geode::GeodeDevice> sibling = siblingContextOf(*root);
   ASSERT_NE(sibling, nullptr);
@@ -176,12 +177,12 @@ TEST_F(GeodeSharedDeviceFrameTest, AQueueIdleTimeoutIsSharedByAllLogicalContexts
 /// queue, so one context's completion regularly runs inside the other context's submit, on the
 /// other thread. Each thread's submissions must still complete, and the handoff must be ordered.
 TEST_F(GeodeSharedDeviceFrameTest, ContextsOverOneRootSubmitFromTwoThreads) {
-  std::unique_ptr<geode::GeodeDevice> root = geode::GeodeDevice::CreateHeadless();
+  std::unique_ptr<geode::GeodeDevice> root = geode::CreateTestGeodeDevice();
   ASSERT_NE(root, nullptr) << "GeodeDevice::CreateHeadless failed";
   std::unique_ptr<geode::GeodeDevice> sibling = siblingContextOf(*root);
   ASSERT_NE(sibling, nullptr);
   constexpr int kSubmissions = 64;
-  constexpr double kWaitSeconds = 5.0;
+  constexpr double kWaitSeconds = donner::tests::kHangGuardSeconds;
 
   // Submits on `runtime` and waits for the last submission. Returns what went wrong, or an empty
   // string.

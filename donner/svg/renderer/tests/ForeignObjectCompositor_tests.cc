@@ -33,6 +33,7 @@
 #include "donner/svg/renderer/GeodeHostTexture.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/HostTextureTestUtils.h"
 #endif
 
@@ -379,7 +380,7 @@ TEST(ForeignObjectCompositorTests, HostTextureFrameStaysGpuResident) {
   // A host texture frame reaches the composited output through the same dirty path as a CPU frame,
   // sampled by the segment's re-raster on the device: no readback and no upload in the frame, from
   // the main renderer or any offscreen instance on the device.
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   std::optional<SVGDocument> document = HostTextureDocument();
   ASSERT_THAT(document.has_value(), IsTrue());
   SVGForeignObjectElement element = document->querySelector("#fo")->cast<SVGForeignObjectElement>();
@@ -455,7 +456,7 @@ TEST(ForeignObjectCompositorTests, HostTextureFramePerCompositeNeitherWaitsNorCa
   // offscreen renderer on the device, add no queue-idle waits over the same composites with CPU
   // frames, and run no lease callbacks; every lease retires once, outside document access.
   constexpr int kFrames = 4;
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
 
   std::uint64_t cpuWaits = 0;
   {

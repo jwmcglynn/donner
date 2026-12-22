@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/tests/GpuTestUtils.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/renderer/geode/GeodeCounters.h"
@@ -19,6 +20,7 @@
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
 #include "donner/svg/renderer/geode/GeodeRuntimeDeviceSource.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::geode {
 namespace {
@@ -276,7 +278,7 @@ struct ExecutedFilter {
 class GeodeFilterEngineTest : public testing::Test {
 protected:
   void SetUp() override {
-    device_ = GeodeDevice::CreateHeadless();
+    device_ = CreateTestGeodeDevice();
     ASSERT_THAT(device_, testing::NotNull());
     setSource(gpu::TextureDescriptor{
         "source", {4, 4}, gpu::TextureFormat::RGBA8Unorm, gpu::TextureUsage::Sampled});
@@ -291,7 +293,8 @@ protected:
     }
     const uint64_t serial = device_->runtimeDevice().lastSubmittedSerial();
     if (serial != 0 && !device_->isDeviceLost()) {
-      EXPECT_THAT(device_->runtimeDevice().waitForSerial(serial, 5.0), testing::IsTrue());
+      EXPECT_THAT(device_->runtimeDevice().waitForSerial(serial, donner::tests::kHangGuardSeconds),
+                  testing::IsTrue());
     }
   }
 
@@ -717,8 +720,8 @@ std::unique_ptr<GeodeDevice> CreateExternalDeviceForTesting(
   if (externalRoot == nullptr) {
     return nullptr;
   }
-  return GeodeDevice::CreateOverSelectedRoot(std::move(externalRoot),
-                                             gpu::TextureFormat::RGBA8Unorm);
+  return WithTestBudgets(
+      GeodeDevice::CreateOverSelectedRoot(std::move(externalRoot), gpu::TextureFormat::RGBA8Unorm));
 }
 
 TEST_F(GeodeFilterEngineTest, UnknownExternalBackendUsesConservativeChunkBoundaryWait) {

@@ -37,6 +37,7 @@
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/HostTextureTestUtils.h"
 #endif
 
@@ -565,7 +566,7 @@ TEST(GifInvalidationTest, GeodeReplacesResidentTextureOncePerFrameChangeWithZero
       "<image x=\"0\" y=\"0\" width=\"8\" height=\"8\" href=\"" +
       dataUri + "\"/></svg>");
 
-  std::shared_ptr<geode::GeodeDevice> device(geode::GeodeDevice::CreateHeadless());
+  std::shared_ptr<geode::GeodeDevice> device(geode::CreateTestGeodeDevice());
   RendererGeode renderer(device);
   renderer.draw(document);
 

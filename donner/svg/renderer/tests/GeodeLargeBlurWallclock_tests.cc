@@ -20,6 +20,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::svg {
 namespace {
@@ -57,7 +58,7 @@ WallclockStats Summarize(std::vector<double> samples) {
 }
 
 TEST(GeodeLargeBlurWallclockTest, FixedRegionCostVsSigma) {
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateTestGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   (void)device->consumeReadbackStats();

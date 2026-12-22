@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/DeviceObserver.h"
@@ -446,7 +447,7 @@ void RecordRaceWait() {
   std::unique_lock lock(gAdmissionRace->mutex);
   gAdmissionRace->teardownReachedWait = true;
   gAdmissionRace->changed.notify_all();
-  EXPECT_THAT(gAdmissionRace->changed.wait_for(lock, std::chrono::seconds(2),
+  EXPECT_THAT(gAdmissionRace->changed.wait_for(lock, donner::tests::kHangGuard,
                                                [] { return gAdmissionRace->releaseTeardown; }),
               testing::IsTrue());
 }
@@ -1325,7 +1326,7 @@ TEST(VulkanPresentationCreationTest, QueuedFactoriesAreRefusedAfterShutdownFailu
                 });
                 {
                   std::unique_lock lock(race.mutex);
-                  EXPECT_THAT(race.changed.wait_for(lock, std::chrono::seconds(2),
+                  EXPECT_THAT(race.changed.wait_for(lock, donner::tests::kHangGuard,
                                                     [&] { return race.teardownReachedWait; }),
                               testing::IsTrue());
                 }
@@ -1344,7 +1345,7 @@ TEST(VulkanPresentationCreationTest, QueuedFactoriesAreRefusedAfterShutdownFailu
                 {
                   std::unique_lock lock(race.mutex);
                   EXPECT_THAT(
-                      race.changed.wait_for(lock, std::chrono::seconds(2),
+                      race.changed.wait_for(lock, donner::tests::kHangGuard,
                                             [&] { return race.queuedCreators == kCreatorCount; }),
                       testing::IsTrue());
                   race.releaseTeardown = true;
@@ -1967,7 +1968,7 @@ TEST_F(VulkanSurfaceTest, ConcurrentCloseCannotReleaseASurfaceDuringItsFirstBack
   });
   {
     std::unique_lock lock(mutex);
-    EXPECT_TRUE(changed.wait_for(lock, std::chrono::seconds(2), [&] { return beforeQuery; }));
+    EXPECT_TRUE(changed.wait_for(lock, donner::tests::kHangGuard, [&] { return beforeQuery; }));
   }
   if (beforeQuery) {
     EXPECT_THAT(retirement->state(), testing::Eq(VulkanSurfaceRetirementState::Live));

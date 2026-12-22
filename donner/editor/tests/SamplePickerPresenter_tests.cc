@@ -19,10 +19,13 @@
 #include "donner/editor/EditorTheme.h"
 #include "donner/editor/ImGuiIncludes.h"
 #include "donner/editor/gui/EditorWindow.h"
+#include "donner/editor/tests/TestEditorWindow.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 
 namespace donner::editor {
 namespace {
+
+using tests::TestEditorWindow;
 
 TEST(SamplePickerPresenter, NarrowLayoutUsesOneTouchSizedColumn) {
   const SamplePickerLayout layout = ComputeSamplePickerLayout(480.0f, 4u);
@@ -222,7 +225,7 @@ TEST(SamplePickerPresenterCapture, CapturesNarrowAndWideGallery) {
     options.forceOffscreenRenderTarget = true;
     options.enableFramebufferReadback = true;
     options.offscreenContentScale = 1.0;
-    gui::EditorWindow window(options);
+    TestEditorWindow window(options);
     ASSERT_TRUE(window.valid()) << "Gallery capture requires the real offscreen UI backend";
     svg::RendererBitmap bitmap;
     for (int frame = 0; frame < 2; ++frame) {

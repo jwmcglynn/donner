@@ -49,6 +49,7 @@
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
 #include "donner/svg/renderer/geode/GeodePipeline.h"
 #include "donner/svg/renderer/geode/tests/GeodeTestContexts.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::gpu::vulkan::tests {
 namespace {
@@ -82,8 +83,8 @@ std::optional<std::vector<uint8_t>> RenderNativeGeodeScene() {
   if (root == nullptr) {
     return std::nullopt;
   }
-  auto device =
-      geode::GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  auto device = geode::WithTestBudgets(
+      geode::GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm));
   if (!device) {
     return std::nullopt;
   }

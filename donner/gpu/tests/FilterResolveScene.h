@@ -12,6 +12,7 @@
 #include <span>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/shader/programs/FilterResolve.h"
@@ -184,7 +185,8 @@ void CheckFilterResolveStorage(DeviceType& device, const shader::CompiledShaderV
   ASSERT_THAT(commands, HasResult());
   Result<uint64_t> serial = device.submit(std::move(commands).result());
   ASSERT_THAT(serial, HasResult());
-  ASSERT_THAT(device.waitForSerial(serial.result(), 5.0), testing::IsTrue());
+  ASSERT_THAT(device.waitForSerial(serial.result(), donner::tests::kHangGuardSeconds),
+              testing::IsTrue());
   Result<std::vector<uint8_t>> bytes = readbackBuffer(readback.result());
   ASSERT_THAT(bytes, HasResult());
   ASSERT_THAT(bytes.result(), testing::SizeIs(testing::Ge(kBytesPerRow * kHeight)));

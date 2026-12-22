@@ -79,6 +79,17 @@ void ConfigureTestGeodeDeviceBudgets(GeodeDevice& device) {
   device.setSnapshotReadbackBudgetForTesting(std::max(kReadbackMapTimeout, stallBound));
 }
 
+std::unique_ptr<GeodeDevice> WithTestBudgets(std::unique_ptr<GeodeDevice> device) {
+  if (device != nullptr) {
+    ConfigureTestGeodeDeviceBudgets(*device);
+  }
+  return device;
+}
+
+std::unique_ptr<GeodeDevice> CreateTestGeodeDevice(gpu::TextureFormat textureFormat) {
+  return WithTestBudgets(GeodeDevice::CreateHeadless(textureFormat));
+}
+
 SharedGeodeTestDevice::SharedGeodeTestDevice()
     : SharedGeodeTestDevice([] { return GeodeDevice::CreateHeadless(); }) {}
 

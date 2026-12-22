@@ -18,6 +18,7 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/StrokeParams.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::svg {
 namespace {
@@ -33,7 +34,7 @@ class RendererGeodeSurfaceTargetTest : public testing::Test {
 protected:
   void SetUp() override {
     // Core Animation presents BGRA8, so the renderer's device is created for that format.
-    device_ = geode::GeodeDevice::CreateHeadless(gpu::TextureFormat::BGRA8Unorm);
+    device_ = geode::CreateTestGeodeDevice(gpu::TextureFormat::BGRA8Unorm);
     ASSERT_NE(device_, nullptr) << "no GPU device is available on this host";
     layer_ = [CAMetalLayer layer];
     layer_.contentsScale = 1.0;

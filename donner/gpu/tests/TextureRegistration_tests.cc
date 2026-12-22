@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/Device.h"
 #include "donner/gpu/RecordingDevice.h"
@@ -696,10 +697,10 @@ TEST_F(TextureRegistrationTest, AStallBoundedSourceWaitOutlastsItsBoundWhileTheP
   });
 
   const auto waitRemainsActiveUntil = [&](const auto& observed) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    const donner::tests::HangGuard guard;
     while (!observed() &&
            waiting.wait_for(std::chrono::milliseconds::zero()) != std::future_status::ready &&
-           std::chrono::steady_clock::now() < deadline) {
+           guard.active()) {
       std::this_thread::yield();
     }
     return observed();

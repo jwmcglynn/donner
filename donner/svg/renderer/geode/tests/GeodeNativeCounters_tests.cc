@@ -20,6 +20,7 @@
 #include "donner/svg/renderer/geode/GeodeCounters.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
 #include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 
 namespace donner::geode {
 namespace {
@@ -34,8 +35,8 @@ TEST(GeodeNativeCountersTest, ANativeMetalContextCountsTheFrameItRenders) {
   selection.backend = GpuBackendKind::NativeMetal;
   std::shared_ptr<GeodeGpuRoot> root = SelectGpuRoot(selection);
   DONNER_REQUIRE_METAL_DEVICE(root, "native Metal counters");
-  std::shared_ptr<GeodeDevice> device =
-      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm);
+  std::shared_ptr<GeodeDevice> device = WithTestBudgets(
+      GeodeDevice::CreateOverSelectedRoot(std::move(root), gpu::TextureFormat::RGBA8Unorm));
   ASSERT_THAT(device, NotNull()) << "a context over a selected native root must build";
   ASSERT_THAT(device->physicalDeviceOwner()->root().capabilities().backend,
               testing::Eq(GpuBackendKind::NativeMetal));

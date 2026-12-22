@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/tests/StallGuard.h"
 #include "donner/gpu/CommandEncoder.h"
 #include "donner/gpu/GpuLimits.h"
 #include "donner/gpu/metal/MetalDevice.h"
@@ -546,12 +547,7 @@ TEST_F(MetalSurfaceTest, AFrameHeldBehindAHungProducerIsReleasedByItsPresentsLos
   ASSERT_TRUE(rootLoss->lost.load()) << "the present that spent its bound declared nothing";
   EXPECT_EQ(rootLoss->timedOutSite.load(), DeviceLostWaitSite::Present);
 
-  const auto releaseDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (device_->completedSerial() < frameSerial &&
-         std::chrono::steady_clock::now() < releaseDeadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-  }
-  EXPECT_GE(device_->completedSerial(), frameSerial)
+  EXPECT_TRUE(donner::tests::WaitUntil([&] { return device_->completedSerial() >= frameSerial; }))
       << "the consumer's frame is still held behind the producer after the loss";
 
   const auto teardownStart = std::chrono::steady_clock::now();

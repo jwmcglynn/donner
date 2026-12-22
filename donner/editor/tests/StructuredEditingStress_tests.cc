@@ -26,6 +26,7 @@
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/ViewportState.h"
+#include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -737,19 +738,15 @@ protected:
   }
 
   RenderResult WaitForAsyncFinalPhase(std::string_view phase) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (std::chrono::steady_clock::now() < deadline) {
-      std::optional<RenderResult> result = renderWorker_.pollResult();
-      if (result.has_value()) {
-        // The compositor defers its first-frame cache warmup to a later worker turn
-        // (`CompositorConfig::deferFirstFrameWarmup`), so the renderer legitimately stays busy
-        // past `pollResult()`. What must hold is that the worker always drains.
-        EXPECT_TRUE(renderWorker_.waitUntilNoRenderInFlightForTesting(
-            std::chrono::steady_clock::now() + std::chrono::seconds(5)))
-            << phase << ": render worker stayed busy";
-        return std::move(*result);
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::optional<RenderResult> result =
+        tests::PollForResult([&] { return renderWorker_.pollResult(); });
+    if (result.has_value()) {
+      // The compositor defers its first-frame cache warmup to a later worker turn
+      // (`CompositorConfig::deferFirstFrameWarmup`), so the renderer legitimately stays busy
+      // past `pollResult()`. What must hold is that the worker always drains.
+      EXPECT_TRUE(tests::WaitForNoRenderInFlight(renderWorker_))
+          << phase << ": render worker stayed busy";
+      return std::move(*result);
     }
 
     ADD_FAILURE() << phase << ": async render timed out";

@@ -119,6 +119,22 @@ donner_cc_library(
     deps = ["//donner/base:stall_guard"],
 )
 
+# An editor window whose GPU waits are bounded by the test timeout. Its Geode dependency is
+# conditional, so suites that also build without Geode keep running there.
+donner_cc_library(
+    name = "test_editor_window",
+    testonly = 1,
+    hdrs = ["TestEditorWindow.h"],
+    deps = [
+        "//donner/editor/gui:editor_window",
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            "//donner/svg/renderer/geode:shared_geode_test_device",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
 donner_cc_library(
     name = "render_coordinator_test_access",
     testonly = 1,
@@ -262,6 +278,7 @@ donner_cc_test(
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
         ":render_coordinator_test_access",
+        ":test_editor_window",
         "//donner/base:optional_test_utils",
         "//donner/base/encoding:base64",
         "//donner/editor:clipboard_interface",
@@ -334,6 +351,7 @@ donner_cc_test(
     opens_gpu_device = True,
     renderer_backend = "geode",
     deps = [
+        ":test_editor_window",
         "//donner/editor:editor_sample_catalog",
         "//donner/editor:editor_theme",
         "//donner/editor:imgui_headers",
@@ -393,6 +411,8 @@ donner_cc_test(
     shard_count = 4,
     variants = ["geode"],
     deps = [
+        ":async_test_polling",
+        ":test_editor_window",
         "//donner/editor/gui:editor_window",
         "@com_google_gtest//:gtest_main",
     ] + select({
@@ -420,6 +440,7 @@ donner_cc_test(
             "//donner/svg/renderer:renderer_geode",
             "//donner/svg/renderer:renderer_image_io",
             "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
             "//donner/svg/renderer/tests:renderer_image_test_utils",
             "//donner/svg/renderer/tests:rgba_test_matchers",
             "@glfw",
@@ -479,6 +500,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = ["geode"],
     deps = [
+        ":test_editor_window",
         "//donner/editor/gui:editor_window",
         "@com_google_gtest//:gtest_main",
     ] + select({
@@ -675,6 +697,7 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         ":frame_presentation_test_access",
+        ":test_editor_window",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/editor:document_presentation_compositor",
@@ -783,6 +806,7 @@ donner_perf_cc_test(
     ],
     wallclock_srcs = ["FilterDragReproWallclock_tests.cc"],
     deps = [
+        ":async_test_polling",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/editor:render_worker",
@@ -962,6 +986,7 @@ donner_cc_test(
     name = "editor_layer_stress_tests",
     srcs = ["EditorLayerStress_tests.cc"],
     deps = [
+        ":async_test_polling",
         ":bitmap_golden_compare",
         "//donner/editor:render_worker",
         "//donner/editor:attribute_writeback",
@@ -980,6 +1005,7 @@ donner_cc_test(
     name = "structured_editing_stress_tests",
     srcs = ["StructuredEditingStress_tests.cc"],
     deps = [
+        ":async_test_polling",
         ":bitmap_golden_compare",
         "//donner/editor:render_worker",
         "//donner/editor:attribute_writeback",
@@ -1279,6 +1305,7 @@ donner_cc_test(
     name = "shape_tool_tests",
     srcs = ["ShapeTool_tests.cc"],
     deps = [
+        ":async_test_polling",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/editor:editor_app",
@@ -1630,6 +1657,7 @@ donner_cc_library(
     ],
     deps = [
         ":bitmap_golden_compare",
+        "//donner/base:stall_guard",
         "//donner/editor:imgui_headers",
         "//donner/editor/gui:imgui_runtime_renderer",
         "//donner/editor/gui:ui_texture_registry",
@@ -1735,6 +1763,7 @@ donner_cc_test(
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
         ],
         "//conditions:default": [],
     }),
@@ -1925,6 +1954,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = ["geode"],
     deps = [
+        ":async_test_polling",
         ":bitmap_golden_compare",
         "//donner/base",
         "//donner/base:optional_test_utils",
