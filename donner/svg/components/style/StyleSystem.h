@@ -822,6 +822,13 @@ public:
   /// Number of stylesheet source indices constructed on this thread.
   static std::size_t StylesheetSourceIndexBuildsForTesting();
 
+  /// Entries examined by stylesheet source-index cache lookups on this thread.
+  static std::uint64_t StylesheetSourceIndexProbesForTesting();
+
+  /// Entries examined by inline-style source-map lookups during custom-property provenance queries
+  /// on this thread.
+  static std::uint64_t InlineStyleSourceMapProbesForTesting();
+
   /// Map a decoded range in one embedded stylesheet to original document bytes.
   std::optional<SourceRange> mapStylesheetSourceRange(Registry& registry, Entity stylesheetEntity,
                                                       const SourceRange& cssRange) const;

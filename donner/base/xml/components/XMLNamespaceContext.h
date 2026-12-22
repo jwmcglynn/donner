@@ -71,6 +71,7 @@ public:
     }
 
     declarations_[entity].insertOrAssign(prefix.value(), uri);
+    recordDeclarationMutationLookup(entity);
     invalidateScopes();
   }
 
@@ -87,10 +88,11 @@ public:
       return;
     }
 
-    if (auto* it = declarations_.find(entity); it != declarations_.end()) {
+    recordDeclarationMutationLookup(entity);
+    if (auto it = declarations_.find(entity); it != declarations_.end()) {
       it->second.erase(prefix.value());
       if (it->second.empty()) {
-        declarations_.eraseUnsorted(it);
+        declarations_.erase(it);
       }
     }
 
@@ -216,8 +218,8 @@ private:
         maximumNodes == std::numeric_limits<std::uint64_t>::max() ? maximumNodes : maximumNodes + 1;
     Entity current = entity;
     while (current != entt::null && remaining > 0) {
-      if (const auto* it = declarations_.find(current); it != declarations_.end()) {
-        if (const auto* match = it->second.find(prefix); match != it->second.end()) {
+      if (const auto* declarations = findDeclarations(current)) {
+        if (const auto* match = declarations->find(prefix); match != declarations->end()) {
           return match->second;
         }
       }
@@ -292,6 +294,21 @@ private:
     }
     const auto it = scopeCache_.find(entity);
     return it != scopeCache_.end() ? &it->second : nullptr;
+  }
+
+  const DeclarationMap* findDeclarations(Entity entity) const {
+    if (declarations_.bucket_count() != 0) {
+      scopeCacheProbes_ += declarations_.bucket_size(declarations_.bucket(entity));
+    }
+    const auto it = declarations_.find(entity);
+    return it != declarations_.end() ? &it->second : nullptr;
+  }
+
+  void recordDeclarationMutationLookup(Entity entity) const {
+    if (declarations_.bucket_count() != 0) {
+      scopeMaintenanceWork_ +=
+          std::max<std::size_t>(1, declarations_.bucket_size(declarations_.bucket(entity)));
+    }
   }
 
   void acquireScopeRef(const std::shared_ptr<CachedScope>& scope) const {
@@ -371,14 +388,14 @@ private:
       return parentScope;
     }
 
-    const auto* it = declarations_.find(entity);
-    if (it == declarations_.end() || it->second.empty()) {
+    const auto* declarations = findDeclarations(entity);
+    if (declarations == nullptr || declarations->empty()) {
       return parentScope;
     }
 
     const std::size_t parentSize = parentScope->bindings.size();
     if (parentSize > maximumCachedScopeBindings_ - cachedScopeBindings_ ||
-        it->second.size() > maximumCachedScopeBindings_ - cachedScopeBindings_ - parentSize) {
+        declarations->size() > maximumCachedScopeBindings_ - cachedScopeBindings_ - parentSize) {
       clearScopeCache();
       scopeCacheRejected_ = true;
       return EmptyScope();
@@ -386,7 +403,7 @@ private:
 
     auto extended = std::make_shared<CachedScope>();
     extended->bindings = parentScope->bindings;
-    for (const auto& [prefix, uri] : it->second) {
+    for (const auto& [prefix, uri] : *declarations) {
       extended->bindings.insertOrAssign(prefix, uri);
     }
 
@@ -435,13 +452,14 @@ private:
 
     const auto& attributes = registry.get<donner::components::AttributesComponent>(entity);
     if (attributes.hasNamespaceOverrides()) {
+      recordDeclarationMutationLookup(entity);
       declarations_.erase(entity);
       invalidateScopes();
     }
   }
 
   /// Namespace declarations made by each element that has any.
-  VectorMap<Entity, DeclarationMap> declarations_;
+  std::unordered_map<Entity, DeclarationMap> declarations_;
 
   /**
    * Resolved scopes, rebuilt on demand after any declaration or tree-structure change.
