@@ -906,7 +906,26 @@ void SVGElement::updateStyle(std::string_view style) {
 
 ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
                                                           std::string_view value) {
-  return trySetPresentationAttributeWithRouter(name, value, RouteStyleEdit, /*syncSource=*/true);
+  return trySetPresentationAttributeWithRouter(
+      name, value, RouteStyleEdit,
+      [](const ElementAnchor& handle, DocumentWriteAccess& access, std::string_view attrName,
+         std::string_view attrValue) {
+        const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
+        if (registry->ctx().contains<xml::components::XMLDocumentContext>()) {
+          xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
+          if (xmlDocument.hasSourceStore()) {
+            if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle.resolve())) {
+              const xml::ApplySourceEditResult sourceEdit =
+                  xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef(attrName), attrValue);
+              if (sourceEdit.applied) {
+                return;
+              }
+            }
+          }
+        }
+        handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
+            *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
+      });
 }
 
 namespace {
@@ -933,34 +952,34 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
   }
 }
 
-void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
-                                std::string_view name, std::string_view value, bool syncSource) {
-  if (syncSource) {
-    const std::shared_ptr<Registry> registry = access.documentState().sharedRegistry();
-    if (registry->ctx().contains<xml::components::XMLDocumentContext>()) {
-      xml::XMLDocument xmlDocument = xml::XMLDocument::CreateFromRegistry(registry);
-      if (xmlDocument.hasSourceStore()) {
-        if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(handle.resolve())) {
-          const xml::ApplySourceEditResult sourceEdit =
-              xmlDocument.setAttribute(*xmlNode, xml::XMLQualifiedNameRef(name), value);
-          if (sourceEdit.applied) {
-            return;
-          }
-        }
-      }
-    }
-  }
+using PresentationAttributeStoreFn = void (*)(const ElementAnchor&, DocumentWriteAccess&,
+                                              std::string_view, std::string_view);
 
+std::string_view ResolvedPresentationAttributeName(ElementType elementType, std::string_view name) {
+  if (((elementType == ElementType::LinearGradient || elementType == ElementType::RadialGradient) &&
+       name == "gradientTransform") ||
+      (elementType == ElementType::Pattern && name == "patternTransform")) {
+    return "transform";
+  }
+  return name;
+}
+
+void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                                std::string_view name, std::string_view value,
+                                PresentationAttributeStoreFn syncSource) {
+  if (syncSource != nullptr) {
+    syncSource(handle, access, name, value);
+    return;
+  }
   handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle.registry(), xml::XMLQualifiedName(RcString(name)), RcString(value));
 }
 
 }  // namespace
 
-ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_view name,
-                                                                    std::string_view value,
-                                                                    StyleEditRouter route,
-                                                                    bool syncSource) {
+ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
+    std::string_view name, std::string_view value, StyleEditRouter route,
+    PresentationAttributeStore syncSource) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -968,21 +987,11 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(std::string_
   DocumentWriteAccess probeAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(probeAccess.documentState(), true);
   DocumentWriteAccess& access = mutation.access();
-  std::string_view actualName = name;
 
   // The element's type is read several times below, and each read is an ECS component lookup.
   // Resolve it once; the type cannot change while this call runs.
   const ElementType elementType = type();
-
-  // gradientTransform and patternTransform are special, since they map to the
-  // "transform" presentation attribute. When doing this mapping, store the XML
-  // attribute with the user-visible attribute name and internally map it to
-  // "transform".
-  if (((elementType == ElementType::LinearGradient || elementType == ElementType::RadialGradient) &&
-       name == "gradientTransform") ||
-      (elementType == ElementType::Pattern && name == "patternTransform")) {
-    actualName = "transform";
-  }
+  const std::string_view actualName = ResolvedPresentationAttributeName(elementType, name);
 
   const bool previouslyVariableTransform = HasVariableTransform(handle_, actualName);
   // Try common CSS properties first (fill, stroke, opacity, transform, etc.).

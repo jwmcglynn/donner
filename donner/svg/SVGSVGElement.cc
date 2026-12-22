@@ -13,7 +13,7 @@ namespace donner::svg {
 
 using components::SizedElementProperties;
 
-SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle) {
+SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle, std::string_view userAgentStylesheet) {
   CreateEntityOn(handle, Tag, Type);
   handle.emplace<components::ViewBoxComponent>();
   handle.emplace<components::PreserveAspectRatioComponent>();
@@ -23,7 +23,8 @@ SVGSVGElement SVGSVGElement::CreateOn(EntityHandle handle) {
   stylesheetComponent.isUserAgentStylesheet = true;
 
   // From https://www.w3.org/TR/SVG2/styling.html#UAStyleSheet
-  stylesheetComponent.parseStylesheet(kUserAgentStylesheet);
+  stylesheetComponent.parseStylesheet(userAgentStylesheet.empty() ? kUserAgentStylesheet
+                                                                  : userAgentStylesheet);
   return SVGSVGElement(handle);
 }
 
