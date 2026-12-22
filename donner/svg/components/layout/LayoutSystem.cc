@@ -930,7 +930,24 @@ Transform2d LayoutSystem::getRawEntityFromParentTransform(EntityHandle entity) {
   return computedTransform.parentFromEntity;
 }
 
-Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
+namespace {
+
+double ClampLayoutScalarToFinite(double value) {
+  if (std::isnan(value)) {
+    return 0.0;
+  }
+  return std::clamp(value, std::numeric_limits<double>::lowest(),
+                    std::numeric_limits<double>::max());
+}
+
+bool IsFiniteLayoutTransform(const Transform2d& destFromSource) {
+  return std::all_of(std::begin(destFromSource.data), std::end(destFromSource.data),
+                     [](double value) { return std::isfinite(value); });
+}
+
+}  // namespace
+
+std::optional<Transform2d> LayoutSystem::tryGetEntityFromParentTransform(EntityHandle entity) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(entity, disabledSink);
@@ -939,14 +956,25 @@ Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
       resolveFontMetrics(*entity.registry(), entity.entity(), getViewBox(entity));
   const ComputedLocalTransformComponent& computedTransform =
       createComputedLocalTransformComponentWithStyle(entity, style, fontMetrics, disabledSink);
+  if (!computedTransform.valid) {
+    return std::nullopt;
+  }
 
   // Apply the transform-origin pivot: translate the origin to (0,0), apply the element transform,
   // then translate back. Donner's `operator*` is left-first (`A * B` applies A, then B), so the
   // pivot-out translation `Translate(-origin)` must come first in the product and the pivot-back
-  // `Translate(origin)` last - equivalent to the column-matrix product T(origin)·M·T(-origin).
-  return Transform2d::Translate(-computedTransform.transformOrigin) *
-         computedTransform.parentFromEntity *
-         Transform2d::Translate(computedTransform.transformOrigin);
+  // `Translate(origin)` last - equivalent to the column-matrix product T(origin)*M*T(-origin).
+  const Transform2d parentFromEntity = Transform2d::Translate(-computedTransform.transformOrigin) *
+                                       computedTransform.parentFromEntity *
+                                       Transform2d::Translate(computedTransform.transformOrigin);
+  if (!IsFiniteLayoutTransform(parentFromEntity)) {
+    return std::nullopt;
+  }
+  return parentFromEntity;
+}
+
+Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
+  return tryGetEntityFromParentTransform(entity).value_or(Transform2d::Scale(0.0, 0.0));
 }
 
 Transform2d LayoutSystem::getRootViewBoxTransform(Registry& registry) {
@@ -965,16 +993,32 @@ Transform2d LayoutSystem::getRootViewBoxTransform(Registry& registry) {
   return Transform2d();
 }
 
-Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
+std::optional<Transform2d> LayoutSystem::tryGetCanvasFromDocumentTransform(Registry& registry) {
   EntityHandle rootEntity(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
-  const Transform2d viewBoxTransform = getRootViewBoxTransform(registry);
+  const Transform2d rootFromDocument = getRootViewBoxTransform(registry);
+  if (!IsFiniteLayoutTransform(rootFromDocument)) {
+    return std::nullopt;
+  }
   if (rootEntity.all_of<TransformComponent>()) {
     // SVG 2 section 8.6: `transform` on the outermost `<svg>` applies conceptually outside the
-    // element, after its `viewBox` mapping. In left-first multiplication, `viewBoxTransform` runs
-    // first and the root element's own transform runs second.
-    return viewBoxTransform * getEntityFromParentTransform(rootEntity);
+    // element, after its `viewBox` mapping. In left-first multiplication, `rootFromDocument` runs
+    // first and the root element's own `canvasFromRoot` transform runs second.
+    const std::optional<Transform2d> maybeCanvasFromRoot =
+        tryGetEntityFromParentTransform(rootEntity);
+    if (!maybeCanvasFromRoot.has_value()) {
+      return std::nullopt;
+    }
+    const Transform2d canvasFromDocument = rootFromDocument * *maybeCanvasFromRoot;
+    if (!IsFiniteLayoutTransform(canvasFromDocument)) {
+      return std::nullopt;
+    }
+    return canvasFromDocument;
   }
-  return viewBoxTransform;
+  return rootFromDocument;
+}
+
+Transform2d LayoutSystem::getCanvasFromDocumentTransform(Registry& registry) {
+  return tryGetCanvasFromDocumentTransform(registry).value_or(Transform2d::Scale(0.0, 0.0));
 }
 
 namespace {
@@ -1109,8 +1153,9 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
   Registry& registry = *entity.registry();
   SmallVector<Entity, 8> parents;
 
-  Transform2d parentFromWorld;
+  Transform2d worldFromParent;
   bool worldIsCanvas = true;
+  bool valid = true;
 
   // Traverse up through the parent list until we find the root or a previously computed viewBox.
   // The outermost root `<svg>`'s own `transform` applies outside its `viewBox` mapping (SVG 2
@@ -1121,8 +1166,9 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
        parent = registry.get<donner::components::TreeComponent>(parent).parent()) {
     if (const auto* computedAbsoluteTransform =
             registry.try_get<ComputedAbsoluteTransformComponent>(parent)) {
-      parentFromWorld = computedAbsoluteTransform->worldFromEntity;
+      worldFromParent = computedAbsoluteTransform->worldFromEntity;
       worldIsCanvas = computedAbsoluteTransform->worldIsCanvas;
+      valid = computedAbsoluteTransform->valid;
       break;
     }
 
@@ -1130,7 +1176,7 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
 
     if (const auto* renderingBehavior = registry.try_get<RenderingBehaviorComponent>(lightEntity);
         renderingBehavior && !renderingBehavior->inheritsParentTransform) {
-      parentFromWorld = Transform2d();
+      worldFromParent = Transform2d();
       worldIsCanvas = false;
       if (renderingBehavior->appliesSelfTransform) {
         parents.push_back(parent);
@@ -1142,34 +1188,58 @@ const ComputedAbsoluteTransformComponent& LayoutSystem::getAbsoluteTransformComp
     parents.push_back(parent);
     // An external use instance is placed by its <use>, never by its ancestors in this document.
     if (parent == ExternalUseInstanceRoot(registry)) {
-      parentFromWorld = Transform2d();
+      worldFromParent = Transform2d();
       worldIsCanvas = false;
       break;
     }
   }
 
   if (parents.empty()) {
-    return entity.emplace<ComputedAbsoluteTransformComponent>(parentFromWorld, worldIsCanvas);
+    return entity.emplace<ComputedAbsoluteTransformComponent>(worldFromParent, worldIsCanvas,
+                                                              valid);
   }
 
   // Now the parents list has parents in order from nearest -> root
   // Iterate from the end of the list to the start and cascade the transform.
-
-  while (!parents.empty()) {
-    EntityHandle currentHandle(registry, parents[parents.size() - 1]);
-    parents.pop_back();
-
-    const Transform2d worldFromEntity =
-        getEntityContentFromParentTransform(currentHandle) * parentFromWorld;
-    currentHandle.emplace<ComputedAbsoluteTransformComponent>(worldFromEntity, worldIsCanvas);
-
-    parentFromWorld = worldFromEntity;
-  }
+  cascadeAbsoluteTransforms(registry, parents, worldFromParent, worldIsCanvas, valid);
 
   return entity.get<ComputedAbsoluteTransformComponent>();
 }
 
-Transform2d LayoutSystem::getEntityContentFromParentTransform(EntityHandle entity) {
+std::optional<Transform2d> LayoutSystem::tryCascadeAbsoluteTransform(
+    EntityHandle entity, const Transform2d& worldFromParent) {
+  const std::optional<Transform2d> maybeParentFromContent =
+      tryGetEntityContentFromParentTransform(entity);
+  if (!maybeParentFromContent.has_value()) {
+    return std::nullopt;
+  }
+  const Transform2d candidateWorldFromEntity = *maybeParentFromContent * worldFromParent;
+  if (!IsFiniteLayoutTransform(candidateWorldFromEntity)) {
+    return std::nullopt;
+  }
+  return candidateWorldFromEntity;
+}
+
+void LayoutSystem::cascadeAbsoluteTransforms(Registry& registry, SmallVector<Entity, 8>& parents,
+                                             Transform2d worldFromParent, bool worldIsCanvas,
+                                             bool valid) {
+  while (!parents.empty()) {
+    EntityHandle currentHandle(registry, parents[parents.size() - 1]);
+    parents.pop_back();
+
+    const std::optional<Transform2d> maybeWorldFromEntity =
+        valid ? tryCascadeAbsoluteTransform(currentHandle, worldFromParent) : std::nullopt;
+    valid = maybeWorldFromEntity.has_value();
+    const Transform2d worldFromEntity = maybeWorldFromEntity.value_or(Transform2d::Scale(0.0, 0.0));
+    currentHandle.emplace<ComputedAbsoluteTransformComponent>(worldFromEntity, worldIsCanvas,
+                                                              valid);
+
+    worldFromParent = worldFromEntity;
+  }
+}
+
+std::optional<Transform2d> LayoutSystem::tryGetEntityContentFromParentTransform(
+    EntityHandle entity) {
   // Elements whose rendering behavior disables self-transform (e.g. `<symbol>` under SVG 1.1, where
   // a `transform` attribute is ignored) contribute only their viewport/content mapping. The light
   // entity carries the RenderingBehaviorComponent for shadow instances.
@@ -1179,11 +1249,25 @@ Transform2d LayoutSystem::getEntityContentFromParentTransform(EntityHandle entit
     behaviorEntity = shadowEntity->lightEntity;
   }
   const auto* renderingBehavior = registry.try_get<RenderingBehaviorComponent>(behaviorEntity);
-  const Transform2d entityFromParent =
-      (renderingBehavior && !renderingBehavior->appliesSelfTransform)
-          ? Transform2d()
-          : getEntityFromParentTransform(entity);
-  return getEntityContentFromEntityTransform(entity) * entityFromParent;
+  Transform2d parentFromEntity;
+  if (!renderingBehavior || renderingBehavior->appliesSelfTransform) {
+    const std::optional<Transform2d> maybeParentFromEntity =
+        tryGetEntityFromParentTransform(entity);
+    if (!maybeParentFromEntity.has_value()) {
+      return std::nullopt;
+    }
+    parentFromEntity = *maybeParentFromEntity;
+  }
+  const Transform2d parentFromContent =
+      getEntityContentFromEntityTransform(entity) * parentFromEntity;
+  if (!IsFiniteLayoutTransform(parentFromContent)) {
+    return std::nullopt;
+  }
+  return parentFromContent;
+}
+
+Transform2d LayoutSystem::getEntityContentFromParentTransform(EntityHandle entity) {
+  return tryGetEntityContentFromParentTransform(entity).value_or(Transform2d::Scale(0.0, 0.0));
 }
 
 Transform2d LayoutSystem::getEntityFromWorldTransform(EntityHandle entity) {
@@ -1520,15 +1604,25 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     // Percentages are resolved against the size of the bounding box.
     const Box2d percentageBox = Box2d::WithSize(bounds.size());
 
-    Vector2d originOffset(originValue.x.toPixels(percentageBox, fontMetrics, Lengthd::Extent::X),
-                          originValue.y.toPixels(percentageBox, fontMetrics, Lengthd::Extent::Y));
+    Vector2d originOffset(ClampLayoutScalarToFinite(originValue.x.toPixels(
+                              percentageBox, fontMetrics, Lengthd::Extent::X)),
+                          ClampLayoutScalarToFinite(originValue.y.toPixels(
+                              percentageBox, fontMetrics, Lengthd::Extent::Y)));
 
     // The final origin is the top-left of the bounds plus the computed offset.
-    const Vector2d absoluteOrigin = bounds.topLeft + originOffset;
+    const Vector2d absoluteOrigin(ClampLayoutScalarToFinite(bounds.topLeft.x + originOffset.x),
+                                  ClampLayoutScalarToFinite(bounds.topLeft.y + originOffset.y));
     computedTransform.transformOrigin = absoluteOrigin;
 
     // The transform itself is also computed relative to the element's bounding box.
-    computedTransform.parentFromEntity = raw->compute(percentageBox, fontMetrics);
+    if (const std::optional<Transform2d> maybeParentFromEntity =
+            raw->tryCompute(percentageBox, fontMetrics)) {
+      computedTransform.parentFromEntity = *maybeParentFromEntity;
+      computedTransform.valid = true;
+    } else {
+      computedTransform.parentFromEntity = Transform2d::Scale(0.0, 0.0);
+      computedTransform.valid = false;
+    }
   } else {
     computedTransform = {};
   }

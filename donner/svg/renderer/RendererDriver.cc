@@ -1212,18 +1212,21 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
       target.try_get<components::ComputedLocalTransformComponent>();
-  Transform2d patternTransform;
+  Transform2d contextFromPattern;
   if (maybeTransformComponent) {
     const Vector2d origin = maybeTransformComponent->transformOrigin;
     // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
-    // `Translate(-origin)·M·Translate(origin)` (left-first `operator*`). The reversed order
+    // `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
     // offsets the pattern tile away from its `transform-origin` pivot (#621).
     const FontMetrics patternFontMetrics =
         components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
-    patternTransform =
-        Transform2d::Translate(-origin) *
-        maybeTransformComponent->rawCssTransform.compute(viewBox, patternFontMetrics) *
-        Transform2d::Translate(origin);
+    const std::optional<Transform2d> maybeParentFromEntity =
+        maybeTransformComponent->rawCssTransform.tryCompute(viewBox, patternFontMetrics);
+    if (!maybeParentFromEntity.has_value()) {
+      return std::nullopt;
+    }
+    contextFromPattern =
+        Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   }
 
   // Context paints are positioned in the context element's user space, then remapped into the
@@ -1231,7 +1234,11 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Transform2d entityFromContextTransform =
       ref.contextRemap ? ref.contextRemap->entityFromContextTransform : Transform2d();
   const Transform2d targetFromPattern =
-      Transform2d::Translate(rect.topLeft) * patternTransform * entityFromContextTransform;
+      Transform2d::Translate(rect.topLeft) * contextFromPattern * entityFromContextTransform;
+  if (!std::all_of(std::begin(targetFromPattern.data), std::end(targetFromPattern.data),
+                   [](double value) { return std::isfinite(value); })) {
+    return std::nullopt;
+  }
 
   return PatternPlacement{rect.toOrigin(), patternContentFromPatternTile, targetFromPattern};
 }

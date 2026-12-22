@@ -142,6 +142,15 @@ public:
   Transform2d getRootViewBoxTransform(Registry& registry);
 
   /**
+   * Try to compute the canvas-from-document transform, returning `std::nullopt` if the root
+   * `<svg>` element's `transform` or its composition with the root `viewBox` transform overflowed
+   * to a non-finite matrix.
+   *
+   * @param registry ECS registry.
+   */
+  std::optional<Transform2d> tryGetCanvasFromDocumentTransform(Registry& registry);
+
+  /**
    * Get the transform that maps viewBox-space points to canvas-scaled output
    * space, baking in the root `preserveAspectRatio` fit followed by the root
    * `<svg>` element's own `transform` (SVG 2 section 8.6). Despite the previous
@@ -351,6 +360,13 @@ public:
   /// @}
 
 private:
+  std::optional<Transform2d> tryGetEntityFromParentTransform(EntityHandle entity);
+  std::optional<Transform2d> tryGetEntityContentFromParentTransform(EntityHandle entity);
+  std::optional<Transform2d> tryCascadeAbsoluteTransform(EntityHandle entity,
+                                                         const Transform2d& worldFromParent);
+  void cascadeAbsoluteTransforms(Registry& registry, SmallVector<Entity, 8>& parents,
+                                 Transform2d worldFromParent, bool worldIsCanvas, bool valid);
+
   /**
    * Calculate the size of an element such as \ref xml_svg and \ref xml_use, which defines x, y,
    * width, height, and an optional viewBox.

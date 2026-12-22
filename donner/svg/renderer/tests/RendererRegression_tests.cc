@@ -10164,6 +10164,110 @@ TEST_F(RendererRegressionTests, LinearGradientLongHrefChainIntoLoopKeepsPreCycle
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, ClampedUnitOverflowAndOverflowedCssTransformDisplayContract) {
+  // 1e308in resolves past DBL_MAX and clamps to +DBL_MAX without producing inf or NaN on Y, so
+  // pairing it with an ancestor translate(-DBL_MAX, 0) lands cleanly back at the origin.
+  // Meanwhile, elements whose composed CSS transform product overflows (directly or across
+  // parent/child composition, including non-scaling-stroke with a non-zero transform-origin) must
+  // not be displayed per CSS Transforms 1.
+  SVGDocument document = instantiateSubtree(
+      R"svg(
+        <g style="transform: translate(calc(-1e308 * 96px), 0px)">
+          <rect x="0" y="0" width="64" height="64" fill="green"
+                style="transform: translate(1e308in, 0)"/>
+        </g>
+        <rect id="overflowDirect" x="0" y="0" width="64" height="64" fill="red"
+              style="transform: scale(1e200) translate(1em) scale(1e200)"/>
+        <rect id="overflowTranslate" x="0" y="0" width="64" height="64" fill="red"
+              style="transform: scale(1e200) translateX(1e200px)"/>
+        <rect id="overflowStroke" x="8" y="8" width="48" height="48" fill="none" stroke="red"
+              stroke-width="16" stroke-linecap="round" vector-effect="non-scaling-stroke"
+              style="transform-origin: 32px 32px; transform: scale(1e200) translate(1em) scale(1e200)"/>
+        <g style="transform: scale(1e200)">
+          <rect id="overflowChained" x="0" y="0" width="64" height="64" fill="red"
+                style="transform: scale(1e200)"/>
+        </g>
+      )svg",
+      {}, Vector2i(64, 64));
+
+  const RendererBitmap actual = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  const RendererBitmap expected = RenderReferenceContract(R"svg(
+    <rect x="0" y="0" width="64" height="64" fill="green"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "clamped_and_overflowed_css_transform_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected,
+                                       "clamped_and_overflowed_css_transform_display",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  for (const std::string_view selector :
+       {"#overflowDirect", "#overflowTranslate", "#overflowStroke", "#overflowChained"}) {
+    SCOPED_TRACE(selector);
+    const auto element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Optional(testing::_));
+    EXPECT_THAT(document.registry().try_get<components::RenderingInstanceComponent>(
+                    element->entityHandle().entity()),
+                testing::IsNull());
+  }
+}
+
+TEST_F(RendererRegressionTests, HighScaleGradientDeterminantOverflowUsesFallbackPaint) {
+  // A gradient transform with finite entries whose determinant evaluates to (+inf) - (+inf) = NaN
+  // cannot be inverted into a finite gradient-from-path mapping and must paint the fallback color
+  // on both TinySkia and Geode.
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+    <defs>
+      <linearGradient id="gStyle" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="32" y2="0"
+                      style="transform: matrix(1e200, 1e200, 1e200, 2e200, 0, 0)">
+        <stop offset="0" stop-color="red"/>
+        <stop offset="1" stop-color="red"/>
+      </linearGradient>
+      <linearGradient id="gAttr" gradientUnits="userSpaceOnUse" x1="32" y1="0" x2="64" y2="0"
+                      gradientTransform="matrix(1e200, 1e200, 1e200, 2e200, 0, 0)">
+        <stop offset="0" stop-color="red"/>
+        <stop offset="1" stop-color="red"/>
+      </linearGradient>
+    </defs>
+    <rect x="0" y="0" width="32" height="64" fill="url(#gStyle) green"/>
+    <rect x="32" y="0" width="32" height="64" fill="url(#gAttr) green"/>
+  )svg");
+  const RendererBitmap expected = RenderReferenceContract(R"svg(
+    <rect x="0" y="0" width="64" height="64" fill="green"/>
+  )svg");
+  ExpectVisibleBitmap(expected, "high_scale_gradient_overflow_fallback_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "high_scale_gradient_overflow_fallback",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, OverflowedClipChildPreservesCircleClipBudgetAndGroupReferenceBox) {
+  // An overflowed child inside a <clipPath> that also carries a basic-shape clip-path must not
+  // poison the document-wide circle clip geometry budget, and an overflowed child inside a <g>
+  // must not pull the group's basic-shape clip reference box toward (0, 0).
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+    <defs>
+      <clipPath id="overflowClip">
+        <rect x="0" y="0" width="64" height="64"
+              style="clip-path: circle(50%); transform: scale(1e200) translate(1em) scale(1e200)"/>
+      </clipPath>
+    </defs>
+    <rect x="0" y="0" width="64" height="64" fill="red" clip-path="url(#overflowClip)"/>
+    <rect x="0" y="0" width="64" height="64" fill="blue"/>
+    <g style="clip-path: circle(50%)">
+      <rect x="16" y="16" width="32" height="32" fill="green"/>
+      <rect x="0" y="0" width="10" height="10" fill="red"
+            style="transform: scale(1e200) translate(1em) scale(1e200)"/>
+    </g>
+  )svg");
+  const RendererBitmap expected = RenderReferenceContract(R"svg(
+    <rect x="0" y="0" width="64" height="64" fill="blue"/>
+    <g style="clip-path: circle(50%)">
+      <rect x="16" y="16" width="32" height="32" fill="green"/>
+    </g>
+  )svg");
+  ExpectVisibleBitmap(expected, "overflowed_clip_child_circle_budget_expected_visible");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "overflowed_clip_child_circle_budget",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // Deeply nested acyclic pattern/mask reference chains stay strictly bounded without stack
 // overflow or exponential blowup.
 TEST_F(RendererRegressionTests, DeeplyNestedOffscreenReferenceChainTerminatesBoundedly) {
