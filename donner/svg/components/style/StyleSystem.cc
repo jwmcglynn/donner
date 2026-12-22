@@ -837,8 +837,9 @@ struct ShadowedElementAdapter {
   }
 
   bool isKnownType() const {
-    return registry_.get().get<ElementTypeComponent>(dataEntity_).type() !=
-           svg::ElementType::Unknown;
+    // The document node and raw XML elements are styled too, but have no SVG element type.
+    const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
+    return type != nullptr && type->type() != svg::ElementType::Unknown;
   }
 
   RcString id() const {
