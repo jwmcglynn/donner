@@ -123,10 +123,10 @@ struct SceneRender {
   RendererResourceStats stats;
   std::vector<std::vector<GlyphProbe>> runs;
   Box2d preAdmissionInkBounds;
-  Box2d preAdmissionExtent;
+  std::optional<Box2d> preAdmissionExtent;
   std::vector<Box2d> preAdmissionPathConversionBounds;
   std::vector<Box2d> preAdmissionOutlineConversionBounds;
-  Box2d finalExtent;
+  std::optional<Box2d> finalExtent;
   std::vector<Box2d> finalPathConversionBounds;
   std::vector<Box2d> finalOutlineConversionBounds;
   std::vector<Box2d> preAdmissionGlyphPathBounds;
@@ -178,7 +178,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
     }
     const SVGTextElement text = selected->cast<SVGTextElement>();
     result.preAdmissionInkBounds = text.inkBoundingBox();
-    result.preAdmissionExtent = text.getExtentOfChar(0).value();
+    result.preAdmissionExtent = text.getExtentOfChar(0);
     if (captureConversions) {
       result.preAdmissionPathConversionBounds = PathBounds(text.convertToPath());
       result.preAdmissionOutlineConversionBounds = OutlineBounds(text.convertToOutlineGlyphs());
@@ -200,7 +200,7 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   if (selector.empty()) {
     return result;
   }
-  result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0).value();
+  result.finalExtent = selected->cast<SVGTextElement>().getExtentOfChar(0);
   if (captureConversions) {
     result.finalPathConversionBounds = PathBounds(selected->cast<SVGTextElement>().convertToPath());
     result.finalOutlineConversionBounds =
