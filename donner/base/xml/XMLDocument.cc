@@ -1083,6 +1083,25 @@ std::optional<SourceEditRange> GetAttributeRemovalRange(const XMLDocument& docum
   return removalRange;
 }
 
+/**
+ * Whether the recorded tags of an element still enclose its own content. They do not if an edit
+ * split the opening tag, because the closing tag then belongs to the second of the two elements.
+ */
+bool HasUsableContentPosition(const XMLDocument& document, const XMLNode& element) {
+  if (!element.getOpeningTagLocation().has_value()) {
+    return true;
+  }
+  const std::optional<SourceEditRange> tag = GetOwnOpeningTag(document, element);
+  if (!tag.has_value()) {
+    return false;
+  }
+  if (document.source()[tag->end - 2] != '/') {
+    return true;
+  }
+  const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
+  return nodeLocation.has_value() && nodeLocation->end.offset == tag->end;
+}
+
 struct NodeInsertionPlan {
   std::size_t replacementOffset = 0;
   std::size_t replacementLength = 0;
@@ -1229,6 +1248,16 @@ std::string DetectIndentUnit(std::string_view source) {
   return "  ";
 }
 
+/// Offset of the last \p closingTag in the source from \p start to \p end.
+std::optional<std::size_t> FindLastClosingTag(std::string_view source, std::size_t start,
+                                              std::size_t end, std::string_view closingTag) {
+  if (end < start) {
+    return std::nullopt;
+  }
+  const std::size_t offset = source.substr(start, end - start).rfind(closingTag);
+  return offset != std::string_view::npos ? std::make_optional(start + offset) : std::nullopt;
+}
+
 std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument& document,
                                                                const XMLNode& parent) {
   const std::string closingTag = ClosingTagFor(parent);
@@ -1247,23 +1276,14 @@ std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument
     return std::nullopt;
   }
 
-  const std::size_t searchStart = *nodeLocation->start.offset;
-  const std::size_t searchEnd = *nodeLocation->end.offset;
-  if (searchEnd < closingTag.size()) {
-    return std::nullopt;
+  // A matching closing tag before the end of the last child belongs to a descendant.
+  std::size_t searchStart = *nodeLocation->start.offset;
+  if (const std::optional<XMLNode> child = parent.lastChild(); child.has_value()) {
+    const std::optional<SourceRange> childLocation = child->getNodeLocation();
+    searchStart = std::max(searchStart,
+                           childLocation.has_value() ? childLocation->end.offset.value_or(0) : 0);
   }
-
-  const std::size_t lastPossibleOffset = searchEnd - closingTag.size();
-  for (std::size_t offset = lastPossibleOffset;; --offset) {
-    if (SourceHasClosingTagAt(document.source(), offset, closingTag)) {
-      return offset;
-    }
-    if (offset == searchStart) {
-      break;
-    }
-  }
-
-  return std::nullopt;
+  return FindLastClosingTag(document.source(), searchStart, *nodeLocation->end.offset, closingTag);
 }
 
 void ApplyParentInsertionPlan(XMLNode& parent, const NodeInsertionPlan& plan) {
@@ -1413,6 +1433,16 @@ std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& documen
                                                       InsertionFormatting formatting) {
   if (referenceNode.has_value()) {
     return PlanInsertionBeforeSibling(document, parent, *referenceNode, formatting);
+  }
+
+  // Replacing all of the parent's text leaves it with an empty or reversed range, and its recorded
+  // tags may be on a neighbor.
+  const std::optional<SourceRange> nodeLocation = parent.getNodeLocation();
+  if (nodeLocation.has_value() && nodeLocation->end.offset <= nodeLocation->start.offset) {
+    return std::nullopt;
+  }
+  if (!HasUsableContentPosition(document, parent)) {
+    return std::nullopt;
   }
 
   if (const std::optional<std::size_t> closingTagOffset =
@@ -4213,7 +4243,7 @@ ApplySourceEditResult XMLDocument::setElementText(XMLNode element, std::string_v
   }
 
   const ElementTextReplacement replacement = GetElementTextReplacement(element);
-  if (replacement.invalid) {
+  if (replacement.invalid || !HasUsableContentPosition(*this, element)) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot set text without complete source boundaries", diagnosticRange);
     return result;
@@ -4353,7 +4383,7 @@ ApplySourceEditResult XMLDocument::replaceElementTextSpans(XMLNode element,
 
   const std::optional<std::vector<ValidatedTextSpanEdit>> resolved =
       ResolveValidatedTextSpanEdits(element, edits);
-  if (!resolved.has_value()) {
+  if (!resolved.has_value() || !HasUsableContentPosition(*this, element)) {
     result.diagnostic = MakeEditDiagnostic("Invalid text span edit range", diagnosticRange);
     return result;
   }

@@ -3704,7 +3704,7 @@ TEST_F(XMLDocumentTests, AttributeEditsAfterValueEditSplitsTagFail) {
 
 TEST_F(XMLDocumentTests, AttributeEditsAfterOpeningTagEditSplitsTagFail) {
   XMLDocument doc = ParseDocument(R"(<svg><rect x="1" y="2"/></svg>)");
-  EXPECT_THAT(ReplaceText(doc, " y", " bad/><rect y").diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(ReplaceText(doc, R"(" )", R"(" bad/><rect )").diagnostic, testing::Ne(std::nullopt));
   ASSERT_EQ(doc.source(), R"(<svg><rect x="1" bad/><rect y="2"/></svg>)");
 
   ExpectAttributeEditsRefused(doc);
@@ -3720,7 +3720,7 @@ TEST_F(XMLDocumentTests, SetAttributeAfterMalformedTagEndEdit) {
 }
 
 TEST_F(XMLDocumentTests, SetNewAttributeAfterEditsMoveTheTag) {
-  XMLDocument doc = ParseDocument(R"(<svg><a/><b/><g><c/></g></svg>)");
+  XMLDocument doc = ParseDocument(R"(<svg><a/><b/><g id="g"><c/></g></svg>)");
   XMLNode svg = doc.root().firstChild().value();
   XMLNode first = svg.firstChild().value();
   XMLNode group = svg.lastChild().value();
@@ -4567,6 +4567,65 @@ TEST_F(XMLDocumentTests, InsertNodeRejectsParentWithTooShortSourceRange) {
 
   EXPECT_FALSE(result.applied);
   EXPECT_THAT(result, DiagnosticReasonContains("source insertion point"));
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterFailedParseKeepsNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect></rect><rect fill="red"/></svg>)");
+  XMLNode second = doc.root().firstChild()->lastChild().value();
+  ASSERT_THAT(ReplaceText(doc, R"(<rect fill="red"/>)", "<rect>").diagnostic,
+              testing::Ne(std::nullopt));
+  const std::string source(doc.source());
+
+  EXPECT_THAT(doc.insertNode(second, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(second.firstChild(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, SetElementTextAfterFailedParseFails) {
+  XMLDocument doc = ParseDocument(R"(<svg width="10"><rect fill="red"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  ASSERT_THAT(ReplaceText(doc, R"(<rect fill="red"/>)", "<rect>").diagnostic,
+              testing::Ne(std::nullopt));
+  const std::string source(doc.source());
+
+  EXPECT_THAT(doc.setElementText(rect, "t"), DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(rect.value(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, ContentEditsAfterOpeningTagIsSplitFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><text x="1" y="2">hi</text><g x="3" z="4"/></svg>)");
+  XMLNode text = doc.root().firstChild()->firstChild().value();
+  XMLNode group = text.nextSibling().value();
+  (void)ReplaceText(doc, R"(" y)", R"("/><text y)");
+  (void)ReplaceText(doc, R"(" z)", R"("/><g z)");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><text x="1"/><text y="2">hi</text><g x="3"/><g z="4"/></svg>)");
+
+  EXPECT_THAT(doc.setElementText(text, "new"),
+              DiagnosticReasonContains("complete source boundaries"));
+  const XMLTextSpanEdit span{.startOffset = 0, .endOffset = 4, .replacement = "new"};
+  EXPECT_THAT(doc.replaceElementTextSpans(text, std::span(&span, 1)),
+              DiagnosticReasonContains("Invalid text span edit range"));
+  for (XMLNode parent : {text, group}) {
+    EXPECT_THAT(doc.insertNode(parent, XMLNode::CreateElementNode(doc, "a")),
+                DiagnosticReasonContains("source insertion point"));
+  }
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(text.value(), Optional(Eq("hi")));
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenKeepsNestedElement) {
+  XMLDocument doc = ParseDocument(R"(<svg><g><g id="i"></g></g></svg>)");
+  XMLNode outer = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><g><g id="i"></g></h></svg>)");
+
+  EXPECT_THAT(doc.insertNode(outer, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
 }
 
 //
