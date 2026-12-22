@@ -681,30 +681,9 @@ PositionLookup<Value> LookupSampledTextPosition(
 }
 
 template <typename Value>
-const SmallVector<Value, 1>* PresentedPositionValues(
-    const components::TextPositioningComponent& positioning, size_t attributeIndex);
-
-template <>
-const SmallVector<Lengthd, 1>* PresentedPositionValues(
-    const components::TextPositioningComponent& positioning, size_t attributeIndex) {
-  switch (attributeIndex) {
-    case 0: return &positioning.x;
-    case 1: return &positioning.y;
-    case 2: return &positioning.dx;
-    case 3: return &positioning.dy;
-    default: return nullptr;
-  }
-}
-
-template <>
-const SmallVector<double, 1>* PresentedPositionValues(
-    const components::TextPositioningComponent& positioning, size_t) {
-  return &positioning.rotateDegrees;
-}
-
-template <typename Value>
-std::optional<Value> SelectPositionListItem(const SmallVector<Value, 1>* values, size_t index,
-                                            bool repeatLast) {
+std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, size_t index,
+                                              size_t attributeIndex, bool repeatLast) {
+  const auto* values = TextPositionValues<SmallVector<Value, 1>>(registry, owner, attributeIndex);
   if (!values || values->empty()) {
     return std::nullopt;
   }
@@ -712,19 +691,6 @@ std::optional<Value> SelectPositionListItem(const SmallVector<Value, 1>* values,
     return (*values)[index];
   }
   return repeatLast ? std::optional(values->back()) : std::nullopt;
-}
-
-template <typename Value>
-std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, size_t index,
-                                              size_t attributeIndex, bool repeatLast) {
-  if (registry.any_of<components::TextPathComponent>(owner)) {
-    return std::nullopt;
-  }
-  const auto positioning = components::PresentedTextPositioningComponent(registry, owner);
-  return positioning
-             ? SelectPositionListItem(PresentedPositionValues<Value>(*positioning, attributeIndex),
-                                      index, repeatLast)
-             : std::nullopt;
 }
 
 template <typename Value>
