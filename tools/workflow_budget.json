@@ -1,9 +1,9 @@
 {
   "tree": {
-    "lines": 5381,
+    "lines": 5409,
     "comment_lines": 548,
     "multiline_runs": 65,
-    "longest_run": 194,
+    "longest_run": 222,
     "run_expressions": 12,
     "longest_if": 369
   },
@@ -193,10 +193,10 @@
       "longest_if": 0
     },
     ".github/actions/buildbuddy-cache/action.yml": {
-      "lines": 277,
+      "lines": 305,
       "comment_lines": 2,
       "multiline_runs": 1,
-      "longest_run": 194,
+      "longest_run": 222,
       "run_expressions": 0,
       "longest_if": 0
     },

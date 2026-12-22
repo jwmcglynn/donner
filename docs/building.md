@@ -477,13 +477,19 @@ there still fails fast.
 
 **Runner images and hermeticity.** Hosted Linux builds with the runner image's autoconfigured clang
 and system headers. Those files are not Bazel action inputs, so a runner image update changes no
-cache key. The action therefore sets `--remote_instance_name` to the runner image and version, and
-an entry is reused only on the image that produced it. After an image update the first runs on the
-new image start cold. The macOS lanes select the first installed approved version/build from
-`tools/ci_macos_xcode.txt` and partition the remote cache by that actual tuple. The selector also
-exports a public toolchain identity that `.bazelrc` includes in action, host-action and test
-keys, so disk and Actions caches cannot reuse outputs across approved Xcodes even when the
-remote cache is unavailable. Test results also remain per lane because they depend on its GPU.
+cache key. The action therefore sets `--remote_instance_name` from the runner image and version plus
+a SHA-256 digest of the installed build-input Debian packages (compilers, linkers, C/C++ runtimes,
+libc and kernel headers, and the graphics, windowing, font and compression packages the workflows
+install), and exports `DONNER_LINUX_PACKAGES_SHA256` to build, host-tool and test environments.
+Package updates that change headers or linkers without changing the image version invalidate both
+the remote partition and restored disk-cache entries, while differences in unrelated preinstalled
+runner packages do not split the partition across runners of the same image. After an image or
+build-package update the first runs on the new tuple start cold. The macOS lanes select the first
+installed approved version/build from `tools/ci_macos_xcode.txt` and partition the remote cache by
+that actual tuple. The selector also exports a public toolchain identity that `.bazelrc` includes
+in action, host-action and test keys, so disk and Actions caches cannot reuse outputs across
+approved Xcodes even when the remote cache is unavailable. Test results also remain per lane
+because they depend on its GPU.
 
 `tools/ci_select_macos_xcode.sh` uses LaunchServices, as Bazel's Xcode locator does. Only a missing
 preferred version permits fallback; probe errors, multiple installations claiming the same

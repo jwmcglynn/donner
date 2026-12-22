@@ -181,22 +181,50 @@ runs:
           fi
         fi
 
-        # Package updates can change system headers without changing the runner image.
-        # Carry the digest in action keys too, so an older disk-cache result cannot
-        # populate the new remote partition.
+        # Package updates can change compilers, linkers, or system headers without
+        # changing the runner image, while unrelated preinstalled runner packages
+        # vary across instances of the same image. Hash only the build-input subset
+        # and carry that digest in action keys too, so an older disk-cache result
+        # cannot populate the new remote partition.
         package_sha256=""
         if [[ "${RUNNER_OS:-}" == "Linux" ]]; then
-          if ! packages="$(dpkg-query --show \
+          if ! raw_packages="$(dpkg-query --show \
               --showformat='${binary:Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n')"; then
             fail "cannot identify installed Linux packages."
           fi
-          [[ -n "${packages}" && "${#packages}" -le 1048576 ]] ||
+          [[ -n "${raw_packages}" && "${#raw_packages}" -le 1048576 ]] ||
             fail "installed Linux package inventory is empty or exceeds its bound."
+          build_pkg_re='^(pkg-config|pkgconf($|-)|libpkgconf|binutils($|-)|libbinutils|libctf|libsframe'
+          build_pkg_re+='|libc6($|-)|libc-(dev-)?bin$|linux-libc-dev$|libcrypt(1|-dev)$'
+          build_pkg_re+='|gcc($|-)|g[+][+]($|-)|cpp($|-)|libgcc|libstdc[+][+]|lib(a|ub|t|l)san|libatomic'
+          build_pkg_re+='|clang($|-)|llvm($|-)|lld($|-)|libclang|libllvm|libc[+][+]'
+          build_pkg_re+='|libfontconfig|libfreetype|libharfbuzz|mesa-|libvulkan|libosmesa'
+          build_pkg_re+='|libgl(1|-|api|es|vnd|x)|libegl|libgbm|libdrm|libwayland'
+          build_pkg_re+='|libx11|libxrandr|libxinerama|libxcursor|libxi(6|-|$)|libxcb|libxext|libxfixes'
+          build_pkg_re+='|libxrender|libxau|libxdmcp|libxshmfence|libxxf86vm|libxkbcommon|x11proto|xtrans-dev$'
+          build_pkg_re+='|libncurses|libtinfo|zlib1g|libpng|libbrotli|libbz2|libexpat|uuid-dev$|libuuid)'
+          if ! packages="$(printf '%s\n' "${raw_packages}" |
+              LC_ALL=C BUILD_PKG_RE="${build_pkg_re}" awk -F '\t' '
+              BEGIN { re = ENVIRON["BUILD_PKG_RE"] }
+              {
+                bytes += length($0) + 1
+                if (bytes > 1048576 || NF != 4 || $1 == "") exit 1
+                name = $1
+                sub(/:.*/, "", name)
+                if (name ~ re) {
+                  if ($2 == "" || $3 == "" || $4 == "") exit 1
+                  print $0
+                }
+              }')"; then
+            fail "installed Linux package inventory is malformed or exceeds its bound."
+          fi
+          [[ -n "${packages}" ]] ||
+            fail "no Linux build packages matched the installed inventory."
           package_sha256="$(printf '%s\n' "${packages}" | LC_ALL=C sort | sha256sum)"
           package_sha256="${package_sha256%% *}"
           [[ "${package_sha256}" =~ ^[0-9a-f]{64}$ ]] || fail "invalid Linux package digest."
           image="${image}-dpkg-${package_sha256}"
-          unset packages
+          unset raw_packages build_pkg_re packages
         fi
 
         # An unreachable cache must cost nothing, so probe first and build
