@@ -51,6 +51,22 @@ std::optional<Lengthd> SVGSVGElement::height() const {
   return details::GetSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
+Lengthd SVGSVGElement::computedX() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
+}
+
+Lengthd SVGSVGElement::computedY() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
+}
+
+std::optional<Lengthd> SVGSVGElement::computedWidth() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
+}
+
+std::optional<Lengthd> SVGSVGElement::computedHeight() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
+}
+
 void SVGSVGElement::setViewBox(std::optional<Box2d> viewBox) {
   auto mutation = mutationScope(
       [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });

@@ -312,9 +312,12 @@ public:
 
     rootViewBoxTransform_ = layoutSystem ? layoutSystem->getRootViewBoxTransform(registry)
                                          : LayoutSystem().getRootViewBoxTransform(registry);
+    const std::optional<Transform2d> maybeCanvasFromDocument =
+        layoutSystem ? layoutSystem->tryGetCanvasFromDocumentTransform(registry)
+                     : LayoutSystem().tryGetCanvasFromDocumentTransform(registry);
+    canvasTransformValid_ = maybeCanvasFromDocument.has_value();
     canvasFromDocumentWorldTransform_ =
-        layoutSystem ? layoutSystem->getCanvasFromDocumentTransform(registry)
-                     : LayoutSystem().getCanvasFromDocumentTransform(registry);
+        maybeCanvasFromDocument.value_or(Transform2d::Scale(0.0, 0.0));
 
     // Cache the user's preferred languages and the declared extensions, used to evaluate the
     // conditional processing attributes (see ConditionalProcessingComponent). Languages default to
@@ -438,6 +441,23 @@ public:
                : Box2d::FromXYWH(0, 0, 0, 0);
   }
 
+  std::optional<Transform2d> tryResolveWorldFromEntityTransform(Entity treeEntity) const {
+    const auto& absoluteTransformComponent =
+        LayoutSystem().getAbsoluteTransformComponent(EntityHandle(registry_, treeEntity));
+    if (!absoluteTransformComponent.valid ||
+        (absoluteTransformComponent.worldIsCanvas && !canvasTransformValid_)) {
+      return std::nullopt;
+    }
+    const Transform2d worldFromEntityTransform =
+        absoluteTransformComponent.worldFromEntity * (absoluteTransformComponent.worldIsCanvas
+                                                          ? canvasFromDocumentWorldTransform_
+                                                          : Transform2d());
+    if (!isFiniteClipTransform(worldFromEntityTransform)) {
+      return std::nullopt;
+    }
+    return worldFromEntityTransform;
+  }
+
   /// Instantiate one tree entity and retain only the state needed while its
   /// children are traversed. Keeping this large operation out of the recursive
   /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
@@ -504,6 +524,13 @@ public:
       return std::nullopt;
     }
 
+    const std::optional<Transform2d> maybeWorldFromEntityTransform =
+        tryResolveWorldFromEntityTransform(treeEntity);
+    if (!maybeWorldFromEntityTransform.has_value()) {
+      return std::nullopt;
+    }
+    const Transform2d& worldFromEntityTransform = *maybeWorldFromEntityTransform;
+
     if (auto maybeClipRect = LayoutSystem().clipRect(EntityHandle(registry_, treeEntity))) {
       const Overflow overflow = styleComponent.properties()->overflow.get().value();
 
@@ -516,13 +543,7 @@ public:
     auto& instance = registry_.emplace<RenderingInstanceComponent>(styleEntity);
     instance.drawOrder = drawOrder_++;
     instance.feImageFragment = feImageFragment_;
-
-    const auto& absoluteTransformComponent =
-        LayoutSystem().getAbsoluteTransformComponent(EntityHandle(registry_, treeEntity));
-    instance.worldFromEntityTransform =
-        absoluteTransformComponent.worldFromEntity * (absoluteTransformComponent.worldIsCanvas
-                                                          ? canvasFromDocumentWorldTransform_
-                                                          : Transform2d());
+    instance.worldFromEntityTransform = worldFromEntityTransform;
 
     instance.clipRect = clipRect;
     instance.dataEntity = dataHandle.entity();
@@ -989,7 +1010,8 @@ public:
     const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
     if (selectSwitchChild) {
       // <switch> ranks language matches up to the first unconditional child.
-      if (const Entity selectedChild = this->selectSwitchChild(tree); selectedChild != entt::null) {
+      if (const Entity selectedChild = this->selectSwitchChild(treeEntity);
+          selectedChild != entt::null) {
         traverseTree(selectedChild);
       }
       return;
@@ -1047,42 +1069,10 @@ public:
     finishTraversalNode(*prepared, lastRenderedEntityIfSubtree);
   }
 
-  /**
-   * Select the direct child of a \ref xml_switch to render. Language-conditioned children before
-   * the first unconditional child are ranked by user preference, with document order breaking
-   * ties. An unconditional child matches at its document position, so later children cannot win.
-   *
-   * Non-element children (comments, text) and children that are not directly-rendered element
-   * types (descriptive elements, `defs`, `symbol`, unknown elements) are never selected.
-   * Children failing non-language conditionals (`requiredExtensions`) are ineligible regardless
-   * of language. `display` does not participate in selection, so a selected child with
-   * `display: none` still wins and renders nothing.
-   *
-   * @param switchTree Tree component of the `<switch>` element (or its shadow instance).
-   * @return The selected child entity, or `entt::null` if no child matches.
-   */
-  Entity selectSwitchChild(const donner::components::TreeComponent& switchTree) const {
-    Entity bestChild = entt::null;
-    std::optional<size_t> bestRank;
-
-    for (Entity cur = switchTree.firstChild(); cur != entt::null;
-         cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
-      const SwitchChildScore score = ScoreSwitchChild(registry_, cur, conditionalContext());
-      if (!score.eligible) {
-        continue;
-      }
-
-      if (!score.hasLanguage) {
-        return bestChild != entt::null ? bestChild : cur;
-      }
-
-      if (!bestRank.has_value() || score.languageRank < *bestRank) {
-        bestChild = cur;
-        bestRank = score.languageRank;
-      }
-    }
-
-    return bestChild;
+  /// Select the rendered child of a \ref xml_switch; see \ref SelectSwitchChild.
+  /// @param switchEntity The `<switch>` element (or its shadow instance).
+  Entity selectSwitchChild(Entity switchEntity) const {
+    return SelectSwitchChild(registry_, switchEntity, conditionalContext());
   }
 
   /// Maximum nesting depth for acyclic `<clipPath>` reference chains (`clip-path="url(#...)"` on a
@@ -1167,6 +1157,10 @@ public:
 
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
+    const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
+    if (!absoluteTransform.valid) {
+      return false;
+    }
     const auto* computedStyle = entity.try_get<ComputedStyleComponent>();
     const ClipPath* clip =
         computedStyle ? computedStyle->properties()->clipPath.getStoredValue() : nullptr;
@@ -1174,8 +1168,7 @@ public:
       return true;
     }
     if (!std::holds_alternative<Reference>(clip->value)) {
-      const Transform2d referenceFromEntity =
-          LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
+      const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
       collection.paths.emplace_back(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
                                     referenceFromEntity * collection.rootClipFromReference,
                                     clip->clipRule(), true, collection.layer + 1);
@@ -1191,8 +1184,7 @@ public:
       return false;
     }
 
-    const Transform2d referenceFromEntity =
-        LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
+    const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     const auto rootClipFromNestedReference =
         nestedClipReferenceTransform(resolved.units, clipPathData, rootClipFromEntity);
@@ -1296,6 +1288,11 @@ public:
     if (!collection.valid) {
       return;
     }
+    const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
+    if (!absoluteTransform.valid) {
+      collection.valid = false;
+      return;
+    }
     const auto geometry = PrepareClipGeometry(entity, enforceVisibility);
     if (!geometry) {
       return;
@@ -1312,8 +1309,7 @@ public:
       return;
     }
     collection.hasAnyChildren = true;
-    const Transform2d referenceFromEntity =
-        LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
+    const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
     const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
     appendClipGeometry(clipPathData, dataEntity, textEntity, entity, rootClipFromEntity,
                        style.clipRule.get().value_or(ClipRule::NonZero), collection);
@@ -1632,18 +1628,36 @@ public:
 #endif
   }
 
+  /// Whether @p entity renders in the current tree and may contribute to subtree context bounds.
+  bool isRenderedForSubtreeBounds(Entity entity, EntityHandle dataHandle) const {
+    if (!HasRenderableType(dataHandle) ||
+        IsFilterElementFamily(dataHandle.get<ElementTypeComponent>().type())) {
+      return false;
+    }
+    if (const auto* behavior = dataHandle.try_get<RenderingBehaviorComponent>()) {
+      if (behavior->behavior == RenderingBehavior::Nonrenderable && !ignoreNonrenderable_) {
+        return false;
+      }
+      if (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+          !IsInstanceRoot(registry_, entity)) {
+        return false;
+      }
+    }
+    const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
+    return !style || !style->properties() ||
+           style->properties()->display.get().value() != Display::None;
+  }
+
   /**
    * Bounds of @p entity's own geometry plus its descendants, in the coordinate space established
    * by @p entity (i.e. the space its children live in). See \ref computeSubtreeContextBounds.
    */
   std::optional<Box2d> subtreeBoundsInLocalSpace(Entity entity) {
-    const auto worldFromEntityOf = [&](Entity target) -> Transform2d {
-      const auto& absoluteTransformComponent =
-          LayoutSystem().getAbsoluteTransformComponent(EntityHandle(registry_, target));
-      return absoluteTransformComponent.worldFromEntity * (absoluteTransformComponent.worldIsCanvas
-                                                               ? canvasFromDocumentWorldTransform_
-                                                               : Transform2d());
-    };
+    const std::optional<Transform2d> maybeWorldFromEntity =
+        tryResolveWorldFromEntityTransform(entity);
+    if (!maybeWorldFromEntity.has_value()) {
+      return std::nullopt;
+    }
 
     std::optional<Box2d> bounds;
     const auto addBox = [&bounds](const Box2d& box) {
@@ -1654,6 +1668,9 @@ public:
       const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(entity);
       const EntityHandle dataHandle(
           registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : entity);
+      if (!isRenderedForSubtreeBounds(entity, dataHandle)) {
+        return std::nullopt;
+      }
       if (const auto* path = ShapeSystem::geometryHandle(EntityHandle(registry_, entity))
                                  .try_get<ComputedPathComponent>();
           path && !path->spline.empty()) {
@@ -1669,12 +1686,13 @@ public:
       }
     }
 
-    const Transform2d entityFromWorld = worldFromEntityOf(entity).inverse();
+    const Transform2d entityFromWorld = maybeWorldFromEntity->inverse();
     const auto& tree = registry_.get<donner::components::TreeComponent>(entity);
     for (auto cur = tree.firstChild(); cur != entt::null;
          cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
       if (const std::optional<Box2d> childBounds = subtreeBoundsInLocalSpace(cur)) {
-        const Transform2d entityFromChild = worldFromEntityOf(cur) * entityFromWorld;
+        const Transform2d entityFromChild =
+            *tryResolveWorldFromEntityTransform(cur) * entityFromWorld;
         addBox(entityFromChild.transformBox(*childBounds));
       }
     }
@@ -1900,6 +1918,7 @@ private:
 
   /// Transform from the SVG document viewBox space to the canvas (viewBox fit * root transform).
   Transform2d canvasFromDocumentWorldTransform_;
+  bool canvasTransformValid_ = true;
 
   /// User's preferred languages for evaluating the `systemLanguage` conditional processing
   /// attribute. Defaults to {"en"} when the document context is unavailable.
@@ -2116,6 +2135,32 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
     return false;
   }
   return IsUnpresentedDefinition(registry, entity);
+}
+
+Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
+                         const ConditionalProcessingContext& context) {
+  Entity bestChild = entt::null;
+  std::optional<size_t> bestRank;
+
+  for (Entity cur = registry.get<donner::components::TreeComponent>(switchEntity).firstChild();
+       cur != entt::null;
+       cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
+    const SwitchChildScore score = ScoreSwitchChild(registry, cur, context);
+    if (!score.eligible) {
+      continue;
+    }
+
+    if (!score.hasLanguage) {
+      return bestChild != entt::null ? bestChild : cur;
+    }
+
+    if (!bestRank.has_value() || score.languageRank < *bestRank) {
+      bestChild = cur;
+      bestRank = score.languageRank;
+    }
+  }
+
+  return bestChild;
 }
 
 RenderingContext::RenderingContext(Registry& registry) : registry_(registry) {}

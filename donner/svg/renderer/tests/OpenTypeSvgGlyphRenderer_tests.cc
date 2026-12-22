@@ -284,6 +284,43 @@ TEST(OpenTypeSvgGlyphRendererTest, TextInkBoundsAreExactlyTheGlyphsInk) {
       editor::tests::PixelmatchIdentityParams());
 }
 
+// A glyph document is not drawn onto a canvas of its own, so a `background-color` on its root, the
+// glyph element here, paints nothing: only the glyph's content is drawn, and its ink bounds are
+// those of the content. The glyph document's canvas is the em square from the origin, below the
+// baseline, so the content sits there too, and the gap between its two rects lies inside both the
+// ink bounds and that square, where a background would show.
+TEST(OpenTypeSvgGlyphRendererTest, GlyphRootBackgroundColorIsNotPainted) {
+  constexpr std::string_view kGlyphContent = R"svg(
+      <rect x="256" y="256" width="256" height="256" fill="currentColor"/>
+      <rect x="1024" y="1024" width="256" height="256" fill="currentColor"/>
+    </svg>)svg";
+  const std::string text =
+      R"svg(<text id="probe" x="16" y="40" font-family="ColorTest" font-size="64"
+                  color="lime">😀</text>)svg";
+  const IntegratedGlyphRender withBackground = RenderIntegratedGlyph(
+      text, std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5"
+                                     style="background-color: #ff0000">)svg") +
+                std::string(kGlyphContent));
+  const IntegratedGlyphRender withoutBackground = RenderIntegratedGlyph(
+      text, std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph5">)svg") +
+                std::string(kGlyphContent));
+
+  // 1024 by 1024 design units in a 2048-unit em at 64 px: 32 by 32 px from (24, 48).
+  EXPECT_THAT(withBackground.inkBounds, testing::Eq(Box2d::FromXYWH(24, 48, 32, 32)));
+  EXPECT_THAT(withoutBackground.inkBounds, testing::Eq(withBackground.inkBounds));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(withBackground.bitmap, Vector2i(26, 50), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "svg_glyph_root_background_content",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(withBackground.bitmap, Vector2i(38, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "svg_glyph_root_background_gap",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(withBackground.bitmap, withoutBackground.bitmap,
+                                       "svg_glyph_root_background_whole",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(OpenTypeSvgGlyphRendererTest, InkOutsideTheEmSquareIsBoundedAndDrawn) {
   constexpr std::string_view kOverflowGlyph = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">

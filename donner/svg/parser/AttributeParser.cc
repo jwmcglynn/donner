@@ -2003,6 +2003,19 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSymbolElement>(SVGParserContext
   return std::nullopt;
 }
 
+template <>
+std::optional<ParseDiagnostic> ParseAttribute<SVGViewElement>(SVGParserContext& context,
+                                                              SVGViewElement element,
+                                                              const XMLQualifiedNameRef& name,
+                                                              std::string_view value) {
+  if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
+    // Warning already added if there was an error.
+    return std::nullopt;
+  }
+
+  return ParseCommonAttribute(context, element, name, value);
+}
+
 /**
  * Parses attributes for \ref xml_text elements.
  *
@@ -2385,7 +2398,7 @@ std::optional<ParseDiagnostic> ParseAttributeGeneric(SVGParserContext& context, 
 }
 
 /// Returns true when every element type in \p Types indexes inside a \ref kElementTypeCount-sized
-/// table. Guards the assumption \ref kElementTypeCount encodes, that \ref ElementType::Use is the
+/// table. Guards the assumption \ref kElementTypeCount encodes, that \ref ElementType::View is the
 /// last enumerator: an enumerator added after it that a real element type uses would otherwise
 /// index past the end of the dispatch table.
 template <typename... Types>

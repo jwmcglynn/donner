@@ -1380,6 +1380,36 @@ std::optional<SVGElement> SVGElement::querySelector(std::string_view str) {
   return details::QuerySelectorSearch(selector, handle_.resolve());
 }
 
+std::vector<SVGElement> SVGElement::querySelectorAll(std::string_view str) {
+  const auto selectorResult = css::parser::SelectorParser::Parse(str);
+  if (selectorResult.hasError()) {
+    return {};
+  }
+
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  return details::QuerySelectorAllSearch(selectorResult.result(), handle_.resolve());
+}
+
+bool SVGElement::matches(std::string_view str) const {
+  const auto selectorResult = css::parser::SelectorParser::Parse(str);
+  if (selectorResult.hasError()) {
+    return false;
+  }
+
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  return details::MatchesSelector(selectorResult.result(), handle_.resolve());
+}
+
+std::optional<SVGElement> SVGElement::closest(std::string_view str) const {
+  const auto selectorResult = css::parser::SelectorParser::Parse(str);
+  if (selectorResult.hasError()) {
+    return std::nullopt;
+  }
+
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  return details::ClosestSearch(selectorResult.result(), handle_.resolve());
+}
+
 void SVGElement::restoreStandaloneState() const {
   components::ExternalUseStyleRetention::RestoreStandaloneForRead(*handle_.registry());
 }

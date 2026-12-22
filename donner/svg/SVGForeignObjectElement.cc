@@ -163,6 +163,22 @@ std::optional<Lengthd> SVGForeignObjectElement::height() const {
   return details::GetSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
+Lengthd SVGForeignObjectElement::computedX() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
+}
+
+Lengthd SVGForeignObjectElement::computedY() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
+}
+
+std::optional<Lengthd> SVGForeignObjectElement::computedWidth() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
+}
+
+std::optional<Lengthd> SVGForeignObjectElement::computedHeight() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
+}
+
 bool SVGForeignObjectElement::setRenderTarget(RendererImage frame) {
   if (frame.empty()) {
     clearRenderTarget();

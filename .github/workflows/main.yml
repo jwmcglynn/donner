@@ -495,7 +495,7 @@ jobs:
       - name: Test Linux and macOS with native platform transitions
         id: unified
         if: needs.gatekeeper.outputs.unified_macos == 'true'
-        timeout-minutes: ${{ needs.determine-targets.outputs.affected == '//tools/ci:no_affected_targets' && 10 || (needs.determine-targets.outputs.fallback == 'true' && 150 || 90) }}
+        timeout-minutes: ${{ needs.determine-targets.outputs.affected == '//tools/ci:no_affected_targets' && 10 || 150 }}
         env:
           WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
           RUN_METAL: ${{ needs.determine-targets.outputs.metal_affected == 'true' || needs.determine-targets.outputs.fallback == 'true' }}

@@ -1,0 +1,326 @@
+#include "donner/svg/SVGQuerySelector.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <optional>
+#include <string_view>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/css/parser/SelectorParser.h"
+#include "donner/svg/AllSVGElements.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/Renderer.h"
+
+using testing::ElementsAre;
+using testing::Eq;
+using testing::IsEmpty;
+using testing::Optional;
+
+namespace donner::svg {
+
+namespace {
+
+SVGDocument ParseSVG(std::string_view input) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  auto maybeResult = parser::SVGParser::ParseSVG(input, disabled);
+  EXPECT_THAT(maybeResult, NoParseError());
+  return std::move(maybeResult).result();
+}
+
+/// The ids of query results, in result order, so failures print which elements matched.
+std::vector<RcString> Ids(const std::vector<SVGElement>& elements) {
+  std::vector<RcString> ids;
+  ids.reserve(elements.size());
+  for (const SVGElement& element : elements) {
+    ids.push_back(element.id());
+  }
+  return ids;
+}
+
+/// The id of an optional query result.
+std::optional<RcString> QueriedId(const std::optional<SVGElement>& element) {
+  return element ? std::optional<RcString>(element->id()) : std::nullopt;
+}
+
+constexpr std::string_view kTree = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" id="root" width="20" height="20">
+    <g id="outer" class="layer">
+      <rect id="a" class="shape"/>
+      <g id="inner" class="layer">
+        <rect id="b" class="shape"/>
+        <circle id="c" class="shape" r="1"/>
+      </g>
+    </g>
+    <rect id="d"/>
+    <defs id="defs"><rect id="e" class="shape"/></defs>
+  </svg>
+)";
+
+}  // namespace
+
+TEST(SVGQuerySelector, DocumentQuerySelectorAllReturnsEveryMatchInTreeOrder) {
+  SVGDocument document = ParseSVG(kTree);
+
+  EXPECT_THAT(Ids(document.querySelectorAll("rect")), ElementsAre("a", "b", "d", "e"));
+  EXPECT_THAT(Ids(document.querySelectorAll(".shape")), ElementsAre("a", "b", "c", "e"));
+  EXPECT_THAT(Ids(document.querySelectorAll("g")), ElementsAre("outer", "inner"));
+  // A selector list still yields each element once, in tree order rather than list order.
+  EXPECT_THAT(Ids(document.querySelectorAll("circle, rect, .shape")),
+              ElementsAre("a", "b", "c", "d", "e"));
+  EXPECT_THAT(Ids(document.querySelectorAll("defs > rect")), ElementsAre("e"));
+
+  // The first result is the element querySelector returns.
+  EXPECT_THAT(QueriedId(document.querySelector(".shape")), Optional(Eq("a")));
+}
+
+TEST(SVGQuerySelector, DocumentQuerySelectorAllSearchesDescendantsOfTheRootLikeQuerySelector) {
+  SVGDocument document = ParseSVG(kTree);
+
+  EXPECT_THAT(QueriedId(document.querySelector("svg")), Eq(std::nullopt));
+  EXPECT_THAT(Ids(document.querySelectorAll("svg")), IsEmpty());
+  EXPECT_THAT(Ids(document.querySelectorAll("svg > *")), ElementsAre("outer", "d", "defs"));
+}
+
+TEST(SVGQuerySelector, ElementQuerySelectorAllSearchesOnlyDescendants) {
+  SVGDocument document = ParseSVG(kTree);
+  SVGElement outer = document.querySelector("#outer").value();
+  SVGElement inner = document.querySelector("#inner").value();
+
+  EXPECT_THAT(Ids(outer.querySelectorAll("rect")), ElementsAre("a", "b"));
+  // The element itself is not a candidate, even when it matches.
+  EXPECT_THAT(Ids(outer.querySelectorAll(".layer")), ElementsAre("inner"));
+  EXPECT_THAT(Ids(inner.querySelectorAll("*")), ElementsAre("b", "c"));
+  // Selectors match against the whole document: ancestors outside the subtree still count.
+  EXPECT_THAT(Ids(inner.querySelectorAll("#outer rect")), ElementsAre("b"));
+  EXPECT_THAT(Ids(inner.querySelectorAll("svg > g .shape")), ElementsAre("b", "c"));
+}
+
+TEST(SVGQuerySelector, ScopePseudoClassRefersToTheQueriedElement) {
+  SVGDocument document = ParseSVG(kTree);
+  SVGElement outer = document.querySelector("#outer").value();
+  SVGElement inner = document.querySelector("#inner").value();
+
+  EXPECT_THAT(Ids(outer.querySelectorAll(":scope > rect")), ElementsAre("a"));
+  EXPECT_THAT(Ids(outer.querySelectorAll(":scope > *")), ElementsAre("a", "inner"));
+  EXPECT_THAT(Ids(outer.querySelectorAll(":scope .shape")), ElementsAre("a", "b", "c"));
+  EXPECT_THAT(Ids(inner.querySelectorAll(":scope > rect")), ElementsAre("b"));
+  EXPECT_THAT(Ids(outer.querySelectorAll(":scope")), IsEmpty());
+}
+
+TEST(SVGQuerySelector, NoMatchAndInvalidSelectorsReturnEmptyResults) {
+  SVGDocument document = ParseSVG(kTree);
+  SVGElement outer = document.querySelector("#outer").value();
+  SVGElement b = document.querySelector("#b").value();
+
+  EXPECT_THAT(Ids(document.querySelectorAll("ellipse")), IsEmpty());
+  EXPECT_THAT(Ids(outer.querySelectorAll("#d")), IsEmpty());
+  EXPECT_FALSE(b.matches("circle"));
+  EXPECT_THAT(QueriedId(b.closest("ellipse")), Eq(std::nullopt));
+
+  for (std::string_view invalid : {"[", "", "rect >", "#"}) {
+    SCOPED_TRACE(testing::Message() << "selector: '" << invalid << "'");
+    EXPECT_THAT(Ids(document.querySelectorAll(invalid)), IsEmpty());
+    EXPECT_THAT(Ids(outer.querySelectorAll(invalid)), IsEmpty());
+    EXPECT_FALSE(b.matches(invalid));
+    EXPECT_THAT(QueriedId(b.closest(invalid)), Eq(std::nullopt));
+  }
+}
+
+TEST(SVGQuerySelector, MatchesTestsTheElementItself) {
+  SVGDocument document = ParseSVG(kTree);
+  SVGElement b = document.querySelector("#b").value();
+  SVGElement root = document.svgElement();
+
+  EXPECT_TRUE(b.matches("rect"));
+  EXPECT_TRUE(b.matches("#b"));
+  EXPECT_TRUE(b.matches(".shape"));
+  EXPECT_TRUE(b.matches("#outer rect"));
+  EXPECT_TRUE(b.matches("g.layer > rect:first-child"));
+  EXPECT_TRUE(b.matches("circle, rect"));
+  EXPECT_TRUE(b.matches(":scope"));
+  EXPECT_TRUE(b.matches("rect:scope"));
+  EXPECT_FALSE(b.matches("circle:scope"));
+  EXPECT_FALSE(b.matches(":scope > rect"));
+  EXPECT_FALSE(b.matches("#outer > rect"));
+  EXPECT_FALSE(b.matches("rect:last-child"));
+
+  EXPECT_TRUE(root.matches("svg"));
+  EXPECT_TRUE(root.matches(":root"));
+  EXPECT_FALSE(b.matches(":root"));
+}
+
+TEST(SVGQuerySelector, ClosestSearchesInclusiveAncestors) {
+  SVGDocument document = ParseSVG(kTree);
+  SVGElement b = document.querySelector("#b").value();
+  SVGElement e = document.querySelector("#e").value();
+
+  EXPECT_THAT(QueriedId(b.closest("rect")), Optional(Eq("b")));
+  EXPECT_THAT(QueriedId(b.closest(".shape")), Optional(Eq("b")));
+  EXPECT_THAT(QueriedId(b.closest(":scope")), Optional(Eq("b")));
+  EXPECT_THAT(QueriedId(b.closest("g:scope")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(b.closest("g")), Optional(Eq("inner")));
+  EXPECT_THAT(QueriedId(b.closest(".layer")), Optional(Eq("inner")));
+  EXPECT_THAT(QueriedId(b.closest("svg > g")), Optional(Eq("outer")));
+  EXPECT_THAT(QueriedId(b.closest("svg")), Optional(Eq("root")));
+  EXPECT_THAT(QueriedId(b.closest("defs")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(e.closest("defs")), Optional(Eq("defs")));
+  // `:scope` is the element closest was called on, so an ancestor never matches it.
+  EXPECT_THAT(QueriedId(b.closest("g:has(> :scope)")), Optional(Eq("inner")));
+}
+
+TEST(SVGQuerySelector, LightTreeQueriesDoNotMatchUseShadowContent) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+      <defs>
+        <g id="template"><rect id="shape" class="s" width="4" height="4"/></g>
+      </defs>
+      <use id="host" href="#template"><title id="label">Label</title></use>
+      <use id="second" href="#shape" x="10"/>
+    </svg>
+  )");
+  SVGElement host = document.querySelector("#host").value();
+
+  const auto expectLightTreeOnly = [&] {
+    EXPECT_THAT(Ids(document.querySelectorAll("rect")), ElementsAre("shape"));
+    EXPECT_THAT(Ids(document.querySelectorAll(".s")), ElementsAre("shape"));
+    EXPECT_THAT(Ids(document.querySelectorAll("g")), ElementsAre("template"));
+    EXPECT_THAT(Ids(document.querySelectorAll("use *")), ElementsAre("label"));
+    EXPECT_THAT(Ids(host.querySelectorAll("*")), ElementsAre("label"));
+    EXPECT_THAT(Ids(document.querySelectorAll("use rect")), IsEmpty());
+
+    const std::optional<SVGElement> byId = document.getElementById("shape");
+    ASSERT_THAT(QueriedId(byId), Optional(Eq("shape")));
+    EXPECT_THAT(QueriedId(byId->closest("defs > g")), Optional(Eq("template")));
+    EXPECT_THAT(QueriedId(byId->closest("use")), Eq(std::nullopt));
+  };
+
+  {
+    SCOPED_TRACE("before rendering");
+    expectLightTreeOnly();
+  }
+
+  Renderer renderer;
+  renderer.draw(document);
+
+  {
+    SCOPED_TRACE("after rendering instantiates the shadow trees");
+    expectLightTreeOnly();
+  }
+}
+
+TEST(SVGQuerySelector, GetElementByIdReturnsTheFirstElementInTreeOrder) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" id="root">
+      <g id="first-dup" class="one"/>
+      <defs><rect id="in-defs"/></defs>
+      <rect id="dup" class="early"/>
+      <g><rect id="dup" class="late"/></g>
+      <rect id="a.b"/>
+    </svg>
+  )");
+
+  EXPECT_THAT(QueriedId(document.getElementById("root")), Optional(Eq("root")));
+  EXPECT_THAT(QueriedId(document.getElementById("in-defs")), Optional(Eq("in-defs")));
+  EXPECT_THAT(QueriedId(document.getElementById("a.b")), Optional(Eq("a.b")));
+  EXPECT_THAT(QueriedId(document.getElementById("missing")), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(document.getElementById("")), Eq(std::nullopt));
+
+  std::optional<SVGElement> dup = document.getElementById("dup");
+  ASSERT_THAT(QueriedId(dup), Optional(Eq("dup")));
+  EXPECT_THAT(dup->className(), Eq("early"));
+
+  // An element inserted earlier in the tree becomes the first match.
+  SVGRectElement inserted = SVGRectElement::Create(document);
+  inserted.setId("dup");
+  inserted.setClassName("inserted");
+  document.svgElement().insertBefore(inserted, document.getElementById("first-dup"));
+  dup = document.getElementById("dup");
+  ASSERT_THAT(QueriedId(dup), Optional(Eq("dup")));
+  EXPECT_THAT(dup->className(), Eq("inserted"));
+  std::vector<RcString> dupClasses;
+  for (const SVGElement& element : document.querySelectorAll("#dup")) {
+    dupClasses.push_back(element.className());
+  }
+  EXPECT_THAT(dupClasses, ElementsAre("inserted", "early", "late"));
+
+  // Removing the first match exposes the next one in tree order.
+  inserted.remove();
+  document.querySelector(".early")->remove();
+  dup = document.getElementById("dup");
+  ASSERT_THAT(QueriedId(dup), Optional(Eq("dup")));
+  EXPECT_THAT(dup->className(), Eq("late"));
+
+  EXPECT_THAT(Ids(document.querySelectorAll("#dup")), ElementsAre("dup"));
+}
+
+TEST(SVGQuerySelector, QuerySelectorAllSharesOneTraversalBudget) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/><circle/></svg>)");
+  auto maybeSelector = css::parser::SelectorParser::Parse("*");
+  ASSERT_THAT(maybeSelector, NoParseError());
+
+  css::SelectorTraversalBudget budget(1);
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(),
+                                                  document.svgElement().entityHandle(), budget)),
+              IsEmpty());
+  EXPECT_TRUE(budget.rejected());
+
+  css::SelectorTraversalBudget enough(1024);
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(),
+                                                  document.svgElement().entityHandle(), enough)),
+              testing::SizeIs(2));
+  EXPECT_FALSE(enough.rejected());
+}
+
+TEST(SVGQuerySelector, QuerySelectorAllDropsMatchesFoundBeforeTheBudgetRunsOut) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="first"/>
+      <g><circle/><circle/><circle/><circle/><circle/><circle/><circle/><circle/></g>
+    </svg>
+  )");
+  auto maybeSelector = css::parser::SelectorParser::Parse("rect");
+  ASSERT_THAT(maybeSelector, NoParseError());
+  const EntityHandle root = document.svgElement().entityHandle();
+  constexpr std::size_t kBudget = 8;
+
+  // The same budget is enough to reach the first match...
+  css::SelectorTraversalBudget firstBudget(kBudget);
+  EXPECT_THAT(QueriedId(details::QuerySelectorSearch(maybeSelector.result(), root, firstBudget)),
+              Optional(Eq("first")));
+
+  // ...but not to finish the search, so the partial list is not returned.
+  css::SelectorTraversalBudget allBudget(kBudget);
+  EXPECT_THAT(Ids(details::QuerySelectorAllSearch(maybeSelector.result(), root, allBudget)),
+              IsEmpty());
+  EXPECT_TRUE(allBudget.rejected());
+}
+
+TEST(SVGQuerySelector, MatchesAndClosestFailClosedWhenTheBudgetRunsOut) {
+  SVGDocument document = ParseSVG(kTree);
+  const EntityHandle b = document.querySelector("#b").value().entityHandle();
+  auto descendant = css::parser::SelectorParser::Parse("#outer rect");
+  ASSERT_THAT(descendant, NoParseError());
+  auto root = css::parser::SelectorParser::Parse("svg");
+  ASSERT_THAT(root, NoParseError());
+
+  css::SelectorTraversalBudget matchBudget(1);
+  EXPECT_FALSE(details::MatchesSelector(descendant.result(), b, matchBudget));
+  EXPECT_TRUE(matchBudget.rejected());
+  css::SelectorTraversalBudget matchEnough(1024);
+  EXPECT_TRUE(details::MatchesSelector(descendant.result(), b, matchEnough));
+
+  css::SelectorTraversalBudget closestBudget(2);
+  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestBudget)), Eq(std::nullopt));
+  EXPECT_TRUE(closestBudget.rejected());
+  css::SelectorTraversalBudget closestEnough(1024);
+  EXPECT_THAT(QueriedId(details::ClosestSearch(root.result(), b, closestEnough)),
+              Optional(Eq("root")));
+}
+
+}  // namespace donner::svg

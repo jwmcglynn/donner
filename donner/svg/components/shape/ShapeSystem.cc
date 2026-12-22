@@ -322,26 +322,34 @@ bool ReserveShapeStyleWork(EntityHandle handle, const ComputedStyleComponent& st
          budget->reserveContextualWork(bytes * 6);
 }
 
-bool ReserveShapeRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
-  auto* budget = handle.registry()->ctx().find<AnimationResourceBudget>();
-  if (!budget) {
-    return false;
-  }
+/// Contextual work to sample the shape's animated lengths, or \c std::nullopt if it exceeds the
+/// per-preparation limit.
+std::optional<std::size_t> ShapeRecipeWork(EntityHandle handle,
+                                           const ComputedStyleComponent& style) {
   const auto bytes = style.properties()->complexPropertyBytes();
   if (bytes > AnimationResourceBudget::kMaximumContextualWork / 6) {
-    return false;
+    return std::nullopt;
   }
   std::size_t work = bytes * 6;
   for (std::string_view name : kShapeLengthAttributes) {
     const auto recipe = ContextualLengthFor(*handle.registry(), handle.entity(), name);
     if (recipe) {
       if (recipe->evaluationWork > AnimationResourceBudget::kMaximumContextualWork - work) {
-        return false;
+        return std::nullopt;
       }
       work += recipe->evaluationWork;
     }
   }
-  return budget->reserveContextualWork(work);
+  return work;
+}
+
+bool ReserveShapeRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
+  auto* budget = handle.registry()->ctx().find<AnimationResourceBudget>();
+  if (!budget) {
+    return false;
+  }
+  const std::optional<std::size_t> work = ShapeRecipeWork(handle, style);
+  return work.has_value() && budget->reserveContextualWork(*work);
 }
 
 template <typename Properties>
@@ -839,11 +847,17 @@ public:
       failed_ = true;
       return false;
     }
-    if (IsDisplayNone(child, warningSink_)) {
+    const EntityHandle light = LightElement(child);
+    const bool isRoot = child.entity() == root_.entity();
+    if (IsNonrenderedForBounds(child, light, isRoot) || IsDisplayNone(child, warningSink_)) {
       return false;
     }
 
-    const Transform2d worldFromChild = LayoutSystem().getEntityFromWorldTransform(child);
+    const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(child);
+    if (!absoluteTransform.valid) {
+      return false;
+    }
+    const Transform2d worldFromChild = absoluteTransform.worldFromEntity;
     accumulatePath(child, worldFromChild);
     if (failed_) {
       return false;
@@ -853,7 +867,7 @@ public:
       return false;
     }
     // Children that are never rendered on their own, such as foreignObject content, add nothing.
-    return !RendersWithoutChildren(LightElement(child).try_get<RenderingBehaviorComponent>());
+    return !RendersWithoutChildren(light.try_get<RenderingBehaviorComponent>());
   }
 
   std::optional<Box2d> result() const { return failed_ ? std::nullopt : bounds_; }
@@ -949,6 +963,52 @@ private:
       return EntityHandle(*child.registry(), shadow->lightEntity);
     }
     return child;
+  }
+
+  /// Whether \p handle is an instantiated shadow-only root (such as a `<use>` copy of `<symbol>`).
+  static bool IsShadowOnlyInstanceRoot(EntityHandle handle, EntityHandle light) {
+    if (handle.all_of<ShadowTreeRootComponent>()) {
+      return true;
+    }
+    const auto* type = light.try_get<ElementTypeComponent>();
+    return handle.entity() == ExternalUseInstanceRoot(*handle.registry()) && type &&
+           type->type() == ElementType::Symbol;
+  }
+
+  /// Whether @p type is an SVG container whose direct bounds query traverses its rendered children
+  /// even though it is not rendered on its own as a descendant of an ancestor container.
+  static bool IsNonrenderedContainerType(ElementType type) {
+    switch (type) {
+      case ElementType::ClipPath:
+      case ElementType::Defs:
+      case ElementType::Marker:
+      case ElementType::Mask:
+      case ElementType::Pattern:
+      case ElementType::Symbol: return true;
+      default: return false;
+    }
+  }
+
+  /// Per SVG 2 section 7.12, never-rendered elements and their subtrees do not contribute to an
+  /// ancestor's bounding box, while container elements still bound their own children when queried
+  /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
+  static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
+    const auto* type = light.try_get<ElementTypeComponent>();
+    if (type && (type->type() == ElementType::Unknown || IsFilterElementFamily(type->type()))) {
+      return true;
+    }
+    if (isRoot && type && IsNonrenderedContainerType(type->type())) {
+      return false;
+    }
+    const auto* behavior = light.try_get<RenderingBehaviorComponent>();
+    if (!behavior) {
+      return false;
+    }
+    if (behavior->behavior == RenderingBehavior::Nonrenderable) {
+      return true;
+    }
+    return behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+           !IsShadowOnlyInstanceRoot(child, light);
   }
 
   void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {
@@ -1173,8 +1233,11 @@ void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSi
 }
 
 std::optional<Box2d> ShapeSystem::getShapeBounds(EntityHandle handle) {
-  const Transform2d outerEntityFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
 
   return getTransformedShapeBounds(handle, outerEntityFromWorld);
 }
@@ -1185,8 +1248,11 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
   if (IsDisplayNone(handle, disabledSink)) {
     return true;
   }
-  const Transform2d spaceFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse() * spaceFromEntity;
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return true;
+  }
+  const Transform2d spaceFromWorld = absoluteTransform.worldFromEntity.inverse() * spaceFromEntity;
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   std::vector<BoundsGeometryPiece>& pieces = collector.pieces;
   const std::size_t firstPiece = pieces.size();
@@ -1209,8 +1275,11 @@ Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
 }
 
 std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
-  const Transform2d outerEntityFromWorld =
-      LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
   return getTransformedShapeBounds(handle, outerEntityFromWorld, true);
 }
 
@@ -1347,7 +1416,11 @@ Path ShapeSystem::pathClipPath(EntityHandle handle, const PathClipPath& path,
 std::optional<Box2d> ShapeSystem::getCircleReferenceBox(EntityHandle handle,
                                                         CircleClipPath::Box box,
                                                         CircleClipGeometryBudget& budget) {
-  const Transform2d localFromWorld = LayoutSystem().getEntityFromWorldTransform(handle).inverse();
+  const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
+  if (!absoluteTransform.valid) {
+    return std::nullopt;
+  }
+  const Transform2d localFromWorld = absoluteTransform.worldFromEntity.inverse();
   switch (box) {
     case CircleClipPath::Box::Fill:
       return getTransformedShapeBounds(handle, localFromWorld, false, &budget);
@@ -1391,7 +1464,8 @@ std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
                                                             bool includeStroke,
                                                             CircleClipGeometryBudget* budget) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (IsDisplayNone(handle, disabledSink)) {
+  if (IsDisplayNone(handle, disabledSink) ||
+      !LayoutSystem().getAbsoluteTransformComponent(handle).valid) {
     return std::nullopt;
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
@@ -1797,6 +1871,23 @@ ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(
     const FontMetrics& fontMetrics, ParseWarningSink& warningSink) {
   PublishedShapePaths output;
   return PrepareShapePath(handle, line, style, fontMetrics, warningSink, output);
+}
+
+LineComponent ShapeSystem::computeEffectiveLine(EntityHandle handle, const LineComponent& line,
+                                                ParseWarningSink& warningSink) {
+  // A query admits the same bounded work as preparation without drawing on the frame's allowance.
+  struct QueryAdmission {
+    static bool admitRecipeWork(EntityHandle handle, const ComputedStyleComponent& style) {
+      return handle.registry()->ctx().contains<AnimationResourceBudget>() &&
+             ShapeRecipeWork(handle, style).has_value();
+    }
+  };
+
+  const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, warningSink);
+  const FontMetrics metrics = fontMetricsForElement(*handle.registry(), handle.entity(),
+                                                    ShapeUsesFontMetricUnit(line, style));
+  QueryAdmission admission;
+  return EffectiveLine(handle, line, style, metrics, admission);
 }
 
 ComputedPathComponent* ShapeSystem::createComputedShapeWithStyle(

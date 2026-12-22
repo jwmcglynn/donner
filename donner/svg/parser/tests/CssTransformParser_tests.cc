@@ -3,6 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <limits>
+
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/parser/ValueParser.h"
@@ -715,6 +718,141 @@ TEST(TransformParserCss, MathFunctionsAndDeferredScale) {
   // Column-matrix product: T(20, 10) * S(20/24). Donner operator* is left-first: S * T.
   const double s = 20.0 / 24.0;
   EXPECT_THAT(resolved, TransformIs(s, 0, 0, s, 20.0, 10.0));
+}
+
+TEST(TransformParserCss, ComputeClampsUnitOverflowsAndSuppressesComposedOverflows) {
+  constexpr double kMax = std::numeric_limits<double>::max();
+  constexpr double kMin = std::numeric_limits<double>::lowest();
+  const Box2d referenceBox = Box2d::FromXYWH(0, 0, 100, 100);
+  const FontMetrics defaultMetrics;
+
+  const auto computeCssOnReferenceBox = [&](std::string_view input) -> ParseResult<Transform2d> {
+    const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(input);
+    auto parsed = CssTransformParser::Parse(components);
+    if (parsed.hasError()) {
+      return std::move(parsed.error());
+    }
+    return parsed.result().compute(referenceBox, defaultMetrics);
+  };
+
+  // Resolved unit and percentage overflows clamp to +-DBL_MAX per CSS Values 4 numeric range rules,
+  // without introducing inf or NaN through inf * 0 in matrix multiplication.
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e308in, 0)"),
+              ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("translate(0, -1e308in)"),
+              ParseResultIs(TransformEq(Transform2d::Translate(0.0, kMin))));
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e307%, 0)"),
+              ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("translate(1e308em)"),
+              ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
+
+  // Clamping 1e308in to DBL_MAX before composing keeps rotate(45deg) * translate(DBL_MAX, 0)
+  // finite: e = DBL_MAX * cos(45deg) and f = DBL_MAX * sin(45deg).
+  const Transform2d expectedRotatedTranslateFromLocal =
+      Transform2d::Translate(kMax, 0.0) * Transform2d::Rotate(MathConstants<double>::kHalfPi * 0.5);
+  EXPECT_THAT(computeCssOnReferenceBox("rotate(45deg) translate(1e308in)"),
+              ParseResultIs(TransformEq(expectedRotatedTranslateFromLocal)));
+
+  // When matrix multiplication of individually finite steps still overflows, compute() returns a
+  // finite non-invertible zero-scale matrix per CSS Transforms 1 rather than non-finite entries.
+  EXPECT_THAT(computeCssOnReferenceBox("rotate(45deg) translate(1e308in, -1e308in)"),
+              ParseResultIs(TransformEq(Transform2d::Scale(0.0, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("scale(1e200) translateX(1e200px)"),
+              ParseResultIs(TransformEq(Transform2d::Scale(0.0, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("scale(1e200) translate(1em) scale(1e200)"),
+              ParseResultIs(TransformEq(Transform2d::Scale(0.0, 0.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("scale(1e200) scale(1e200)"),
+              ParseErrorIs("Transform out of range"));
+
+  // Deferred CSS math expressions in scale(), rotate(), skew(), and matrix() clamp infinities to
+  // +-DBL_MAX and censor NaN to 0 per CSS Values 4.
+  EXPECT_THAT(computeCssOnReferenceBox("scale(calc(1e308 * 1em / 1px), calc(-1e308 * 1em / 1px))"),
+              ParseResultIs(TransformEq(Transform2d::Scale(kMax, kMin))));
+  EXPECT_THAT(computeCssOnReferenceBox("scale(calc(0em / 0em), 2)"),
+              ParseResultIs(TransformEq(Transform2d::Scale(0.0, 2.0))));
+  EXPECT_THAT(computeCssOnReferenceBox("rotate(calc(0em / 0em * 1deg))"),
+              ParseResultIs(TransformEq(Transform2d())));
+  EXPECT_THAT(
+      computeCssOnReferenceBox("skew(calc(1e308 * 1em / 1px * 1deg), calc(0em / 0em * 1deg))"),
+      ParseResultIs(TransformEq(Transform2d::SkewX(kMax))));
+  EXPECT_THAT(
+      computeCssOnReferenceBox("matrix(1, 0, 0, 1, calc(1e308 * 1em / 1px), calc(0em / 0em))"),
+      ParseResultIs(TransformEq(Transform2d::Translate(kMax, 0.0))));
+
+  // Direct deferred ComputeStep overloads must clamp non-finite scalar evaluations rather than
+  // substituting an identity transform.
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+  CssMathExpr::Instruction pushTwoEm;
+  pushTwoEm.op = CssMathOp::PushRelativeLength;
+  pushTwoEm.unit = LengthUnit::Em;
+  pushTwoEm.literal = 2.0;
+  CssMathExpr::Instruction pushSixteen;
+  pushSixteen.op = CssMathOp::PushNumber;
+  pushSixteen.literal = 16.0;
+  CssMathExpr::Instruction divOp;
+  divOp.op = CssMathOp::Div;
+  const CssMathScalar deferredTwo =
+      CssMathScalar::FromExpr(CssMathExpr::Create({pushTwoEm, pushSixteen, divOp}));
+
+  CssTransform deferredScale;
+  deferredScale.appendScale(deferredTwo, CssMathScalar(inf));
+  EXPECT_THAT(deferredScale.compute(referenceBox, defaultMetrics),
+              TransformEq(Transform2d::Scale(2.0, kMax)));
+
+  CssTransform deferredScaleNan;
+  deferredScaleNan.appendScale(CssMathScalar(nan), deferredTwo);
+  EXPECT_THAT(deferredScaleNan.compute(referenceBox, defaultMetrics),
+              TransformEq(Transform2d::Scale(0.0, 2.0)));
+
+  CssMathExpr::Instruction pushQuarterPiEm;
+  pushQuarterPiEm.op = CssMathOp::PushRelativeLength;
+  pushQuarterPiEm.unit = LengthUnit::Em;
+  pushQuarterPiEm.literal = MathConstants<double>::kHalfPi * 0.5;
+  const CssMathScalar deferredQuarterPi =
+      CssMathScalar::FromExpr(CssMathExpr::Create({pushQuarterPiEm, pushSixteen, divOp}));
+
+  CssTransform deferredSkew;
+  deferredSkew.appendSkew(deferredQuarterPi, CssMathScalar(inf));
+  EXPECT_THAT(deferredSkew.compute(referenceBox, defaultMetrics),
+              TransformIs(1.0, 0.0, 1.0, 1.0, 0.0, 0.0));
+
+  CssTransform deferredMatrix;
+  deferredMatrix.appendMatrix({CssMathScalar(1.0), CssMathScalar(0.0), CssMathScalar(0.0),
+                               deferredTwo, CssMathScalar(inf), CssMathScalar(nan)});
+  EXPECT_THAT(deferredMatrix.compute(referenceBox, defaultMetrics),
+              TransformIs(1.0, 0.0, 0.0, 2.0, kMax, 0.0));
+}
+
+TEST(TransformParserCss, TryComputeDistinguishesOverflowFromAuthoredZeroScale) {
+  const Box2d referenceBox = Box2d::FromXYWH(0, 0, 100, 100);
+  const FontMetrics defaultMetrics;
+
+  const auto parseTransform = [](std::string_view input) -> ParseResult<CssTransform> {
+    const std::vector<css::ComponentValue> components = css::parser::ValueParser::Parse(input);
+    return CssTransformParser::Parse(components);
+  };
+
+  auto zeroScale = parseTransform("scale(0)");
+  ASSERT_THAT(zeroScale, NoParseError());
+  EXPECT_THAT(zeroScale.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(TransformEq(Transform2d::Scale(0.0, 0.0))));
+
+  auto clampedTranslate = parseTransform("translate(1e308in, 0)");
+  ASSERT_THAT(clampedTranslate, NoParseError());
+  EXPECT_THAT(clampedTranslate.result().tryCompute(referenceBox, defaultMetrics),
+              testing::Optional(
+                  TransformEq(Transform2d::Translate(std::numeric_limits<double>::max(), 0.0))));
+
+  for (const std::string_view overflowInput :
+       {"rotate(45deg) translate(1e308in, -1e308in)", "scale(1e200) translateX(1e200px)",
+        "scale(1e200) translate(1em) scale(1e200)"}) {
+    SCOPED_TRACE(overflowInput);
+    auto parsed = parseTransform(overflowInput);
+    ASSERT_THAT(parsed, NoParseError());
+    EXPECT_THAT(parsed.result().tryCompute(referenceBox, defaultMetrics),
+                testing::Eq(std::nullopt));
+  }
 }
 
 }  // namespace donner::svg::parser

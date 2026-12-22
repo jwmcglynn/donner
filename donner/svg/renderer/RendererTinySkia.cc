@@ -1236,7 +1236,7 @@ bool radialCirclesCoincide(const Vector2d& center, double radius, const Vector2d
           NearEquals(radius, focalRadius, kConcentricRadiusTolerance));
 }
 
-Transform2d resolveGradientTransform(
+std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
     const Box2d& viewBox) {
   if (maybeTransformComponent == nullptr) {
@@ -1244,14 +1244,23 @@ Transform2d resolveGradientTransform(
   }
 
   const Vector2d origin = maybeTransformComponent->transformOrigin;
-  const Transform2d parentFromEntity =
-      maybeTransformComponent->rawCssTransform.compute(viewBox, FontMetrics());
-  // Apply the `transform-origin` pivot in the same `Translate(-origin)·M·Translate(origin)` order
+  const std::optional<Transform2d> maybeParentFromEntity =
+      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, FontMetrics());
+  if (!maybeParentFromEntity.has_value()) {
+    return std::nullopt;
+  }
+  // Apply the `transform-origin` pivot in the same `Translate(-origin)*M*Translate(origin)` order
   // used for shapes (LayoutSystem::getEntityFromParentTransform, #609). Donner's `operator*` is
   // left-first (`A * B` applies A, then B), so the pivot-out `Translate(-origin)` must come first
   // and the pivot-back `Translate(origin)` last. The reversed order pushes the gradient center off
   // the shape, collapsing scaled radial gradients to a single stop color (#621).
-  return Transform2d::Translate(-origin) * parentFromEntity * Transform2d::Translate(origin);
+  const Transform2d pivotedParentFromEntity =
+      Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
+  if (!std::all_of(std::begin(pivotedParentFromEntity.data), std::end(pivotedParentFromEntity.data),
+                   [](double value) { return std::isfinite(value); })) {
+    return std::nullopt;
+  }
+  return pivotedParentFromEntity;
 }
 
 std::optional<Transform2d> resolveGradientPathTransform(
@@ -1270,21 +1279,31 @@ std::optional<Transform2d> resolveGradientPathTransform(
 
   Transform2d pathFromGradientUnits;
   if (objectBoundingBox) {
-    pathFromGradientUnits = resolveGradientTransform(
+    const std::optional<Transform2d> maybeUnitBoxFromGradientUnits = resolveGradientTransform(
         handle.try_get<components::ComputedLocalTransformComponent>(), kUnitPathBounds);
-
+    if (!maybeUnitBoxFromGradientUnits.has_value()) {
+      return std::nullopt;
+    }
     const Transform2d objectBoundingBoxFromUnitBox =
         Transform2d::Scale(referenceBounds.size()) *
         Transform2d::Translate(referenceBounds.topLeft);
-    pathFromGradientUnits = pathFromGradientUnits * objectBoundingBoxFromUnitBox;
+    pathFromGradientUnits = *maybeUnitBoxFromGradientUnits * objectBoundingBoxFromUnitBox;
   } else {
-    pathFromGradientUnits = resolveGradientTransform(
+    const std::optional<Transform2d> maybeContextFromGradientUnits = resolveGradientTransform(
         handle.try_get<components::ComputedLocalTransformComponent>(), viewBox);
+    if (!maybeContextFromGradientUnits.has_value()) {
+      return std::nullopt;
+    }
+    pathFromGradientUnits = *maybeContextFromGradientUnits;
   }
 
   if (ref.contextRemap) {
     // Gradient units -> context element user space, then context -> path local space.
     pathFromGradientUnits = pathFromGradientUnits * ref.contextRemap->entityFromContextTransform;
+  }
+  if (!std::all_of(std::begin(pathFromGradientUnits.data), std::end(pathFromGradientUnits.data),
+                   [](double value) { return std::isfinite(value); })) {
+    return std::nullopt;
   }
 
   return pathFromGradientUnits;

@@ -583,6 +583,331 @@ TEST_F(CompositorGoldenTest, PromotedEntityMatchesFullRender) {
                                     "compositor_promoted_matches_full");
 }
 
+// A translucent canvas background shows a second application as a darker frame and a missing one
+// as a lighter frame, so parity with the full render holds it to one paint across the letterboxed
+// canvas, both when the artwork composes without layers and when its first element has its own
+// layer.
+TEST_F(CompositorGoldenTest, RootBackgroundColorMatchesFullRender) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 10 10"
+         style="background-color: #0000ff80">
+      <rect id="target" x="2" y="2" width="4" height="4" fill="red" fill-opacity="0.5"/>
+      <circle cx="7" cy="7" r="2" fill="green"/>
+    </svg>
+  )svg");
+
+  auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorController compositor(document, renderer_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_matches_full");
+
+  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_promoted_matches_full");
+}
+
+// The span that begins at the root carries the canvas background, so its cached tile covers the
+// canvas even when the span's own content is a small box (which would otherwise crop the tile)
+// or lies wholly outside the canvas (which would otherwise store an empty placeholder).
+TEST_F(CompositorGoldenTest, RootBackgroundColorFillsCachedSpanBeyondItsContent) {
+  struct Case {
+    const char* name;
+    const char* leadingRect;
+  };
+  for (const Case& testCase :
+       {Case{"small", R"svg(<rect x="10" y="10" width="10" height="10" fill="red"/>)svg"},
+        Case{"off_canvas", R"svg(<rect x="-60" y="10" width="10" height="10" fill="red"/>)svg"}}) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = parseDocument(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                               style="background-color: #0000ff80">)svg") +
+        testCase.leadingRect +
+        R"svg(<rect id="target" x="120" y="40" width="40" height="40" fill="green"/></svg>)svg");
+    const auto target = document.querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    CompositorController compositor(document, renderer_, config);
+    ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_cached_span_") + testCase.name);
+  }
+}
+
+// Compositing 1 section 8.3 paints the canvas background into the root element group, so the
+// root's filter and opacity apply to it. The root reaches the composited frame in a span, or as a
+// layer of its own when its opacity or filter takes a mandatory layer; a cached raster of that
+// layer holds the background, and the compositor applies the deferred root opacity to the whole
+// raster. Each case below takes one of those paths, and the filtered roots take the cached raster
+// in both hint scopes. The reference is an independent document that draws the background as an
+// ordinary canvas-sized rectangle inside the same root group, through the full render.
+TEST_F(CompositorGoldenTest, RootBackgroundColorIsInsideTheRootGroupEffects) {
+  struct Case {
+    const char* name;
+    MandatoryHintScope scope;
+    const char* rootEffects;
+    bool rootLayer;
+    bool cachedRootLayer;
+  };
+  for (const Case& testCase : {
+           Case{"span", MandatoryHintScope::FilterOnly, "opacity: 0.5;", false, false},
+           Case{"root_layer", MandatoryHintScope::All, "opacity: 0.5;", true, false},
+           Case{"cached_root_layer", MandatoryHintScope::All, "opacity: 0.5; filter: url(#blur);",
+                true, true},
+           Case{"cached_root_layer_filter_only", MandatoryHintScope::FilterOnly,
+                "opacity: 0.5; filter: url(#blur);", true, true},
+           Case{"filter_function", MandatoryHintScope::All, "filter: invert(1);", true, true},
+           Case{"filter_function_with_opacity", MandatoryHintScope::All,
+                "opacity: 0.5; filter: invert(1);", true, true},
+           Case{"filter_reference", MandatoryHintScope::All, "filter: url(#invert);", true, true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    // User-space filter regions cover the whole canvas, so adding the reference's canvas-sized
+    // rectangle does not change them.
+    const std::string defs = R"svg(<defs>
+          <filter id="blur" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+            <feGaussianBlur stdDeviation="2"/>
+          </filter>
+          <filter id="invert" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+            <feColorMatrix type="matrix"
+                values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+          </filter>
+        </defs>)svg";
+    const std::string content = R"svg(<rect x="20" y="20" width="60" height="60" fill="red"/>)svg";
+    const auto rootOpen = [&](std::string_view background) {
+      return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                               style=")svg") +
+             std::string(background) + testCase.rootEffects + "\">" + defs;
+    };
+    SVGDocument document =
+        parseDocument(rootOpen("background-color: #0000ff80; ") + content + "</svg>");
+
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    config.mandatoryHintScope = testCase.scope;
+    CompositorController compositor(document, renderer_, config);
+    // The first frame draws the document flat while it fills the caches; the second composes them.
+    compositor.renderFrame(viewport_);
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_group_effects_") + testCase.name);
+
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    SVGDocument reference =
+        parseDocument(rootOpen("") + R"svg(<rect width="200" height="100" fill="#0000ff80"/>)svg" +
+                      content + "</svg>");
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(reference);
+    editor::tests::CompareBitmapToBitmap(
+        composited, renderer_.takeSnapshot(),
+        std::string("compositor_root_background_group_effects_reference_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    ASSERT_EQ(layer != nullptr, testCase.rootLayer);
+    if (testCase.cachedRootLayer) {
+      EXPECT_FALSE(layer->isImmediate());
+      EXPECT_TRUE(layer->hasRenderablePayload());
+    }
+  }
+}
+
+// A root `filter: url()` with the default objectBoundingBox filter region is the one root effect
+// where Donner follows Chromium, because the spec is ambiguous about that region for the canvas
+// background: the background stays below the filter, unfiltered, while the root's opacity still
+// applies to it. The filter takes a mandatory layer for the root, so the background is part of
+// that layer's cached raster. The reference draws the background as a canvas-sized rectangle below
+// a group carrying the same filter and opacity, whose bounding box is the root's.
+TEST_F(CompositorGoldenTest, RootBackgroundColorIsBelowADefaultRegionRootFilterReference) {
+  struct Case {
+    const char* name;
+    const char* opacity;
+  };
+  for (const Case& testCase : {
+           Case{"filter_reference", ""},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; "},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string defs = R"svg(<defs>
+          <filter id="invert">
+            <feColorMatrix type="matrix"
+                values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+          </filter>
+        </defs>)svg";
+    const std::string content = R"svg(<rect x="20" y="20" width="60" height="60" fill="red"/>)svg";
+    const std::string svgOpen =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100")svg";
+    SVGDocument document = parseDocument(
+        svgOpen + R"svg( style="background-color: #0000ff80; )svg" + testCase.opacity +
+        R"svg(filter: url(#invert)">)svg" + defs + content + "</svg>");
+
+    CompositorConfig config;
+    config.complexityBucketing = false;
+    config.immediateStaticSpans = false;
+    config.dynamicImmediateStaticSpans = false;
+    config.mandatoryHintScope = MandatoryHintScope::All;
+    CompositorController compositor(document, renderer_, config);
+    // The first frame draws the document flat while it fills the caches; the second composes them.
+    compositor.renderFrame(viewport_);
+    ExpectCompositorMatchesFullRender(
+        compositor, renderer_, viewport_,
+        std::string("compositor_root_background_below_default_filter_") + testCase.name);
+
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+    SVGDocument reference = parseDocument(
+        svgOpen + ">" + defs + R"svg(<g style=")svg" + testCase.opacity +
+        R"svg("><rect width="200" height="100" fill="#0000ff80"/><g filter="url(#invert)">)svg" +
+        content + "</g></g></svg>");
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(reference);
+    editor::tests::CompareBitmapToBitmap(
+        composited, renderer_.takeSnapshot(),
+        std::string("compositor_root_background_below_default_filter_reference_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+
+    const CompositorLayer* layer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    ASSERT_NE(layer, nullptr);
+    EXPECT_FALSE(layer->isImmediate());
+    EXPECT_TRUE(layer->hasRenderablePayload());
+  }
+}
+
+// A root with opacity and no filter, whose content is costly enough (a pattern fill) that its
+// mandatory layer is a cached raster rather than a direct draw. The canvas background is inside
+// the root group (Compositing 1 section 8.3), so the root opacity is deferred to the layer and
+// applied to the whole raster at composition, and the opaque background corner composes at half
+// alpha. A clipped, masked or filtered child would hit issue #3201 instead.
+TEST_F(CompositorGoldenTest, RootBackgroundColorOnCachedRootLayerWithOpacityAndNoFilter) {
+  constexpr uint8_t kBackgroundAlpha = 128;
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="background-color: #0000ff; opacity: 0.5">
+      <defs>
+        <pattern id="tile" width="10" height="10" patternUnits="userSpaceOnUse">
+          <rect width="10" height="10" fill="red"/>
+        </pattern>
+      </defs>
+      <rect x="20" y="20" width="60" height="60" fill="url(#tile)"/>
+    </svg>
+  )svg");
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  // The first frame draws the document flat while it fills the caches; the second composes them.
+  compositor.renderFrame(viewport_);
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_cached_root_layer_no_filter");
+
+  const CompositorLayer* layer =
+      compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+  ASSERT_NE(layer, nullptr);
+  EXPECT_FALSE(layer->isImmediate());
+  EXPECT_TRUE(layer->hasRenderablePayload());
+  EXPECT_EQ(layer->opacity(), 0.5);
+
+  compositor.renderFrame(viewport_);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+  const Pixel corner = getPixel(composited, 2, 2);
+  EXPECT_EQ(corner.a, kBackgroundAlpha) << corner;
+  EXPECT_EQ(corner.b, 255) << corner;
+  EXPECT_EQ(corner.r, 0) << corner;
+}
+
+// A stylesheet rule that sets the root background takes effect when a class toggle selects it,
+// and the next composited frame repaints the canvas, both from the cached root span and with a
+// promoted layer active.
+TEST_F(CompositorGoldenTest, RootBackgroundColorChangesWithStylesheetClassToggle) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" class="a">
+      <style>
+        svg.a { background-color: #0000ff }
+        svg.b { background-color: #00ff00 }
+      </style>
+      <rect x="10" y="10" width="10" height="10" fill="red"/>
+      <rect id="target" x="120" y="40" width="40" height="40" fill="white"/>
+    </svg>
+  )svg");
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  CompositorController compositor(document, renderer_, config);
+  struct Step {
+    const char* name;
+    const char* className;
+    Pixel expected;
+  };
+  for (const bool promoted : {false, true}) {
+    SCOPED_TRACE(promoted ? "promoted" : "span");
+    if (promoted) {
+      ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+    }
+    for (const Step& step :
+         {Step{"b", "b", Pixel{0, 255, 0, 255}}, Step{"a", "a", Pixel{0, 0, 255, 255}},
+          Step{"none", "", Pixel{0, 0, 0, 0}}}) {
+      SCOPED_TRACE(step.name);
+      // Warm the caches with the current class before the toggle.
+      compositor.renderFrame(viewport_);
+      compositor.renderFrame(viewport_);
+      document.svgElement().setAttribute(xml::XMLQualifiedNameRef("class"), step.className);
+      compositor.renderFrame(viewport_);
+      const Pixel corner = getPixel(renderer_.takeSnapshot(), 2, 2);
+      EXPECT_EQ(corner.r, step.expected.r) << corner;
+      EXPECT_EQ(corner.g, step.expected.g) << corner;
+      EXPECT_EQ(corner.b, step.expected.b) << corner;
+      EXPECT_EQ(corner.a, step.expected.a) << corner;
+      ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                        std::string("compositor_root_background_class_") +
+                                            (promoted ? "promoted_" : "span_") + step.name);
+    }
+  }
+}
+
+// Changing the root background on a live document repaints the canvas on the next composited
+// frame, with a layer active and without one.
+TEST_F(CompositorGoldenTest, RootBackgroundColorChangeRepaintsTheCanvas) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="background-color: #0000ff80">
+      <rect x="10" y="10" width="10" height="10" fill="red"/>
+      <rect id="target" x="120" y="40" width="40" height="40" fill="green"/>
+    </svg>
+  )svg");
+  const auto target = document.querySelector("#target");
+  ASSERT_TRUE(target.has_value());
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  document.svgElement().setAttribute(xml::XMLQualifiedNameRef("style"),
+                                     "background-color: #00ff0080");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_changed");
+
+  ASSERT_TRUE(compositor.promoteEntity(target->unsafeEntityHandle().entity()));
+  compositor.renderFrame(viewport_);
+  document.svgElement().setAttribute(xml::XMLQualifiedNameRef("style"), "");
+  ExpectCompositorMatchesFullRender(compositor, renderer_, viewport_,
+                                    "compositor_root_background_removed_with_layer");
+}
+
 // Translation-only drag: composited fast path produces the same pixels as a
 // full re-render with the `transform` attribute updated. This is the core
 // fluid-drag invariant.

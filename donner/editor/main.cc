@@ -287,6 +287,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE double donner_test_gpu_owner_completion_progress
     case 7: return static_cast<double>(result.pendingForSubmission);
     case 8: return static_cast<double>(result.synchronousDispatches);
     case 9: return static_cast<double>(result.progressRequests);
+    case 10: return result.logicalDevice;
     default: return 0;
   }
 }
@@ -365,6 +366,7 @@ void InstallGpuOwnerWaitProbeForTesting(WasmEditorLoopState& state) {
       'pendingForSubmission': _donner_test_gpu_owner_completion_progress_value(7),
       'synchronousDispatches': _donner_test_gpu_owner_completion_progress_value(8),
       'progressRequests': _donner_test_gpu_owner_completion_progress_value(9),
+      'logicalDevice': _donner_test_gpu_owner_completion_progress_value(10),
     });
   });
   // clang-format on

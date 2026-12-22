@@ -1,11 +1,29 @@
 #include "donner/svg/SVGLineElement.h"
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/LineComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/renderer/ExternalUseStyleRetention.h"
 
 namespace donner::svg {
+namespace {
+
+/// Resolves the line coordinates the renderer uses, with animation of the last render applied.
+components::LineComponent ComputedLine(const ElementAnchor& handle) {
+  [[maybe_unused]] DocumentWriteAccess access = handle.writeAccess();
+  components::ExternalUseStyleRetention::RestoreStandaloneForRead(*handle.registry());
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle.registry());
+  const auto* line = handle.try_get<components::LineComponent>();
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  return components::ShapeSystem().computeEffectiveLine(
+      handle, line ? *line : components::LineComponent(), disabledSink);
+}
+
+}  // namespace
 
 SVGLineElement SVGLineElement::CreateOn(EntityHandle handle) {
   CreateEntityOn(handle, Tag, Type);
@@ -56,6 +74,22 @@ Lengthd SVGLineElement::x2() const {
 Lengthd SVGLineElement::y2() const {
   const auto* component = handle_.try_get<components::LineComponent>();
   return component ? component->y2 : Lengthd();
+}
+
+Lengthd SVGLineElement::computedX1() const {
+  return ComputedLine(handle_).x1;
+}
+
+Lengthd SVGLineElement::computedY1() const {
+  return ComputedLine(handle_).y1;
+}
+
+Lengthd SVGLineElement::computedX2() const {
+  return ComputedLine(handle_).x2;
+}
+
+Lengthd SVGLineElement::computedY2() const {
+  return ComputedLine(handle_).y2;
 }
 
 void SVGLineElement::invalidate() const {

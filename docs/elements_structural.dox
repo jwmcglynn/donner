@@ -24,4 +24,9 @@ through the DOM for accessibility and metadata tooling:
 - \subpage xml_desc (\ref donner::svg::SVGDescElement "SVGDescElement")
 - \subpage xml_metadata (\ref donner::svg::SVGMetadataElement "SVGMetadataElement")
 
+The linking element \ref xml_view names a predefined view of the document, a `viewBox` and
+`preserveAspectRatio` that a URL fragment can apply in place of the root's. It is never rendered:
+
+- \subpage xml_view (\ref donner::svg::SVGViewElement "SVGViewElement")
+
 */

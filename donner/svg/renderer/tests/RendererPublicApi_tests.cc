@@ -4507,6 +4507,45 @@ TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFra
   EXPECT_FALSE(budget->rejected());
 }
 
+/// An element image of the document root is an image of the document, so it spans the canvas and
+/// shows its background; an image of a descendant keeps its content crop and transparent backdrop.
+TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot) {
+  constexpr std::string_view kRing =
+      R"svg(<rect id="ring" x="4" y="4" width="8" height="8" fill="none" stroke="red"/>)svg";
+  // Renders the element matching the selector, or the document root for an empty selector.
+  const auto render = [&](std::string_view rootStyle, std::string_view body,
+                          std::string_view selector) -> RendererBitmap {
+    SVGDocument document = ParseDocument(
+        std::string(
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" style=")svg") +
+        std::string(rootStyle) + "\">" + std::string(body) + "</svg>");
+    std::optional<SVGElement> element = document.svgElement();
+    if (!selector.empty()) {
+      element = document.querySelector(selector);
+    }
+    if (!element.has_value()) {
+      ADD_FAILURE() << "no element matches " << selector;
+      return {};
+    }
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(36, 36)).bitmap());
+  };
+
+  const std::string backed =
+      std::string(R"svg(<rect width="16" height="16" fill="blue"/>)svg") + std::string(kRing);
+  editor::tests::CompareBitmapToBitmap(render("background-color: blue", kRing, ""),
+                                       render("", backed, ""), "element-image-root-background",
+                                       editor::tests::PixelmatchIdentityParams());
+  // The background is inside the root's own effects, as in a full render.
+  editor::tests::CompareBitmapToBitmap(
+      render("background-color: blue; opacity: 0.5; filter: invert(1)", kRing, ""),
+      render("opacity: 0.5; filter: invert(1)", backed, ""),
+      "element-image-root-background-group-effects", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      render("background-color: blue", kRing, "#ring"), render("", kRing, "#ring"),
+      "element-image-descendant-backdrop", editor::tests::PixelmatchIdentityParams());
+}
+
 /// A finite path whose world bounds overflow to NaN under a shear produces no element image instead
 /// of sizing the image from a NaN extent.
 TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {

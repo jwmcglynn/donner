@@ -68,6 +68,7 @@ std::ostream& operator<<(std::ostream& os, ElementType type) {
     case ElementType::TSpan: return os << "TSpan";
     case ElementType::Unknown: return os << "Unknown";
     case ElementType::Use: return os << "Use";
+    case ElementType::View: return os << "View";
   }
 
   UTILS_UNREACHABLE();

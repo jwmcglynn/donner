@@ -648,6 +648,8 @@ std::optional<RendererImage> RenderGlyphImage(RendererInterface& renderer,
   const RenderViewport viewport{.size = Vector2d(plan.dimensions.x, plan.dimensions.y),
                                 .devicePixelRatio = 1.0};
   RendererDriver driver(*offscreen);
+  // A glyph has no canvas, so a `background-color` on a glyph root paints nothing.
+  driver.setDrawsWithoutCanvas(true);
   if (!driver.drawEntityRangeInterruptibly(registry, range->first, range->second, viewport,
                                            plan.surfaceFromGlyph, shouldCancel) ||
       Cancelled(shouldCancel)) {
