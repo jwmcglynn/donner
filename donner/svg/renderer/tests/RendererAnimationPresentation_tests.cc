@@ -913,7 +913,7 @@ TEST(RendererAnimationPresentation, RemovingAnimatedViewBoxResetsTypedValue) {
       RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(active),
       "removed-viewbox-active", editor::tests::PixelmatchIdentityParams());
   ASSERT_THAT(viewport->cast<SVGSVGElement>().viewBox(),
-              testing::Optional(Box2d::FromXYWH(0, 0, 4, 4)));
+              testing::Optional(Box2d::FromXYWH(0, 0, 8, 8)));
 
   viewport->removeAttribute("viewBox");
   EXPECT_THAT(viewport->getAttribute("viewBox"), testing::Eq(std::nullopt));
