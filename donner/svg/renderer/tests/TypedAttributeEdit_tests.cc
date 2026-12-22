@@ -756,7 +756,8 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
   }
 }
 
-// The typed setters write the attribute and any source text, so later attribute edits still apply.
+// The typed setters write the attribute but not the source text, and later edits to an authored
+// attribute still apply.
 TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepLaterAttributeEditsWorking) {
   const auto keywordsAre = [](TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
     return testing::AllOf(testing::Property("method", &SVGTextPathElement::method, Eq(method)),
@@ -764,8 +765,8 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepLaterAttributeEditsW
                           testing::Property("side", &SVGTextPathElement::side, Eq(side)));
   };
   std::optional<SVGDocument> document =
-      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' side='left'>Text on</textPath>"
-                   "</text>"),
+      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
+                   "spacing='exact' side='left'>Text on</textPath></text>"),
             GetParam());
   ASSERT_THAT(document, Optional(testing::_));
   SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
@@ -775,14 +776,11 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepLaterAttributeEditsW
     textPath.setSide(TextPathSide::Right);
   };
 
+  const std::string source(document->source());
   setAll();
   EXPECT_THAT(textPath,
               keywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
-  if (GetParam() == Source::Store) {
-    EXPECT_THAT(std::string(document->source()),
-                testing::AllOf(HasSubstr("method=\"stretch\""), HasSubstr("spacing=\"auto\""),
-                               HasSubstr("side='right'")));
-  }
+  EXPECT_THAT(document->source(), Eq(source));
 
   textPath.setAttribute("method", "align");
   textPath.setAttribute("spacing", "exact");
