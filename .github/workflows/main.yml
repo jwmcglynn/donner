@@ -320,7 +320,6 @@ jobs:
           PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}
           WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}
           METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}
-          BROWSER_AFFECTED: ${{ needs.determine-targets.outputs.browser_affected }}
           WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name, 'ci:vm-qualification') }}
           BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name, 'ci:browser-context-probe') }}
         run: echo "class=$(python3 .github/actions/re-turnstile/admission.py classify)" >> "$GITHUB_OUTPUT"

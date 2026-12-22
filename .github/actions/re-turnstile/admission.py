@@ -309,8 +309,10 @@ def classify(fallback, affected, added="", light_max_targets=LIGHT_MAX_TARGETS):
     its selection is the no-affected-targets sentinel or names at most light_max_targets
     concrete targets, and no suite that the selection does not list is added. `added` holds the
     whitespace-separated "true"/"false" flags that add such suites (WebGPU reference, Metal,
-    browser archive, worker qualification, browser diagnostic); any "true" makes the run heavy.
-    Everything else, including missing or malformed outputs, is heavy.
+    worker qualification, browser diagnostic); any "true" makes the run heavy. The planner's
+    browser_affected is not one of them: it is set when the selection holds a browser test, which
+    the target count covers, and it adds only one archive test. Everything else, including
+    missing or malformed outputs, is heavy.
     """
     if fallback != "false" or "true" in (added or "").split():
         return HEAVY
@@ -323,8 +325,8 @@ def classify(fallback, affected, added="", light_max_targets=LIGHT_MAX_TARGETS):
 
 
 # Environment variables whose "true" adds a suite outside the affected selection.
-ADDED_SUITE_FLAGS = ("WGPU_REFERENCE", "METAL_AFFECTED", "BROWSER_AFFECTED",
-                     "WORKER_QUALIFICATION", "BROWSER_DIAGNOSTIC")
+ADDED_SUITE_FLAGS = ("WGPU_REFERENCE", "METAL_AFFECTED", "WORKER_QUALIFICATION",
+                     "BROWSER_DIAGNOSTIC")
 
 
 def _light_max_targets(value):
