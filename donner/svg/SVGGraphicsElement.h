@@ -6,11 +6,23 @@
 #include <cstddef>
 #include <optional>
 
+#include "donner/base/Box.h"
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::svg {
+
+/**
+ * Selects which parts of an element \ref SVGGraphicsElement::getBBox includes, matching the SVG 2
+ * `SVGBoundingBoxOptions` dictionary. Each option applies to the element and its descendants.
+ */
+struct SVGBoundingBoxOptions {
+  bool fill = true;      ///< Include the geometry of shapes and the glyph cells of text.
+  bool stroke = false;   ///< Include the stroke shape, ignoring any dash pattern.
+  bool markers = false;  ///< Include the content of the markers rendered on shapes.
+  bool clipped = false;  ///< Intersect with clipping paths and with `overflow` clips.
+};
 
 /**
  * Base class for elements which render or impact the rendering tree, such as \ref xml_path and \ref
@@ -55,6 +67,43 @@ public:
   /// coordinates, including all ancestor transforms. Despite the name, this is the
   /// world-from-element transform; invert it to map world points into element space.
   Transform2d elementFromWorld() const;
+
+  /**
+   * Compute the bounding box of this element in its own user coordinate system, following the
+   * bounding box algorithm of SVG 2 section 8.10 (coords.html#BoundingBoxes).
+   *
+   * The element's own `transform` is outside the box and its descendants' transforms are inside
+   * it. A nested or outermost \ref xml_svg reports its content in `viewBox` units, and a \ref
+   * xml_use includes its `x` and `y`. Descendants that are not rendered (inside \ref xml_defs,
+   * `display: none`, failing conditional processing, or not selected by a \ref xml_switch) do not
+   * contribute, but the element itself is measured as if it were rendered, including when it is
+   * not in the document tree.
+   *
+   * With \ref SVGBoundingBoxOptions::clipped, a clipping path narrows the box to the bounding box
+   * of the clip region (including a `clip-path` set on the \ref xml_clipPath element itself), and
+   * a marker whose `overflow` is neither `visible` nor `auto` narrows its content to its viewport;
+   * for a clip region that is not a rectangle aligned with the box, the result can be larger than
+   * the tightest box around the clipped geometry.
+   *
+   * Text is measured from the union of its glyph cells in the text element's coordinates, mapped
+   * into the box's coordinates, so under a rotation or skew between the two the box can be larger
+   * than one formed from each cell separately. A text content element whose own `display` is
+   * `none` currently reports a box with zero position and size, because its glyphs are not laid
+   * out; this limitation may be lifted.
+   *
+   * With \ref SVGBoundingBoxOptions::stroke, a `vector-effect: non-scaling-stroke` stroke is sized
+   * in the queried element's coordinate system, not in the host coordinate system, so scales
+   * between the two do not shrink or grow its width.
+   *
+   * Reference chains are bounded: markers, clipping paths and `use` targets nest at most 64 deep,
+   * and content measured inside nested references (such as markers in marker content) is limited
+   * to 16384 elements, past which the query reports a box with zero position and size.
+   *
+   * @param options Which parts of the element to include.
+   * @return The box, or a box with zero position and size when nothing contributes, such as an
+   *   empty group or a shape whose geometry is invalid.
+   */
+  Box2d getBBox(const SVGBoundingBoxOptions& options = {}) const;
 
   /// Return this element's computed `stroke-width` resolved to user units (including font-relative,
   /// percentage, viewport, physical, and `calc()` lengths), before any `non-scaling-stroke`
