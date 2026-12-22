@@ -239,12 +239,15 @@ donner_cc_fuzzer(
     name = "style_cascade_differential_fuzzer",
     srcs = ["tests/StyleCascadeDifferential_fuzzer.cc"],
     corpus = "tests/style_cascade_differential_corpus",
+    # Each input cascades many documents, so 30 s is only a few hundred inputs.
+    soak_seconds = 90,
     deps = [
         ":custom_property_map",
         ":style_system",
         "//donner/base",
         "//donner/base/tasks:task_scheduler",
         "//donner/base/xml",
+        "//donner/css",
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components/shadow:shadow_tree_system",

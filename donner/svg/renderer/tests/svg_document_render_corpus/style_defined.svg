@@ -1,0 +1,14 @@
+<?xml version="1.0"?><!DOCTYPE svg><!-- before --><?before data?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="urn:example:x" width="16" height="16">
+  <style>
+    @namespace x url(urn:example:x);
+    :defined{fill:red} *:not(:defined){stroke-width:2} :is(:defined){opacity:.5}
+  </style>
+  <!-- inside --><?inside data?>text<![CDATA[data]]>
+  <x:wrapper class="b"><g><rect class="a" width="4" height="4"/></g></x:wrapper>
+  <unknown><rect width="4" height="4"/></unknown>
+  <defs><g id="t"><rect class="a" width="4" height="4"/></g></defs>
+  <use href="#t"/>
+  <image width="8" height="8" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI4IiBoZWlnaHQ9IjgiPjxzdHlsZT46ZGVmaW5lZHtmaWxsOnJlZH08L3N0eWxlPjwhLS1pLS0+PHJlY3Qgd2lkdGg9IjgiIGhlaWdodD0iOCIvPjwvc3ZnPg=="/>
+</svg>
+<!-- after -->
