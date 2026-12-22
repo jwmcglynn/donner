@@ -269,8 +269,9 @@ public:
   Box2d computedInkBounds(EntityHandle handle, const TextStyleContext& styleContext) const;
 
   /// Compute transient character and frame geometry for one styled shadow occurrence.
-  components::ComputedTextGeometryComponent occurrenceGeometry(
-      EntityHandle handle, const TextStyleContext& styleContext) const;
+  components::ComputedTextGeometryComponent occurrenceGeometry(EntityHandle handle,
+                                                               const TextStyleContext& styleContext,
+                                                               bool retainOutlines = false) const;
 
   /// Return the object bounding box for the text subtree rooted at \p handle.
   Box2d computedObjectBoundingBox(EntityHandle handle) const;

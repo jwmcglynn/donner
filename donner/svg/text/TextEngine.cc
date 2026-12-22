@@ -10044,7 +10044,9 @@ bool CacheIntrinsicGlyphGeometry(
     TextEngine& engine, Registry& registry, FontManager& fonts, FontHandle font,
     const TextGlyph& glyph, float scale, [[maybe_unused]] float pixelEm, TextGeometryWork& work,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom,
-    components::ComputedTextGeometryComponent& cache, bool& hasInkBounds) {
+    components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
+    std::optional<Box2d>& outStrokedExtent) {
+  outStrokedExtent.reset();
 #ifdef DONNER_TEXT_ENABLED
   if (glyph.glyphIndex != 0 && std::isfinite(pixelEm) && pixelEm > 0.0f) {
     if (const OpenTypeSvgGlyphResolution* svg =
@@ -10053,6 +10055,9 @@ bool CacheIntrinsicGlyphGeometry(
         const Box2d extent = OpenTypeSvgGlyphExtent(*svg, *svg->inkBounds, glyph, pixelEm);
         addBox(cache.inkBounds, hasInkBounds, extent);
         addBox(charGeom.extent, charGeom.hasExtent, extent);
+      }
+      if (svg->strokedInkBounds) {
+        outStrokedExtent = OpenTypeSvgGlyphExtent(*svg, *svg->strokedInkBounds, glyph, pixelEm);
       }
       return true;
     }
@@ -10078,9 +10083,10 @@ bool CacheIntrinsicGlyphGeometry(
 
 /// Only retained layouts own runs that clip and conversion queries can inspect later.
 void RecordIntrinsicGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
-                          std::size_t runIndex, std::size_t glyphIndex, bool retainOutlines) {
+                          std::size_t runIndex, std::size_t glyphIndex,
+                          const std::optional<Box2d>& strokedExtent, bool retainOutlines) {
   if (retainOutlines) {
-    cache.intrinsicGlyphs.push_back({source, runIndex, glyphIndex});
+    cache.intrinsicGlyphs.push_back({source, runIndex, glyphIndex, strokedExtent});
   }
 }
 
@@ -10101,11 +10107,13 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
 
   const FontHandle font = GlyphFont(run, glyph);
   const float emScale = font ? engine.scaleForEmToPixels(font, runFontSizePx) : 0.0f;
+  std::optional<Box2d> intrinsicStrokedExtent;
   if (!run.stretchedTextPath &&
       CacheIntrinsicGlyphGeometry(engine, registry, fontManager, font, glyph, emScale,
                                   runFontSizePx * glyph.fontSizeScale, work, charGeom, cache,
-                                  hasInkBounds)) {
-    RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, retainOutlines);
+                                  hasInkBounds, intrinsicStrokedExtent)) {
+    RecordIntrinsicGlyph(cache, span.sourceEntity, runIndex, glyphIndex, intrinsicStrokedExtent,
+                         retainOutlines);
     return;
   }
   const bool outlineAdmitted =
@@ -10776,7 +10784,7 @@ void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> 
 }
 
 components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
-    EntityHandle handle, const TextStyleContext& styleContext) const {
+    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
   const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
@@ -10804,8 +10812,7 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), geometry, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits, work, previousClusterUnit,
-                          /*retainOutlines=*/false,
+                          objectBoundingBoxSpanVisits, work, previousClusterUnit, retainOutlines,
                           /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
