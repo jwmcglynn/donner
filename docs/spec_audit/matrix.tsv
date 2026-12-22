@@ -3342,7 +3342,7 @@ selectors_cascade	feat:css-cascade-4/style-attribute	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/initial-values	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-parent-priority-overrides-child	conformant	-	-	yes
-selectors_cascade	feat:css-cascade-4/inheritance-root-element	conformant-untested	-	-	no
+selectors_cascade	feat:css-cascade-4/inheritance-root-element	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-use-shadow-tree	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-non-rendered-parent	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-pattern-element	divergent	low	S	yes

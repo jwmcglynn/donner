@@ -131,9 +131,17 @@ css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent
   return userAgent ? specificity.toUserAgentSpecificity() : specificity;
 }
 
+/// Whether selectors can match \p dataEntity. The document, text, comments and other nodes that are
+/// not elements have computed styles too, but only from inheritance and initial values.
+bool IsSelectorSubject(const Registry& registry, Entity dataEntity) {
+  const auto* node = registry.try_get<xml::components::XMLNodeTypeComponent>(dataEntity);
+  return !node || node->type() == xml::XMLNode::Type::Element;
+}
+
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
-  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isCssType()) {
+  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isCssType() ||
+      !IsSelectorSubject(registry, dataEntity)) {
     return false;
   }
   if (!stylesheet.isUserAgentStylesheet) {
@@ -837,7 +845,7 @@ struct ShadowedElementAdapter {
   }
 
   bool isKnownType() const {
-    // The document node and raw XML elements are styled too, but have no SVG element type.
+    // Raw XML elements are matched too, but have no SVG element type.
     const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
     return type != nullptr && type->type() != svg::ElementType::Unknown;
   }
@@ -4970,6 +4978,9 @@ bool MatchChangedRules(const Registry& registry, std::span<const css::SelectorRu
       continue;
     }
     const Entity source = StyleDataEntity(registry, entity);
+    if (!IsSelectorSubject(registry, source)) {
+      continue;
+    }
     const RuleIndexElementView keys(registry, entity, source);
     CollectCandidateRules(rules, index, keys, false, candidates);
     const ShadowedElementAdapter adapter(registry, entity, source);
