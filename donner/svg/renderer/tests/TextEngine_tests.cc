@@ -977,30 +977,41 @@ TEST(TextEngineTest, ScriptedHorizontalLayoutCoversChunkAndSpanPositioningBranch
                             GlyphRotateDegreesIs(DoubleEq(15.0)))))));
 }
 
-TEST(TextEngineTest, VariationChangeBreaksCrossSpanKerning) {
+TEST(TextEngineTest, OnlyAppliedVariationChangesBreakCrossSpanKerning) {
   Registry registry;
   FontManager fontManager(registry);
+  fontManager.addFontFace(LoadResvgFontFace(
+      "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf", "Variable Face"));
   TextEngine engine = MakeScriptedEngine(registry, fontManager);
   constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kUnknownAxis = 0x5a5a5a5au;
 
-  const auto secondGlyphPosition = [&](double firstWeight, double secondWeight) {
+  const auto secondGlyphPosition = [&](const char* family, uint32_t axis, double firstValue,
+                                       double secondValue) {
     components::ComputedTextComponent text;
     auto first = MakeSpan("A");
-    EXPECT_THAT(first.fontVariationSettings.set(kWeight, firstWeight), testing::IsTrue());
+    EXPECT_THAT(first.fontVariationSettings.set(axis, firstValue), testing::IsTrue());
     text.spans.push_back(std::move(first));
     auto second = MakeSpan("V");
     second.startsNewChunk = false;
-    EXPECT_THAT(second.fontVariationSettings.set(kWeight, secondWeight), testing::IsTrue());
+    EXPECT_THAT(second.fontVariationSettings.set(axis, secondValue), testing::IsTrue());
     text.spans.push_back(std::move(second));
 
-    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString(family)};
+    const auto runs = engine.layout(text, params);
     EXPECT_THAT(
         runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(ElementsAre(GlyphXPositionIs(_)))));
     return runs.size() == 2 && runs[1].glyphs.size() == 1 ? runs[1].glyphs[0].xPosition : -1.0;
   };
 
-  EXPECT_THAT(secondGlyphPosition(100.0, 100.0), DoubleEq(13.0));
-  EXPECT_THAT(secondGlyphPosition(100.0, 700.0), DoubleEq(10.0));
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 100.0, 100.0), DoubleEq(13.0));
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 100.0, 700.0), DoubleEq(10.0));
+  // Both values clamp to the axis maximum of 1000.
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kWeight, 1000.0, 2000.0), DoubleEq(13.0));
+  EXPECT_THAT(secondGlyphPosition("Variable Face", kUnknownAxis, 1.0, 2.0), DoubleEq(13.0));
+  // The built-in fallback face is static.
+  EXPECT_THAT(secondGlyphPosition("Missing Face", kWeight, 100.0, 700.0), DoubleEq(13.0));
 }
 
 TEST(TextEngineTest, OpticalSizingControlsAutomaticButNotExplicitAxis) {

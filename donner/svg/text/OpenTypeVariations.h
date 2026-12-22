@@ -9,6 +9,15 @@
 
 namespace donner::svg {
 
+/// Return the requested coordinates that \p font can apply: the axes its `fvar` table declares,
+/// clamped to their ranges.
+///
+/// Two requests with equal results draw the same instance. A static face returns an empty list. A
+/// face whose `fvar` table is malformed or unsupported returns \p requested unchanged, because the
+/// text backends may read such a table differently.
+FontVariationSettings AppliedFontVariations(const FontManager& manager, FontHandle font,
+                                            const FontVariationSettings& requested);
+
 /// Decode a bounded TrueType `gvar` outline at the requested variation coordinates.
 ///
 /// Returns nullopt when the face is not a supported variable TrueType face or any required table

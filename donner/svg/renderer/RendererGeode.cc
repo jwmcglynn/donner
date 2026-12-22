@@ -12119,6 +12119,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const std::span<const TextGlyph> geometryGlyphs = runNeedsGlyphGeometry
                                                           ? std::span<const TextGlyph>(run.glyphs)
                                                           : std::span<const TextGlyph>();
+    // The run's request resolved for the last glyph's face; most runs use one face throughout.
+    FontHandle variationFace;
+    FontVariationSettings faceVariations;
     for (std::size_t glyphIndex = 0; glyphIndex < geometryGlyphs.size(); ++glyphIndex) {
       const TextGlyph& glyph = geometryGlyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
@@ -12152,7 +12155,11 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       // mistaken for the original.
       key.fontId = static_cast<uint64_t>(static_cast<uint32_t>(face.font.entity()));
       key.glyphIndex = static_cast<uint32_t>(glyph.glyphIndex);
-      key.variations = run.fontVariationSettings;
+      if (face.font != variationFace) {
+        variationFace = face.font;
+        faceVariations = textEngine.appliedFontVariations(face.font, run.fontVariationSettings);
+      }
+      key.variations = faceVariations;
       key.outlineScale = face.scale * glyph.fontSizeScale;
       key.stretchScaleX = glyph.stretchScaleX;
       key.stretchScaleY = glyph.stretchScaleY;

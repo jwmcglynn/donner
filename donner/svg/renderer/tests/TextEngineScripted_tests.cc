@@ -3329,6 +3329,33 @@ TEST(TextEngineScriptedTest, CrossSpanKerningPreservesSizeChangesButRejectsVaria
   }
 }
 
+TEST(TextEngineScriptedTest, BidiCrossSpanKerningPreservesSizeChangesForStaticFaces) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto lastGlyphPosition = [&](FontKerning kerning) {
+    components::ComputedTextComponent text;
+    auto first = MakeSpan("\xD7\x90");
+    first.fontKerning = kerning;
+    text.spans.push_back(std::move(first));
+    auto second = MakeSpan("\xD7\x91");
+    second.startsNewChunk = false;
+    second.fontSize = Lengthd(30.0, Lengthd::Unit::Px);
+    second.fontKerning = kerning;
+    text.spans.push_back(std::move(second));
+    double position = 0.0;
+    for (const TextRun& run : engine.layout(text, MakeTextParams(20.0))) {
+      for (const TextGlyph& glyph : run.glyphs) {
+        position = std::max(position, glyph.xPosition);
+      }
+    }
+    return position;
+  };
+  EXPECT_THAT(lastGlyphPosition(FontKerning::Auto) - lastGlyphPosition(FontKerning::None),
+              DoubleEq(3.0));
+}
+
 TEST(TextEngineScriptedTest, ZeroUsedSizeDoesNotBridgeCrossSpanKerning) {
   Registry registry;
   FontManager fontManager(registry);

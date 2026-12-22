@@ -172,6 +172,10 @@ public:
   /// Extract an outline at the effective OpenType variation coordinates.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
                     const FontVariationSettings& variations) const;
+  /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
+  /// faces return an empty list, so caches can share their glyphs between requests.
+  FontVariationSettings appliedFontVariations(FontHandle font,
+                                              const FontVariationSettings& requested) const;
   /// Return the glyph's base complexity plus any backend-specific variation decode work.
   std::optional<FontManager::GlyphOutlineComplexity> glyphOutlineComplexity(
       FontHandle font, int glyphIndex, const FontVariationSettings& variations) const;

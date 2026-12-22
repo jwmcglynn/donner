@@ -197,17 +197,30 @@ void FinalizeNormalizedCoordinates(VariationInstance& instance) {
   }
 }
 
-/// The requested coordinate clamped to the axis range, or the default when none was requested.
-std::optional<int32_t> RequestedFixedCoordinate(const FontVariationSettings& settings, uint32_t tag,
-                                                int32_t minimum, int32_t defaultValue,
-                                                int32_t maximum) {
-  const auto requested = settings.value(tag);
-  return requested ? ToFixed16(std::clamp(*requested, minimum / 65536.0, maximum / 65536.0))
-                   : std::optional(defaultValue);
+struct VariationAxis {
+  uint32_t tag = 0;
+  int32_t minimum = 0;
+  int32_t defaultValue = 0;
+  int32_t maximum = 0;
+};
+
+std::optional<VariationAxis> ReadVariationAxis(const Reader& fvar, std::size_t record) {
+  const auto tag = fvar.u32(record);
+  const auto minimum = fvar.i32(record + 4);
+  const auto defaultValue = fvar.i32(record + 8);
+  const auto maximum = fvar.i32(record + 12);
+  if (AnyTrue(!tag, !minimum, !defaultValue, !maximum)) {
+    return std::nullopt;
+  }
+  if (AnyTrue(*minimum > *defaultValue, *defaultValue > *maximum)) {
+    return std::nullopt;
+  }
+  return VariationAxis{*tag, *minimum, *defaultValue, *maximum};
 }
 
-std::optional<VariationInstance> ReadVariationInstance(const FontManager& manager, FontHandle font,
-                                                       const FontVariationSettings& settings) {
+/// Reads the face's axes, or nullopt when it has none or its `fvar` table is unsupported.
+std::optional<std::vector<VariationAxis>> ReadVariationAxes(const FontManager& manager,
+                                                            FontHandle font) {
   const auto fvarTable = manager.sfntTable(font, "fvar");
   if (AnyTrue(!font, !manager.isValidatedFont(font), !fvarTable)) {
     return std::nullopt;
@@ -217,8 +230,7 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
   const auto axesOffset = fvar.u16(4);
   const auto axisCount = fvar.u16(8);
   const auto axisSize = fvar.u16(10);
-  const bool missing = AnyTrue(!major, !axesOffset, !axisCount, !axisSize);
-  if (missing) {
+  if (AnyTrue(!major, !axesOffset, !axisCount, !axisSize)) {
     return std::nullopt;
   }
   if (AnyTrue(*major != 1, *axisCount == 0, *axisCount > VariationInstance::kMaximumAxes,
@@ -228,26 +240,43 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
   if (static_cast<std::size_t>(*axisCount) * *axisSize > fvar.size() - *axesOffset) {
     return std::nullopt;
   }
-  VariationInstance instance;
-  instance.fixed.reserve(*axisCount);
+  std::vector<VariationAxis> axes;
+  axes.reserve(*axisCount);
   for (uint16_t index = 0; index < *axisCount; ++index) {
-    const std::size_t record = *axesOffset + static_cast<std::size_t>(index) * *axisSize;
-    const auto tag = fvar.u32(record);
-    const auto minimum = fvar.i32(record + 4);
-    const auto defaultValue = fvar.i32(record + 8);
-    const auto maximum = fvar.i32(record + 12);
-    if (AnyTrue(!tag, !minimum, !defaultValue, !maximum)) {
+    const auto axis =
+        ReadVariationAxis(fvar, *axesOffset + static_cast<std::size_t>(index) * *axisSize);
+    if (!axis) {
       return std::nullopt;
     }
-    if (AnyTrue(*minimum > *defaultValue, *defaultValue > *maximum)) {
-      return std::nullopt;
-    }
-    const auto requested =
-        RequestedFixedCoordinate(settings, *tag, *minimum, *defaultValue, *maximum);
+    axes.push_back(*axis);
+  }
+  return axes;
+}
+
+/// The requested coordinate clamped to the axis range, or the default when none was requested.
+std::optional<int32_t> RequestedFixedCoordinate(const FontVariationSettings& settings,
+                                                const VariationAxis& axis) {
+  const auto requested = settings.value(axis.tag);
+  return requested
+             ? ToFixed16(std::clamp(*requested, axis.minimum / 65536.0, axis.maximum / 65536.0))
+             : std::optional(axis.defaultValue);
+}
+
+std::optional<VariationInstance> ReadVariationInstance(const FontManager& manager, FontHandle font,
+                                                       const FontVariationSettings& settings) {
+  const auto axes = ReadVariationAxes(manager, font);
+  if (!axes) {
+    return std::nullopt;
+  }
+  VariationInstance instance;
+  instance.fixed.reserve(axes->size());
+  for (const VariationAxis& axis : *axes) {
+    const auto requested = RequestedFixedCoordinate(settings, axis);
     if (!requested) {
       return std::nullopt;
     }
-    instance.fixed.push_back(NormalizeAxisFixed(*requested, *minimum, *defaultValue, *maximum));
+    instance.fixed.push_back(
+        NormalizeAxisFixed(*requested, axis.minimum, axis.defaultValue, axis.maximum));
   }
   if (const auto avar = manager.sfntTable(font, "avar")) {
     VariationInstance mapped = instance;
@@ -1825,6 +1854,29 @@ std::optional<double> VariableHorizontalAdvanceDeltaForInstance(const FontManage
 }
 
 }  // namespace
+
+FontVariationSettings AppliedFontVariations(const FontManager& manager, FontHandle font,
+                                            const FontVariationSettings& requested) {
+  FontVariationSettings result;
+  if (requested.empty() || !manager.sfntTable(font, "fvar")) {
+    return result;
+  }
+  const auto axes = ReadVariationAxes(manager, font);
+  if (!axes) {
+    return requested;
+  }
+  for (const VariationAxis& axis : *axes) {
+    if (!requested.value(axis.tag)) {
+      continue;
+    }
+    const auto value = RequestedFixedCoordinate(requested, axis);
+    if (!value || result.value(axis.tag)) {
+      return requested;  // One tag on two axes has no single clamped value.
+    }
+    result.set(axis.tag, *value / 65536.0);
+  }
+  return result;
+}
 
 std::optional<double> VariableHorizontalAdvanceDelta(const FontManager& manager, FontHandle font,
                                                      int glyphIndex,

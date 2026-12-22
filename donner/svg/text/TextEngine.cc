@@ -52,6 +52,7 @@
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
 #endif
@@ -8152,17 +8153,29 @@ private:
     return {value, true};
   }
 
+  /// Whether two runs draw their faces at the same variation coordinates, so that one pair
+  /// adjustment suits both. Requested axes that a face does not have are irrelevant.
+  bool sameInstance(FontHandle previous, const FontVariationSettings& previousVariations,
+                    FontHandle current, const FontVariationSettings& currentVariations) const {
+    return previousVariations == currentVariations ||
+           AppliedFontVariations(fontManager_, previous, previousVariations) ==
+               AppliedFontVariations(fontManager_, current, currentVariations);
+  }
+
   KernAdjustment resolveCrossSpanKern(const SpanState& state) const {
     if (state.shaping.chunks.front().shapedWithPreviousSpan ||
         StartsNewKerningChunk(*state.span, state.vertical) || previousSpanCodepoint_ == 0 ||
-        state.shaping.chunks.front().shaped.glyphs.empty() ||
-        previousSpanVariations_ != state.run.fontVariationSettings) {
+        state.shaping.chunks.front().shaped.glyphs.empty()) {
       return {};
     }
     const ChunkRange& chunk = state.chunkRanges.front();
     size_t firstByte = chunk.byteStart;
     const uint32_t firstCodepoint = decodeUtf8(state.text, firstByte);
     const FontHandle firstFace = state.shaping.chunks.front().drawingFace(0, state.font);
+    if (!sameInstance(previousSpanFont_, previousSpanVariations_, firstFace,
+                      state.run.fontVariationSettings)) {
+      return {};
+    }
     TextBackend::ShapingContext context{chunk.byteStart, chunk.byteEnd - chunk.byteStart};
     context.openTypeLanguageTags = state.span->openTypeLanguageTags;
     const bool compatible =
@@ -9071,16 +9084,19 @@ private:
     if (prior.run == item.run || priorSource.paragraph != source.paragraph ||
         priorSource.shapingRun != source.shapingRun ||
         priorSpan.fontKerning.value_or(params_.fontKerning) == FontKerning::None ||
-        span.fontKerning.value_or(params_.fontKerning) == FontKerning::None ||
-        runs_[prior.run].fontVariationSettings != runs_[item.run].fontVariationSettings) {
+        span.fontKerning.value_or(params_.fontKerning) == FontKerning::None) {
+      return 0;
+    }
+    const FontHandle priorFace = GlyphFont(runs_[prior.run], runs_[prior.run].glyphs[prior.glyph]);
+    const FontHandle face = GlyphFont(runs_[item.run], runs_[item.run].glyphs[item.glyph]);
+    if (!sameInstance(priorFace, runs_[prior.run].fontVariationSettings, face,
+                      runs_[item.run].fontVariationSettings)) {
       return 0;
     }
     return backend_.crossSpanKernWithVariations(
-        GlyphFont(runs_[prior.run], runs_[prior.run].glyphs[prior.glyph]),
-        runs_[prior.run].usedFontSizePx,
-        GlyphFont(runs_[item.run], runs_[item.run].glyphs[item.glyph]),
-        runs_[item.run].usedFontSizePx, priorSource.codepoint, source.codepoint,
-        isVertical(params_.writingMode), text_.spans[item.run].textOrientation,
+        priorFace, runs_[prior.run].usedFontSizePx, face, runs_[item.run].usedFontSizePx,
+        priorSource.codepoint, source.codepoint, isVertical(params_.writingMode),
+        text_.spans[item.run].textOrientation,
         &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
         runs_[prior.run].fontVariationSettings);
   }
@@ -9868,6 +9884,11 @@ Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
                               const FontVariationSettings& variations) const {
   return backend_->glyphOutlineWithVariations(font, glyphIndex, scale, allowSyntheticOblique,
                                               variations);
+}
+
+FontVariationSettings TextEngine::appliedFontVariations(
+    FontHandle font, const FontVariationSettings& requested) const {
+  return AppliedFontVariations(fontManager_, font, requested);
 }
 
 std::optional<FontManager::GlyphOutlineComplexity> TextEngine::glyphOutlineComplexity(
