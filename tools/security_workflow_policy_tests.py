@@ -4103,12 +4103,15 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "temurin-21-jdk\t21.0.5.0.0+11\tamd64\tii ",
         ]
         runner_b_extra = [
+            "bash-completion\t1:2.11-8\tall\tii ",
             "dotnet-sdk-9.0\t9.0.100-1\tamd64\tii ",
             "firefox\t133.0+build1\tamd64\tii ",
+            "git-lfs\t3.6.0\tamd64\tii ",
             "google-cloud-cli\t502.0.0-0\tall\tii ",
             "libglib2.0-0t64:amd64\t2.80.0-6ubuntu3\tamd64\tii ",
             "postgresql-16\t16.6-1\tamd64\tii ",
             "powershell\t7.4.6-1.deb\tamd64\tii ",
+            "python3-apt\t2.7.7ubuntu3\tamd64\tii ",
             "snapd\t2.66.1+24.04\tamd64\tii ",
             "xauth\t1:1.1.2-1\tamd64\tii ",
             "xvfb\t2:21.1.12-1ubuntu1\tamd64\tii ",
@@ -4140,6 +4143,18 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "libxinerama-dev:amd64", "libxrandr-dev:amd64", "libxrender-dev:amd64",
             "linux-libc-dev", "lld-19", "llvm-19", "mesa-vulkan-drivers:amd64",
             "pkgconf", "zlib1g-dev:amd64",
+            # Linkers, unwinder and the libraries the compiler, linker and Vulkan driver load.
+            "mold", "libunwind-dev:amd64", "libunwind8:amd64", "libelf1t64:amd64",
+            "libhwasan0:amd64", "libxml2:amd64", "libzstd1:amd64",
+            # OpenGL utility and X toolkit headers and libraries on the default search paths.
+            "libglu1-mesa:amd64", "libglu1-mesa-dev:amd64", "libice-dev:amd64",
+            "libsm-dev:amd64", "libxt-dev:amd64", "libxt6t64:amd64",
+            # Shells, interpreters and tools that genrules, wrappers and tests run.
+            "bash", "dash", "coreutils", "coreutils-from-uutils", "gnu-coreutils",
+            "rust-coreutils", "sed", "grep", "gawk", "mawk", "findutils", "diffutils", "tar",
+            "gzip", "make", "git", "cmake", "cmake-data", "python3", "python3-minimal",
+            "python3.12", "python3.12-minimal", "python3.14", "libpython3.12-stdlib:amd64",
+            "libpython3-stdlib:amd64",
         )
         for package in packages:
             with self.subTest(package=package):

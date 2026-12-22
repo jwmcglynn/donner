@@ -196,9 +196,12 @@ runs:
             fail "installed Linux package inventory is empty or exceeds its bound."
           build_pkg_re='^(pkg-config|pkgconf($|-)|libpkgconf|binutils($|-)|libbinutils|libctf|libsframe'
           build_pkg_re+='|libc6($|-)|libc-(dev-)?bin$|linux-libc-dev$|libcrypt(1|-dev)$'
-          build_pkg_re+='|gcc($|-)|g[+][+]($|-)|cpp($|-)|libgcc|libstdc[+][+]|lib(a|ub|t|l)san|libatomic'
+          build_pkg_re+='|gcc($|-)|g[+][+]($|-)|cpp($|-)|libgcc|libstdc[+][+]|lib(a|ub|t|l|hwa)san|libatomic'
           build_pkg_re+='|clang($|-)|llvm($|-)|lld($|-)|libclang|libllvm|libc[+][+]'
           build_pkg_re+='|libfontconfig|libfreetype|libharfbuzz|mesa-|libvulkan|libosmesa'
+          build_pkg_re+='|mold$|libunwind|lib(elf|zstd|xml2)|python3([.][0-9]+)?(-minimal)?$|libpython3'
+          build_pkg_re+='|(ba|da)sh$|(gnu-|rust-)?coreutils($|-from-)|(sed|grep|[gm]awk|tar|gzip|make|git)$'
+          build_pkg_re+='|(find|diff)utils$|cmake(-data)?$|libglu|libxt(6|-)|libsm(6|-)|libice(6|-)'
           build_pkg_re+='|libgl(1|-|api|es|vnd|x)|libegl|libgbm|libdrm|libwayland'
           build_pkg_re+='|libx11|libxrandr|libxinerama|libxcursor|libxi(6|-|$)|libxcb|libxext|libxfixes'
           build_pkg_re+='|libxrender|libxau|libxdmcp|libxshmfence|libxxf86vm|libxkbcommon|x11proto|xtrans-dev$'
