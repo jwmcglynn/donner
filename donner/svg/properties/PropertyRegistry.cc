@@ -2376,7 +2376,9 @@ ParseResult<FontVariationAxis> ConsumeVariationAxis(
   }
   const auto tag = ParseVariationTag(components.front());
   components = components.subspan(1);
-  if (!tag || !SkipWhitespace(components) || components.empty()) {
+  // A string token ends at its closing quote, so the number needs no whitespace before it.
+  SkipWhitespace(components);
+  if (!tag || components.empty()) {
     return FontParseError(components, "Invalid font variation axis");
   }
   const auto value = ParseVariationValue(components.front());

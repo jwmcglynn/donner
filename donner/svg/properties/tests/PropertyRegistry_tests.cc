@@ -1078,9 +1078,17 @@ TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
   EXPECT_THAT(parent.fontVariationSettings.get()->empty(), testing::IsTrue());
 }
 
+TEST(PropertyRegistry, FontVariationSettingsAllowNoWhitespaceAfterTheTag) {
+  PropertyRegistry registry;
+  registry.parseStyle("font-variation-settings: \"wght\"700,'slnt'-10");
+  ASSERT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsTrue());
+  EXPECT_THAT(registry.fontVariationSettings.get()->value(0x77676874u), Optional(700.0));
+  EXPECT_THAT(registry.fontVariationSettings.get()->value(0x736c6e74u), Optional(-10.0));
+}
+
 TEST(PropertyRegistry, FontVariationSettingsRejectMalformedOrExcessiveLists) {
-  for (const std::string_view value : {"'abc' 1", "'abcde' 1", "'wght'", "'wght' nope", "'wght'1",
-                                       "'wght' 1 'wdth' 2", "'wght' 1,"}) {
+  for (const std::string_view value : {"'abc' 1", "'abcde' 1", "'wght'", "'wght' nope", "'wght' 1 'wdth' 2",
+                                       "'wght' 1,"}) {
     PropertyRegistry registry;
     registry.parseStyle("font-variation-settings: " + std::string(value));
     EXPECT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsFalse()) << value;
