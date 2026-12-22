@@ -242,7 +242,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_dispatches_running() {
   return donner::editor::wasm::ReadGpuOwnerDispatchProbeForTesting().running ? 1 : 0;
 }
 
-/// Starts one production completion poll from a client pthread.
+/// Starts a client pthread that polls completion as production does; see
+/// \ref donner::editor::wasm::StartGpuOwnerCompletionProgressProbeForTesting.
 extern "C" EMSCRIPTEN_KEEPALIVE int donner_test_gpu_owner_completion_progress(int submitWork) {
   auto* state = gOwnerWaitProbeState;
   if (!state || !CanRunWasmEditorFrame(state) || state->window->shouldClose() ||

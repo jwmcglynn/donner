@@ -3832,4 +3832,31 @@ TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSuppo
   EXPECT_TRUE(programmatic.svgElement().entityHandle().all_of<components::DirtyFlagsComponent>());
 }
 
+TEST(SVGDocument, SettingsOwnUserAgentStylesheetAcrossLocalBufferLifetime) {
+  auto makeSettingsFromTemporaryBuffer = []() {
+    std::string localStylesheet =
+        "@namespace url(http://www.w3.org/2000/svg);\n"
+        "/* exceed small-string inline storage so Settings must own heap bytes */\n"
+        "rect { opacity: 0.25; }\n";
+    SVGDocument::Settings settings;
+    settings.userAgentStylesheet = localStylesheet;
+    localStylesheet.assign(localStylesheet.size(), 'x');
+    return settings;
+  };
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r" width="10" height="10"/></svg>)",
+      warnings, parser::SVGParser::Options{}, makeSettingsFromTemporaryBuffer());
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument parsedDoc = std::move(parsed).result();
+  const SVGElement parsedRect = parsedDoc.querySelector("#r").value();
+  EXPECT_THAT(parsedRect.getComputedStyle().opacity.get(), Optional(0.25));
+
+  SVGDocument constructedDoc(makeSettingsFromTemporaryBuffer());
+  SVGRectElement constructedRect = SVGRectElement::Create(constructedDoc);
+  constructedDoc.svgElement().appendChild(constructedRect);
+  EXPECT_THAT(constructedRect.getComputedStyle().opacity.get(), Optional(0.25));
+}
+
 }  // namespace donner::svg

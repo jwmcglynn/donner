@@ -130,8 +130,9 @@ protected:
    * Create a new \ref xml_svg element on an existing \ref Entity.
    *
    * @param handle Entity handle.
+   * @param userAgentStylesheet Optional user-agent stylesheet override; empty uses the default.
    */
-  static SVGSVGElement CreateOn(EntityHandle handle);
+  static SVGSVGElement CreateOn(EntityHandle handle, std::string_view userAgentStylesheet = {});
 
 public:
   /// Element type.

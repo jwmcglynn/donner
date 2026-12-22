@@ -656,8 +656,8 @@ TEST(GlTextureCacheTest, RefusedThumbnailSnapshotKeepsPreviousRegisteredView) {
   ASSERT_THAT(renderer, testing::NotNull());
 
   {
-    GlTextureCache cache(device);
     int destructions = 0;
+    GlTextureCache cache(device);
     const auto first = cache.retainThumbnailTextureSnapshot(
         7u, CreateCountingGeodeTextureSnapshot(device, &destructions));
     ASSERT_THAT(first.texture, testing::Ne(ImTextureID{0}));
