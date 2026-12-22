@@ -84,12 +84,12 @@ class CoverageWorkflowTest(unittest.TestCase):
         }
         self.assertEqual({}, clashes)
 
-    def test_every_run_measures_the_complete_main_tree(self):
+    def test_every_run_measures_the_complete_release_tree(self):
         build = self._job_body("build")
         self.assertRegex(build, r'(?m)^      COVERAGE_TARGETS: "//donner/\.\.\."$')
-        self.assertEqual("Require main", self._step_names(build)[0])
-        guard = self._step_body(build, "Require main")
-        self.assertIn("if: github.ref != 'refs/heads/main'", guard)
+        self.assertEqual("Require the release branch", self._step_names(build)[0])
+        guard = self._step_body(build, "Require the release branch")
+        self.assertIn("if: github.ref != 'refs/heads/release/v0.8.1'\n", guard)
         self.assertIn("exit 1", guard)
         generate = self._step_body(build, "Generate coverage")
         # The lane fails when coverage.sh skipped every target; //tools/ci:coverage_lane_tests

@@ -256,7 +256,7 @@ jobs:
           compression-level: 0
 
   attest-artifacts:
-    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.full_matrix == 'true'
+    if: github.ref == 'refs/heads/release/v0.8.1' && needs.prepare.outputs.full_matrix == 'true'
     needs: [prepare, cli-linux, cli-macos]
     runs-on: ubuntu-24.04
     permissions:

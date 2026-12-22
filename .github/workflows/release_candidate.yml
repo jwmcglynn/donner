@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_commit:
-        description: Full candidate commit SHA; main must point at it when dispatched
+        description: Full candidate commit SHA; release/v0.8.1 must point at it when dispatched
         required: true
         type: string
       preflight_run:
@@ -26,7 +26,7 @@ on:
         required: true
         type: string
       docs_run:
-        description: Docs build (main push) run ID/attempt for the Pages artifact
+        description: Docs build (release/v0.8.1 push) run ID/attempt for the Pages artifact
         required: true
         type: string
       ci_run:
@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   assemble:
-    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main'
+    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/release/v0.8.1'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -84,8 +84,8 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      # The verifier requires the checkout to be the candidate commit, so main must still point
-      # at it. Every input is validated by the tool; none reaches the shell as an expression.
+      # The verifier requires the checkout to be the candidate commit, so release/v0.8.1 must
+      # still point at it. Every input is validated by the tool; none reaches the shell as an expression.
       - name: Assemble and verify the candidate record
         run: |
           python3 -B -m tools.release_candidate assemble \

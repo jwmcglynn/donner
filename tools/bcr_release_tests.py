@@ -30,7 +30,7 @@ DIGEST = "e" * 64
 
 def assembly_run(**overrides):
     return run_record(**{"path": release.CANDIDATE_PATH, "event": "workflow_dispatch",
-                         **overrides})
+                         "head_branch": "release/v0.8.1", **overrides})
 
 
 def retained_record(**overrides):
@@ -102,13 +102,17 @@ class QualificationTest(unittest.TestCase):
 
     @mock.patch.object(release, "gh_json")
     @mock.patch.object(release, "check_source", return_value="1.0.0")
-    def test_only_a_successful_main_assembly_of_the_release_commit_qualifies(self, check_source, gh):
+    def test_only_a_successful_release_branch_assembly_of_the_release_commit_qualifies(self, check_source, gh):
         cases = {
             "failed": (assembly_run(conclusion="failure"), "successful build"),
             "preflight run": (run_record(), "successful build"),
             "push event": (assembly_run(event="push"), "successful build"),
             "other commit": (assembly_run(head_sha="c" * 40), "successful build"),
-            "branch": (assembly_run(head_branch="feature"), "on main"),
+            "branch": (assembly_run(head_branch="feature"), "on release/v0.8.1"),
+            "main": (assembly_run(head_branch="main"), "on release/v0.8.1"),
+            "longer branch": (assembly_run(head_branch="release/v0.8.10"), "on release/v0.8.1"),
+            "tag": (assembly_run(head_branch="v0.8.1"), "on release/v0.8.1"),
+            "no branch": (assembly_run(head_branch=None), "on release/v0.8.1"),
             "other attempt": (assembly_run(run_attempt=1), "selected immutable attempt"),
             "other run": (assembly_run(id=13), "selected immutable attempt"),
         }
@@ -129,14 +133,29 @@ class QualificationTest(unittest.TestCase):
     @mock.patch.object(release.release_artifact_publisher, "verify_remote_tag")
     @mock.patch.object(release.subprocess, "run")
     @mock.patch.object(release.bcr_source, "git", return_value='module(name="donner", version="1.0.0")')
-    def test_version_and_main_ancestry_gate_source(self, git, execute, remote):
+    def test_version_and_release_branch_ancestry_gate_source(self, git, execute, remote):
         with self.assertRaisesRegex(ValueError, "tag does not match"):
             release.check_source(SHA, "v2.0.0")
         remote.assert_not_called()
-        execute.side_effect = subprocess.CalledProcessError(1, ["git"])
-        with self.assertRaises(subprocess.CalledProcessError):
-            release.check_source(SHA, "v1.0.0")
-        remote.assert_not_called()
+        ancestry = [
+            mock.call(["git", "merge-base", "--is-ancestor", SHA,
+                       "refs/remotes/origin/release/v0.8.1"], check=True),
+            mock.call(["git", "merge-base", "--is-ancestor",
+                       "ebf35396d995d9df1d700ffa5913d876cc8dfdcf", SHA], check=True)]
+        # Either missing ancestry stops the release: the branch must contain the commit, and the
+        # commit must descend from the published v0.8.0 commit.
+        for passed in (0, 1):
+            with self.subTest(passed=passed):
+                execute.reset_mock()
+                execute.side_effect = [None] * passed + [
+                    subprocess.CalledProcessError(1, ["git"])]
+                with self.assertRaises(subprocess.CalledProcessError):
+                    release.check_source(SHA, "v1.0.0")
+                self.assertEqual(execute.call_args_list, ancestry[:passed + 1])
+                remote.assert_not_called()
+        execute.side_effect = None
+        self.assertEqual(release.check_source(SHA, "v1.0.0"), "1.0.0")
+        remote.assert_called_once_with("v1.0.0", SHA)
 
     def test_draft_and_unknown_release_state_are_rejected(self):
         for data in [{"tagName": "v1.0.0", "isDraft": True, "isPrerelease": False},

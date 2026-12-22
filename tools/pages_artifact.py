@@ -16,6 +16,8 @@ from tools import release_cli
 
 
 REPOSITORY = "jwmcglynn/donner"
+# The one branch whose docs builds this patch release accepts.
+RELEASE_BRANCH = "release/v0.8.1"
 WORKFLOW = ".github/workflows/deploy_docs.yaml"
 ARTIFACT_NAME = "github-pages"
 SHA = re.compile(r"[0-9a-f]{40}\Z")
@@ -79,12 +81,12 @@ def verify_source_run(run: dict, selected: dict[str, object]) -> None:
     if (
         run.get("path") != WORKFLOW
         or run.get("event") != "push"
-        or run.get("head_branch") != "main"
+        or run.get("head_branch") != RELEASE_BRANCH
         or run.get("head_sha") != selected["source_commit"]
         or run.get("status") != "completed"
         or run.get("conclusion") != "success"
     ):
-        raise ValueError("source run is not a successful main docs build for this commit")
+        raise ValueError("source run is not a successful release branch docs build for this commit")
 
 
 def verify_metadata(artifact: dict, run: dict, selected: dict[str, object]) -> None:
@@ -101,12 +103,12 @@ def verify_metadata(artifact: dict, run: dict, selected: dict[str, object]) -> N
         raise ValueError("selected Pages artifact digest does not match")
     if (
         source.get("id") != selected["run_id"]
-        or source.get("head_branch") != "main"
+        or source.get("head_branch") != RELEASE_BRANCH
         or source.get("head_sha") != selected["source_commit"]
         or source.get("repository_id") != repository.get("id")
         or source.get("head_repository_id") != repository.get("id")
     ):
-        raise ValueError("Pages artifact does not belong to the selected main run")
+        raise ValueError("Pages artifact does not belong to the selected release branch run")
 
 
 def verify_build_marker(archive: tarfile.TarFile, member: tarfile.TarInfo,

@@ -1602,6 +1602,11 @@ BUILD_COMMAND = re.compile(
     r"clang\+\+|g\+\+|gcc|tools/build_docs\.sh|tools/doxygen\.sh)(?=[\s;&|)]|$)", re.MULTILINE)
 BUILD_ACTIONS = ("bazel-contrib/setup-bazel@", "actions/setup-node@", "upload-pages-artifact@",
                  "./.github/actions/cache-bazel-actions", "bazel-contrib/publish-to-bcr@")
+# The one ref that qualifies and publishes v0.8.1.
+RELEASE_REF = "refs/heads/release/v0.8.1"
+# Refs that must not: main, another branch, a longer branch name, a tag and a pull request.
+OTHER_REFS = ("refs/heads/main", "refs/heads/feature", "refs/heads/release/v0.8.10",
+              "refs/tags/v0.8.1", "refs/pull/1/merge")
 CANDIDATE_WORKFLOW = ".github/workflows/release_candidate.yml"
 CANDIDATE_INPUTS = ("candidate_commit", "preflight_run", "editor_run", "docs_run", "ci_run",
                     "coverage_run", "fuzz_run", "sanitizers_run", "security_review_comment",
@@ -1683,7 +1688,9 @@ def _release_shape_violations(release):
         (not _build_steps(release), "release builds: %s" % _build_steps(release)),
         (release.count("gh attestation verify") == 2 and
          release.count(signer + "release_candidate.yml") == 1 and
-         release.count('--source-digest "$GITHUB_SHA" --source-ref refs/heads/main') == 1 and
+         release.count('--source-digest "$GITHUB_SHA" --source-ref %s > /dev/null'
+                       % RELEASE_REF) == 2 and
+         release.count("--source-ref") == 2 and
          release.count(signer + "bcr_preflight.yml") == 1,
          "release does not verify the record and preflight attestations"),
         (not any("${{" in body for body in _run_bodies(release)),
@@ -1793,11 +1800,11 @@ def _candidate_retention_violations(assemble):
 
 def _candidate_job_violations(jobs):
     assemble, attest = jobs["assemble"], jobs["attest-record"]
-    guard = "    if: github.repository == 'jwmcglynn/donner' && github.ref == 'refs/heads/main'\n"
+    guard = "    if: github.repository == 'jwmcglynn/donner' && github.ref == '%s'\n" % RELEASE_REF
     check = attest.find("sha256sum --check --strict candidate.json.sha256")
     signer = attest.find("uses: actions/attest-build-provenance@")
     return _failed([
-        (guard in assemble + "\n", "assembly can run outside main"),
+        (guard in assemble + "\n", "assembly can run outside the release branch"),
         (_permissions(assemble, 4) == {"contents": "read", "actions": "read", "issues": "read"},
          "assembly job token scopes changed"),
         (_permissions(attest, 4) == {"contents": "read", "id-token": "write",
@@ -2338,7 +2345,20 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         workflow = self.supply_chain_files[".github/workflows/deploy_docs.yaml"]
         deploy = workflow.split("\n  deploy:\n", 1)[1]
         self.assertIn("if: github.event_name == 'workflow_dispatch'", deploy)
-        self.assertIn("branches: [\"main\"]", workflow)
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && "
+                      "github.ref == 'refs/heads/main'", deploy)
+        self.assertIn('  push:\n    branches: ["release/v0.8.1"]\n  workflow_dispatch:\n', workflow)
+
+    def test_ci_builds_pushes_of_the_release_branch_only(self):
+        workflow = self.supply_chain_files[".github/workflows/main.yml"]
+        self.assertIn('  push:\n    branches: ["*", "release/v0.8.1"]\n', workflow)
+        jobs = _jobs(workflow)
+        for name in ("determine-targets", "linux", "macos"):
+            with self.subTest(job=name):
+                condition = _job_key(jobs[name], "if")
+                self.assertIn("(github.ref == '%s' || github.event_name == 'pull_request')"
+                              % RELEASE_REF, condition)
+                self.assertNotIn("refs/heads/main", condition)
 
     def test_docs_build_steps_run_their_tested_tools(self):
         # The docs build job keeps one command per step; //tools/ci:docs_lane_tests and
@@ -2436,7 +2456,17 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "no record attestation": (path, release.replace(
                 "release_candidate.yml", "bcr_preflight.yml", 1), "attestations"),
             "unpinned record ref": (path, release.replace(
-                " --source-ref refs/heads/main", "", 1), "attestations"),
+                " --source-ref " + RELEASE_REF, "", 1), "attestations"),
+            "unpinned preflight ref": (path, "".join(release.rsplit(
+                " --source-ref " + RELEASE_REF, 1)), "attestations"),
+            "every ref unpinned": (path, release.replace(
+                " --source-ref " + RELEASE_REF, ""), "attestations"),
+            **{"record attested on " + ref: (path, release.replace(
+                "--source-ref " + RELEASE_REF, "--source-ref " + ref, 1), "attestations")
+               for ref in OTHER_REFS},
+            **{"preflight attested on " + ref: (path, ("--source-ref " + ref).join(
+                release.rsplit("--source-ref " + RELEASE_REF, 1)), "attestations")
+               for ref in OTHER_REFS},
             "upload before verification": (path, release.replace(
                 "      - name: Verify preflight build attestations\n",
                 "      - name: Check preflight build attestations\n", 1), "before its final upload"),
@@ -2635,7 +2665,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         for platform in ("linux_x86_64", "darwin_arm64"):
             self.assertIn(f"/donner-svg_{platform}.NOTICE.txt\n", preflight)
         self.assertIn("actions/attest-build-provenance@", preflight)
-        self.assertIn("if: github.ref == 'refs/heads/main'", preflight)
+        self.assertIn("if: github.ref == '%s'" % RELEASE_REF, preflight)
         self.assertIn("id-token: write", preflight)
         self.assertIn("attestations: write", preflight)
         self.assertIn("retention-days: 90", preflight)
@@ -2915,7 +2945,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                          [line for line in exclusions if line.strip() and not _is_comment(line)])
         for job in ("cli-linux", "cli-macos", "qualify"):
             self.assertEqual("${{ %s }}" % full, _job_key(jobs[job], "if"), job)
-        self.assertEqual("github.ref == 'refs/heads/main' && " + full,
+        self.assertEqual("github.ref == '%s' && %s" % (RELEASE_REF, full),
                          _job_key(jobs["attest-artifacts"], "if"))
         self.assertEqual("[prepare, consumer, cli-linux, cli-macos]",
                          _job_key(jobs["qualify"], "needs"))

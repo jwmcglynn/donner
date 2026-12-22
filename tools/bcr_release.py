@@ -24,6 +24,8 @@ RELEASE_PATH = ".github/workflows/release.yml"
 CANDIDATE_PATH = ".github/workflows/release_candidate.yml"
 CANDIDATE_ARTIFACT_PREFIX = "donner-release-candidate-"
 SHA256 = re.compile(r"[0-9a-f]{64}")
+# v0.8.1 is v0.8.0 plus one fix, so its commit must descend from the published v0.8.0 commit.
+PREVIOUS_RELEASE_COMMIT = "ebf35396d995d9df1d700ffa5913d876cc8dfdcf"
 STABLE_TAG = re.compile(r"v([0-9]+\.[0-9]+\.[0-9]+)")
 
 
@@ -47,7 +49,9 @@ def check_source(commit: str, tag: str) -> str:
     version = bcr_source.module_values(bcr_source.git("show", f"{commit}:MODULE.bazel"))["version"]
     if tag != f"v{version}":
         raise ValueError("release tag does not match the module version")
-    subprocess.run(["git", "merge-base", "--is-ancestor", commit, "origin/main"], check=True)
+    branch = f"refs/remotes/origin/{release_candidate.RELEASE_BRANCH}"
+    for ancestor, descendant in ((commit, branch), (PREVIOUS_RELEASE_COMMIT, commit)):
+        subprocess.run(["git", "merge-base", "--is-ancestor", ancestor, descendant], check=True)
     release_artifact_publisher.verify_remote_tag(tag, commit)
     return version
 
@@ -79,8 +83,8 @@ def select_record(commit: str, tag: str, run_id: str, attempt: str,
         raise ValueError("candidate record digest must be a lowercase SHA-256")
     run = gh_json("api", f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     check_run(run, commit, CANDIDATE_PATH, {"workflow_dispatch"})
-    if run.get("head_branch") != "main":
-        raise ValueError("candidate record must be assembled on main")
+    if run.get("head_branch") != release_candidate.RELEASE_BRANCH:
+        raise ValueError(f"candidate record must be assembled on {release_candidate.RELEASE_BRANCH}")
     if run.get("id") != int(run_id) or run["run_attempt"] != int(attempt):
         raise ValueError("assembly run does not match the selected immutable attempt")
     name = f"{CANDIDATE_ARTIFACT_PREFIX}{run['run_attempt']}"

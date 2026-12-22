@@ -210,25 +210,24 @@ def _file_coverage(metrics: LcovMetrics, universe: list[dict[str, object]]) -> l
 
 
 _COMPLETE_TREE = ["//donner/..."]
-_MAIN_EVENTS = frozenset({"schedule", "workflow_dispatch"})
+_RELEASE_REF = "refs/heads/release/v0.8.1"
 
 
 def _selection(*, patterns: str, event: str, ref: str, revision: str) -> list[str]:
-    """Return the selected patterns after proving the run is a complete main baseline.
+    """Return the selected patterns after proving the run covers the complete release tree.
 
-    Coverage runs only on main, nightly or by manual dispatch, and every upload is
-    the project baseline. Anything else fails closed rather than producing a
-    report that could be read as project coverage.
+    This source is measured only by a manual dispatch on the release branch. Anything
+    else fails closed rather than producing a report that could be read as its coverage.
     """
     selected = patterns.split()
     if not selected or any(not _PATTERN.fullmatch(pattern) for pattern in selected):
         raise CoverageProofError("coverage target selection contains an invalid pattern")
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", ref) or not _REVISION.fullmatch(revision):
         raise CoverageProofError("coverage run has an invalid source identity")
-    if ref != "refs/heads/main" or event not in _MAIN_EVENTS:
-        raise CoverageProofError("coverage run is not a scheduled or dispatched main run")
+    if ref != _RELEASE_REF or event != "workflow_dispatch":
+        raise CoverageProofError("coverage run is not a dispatched release branch run")
     if selected != _COMPLETE_TREE:
-        raise CoverageProofError("main coverage must select exactly the complete product target tree")
+        raise CoverageProofError("release coverage must select exactly the complete product target tree")
     return selected
 
 
@@ -256,7 +255,7 @@ def make_proof(
 
     return {
         "schema": 2,
-        "scope": "complete-main",
+        "scope": "complete-release",
         "revision": revision,
         "ref": ref,
         "event": event,
@@ -292,7 +291,7 @@ def summary_markdown(proof: dict[str, object]) -> str:
         [
             "## Coverage run proof",
             "",
-            "**Complete main baseline.** This report covers the complete selected product tree.",
+            "**Complete release tree.** This report covers the complete selected product tree.",
             f"Source revision: `{proof['revision']}` ({proof['event']})",
             f"Patterns ({selection['pattern_count']}): "
             + ", ".join(f"`{pattern}`" for pattern in selection["patterns"]),

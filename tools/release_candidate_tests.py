@@ -170,7 +170,7 @@ class RecordValidationTest(unittest.TestCase):
                 "digest": "sha256:" + candidate._sha256(path), "expired": False,
                 "expires_at": github_time(NOW + timedelta(days=89)),
                 "size_in_bytes": path.stat().st_size,
-                "workflow_run": {"id": run_id, "head_sha": COMMIT, "head_branch": "main",
+                "workflow_run": {"id": run_id, "head_sha": COMMIT, "head_branch": "release/v0.8.1",
                                  "repository_id": 1, "head_repository_id": 1},
             }
 
@@ -206,7 +206,7 @@ class RecordValidationTest(unittest.TestCase):
     @staticmethod
     def fixture_run(run_id, workflow):
         return {"id": run_id, "run_attempt": 1, "path": workflow,
-                "head_sha": COMMIT, "head_branch": "main", "event": "push",
+                "head_sha": COMMIT, "head_branch": "release/v0.8.1", "event": "push",
                 "status": "completed", "conclusion": "success",
                 "repository": {"full_name": candidate.REPOSITORY, "id": 1}}
 
@@ -291,6 +291,41 @@ class RecordValidationTest(unittest.TestCase):
         self.verify()
         raw = candidate._canonical_bytes(self.record)
         self.assertEqual(raw, candidate._canonical_bytes(json.loads(raw)))
+
+    def test_only_the_release_branch_qualifies_runs_and_artifacts(self):
+        self.assertEqual(candidate.RELEASE_BRANCH, "release/v0.8.1")
+        self.verify()
+        # A fork run or a tag run reports its own branch or tag name as head_branch.
+        for branch in ("main", "feature", "v0.8.1", "release/v0.8.10", "release/v0.8.1/x",
+                       "refs/heads/release/v0.8.1", None):
+            for run_id, run in self.runs.items():
+                with self.subTest(branch=branch, run=run["path"], run_id=run_id):
+                    run["head_branch"] = branch
+                    with self.assertRaisesRegex(ValueError, "exact-source attempt"):
+                        self.verify()
+                    run["head_branch"] = "release/v0.8.1"
+            for metadata in self.metadata.values():
+                with self.subTest(branch=branch, artifact=metadata["name"]):
+                    metadata["workflow_run"]["head_branch"] = branch
+                    with self.assertRaisesRegex(ValueError, "artifact metadata"):
+                        self.verify()
+                    metadata["workflow_run"]["head_branch"] = "release/v0.8.1"
+        self.verify()
+
+    def test_fork_runs_and_artifacts_with_the_release_branch_name_are_rejected(self):
+        for run in self.runs.values():
+            with self.subTest(run=run["path"]):
+                run["repository"]["full_name"] = "someone/donner"
+                with self.assertRaisesRegex(ValueError, "exact-source attempt"):
+                    self.verify()
+                run["repository"]["full_name"] = candidate.REPOSITORY
+        for metadata in self.metadata.values():
+            with self.subTest(artifact=metadata["name"]):
+                metadata["workflow_run"]["head_repository_id"] = 2
+                with self.assertRaisesRegex(ValueError, "artifact metadata"):
+                    self.verify()
+                metadata["workflow_run"]["head_repository_id"] = 1
+        self.verify()
 
     def test_missing_role_or_changed_run_rejects_candidate(self):
         del self.record["artifacts"]["docs"]
@@ -777,10 +812,10 @@ class AssemblyAndReleaseTest(unittest.TestCase):
                 "body": f"# {kind} review\r\n\r\nReviewed {self.commit}: no open findings.\r\n"}
 
     def fixture_run(self, run_id, attempt, workflow):
-        # Docs builds run only on main pushes; the other qualifying runs were dispatched.
+        # Docs builds run only on release branch pushes; the other qualifying runs were dispatched.
         event = "push" if workflow == candidate.ARTIFACT_WORKFLOWS["docs"] else "workflow_dispatch"
         return {"id": run_id, "run_attempt": attempt, "path": workflow,
-                "head_sha": self.commit, "head_branch": "main", "event": event,
+                "head_sha": self.commit, "head_branch": "release/v0.8.1", "event": event,
                 "status": "completed", "conclusion": "success",
                 "repository": {"full_name": candidate.REPOSITORY, "id": 1}}
 
@@ -818,7 +853,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
             "digest": "sha256:" + candidate._sha256(path), "expired": False,
             "expires_at": github_time(NOW + timedelta(days=89)),
             "size_in_bytes": path.stat().st_size,
-            "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "main",
+            "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "release/v0.8.1",
                              "repository_id": 1, "head_repository_id": 1}}
         return artifact_id
 
@@ -889,7 +924,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         self.assertEqual(len(self.downloads), len(candidate.ARTIFACT_WORKFLOWS))
 
     def test_assembly_must_run_on_the_candidate_commit(self):
-        with self.assertRaisesRegex(ValueError, "while main points at that commit"):
+        with self.assertRaisesRegex(ValueError, "while that branch points at the commit"):
             self.assemble(commit="f" * 40)
         self.assertFalse((self.base / "candidate" / "candidate.json").exists())
 
@@ -1039,7 +1074,7 @@ class AssemblyAndReleaseTest(unittest.TestCase):
             "digest": "sha256:" + candidate._sha256(path), "expired": False,
             "expires_at": github_time(NOW + timedelta(days=89)),
             "size_in_bytes": path.stat().st_size,
-            "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "main",
+            "workflow_run": {"id": run_id, "head_sha": self.commit, "head_branch": "release/v0.8.1",
                              "repository_id": 1, "head_repository_id": 1}}
         return path_id, hashlib.sha256(raw_files["candidate.json"]).hexdigest(), raw_files
 
@@ -1100,6 +1135,13 @@ class AssemblyAndReleaseTest(unittest.TestCase):
             self.release(artifact_id, record_sha256, attempt=2, name="attempt")
         with self.assertRaisesRegex(ValueError, "named assembly attempt"):
             self.release(artifact_id, record_sha256, run_id=401, name="run")
+        source = self.artifacts[artifact_id]["workflow_run"]
+        for index, branch in enumerate(("main", "feature", "v0.8.1", "release/v0.8.10", None)):
+            with self.subTest(branch=branch):
+                source["head_branch"] = branch
+                with self.assertRaisesRegex(ValueError, "named assembly attempt"):
+                    self.release(artifact_id, record_sha256, name=f"branch-{index}")
+        source["head_branch"] = "release/v0.8.1"
         self.artifacts[artifact_id]["expires_at"] = github_time(NOW + timedelta(days=29))
         with self.assertRaisesRegex(ValueError, "release and rollback window"):
             self.release(artifact_id, record_sha256, name="expiring")
@@ -1224,12 +1266,13 @@ class AssemblyAndReleaseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from the dispatch input"):
             self.docs_selection("0" * 64, name="digest")
         for case, change in {"push": {"event": "push"}, "branch": {"head_branch": "feature"},
+                             "main": {"head_branch": "main"}, "tag": {"head_branch": "v0.8.1"},
                              "failed": {"conclusion": "failure"},
                              "other workflow": {"path": candidate.ARTIFACT_WORKFLOWS["docs"]}}.items():
             with self.subTest(case=case):
                 saved = dict(self.runs[400])
                 self.runs[400].update(change)
-                with self.assertRaisesRegex(ValueError, "successful manual assembly on main"):
+                with self.assertRaisesRegex(ValueError, "successful manual assembly on release/v0.8.1"):
                     self.docs_selection(record_sha256, name=f"run-{case}")
                 self.runs[400] = saved
         with self.assertRaisesRegex(ValueError, "successful manual assembly"):

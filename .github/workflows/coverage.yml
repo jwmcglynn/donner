@@ -15,9 +15,8 @@ env:
 # Codecov upload and no patch-coverage status or comment (codecov.yml turns
 # both off). Their tests still run uninstrumented in main.yml.
 #
-# Every run measures main. A scheduled run always checks out the default
-# branch; a manual dispatch from any other ref fails at its first step rather
-# than uploading a branch report under the main baseline flag.
+# On this release branch every run measures release/v0.8.1. A dispatch from any
+# other ref fails at its first step rather than uploading another branch report.
 on:
   schedule:
     # After the other nightly workflows (06:00 fuzz, 07:00 sanitizers, 07:18
@@ -44,11 +43,11 @@ jobs:
       report_artifact_id: ${{ steps.upload_report.outputs.artifact-id }}
 
     steps:
-      - name: Require main
-        if: github.ref != 'refs/heads/main'
+      - name: Require the release branch
+        if: github.ref != 'refs/heads/release/v0.8.1'
         shell: bash
         run: |
-          echo "::error::Coverage measures the main baseline; dispatch it on main, not $GITHUB_REF."
+          echo "::error::This source qualifies release/v0.8.1; dispatch coverage on that branch, not $GITHUB_REF."
           exit 1
 
       - uses: actions/checkout@v7

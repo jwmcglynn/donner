@@ -12,7 +12,7 @@ env:
 # The PR body check runs separately in pr_metadata.yml.
 on:
   push:
-    branches: ["*"]
+    branches: ["*", "release/v0.8.1"]
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_call:
@@ -139,7 +139,7 @@ jobs:
   determine-targets:
     runs-on: ubuntu-24.04
     needs: gatekeeper
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/release/v0.8.1' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') }}
     env:
       BAZEL_DIFF_TAG: "v18.1.0"
       BAZEL_DIFF_SHA256: "eadec6d0ca0991de78bd9e063bfed993a359ed3bc60e507818077c300b6f58e0"
@@ -583,7 +583,7 @@ jobs:
     # One x86_64 workspace owns native, local-display, linker and closure checks.
     runs-on: ubuntu-24.04
     needs: [gatekeeper, determine-targets]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/release/v0.8.1' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') }}
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
@@ -594,6 +594,11 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      # A push to the release branch has no remote cache, so it builds the whole tree on this disk.
+      - name: Free hosted runner disk
+        shell: bash
+        run: tools/ci/free_runner_disk.sh
 
       - name: Install system dependencies
         uses: ./.github/actions/apt-install
@@ -1247,7 +1252,7 @@ jobs:
   macos:
     runs-on: xcode-27
     needs: [gatekeeper, determine-targets]
-    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_macos != 'true' }}
+    if: ${{ needs.gatekeeper.outputs.is_duplicate_push != 'true' && (github.ref == 'refs/heads/release/v0.8.1' || github.event_name == 'pull_request') && (github.event_name != 'pull_request' || needs.gatekeeper.outputs.docs_only != 'true') && needs.gatekeeper.outputs.use_self_hosted_macos != 'true' }}
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:

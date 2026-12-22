@@ -5,14 +5,15 @@ env:
   DO_NOT_TRACK: "1"
   ASPECT_TOOLS_TELEMETRY: "-all"
 
-# A main push builds and retains the site; it never deploys. A manual dispatch promotes one
+# A push to release/v0.8.1 builds and retains the site; it never deploys, and the deploy job
+# below still accepts only main. A manual dispatch promotes one
 # retained build without rebuilding it. `record` deploys the docs build that a verified release
 # candidate record names. `rollback` reselects a previous healthy build whose six values the
 # release tracking issue records, because a record has no rollback slot. See
 # docs/release_checklists/docs_artifact_promotion.md.
 on:
   push:
-    branches: ["main"]
+    branches: ["release/v0.8.1"]
   workflow_dispatch:
     inputs:
       selection:

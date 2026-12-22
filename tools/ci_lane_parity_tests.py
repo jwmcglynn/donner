@@ -1707,7 +1707,11 @@ class CiLaneParityTest(unittest.TestCase):
     def setUpClass(cls):
         cls.workflows = {}
         for path in _workflow_paths():
-            cls.workflows[path.name] = parse_workflow(path.read_text(encoding="utf-8"))
+            # These checks compare main with pull requests. This branch names release/v0.8.1 where
+            # the source workflows name main (//tools:security_workflow_policy_tests pins each
+            # place), so map it back and keep comparing the lanes the branch started from.
+            text = path.read_text(encoding="utf-8").replace("release/v0.8.1", "main")
+            cls.workflows[path.name] = parse_workflow(text)
         cls.main_push_workflows = sorted(
             name for name, workflow in cls.workflows.items()
             if _push_runs_on_main(workflow.get("on")))

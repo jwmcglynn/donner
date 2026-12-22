@@ -21,6 +21,8 @@ from tools import bcr_source, pages_artifact, release_cli, release_macos_editor
 
 
 REPOSITORY = "jwmcglynn/donner"
+# The one branch that qualifies this patch release. Every run, artifact and record must come from it.
+RELEASE_BRANCH = pages_artifact.RELEASE_BRANCH
 # Schema 2 added the `docs-provenance` role and the editor and docs generated lockfile digests.
 # Schema 3 added the admission-validated registry entry; schema 4 requires the native editor ZIP.
 SCHEMA = 4
@@ -199,12 +201,12 @@ def _verify_run(run: dict, run_id: int, attempt: int, commit: str, workflow: str
     if (run.get("id") != run_id or run.get("run_attempt") != attempt or
             run.get("repository", {}).get("full_name") != REPOSITORY or
             run.get("path") != workflow or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != RELEASE_BRANCH or
             run.get("event") not in ("push", "workflow_dispatch", "schedule") or
             run.get("status") != "completed" or run.get("conclusion") != "success"):
         raise ValueError("candidate evidence run is not a successful exact-source attempt")
-    if workflow == ARTIFACT_WORKFLOWS["docs"] and (run.get("event") != "push" or run.get("head_branch") != "main"):
-        raise ValueError("documentation artifact must come from a main push")
+    if workflow == ARTIFACT_WORKFLOWS["docs"] and run.get("event") != "push":
+        raise ValueError(f"documentation artifact must come from a push to {RELEASE_BRANCH}")
 
 
 def _expiry(artifact: dict) -> datetime | None:
@@ -235,7 +237,7 @@ def _verify_artifact_metadata(artifact: dict, role: str, entry: dict, commit: st
             type(artifact.get("size_in_bytes")) is not int or
             not 0 < artifact["size_in_bytes"] <= MAX_ZIP_BYTES or
             run.get("id") != entry["run_id"] or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != RELEASE_BRANCH or
             repository_id is None or run.get("repository_id") != repository_id or
             run.get("head_repository_id") != repository_id):
         raise ValueError(f"{role} artifact metadata does not match the selected retained bytes")
@@ -912,8 +914,8 @@ def assemble(*, commit: str, runs: dict[str, tuple[int, int]], reviews: dict[str
     """
     _commit(commit, "candidate commit")
     if _git(root, "rev-parse", "HEAD") != commit:
-        raise ValueError("assembly must run on the candidate commit: dispatch it on main while "
-                         "main points at that commit")
+        raise ValueError("assembly must run on the candidate commit: dispatch it on "
+                         f"{RELEASE_BRANCH} while that branch points at the commit")
     if (set(runs) != set(ARTIFACT_RUN_INPUTS) | set(EVIDENCE_WORKFLOWS) or
             set(reviews) != REVIEW_NAMES):
         raise ValueError("assembly needs every qualifying run and both review reports")
@@ -976,7 +978,7 @@ def _verify_record_artifact(metadata: dict, artifact_id: int, run_id: int, attem
             metadata.get("expired") is not False or
             type(size) is not int or not 0 < size <= MAX_ZIP_BYTES or
             run.get("id") != run_id or run.get("head_sha") != commit or
-            run.get("head_branch") != "main" or
+            run.get("head_branch") != RELEASE_BRANCH or
             run.get("repository_id") is None or
             run.get("head_repository_id") != run.get("repository_id")):
         raise ValueError("candidate record artifact does not belong to the named assembly attempt")
@@ -1078,15 +1080,16 @@ DOCS_ROLLBACK_ENVIRONMENT = ("DOC_ARTIFACT_ID", "DOC_SOURCE_RUN_ID", "DOC_SOURCE
 
 
 def _assembly_record_id(run_id: int, attempt: int, github_json) -> tuple[int, str]:
-    """Return the record artifact ID and commit of one successful manual assembly on main."""
+    """Return the record artifact ID and commit of one successful manual assembly."""
     run = github_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
     if (not isinstance(run, dict) or run.get("id") != run_id or
             run.get("run_attempt") != attempt or
             run.get("repository", {}).get("full_name") != REPOSITORY or
             run.get("path") != ASSEMBLY_WORKFLOW or run.get("event") != "workflow_dispatch" or
-            run.get("head_branch") != "main" or run.get("status") != "completed" or
+            run.get("head_branch") != RELEASE_BRANCH or run.get("status") != "completed" or
             run.get("conclusion") != "success"):
-        raise ValueError("candidate record must come from a successful manual assembly on main")
+        raise ValueError("candidate record must come from a successful manual assembly on "
+                         f"{RELEASE_BRANCH}")
     commit = _commit(run.get("head_sha"), "assembly commit")
     name = f"{RECORD_ARTIFACT_PREFIX}{attempt}"
     listing = github_json(

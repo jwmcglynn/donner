@@ -18,6 +18,12 @@ does not describe the candidate; and prerelease versions. The source, both CLIs 
 entry must come from one BCR Preflight attempt, and the Pages artifact and docs provenance from one
 docs build attempt.
 
+This copy of the tools qualifies v0.8.1, a patch release built from the `release/v0.8.1` branch.
+Where this page says `main`, the assembly, preflight attestation, coverage, documentation build and
+Release checks require exactly `release/v0.8.1` instead. The release commit must be on that branch
+and descend from the v0.8.0 commit. Documentation deployment and registry submission still accept
+only `main`, so neither can use a v0.8.1 record.
+
 ## Record fields
 
 The top-level fields are `schema` (currently `4`), `source`, `artifacts`, `evidence`, and

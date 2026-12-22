@@ -68,8 +68,8 @@ class CoverageRunProofTest(unittest.TestCase):
             "bep": self.bep,
             "report": self.report,
             "patterns": "//donner/...",
-            "event": "schedule",
-            "ref": "refs/heads/main",
+            "event": "workflow_dispatch",
+            "ref": "refs/heads/release/v0.8.1",
             "revision": _REVISION,
         }
         arguments.update(changes)
@@ -82,18 +82,18 @@ class CoverageRunProofTest(unittest.TestCase):
                 "--bep", str(self.bep),
                 "--report", str(self.report),
                 "--patterns", "//donner/...",
-                "--event", "schedule",
-                "--ref", "refs/heads/main",
+                "--event", "workflow_dispatch",
+                "--ref", "refs/heads/release/v0.8.1",
                 "--revision", _REVISION,
                 "--output", str(self.root / "coverage-proof.json"),
             ])
         return status, diagnostic.getvalue()
 
-    def test_complete_main_proof_retains_status_and_line_universe_without_uris(self):
+    def test_complete_release_proof_retains_status_and_line_universe_without_uris(self):
         result = self.make_proof()
         self.assertEqual(result["schema"], 2)
-        self.assertEqual(result["scope"], "complete-main")
-        self.assertEqual(result["event"], "schedule")
+        self.assertEqual(result["scope"], "complete-release")
+        self.assertEqual(result["event"], "workflow_dispatch")
         self.assertEqual(result["selection"], {"patterns": ["//donner/..."], "pattern_count": 1})
         self.assertEqual(result["test_statuses"], [
             {"label": _LABEL, "configuration": "abc123", "status": "PASSED"}
@@ -123,28 +123,24 @@ class CoverageRunProofTest(unittest.TestCase):
             "branches_found": 2,
         }])
         self.assertNotIn(_SECRET_URI, json.dumps(result))
-        self.assertIn("Complete main baseline", proof.summary_markdown(result))
+        self.assertIn("Complete release tree", proof.summary_markdown(result))
 
-    def test_scheduled_and_dispatched_main_runs_are_complete_baselines(self):
-        for event in ("schedule", "workflow_dispatch"):
-            with self.subTest(event=event):
-                result = self.make_proof(event=event)
-                self.assertEqual(
-                    (result["scope"], result["event"], result["ref"]),
-                    ("complete-main", event, "refs/heads/main"),
-                )
-
-    def test_rejects_runs_that_are_not_a_scheduled_or_dispatched_main_run(self):
-        """Every upload is the project baseline, so no other run may produce one."""
+    def test_rejects_runs_that_are_not_dispatched_on_the_release_branch(self):
+        """Only the release branch's own dispatched run may prove this source's coverage."""
         cases = (
             {"event": "pull_request", "ref": "refs/pull/123/merge"},
-            {"event": "push", "ref": "refs/heads/main"},
+            {"event": "push", "ref": "refs/heads/release/v0.8.1"},
+            {"event": "schedule", "ref": "refs/heads/release/v0.8.1"},
+            {"event": "workflow_dispatch", "ref": "refs/heads/main"},
+            {"event": "schedule", "ref": "refs/heads/main"},
+            {"event": "workflow_dispatch", "ref": "refs/tags/v0.8.1"},
+            {"event": "workflow_dispatch", "ref": "refs/heads/release/v0.8.10"},
             {"event": "workflow_dispatch", "ref": "refs/heads/feature"},
             {"event": "schedule", "ref": "refs/heads/feature"},
         )
         for changes in cases:
             with self.subTest(**changes):
-                with self.assertRaisesRegex(ValueError, "not a scheduled or dispatched main run"):
+                with self.assertRaisesRegex(ValueError, "not a dispatched release branch run"):
                     self.make_proof(**changes)
 
     def test_rejects_incomplete_or_failed_bep(self):
@@ -192,7 +188,7 @@ class CoverageRunProofTest(unittest.TestCase):
             "--report", str(self.report),
             "--patterns", "//donner/...",
             "--event", "workflow_dispatch",
-            "--ref", "refs/heads/main",
+            "--ref", "refs/heads/release/v0.8.1",
             "--revision", _REVISION,
             "--output", str(artifact),
             "--step-summary", str(summary),

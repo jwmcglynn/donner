@@ -37,7 +37,7 @@ class PagesArtifactTest(unittest.TestCase):
             "digest": self.selected["artifact_digest"],
             "workflow_run": {
                 "id": 123,
-                "head_branch": "main",
+                "head_branch": "release/v0.8.1",
                 "head_sha": "a" * 40,
                 "repository_id": 321,
                 "head_repository_id": 321,
@@ -48,7 +48,7 @@ class PagesArtifactTest(unittest.TestCase):
             "run_attempt": 1,
             "path": ".github/workflows/deploy_docs.yaml",
             "event": "push",
-            "head_branch": "main",
+            "head_branch": "release/v0.8.1",
             "head_sha": "a" * 40,
             "status": "completed",
             "conclusion": "success",
@@ -71,7 +71,7 @@ class PagesArtifactTest(unittest.TestCase):
                 build.size = len(marker)
                 output.addfile(build, io.BytesIO(marker))
 
-    def test_previous_successful_main_build_can_be_selected_for_rollback(self) -> None:
+    def test_previous_successful_release_branch_build_can_be_selected_for_rollback(self) -> None:
         pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
         pages_artifact.verify_archive(self.archive, self.selected["archive_sha256"], self.selected)
 
@@ -81,8 +81,19 @@ class PagesArtifactTest(unittest.TestCase):
             pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
         self.run["run_attempt"] = 1
         self.run["event"] = "pull_request"
-        with self.assertRaisesRegex(ValueError, "successful main"):
+        with self.assertRaisesRegex(ValueError, "successful release branch"):
             pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+
+    def test_only_the_release_branch_run_and_artifact_are_accepted(self) -> None:
+        for branch in ("main", "feature", "v0.8.1", "release/v0.8.10", None):
+            for source, message in ((self.run, "successful release branch docs build"),
+                                    (self.artifact["workflow_run"], "selected release branch run")):
+                with self.subTest(branch=branch, message=message):
+                    source["head_branch"] = branch
+                    with self.assertRaisesRegex(ValueError, message):
+                        pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
+                    source["head_branch"] = "release/v0.8.1"
+        pages_artifact.verify_metadata(self.artifact, self.run, self.selected)
 
     def test_rejects_expired_or_substituted_artifact(self) -> None:
         self.artifact["expired"] = True
@@ -158,7 +169,7 @@ class PagesArtifactTest(unittest.TestCase):
         artifact = "repos/jwmcglynn/donner/actions/artifacts/456"
         run = "repos/jwmcglynn/donner/actions/runs/123/attempts/1"
         self.run["head_sha"] = "c" * 40
-        with self.assertRaisesRegex(ValueError, "successful main docs build"):
+        with self.assertRaisesRegex(ValueError, "successful release branch docs build"):
             self._verify_command({artifact: self.artifact, run: self.run},
                                  self._selection_environment())
 
