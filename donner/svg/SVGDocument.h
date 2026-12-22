@@ -697,6 +697,37 @@ public:
 
   std::optional<SVGElement> querySelector(std::string_view selector);
 
+  /**
+   * Find every descendant of the root `<svg>` element that matches the given CSS selector, in
+   * document order. Like \ref querySelector, the root element itself is not matched, and `:scope`
+   * refers to the root `<svg>` element, so `":scope > g"` finds its `g` children. Elements inside
+   * `<use>` shadow trees are never returned.
+   *
+   * ```
+   * for (SVGElement rect : document.querySelectorAll("g.layer rect")) { ... }
+   * ```
+   *
+   * @param selector CSS selector to match.
+   * @return The matching elements in document order. Empty if no element matches, if the selector
+   * is invalid (no error is reported, matching \ref querySelector), or if the search exceeds the
+   * selector work budget.
+   */
+  std::vector<SVGElement> querySelectorAll(std::string_view selector);
+
+  /**
+   * Find the first element in document order, including the root `<svg>` element, whose `id` is
+   * exactly \p id. When several elements share an id, the first one in document order is
+   * returned. Elements inside `<use>` shadow trees are never returned.
+   *
+   * Unlike `querySelector("#" + id)`, \p id is compared literally, so ids containing characters
+   * that are special in CSS (such as `a.b`) need no escaping. This visits elements in document
+   * order until the first match.
+   *
+   * @param id Element id to find. An empty id matches nothing.
+   * @return The first element with that id, or `std::nullopt` if none exists.
+   */
+  std::optional<SVGElement> getElementById(std::string_view id) const;
+
   /// Find the target of a same-document fragment reference such as "#section".
   std::optional<SVGElement> resolveFragment(const RcString& href) const;
 

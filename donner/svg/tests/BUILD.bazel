@@ -92,6 +92,7 @@ donner_cc_test(
         "SVGPathElement_tests.cc",
         "SVGPatternElement_tests.cc",
         "SVGPolygonPolylineElement_tests.cc",
+        "SVGQuerySelector_tests.cc",
         "SVGRadialGradientElement_tests.cc",
         "SVGRectElement_tests.cc",
         "SVGSVGElement_tests.cc",
