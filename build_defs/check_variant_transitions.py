@@ -41,6 +41,8 @@ REVIEWED_SITES = {
         "Wasm browser test package; compile sharing applies to native platforms only.",
     ("donner/svg/renderer/wasm/geode_browser_test_transition.bzl", "_enable_text"):
         "Wasm browser test package; compile sharing applies to native platforms only.",
+    ("donner/svg/renderer/wasm/geode_browser_test_transition.bzl", "_renderer_wasm_package_transition"):
+        "Standalone Wasm renderer packages; compile sharing applies to native platforms only.",
     ("donner/svg/renderer/wasm/plain_wasm_transition.bzl", "_plain_wasm_transition"):
         "Plain software Wasm module; compile sharing applies to native platforms only.",
     ("build_defs/threading_symbol_check.bzl", "_checked_configuration"):

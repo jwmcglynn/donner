@@ -4,15 +4,23 @@ load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@emsdk//emscripten_toolchain:wasm_cc_binary.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_python//python:defs.bzl", "py_test")
-load("//build_defs:licenses.bzl", "donner_notice_file")
+load("//build_defs:dep_audit.bzl", "configured_dependency_labels")
 load("//build_defs:threading_symbol_check.bzl", "wasm_threading_symbol_check_test")
 load("//donner/editor/wasm:web_package.bzl", "web_package")
 load("//tools/http:serve_http.bzl", "serve_http")
 load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
-load(":geode_browser_test_transition.bzl", "geode_browser_config_probe", "geode_browser_test_package", "text_enabled_test_package")
+load(
+    ":geode_browser_test_transition.bzl",
+    "geode_browser_config_probe",
+    "geode_browser_test_package",
+    "geode_wasm_notice_files",
+    "renderer_wasm_package_notice",
+    "text_enabled_test_package",
+)
 load(
     ":plain_wasm_transition.bzl",
     "plain_wasm_cc_binary",
+    "plain_wasm_notice_files",
     "plain_wasm_threading_disabled_test",
     "plain_wasm_threading_probe_target",
     "plain_wasm_threading_probe_wrapper",
@@ -66,21 +74,8 @@ _WASM_GEODE_COMPATIBLE_WITH = select({
 })
 
 # Transport stays static JavaScript; no editor C++ or worker runtime enters these modules.
-donner_notice_file(
-    name = "fallback_font_notice",
-    licenses = ["//third_party/licenses:public-sans"],
-    variant = "Standalone renderer fallback font",
-)
-
-filegroup(
-    name = "fallback_font_notice_text",
-    srcs = [":fallback_font_notice"],
-    output_group = "notice",
-)
-
 _TEXT_RESOURCE_SUPPORT = select({
     "//donner/svg/renderer:text_enabled": [
-        ":fallback_font_notice_text",
         "//donner/editor/wasm:catalog-fonts.js",
         "//donner/editor/wasm:packaged-resource-loader.js",
     ],
@@ -170,6 +165,7 @@ web_package(
     srcs = [
         "renderer-resources.js",
         "test.html",
+        ":_software_wasm_notice",
     ] + _TEXT_RESOURCE_SUPPORT,
     asset_trees = _TEXT_RESOURCE_TREES,
     target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
@@ -391,6 +387,7 @@ web_package(
     srcs = [
         "renderer-resources.js",
         "test-geode.html",
+        ":_geode_wasm_notice",
     ] + _TEXT_RESOURCE_SUPPORT,
     asset_trees = _TEXT_RESOURCE_TREES,
     tags = ["manual"],
@@ -481,6 +478,74 @@ plain_wasm_threading_probe_wrapper(
 plain_wasm_threading_disabled_test(
     name = "plain_wasm_threading_disabled_test",
     target_under_test = ":_plain_wasm_threading_probe_wrapper",
+)
+
+plain_wasm_notice_files(
+    name = "_software_wasm_notice",
+    dep = "//third_party/licenses:notice_renderer_wasm",
+    tags = ["manual"],
+    target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
+)
+
+geode_wasm_notice_files(
+    name = "_geode_wasm_notice",
+    dep = "//third_party/licenses:notice_renderer_wasm",
+    tags = ["manual"],
+    target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
+)
+
+configured_dependency_labels(
+    name = "_software_package_labels",
+    tags = ["manual"],
+    target = ":test_page",
+    target_compatible_with = _WASM_TINY_SKIA_COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
+)
+
+configured_dependency_labels(
+    name = "_geode_package_labels",
+    tags = ["manual"],
+    target = ":geode_browser_test_package",
+    target_compatible_with = _WASM_GEODE_COMPATIBLE_WITH,
+    visibility = ["//visibility:private"],
+)
+
+[
+    renderer_wasm_package_notice(
+        name = "_notice_" + variant_name,
+        testonly = True,
+        notice = notice_target,
+        package_labels = labels_target,
+        profile = profile,
+        text = text_enabled,
+        visibility = ["//visibility:private"],
+    )
+    for variant_name, profile, text_enabled, notice_target, labels_target in [
+        ("software_no_text", "wasm-size", False, ":_software_wasm_notice", ":_software_package_labels"),
+        ("software_text", "wasm-size", True, ":_software_wasm_notice", ":_software_package_labels"),
+        ("geode_no_text", "wasm-geode", False, ":_geode_wasm_notice", ":_geode_package_labels"),
+        ("geode_text", "wasm-geode", True, ":_geode_wasm_notice", ":_geode_package_labels"),
+    ]
+]
+
+py_test(
+    name = "renderer_wasm_notice_tests",
+    size = "small",
+    srcs = ["renderer_wasm_notice_tests.py"],
+    args = [
+        "$(rootpaths :_notice_software_no_text)",
+        "$(rootpaths :_notice_software_text)",
+        "$(rootpaths :_notice_geode_no_text)",
+        "$(rootpaths :_notice_geode_text)",
+    ],
+    data = [
+        ":_notice_geode_no_text",
+        ":_notice_geode_text",
+        ":_notice_software_no_text",
+        ":_notice_software_text",
+    ],
 )
 
 wasm_ci_test(

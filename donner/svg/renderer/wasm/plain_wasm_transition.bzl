@@ -105,6 +105,40 @@ plain_wasm_cc_binary = rule(
     doc = "Builds a plain software Wasm binary with //donner/base:threading=false.",
 )
 
+def _single_output_group_file(target, group):
+    files = getattr(target[OutputGroupInfo], group).to_list()
+    if len(files) != 1:
+        fail("Expected 1 '{}' output from {}, got {}".format(group, target.label, len(files)))
+    return files[0]
+
+def _plain_wasm_notice_files_impl(ctx):
+    dep = ctx.attr.dep[0] if type(ctx.attr.dep) == "list" else ctx.attr.dep
+    notice = ctx.actions.declare_file(ctx.label.name + "/NOTICE.txt")
+    manifest = ctx.actions.declare_file(ctx.label.name + "/NOTICE.json")
+    ctx.actions.symlink(output = notice, target_file = _single_output_group_file(dep, "notice"))
+    ctx.actions.symlink(output = manifest, target_file = _single_output_group_file(dep, "manifest"))
+    return [
+        DefaultInfo(files = depset([notice])),
+        OutputGroupInfo(
+            manifest = depset([manifest]),
+            notice = depset([notice]),
+        ),
+    ]
+
+plain_wasm_notice_files = rule(
+    implementation = _plain_wasm_notice_files_impl,
+    attrs = {
+        "dep": attr.label(
+            cfg = _plain_wasm_transition,
+            mandatory = True,
+        ),
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+    },
+    doc = "Builds the standalone software Wasm NOTICE under _plain_wasm_transition.",
+)
+
 PlainWasmThreadingProbeInfo = provider(
     doc = "Records the threading setting observed under _plain_wasm_transition.",
     fields = {"threading": "bool value of //donner/base:threading"},

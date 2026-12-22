@@ -28,11 +28,11 @@ operator before adding a dependency that has no usable release.
 
 ## Emscripten
 
-The editor's WebAssembly modules statically link the Emscripten runtime, and the editor's NOTICE
-carries its license texts. They are checked in under `third_party/licenses/` as copies from the
-Emscripten release that the `emsdk` module pins. When the `emsdk` version changes, replace each
-file with the new release's copy and update `_EMSCRIPTEN_VERSION` in
-`third_party/licenses/BUILD.bazel`:
+Donner's WebAssembly modules (the editor and the standalone renderer packages) statically link the
+Emscripten runtime, and each WebAssembly package's NOTICE carries its license texts. They are
+checked in under `third_party/licenses/` as copies from the Emscripten release that the `emsdk`
+module pins. When the `emsdk` version changes, replace each file with the new release's copy and
+update `_EMSCRIPTEN_VERSION` in `third_party/licenses/BUILD.bazel`:
 
 | File | Path in the Emscripten release |
 | --- | --- |
@@ -44,8 +44,9 @@ file with the new release's copy and update `_EMSCRIPTEN_VERSION` in
 | `llvm-libc.LICENSE.txt` | `system/lib/llvm-libc/LICENSE.TXT` |
 
 `//tools:release_and_fuzz_workflow_policy_tests` fails while the two versions differ, and
-`//donner/editor/wasm:editor_wasm_notice_tests` fails if the NOTICE loses one of the components.
-Check the release for runtime libraries that this list does not cover yet.
+`//donner/editor/wasm:editor_wasm_notice_tests` and
+`//donner/svg/renderer/wasm:renderer_wasm_notice_tests` fail if a WebAssembly NOTICE loses one of
+the components. Check the release for runtime libraries that this list does not cover yet.
 
 ## clang-format
 
