@@ -453,6 +453,128 @@ TEST_F(RendererGeodeTest, LargeDropShadowStdDeviationRunsAtFullResolution) {
       << "full-resolution drop-shadow should render visible blue glow";
 }
 
+// A 162 px shadow over a 1080 px canvas runs in one pass: tiles for it would be nearly as large as
+// the canvas, repeat most of the blur and need more memory.
+TEST_F(RendererGeodeTest, LargeShadowExecutesInOnePass) {
+  using namespace components;
+  constexpr int kSize = 1080;
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_TRUE(device);
+  RendererGeode renderer(device);
+  RenderViewport viewport;
+  viewport.size = Vector2d(kSize, kSize);
+  FilterGraph graph;
+  FilterNode shadow;
+  shadow.primitive =
+      filter_primitive::DropShadow{.dx = 0, .dy = 0, .stdDeviationX = 162, .stdDeviationY = 162};
+  graph.nodes.push_back(shadow);
+
+  renderer.beginFrame(viewport);
+  renderer.pushFilterLayer(graph, std::nullopt);
+  renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+  renderer.drawRect(Box2d({216, 216}, {864, 864}), StrokeParams{});
+  renderer.popFilterLayer();
+  EXPECT_EQ(device->filterEngine().lastExecutionMemory().tileExecutions, 1u);
+  const RendererResourceStats stats = renderer.resourceStats();
+  renderer.endFrame();
+  EXPECT_EQ(stats.filterReducedRasters, 0u);
+  EXPECT_EQ(stats.filterTiledGraphs, 0u);
+  EXPECT_FALSE(stats.filterBudgetRejected);
+}
+
+// One pass over a large shadow needs less memory than its tiles, so it could fit where the tiles do
+// not. The tiles decide: the shadow runs reduced there, and the filter after it runs at full
+// resolution. The outer layer keeps its memory while the two filters inside it run.
+TEST_F(RendererGeodeTest, LargeShadowRunsReducedWhereOnlyOnePassWouldFit) {
+  using namespace components;
+  constexpr int kWidth = 1520;
+  // The shadow's 1080 px region is captured on a raster rounded up to a multiple of 64.
+  constexpr int kShadowRaster = 1088;
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_TRUE(device);
+  const auto graphOf = [](FilterPrimitive primitive) {
+    FilterNode node;
+    node.primitive = std::move(primitive);
+    FilterGraph graph;
+    graph.nodes.push_back(node);
+    return graph;
+  };
+  // A wrapping blur cannot tile, so its memory grows evenly with the canvas height.
+  const FilterGraph outer = graphOf(
+      filter_primitive::GaussianBlur{.stdDeviationX = 4,
+                                     .stdDeviationY = 4,
+                                     .edgeMode = filter_primitive::GaussianBlur::EdgeMode::Wrap});
+  const FilterGraph shadow = graphOf(
+      filter_primitive::DropShadow{.dx = 0, .dy = 0, .stdDeviationX = 162, .stdDeviationY = 162});
+  const FilterGraph sibling =
+      graphOf(filter_primitive::GaussianBlur{.stdDeviationX = 4, .stdDeviationY = 4});
+
+  // Bytes a full-resolution capture and execution of a graph need, without retained buffers.
+  const auto bytesOf = [](const FilterGraph& graph, const geode::FilterTilePlan& plan) {
+    uint64_t work = 0;
+    uint64_t bytes = 0;
+    EXPECT_TRUE(FilterGraphExecutionCost(
+        graph, plan.workPixels(), FilterMemoryModel::GpuAllNodes, work, bytes, plan.pixels(),
+        plan.tiles, Vector2d(1.0, 1.0),
+        Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight))));
+    return bytes + plan.additionalTextureBytes() + uint64_t{plan.width} * plan.height * 4;
+  };
+  const auto onePass = [](uint32_t width, uint32_t height) {
+    return geode::FilterTilePlan{width, height, width, height, width, height, 1};
+  };
+  const uint64_t tiledBytes = bytesOf(
+      shadow,
+      device->filterEngine().executionPlan(shadow, kShadowRaster, kShadowRaster, Transform2d()));
+  const uint64_t onePassBytes = bytesOf(shadow, onePass(kShadowRaster, kShadowRaster));
+  ASSERT_LT(onePassBytes, tiledBytes);
+
+  // Pick the canvas height that leaves the shadow the middle of that range. Besides the outer
+  // filter, the frame holds two canvas-sized RGBA surfaces: its target and the outer capture.
+  const uint64_t wantedFree = onePassBytes + (tiledBytes - onePassBytes) / 2;
+  int height = kShadowRaster;
+  const auto freeAt = [&](int canvasHeight) {
+    const uint64_t used = bytesOf(outer, onePass(kWidth, static_cast<uint32_t>(canvasHeight))) +
+                          uint64_t{kWidth} * static_cast<uint32_t>(canvasHeight) * 4 * 2;
+    return used < RendererSurfaceBudget::kMaximumBytes ? RendererSurfaceBudget::kMaximumBytes - used
+                                                       : 0;
+  };
+  while (freeAt(height + 1) >= wantedFree) {
+    ++height;
+  }
+
+  RendererGeode renderer(device);
+  RenderViewport viewport;
+  viewport.size = Vector2d(kWidth, height);
+  renderer.beginFrame(viewport);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.pushFilterLayer(outer, std::nullopt);
+  const RendererResourceStats before = renderer.resourceStats();
+  const uint64_t charged = before.surfaceBytes + before.filterRetainedBytes;
+  ASSERT_LT(charged, before.surfaceLimitBytes);
+  const uint64_t free = before.surfaceLimitBytes - charged;
+  ASSERT_GE(free, onePassBytes) << "canvas height " << height << ": one pass must fit";
+  ASSERT_LT(free, tiledBytes) << "canvas height " << height << ": the tiles must not fit";
+
+  renderer.pushFilterLayer(shadow, Box2d({0, 0}, {1080, 1080}));
+  renderer.drawRect(Box2d({300, 300}, {700, 700}), StrokeParams{});
+  renderer.popFilterLayer();
+  const RendererResourceStats afterShadow = renderer.resourceStats();
+  EXPECT_EQ(afterShadow.filterReducedRasters, 1u) << "the shadow runs reduced";
+
+  renderer.pushFilterLayer(sibling, Box2d({0, 0}, {512, 512}));
+  renderer.drawRect(Box2d({100, 100}, {400, 400}), StrokeParams{});
+  renderer.popFilterLayer();
+  const RendererResourceStats afterSibling = renderer.resourceStats();
+  EXPECT_EQ(afterSibling.filterExecutions, afterShadow.filterExecutions + 1)
+      << "the filter after the shadow must still run";
+  EXPECT_EQ(afterSibling.filterReducedRasters, afterShadow.filterReducedRasters)
+      << "and at full resolution";
+  EXPECT_FALSE(afterSibling.filterBudgetRejected);
+  EXPECT_FALSE(afterSibling.surfaceBudgetRejected);
+  renderer.popFilterLayer();
+  renderer.endFrame();
+}
+
 // Tiles on the raster edge keep the transparent outside of the raster, so the box passes there
 // must keep their spill past the edge exactly as an untiled raster with room does. Covers even and
 // odd windows, an anisotropic blur whose X axis uses the sampled kernel, and a drop shadow. Its
@@ -1466,7 +1588,8 @@ TEST_F(RendererGeodeTest, WaitForSubmittedWorkThatStallsDeclaresTheDeviceLost) {
 
 TEST_F(RendererGeodeTest, NestedParameterGrowthPreservesOuterStripAdmission) {
   using namespace components;
-  constexpr uint32_t kWidth = 1024;
+  // Wide enough that strips need fewer bytes than one full pass, so the strips run.
+  constexpr uint32_t kWidth = 1280;
   constexpr uint32_t kHeight = 64;
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_TRUE(device);
@@ -1525,12 +1648,13 @@ TEST_F(RendererGeodeTest, NestedParameterGrowthPreservesOuterStripAdmission) {
 }
 
 TEST_F(RendererGeodeTest, LargeBlurStripTilesMatchUntiledPixels) {
-  const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="768" height="64">
-    <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="768" height="64">
+  // Wide enough that strips need fewer bytes than one full pass, so the strips run.
+  const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="64">
+    <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1280" height="64">
       <feGaussianBlur stdDeviation="96"/>
     </filter></defs><g filter="url(#f)">
       <rect width="317" height="64" fill="#3973ad" opacity="0.7"/>
-      <rect x="280" y="13.2" width="450" height="26.5" fill="#b75d23" opacity="0.4"/>
+      <rect x="280" y="13.2" width="962" height="26.5" fill="#b75d23" opacity="0.4"/>
     </g></svg>)svg";
   std::shared_ptr<geode::GeodeDevice> referenceDevice = geode::GeodeDevice::CreateHeadless();
   std::shared_ptr<geode::GeodeDevice> tiledDevice = geode::GeodeDevice::CreateHeadless();
@@ -1552,10 +1676,10 @@ TEST_F(RendererGeodeTest, LargeBlurStripTilesMatchUntiledPixels) {
   blur.primitive =
       components::filter_primitive::GaussianBlur{.stdDeviationX = 96, .stdDeviationY = 96};
   graph.nodes.push_back(blur);
-  const auto plan = tiledDevice->filterEngine().executionPlan(graph, 768, 64, Transform2d());
+  const auto plan = tiledDevice->filterEngine().executionPlan(graph, 1280, 64, Transform2d());
   ASSERT_EQ(plan.tileHeight, 64u);
   ASSERT_EQ(plan.coreHeight, 64u);
-  ASSERT_LT(plan.coreWidth, 768u);
+  ASSERT_LT(plan.coreWidth, 1280u);
   ASSERT_GT(plan.tileWidth, plan.coreWidth);
   ASSERT_GT(plan.tiles, 1u);
   EXPECT_FALSE(reference.resourceStats().filterBudgetRejected);
@@ -11864,6 +11988,25 @@ TEST_F(RendererGeodeTest, SplittingBetweenFiltersKeepsTheNestedOnesDrawn) {
   EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u));
   EXPECT_THAT(stats.filterExecutions, testing::Eq(6u));
   EXPECT_FALSE(stats.filterBudgetRejected);
+}
+
+// One pass creates textures of other sizes than the tiles it replaces, so fewer of them are reused.
+// With executed filters charged twice, the last blur of this frame was refused at every resolution
+// and its content dropped. Counted once, it runs, at a reduced resolution.
+TEST_F(RendererGeodeTest, LargeBlursInOnePassKeepTheNextNestedFilterDrawn) {
+  constexpr uint64_t kLargeBlurs = 4;
+  RendererGeode renderer = createRenderer();
+  uint64_t executed = 0;
+  DrawFilterLayerFrame(renderer, {"b)bb)b)k))", 988, 876, 92}, [&] {
+    const RendererResourceStats stats = renderer.resourceStats();
+    executed = stats.filterExecutions;
+    if (executed <= kLargeBlurs) {
+      EXPECT_THAT(stats.filterTiledGraphs, testing::Eq(0u)) << "the large blurs run in one pass";
+      EXPECT_THAT(stats.filterReducedRasters, testing::Eq(0u)) << "at full resolution";
+    }
+  });
+  EXPECT_THAT(executed, testing::Eq(kLargeBlurs + 1));
+  EXPECT_FALSE(renderer.resourceStats().filterBudgetRejected);
 }
 
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,

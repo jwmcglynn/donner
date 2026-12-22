@@ -1878,8 +1878,12 @@ bool FitsAfterFilterChunk(const GeodeFilterPlan& plan,
 }
 
 /// Reserves the frame's budgets for \p plan and returns its admission, or nothing when the budget
-/// refuses it.
+/// refuses it. The admission may run one pass in place of large tiles
+/// (\ref geode::GeodeFilterEngine::preferOnePass). The tiles decide the admission, and \p budget
+/// keeps their estimate as its charge. \ref RendererSurfaceBudget charges the textures that one
+/// pass creates.
 std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterGraph& filterGraph,
+                                                       const Transform2d& deviceFromFilter,
                                                        const GeodeFilterPlan& plan,
                                                        components::FilterExecutionBudget& budget,
                                                        const geode::GeodeFilterEngine& engine) {
@@ -1890,11 +1894,16 @@ std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterG
   if (!reservation.has_value()) {
     return std::nullopt;
   }
-  return GeodeFilterAdmission{
-      plan.buffer.region,      plan.buffer.width,   plan.buffer.height,
-      plan.buffer.offsetX,     plan.buffer.offsetY, plan.localPlan.has_value(),
-      !plan.fullExecutionFits, *reservation,        plan.plan,
-      plan.localPlan};
+  return GeodeFilterAdmission{plan.buffer.region,
+                              plan.buffer.width,
+                              plan.buffer.height,
+                              plan.buffer.offsetX,
+                              plan.buffer.offsetY,
+                              plan.localPlan.has_value(),
+                              !plan.fullExecutionFits,
+                              *reservation,
+                              engine.preferOnePass(filterGraph, plan.plan, deviceFromFilter),
+                              plan.localPlan};
 }
 
 /// Admits \p filterGraph after its full-resolution plan over \p buffer was refused: split into
@@ -1913,7 +1922,7 @@ std::optional<GeodeFilterAdmission> AdmitPastTheFullPlan(const components::Filte
   if (tiled.plan.tiles > 1 && tiled.costKnown &&
       GeodeFilterPlanRefusal(filterGraph, tiled, budget, surfaceBudget, engine) ==
           components::FilterExecutionBudget::RejectionReason::None) {
-    return ReserveGeodeFilter(filterGraph, tiled, budget, engine);
+    return ReserveGeodeFilter(filterGraph, deviceFromFilter, tiled, budget, engine);
   }
   return AdmitReducedGeodeFilter(filterGraph, filterRegion, deviceFromFilter, buffer, budget,
                                  surfaceBudget, engine);
@@ -1990,7 +1999,7 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
     budget.requireMemoryChunk();
     return std::nullopt;
   }
-  return ReserveGeodeFilter(filterGraph, plan, budget, engine);
+  return ReserveGeodeFilter(filterGraph, deviceFromFilter, plan, budget, engine);
 }
 
 /// Views of pooled render-target textures that outlive the frame that made them, so a cached bind
