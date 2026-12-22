@@ -1035,6 +1035,134 @@ TEST(RendererAnimationPresentation, EditedPatternWidthRestoresAuthorCascadePrior
               testing::StartsWith("@@....@@....@@.."));
 }
 
+/// One `<pattern>` tile attribute, with the values that compete for it.
+struct PatternTileCase {
+  std::string_view attribute;   //!< Attribute under test.
+  std::string_view authored;    //!< Value authored on the element.
+  std::string_view animated;    //!< Value presented while the animation is active.
+  std::string_view edited;      //!< Value written during playback.
+  std::string_view stylesheet;  //!< Value of the matching author rule, in px.
+};
+
+constexpr PatternTileCase kPatternTileCases[] = {
+    {"x", "1", "2", "3", "5"},
+    {"y", "1", "2", "3", "5"},
+    {"width", "4", "8", "12", "6"},
+    {"height", "4", "8", "12", "6"},
+};
+
+/// Document filled by a pattern whose \p item attribute is \p value, or absent when empty.
+std::string PatternTileSource(const PatternTileCase& item, std::string_view value,
+                              bool animatedAndStyled) {
+  std::string tile;
+  for (const PatternTileCase& other : kPatternTileCases) {
+    const std::string_view tileValue = other.attribute == item.attribute ? value
+                                       : other.authored == "1"           ? "0"
+                                                                         : "8";
+    if (!tileValue.empty()) {
+      tile += " " + std::string(other.attribute) + "='" + std::string(tileValue) + "'";
+    }
+  }
+  const std::string name(item.attribute);
+  const std::string style = animatedAndStyled ? "<style>pattern { " + name + ": " +
+                                                    std::string(item.stylesheet) + "px; }</style>"
+                                              : "";
+  const std::string animation = animatedAndStyled ? "<set attributeName='" + name + "' to='" +
+                                                        std::string(item.animated) + "' dur='1s'/>"
+                                                  : "";
+  return style + "<defs><pattern id='p' patternUnits='userSpaceOnUse'" + tile + ">" + animation +
+         "<rect width='3' height='3'/></pattern></defs>"
+         "<rect width='16' height='16' fill='url(#p)'/>";
+}
+
+void ExpectSamePresentation(SVGDocument& document, std::string_view expectedSource,
+                            std::string_view label) {
+  auto expected = ParsePresentation(expectedSource);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
+      std::string(label), editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererAnimationPresentation, EditedPatternTileRestoresAuthorCascadePriority) {
+  for (const PatternTileCase& item : kPatternTileCases) {
+    SCOPED_TRACE(item.attribute);
+    auto document = ParsePresentation(PatternTileSource(item, item.authored, true));
+    document.setTime(0.5);
+    ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "active");
+    document.querySelector("#p")->setAttribute(item.attribute, item.edited);
+    ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "edited");
+    document.setTime(2);
+    ExpectSamePresentation(document, PatternTileSource(item, item.stylesheet, false), "restored");
+  }
+}
+
+TEST(RendererAnimationPresentation, RemovedPatternTileRestoresAuthorCascadePriority) {
+  for (const PatternTileCase& item : kPatternTileCases) {
+    SCOPED_TRACE(item.attribute);
+    auto document = ParsePresentation(PatternTileSource(item, item.authored, true));
+    document.setTime(0.5);
+    ExpectSamePresentation(document, PatternTileSource(item, item.animated, false), "active");
+    document.querySelector("#p")->removeAttribute(item.attribute);
+    document.setTime(2);
+    ExpectSamePresentation(document, PatternTileSource(item, item.stylesheet, false), "restored");
+  }
+}
+
+TEST(RendererAnimationPresentation, RemovedPaintServerAttributeInheritsFromTemplate) {
+  struct Case {
+    std::string_view element;
+    std::string_view attribute;
+    std::string_view authored;
+    std::string_view animated;
+    std::string_view templateAttributes;
+    std::string_view content;
+  };
+  constexpr std::string_view kTile =
+      "patternUnits='userSpaceOnUse' x='2' y='2' width='6' height='6'";
+  constexpr std::string_view kTileContent = "<rect width='3' height='3'/>";
+  constexpr std::string_view kStops =
+      "<stop offset='0.5' stop-color='black'/><stop offset='0.5' stop-color='white'/>";
+  for (const Case& item : {
+           Case{"pattern", "x", "0", "1", kTile, kTileContent},
+           Case{"pattern", "y", "0", "1", kTile, kTileContent},
+           Case{"pattern", "width", "4", "8", kTile, kTileContent},
+           Case{"pattern", "height", "4", "8", kTile, kTileContent},
+           Case{"pattern", "patternUnits", "objectBoundingBox", "userSpaceOnUse", kTile,
+                kTileContent},
+           Case{"pattern", "patternContentUnits", "userSpaceOnUse", "objectBoundingBox",
+                "patternUnits='userSpaceOnUse' patternContentUnits='objectBoundingBox' "
+                "width='8' height='8'",
+                "<rect width='0.25' height='0.25'/>"},
+           Case{"linearGradient", "gradientUnits", "objectBoundingBox", "userSpaceOnUse",
+                "gradientUnits='userSpaceOnUse' x2='8'", kStops},
+           Case{"linearGradient", "spreadMethod", "pad", "reflect",
+                "spreadMethod='repeat' x2='0.5'", kStops},
+           Case{"linearGradient", "x2", "1", "0.25", "x2='0.5'", kStops},
+           Case{"radialGradient", "r", "1", "0.25", "r='0.75'", kStops},
+       }) {
+    SCOPED_TRACE(item.attribute);
+    const std::string element(item.element);
+    const std::string prefix =
+        "<defs><" + element + " id='t' " + std::string(item.templateAttributes) + ">" +
+        std::string(item.content) + "</" + element + "><" + element + " id='p' href='#t'";
+    const std::string suffix =
+        "</" + element + "></defs><rect width='16' height='16' fill='url(#p)'/>";
+    const std::string attribute(item.attribute);
+    // The animation is outside the paint server, whose own children would replace the template's.
+    const std::string animation = "<set href='#p' attributeName='" + attribute + "' to='" +
+                                  std::string(item.animated) + "' dur='1s'/>";
+    auto document = ParsePresentation(prefix + " " + attribute + "='" + std::string(item.authored) +
+                                      "'>" + suffix + animation);
+    document.setTime(0.5);
+    ExpectSamePresentation(
+        document, prefix + " " + attribute + "='" + std::string(item.animated) + "'>" + suffix,
+        "active");
+    document.querySelector("#p")->removeAttribute(item.attribute);
+    document.setTime(2);
+    ExpectSamePresentation(document, prefix + ">" + suffix, "restored");
+  }
+}
+
 TEST(RendererAnimationPresentation, MotionUsesCssDefinedPathGeometry) {
   auto document = ParsePresentation(R"svg(
     <defs><path id="route" d="M0 0L8 0" style="d: 'M0 0L0 8'"/></defs>

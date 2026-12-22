@@ -284,6 +284,23 @@ std::string TemplateOf(std::string_view attributes) {
          "<rect x='2' y='2' width='12' height='12' fill='url(#p)'/>";
 }
 
+/// A 16x16 rect filled with `<pattern id="p">`, which has \p attributes and takes the others and
+/// its content from a userSpaceOnUse template with a 6x6 tile.
+std::string PatternTemplateOf(std::string_view attributes) {
+  return "<defs><pattern id='t' patternUnits='userSpaceOnUse' width='6' height='6'>"
+         "<rect width='3' height='3' fill='blue'/></pattern><pattern id='p' href='#t' " +
+         std::string(attributes) + "/></defs><rect width='16' height='16' fill='url(#p)'/>";
+}
+
+/// A rect filled with linear gradient `#p`, which has \p attributes and takes the others from a
+/// template whose vector covers a quarter of the rect in user space and repeats.
+std::string RepeatingTemplateOf(std::string_view attributes) {
+  return "<defs><linearGradient id='t' gradientUnits='userSpaceOnUse' x2='4' "
+         "spreadMethod='repeat'><stop offset='0' stop-color='red'/><stop offset='1' "
+         "stop-color='blue'/></linearGradient><linearGradient id='p' href='#t' " +
+         std::string(attributes) + "/></defs><rect width='16' height='16' fill='url(#p)'/>";
+}
+
 /// A rect filled with radial gradient `#p`, which has \p attributes.
 std::string RadialOf(std::string_view attributes) {
   return "<defs><radialGradient id='p' " + std::string(attributes) +
@@ -446,6 +463,14 @@ std::vector<EditCase> EditCases() {
                  "patternContentUnits='objectBoundingBox'"),
        "patternContentUnits", nullptr,
        PatternOf("patternUnits='userSpaceOnUse' width='8' height='8'")},
+      {"pattern-remove-width-template", PatternTemplateOf("width='4'"), "width", nullptr,
+       PatternTemplateOf("")},
+      {"pattern-remove-units-template", PatternTemplateOf("patternUnits='objectBoundingBox'"),
+       "patternUnits", nullptr, PatternTemplateOf("")},
+      {"gradient-remove-units-template", RepeatingTemplateOf("gradientUnits='objectBoundingBox'"),
+       "gradientUnits", nullptr, RepeatingTemplateOf("")},
+      {"gradient-remove-spread-template", RepeatingTemplateOf("spreadMethod='pad'"), "spreadMethod",
+       nullptr, RepeatingTemplateOf("")},
       {"pattern-transform", PatternOf("patternUnits='userSpaceOnUse' width='4' height='4'"),
        "patternTransform", "rotate(45)",
        PatternOf("patternUnits='userSpaceOnUse' width='4' height='4' "
