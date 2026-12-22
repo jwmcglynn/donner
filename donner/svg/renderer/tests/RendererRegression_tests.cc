@@ -347,6 +347,19 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+TEST_F(RendererRegressionTests, MixBlendModePreservesTranslucentBackdropOutsideSource) {
+  // Multiplying red by red leaves red. The rest of the isolated layer is transparent, so
+  // each uncovered pixel must retain the backdrop's original alpha.
+  const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="#ff000080"/>
+      <rect width="16" height="64" fill="red" style="mix-blend-mode: multiply"/>)svg");
+  const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="#ff000080"/>
+      <rect width="16" height="64" fill="red"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "mix_blend_translucent_backdrop",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, RootBackgroundColorUsesCascadeAndPaintsBehindArtwork) {
   SVGDocument document = instantiateSubtree(R"svg(
       <style>svg { background-color: currentColor !important }</style>
