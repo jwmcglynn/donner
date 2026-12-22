@@ -133,6 +133,10 @@ std::optional<int32_t> MapAvarAxis(const Reader& avar, std::size_t& cursor, int3
   if (missingHeader) {
     return std::nullopt;
   }
+  if (*count == 0) {
+    cursor += 2;
+    return coordinate;
+  }
   if (AnyTrue(*count < 3, *count > 64,
               static_cast<std::size_t>(*count) * 4 > avar.size() - cursor - 2)) {
     return std::nullopt;
@@ -256,15 +260,13 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
 }
 
 double AxisScalar(double coordinate, double start, double peak, double end) {
-  if (peak == 0.0) {
+  // OpenType ignores an axis whose region is out of order or crosses zero.
+  const bool invalid = start > peak || peak > end || (start < 0.0 && end > 0.0);
+  if (AnyTrue(peak == 0.0, coordinate == peak, invalid)) {
     return 1.0;
   }
-  if (AnyTrue(start > peak, peak > end, coordinate<start, coordinate> end,
-              coordinate < 0.0 && peak > 0.0, coordinate > 0.0 && peak < 0.0)) {
+  if (AnyTrue(coordinate<start, coordinate> end)) {
     return 0.0;
-  }
-  if (coordinate == peak) {
-    return 1.0;
   }
   return coordinate < peak ? (coordinate - start) / (peak - start)
                            : (end - coordinate) / (end - peak);
@@ -428,6 +430,28 @@ struct ItemVariationStoreEntry {
   uint32_t regionListOffset = 0;
 };
 
+/// Whether \p index names a row of the store. Every other index, including the reserved
+/// 0xFFFF/0xFFFF, means that the item has no variation data. Returns nullopt for a malformed store.
+std::optional<bool> HasItemVariationRow(const Reader& table, std::size_t storeOffset,
+                                        DeltaSetIndex index) {
+  const auto dataCount = table.u16(storeOffset + 6);
+  if (!dataCount) {
+    return std::nullopt;
+  }
+  if (index.outer >= *dataCount) {
+    return false;
+  }
+  const auto dataOffset = table.u32(storeOffset + 8 + index.outer * 4);
+  if (!dataOffset) {
+    return std::nullopt;
+  }
+  if (*dataOffset == 0) {
+    return false;
+  }
+  const auto itemCount = table.u16(storeOffset + *dataOffset);
+  return itemCount ? std::optional(index.inner < *itemCount) : std::nullopt;
+}
+
 std::optional<ItemVariationStoreEntry> ResolveItemVariationStoreEntry(const Reader& hvar,
                                                                       std::size_t storeOffset,
                                                                       uint32_t outerIndex) {
@@ -522,6 +546,10 @@ std::optional<ItemVariationRow> ResolveItemVariationRow(const Reader& hvar, std:
 std::optional<double> ReadItemVariationDelta(const Reader& hvar, std::size_t storeOffset,
                                              DeltaSetIndex index,
                                              const VariationInstance& instance) {
+  const auto hasRow = HasItemVariationRow(hvar, storeOffset, index);
+  if (!hasRow || !*hasRow) {
+    return hasRow ? std::optional(0.0) : std::nullopt;
+  }
   const auto header = ReadItemVariationDataHeader(hvar, storeOffset, index);
   if (!header) {
     return std::nullopt;
@@ -665,7 +693,9 @@ struct PairAdvance {
   std::optional<DeltaSetIndex> variation;
 };
 
-std::optional<PairAdvance> ReadPairAdvance(const Reader& gpos, std::size_t subtable,
+/// Reads the first glyph's advance adjustment. Device offsets are relative to \p parentTable: the
+/// PairSet table in PairPosFormat1 and the subtable in PairPosFormat2.
+std::optional<PairAdvance> ReadPairAdvance(const Reader& gpos, std::size_t parentTable,
                                            std::size_t valueRecord, uint16_t valueFormat) {
   PairAdvance result;
   if (const auto xAdvance = ValueRecordFieldOffset(valueFormat, 0x0004)) {
@@ -681,7 +711,7 @@ std::optional<PairAdvance> ReadPairAdvance(const Reader& gpos, std::size_t subta
       return std::nullopt;
     }
     if (*deviceOffset != 0) {
-      const std::size_t device = subtable + *deviceOffset;
+      const std::size_t device = parentTable + *deviceOffset;
       const auto outer = gpos.u16(device);
       const auto inner = gpos.u16(device + 2);
       const auto format = gpos.u16(device + 4);
@@ -737,7 +767,7 @@ std::optional<PairAdvanceMatch> ReadPairPositionFormatOne(const Reader& gpos, st
       return std::nullopt;
     }
     if (*second == rightGlyph) {
-      return PairAdvanceMatch{ReadPairAdvance(gpos, subtable, record + 2, *valueFormat1)};
+      return PairAdvanceMatch{ReadPairAdvance(gpos, pairSet, record + 2, *valueFormat1)};
     }
   }
   return PairAdvanceMatch{};
@@ -785,6 +815,28 @@ struct GposKernLookups {
   std::vector<uint16_t> indices;
 };
 
+/// Reads a feature's distinct lookup indices in feature order.
+std::optional<std::vector<uint16_t>> ReadFeatureLookups(const Reader& gpos, std::size_t feature,
+                                                        std::size_t lookupCount) {
+  const auto count = gpos.u16(feature + 2);
+  if (!count || *count > kMaximumGposLookups) {
+    return std::nullopt;
+  }
+  std::vector<uint16_t> result;
+  std::vector<bool> seen(lookupCount, false);
+  for (std::size_t index = 0; index < *count; ++index) {
+    const auto lookup = gpos.u16(feature + 4 + index * 2);
+    if (!lookup || *lookup >= lookupCount) {
+      return std::nullopt;
+    }
+    if (!seen[*lookup]) {
+      seen[*lookup] = true;
+      result.push_back(*lookup);
+    }
+  }
+  return result;
+}
+
 std::optional<GposKernLookups> ReadGposKernLookups(const Reader& gpos) {
   const auto major = gpos.u16(0);
   const auto featureListOffset = gpos.u16(6);
@@ -800,9 +852,7 @@ std::optional<GposKernLookups> ReadGposKernLookups(const Reader& gpos) {
               lookupCount.value_or(kMaximumGposLookups + 1) > kMaximumGposLookups)) {
     return std::nullopt;
   }
-  GposKernLookups result{.lookupList = *lookupListOffset};
-  std::vector<bool> seen(*lookupCount, false);
-  bool foundKernFeature = false;
+  std::optional<std::vector<uint16_t>> kernLookups;
   for (std::size_t featureIndex = 0; featureIndex < *featureCount; ++featureIndex) {
     const std::size_t record = featureList + 2 + featureIndex * 6;
     const auto tag = gpos.u32(record);
@@ -813,28 +863,17 @@ std::optional<GposKernLookups> ReadGposKernLookups(const Reader& gpos) {
     if (*tag != kKernFeatureTag) {
       continue;
     }
-    if (foundKernFeature) {
+    auto lookups = ReadFeatureLookups(gpos, featureList + *featureOffset, *lookupCount);
+    // Fonts often repeat one feature for each script. Choosing between features that differ would
+    // need the run's script, so such a font keeps its default pair adjustments.
+    if (!lookups || (kernLookups && *kernLookups != *lookups)) {
       return std::nullopt;
     }
-    foundKernFeature = true;
-    const std::size_t feature = featureList + *featureOffset;
-    const auto featureLookupCount = gpos.u16(feature + 2);
-    if (AnyTrue(!featureLookupCount,
-                featureLookupCount.value_or(kMaximumGposLookups + 1) > kMaximumGposLookups)) {
-      return std::nullopt;
-    }
-    for (std::size_t index = 0; index < *featureLookupCount; ++index) {
-      const auto lookup = gpos.u16(feature + 4 + index * 2);
-      if (AnyTrue(!lookup, lookup.value_or(*lookupCount) >= *lookupCount)) {
-        return std::nullopt;
-      }
-      if (!seen[*lookup]) {
-        seen[*lookup] = true;
-        result.indices.push_back(*lookup);
-      }
-    }
+    kernLookups = std::move(lookups);
   }
-  return result;
+  return GposKernLookups{
+      .lookupList = *lookupListOffset,
+      .indices = kernLookups ? std::move(*kernLookups) : std::vector<uint16_t>()};
 }
 
 std::optional<PairAdvanceMatch> ReadPairPositionLookup(const Reader& gpos, std::size_t lookup,

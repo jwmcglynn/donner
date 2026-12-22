@@ -207,30 +207,43 @@ std::vector<uint8_t> FvarWeightTable() {
   return table;
 }
 
-std::vector<uint8_t> HvarWeightTable(bool longWords, bool formatOneMap) {
-  std::vector<uint8_t> table(20, 0);
-  WriteBE16(&table, 0, 1);                     // Major version.
-  WriteBE32(&table, 4, 20);                    // Item variation store offset.
-  AppendBE16(&table, 1);                       // Item variation store format.
-  AppendBE32(&table, 12);                      // Variation region list offset from the store.
-  AppendBE16(&table, 1);                       // Item variation data count.
-  AppendBE32(&table, 22);                      // Item variation data offset from the store.
-  AppendBE16(&table, 1);                       // Region axis count.
-  AppendBE16(&table, 1);                       // Region count.
-  AppendBE16(&table, 0);                       // Region start coordinate.
-  AppendBE16(&table, 0x4000);                  // Region peak coordinate.
-  AppendBE16(&table, 0x4000);                  // Region end coordinate.
-  AppendBE16(&table, 2);                       // Item count, one row for each glyph.
-  AppendBE16(&table, longWords ? 0x8001 : 1);  // One wide delta with optional LONG_WORDS.
-  AppendBE16(&table, 1);                       // Region index count.
-  AppendBE16(&table, 0);                       // Region index.
+struct VariationRegion {
+  uint16_t start = 0;
+  uint16_t peak = 0x4000;
+  uint16_t end = 0x4000;
+};
+
+/// Appends a one-axis store whose delta rows 0 and 1 hold 0 and 1000 for one region.
+void AppendWeightVariationStore(std::vector<uint8_t>* table, bool longWords,
+                                VariationRegion region) {
+  AppendBE16(table, 1);                       // Item variation store format.
+  AppendBE32(table, 12);                      // Variation region list offset from the store.
+  AppendBE16(table, 1);                       // Item variation data count.
+  AppendBE32(table, 22);                      // Item variation data offset from the store.
+  AppendBE16(table, 1);                       // Region axis count.
+  AppendBE16(table, 1);                       // Region count.
+  AppendBE16(table, region.start);            // Region start coordinate.
+  AppendBE16(table, region.peak);             // Region peak coordinate.
+  AppendBE16(table, region.end);              // Region end coordinate.
+  AppendBE16(table, 2);                       // Item count, one row for each glyph.
+  AppendBE16(table, longWords ? 0x8001 : 1);  // One wide delta with optional LONG_WORDS.
+  AppendBE16(table, 1);                       // Region index count.
+  AppendBE16(table, 0);                       // Region index.
   if (longWords) {
-    AppendBE32(&table, 0);
-    AppendBE32(&table, 1000);
+    AppendBE32(table, 0);
+    AppendBE32(table, 1000);
   } else {
-    AppendBE16(&table, 0);
-    AppendBE16(&table, 1000);
+    AppendBE16(table, 0);
+    AppendBE16(table, 1000);
   }
+}
+
+std::vector<uint8_t> HvarWeightTable(bool longWords, bool formatOneMap,
+                                     VariationRegion region = {}) {
+  std::vector<uint8_t> table(20, 0);
+  WriteBE16(&table, 0, 1);   // Major version.
+  WriteBE32(&table, 4, 20);  // Item variation store offset.
+  AppendWeightVariationStore(&table, longWords, region);
   if (formatOneMap) {
     WriteBE32(&table, 8, static_cast<uint32_t>(table.size()));
     table.push_back(1);  // DeltaSetIndexMap format 1.
@@ -239,6 +252,94 @@ std::vector<uint8_t> HvarWeightTable(bool longWords, bool formatOneMap) {
     table.push_back(0);
     table.push_back(1);
   }
+  return table;
+}
+
+/// HVAR whose advance map gives every glyph one packed (outer << 16 | inner) delta-set index.
+std::vector<uint8_t> HvarMappedTable(uint32_t index) {
+  std::vector<uint8_t> table = HvarWeightTable(/*longWords=*/false, /*formatOneMap=*/false);
+  WriteBE32(&table, 8, static_cast<uint32_t>(table.size()));
+  table.push_back(0);     // DeltaSetIndexMap format 0.
+  table.push_back(0x3f);  // Four-byte entries with sixteen inner-index bits.
+  AppendBE16(&table, 1);
+  AppendBE32(&table, index);
+  return table;
+}
+
+std::vector<uint8_t> AvarTable(const std::vector<std::pair<uint16_t, uint16_t>>& mappings) {
+  std::vector<uint8_t> table;
+  AppendBE16(&table, 1);  // Major version.
+  AppendBE16(&table, 0);  // Minor version.
+  AppendBE16(&table, 0);  // Reserved.
+  AppendBE16(&table, 1);  // Axis count.
+  AppendBE16(&table, static_cast<uint16_t>(mappings.size()));
+  for (const auto& [from, to] : mappings) {
+    AppendBE16(&table, from);
+    AppendBE16(&table, to);
+  }
+  return table;
+}
+
+std::vector<uint8_t> GdefVariationStoreTable() {
+  std::vector<uint8_t> table(18, 0);
+  WriteBE16(&table, 0, 1);    // Major version.
+  WriteBE16(&table, 2, 3);    // Minor version, the first with a variation store.
+  WriteBE32(&table, 14, 18);  // Item variation store offset.
+  AppendWeightVariationStore(&table, /*longWords=*/false, {});
+  return table;
+}
+
+/// GPOS with one PairPosFormat1 pair, glyph 1 before glyph 1, adjusted by -50 units.
+///
+/// The VariationIndex offset is relative to the PairSet table, as OpenType requires. Each entry of
+/// \p kernLookups adds a `kern` feature that lists that many copies of lookup 0.
+std::vector<uint8_t> GposFormatOneTable(uint16_t outer, uint16_t inner,
+                                        const std::vector<uint16_t>& kernLookups) {
+  const auto featureCount = static_cast<uint16_t>(kernLookups.size());
+  std::vector<uint8_t> features;
+  std::vector<uint8_t> featureList;
+  AppendBE16(&featureList, featureCount);
+  for (const uint16_t lookups : kernLookups) {
+    AppendBE32(&featureList, 0x6b65726eu);  // `kern`.
+    AppendBE16(&featureList, static_cast<uint16_t>(2 + featureCount * 6 + features.size()));
+    AppendBE16(&features, 0);        // Feature parameters.
+    AppendBE16(&features, lookups);  // Feature lookup count.
+    for (uint16_t lookup = 0; lookup < lookups; ++lookup) {
+      AppendBE16(&features, 0);  // Lookup index.
+    }
+  }
+  featureList.insert(featureList.end(), features.begin(), features.end());
+
+  std::vector<uint8_t> table;
+  AppendBE16(&table, 1);                                               // Major version.
+  AppendBE16(&table, 0);                                               // Minor version.
+  AppendBE16(&table, 10);                                              // Script list offset.
+  AppendBE16(&table, 12);                                              // Feature list offset.
+  AppendBE16(&table, static_cast<uint16_t>(12 + featureList.size()));  // Lookup list offset.
+  AppendBE16(&table, 0);                                               // Script count.
+  table.insert(table.end(), featureList.begin(), featureList.end());
+  AppendBE16(&table, 1);       // Lookup count.
+  AppendBE16(&table, 4);       // Lookup offset from the lookup list.
+  AppendBE16(&table, 2);       // Pair adjustment lookup.
+  AppendBE16(&table, 0);       // Lookup flags.
+  AppendBE16(&table, 1);       // Subtable count.
+  AppendBE16(&table, 8);       // Subtable offset from the lookup.
+  AppendBE16(&table, 1);       // PairPosFormat1.
+  AppendBE16(&table, 26);      // Coverage offset from the subtable.
+  AppendBE16(&table, 0x0044);  // First value: advance and its device offset.
+  AppendBE16(&table, 0);       // Second value: empty.
+  AppendBE16(&table, 1);       // Pair set count.
+  AppendBE16(&table, 12);      // Pair set offset from the subtable.
+  AppendBE16(&table, 1);       // Pair count.
+  AppendBE16(&table, 1);       // Second glyph.
+  AppendBE16(&table, static_cast<uint16_t>(-50));
+  AppendBE16(&table, 8);       // VariationIndex offset from the pair set.
+  AppendBE16(&table, outer);   // Outer delta-set index.
+  AppendBE16(&table, inner);   // Inner delta-set index.
+  AppendBE16(&table, 0x8000);  // VariationIndex format.
+  AppendBE16(&table, 1);       // Coverage format 1.
+  AppendBE16(&table, 1);       // Covered glyph count.
+  AppendBE16(&table, 1);       // Covered glyph.
   return table;
 }
 
@@ -296,9 +397,9 @@ std::vector<uint8_t> CmapTable(
   return table;
 }
 
-std::vector<uint8_t> MakeVariableMetricTestFont(bool longWords, bool formatOneMap) {
-  return MakeSfnt({
-      {"HVAR", HvarWeightTable(longWords, formatOneMap)},
+/// A two-glyph face with a `wght` axis and the given variation tables.
+std::vector<uint8_t> MakeWeightAxisTestFont(std::vector<TableSpec> variationTables) {
+  std::vector<TableSpec> tables = {
       {"cmap", CmapTable({{'A', 'A', 1}})},
       {"fvar", FvarWeightTable()},
       {"glyf", QuadGlyphData()},
@@ -307,7 +408,13 @@ std::vector<uint8_t> MakeVariableMetricTestFont(bool longWords, bool formatOneMa
       {"hmtx", HmtxTable({400, 500})},
       {"loca", LocaTable()},
       {"maxp", MaxpTable(2)},
-  });
+  };
+  for (TableSpec& table : variationTables) {
+    tables.push_back(std::move(table));
+  }
+  std::sort(tables.begin(), tables.end(),
+            [](const TableSpec& a, const TableSpec& b) { return a.tag < b.tag; });
+  return MakeSfnt(tables);
 }
 
 /// Format-0 kern table with (left glyph, right glyph, value) pairs sorted by key.
@@ -1425,7 +1532,8 @@ TEST_F(TextBackendSimpleTest, HvarSupportsFormatOneMapsAndLongWordDeltas) {
                                                         {"format one", false, true},
                                                         {"long words", true, false}}) {
     SCOPED_TRACE(label);
-    const FontHandle font = loadFont(MakeVariableMetricTestFont(longWords, formatOneMap));
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"HVAR", HvarWeightTable(longWords, formatOneMap)}}));
     ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
     EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
                 testing::Optional(DoubleNear(kExpectedDelta, 1e-9)));
@@ -1442,6 +1550,71 @@ TEST_F(TextBackendSimpleTest, ExcessiveCoordinatesClampToTheDeclaredAxisRange) {
   const auto expected = VariableHorizontalAdvanceDelta(fontManager_, font, 53, maximum);
   ASSERT_THAT(expected, testing::Optional(Not(DoubleEq(0.0))));
   EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 53, excessive), Eq(expected));
+}
+
+// OpenType gives an item without variation data the index 0xFFFF/0xFFFF. HarfBuzz and FreeType
+// read every other index outside the store as a zero delta too.
+TEST_F(TextBackendSimpleTest, HvarIndexOutsideTheStoreMeansNoVariation) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  for (const uint32_t index : {0xffffffffu, 0x00000002u, 0x00010000u}) {
+    SCOPED_TRACE(index);
+    const FontHandle font = loadFont(MakeWeightAxisTestFont({{"HVAR", HvarMappedTable(index)}}));
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
+                testing::Optional(DoubleEq(0.0)));
+  }
+}
+
+// OpenType ignores an axis whose region coordinates are out of order or cross zero.
+TEST_F(TextBackendSimpleTest, InvalidVariationRegionAxisIsIgnored) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  for (const auto& [label, region] : std::vector<std::pair<const char*, VariationRegion>>{
+           {"crosses zero", {.start = 0xc000, .peak = 0x4000, .end = 0x4000}},
+           {"start after peak", {.start = 0x4000, .peak = 0x2000, .end = 0x4000}},
+           {"peak after end", {.start = 0, .peak = 0x4000, .end = 0x1000}}}) {
+    SCOPED_TRACE(label);
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"HVAR", HvarWeightTable(false, false, region)}}));
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight),
+                testing::Optional(DoubleEq(1000.0)));
+  }
+}
+
+TEST_F(TextBackendSimpleTest, FormatOnePairVariationIsRelativeToThePairSet) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto adjustment = [&](uint16_t outer, uint16_t inner,
+                              const std::vector<uint16_t>& kernLookups) {
+    const FontHandle font =
+        loadFont(MakeWeightAxisTestFont({{"GDEF", GdefVariationStoreTable()},
+                                         {"GPOS", GposFormatOneTable(outer, inner, kernLookups)}}));
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+    return VariablePairAdvanceAdjustmentForCoherentGlyphs(fontManager_, font, 1, 1, weight);
+  };
+  constexpr double kVaried = -50.0 + 599.9755859375;
+  EXPECT_THAT(adjustment(0, 1, {1}), testing::Optional(DoubleNear(kVaried, 1e-9)));
+  EXPECT_THAT(adjustment(0xffff, 0xffff, {1}), testing::Optional(DoubleEq(-50.0)));
+  // Fonts often repeat one kern feature for each script. Features that list different lookups
+  // need script selection, which the basic tier does not do.
+  EXPECT_THAT(adjustment(0, 1, {1, 1}), testing::Optional(DoubleNear(kVaried, 1e-9)));
+  EXPECT_THAT(adjustment(0, 1, {1, 0}), Eq(std::nullopt));
+}
+
+TEST_F(TextBackendSimpleTest, AvarAxisWithoutMappingsIsUnchanged) {
+  FontVariationSettings weight;
+  ASSERT_THAT(weight.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto delta = [&](const std::vector<std::pair<uint16_t, uint16_t>>& mappings) {
+    const FontHandle font = loadFont(MakeWeightAxisTestFont(
+        {{"HVAR", HvarWeightTable(false, false)}, {"avar", AvarTable(mappings)}}));
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+    return VariableHorizontalAdvanceDelta(fontManager_, font, 1, weight);
+  };
+  EXPECT_THAT(delta({}), testing::Optional(DoubleNear(599.9755859375, 1e-9)));
+  EXPECT_THAT(delta({{0xc000, 0xc000}, {0, 0}, {0x4000, 0x4000}}),
+              testing::Optional(DoubleNear(599.9755859375, 1e-9)));
 }
 
 TEST_F(TextBackendSimpleTest, CompositeGlyphFallsBackAsOneCoherentInstance) {
