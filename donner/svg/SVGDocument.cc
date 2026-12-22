@@ -1328,6 +1328,25 @@ std::optional<components::TypedAttributeEdit> InvokeTypedAttributeReapplier(
   return std::nullopt;
 }
 
+/// Gives a `<pattern>` tile length edited while an animation overrides it the precedence of an
+/// attribute, below author rules. The attribute parser stores it through the typed setter, whose
+/// override precedence is meant for values set from C++.
+void DemoteEditedPatternLength(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
+  const auto* animated = handle.try_get<components::AnimatedValuesComponent>();
+  auto* pattern = handle.try_get<components::PatternComponent>();
+  if (!pattern || !animated || !animated->overrides.contains(name.toString())) {
+    return;
+  }
+  using Properties = components::SizedElementProperties;
+  for (const auto field :
+       {&Properties::x, &Properties::y, &Properties::width, &Properties::height}) {
+    auto& property = pattern->sizeProperties.*field;
+    if (property.name == std::string_view(name.name)) {
+      property.specificity = css::Specificity();
+    }
+  }
+}
+
 /**
  * Re-derives the typed state of an element's attribute after it was set or removed, with the same
  * per-element-type attribute parser that built the document, so that the element's type-specific
@@ -1365,6 +1384,7 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
   if (!edit->typed) {
     return std::nullopt;
   }
+  DemoteEditedPatternLength(element.entityHandle(), name);
   if (filterFamily) {
     DropComputedFilterGraph(registry, element);
   }
