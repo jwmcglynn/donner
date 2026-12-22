@@ -12,6 +12,14 @@
 
 namespace donner::xml {
 
+/// Source offsets of an opening tag or XML declaration.
+struct XMLOpeningTagLocation {
+  std::size_t start = 0;       ///< Offset of `<`.
+  std::size_t closeStart = 0;  ///< Offset of the closing `>`, `/>` or `?>`.
+  std::size_t end = 0;         ///< Offset after the closing `>`.
+  bool selfClosing = false;    ///< Whether the tag ends in `/>`.
+};
+
 /**
  * Parses an XML document from UTF-8 or UTF-16 bytes.
  *
@@ -193,6 +201,44 @@ public:
   static std::optional<SourceRange> GetAttributeLocation(std::string_view str,
                                                          FileOffset elementStartOffset,
                                                          const XMLQualifiedNameRef& attributeName);
+
+  /**
+   * Find where the tag that starts at an offset ends, ignoring any `>` in a quoted value. The rest
+   * of the tag may be malformed.
+   *
+   * @param source XML source text.
+   * @param tagStart Offset of the `<` of the tag.
+   * @return Offset after the closing `>`, or std::nullopt if there is no `<` at \p tagStart, a
+   *   quote is not closed, or another `<` comes first.
+   */
+  static std::optional<std::size_t> FindOpeningTagEnd(std::string_view source,
+                                                      std::size_t tagStart);
+
+  /**
+   * Locate the opening tag or XML declaration of a node. The attributes may be malformed.
+   *
+   * @param source XML source text.
+   * @param tagStart Offset of the `<` of the tag.
+   * @param tagName Expected name of the tag. Not used for an XML declaration.
+   * @param type Type of the node, which is either an element or an XML declaration.
+   * @return Location of the tag, or std::nullopt if the text at \p tagStart is not such a tag.
+   */
+  static std::optional<XMLOpeningTagLocation> GetOpeningTagLocation(
+      std::string_view source, std::size_t tagStart, const XMLQualifiedNameRef& tagName,
+      XMLNode::Type type);
+
+  /**
+   * Locate the value of an attribute whose source range is known.
+   *
+   * @param source XML source text.
+   * @param attributeRange Range of the attribute, such as `fill="red"`.
+   * @param attributeName Expected name of the attribute.
+   * @return Location of the attribute and its value, or std::nullopt if the range is not exactly
+   *   one quoted attribute with this name.
+   */
+  static std::optional<XMLAttributeSourceLocation> GetAttributeValueLocation(
+      std::string_view source, const SourceRange& attributeRange,
+      const XMLQualifiedNameRef& attributeName);
 
   /**
    * Check that a string is exactly one complete opening tag, such as `<rect fill="red"/>`, or one

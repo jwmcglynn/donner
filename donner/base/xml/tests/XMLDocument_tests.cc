@@ -4616,6 +4616,30 @@ TEST_F(XMLDocumentTests, ContentEditsAfterOpeningTagIsSplitFail) {
   EXPECT_THAT(text.value(), Optional(Eq("hi")));
 }
 
+TEST_F(XMLDocumentTests, EditsAfterTagBecomesProcessingInstructionFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><r x="1"/></svg>)");
+  XMLNode element = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().find("r x"), 0, "?");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><?r x="1"/></svg>)");
+
+  EXPECT_FALSE(doc.setAttribute(element, "x", "2").applied);
+  EXPECT_FALSE(doc.insertNode(element, XMLNode::CreateElementNode(doc, "a")).applied);
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenIgnoresComment) {
+  XMLDocument doc = ParseDocument("<svg><g><!-- </g> --></g></svg>");
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><g><!-- </g> --></h></svg>");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
 TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenKeepsNestedElement) {
   XMLDocument doc = ParseDocument(R"(<svg><g><g id="i"></g></g></svg>)");
   XMLNode outer = doc.root().firstChild()->firstChild().value();
