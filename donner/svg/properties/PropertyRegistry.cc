@@ -2360,9 +2360,12 @@ std::optional<double> ParseVariationValue(const css::ComponentValue& component) 
   }
   if (css::parser::IsMathFunction(component)) {
     auto parsed = css::parser::ParseMathNumber(component);
-    if (!parsed.hasError() && parsed.result().isConstant() &&
-        std::isfinite(parsed.result().constantValue)) {
-      return parsed.result().constantValue;
+    if (!parsed.hasError() && parsed.result().isConstant()) {
+      const double value = parsed.result().constantValue;
+      // CSS Values 4 turns a top-level NaN into zero and clamps an infinity to the largest
+      // supported number. The font's axis range clamps it again.
+      constexpr double kLargest = std::numeric_limits<float>::max();
+      return std::isnan(value) ? 0.0 : std::clamp(value, -kLargest, kLargest);
     }
   }
   return std::nullopt;

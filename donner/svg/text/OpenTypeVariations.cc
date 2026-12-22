@@ -193,10 +193,13 @@ void FinalizeNormalizedCoordinates(VariationInstance& instance) {
   }
 }
 
+/// The requested coordinate clamped to the axis range, or the default when none was requested.
 std::optional<int32_t> RequestedFixedCoordinate(const FontVariationSettings& settings, uint32_t tag,
-                                                int32_t defaultValue) {
+                                                int32_t minimum, int32_t defaultValue,
+                                                int32_t maximum) {
   const auto requested = settings.value(tag);
-  return requested ? ToFixed16(*requested) : std::optional(defaultValue);
+  return requested ? ToFixed16(std::clamp(*requested, minimum / 65536.0, maximum / 65536.0))
+                   : std::optional(defaultValue);
 }
 
 std::optional<VariationInstance> ReadVariationInstance(const FontManager& manager, FontHandle font,
@@ -235,7 +238,8 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
     if (AnyTrue(*minimum > *defaultValue, *defaultValue > *maximum)) {
       return std::nullopt;
     }
-    const auto requested = RequestedFixedCoordinate(settings, *tag, *defaultValue);
+    const auto requested =
+        RequestedFixedCoordinate(settings, *tag, *minimum, *defaultValue, *maximum);
     if (!requested) {
       return std::nullopt;
     }
@@ -1798,8 +1802,8 @@ std::optional<double> CoherentVariablePairAdvanceAdjustment(const FontManager& m
                                                             FontHandle font, int leftGlyph,
                                                             int rightGlyph,
                                                             const FontVariationSettings& settings) {
-  const auto adjustment = VariablePairAdvanceAdjustmentForCoherentGlyphs(
-      manager, font, leftGlyph, rightGlyph, settings);
+  const auto adjustment = VariablePairAdvanceAdjustmentForCoherentGlyphs(manager, font, leftGlyph,
+                                                                         rightGlyph, settings);
   if (!adjustment) {
     return std::nullopt;
   }

@@ -1432,6 +1432,18 @@ TEST_F(TextBackendSimpleTest, HvarSupportsFormatOneMapsAndLongWordDeltas) {
   }
 }
 
+TEST_F(TextBackendSimpleTest, ExcessiveCoordinatesClampToTheDeclaredAxisRange) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings maximum;
+  FontVariationSettings excessive;
+  ASSERT_THAT(maximum.set(0x77647468u, 151.0), testing::IsTrue());
+  ASSERT_THAT(excessive.set(0x77647468u, 1e30), testing::IsTrue());
+  const auto expected = VariableHorizontalAdvanceDelta(fontManager_, font, 53, maximum);
+  ASSERT_THAT(expected, testing::Optional(Not(DoubleEq(0.0))));
+  EXPECT_THAT(VariableHorizontalAdvanceDelta(fontManager_, font, 53, excessive), Eq(expected));
+}
+
 TEST_F(TextBackendSimpleTest, CompositeGlyphFallsBackAsOneCoherentInstance) {
   const FontHandle font = loadFont(LoadVariableFontFixture());
   ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());

@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -1086,9 +1087,21 @@ TEST(PropertyRegistry, FontVariationSettingsAllowNoWhitespaceAfterTheTag) {
   EXPECT_THAT(registry.fontVariationSettings.get()->value(0x736c6e74u), Optional(-10.0));
 }
 
+TEST(PropertyRegistry, FontVariationSettingsCensorNonFiniteMath) {
+  PropertyRegistry registry;
+  registry.parseStyle(
+      "font-variation-settings: 'wght' calc(infinity), 'wdth' calc(-infinity), 'slnt' calc(NaN)");
+  ASSERT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsTrue());
+  const FontVariationSettings settings = *registry.fontVariationSettings.get();
+  constexpr double kLargest = std::numeric_limits<float>::max();
+  EXPECT_THAT(settings.value(0x77676874u), Optional(kLargest));
+  EXPECT_THAT(settings.value(0x77647468u), Optional(-kLargest));
+  EXPECT_THAT(settings.value(0x736c6e74u), Optional(0.0));
+}
+
 TEST(PropertyRegistry, FontVariationSettingsRejectMalformedOrExcessiveLists) {
-  for (const std::string_view value : {"'abc' 1", "'abcde' 1", "'wght'", "'wght' nope", "'wght' 1 'wdth' 2",
-                                       "'wght' 1,"}) {
+  for (const std::string_view value :
+       {"'abc' 1", "'abcde' 1", "'wght'", "'wght' nope", "'wght' 1 'wdth' 2", "'wght' 1,"}) {
     PropertyRegistry registry;
     registry.parseStyle("font-variation-settings: " + std::string(value));
     EXPECT_THAT(registry.fontVariationSettings.isSpecified(), testing::IsFalse()) << value;
