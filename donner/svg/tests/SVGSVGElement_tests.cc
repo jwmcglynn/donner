@@ -531,7 +531,8 @@ TEST(SVGSVGElementTests, RootComputedGeometry) {
 }
 
 /// The outermost `svg` ignores a CSS `width` or `height` that document sizing ignores, such as a
-/// number without a unit. A nested `svg` keeps its own rules.
+/// number without a unit. Layout of a nested `svg` currently accepts one, and its computed size
+/// matches that.
 TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   SVGDocument document = parseSvg(R"(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" x="1"
