@@ -4599,6 +4599,14 @@ TEST_F(CompositorGoldenTest, UploadedTilesApplyDeferredRootOpacityForTranslucent
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Matches a pointer to a layer drawn from its cached raster that composes with \p opacity.
+testing::Matcher<const CompositorLayer*> IsCachedRasterLayerWithOpacity(double opacity) {
+  return testing::Pointee(testing::AllOf(
+      testing::Property("isImmediate", &CompositorLayer::isImmediate, false),
+      testing::Property("hasRenderablePayload", &CompositorLayer::hasRenderablePayload, true),
+      testing::Property("opacity", &CompositorLayer::opacity, testing::DoubleEq(opacity))));
+}
+
 TEST_F(CompositorGoldenTest, RootOpacityWithClippedChildOnCachedRootLayer) {
   SVGDocument document = parseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" style="opacity: 0.5">
@@ -4623,14 +4631,11 @@ TEST_F(CompositorGoldenTest, RootOpacityWithClippedChildOnCachedRootLayer) {
 
   const CompositorLayer* rootLayer =
       compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
-  ASSERT_NE(rootLayer, nullptr);
-  EXPECT_FALSE(rootLayer->isImmediate());
-  EXPECT_TRUE(rootLayer->hasRenderablePayload());
-  EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+  EXPECT_THAT(rootLayer, IsCachedRasterLayerWithOpacity(0.5));
   EXPECT_EQ(compositor.layerCount(), 1u);
 
-  EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
-  EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+  EXPECT_THAT(getPixel(reference, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
+  EXPECT_THAT(getPixel(composited, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
   editor::tests::CompareBitmapToBitmap(composited, reference,
                                        "compositor_root_opacity_clipped_child",
                                        editor::tests::PixelmatchIdentityParams());
@@ -4670,19 +4675,16 @@ TEST_F(CompositorGoldenTest, RootOpacityWithMaskedChildOnCachedRootLayer) {
     const CompositorLayer* rootLayer =
         compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
     if (scope == MandatoryHintScope::All) {
-      ASSERT_NE(rootLayer, nullptr);
-      EXPECT_FALSE(rootLayer->isImmediate());
-      EXPECT_TRUE(rootLayer->hasRenderablePayload());
-      EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+      EXPECT_THAT(rootLayer, IsCachedRasterLayerWithOpacity(0.5));
       EXPECT_EQ(compositor.layerCount(), 1u);
     } else {
-      EXPECT_EQ(rootLayer, nullptr);
+      EXPECT_THAT(rootLayer, testing::IsNull());
       EXPECT_EQ(compositor.layerCount(), 0u);
     }
 
     const std::string suffix = scope == MandatoryHintScope::All ? "all" : "filter_only";
-    EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
-    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(reference, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(composited, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          "compositor_root_opacity_masked_child_" + suffix,
                                          editor::tests::PixelmatchIdentityParams());
@@ -4726,19 +4728,16 @@ TEST_F(CompositorGoldenTest, RootOpacityWithFilteredChildOnCachedRootLayer) {
     const CompositorLayer* rootLayer =
         compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
     if (scope == MandatoryHintScope::All) {
-      ASSERT_NE(rootLayer, nullptr);
-      EXPECT_FALSE(rootLayer->isImmediate());
-      EXPECT_TRUE(rootLayer->hasRenderablePayload());
-      EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+      EXPECT_THAT(rootLayer, IsCachedRasterLayerWithOpacity(0.5));
       EXPECT_EQ(compositor.layerCount(), 1u);
     } else {
-      EXPECT_EQ(rootLayer, nullptr);
+      EXPECT_THAT(rootLayer, testing::IsNull());
       EXPECT_EQ(compositor.layerCount(), 0u);
     }
 
     const std::string suffix = scope == MandatoryHintScope::All ? "all" : "filter_only";
-    EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
-    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(reference, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(composited, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          "compositor_root_opacity_filtered_child_" + suffix,
                                          editor::tests::PixelmatchIdentityParams());
@@ -4786,10 +4785,7 @@ TEST_F(CompositorGoldenTest, RootOpacityAndBackgroundColorWithEffectChildrenOnCa
 
     const CompositorLayer* rootLayer =
         compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
-    ASSERT_NE(rootLayer, nullptr);
-    EXPECT_FALSE(rootLayer->isImmediate());
-    EXPECT_TRUE(rootLayer->hasRenderablePayload());
-    EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+    EXPECT_THAT(rootLayer, IsCachedRasterLayerWithOpacity(0.5));
     EXPECT_EQ(compositor.layerCount(), 1u);
 
     RendererDriver referenceDriver(renderer_);
@@ -4803,8 +4799,8 @@ TEST_F(CompositorGoldenTest, RootOpacityAndBackgroundColorWithEffectChildrenOnCa
     referenceDriver.draw(explicitBgDoc);
     const RendererBitmap explicitBgRender = renderer_.takeSnapshot();
 
-    EXPECT_EQ(getPixel(composited, 2, 2), (Pixel{0, 0, 255, 128}));
-    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(composited, 2, 2), testing::Eq(Pixel{0, 0, 255, 128}));
+    EXPECT_THAT(getPixel(composited, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
     editor::tests::CompareBitmapToBitmap(
         composited, fullRender,
         std::string("compositor_root_opacity_bg_effect_full_") + testCase.name,
@@ -4851,20 +4847,17 @@ TEST_F(CompositorGoldenTest, GroupOpacityWithEffectChildrenDoesNotDoubleComposit
     const RendererBitmap composited = renderer_.takeSnapshot();
 
     const auto group = document.querySelector("#translucent");
-    ASSERT_TRUE(group.has_value());
+    ASSERT_THAT(group.has_value(), testing::IsTrue());
     const CompositorLayer* groupLayer =
         compositor.findLayerForTest(group->unsafeEntityHandle().entity());
-    ASSERT_NE(groupLayer, nullptr);
-    EXPECT_FALSE(groupLayer->isImmediate());
-    EXPECT_TRUE(groupLayer->hasRenderablePayload());
-    EXPECT_DOUBLE_EQ(groupLayer->opacity(), 0.5);
+    EXPECT_THAT(groupLayer, IsCachedRasterLayerWithOpacity(0.5));
     EXPECT_EQ(compositor.layerCount(), 1u);
 
     RendererDriver referenceDriver(renderer_);
     referenceDriver.draw(document);
     const RendererBitmap reference = renderer_.takeSnapshot();
 
-    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_THAT(getPixel(composited, 50, 50), testing::Eq(Pixel{255, 0, 0, 128}));
     editor::tests::CompareBitmapToBitmap(
         composited, reference, std::string("compositor_group_opacity_effect_") + testCase.name,
         editor::tests::PixelmatchIdentityParams());

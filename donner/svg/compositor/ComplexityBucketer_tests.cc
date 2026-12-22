@@ -1,5 +1,6 @@
 #include "donner/svg/compositor/ComplexityBucketer.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -588,10 +589,14 @@ TEST_F(ComplexityBucketerTest, RootWithCompositingContextProducesNoChildBuckets)
   registry_.get<RenderingInstanceComponent>(root).isolatedLayer = true;
   reconcileInDrawOrder(bucketer);
 
-  EXPECT_EQ(bucketer.stats().candidatesConsidered, 0u);
-  EXPECT_EQ(bucketer.stats().bucketsPublished, 0u);
-  EXPECT_EQ(bucketer.stats().bucketsDropped, 2u);
-  EXPECT_EQ(bucketer.stats().bucketsActive, 0u);
+  EXPECT_THAT(
+      bucketer.stats(),
+      testing::AllOf(
+          testing::Field("candidatesConsidered", &ComplexityBucketerStats::candidatesConsidered,
+                         0u),
+          testing::Field("bucketsPublished", &ComplexityBucketerStats::bucketsPublished, 0u),
+          testing::Field("bucketsDropped", &ComplexityBucketerStats::bucketsDropped, 2u),
+          testing::Field("bucketsActive", &ComplexityBucketerStats::bucketsActive, 0u)));
   EXPECT_EQ(countHints(filteredChild, HintSource::ComplexityBucket), 0u);
   EXPECT_EQ(countHints(maskedChild, HintSource::ComplexityBucket), 0u);
 }

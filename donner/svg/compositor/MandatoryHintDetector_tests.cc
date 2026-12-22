@@ -441,8 +441,10 @@ TEST(MandatoryHintDetectorTest, AllScopeSkipsQualifyingDescendantsUnderIsolatedA
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(clippedChild));
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(maskedChild));
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filteredChild));
-  EXPECT_EQ(detector.stats().hintsPublished, 1u);
-  EXPECT_EQ(detector.stats().hintsActive, 1u);
+  EXPECT_THAT(detector.stats(),
+              testing::AllOf(
+                  testing::Field("hintsPublished", &MandatoryHintDetectorStats::hintsPublished, 1u),
+                  testing::Field("hintsActive", &MandatoryHintDetectorStats::hintsActive, 1u)));
 }
 
 }  // namespace donner::svg::compositor
