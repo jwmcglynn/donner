@@ -5,7 +5,7 @@ access with complete rendering support including text, filters, and animation.""
 
 module(
     name = "donner",
-    version = "0.8.0",
+    version = "0.8.1",
 )
 
 # Donner build-time feature configuration.

@@ -16,7 +16,7 @@ For the current v0.8 source tree, put this in your `MODULE.bazel`:
 ```py
 module(name = "my_svg_app")
 
-bazel_dep(name = "donner", version = "0.8.0")
+bazel_dep(name = "donner", version = "0.8.1")
 # On macOS, register the Apple toolchain before rules_cc selects a host toolchain.
 bazel_dep(name = "apple_support", version = "2.10.1")
 bazel_dep(name = "rules_cc", version = "0.2.26")
