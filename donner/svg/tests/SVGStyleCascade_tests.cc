@@ -1,7 +1,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -11,6 +10,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -28,8 +28,8 @@ namespace {
 using css::Color;
 using css::RGBA;
 
-/// Renders \p source, parsed as a whole file, and returns its top left pixel as RGBA.
-std::array<std::uint8_t, 4> RenderTopLeftPixel(std::string_view source) {
+/// Renders \p source, parsed as a whole file. The bitmap is empty if it does not parse.
+RendererBitmap RenderFile(std::string_view source) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(source, warnings);
   EXPECT_FALSE(parsed.hasError());
@@ -39,12 +39,19 @@ std::array<std::uint8_t, 4> RenderTopLeftPixel(std::string_view source) {
   SVGDocument document = std::move(parsed.result());
   Renderer renderer;
   renderer.draw(document);
-  const RendererBitmap bitmap = renderer.takeSnapshot();
-  EXPECT_FALSE(bitmap.empty());
-  if (bitmap.empty()) {
-    return {};
+  return renderer.takeSnapshot();
+}
+
+/// The bitmap a 16x16 file renders to when one opaque \p color covers it.
+RendererBitmap SolidBitmap(RGBA color) {
+  RendererBitmap bitmap;
+  bitmap.dimensions = Vector2i(16, 16);
+  bitmap.rowBytes = 16 * 4;
+  bitmap.alphaType = AlphaType::Unpremultiplied;
+  for (int i = 0; i < 16 * 16; ++i) {
+    bitmap.pixels.insert(bitmap.pixels.end(), {color.r, color.g, color.b, color.a});
   }
-  return {bitmap.pixels[0], bitmap.pixels[1], bitmap.pixels[2], bitmap.pixels[3]};
+  return bitmap;
 }
 
 /// A 16x16 file with \p stylesheet and one rect that covers it. The file also has the kinds of
@@ -57,20 +64,25 @@ std::string RectFile(std::string_view stylesheet) {
          "<rect id=\"r\" class=\"c\" width=\"16\" height=\"16\"/></svg><!-- after -->";
 }
 
-constexpr std::array<std::uint8_t, 4> kRedPixel{255, 0, 0, 255};
-constexpr std::array<std::uint8_t, 4> kBlackPixel{0, 0, 0, 255};
+const RGBA kRed(255, 0, 0, 255);
+const RGBA kBlack(0, 0, 0, 255);
 
 TEST(SVGStyleCascadeTests, DefinedPseudoClassRenders) {
-  EXPECT_THAT(RenderTopLeftPixel(RectFile(":defined { fill: red }")), testing::Eq(kRedPixel));
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(":defined { fill: red }")),
+                                       SolidBitmap(kRed), "defined",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(SVGStyleCascadeTests, DefinedPseudoClassInsideIsRenders) {
-  EXPECT_THAT(RenderTopLeftPixel(RectFile(":is(:defined) { fill: red }")), testing::Eq(kRedPixel));
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(":is(:defined) { fill: red }")),
+                                       SolidBitmap(kRed), "is_defined",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(SVGStyleCascadeTests, NotDefinedPseudoClassRenders) {
-  EXPECT_THAT(RenderTopLeftPixel(RectFile("*:not(:defined) { stroke-width: 2 }")),
-              testing::Eq(kBlackPixel));
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile("*:not(:defined) { stroke-width: 2 }")),
+                                       SolidBitmap(kBlack), "not_defined",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
@@ -81,7 +93,9 @@ TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
       EncodeBase64Data(
           std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size())) +
       "\"/></svg>";
-  EXPECT_THAT(RenderTopLeftPixel(outer), testing::Eq(kRedPixel));
+  editor::tests::CompareBitmapToBitmap(RenderFile(outer), SolidBitmap(kRed),
+                                       "defined_in_embedded_image",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
@@ -162,6 +176,7 @@ TEST(SVGStyleCascadeTests, SelectorFormsRenderWithNodesThatAreNotElements) {
       "S > S",     ":not(:is(S))",
       ":is(S, *)", ":nth-child(n of S)",
   };
+  int index = 0;
   for (const std::string_view selector : kSelectors) {
     std::string stylesheet;
     for (const std::string_view form : kForms) {
@@ -176,7 +191,9 @@ TEST(SVGStyleCascadeTests, SelectorFormsRenderWithNodesThatAreNotElements) {
       stylesheet += rule + " { stroke-width: 2 }\n";
     }
     SCOPED_TRACE(selector);
-    EXPECT_THAT(RenderTopLeftPixel(RectFile(stylesheet)), testing::Eq(kBlackPixel));
+    editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(stylesheet)), SolidBitmap(kBlack),
+                                         "selector_form_" + std::to_string(index++),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
