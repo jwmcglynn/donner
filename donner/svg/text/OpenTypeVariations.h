@@ -1,0 +1,65 @@
+#pragma once
+/// @file
+
+#include <optional>
+
+#include "donner/base/Path.h"
+#include "donner/svg/core/FontVariationSettings.h"
+#include "donner/svg/resources/FontManager.h"
+
+namespace donner::svg {
+
+/// Decode a bounded TrueType `gvar` outline at the requested variation coordinates.
+///
+/// Returns nullopt when the face is not a supported variable TrueType face or any required table
+/// is malformed. An empty Path is a successfully decoded empty glyph.
+std::optional<Path> DecodeVariableTrueTypeOutline(const FontManager& manager, FontHandle font,
+                                                  int glyphIndex, float scale,
+                                                  const FontVariationSettings& settings);
+
+/// Return the `HVAR` horizontal advance adjustment in font units for one glyph.
+///
+/// Returns nullopt when no supported, valid adjustment is available. Callers retain the base
+/// `hmtx` advance in that case.
+std::optional<double> VariableHorizontalAdvanceDelta(const FontManager& manager, FontHandle font,
+                                                     int glyphIndex,
+                                                     const FontVariationSettings& settings);
+
+/// Return a varied pair adjustment only when both glyphs use the same supported variable instance.
+///
+/// Supports bounded `GPOS` PairPos formats 1 and 2 with an optional VariationIndex XAdvDevice
+/// resolved through GDEF's ItemVariationStore. Each glyph must also have a readable HVAR advance
+/// and a supported simple `glyf`/`gvar` outline. Composite glyphs and unsupported pair, metric or
+/// outline formats return nullopt so callers retain the default pair adjustment with the default
+/// outlines and advances. Only trusted font data is admitted.
+std::optional<double> CoherentVariablePairAdvanceAdjustment(const FontManager& manager,
+                                                            FontHandle font, int leftGlyph,
+                                                            int rightGlyph,
+                                                            const FontVariationSettings& settings);
+
+/// Return the varied advance only when the simple backend can render the same glyph instance.
+///
+/// Valid variable formats the simple backend does not implement fall back coherently to the
+/// default outline and default advance.
+std::optional<double> CoherentVariableHorizontalAdvanceDelta(const FontManager& manager,
+                                                             FontHandle font, int glyphIndex,
+                                                             const FontVariationSettings& settings);
+
+/// Decode a varied outline only when its horizontal metrics use the same glyph instance.
+///
+/// The simple tier varies simple `glyf` outlines paired with a readable `HVAR` advance. Composite
+/// `glyf`, CFF2, and TrueType instances that require `gvar` phantom metrics return null so the
+/// caller uses both the default outline and default advance. Font-wide MVAR and vertical VVAR
+/// metrics also remain at the default instance because the current metric API carries no variation
+/// coordinates.
+std::optional<Path> DecodeCoherentVariableTrueTypeOutline(const FontManager& manager,
+                                                          FontHandle font, int glyphIndex,
+                                                          float scale,
+                                                          const FontVariationSettings& settings);
+
+/// Return the predecode work bound for a coherent simple-backend variable glyph instance.
+std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineComplexity(
+    const FontManager& manager, FontHandle font, int glyphIndex,
+    const FontVariationSettings& settings);
+
+}  // namespace donner::svg

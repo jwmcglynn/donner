@@ -1237,6 +1237,8 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.fontWeight = properties.fontWeight.get().value();
   span.fontStyle = properties.fontStyle.get().value();
   span.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
+  span.fontOpticalSizing = properties.fontOpticalSizing.get().value();
+  span.fontVariationSettings = properties.fontVariationSettings.get().value();
   span.fontVariant = properties.fontVariant.get().value();
   span.fontSynthesisSmallCaps = properties.fontSynthesisSmallCaps.get().value();
   span.fontSynthesisStyle = properties.fontSynthesisStyle.get().value();
@@ -5981,8 +5983,9 @@ private:
         EffectiveSmallCapsVariant(backend_, font, variant_, synthesis_, input, start, length,
                                   vertical_, orientation, context);
     if (context) {
-      auto shaped = backend_.shapeRunInContext(font, run_.usedFontSizePx, input, *context, start,
-                                               length, vertical_, orientation, variant, kerning_);
+      auto shaped = backend_.shapeRunInContextWithVariations(
+          font, run_.usedFontSizePx, input, *context, start, length, vertical_, orientation,
+          variant, kerning_, run_.fontVariationSettings);
       if (bidi_) {
         if (shaped.glyphs.size() > length * 8u) {
           bidi_->reject();
@@ -5998,10 +6001,12 @@ private:
       }
       return shaped;
     }
-    return kerning_ ? backend_.shapeRun(font, run_.usedFontSizePx, text_, chunk.byteStart, length,
-                                        vertical_, orientation, variant, false)
-                    : backend_.shapeRunNoKerning(font, run_.usedFontSizePx, text_, chunk.byteStart,
-                                                 length, vertical_, orientation, variant, false);
+    return kerning_ ? backend_.shapeRunWithVariations(
+                          font, run_.usedFontSizePx, text_, chunk.byteStart, length, vertical_,
+                          orientation, variant, false, run_.fontVariationSettings)
+                    : backend_.shapeRunNoKerningWithVariations(
+                          font, run_.usedFontSizePx, text_, chunk.byteStart, length, vertical_,
+                          orientation, variant, false, run_.fontVariationSettings);
   }
 
   /// The face for a cluster whose primary glyphs include `.notdef`. Repeated clusters reuse the
@@ -7151,6 +7156,33 @@ float UsedSpanEmScale(const TextBackend& backend, FontHandle font, float size) {
   return size > 0.0f ? backend.scaleForEmToPixels(font, size) : 0.0f;
 }
 
+constexpr uint32_t VariationTag(char a, char b, char c, char d) {
+  return (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(b) << 16) |
+         (static_cast<uint32_t>(c) << 8) | static_cast<uint32_t>(d);
+}
+
+FontVariationSettings EffectiveFontVariations(
+    const components::ComputedTextComponent::TextSpan& span, float usedFontSizePx) {
+  constexpr std::array<double, 10> kStretchPercent = {100.0, 50.0,  62.5,  75.0,  87.5,
+                                                      100.0, 112.5, 125.0, 150.0, 200.0};
+  FontVariationSettings result;
+  result.set(VariationTag('w', 'g', 'h', 't'), span.fontWeight);
+  result.set(VariationTag('w', 'd', 't', 'h'),
+             kStretchPercent[static_cast<std::size_t>(span.fontStretch)]);
+  if (span.fontOpticalSizing) {
+    result.set(VariationTag('o', 'p', 's', 'z'), usedFontSizePx);
+  }
+  if (span.fontStyle == FontStyle::Italic) {
+    result.set(VariationTag('i', 't', 'a', 'l'), 1.0);
+  } else if (span.fontStyle == FontStyle::Oblique) {
+    result.set(VariationTag('s', 'l', 'n', 't'), -14.0);
+  }
+  for (const FontVariationAxis& axis : span.fontVariationSettings) {
+    result.set(axis.tag, axis.value);
+  }
+  return result;
+}
+
 /// Nonempty unshaped text interrupts kerning; an empty span keeps the previous pair.
 void UpdateUnshapedSpanPredecessor(std::string_view text, const TextRun& run, bool kerningEnabled,
                                    uint32_t& previousCodepoint, FontHandle& previousFont,
@@ -7179,6 +7211,8 @@ ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2
   span.fontWeight = properties.fontWeight.get().value();
   span.fontStyle = properties.fontStyle.get().value();
   span.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
+  span.fontOpticalSizing = properties.fontOpticalSizing.get().value();
+  span.fontVariationSettings = properties.fontVariationSettings.get().value();
   FontHandle font = ResolveSpanFace(fontManager_, span, families, fontManager_.fallbackFont());
   font = selectBackendSafeFont(*backend_, fontManager_, font);
   const float size = CheckedFontSizePx(
@@ -7642,6 +7676,7 @@ private:
     uint32_t previousChunkCodepoint = 0;
     FontHandle previousChunkFont;
     float previousChunkFontSizePx = 0.0f;
+    FontVariationSettings previousChunkVariations;
     bool previousChunkKerning = true;
   };
 
@@ -7715,6 +7750,7 @@ private:
     state.fontSizePx = AdjustFontSize(backend_, state.font, state.fontSizePx, state.fontSizeAdjust);
     state.run.font = state.font;
     state.run.usedFontSizePx = state.fontSizePx;
+    state.run.fontVariationSettings = EffectiveFontVariations(span, state.fontSizePx);
     state.run.writingMode = params_.writingMode;
     state.scale = UsedSpanEmScale(backend_, state.font, state.fontSizePx);
   }
@@ -8042,6 +8078,7 @@ private:
     state.previousChunkCodepoint = previousSpanCodepoint_;
     state.previousChunkFont = previousSpanFont_;
     state.previousChunkFontSizePx = previousSpanFontSizePx_;
+    state.previousChunkVariations = previousSpanVariations_;
     state.previousChunkKerning = previousSpanKerning_;
     return true;
   }
@@ -8106,10 +8143,11 @@ private:
     const uint32_t firstCodepoint = decodeUtf8(state.text, firstByte);
     const double value =
         state.fontKerning && state.previousChunkKerning
-            ? backend_.crossSpanKern(state.previousChunkFont, state.previousChunkFontSizePx,
-                                     state.shaping.chunks[chunkIndex].drawingFace(0, state.font),
-                                     state.fontSizePx, state.previousChunkCodepoint, firstCodepoint,
-                                     state.vertical, state.orientation)
+            ? backend_.crossSpanKernWithVariations(
+                  state.previousChunkFont, state.previousChunkFontSizePx,
+                  state.shaping.chunks[chunkIndex].drawingFace(0, state.font), state.fontSizePx,
+                  state.previousChunkCodepoint, firstCodepoint, state.vertical, state.orientation,
+                  nullptr, state.previousChunkVariations)
             : 0.0;
     return {value, true};
   }
@@ -8117,7 +8155,8 @@ private:
   KernAdjustment resolveCrossSpanKern(const SpanState& state) const {
     if (state.shaping.chunks.front().shapedWithPreviousSpan ||
         StartsNewKerningChunk(*state.span, state.vertical) || previousSpanCodepoint_ == 0 ||
-        state.shaping.chunks.front().shaped.glyphs.empty()) {
+        state.shaping.chunks.front().shaped.glyphs.empty() ||
+        previousSpanVariations_ != state.run.fontVariationSettings) {
       return {};
     }
     const ChunkRange& chunk = state.chunkRanges.front();
@@ -8137,9 +8176,10 @@ private:
             previousSpanFont_, previousSpanFontSizePx_, previousSpanFontVariant_, state.fontKerning,
             previousSpanKerning_);
     const double value =
-        compatible ? backend_.crossSpanKern(previousSpanFont_, previousSpanFontSizePx_, firstFace,
-                                            state.fontSizePx, previousSpanCodepoint_,
-                                            firstCodepoint, state.vertical, state.orientation)
+        compatible ? backend_.crossSpanKernWithVariations(
+                         previousSpanFont_, previousSpanFontSizePx_, firstFace, state.fontSizePx,
+                         previousSpanCodepoint_, firstCodepoint, state.vertical, state.orientation,
+                         nullptr, previousSpanVariations_)
                    : 0.0;
     return {value, true};
   }
@@ -8462,6 +8502,7 @@ private:
     state.previousChunkCodepoint = state.lastCodepoint;
     state.previousChunkFont = prepared.drawingFace(prepared.shaped.glyphs.size() - 1, state.font);
     state.previousChunkFontSizePx = state.fontSizePx;
+    state.previousChunkVariations = state.run.fontVariationSettings;
     state.previousChunkKerning = state.fontKerning;
   }
 
@@ -8469,6 +8510,7 @@ private:
     previousSpanCodepoint_ = state.lastCodepoint;
     previousSpanFont_ = state.lastFont ? state.lastFont : state.font;
     previousSpanFontSizePx_ = state.fontSizePx;
+    previousSpanVariations_ = state.run.fontVariationSettings;
     previousSpanKerning_ = state.fontKerning;
     if (state.lastCodepoint != 0 && !state.chunkRanges.empty()) {
       const ChunkRange& chunk = state.chunkRanges.back();
@@ -9029,16 +9071,18 @@ private:
     if (prior.run == item.run || priorSource.paragraph != source.paragraph ||
         priorSource.shapingRun != source.shapingRun ||
         priorSpan.fontKerning.value_or(params_.fontKerning) == FontKerning::None ||
-        span.fontKerning.value_or(params_.fontKerning) == FontKerning::None) {
+        span.fontKerning.value_or(params_.fontKerning) == FontKerning::None ||
+        runs_[prior.run].fontVariationSettings != runs_[item.run].fontVariationSettings) {
       return 0;
     }
-    return backend_.crossSpanKern(
+    return backend_.crossSpanKernWithVariations(
         GlyphFont(runs_[prior.run], runs_[prior.run].glyphs[prior.glyph]),
         runs_[prior.run].usedFontSizePx,
         GlyphFont(runs_[item.run], runs_[item.run].glyphs[item.glyph]),
         runs_[item.run].usedFontSizePx, priorSource.codepoint, source.codepoint,
         isVertical(params_.writingMode), text_.spans[item.run].textOrientation,
-        normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping);
+        &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
+        runs_[prior.run].fontVariationSettings);
   }
 
   void rotateBidiMark(TextGlyph& glyph, const BidiPlacement& item,
@@ -9348,7 +9392,7 @@ private:
     const auto styleTuple = [](const TextSpan& s) {
       return std::tie(s.fontVariant, s.fontSynthesisSmallCaps, s.fontSynthesisStyle,
                       s.openTypeLanguageTags, s.fontWeight, s.fontStyle, s.fontStretch,
-                      s.visibility, s.effectOwner);
+                      s.fontOpticalSizing, s.fontVariationSettings, s.visibility, s.effectOwner);
     };
     if (nextOrientation != state.orientation || nextKerning != state.fontKerning ||
         styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
@@ -9724,6 +9768,7 @@ private:
   uint32_t previousSpanCodepoint_ = 0;
   FontHandle previousSpanFont_;
   float previousSpanFontSizePx_ = 0.0f;
+  FontVariationSettings previousSpanVariations_;
   bool previousSpanKerning_ = true;
   FontVariant previousSpanFontVariant_ = FontVariant::Normal;
   TextOrientation previousSpanOrientation_ = TextOrientation::Mixed;
@@ -9816,6 +9861,22 @@ Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale) cons
 Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
                               bool allowSyntheticOblique) const {
   return backend_->glyphOutline(font, glyphIndex, scale, allowSyntheticOblique);
+}
+
+Path TextEngine::glyphOutline(FontHandle font, int glyphIndex, float scale,
+                              bool allowSyntheticOblique,
+                              const FontVariationSettings& variations) const {
+  return backend_->glyphOutlineWithVariations(font, glyphIndex, scale, allowSyntheticOblique,
+                                              variations);
+}
+
+std::optional<FontManager::GlyphOutlineComplexity> TextEngine::glyphOutlineComplexity(
+    FontHandle font, int glyphIndex, const FontVariationSettings& variations) const {
+  if (const auto variable =
+          backend_->variableGlyphOutlineComplexity(font, glyphIndex, variations)) {
+    return variable;
+  }
+  return fontManager_.glyphOutlineComplexity(font, glyphIndex);
 }
 
 bool TextEngine::isBitmapOnly(FontHandle font) const {
@@ -9924,11 +9985,12 @@ components::GeometryPreparationResourceBudget& TextGeometryBudget(Registry& regi
   return context.get<components::GeometryPreparationResourceBudget>();
 }
 
-bool ReserveStretchedCacheOutline(Registry& registry, FontManager& fontManager, Entity owner,
-                                  FontHandle font, int glyphIndex, std::size_t& retainedBytes,
-                                  bool persistReservation = true) {
+bool ReserveStretchedCacheOutline(const TextEngine& engine, Registry& registry, Entity owner,
+                                  FontHandle font, int glyphIndex,
+                                  const FontVariationSettings& variations,
+                                  std::size_t& retainedBytes, bool persistReservation = true) {
   constexpr std::size_t kExpansion = kMaximumTextPathWarpExpansion;
-  const auto complexity = fontManager.glyphOutlineComplexity(font, glyphIndex);
+  const auto complexity = engine.glyphOutlineComplexity(font, glyphIndex, variations);
   if (!complexity || complexity->maximumVertices > Path::kMaximumGeometryQueryWork / kExpansion ||
       complexity->work > Path::kMaximumGeometryQueryWork / kExpansion) {
     return false;
@@ -10119,11 +10181,12 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
   }
   const bool outlineAdmitted =
       !run.stretchedTextPath ||
-      ReserveStretchedCacheOutline(registry, fontManager, textRootEntity, font, glyph.glyphIndex,
-                                   work.stretchedBytes, persistReservation);
+      ReserveStretchedCacheOutline(engine, registry, textRootEntity, font, glyph.glyphIndex,
+                                   run.fontVariationSettings, work.stretchedBytes,
+                                   persistReservation);
   Path glyphPath = outlineAdmitted
                        ? engine.glyphOutline(font, glyph.glyphIndex, emScale * glyph.fontSizeScale,
-                                             glyph.allowSyntheticOblique)
+                                             glyph.allowSyntheticOblique, run.fontVariationSettings)
                        : Path();
   if (!glyphPath.empty()) {
     Path transformed = PlaceCachedGlyphOutline(std::move(glyphPath), run, glyph);
@@ -10310,6 +10373,7 @@ bool ReserveTextReferenceSpan(const components::ComputedTextComponent::TextSpan&
   }
   const std::array counts{span.end - span.start,
                           span.fontFamilyList().size(),
+                          span.fontVariationSettings.size(),
                           span.ancestorBaselineShifts.size(),
                           span.xList.size(),
                           span.yList.size(),
@@ -10387,9 +10451,10 @@ bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun&
   return true;
 }
 
-bool AdmitReferenceOutline(FontManager& manager, FontHandle font, int glyphIndex, bool stretched,
+bool AdmitReferenceOutline(const TextEngine& engine, FontManager& manager, FontHandle font,
+                           int glyphIndex, const FontVariationSettings& variations, bool stretched,
                            TextReferenceWork& work) {
-  auto complexity = manager.glyphOutlineComplexity(font, glyphIndex);
+  auto complexity = engine.glyphOutlineComplexity(font, glyphIndex, variations);
   if (!complexity) {
     if (!manager.isTrustedFont(font)) {
       return work.reject();
@@ -10414,12 +10479,13 @@ bool AppendReferenceOutline(const TextEngine& engine, FontManager& manager, cons
   if (engine.isBitmapOnly(font)) {
     return true;
   }
-  if (!AdmitReferenceOutline(manager, font, glyph.glyphIndex,
+  if (!AdmitReferenceOutline(engine, manager, font, glyph.glyphIndex, run.fontVariationSettings,
                              static_cast<bool>(run.stretchedTextPath), work)) {
     return false;
   }
   const float scale = engine.scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
-  Path raw = engine.glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique);
+  Path raw = engine.glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
+                                 run.fontVariationSettings);
   if (raw.empty()) {
     return true;
   }
@@ -10709,7 +10775,8 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const 
       continue;
     }
     const float scale = scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
-    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique);
+    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
+                                run.fontVariationSettings);
     if (!outline.empty()) {
       paths.push_back(PlaceCachedGlyphOutline(std::move(outline), run, glyph));
     }

@@ -2046,12 +2046,12 @@ text_font_properties	val:font-feature-settings/<feature-tag-value>#	missing	medi
 text_font_properties	prop:font-language-override	missing	low	S	no
 text_font_properties	val:font-language-override/normal	missing	low	S	no
 text_font_properties	val:font-language-override/<string>	missing	low	S	no
-text_font_properties	prop:font-optical-sizing	missing	low	S	no
-text_font_properties	val:font-optical-sizing/auto	missing	low	S	no
-text_font_properties	val:font-optical-sizing/none	missing	low	S	no
-text_font_properties	prop:font-variation-settings	missing	medium	M	no
-text_font_properties	val:font-variation-settings/normal	missing	low	S	no
-text_font_properties	val:font-variation-settings/[<opentype-tag> <number>]#	missing	medium	M	no
+text_font_properties	prop:font-optical-sizing	conformant	low	-	yes
+text_font_properties	val:font-optical-sizing/auto	conformant	low	-	yes
+text_font_properties	val:font-optical-sizing/none	conformant	low	-	yes
+text_font_properties	prop:font-variation-settings	conformant	medium	-	yes
+text_font_properties	val:font-variation-settings/normal	conformant	low	-	yes
+text_font_properties	val:font-variation-settings/[<opentype-tag> <number>]#	conformant	medium	-	yes
 text_font_properties	prop:font-palette	missing	low	M	no
 text_font_properties	val:font-palette/normal	missing	low	S	no
 text_font_properties	val:font-palette/light	missing	low	S	no

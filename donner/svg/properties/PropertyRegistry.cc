@@ -2336,6 +2336,90 @@ ParseResult<int> ParseFontStretch(std::span<const css::ComponentValue> component
   return err;
 }
 
+ParseDiagnostic FontParseError(std::span<const css::ComponentValue> components,
+                               std::string_view reason);
+
+std::optional<uint32_t> ParseVariationTag(const css::ComponentValue& component) {
+  const auto* string = component.tryGetToken<css::Token::String>();
+  if (!string || string->value.size() != 4) {
+    return std::nullopt;
+  }
+  uint32_t tag = 0;
+  for (const unsigned char byte : std::string_view(string->value)) {
+    if (byte < 0x20 || byte > 0x7e) {
+      return std::nullopt;
+    }
+    tag = (tag << 8) | byte;
+  }
+  return tag;
+}
+
+std::optional<double> ParseVariationValue(const css::ComponentValue& component) {
+  if (const auto* number = component.tryGetToken<css::Token::Number>()) {
+    return std::isfinite(number->value) ? std::optional(number->value) : std::nullopt;
+  }
+  if (css::parser::IsMathFunction(component)) {
+    auto parsed = css::parser::ParseMathNumber(component);
+    if (!parsed.hasError() && parsed.result().isConstant() &&
+        std::isfinite(parsed.result().constantValue)) {
+      return parsed.result().constantValue;
+    }
+  }
+  return std::nullopt;
+}
+
+ParseResult<FontVariationAxis> ConsumeVariationAxis(
+    std::span<const css::ComponentValue>& components) {
+  SkipWhitespace(components);
+  if (components.empty()) {
+    return FontParseError(components, "Missing font variation axis");
+  }
+  const auto tag = ParseVariationTag(components.front());
+  components = components.subspan(1);
+  if (!tag || !SkipWhitespace(components) || components.empty()) {
+    return FontParseError(components, "Invalid font variation axis");
+  }
+  const auto value = ParseVariationValue(components.front());
+  components = components.subspan(1);
+  if (!value) {
+    return FontParseError(components, "Invalid font variation value");
+  }
+  return FontVariationAxis{*tag, *value};
+}
+
+bool SetExplicitVariation(FontVariationSettings& settings, const FontVariationAxis& axis) {
+  if (!settings.value(axis.tag) && settings.size() >= FontVariationSettings::kMaximumExplicitAxes) {
+    return false;
+  }
+  return settings.set(axis.tag, axis.value);
+}
+
+ParseResult<FontVariationSettings> ParseFontVariationSettings(
+    std::span<const css::ComponentValue> components) {
+  if (const auto ident = parser::TryGetSingleIdent(components);
+      ident && ident->equalsLowercase("normal")) {
+    return FontVariationSettings{};
+  }
+
+  FontVariationSettings result;
+  while (true) {
+    auto axis = ConsumeVariationAxis(components);
+    if (axis.hasError()) {
+      return std::move(axis.error());
+    }
+    if (!SetExplicitVariation(result, axis.result())) {
+      return FontParseError(components, "Invalid or excessive font variation settings");
+    }
+    SkipWhitespace(components);
+    if (components.empty()) {
+      return result;
+    }
+    if (!TrySkipToken<css::Token::Comma>(components)) {
+      return FontParseError(components, "Expected comma after font variation axis");
+    }
+  }
+}
+
 constexpr std::pair<std::string_view, FontVariant> kFontVariantKeywords[] = {
     {"normal", FontVariant::Normal},
     {"small-caps", FontVariant::SmallCaps},
@@ -2449,6 +2533,8 @@ void ForEachFontProperty(PropertyRegistry& registry, Fn&& fn) {
   fn(registry.fontWeight);
   fn(registry.fontStyle);
   fn(registry.fontStretch);
+  fn(registry.fontOpticalSizing);
+  fn(registry.fontVariationSettings);
   fn(registry.fontVariant);
   fn(registry.fontKerning);
   fn(registry.fontSizeAdjust);
@@ -2608,6 +2694,8 @@ std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
   apply(registry.fontVariant, parsed.fontVariant);
   apply(registry.fontWeight, parsed.fontWeight);
   apply(registry.fontStretch, parsed.fontStretch);
+  apply(registry.fontOpticalSizing, parsed.fontOpticalSizing);
+  apply(registry.fontVariationSettings, parsed.fontVariationSettings);
   apply(registry.fontSize, parsed.fontSize);
   apply(registry.lineHeight, parsed.lineHeight);
   apply(registry.fontFamily, parsed.fontFamily);
@@ -2715,6 +2803,27 @@ constexpr std::pair<std::string_view, FontKerning> kFontKerningKeywords[] = {
     {"normal", FontKerning::Normal},
     {"none", FontKerning::None},
 };
+
+constexpr std::pair<std::string_view, bool> kFontVariationKeywords[] = {
+    {"normal", true},
+};
+
+constexpr std::pair<std::string_view, bool> kFontOpticalSizingKeywords[] = {
+    {"auto", true},
+    {"none", false},
+};
+
+ParseResult<bool> ParseFontOpticalSizing(const parser::PropertyParseFnParams& params) {
+  const auto components = params.components();
+  if (const auto value = ParseKeyword(components, kFontOpticalSizingKeywords)) {
+    return *value;
+  }
+  ParseDiagnostic error;
+  error.reason = "Expected auto or none for font-optical-sizing";
+  error.range.start =
+      components.empty() ? FileOffset::Offset(0) : components.front().sourceOffset();
+  return error;
+}
 
 constexpr std::pair<std::string_view, TextTransform> kTextTransformKeywords[] = {
     {"none", TextTransform::None},
@@ -2843,6 +2952,19 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                          return ParseFontStretch(params.components());
                        },
                        &registry.fontStretch);
+                 }},
+                {"font-variation-settings",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseFontVariationSettings(params.components());
+                       },
+                       &registry.fontVariationSettings);
+                 }},
+                {"font-optical-sizing",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(params, ParseFontOpticalSizing, &registry.fontOpticalSizing);
                  }},
                 {"font-variant",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
@@ -3600,8 +3722,10 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"fill-rule", KeywordNames<kFillRuleKeywords>},
           {"font-kerning", KeywordNames<kFontKerningKeywords>},
           {"font-size", KeywordNames<kFontSizeKeywords>},
+          {"font-optical-sizing", KeywordNames<kFontOpticalSizingKeywords>},
           {"font-stretch", KeywordNames<kFontStretchKeywords>},
           {"font-style", KeywordNames<kFontStyleKeywords>},
+          {"font-variation-settings", KeywordNames<kFontVariationKeywords>},
           {"font-synthesis-small-caps", KeywordNames<kFontSynthesisSmallCapsKeywords>},
           {"font-synthesis-style", KeywordNames<kFontSynthesisStyleKeywords>},
           {"font-variant", KeywordNames<kFontVariantKeywords>},
@@ -3801,7 +3925,8 @@ void AddFilterEffectsBytes(std::size_t& result, const std::vector<FilterEffect>*
 }
 
 void AddDasharrayAndFontBytes(std::size_t& result, const StrokeDasharray* dasharray,
-                              const SmallVector<RcString, 1>* families) {
+                              const SmallVector<RcString, 1>* families,
+                              const FontVariationSettings* variations) {
   if (dasharray) {
     SaturatingAddArrayBytes(result, dasharray->capacity(), sizeof(Lengthd));
     for (const Lengthd& dash : *dasharray) {
@@ -3814,6 +3939,9 @@ void AddDasharrayAndFontBytes(std::size_t& result, const StrokeDasharray* dashar
       SaturatingAdd(result, family.size());
     }
   }
+  if (variations && variations->capacity() > 4) {
+    SaturatingAddArrayBytes(result, variations->capacity(), sizeof(FontVariationAxis));
+  }
 }
 
 }  // namespace
@@ -3822,7 +3950,8 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   std::size_t result = 0;
   std::apply([&](const auto&... prop) { (InspectPropertyMathBytes(result, prop), ...); },
              allProperties());
-  AddDasharrayAndFontBytes(result, strokeDasharray.getStoredValue(), fontFamily.getStoredValue());
+  AddDasharrayAndFontBytes(result, strokeDasharray.getStoredValue(), fontFamily.getStoredValue(),
+                           fontVariationSettings.getStoredValue());
   AddFilterEffectsBytes(result, filter.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
   bool hasSharedDeclarations = false;

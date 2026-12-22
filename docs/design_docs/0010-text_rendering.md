@@ -10,13 +10,14 @@
 
 Two-tier build-time text stack:
 
-- **Base tier** (`text`): stb_truetype font loading, kern-table kerning, glyph outlines,
-  `@font-face`, bounded PNG strikes from trusted `sbix` tables, and bounded secure-static OpenType
-  SVG glyphs from trusted faces. No new dependencies (~55 KB).
+- **Base tier** (`text`): stb_truetype font loading, bounded pair kerning, glyph outlines,
+  `@font-face`, bounded PNG strikes from trusted `sbix` tables, bounded secure-static OpenType
+  SVG glyphs from trusted faces, and bounded trusted TrueType variation outlines and metrics.
+  No new dependencies (~55 KB).
 - **Full tier** (`text_full`, `--config=text-full`): HarfBuzz OpenType shaping (GSUB/GPOS),
-  FreeType glyph outlines, WOFF2/Brotli, CBDT/CBLC color emoji, and the shared trusted `sbix` and
-  OpenType SVG paths, plus cursive detection and native small-caps. Adds HarfBuzz + FreeType +
-  woff2 (~500-800 KB).
+  FreeType glyph outlines and variable instances, WOFF2/Brotli, CBDT/CBLC color emoji, and the
+  shared trusted `sbix` and OpenType SVG paths, plus cursive detection and native small-caps.
+  Adds HarfBuzz + FreeType + woff2 (~500-800 KB).
 
 Both tiers share a single `TextEngine` with a pluggable `TextBackend` interface
 (`TextBackendSimple` / `TextBackendFull`). Layout, positioning, chunking, text-anchor, textLength,
@@ -116,10 +117,13 @@ or unit tests.
   synthesized when the face has no smcp)
 - [ ] `font-variant` extended values — small-caps only; no `all-small-caps`, `petite-caps`,
   `all-petite-caps`, `unicase`, `titling-caps`
-- [ ] `font` shorthand — not parsed; individual properties only
-- [ ] `font-size-adjust` — not implemented
+- [x] `font` shorthand - expands the supported font longhands and reset-only values
+- [x] `font-size-adjust` - adjusts used size from the selected face's x-height
 - [ ] `font-feature-settings` — not implemented (HarfBuzz supports it internally)
-- [ ] `font-variation-settings` — variable fonts not supported
+- [x] `font-variation-settings` - inherited bounded axis list; explicit coordinates override
+  registered axes in both tiers
+- [x] `font-optical-sizing` - `auto` maps the used font size to `opsz`; `none` disables the
+  automatic coordinate
 - [x] Generic font families — serif, sans-serif, monospace, cursive, fantasy resolved via
   `FontManager::setGenericFamilyMapping()` *(10 of 11 resvg tests enabled; 009 skipped:
   different default fallback font)*
@@ -259,8 +263,8 @@ underline, CJK punctuation handling.
 
 ### 5. CSS Text Properties
 `text-rendering`, `text-decoration-color/style/thickness`, `text-orientation`,
-`font-feature-settings`, `font-variation-settings`, `font-size-adjust`, `font` shorthand,
-`white-space` CSS property.
+`font-feature-settings`, `white-space` CSS property, variable CFF2, and `@font-face`
+variation/named-instance descriptors.
 
 ## Text v1 Release Status
 

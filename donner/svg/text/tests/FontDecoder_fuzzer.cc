@@ -21,6 +21,7 @@
 #endif
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 
 namespace donner::svg {
 namespace {
@@ -345,6 +346,12 @@ void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle
   // Exercise the selected compound root directly even when cmap has no mapping for it. The
   // shared-tail seed deliberately selects a high glyph index at the exact depth-32 boundary.
   (void)backend.glyphOutline(font, outlineGlyph, 1.0f);
+  FontVariationSettings variations;
+  (void)variations.set(0x47524144u, -200.0);
+  (void)variations.set(0x6f70737au, 40.0);
+  (void)variations.set(0x77676874u, 100.0);
+  (void)DecodeVariableTrueTypeOutline(fontManager, font, outlineGlyph, 1.0f, variations);
+  (void)VariableHorizontalAdvanceDelta(fontManager, font, outlineGlyph, variations);
 
   constexpr std::string_view kText = "Az\xF0\x9F\x98\x81";
   (void)backend.shapeRun(font, 16.0f, kText, 0, kText.size(), false, FontVariant::SmallCaps, false);

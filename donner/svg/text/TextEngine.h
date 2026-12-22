@@ -169,6 +169,12 @@ public:
   /// @param allowSyntheticOblique Per-glyph permission to synthesize an oblique outline.
   /// @return The glyph outline, preserving native style and variation axes.
   Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique) const;
+  /// Extract an outline at the effective OpenType variation coordinates.
+  Path glyphOutline(FontHandle font, int glyphIndex, float scale, bool allowSyntheticOblique,
+                    const FontVariationSettings& variations) const;
+  /// Return the glyph's base complexity plus any backend-specific variation decode work.
+  std::optional<FontManager::GlyphOutlineComplexity> glyphOutlineComplexity(
+      FontHandle font, int glyphIndex, const FontVariationSettings& variations) const;
   /// Return true if \p font only contains bitmap glyphs (e.g. color emoji).
   bool isBitmapOnly(FontHandle font) const;
   /// Return a rasterized bitmap glyph for \p glyphIndex in \p font at the given \p scale.

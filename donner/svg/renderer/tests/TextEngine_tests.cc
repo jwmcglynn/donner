@@ -977,6 +977,56 @@ TEST(TextEngineTest, ScriptedHorizontalLayoutCoversChunkAndSpanPositioningBranch
                             GlyphRotateDegreesIs(DoubleEq(15.0)))))));
 }
 
+TEST(TextEngineTest, VariationChangeBreaksCrossSpanKerning) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  constexpr uint32_t kWeight = 0x77676874u;
+
+  const auto secondGlyphPosition = [&](double firstWeight, double secondWeight) {
+    components::ComputedTextComponent text;
+    auto first = MakeSpan("A");
+    EXPECT_THAT(first.fontVariationSettings.set(kWeight, firstWeight), testing::IsTrue());
+    text.spans.push_back(std::move(first));
+    auto second = MakeSpan("V");
+    second.startsNewChunk = false;
+    EXPECT_THAT(second.fontVariationSettings.set(kWeight, secondWeight), testing::IsTrue());
+    text.spans.push_back(std::move(second));
+
+    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    EXPECT_THAT(
+        runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(ElementsAre(GlyphXPositionIs(_)))));
+    return runs.size() == 2 && runs[1].glyphs.size() == 1 ? runs[1].glyphs[0].xPosition : -1.0;
+  };
+
+  EXPECT_THAT(secondGlyphPosition(100.0, 100.0), DoubleEq(13.0));
+  EXPECT_THAT(secondGlyphPosition(100.0, 700.0), DoubleEq(10.0));
+}
+
+TEST(TextEngineTest, OpticalSizingControlsAutomaticButNotExplicitAxis) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  constexpr uint32_t kOpticalSize = 0x6f70737au;
+
+  const auto effectiveVariations = [&](bool automatic, std::optional<double> explicitValue) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A");
+    span.fontOpticalSizing = automatic;
+    if (explicitValue) {
+      EXPECT_THAT(span.fontVariationSettings.set(kOpticalSize, *explicitValue), testing::IsTrue());
+    }
+    text.spans.push_back(std::move(span));
+    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    return runs.empty() ? FontVariationSettings{} : runs.front().fontVariationSettings;
+  };
+
+  EXPECT_THAT(effectiveVariations(true, std::nullopt).value(kOpticalSize), testing::Optional(20.0));
+  EXPECT_THAT(effectiveVariations(false, std::nullopt).value(kOpticalSize), Eq(std::nullopt));
+  EXPECT_THAT(effectiveVariations(false, 144.0).value(kOpticalSize), testing::Optional(144.0));
+}
+
 TEST(TextEngineTest, ScriptedSupplementaryCoordinatesUseCodepointSlot) {
   Registry registry;
   FontManager fontManager(registry);

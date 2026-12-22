@@ -344,6 +344,95 @@ struct TextBackendFull::HbFontEntry {
   ~HbFontEntry() { reset(); }
 };
 
+struct TextBackendFull::VariationGuard {
+  VariationGuard(HbFontEntry* entry, const FontVariationSettings* settings)
+      : entry(entry), active(apply(settings)) {}
+  VariationGuard(const VariationGuard&) = delete;
+  VariationGuard& operator=(const VariationGuard&) = delete;
+
+  bool eligible(const FontVariationSettings* settings) const {
+    return entry && entry->font && entry->ftFace && settings && !settings->empty() &&
+           FT_HAS_MULTIPLE_MASTERS(entry->ftFace);
+  }
+
+  bool apply(const FontVariationSettings* settings) {
+    if (!eligible(settings)) {
+      return false;
+    }
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    FT_MM_Var* axes = nullptr;
+    if (FT_Get_MM_Var(entry->ftFace, &axes) != 0 || !axes) {
+      return false;
+    }
+    const bool applied = applyAxes(*settings, *axes);
+    FT_Done_MM_Var(getFtLibrary(), axes);
+    return applied;
+  }
+
+  bool applyAxes(const FontVariationSettings& settings, const FT_MM_Var& axes) {
+    constexpr FT_UInt kMaximumAxes = FontVariationSettings::kMaximumAxes;
+    if (axes.num_axis == 0 || axes.num_axis > kMaximumAxes) {
+      return false;
+    }
+    previous.resize(axes.num_axis);
+    if (FT_Get_Var_Design_Coordinates(entry->ftFace, axes.num_axis, previous.data()) != 0) {
+      previous.clear();
+      return false;
+    }
+    current = previous;
+    for (FT_UInt index = 0; index < axes.num_axis; ++index) {
+      const FT_Var_Axis& axis = axes.axis[index];
+      if (const auto requested = settings.value(axis.tag)) {
+        const double minimum = static_cast<double>(axis.minimum) / 65536.0;
+        const double maximum = static_cast<double>(axis.maximum) / 65536.0;
+        const double clamped = std::clamp(*requested, minimum, maximum);
+        current[index] = static_cast<FT_Fixed>(std::llround(clamped * 65536.0));
+      }
+    }
+    if (FT_Set_Var_Design_Coordinates(entry->ftFace, axes.num_axis, current.data()) != 0) {
+      (void)FT_Set_Var_Design_Coordinates(entry->ftFace, axes.num_axis, previous.data());
+      previous.clear();
+      current.clear();
+      return false;
+    }
+    hb_ft_font_changed(entry->font);
+    syncHarfBuzz(current);
+    return true;
+  }
+
+  void syncHarfBuzz() const {
+    if (active) {
+      syncHarfBuzz(current);
+    }
+  }
+
+  ~VariationGuard() {
+    if (!active) {
+      return;
+    }
+    std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
+    if (FT_Set_Var_Design_Coordinates(entry->ftFace, static_cast<FT_UInt>(previous.size()),
+                                      previous.data()) == 0) {
+      hb_ft_font_changed(entry->font);
+      syncHarfBuzz(previous);
+    }
+  }
+
+  void syncHarfBuzz(const std::vector<FT_Fixed>& coordinates) const {
+    std::array<float, FontVariationSettings::kMaximumAxes> designCoordinates{};
+    for (std::size_t index = 0; index < coordinates.size(); ++index) {
+      designCoordinates[index] = static_cast<float>(coordinates[index]) / 65536.0f;
+    }
+    hb_font_set_var_coords_design(entry->font, designCoordinates.data(),
+                                  static_cast<unsigned int>(coordinates.size()));
+  }
+
+  HbFontEntry* entry = nullptr;
+  std::vector<FT_Fixed> previous;
+  std::vector<FT_Fixed> current;
+  bool active = false;
+};
+
 namespace {
 
 bool CanCreateHbFont(const FontManager& fontManager, FontHandle handle) {
@@ -475,11 +564,16 @@ void ConfigureProviderFace(const FontManager& fontManager, FontHandle handle, FT
 // ---------------------------------------------------------------------------
 
 hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
+  HbFontEntry* entry = getOrCreateHbFontEntry(handle);
+  return entry ? entry->font : nullptr;
+}
+
+TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle handle) const {
   if (!handle) {
     return nullptr;
   }
-  if (const auto* entry = registry_.try_get<HbFontEntry>(handle.entity())) {
-    return entry->font;
+  if (auto* entry = registry_.try_get<HbFontEntry>(handle.entity())) {
+    return entry;
   }
   if (!CanCreateHbFont(fontManager_, handle)) {
     // Bitmap-only fonts can cause FreeType to decompress embedded PNG strikes from HarfBuzz
@@ -523,7 +617,7 @@ hb_font_t* TextBackendFull::getOrCreateHbFont(FontHandle handle) const {
   // proportions, causing width/height mismatches against reference renderers.
   hb_ft_font_set_load_flags(entry.font, FreeTypeLoadFlags(fontManager_, handle));
   auto& cached = registry_.emplace<HbFontEntry>(handle.entity(), std::move(entry));
-  return cached.font;
+  return &cached;
 }
 
 // ---------------------------------------------------------------------------
@@ -708,13 +802,23 @@ Path TextBackendFull::glyphOutline(FontHandle font, int glyphIndex, float scale)
 
 Path TextBackendFull::glyphOutline(FontHandle font, int glyphIndex, float scale,
                                    bool allowSyntheticOblique) const {
+  static const FontVariationSettings kDefaultVariations;
+  return glyphOutlineWithVariations(font, glyphIndex, scale, allowSyntheticOblique,
+                                    kDefaultVariations);
+}
+
+Path TextBackendFull::glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
+                                                 bool allowSyntheticOblique,
+                                                 const FontVariationSettings& variations) const {
   if (!CanDecodeGlyphOutline(fontManager_, font, glyphIndex, scale)) {
     return {};
   }
-  hb_font_t* hbFont = getOrCreateHbFont(font);
-  if (!hbFont) {
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  if (!entry) {
     return {};
   }
+  VariationGuard variationGuard(entry, &variations);
+  hb_font_t* hbFont = entry->font;
 
   // The `scale` parameter is fontSizePx / upem (same as stbtt_ScaleForMappingEmToPixels).
   // Convert back to fontSizePx for FreeType.
@@ -1149,6 +1253,30 @@ TextBackend::ShapedRun TextBackendFull::shapeRunInContext(
     FontVariant fontVariant, bool kerning) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, kerning, false, &context);
+}
+
+TextBackend::ShapedRun TextBackendFull::shapeRunWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
+    size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
+    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, true, forceLogicalOrder, nullptr, &variations);
+}
+
+TextBackend::ShapedRun TextBackendFull::shapeRunNoKerningWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
+    size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
+    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, false, forceLogicalOrder, nullptr, &variations);
+}
+
+TextBackend::ShapedRun TextBackendFull::shapeRunInContextWithVariations(
+    FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
+    size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
+    FontVariant fontVariant, bool kerning, const FontVariationSettings& variations) const {
+  return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                      textOrientation, fontVariant, kerning, false, &context, &variations);
 }
 
 namespace {
@@ -1761,7 +1889,8 @@ bool TextBackendFull::hasSmallCapsFeatureForRun(FontHandle font, std::string_vie
 TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool enableKerning, bool forceLogicalOrder, const ShapingContext* context) const {
+    bool enableKerning, bool forceLogicalOrder, const ShapingContext* context,
+    const FontVariationSettings* variations) const {
   if (!AdmitContextualShaping(context, byteLength)) {
     return {};
   }
@@ -1776,15 +1905,18 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   if (context && !ContextAddsShapingInformation(*context, byteLength)) {
     context = nullptr;
   }
-  hb_font_t* hbFont = getOrCreateHbFont(font);
-  if (!hbFont) {
+  HbFontEntry* entry = getOrCreateHbFontEntry(font);
+  if (!entry) {
     return {};
   }
+  VariationGuard variationGuard(entry, variations);
+  hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
   if (!PrepareShapingSize(hbFont, ftFace, fontSizePx)) {
     return {};
   }
+  variationGuard.syncHarfBuzz();
 
   // With FreeType-backed fonts, HarfBuzz returns positions in 26.6 fixed-point pixels at the
   // face's current size: a multiple of fontSizePx for scalable fonts, the strike's ppem for
@@ -1814,6 +1946,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
 
   auto shapeRange = [&](const char* text, size_t rangeStart, size_t rangeEnd, bool isSmallCapRange,
                         hb_feature_t* features, unsigned int numFeatures) {
+    variationGuard.syncHarfBuzz();
     hb_buffer_t* buf = hb_buffer_create();
     const int64_t clusterOffset =
         AddShapingRange(buf, text, rangeStart, rangeEnd, spanText, byteOffset, shapingContext);
@@ -1887,23 +2020,38 @@ double TextBackendFull::crossSpanKern(FontHandle previousFont, float previousSiz
                            currentCodepoint, vertical, orientation, &context);
 }
 
+double TextBackendFull::crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                                    FontHandle currentFont, float currentSize,
+                                                    uint32_t previousCodepoint,
+                                                    uint32_t currentCodepoint, bool vertical,
+                                                    TextOrientation orientation,
+                                                    const ShapingContext* context,
+                                                    const FontVariationSettings& variations) const {
+  return crossSpanKernImpl(previousFont, previousSize, currentFont, currentSize, previousCodepoint,
+                           currentCodepoint, vertical, orientation, context, &variations);
+}
+
 double TextBackendFull::crossSpanKernImpl(FontHandle prevFont, float prevSizePx, FontHandle curFont,
                                           float curSizePx, uint32_t prevCodepoint,
                                           uint32_t curCodepoint, bool isVertical,
                                           TextOrientation textOrientation,
-                                          const ShapingContext* context) const {
+                                          const ShapingContext* context,
+                                          const FontVariationSettings* variations) const {
   if (!ValidKerningFaces(fontManager_, prevFont, curFont, curSizePx)) {
     return 0.0;
   }
-  hb_font_t* hbFont = getOrCreateHbFont(prevFont);
-  if (!hbFont) {
+  HbFontEntry* entry = getOrCreateHbFontEntry(prevFont);
+  if (!entry) {
     return 0.0;
   }
+  VariationGuard variationGuard(entry, variations);
+  hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
   if (!PrepareShapingSize(hbFont, ftFace, prevSizePx)) {
     return 0.0;
   }
+  variationGuard.syncHarfBuzz();
 
   const double pixelScaleX = pixelScaleForFaceSize(hbFont, ftFace, prevSizePx, true);
   const double pixelScaleY = pixelScaleForFaceSize(hbFont, ftFace, prevSizePx, false);

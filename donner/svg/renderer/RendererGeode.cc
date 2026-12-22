@@ -7861,8 +7861,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                          float scale, double tolerance) {
     bool hasComplexity = false;
     const FontHandle font = GlyphFont(run, glyph);
-    if (!admitGlyphMiss(fontManager, font, glyph.glyphIndex, hasComplexity,
-                        kMaximumTextPathWarpExpansion)) {
+    if (!admitGlyphMiss(textEngine, fontManager, font, glyph.glyphIndex, run.fontVariationSettings,
+                        hasComplexity, kMaximumTextPathWarpExpansion)) {
       return false;
     }
     Path placed = PlacedGlyphOutline(textEngine, font, run, glyph, scale, tolerance);
@@ -7888,10 +7888,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * @param[out] hasComplexity Whether the font reported a predecode bound.
    * @return False when the budget rejects the miss.
    */
-  bool admitGlyphMiss(FontManager& fontManager, FontHandle font, int glyphIndex,
-                      bool& hasComplexity, std::size_t expansion = 1u) {
+  bool admitGlyphMiss(const TextEngine& textEngine, FontManager& fontManager, FontHandle font,
+                      int glyphIndex, const FontVariationSettings& variations, bool& hasComplexity,
+                      std::size_t expansion = 1u) {
     const std::optional<FontManager::GlyphOutlineComplexity> complexity =
-        fontManager.glyphOutlineComplexity(font, glyphIndex);
+        textEngine.glyphOutlineComplexity(font, glyphIndex, variations);
     hasComplexity = complexity.has_value();
     if (complexity.has_value()) {
       const std::optional<RendererTextMaterializationBudget::Cost> cost =
@@ -7907,9 +7908,79 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         {.bytes = geode::GeodeGlyphCache::kEntryOverheadBytes});
   }
 
+  bool prepareGlyphCacheAdmission(const std::shared_ptr<geode::GeodeGlyphCache>& cache,
+                                  std::size_t maxEntries) {
+    bool available = maxEntries != 0u && cache->admissionOpen();
+    if (available && cache->size() >= maxEntries) {
+      const size_t evicted = cache->evictToBudget(device->oldestOpenFrameGeneration(),
+                                                  maxEntries - 1u, glyphCacheMaxRetainedBytes);
+      device->countGlyphResidencyEvictions(evicted);
+      if (cache->size() >= maxEntries) {
+        cache->closeAdmission();
+        available = false;
+      }
+    }
+    return available;
+  }
+
+  std::optional<geode::EncodedPath> prepareGlyphOutline(Path& outline, bool hasComplexity) {
+    if (!hasComplexity && !outline.empty()) {
+      const std::optional<std::size_t> retainedBytes = outline.retainedBytes();
+      if (!retainedBytes.has_value() ||
+          !textMaterializationBudget->reserve({.uniqueOutlines = 1,
+                                               .commands = outline.commands().size(),
+                                               .points = outline.points().size(),
+                                               .bytes = *retainedBytes})) {
+        return std::nullopt;
+      }
+    }
+    if (outline.empty()) {
+      return geode::EncodedPath();
+    }
+    return encodeGeometry(outline, FillRule::NonZero);
+  }
+
+  geode::GeodeGlyphResidentEntry* storeGlyphEntry(
+      const std::shared_ptr<geode::GeodeGlyphCache>& cache, const geode::GlyphGeometryKey& key,
+      Path outline, geode::EncodedPath encoded, std::size_t maxEntries,
+      bool cacheAdmissionAvailable) {
+    geode::GeodeGlyphResidentEntry* entry = nullptr;
+    if (cacheAdmissionAvailable) {
+      size_t evicted = 0;
+      entry = cache->insertWithinBudget(key, std::move(outline), std::move(encoded),
+                                        device->oldestOpenFrameGeneration(), maxEntries,
+                                        glyphCacheMaxRetainedBytes, &evicted);
+      device->countGlyphResidencyEvictions(evicted);
+      if (entry != nullptr) {
+        device->countGlyphResidencyUpload();
+      }
+    }
+    if (entry == nullptr) {
+      transientGlyphEntries.emplace_back();
+      entry = &transientGlyphEntries.back();
+      entry->outline = std::move(outline);
+      entry->encoded = std::move(encoded);
+    }
+    return entry;
+  }
+
+  void updateGlyphResidentSlabs(Registry& registry, geode::GeodeGlyphResidentEntry& entry) {
+    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(registry);
+    if (entry.slot.slab.get() != slab.get()) {
+      entry.slot.reset();
+    }
+    entry.slot.slab = std::move(slab);
+    std::shared_ptr<geode::GeodeRecordSlab> records = recordSlab(registry);
+    if (entry.slot.recordSlab.get() != records.get()) {
+      entry.slot.recordSlot = geode::GeodeRecordSlab::Slot{};
+      entry.slot.recordSlab = std::move(records);
+    }
+  }
+
   template <typename BuildOutlineFn>
   geode::GeodeGlyphResidentEntry* residentGlyphEntry(Registry& registry, FontManager& fontManager,
-                                                     FontHandle font, int glyphIndex,
+                                                     const TextEngine& textEngine, FontHandle font,
+                                                     int glyphIndex,
                                                      const geode::GlyphGeometryKey& key,
                                                      BuildOutlineFn&& buildOutline) {
     if (textMaterializationBudget->rejected()) {
@@ -7921,7 +7992,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       device->countGlyphResidencyHit();
     } else {
       bool hasComplexity = false;
-      if (!admitGlyphMiss(fontManager, font, glyphIndex, hasComplexity)) {
+      if (!admitGlyphMiss(textEngine, fontManager, font, glyphIndex, key.variations,
+                          hasComplexity)) {
         return nullptr;
       }
 
@@ -7931,66 +8003,20 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       // Reclaim only entries no open frame can still reference, then fail closed if the new entry
       // still would exceed the configured count cap.
       const size_t maxEntries = glyphCacheMaxEntries();
-      bool cacheAdmissionAvailable = maxEntries != 0u && cache->admissionOpen();
-      if (cacheAdmissionAvailable && cache->size() >= maxEntries) {
-        const size_t evicted = cache->evictToBudget(device->oldestOpenFrameGeneration(),
-                                                    maxEntries - 1u, glyphCacheMaxRetainedBytes);
-        device->countGlyphResidencyEvictions(evicted);
-        if (cache->size() >= maxEntries) {
-          cache->closeAdmission();
-          cacheAdmissionAvailable = false;
-        }
-      }
+      const bool cacheAdmissionAvailable = prepareGlyphCacheAdmission(cache, maxEntries);
       Path outline = buildOutline();
-      if (!hasComplexity && !outline.empty()) {
-        const std::optional<std::size_t> retainedBytes = outline.retainedBytes();
-        if (!retainedBytes.has_value() ||
-            !textMaterializationBudget->reserve({.uniqueOutlines = 1,
-                                                 .commands = outline.commands().size(),
-                                                 .points = outline.points().size(),
-                                                 .bytes = *retainedBytes})) {
-          return nullptr;
-        }
+      std::optional<geode::EncodedPath> encoded = prepareGlyphOutline(outline, hasComplexity);
+      if (!encoded) {
+        return nullptr;
       }
-      geode::EncodedPath encoded;
-      if (!outline.empty()) {
-        std::optional<geode::EncodedPath> admitted = encodeGeometry(outline, FillRule::NonZero);
-        if (!admitted.has_value()) {
-          return nullptr;
-        }
-        encoded = std::move(*admitted);
-      }
-      if (cacheAdmissionAvailable) {
-        size_t evicted = 0;
-        entry = cache->insertWithinBudget(key, std::move(outline), std::move(encoded),
-                                          device->oldestOpenFrameGeneration(), maxEntries,
-                                          glyphCacheMaxRetainedBytes, &evicted);
-        device->countGlyphResidencyEvictions(evicted);
-        if (entry != nullptr) {
-          device->countGlyphResidencyUpload();
-        }
-      }
-      if (entry == nullptr) {
-        transientGlyphEntries.emplace_back();
-        entry = &transientGlyphEntries.back();
-        entry->outline = std::move(outline);
-        entry->encoded = std::move(encoded);
-      }
+      entry = storeGlyphEntry(cache, key, std::move(outline), std::move(*encoded), maxEntries,
+                              cacheAdmissionAvailable);
     }
     entry->lastUsedFrame = currentFrameIndex;
 
     // Wire the slot to the document's current slabs, exactly like the
     // per-entity residence getters do.
-    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(registry);
-    if (entry->slot.slab.get() != slab.get()) {
-      entry->slot.reset();
-    }
-    entry->slot.slab = std::move(slab);
-    std::shared_ptr<geode::GeodeRecordSlab> records = recordSlab(registry);
-    if (entry->slot.recordSlab.get() != records.get()) {
-      entry->slot.recordSlot = geode::GeodeRecordSlab::Slot{};
-      entry->slot.recordSlab = std::move(records);
-    }
+    updateGlyphResidentSlabs(registry, *entry);
     return entry;
   }
 #endif
@@ -12126,6 +12152,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       // mistaken for the original.
       key.fontId = static_cast<uint64_t>(static_cast<uint32_t>(face.font.entity()));
       key.glyphIndex = static_cast<uint32_t>(glyph.glyphIndex);
+      key.variations = run.fontVariationSettings;
       key.outlineScale = face.scale * glyph.fontSizeScale;
       key.stretchScaleX = glyph.stretchScaleX;
       key.stretchScaleY = glyph.stretchScaleY;
@@ -12134,8 +12161,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       key.allowSyntheticOblique = glyph.allowSyntheticOblique;
 
       geode::GeodeGlyphResidentEntry* entry = impl_->residentGlyphEntry(
-          registry, fontManager, face.font, glyph.glyphIndex, key, [&]() -> Path {
-            return UnplacedGlyphOutline(textEngine, face.font, glyph, face.scale).outline;
+          registry, fontManager, textEngine, face.font, glyph.glyphIndex, key, [&]() -> Path {
+            return UnplacedGlyphOutline(textEngine, face.font, glyph, face.scale,
+                                        run.fontVariationSettings)
+                .outline;
           });
       if (entry == nullptr || entry->outline.empty()) {
         continue;  // No vector outline.

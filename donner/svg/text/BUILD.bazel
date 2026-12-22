@@ -221,6 +221,19 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "open_type_variations",
+    srcs = ["OpenTypeVariations.cc"],
+    hdrs = ["OpenTypeVariations.h"],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = [
+        "//donner/base",
+        "//donner/base/fonts:sfnt_utils",
+        "//donner/svg/core",
+        "//donner/svg/resources:font_manager_headers",
+    ],
+)
+
+donner_cc_library(
     name = "text_backend_simple",
     srcs = ["TextBackendSimple.cc"],
     hdrs = ["TextBackendSimple.h"],
@@ -238,6 +251,7 @@ donner_cc_library(
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":bidi_types",
+        ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
         "//donner/base",
@@ -434,6 +448,7 @@ donner_cc_fuzzer(
     }),
     tags = ["fuzz_text_full"],
     deps = [
+        ":open_type_variations",
         ":text_backend",
         "//donner/base",
         "//donner/base:runfiles",
@@ -454,10 +469,13 @@ donner_cc_test(
     srcs = [
         "tests/HarfBuzzThreading_tests.cc",
         "tests/TextBackendFullBitmap_tests.cc",
+        "tests/TextBackendFullVariation_tests.cc",
+        "tests/VariableFontTestUtils.h",
     ],
     data = [
         "tests/font_decoder_corpus/bitmap_emoji_subset.ttf",
         "//third_party/resvg-test-suite:fonts/case-scoped/text/color-font/sbix/CFF-and-SBIX.otf",
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
     ],
     target_compatible_with = select({
         "//donner/svg/renderer:text_full_enabled": [],
@@ -465,6 +483,7 @@ donner_cc_test(
     }),
     deps = [
         ":bitmap_glyph_utils",
+        ":text_backend",
         ":text_backend_full",
         "//donner/base:base_test_utils",
         "//donner/svg/resources:font_manager",
@@ -490,10 +509,19 @@ donner_multi_transitioned_test(
 
 donner_cc_test(
     name = "text_backend_simple_tests",
-    srcs = ["tests/TextBackendSimple_tests.cc"],
+    srcs = [
+        "tests/TextBackendSimple_tests.cc",
+        "tests/VariableFontTestUtils.h",
+    ],
+    data = [
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
+    ],
     deps = [
+        ":open_type_variations",
         ":text_backend",
         ":text_backend_simple",
+        "//donner/base:base_test_utils",
+        "//donner/base:runfiles",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],

@@ -13,7 +13,8 @@
       "disposition": "Compare both weight 100 cases with one static outline reference and check varied glyph positions and ink independently.",
       "evidence": [
         "donner/svg/renderer/tests/RendererRegression_tests.cc",
-        "donner/svg/renderer/testdata/golden/README.md"
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/svg/text/tests/VariableFontTestUtils.h"
       ],
       "removal_criteria": "Return to the release pair when thin stem coverage agrees with independently positioned contours within the default limit.",
       "reference_provenance": "Donner TinySkia rendering of static Roboto Flex outlines from fontTools with HarfBuzz advances, 300 by 300.",

@@ -10,8 +10,9 @@ namespace donner::svg {
 /**
  * HarfBuzz + FreeType font backend.
  *
- * Provides full OpenType shaping (GSUB/GPOS), FreeType glyph outlines, cursive script
- * detection, native small-caps queries, and bitmap glyph extraction (sbix and CBDT/CBLC).
+ * Provides full OpenType shaping (GSUB/GPOS), variation-aware FreeType outlines and HarfBuzz
+ * shaping, cursive script detection, native small-caps queries, and bitmap glyph extraction
+ * (sbix and CBDT/CBLC).
  */
 class TextBackendFull final : public TextBackend {
 public:
@@ -32,6 +33,9 @@ public:
   Path glyphOutline(FontHandle font, int glyphIndex, float scale) const override;
   Path glyphOutline(FontHandle font, int glyphIndex, float scale,
                     bool allowSyntheticOblique) const override;
+  Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
+                                  bool allowSyntheticOblique,
+                                  const FontVariationSettings& variations) const override;
   bool isBitmapOnly(FontHandle font) const override;
   bool isCursive(uint32_t codepoint) const override;
   bool hasSmallCapsFeature(FontHandle font) const override;
@@ -65,6 +69,24 @@ public:
                               const ShapingContext& context, size_t byteOffset, size_t byteLength,
                               bool isVertical, TextOrientation textOrientation,
                               FontVariant fontVariant, bool kerning) const override;
+  ShapedRun shapeRunWithVariations(FontHandle font, float fontSizePx, std::string_view spanText,
+                                   size_t byteOffset, size_t byteLength, bool isVertical,
+                                   TextOrientation textOrientation, FontVariant fontVariant,
+                                   bool forceLogicalOrder,
+                                   const FontVariationSettings& variations) const override;
+  ShapedRun shapeRunNoKerningWithVariations(FontHandle font, float fontSizePx,
+                                            std::string_view spanText, size_t byteOffset,
+                                            size_t byteLength, bool isVertical,
+                                            TextOrientation textOrientation,
+                                            FontVariant fontVariant, bool forceLogicalOrder,
+                                            const FontVariationSettings& variations) const override;
+  ShapedRun shapeRunInContextWithVariations(FontHandle font, float fontSizePx,
+                                            std::string_view spanText,
+                                            const ShapingContext& context, size_t byteOffset,
+                                            size_t byteLength, bool isVertical,
+                                            TextOrientation textOrientation,
+                                            FontVariant fontVariant, bool kerning,
+                                            const FontVariationSettings& variations) const override;
   double crossSpanKern(FontHandle prevFont, float prevSizePx, FontHandle curFont, float curSizePx,
                        uint32_t prevCodepoint, uint32_t curCodepoint,
                        bool isVertical) const override;
@@ -98,17 +120,25 @@ public:
                        float currentSize, uint32_t previousCodepoint, uint32_t currentCodepoint,
                        bool vertical, TextOrientation orientation,
                        const ShapingContext& context) const override;
+  double crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                     FontHandle currentFont, float currentSize,
+                                     uint32_t previousCodepoint, uint32_t currentCodepoint,
+                                     bool vertical, TextOrientation orientation,
+                                     const ShapingContext* context,
+                                     const FontVariationSettings& variations) const override;
 
 private:
   double crossSpanKernImpl(FontHandle previousFont, float previousSize, FontHandle currentFont,
                            float currentSize, uint32_t previousCodepoint, uint32_t currentCodepoint,
                            bool vertical, TextOrientation orientation,
-                           const ShapingContext* context) const;
+                           const ShapingContext* context,
+                           const FontVariationSettings* variations = nullptr) const;
   ShapedRun shapeRunImpl(FontHandle font, float fontSizePx, std::string_view spanText,
                          size_t byteOffset, size_t byteLength, bool isVertical,
                          TextOrientation textOrientation, FontVariant fontVariant,
                          bool enableKerning, bool forceLogicalOrder,
-                         const ShapingContext* context = nullptr) const;
+                         const ShapingContext* context = nullptr,
+                         const FontVariationSettings* variations = nullptr) const;
   /// Decode a previously validated current glyph slot without another metrics-only load.
   std::optional<BitmapGlyph> decodeBitmapGlyph(const BitmapGlyphMetrics& metrics) const;
 
@@ -122,6 +152,7 @@ private:
 
   /// Cache entry stored on the font entity.
   struct HbFontEntry;
+  struct VariationGuard;
 
   /// Outline-load flags, which skip embedded bitmaps and suppress only a marked synthetic oblique
   /// transform.
@@ -132,6 +163,7 @@ private:
 
   /// Get or create a HarfBuzz font object for a FontHandle.
   hb_font_t* getOrCreateHbFont(FontHandle handle) const;
+  HbFontEntry* getOrCreateHbFontEntry(FontHandle handle) const;
 };
 
 }  // namespace donner::svg

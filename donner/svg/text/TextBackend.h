@@ -10,6 +10,7 @@
 
 #include "donner/base/Path.h"
 #include "donner/svg/core/FontVariant.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/core/TextOrientation.h"
 #include "donner/svg/resources/FontManager.h"
 
@@ -131,6 +132,20 @@ public:
                             bool allowSyntheticOblique) const {
     (void)allowSyntheticOblique;
     return glyphOutline(font, glyphIndex, scale);
+  }
+
+  /// Extract an outline at the effective OpenType variation coordinates.
+  virtual Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
+                                          bool allowSyntheticOblique,
+                                          const FontVariationSettings& variations) const {
+    (void)variations;
+    return glyphOutline(font, glyphIndex, scale, allowSyntheticOblique);
+  }
+
+  /// Backend-specific predecode complexity when variation processing adds work to the base glyph.
+  virtual std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
+      FontHandle, int, const FontVariationSettings&) const {
+    return std::nullopt;
   }
 
   /// Returns true if the font is bitmap-only (no vector outlines).
@@ -281,6 +296,30 @@ public:
                     forceLogicalOrder);
   }
 
+  /// Shape one range at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunWithVariations(FontHandle font, float fontSizePx,
+                                           std::string_view spanText, size_t byteOffset,
+                                           size_t byteLength, bool isVertical,
+                                           TextOrientation textOrientation, FontVariant fontVariant,
+                                           bool forceLogicalOrder,
+                                           const FontVariationSettings& variations) const {
+    (void)variations;
+    return shapeRun(font, fontSizePx, spanText, byteOffset, byteLength, isVertical, textOrientation,
+                    fontVariant, forceLogicalOrder);
+  }
+
+  /// Shape one range without kerning at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunNoKerningWithVariations(FontHandle font, float fontSizePx,
+                                                    std::string_view spanText, size_t byteOffset,
+                                                    size_t byteLength, bool isVertical,
+                                                    TextOrientation textOrientation,
+                                                    FontVariant fontVariant, bool forceLogicalOrder,
+                                                    const FontVariationSettings& variations) const {
+    (void)variations;
+    return shapeRunNoKerning(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
+                             textOrientation, fontVariant, forceLogicalOrder);
+  }
+
   /// Shape text with kerning disabled. Backends that cannot selectively disable kerning retain
   /// their normal shaping behavior.
   virtual ShapedRun shapeRunNoKerning(FontHandle font, float fontSizePx, std::string_view spanText,
@@ -402,6 +441,16 @@ public:
                                        isVertical, textOrientation, fontVariant, false);
   }
 
+  /// Shape a contextual range at the effective OpenType variation coordinates.
+  virtual ShapedRun shapeRunInContextWithVariations(
+      FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
+      size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
+      FontVariant fontVariant, bool kerning, const FontVariationSettings& variations) const {
+    (void)variations;
+    return shapeRunInContext(font, fontSizePx, spanText, context, byteOffset, byteLength,
+                             isVertical, textOrientation, fontVariant, kerning);
+  }
+
   /// Compute cross-span kerning between the last codepoint of the previous span
   /// and the first codepoint of the current span.
   /// @return Kern adjustment in pixels (added to pen position).
@@ -425,6 +474,21 @@ public:
     (void)context;
     return crossSpanKern(previousFont, previousSize, currentFont, currentSize, previousCodepoint,
                          currentCodepoint, vertical, orientation);
+  }
+
+  /// Resolve a neighboring-pair adjustment at the preceding run's variation coordinates.
+  virtual double crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                             FontHandle currentFont, float currentSize,
+                                             uint32_t previousCodepoint, uint32_t currentCodepoint,
+                                             bool vertical, TextOrientation orientation,
+                                             const ShapingContext* context,
+                                             const FontVariationSettings& variations) const {
+    (void)variations;
+    return context
+               ? crossSpanKern(previousFont, previousSize, currentFont, currentSize,
+                               previousCodepoint, currentCodepoint, vertical, orientation, *context)
+               : crossSpanKern(previousFont, previousSize, currentFont, currentSize,
+                               previousCodepoint, currentCodepoint, vertical, orientation);
   }
 
   /// Compute cross-span kerning with kerning disabled.

@@ -108,6 +108,23 @@ TEST(GeodeGlyphCacheTest, SyntheticObliquePermissionSeparatesCachedOutlines) {
   EXPECT_THAT(cache.size(), testing::Eq(2u));
 }
 
+TEST(GeodeGlyphCacheTest, VariationCoordinatesSeparateCachedOutlinesExactly) {
+  GeodeGlyphCache cache(/*deviceId=*/1u);
+  GlyphGeometryKey light = MakeKey(42);
+  ASSERT_THAT(light.variations.set(0x77676874u, 100.0), testing::IsTrue());
+  GlyphGeometryKey bold = light;
+  ASSERT_THAT(bold.variations.set(0x77676874u, 700.0), testing::IsTrue());
+
+  auto* lightEntry = InsertUsed(cache, light, 2u, 1u);
+  ASSERT_THAT(lightEntry, testing::NotNull());
+  EXPECT_THAT(cache.find(bold), testing::IsNull());
+  auto* boldEntry = InsertUsed(cache, bold, 3u, 1u);
+  ASSERT_THAT(boldEntry, testing::NotNull());
+  EXPECT_THAT(boldEntry, testing::Ne(lightEntry));
+  EXPECT_THAT(cache.find(light), testing::Eq(lightEntry));
+  EXPECT_THAT(cache.find(bold), testing::Eq(boldEntry));
+}
+
 TEST(GeodeGlyphCacheTest, RepeatedLookupOfOneIdentityReusesTheSameEntry) {
   GeodeGlyphCache cache(/*deviceId=*/1u);
   const GlyphGeometryKey key = MakeKey(/*glyphIndex=*/42);
@@ -143,6 +160,20 @@ TEST(GeodeGlyphCacheTest, RetainedBytesIncludeOutlineCapacity) {
 
   ASSERT_NE(cache.insert(MakeKey(/*glyphIndex=*/1), std::move(outline), EncodedPath()), nullptr);
   EXPECT_GE(cache.retainedBytes(), *outlineBytes);
+}
+
+TEST(GeodeGlyphCacheTest, RetainedBytesIncludeOverflowVariationStorage) {
+  GeodeGlyphCache cache(/*deviceId=*/1u);
+  GlyphGeometryKey key = MakeKey(1);
+  for (uint32_t index = 0; index < 5; ++index) {
+    ASSERT_THAT(key.variations.set(0x41414141u + index, static_cast<double>(index)),
+                testing::IsTrue());
+  }
+  const std::size_t variationBytes = key.variations.dynamicBytes();
+  ASSERT_THAT(variationBytes, testing::Gt(0u));
+  ASSERT_THAT(cache.insert(key, Path(), EncodedPath()), testing::NotNull());
+  EXPECT_THAT(cache.retainedBytes(),
+              testing::Eq(GeodeGlyphCache::kEntryOverheadBytes + variationBytes));
 }
 
 TEST(GeodeGlyphCacheTest, RetainedByteAdmissionRejectsBeforeTakingOutlineOwnership) {

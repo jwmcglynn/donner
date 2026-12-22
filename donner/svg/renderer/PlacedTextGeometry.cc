@@ -91,6 +91,13 @@ Transform2d GlyphPlacementTransform(const TextGlyph& glyph) {
 
 GlyphOutlineAndPlacement UnplacedGlyphOutline(const TextEngine& textEngine, FontHandle font,
                                               const TextGlyph& glyph, float scale) {
+  static const FontVariationSettings kDefaultVariations;
+  return UnplacedGlyphOutline(textEngine, font, glyph, scale, kDefaultVariations);
+}
+
+GlyphOutlineAndPlacement UnplacedGlyphOutline(const TextEngine& textEngine, FontHandle font,
+                                              const TextGlyph& glyph, float scale,
+                                              const FontVariationSettings& variations) {
   GlyphOutlineAndPlacement result;
 
   // Position. Computed even for an empty outline so the placement stays a pure
@@ -103,7 +110,7 @@ GlyphOutlineAndPlacement UnplacedGlyphOutline(const TextEngine& textEngine, Font
 
   // 1. Raw outline at the glyph's effective scale.
   result.outline = textEngine.glyphOutline(font, glyph.glyphIndex, scale * glyph.fontSizeScale,
-                                           glyph.allowSyntheticOblique);
+                                           glyph.allowSyntheticOblique, variations);
   if (result.outline.empty()) {
     return result;  // No vector outline (e.g. bitmap-only) -- caller handles.
   }
@@ -193,7 +200,7 @@ Path PlacedGlyphOutline(const TextEngine& textEngine, FontHandle font, const Tex
   // into a rotate pass and a translate pass is the same mapping but not the
   // same rounding.
   Path glyphPath = textEngine.glyphOutline(font, glyph.glyphIndex, scale * glyph.fontSizeScale,
-                                           glyph.allowSyntheticOblique);
+                                           glyph.allowSyntheticOblique, run.fontVariationSettings);
   if (glyphPath.empty()) {
     return glyphPath;  // No vector outline (e.g. bitmap-only) -- caller handles.
   }

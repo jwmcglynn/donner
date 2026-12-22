@@ -26,6 +26,7 @@
 #include "donner/svg/core/FontSynthesisSmallCaps.h"
 #include "donner/svg/core/FontSynthesisStyle.h"
 #include "donner/svg/core/FontVariant.h"
+#include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/OverflowWrap.h"
 #include "donner/svg/core/PaintOrder.h"
@@ -282,6 +283,12 @@ struct ComputedTextComponent {
     /// CSS font-stretch for this span (condensed/normal/expanded).
     /// Populated by RendererDriver from sourceEntity.
     FontStretch fontStretch = FontStretch::Normal;
+
+    /// Whether used font size automatically supplies the OpenType `opsz` axis.
+    bool fontOpticalSizing = true;
+
+    /// Explicit low-level OpenType variation coordinates inherited from computed style.
+    FontVariationSettings fontVariationSettings;
 
     /// CSS font-variant for this span (normal/small-caps).
     /// Populated by RendererDriver from sourceEntity.
