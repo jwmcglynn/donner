@@ -248,9 +248,9 @@ shapes_paths	val:rx/auto	conformant	-	-	yes
 shapes_paths	val:ry/<length-percentage>	conformant	-	-	yes
 shapes_paths	val:ry/auto	conformant	-	-	yes
 shapes_paths	val:width/<length-percentage>	conformant	-	-	yes
-shapes_paths	val:width/auto	partial	low	S	no
+shapes_paths	val:width/auto	partial	low	S	yes
 shapes_paths	val:height/<length-percentage>	conformant	-	-	yes
-shapes_paths	val:height/auto	partial	low	S	no
+shapes_paths	val:height/auto	partial	low	S	yes
 shapes_paths	val:d/none	conformant-untested	-	-	no
 shapes_paths	val:d/<string>	conformant	-	-	yes
 shapes_paths	val:path-length/none	missing	low	S	no
