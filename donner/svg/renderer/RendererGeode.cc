@@ -1696,9 +1696,27 @@ GeodeFilterPlan PlanGeodeFilter(const components::FilterGraph& filterGraph,
 }
 
 /// Whether the frame's GPU surface budget can hold \p plan, when its cost is known.
+///
+/// While a filter layer is open the frame cannot split, so refusing a nested filter reduces it or
+/// drops it. Executed filters then count once, by the textures in \p surfaceBudget, and only the
+/// open layers add their estimates. An estimate includes its layer's capture, which already exists
+/// and so still counts twice; that errs toward refusing.
+///
+/// Otherwise the estimates of executed filters are added too, although their textures are already
+/// counted. That errs toward splitting the frame, and the split frees the filter byte limit for
+/// filters nested in the next one.
 bool GeodeFilterSurfacesFit(const GeodeFilterPlan& plan,
                             const components::FilterExecutionBudget& budget,
-                            const RendererSurfaceBudget& surfaceBudget) {
+                            const RendererSurfaceBudget& surfaceBudget,
+                            const geode::GeodeFilterEngine& engine) {
+  if (plan.costKnown && budget.activeGpuReservations() != 0) {
+    const uint64_t persistentBytes =
+        std::max(budget.persistentGpuBytes(), engine.retainedBufferBytes());
+    return budget.activeGpuSurfaces() <= RendererSurfaceBudget::kMaximumSurfaces &&
+           surfaceBudget.canReserveBytes(
+               plan.captureBytes + plan.graphBytes + budget.activeGpuBytes() + persistentBytes,
+               plan.surfaces + budget.activeGpuSurfaces());
+  }
   return !plan.costKnown ||
          (budget.reservedGpuSurfaces() <= RendererSurfaceBudget::kMaximumSurfaces &&
           surfaceBudget.canReserveBytes(
@@ -1711,7 +1729,7 @@ bool GeodeFilterPlanFits(const components::FilterGraph& filterGraph, const Geode
                          const components::FilterExecutionBudget& budget,
                          const RendererSurfaceBudget& surfaceBudget,
                          const geode::GeodeFilterEngine& engine) {
-  return GeodeFilterSurfacesFit(plan, budget, surfaceBudget) &&
+  return GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine) &&
          budget.canReserve(
              filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
              plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
@@ -1726,7 +1744,7 @@ components::FilterExecutionBudget::RejectionReason GeodeFilterPlanRefusal(
     const components::FilterGraph& filterGraph, const GeodeFilterPlan& plan,
     const components::FilterExecutionBudget& budget, const RendererSurfaceBudget& surfaceBudget,
     const geode::GeodeFilterEngine& engine) {
-  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget)) {
+  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine)) {
     return components::FilterExecutionBudget::RejectionReason::MemoryLimit;
   }
   return budget.refusalReason(
@@ -1968,7 +1986,7 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
       }
     }
   }
-  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget)) {
+  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine)) {
     budget.requireMemoryChunk();
     return std::nullopt;
   }

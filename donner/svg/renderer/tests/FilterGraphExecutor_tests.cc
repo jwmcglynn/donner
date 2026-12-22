@@ -906,6 +906,45 @@ TEST(FilterGraphExecutorTest, RetainedGpuParametersSurviveChunkAccounting) {
   EXPECT_FALSE(budget.reserve(graph, 16, FilterMemoryModel::GpuAllNodes, 0, UINT64_MAX));
 }
 
+// Only reservations that have not been released count as active, whatever the frame still retains.
+TEST(FilterGraphExecutorTest, ActiveGpuEstimatesFollowOpenReservations) {
+  using namespace components;
+  FilterGraph graph;
+  FilterNode node;
+  node.primitive = filter_primitive::Flood{};
+  graph.nodes.push_back(node);
+  FilterExecutionBudget budget;
+  const auto reserve = [&](uint64_t captureBytes, std::size_t surfaces) {
+    return budget.reserve(graph, 16, FilterMemoryModel::GpuAllNodes, captureBytes, 0, UINT64_MAX, 1,
+                          surfaces);
+  };
+  auto outer = reserve(64, 3);
+  ASSERT_TRUE(outer);
+  const uint64_t outerBytes = budget.activeGpuBytes();
+  EXPECT_GT(outerBytes, 64u);
+  EXPECT_EQ(outerBytes, budget.chunkReleasableGpuBytes());
+  EXPECT_EQ(budget.activeGpuSurfaces(), 3u);
+
+  auto inner = reserve(128, 2);
+  ASSERT_TRUE(inner);
+  EXPECT_EQ(budget.activeGpuBytes(), budget.chunkReleasableGpuBytes());
+  EXPECT_EQ(budget.activeGpuSurfaces(), 5u);
+  budget.release(*inner);
+  budget.release(*inner);
+  EXPECT_EQ(budget.activeGpuBytes(), outerBytes);
+  EXPECT_EQ(budget.activeGpuSurfaces(), 3u);
+  EXPECT_GT(budget.chunkReleasableGpuBytes(), outerBytes);
+
+  budget.release(*outer);
+  EXPECT_EQ(budget.activeGpuBytes(), 0u);
+  EXPECT_EQ(budget.activeGpuSurfaces(), 0u);
+
+  ASSERT_TRUE(reserve(64, 3));
+  budget.reset();
+  EXPECT_EQ(budget.activeGpuBytes(), 0u);
+  EXPECT_EQ(budget.activeGpuSurfaces(), 0u);
+}
+
 TEST(FilterGraphExecutorTest, ParameterBlockBoundRejectsOverflow) {
   using namespace components;
   EXPECT_EQ(GpuFilterParameterAllocationBound(0), 0u);

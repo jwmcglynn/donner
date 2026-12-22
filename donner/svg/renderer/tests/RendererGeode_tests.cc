@@ -11753,6 +11753,119 @@ TEST_F(RendererGeodeTest, TexturePoolEvictionWorkIsBoundedWithManyBuckets) {
   EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
 }
 
+/// A frame of nested filter and opacity layers, each drawing one rectangle over the middle of the
+/// canvas.
+struct FilterLayerFrame {
+  /// Layers in drawing order. `s` is a drop shadow and `b` a blur of \ref sigma, `k` a small blur,
+  /// `w` a small blur with wrapping edges, `o` an offset, `i` an opacity layer, and `)` closes the
+  /// innermost open layer.
+  std::string_view layers;
+  int width = 0;       //!< Canvas width in pixels.
+  int height = 0;      //!< Canvas height in pixels.
+  double sigma = 0.0;  //!< Standard deviation of the large blurs.
+};
+
+/// The filter graph a \ref FilterLayerFrame layer names.
+components::FilterGraph FilterLayerGraph(char kind, double sigma) {
+  using namespace components;
+  using Blur = filter_primitive::GaussianBlur;
+  FilterNode node;
+  switch (kind) {
+    case 's':
+      node.primitive = filter_primitive::DropShadow{
+          .dx = 0, .dy = 0, .stdDeviationX = sigma, .stdDeviationY = sigma};
+      break;
+    case 'b': node.primitive = Blur{.stdDeviationX = sigma, .stdDeviationY = sigma}; break;
+    case 'k': node.primitive = Blur{.stdDeviationX = 4, .stdDeviationY = 4}; break;
+    case 'w':
+      node.primitive =
+          Blur{.stdDeviationX = 4, .stdDeviationY = 4, .edgeMode = Blur::EdgeMode::Wrap};
+      break;
+    case 'o': node.primitive = filter_primitive::Offset{.dx = 1, .dy = 0}; break;
+    default: ADD_FAILURE() << "unknown layer " << kind;
+  }
+  FilterGraph graph;
+  graph.nodes.push_back(std::move(node));
+  return graph;
+}
+
+/// Draws \p frame, calling \p afterStep once each layer has opened with its rectangle drawn and
+/// once each has closed.
+void DrawFilterLayerFrame(
+    RendererGeode& renderer, const FilterLayerFrame& frame,
+    const std::function<void()>& afterStep = [] {}) {
+  RenderViewport viewport;
+  viewport.size = Vector2d(frame.width, frame.height);
+  renderer.beginFrame(viewport);
+  std::string open;
+  uint8_t shade = 40;
+  for (const char kind : frame.layers) {
+    if (kind == ')') {
+      if (open.back() == 'i') {
+        renderer.popIsolatedLayer();
+      } else {
+        renderer.popFilterLayer();
+      }
+      open.pop_back();
+    } else {
+      open += kind;
+      if (kind == 'i') {
+        renderer.pushIsolatedLayer(0.5, MixBlendMode::Normal);
+      } else {
+        renderer.pushFilterLayer(FilterLayerGraph(kind, frame.sigma), std::nullopt);
+      }
+      renderer.setPaint(solidFill(css::RGBA(shade, 200, 255 - shade, 255)));
+      shade += 30;
+      renderer.drawRect(
+          Box2d({frame.width * 0.2, frame.height * 0.2}, {frame.width * 0.8, frame.height * 0.8}),
+          StrokeParams{});
+    }
+    afterStep();
+  }
+  renderer.endFrame();
+}
+
+// A filter nested in an open layer cannot split the frame, so it runs only if the surface budget
+// has room beside the filters that ran before it. Those count once, by their textures. Counting
+// their estimates as well refused the green square's blur and left the square out.
+TEST_F(RendererGeodeTest, FilterAfterALargeShadowInAnOpenLayerIsDrawn) {
+  RendererGeode renderer = createRenderer();
+  RenderViewport viewport;
+  viewport.size = Vector2d(1520, 1200);
+  renderer.beginFrame(viewport);
+  renderer.pushFilterLayer(FilterLayerGraph('w', 0), std::nullopt);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.pushFilterLayer(FilterLayerGraph('s', 162), Box2d({0, 0}, {1080, 1080}));
+  renderer.drawRect(Box2d({600, 600}, {900, 900}), StrokeParams{});
+  renderer.popFilterLayer();
+  EXPECT_THAT(renderer.resourceStats().filterReducedRasters, testing::Eq(0u));
+
+  renderer.setPaint(solidFill(css::RGBA(0, 255, 0, 255)));
+  renderer.pushFilterLayer(FilterLayerGraph('k', 0), Box2d({0, 0}, {512, 512}));
+  renderer.drawRect(Box2d({100, 100}, {400, 400}), StrokeParams{});
+  renderer.popFilterLayer();
+  renderer.popFilterLayer();
+  const RendererResourceStats stats = renderer.resourceStats();
+  renderer.endFrame();
+  EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_FALSE(stats.surfaceBudgetRejected);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  ASSERT_FALSE(bitmap.empty());
+  EXPECT_THAT(PixelAt(bitmap, 250, 250), testing::ElementsAre(0, 255, 0, 255));
+}
+
+// With no layer open, admission must keep splitting this frame as early as it did. A check that
+// counts only textures there puts the split off, and the last nested blur then passes the filter
+// byte limit and is dropped.
+TEST_F(RendererGeodeTest, SplittingBetweenFiltersKeepsTheNestedOnesDrawn) {
+  RendererGeode renderer = createRenderer();
+  DrawFilterLayerFrame(renderer, {"sk)s)i))bb)k))", 764, 940, 92});
+  const RendererResourceStats stats = renderer.resourceStats();
+  EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u));
+  EXPECT_THAT(stats.filterExecutions, testing::Eq(6u));
+  EXPECT_FALSE(stats.filterBudgetRejected);
+}
+
 // Filtered elements of many different sizes need more than the pool's starting budget. Once warm,
 // the pool keeps that whole working set from frame to frame instead of destroying and recreating
 // most of it every frame. This holds while the working set stays under the pool's ceiling.
