@@ -11,9 +11,13 @@
 ##   --config=linux-binary-size - Binary size analysis with Linux linker size flags.
 ##   --config=macos-binary-size - Binary size analysis with macOS linker size flags.
 ##   --config=coverage          - Build with code coverage instrumentation.
-##   --config=asan              - Build with address sanitizer.
+##   --config=asan              - Build with address sanitizer; runs TestRunner locally (including
+##                                under --config=re) so LeakSanitizer can ptrace at exit.
+##   --config=asan-lane         - Nightly ASan test lane (plus asan-lane-no-leaks / asan-geode-pr;
+##                                inherits --config=asan's local TestRunner strategy).
 ##   --config=ubsan             - Build with undefined behavior sanitizer.
-##   --config=asan-fuzzer       - Build with address sanitizer and fuzzing engine.
+##   --config=asan-fuzzer       - Build with address sanitizer and fuzzing engine (inherits
+##                                --config=asan's local TestRunner strategy).
 ##   --config=tsan              - Build with thread sanitizer.
 ##   --config=clang-tidy        - Build with clang-tidy checks.
 ##   --config=dev               - Disable renderer backend test transitions.
@@ -513,6 +517,15 @@ build:asan --test_env=VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1
 build:asan --copt=-fno-sanitize=vptr,function
 build:asan --linkopt=-fno-sanitize=vptr,function
 build:asan --strip=never
+# LeakSanitizer suspends threads with ptrace at process exit, which remote execution test
+# sandboxes can block, causing remote ASan test actions to time out with an empty test.log. Run
+# TestRunner spawns locally on the client so `--config=asan` and configs inheriting it
+# (`--config=asan-fuzzer`, `--config=asan-lane*`, `--config=asan-geode-pr`, `--config=fuzz-lane*`)
+# compile and link remotely under `--config=re` while keeping full LeakSanitizer leak detection
+# and unchanged compile, link, and test action keys. Hosted sanitizer and fuzz jobs already run
+# TestRunner on the runner; pass `--config=remote-macos` after `--config=asan` when targeting a
+# remote macOS executor so its explicit `TestRunner=remote` strategy overrides this local setting.
+test:asan --strategy=TestRunner=local
 
 # Undefined behavior sanitizer builds
 build:ubsan --config=latest_llvm
@@ -528,6 +541,10 @@ build:ubsan --strip=never
 
 # Sanitizer lanes, one per phase of the Sanitizers workflows (.github/workflows/sanitizers.yml and
 # sanitizers-pr.yml). Reproduce a phase locally with `bazel test --config=<lane>` and its targets.
+# The `asan-lane*` and `asan-geode-pr` configs inherit `--config=asan`'s local TestRunner strategy,
+# so combining them with `--config=re` compiles remotely and runs test spawns locally with
+# LeakSanitizer enabled (except `asan-lane-no-leaks`, which turns leak detection off for raw
+# handle-holding harnesses). Hosted workflow runs already execute TestRunner on the runner.
 #
 # ASan and UBSan over the //donner tests. The workflow also drops each lane's exclusion suite
 # (//tools/ci:asan_exclusions, //tools/ci:ubsan_exclusions): allocation-tracker binaries replace
