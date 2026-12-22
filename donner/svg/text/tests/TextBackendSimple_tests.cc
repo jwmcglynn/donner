@@ -1286,6 +1286,61 @@ TEST_F(TextBackendSimpleTest, VariableGposPairAdjustmentMatchesNoKerningAndCross
   EXPECT_THAT(crossSpan * kDesignUnitsPerPixel, DoubleNear(-37.0, 1.0));
 }
 
+TEST_F(TextBackendSimpleTest, RepeatedVariableGlyphSharesOneShapingWorkAdmission) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "aaaa";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  ASSERT_THAT(base.glyphs, SizeIs(kText.size()));
+  const auto complexity =
+      backend_.variableGlyphOutlineComplexity(font, base.glyphs.front().glyphIndex, settings);
+  ASSERT_THAT(complexity, testing::Optional(testing::_));
+
+  TextBackend::ShapingContext::WorkBudget work{4096, 64};
+  work.glyphOutlineVertices = complexity->maximumVertices;
+  work.glyphOutlineWork = complexity->work;
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.work = &work;
+  const auto varied = backend_.shapeRunInContextWithVariations(
+      font, 40.0f, kText, context, 0, kText.size(), false, TextOrientation::Mixed,
+      FontVariant::Normal, /*kerning=*/true, settings);
+
+  EXPECT_THAT(work.rejected, testing::IsFalse());
+  EXPECT_THAT(varied.glyphs, SizeIs(kText.size()));
+  EXPECT_THAT(work.glyphOutlineVertices, testing::Eq(0u));
+  EXPECT_THAT(work.glyphOutlineWork, testing::Eq(0u));
+}
+
+TEST_F(TextBackendSimpleTest, DistinctVariableGlyphsRejectAtAggregateShapingWorkLimit) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(font, testing::Ne(FontHandle()));
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  constexpr std::string_view kText = "ab";
+  const auto base = backend_.shapeRun(font, 40.0f, kText, 0, kText.size(), false,
+                                      TextOrientation::Mixed, FontVariant::Normal, false);
+  ASSERT_THAT(base.glyphs, SizeIs(kText.size()));
+  ASSERT_THAT(base.glyphs[0].glyphIndex, testing::Ne(base.glyphs[1].glyphIndex));
+  const auto first =
+      backend_.variableGlyphOutlineComplexity(font, base.glyphs.front().glyphIndex, settings);
+  ASSERT_THAT(first, testing::Optional(testing::_));
+
+  TextBackend::ShapingContext::WorkBudget work{4096, 64};
+  work.glyphOutlineVertices = first->maximumVertices;
+  work.glyphOutlineWork = first->work;
+  TextBackend::ShapingContext context{0, kText.size()};
+  context.work = &work;
+  const auto varied = backend_.shapeRunInContextWithVariations(
+      font, 40.0f, kText, context, 0, kText.size(), false, TextOrientation::Mixed,
+      FontVariant::Normal, /*kerning=*/true, settings);
+
+  EXPECT_THAT(work.rejected, testing::IsTrue());
+  EXPECT_THAT(varied.glyphs, testing::IsEmpty());
+}
+
 TEST_F(TextBackendSimpleTest, VariableGposPairFallsBackWhenHvarCannotKeepTheInstanceCoherent) {
   std::vector<uint8_t> bytes = LoadVariableFontFixture();
   const auto hvar = FindSfntTableOffset(bytes, "HVAR");
