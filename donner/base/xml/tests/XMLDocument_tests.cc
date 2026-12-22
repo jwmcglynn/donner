@@ -4616,6 +4616,45 @@ TEST_F(XMLDocumentTests, ContentEditsAfterOpeningTagIsSplitFail) {
   EXPECT_THAT(text.value(), Optional(Eq("hi")));
 }
 
+TEST_F(XMLDocumentTests, InsertNodeAfterOpeningTagIsSplitInTwoOpeningTagsFails) {
+  XMLDocument doc = ParseDocument(R"(<svg><g x="1" y="2"></g></svg>)");
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceText(doc, R"(" y)", R"("><g y)");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><g x="1"><g y="2"></g></svg>)");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenIgnoresNewElement) {
+  for (const std::string_view content : {"", "<r/>"}) {
+    XMLDocument doc = ParseDocument("<svg><g>" + std::string(content) + "</g></svg>");
+    XMLNode group = doc.root().firstChild()->firstChild().value();
+    (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+    (void)ReplaceRange(doc, doc.source().rfind("</h>"), 0, "<g></g>");
+    const std::string source(doc.source());
+    ASSERT_EQ(source, "<svg><g>" + std::string(content) + "<g></g></h></svg>");
+
+    EXPECT_FALSE(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")).applied);
+    EXPECT_EQ(doc.source(), source);
+  }
+}
+
+TEST_F(XMLDocumentTests, InsertNodeBeforeReplacedSiblingFails) {
+  XMLDocument doc = ParseDocument("<svg><r/><c/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode sibling = svg.firstChild().value();
+  (void)ReplaceText(doc, "<r/>", "<b>");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><b><c/></svg>");
+
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
 TEST_F(XMLDocumentTests, EditsAfterTagBecomesProcessingInstructionFail) {
   XMLDocument doc = ParseDocument(R"(<svg><r x="1"/></svg>)");
   XMLNode element = doc.root().firstChild()->firstChild().value();

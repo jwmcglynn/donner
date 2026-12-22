@@ -95,6 +95,10 @@ bool ContainsOffset(const SourceRange& range, std::size_t offset) {
   return *range.start.offset <= offset && offset < *range.end.offset;
 }
 
+std::optional<std::size_t> FindOpeningTagEnd(std::string_view source, std::size_t tagStart) {
+  return XMLParser::FindOpeningTagEnd(source, tagStart);
+}
+
 std::optional<std::size_t> FindDirtyOpeningTagEnd(std::string_view source, std::size_t tagStart,
                                                   std::size_t nodeEnd) {
   if (tagStart >= source.size() || source[tagStart] != '<' || nodeEnd <= tagStart) {
@@ -285,7 +289,7 @@ std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
   }
 
   const std::size_t tagStart = *nodeLocation->start.offset;
-  std::optional<std::size_t> tagEnd = XMLParser::FindOpeningTagEnd(document.source(), tagStart);
+  std::optional<std::size_t> tagEnd = FindOpeningTagEnd(document.source(), tagStart);
   if (!tagEnd.has_value() && nodeLocation->end.offset.has_value()) {
     tagEnd = FindDirtyOpeningTagEnd(document.source(), tagStart, *nodeLocation->end.offset);
   }
@@ -370,7 +374,7 @@ std::optional<TextNodeEdit> GetTextNodeEdit(const XMLDocument& document, SourceE
     }
 
     std::optional<std::size_t> tagEnd =
-        XMLParser::FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
+        FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
     std::optional<std::size_t> closingTagStart =
         FindClosingTagStart(document.source(), *nodeLocation->end.offset);
     if (!tagEnd.has_value() || !closingTagStart.has_value() || *closingTagStart < *tagEnd) {
@@ -415,7 +419,7 @@ std::optional<ElementSubtreeEdit> GetElementSubtreeEdit(const XMLDocument& docum
       if (nodeLocation.has_value() && nodeLocation->start.offset.has_value() &&
           nodeLocation->end.offset.has_value()) {
         std::optional<std::size_t> tagEnd =
-            XMLParser::FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
+            FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
         std::optional<std::size_t> closingTagStart =
             FindClosingTagStart(document.source(), *nodeLocation->end.offset);
         if (tagEnd.has_value() && closingTagStart.has_value() && range.start >= *tagEnd &&
@@ -454,7 +458,7 @@ std::optional<SourceEditRange> GetTextNodeSourceRange(const XMLDocument& documen
   }
 
   std::optional<std::size_t> tagEnd =
-      XMLParser::FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
+      FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
   std::optional<std::size_t> closingTagStart =
       FindClosingTagStart(document.source(), *nodeLocation->end.offset);
   if (!tagEnd.has_value() || !closingTagStart.has_value() || *closingTagStart < *tagEnd) {
@@ -1013,6 +1017,24 @@ std::optional<SourceEditRange> GetAttributeRemovalRange(const XMLDocument& docum
   return removalRange;
 }
 
+/// Where the content of an element starts, or the end of the element if it has none. Leading text
+/// is skipped because an edit next to it can move its start into the tag. Zero if the position is
+/// not known.
+std::size_t FindContentStart(const XMLNode& element) {
+  std::optional<XMLNode> child = element.firstChild();
+  while (child.has_value() && child->type() == XMLNode::Type::Data) {
+    child = child->nextSibling();
+  }
+  std::optional<SourceRange> content = element.getClosingTagLocation();
+  if (child.has_value()) {
+    content = child->getNodeLocation();
+  } else if (!content.has_value()) {
+    const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
+    return nodeLocation.has_value() ? nodeLocation->end.offset.value_or(0) : 0;
+  }
+  return content.has_value() ? content->start.offset.value_or(0) : 0;
+}
+
 /**
  * Whether the recorded tags of an element still enclose its own content. They do not if an edit
  * split the opening tag, because the closing tag then belongs to the second of the two elements.
@@ -1025,11 +1047,17 @@ bool HasUsableContentPosition(const XMLDocument& document, const XMLNode& elemen
   if (!tag.has_value()) {
     return false;
   }
-  if (!tag->selfClosing) {
-    return true;
+  if (tag->selfClosing) {
+    const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
+    return nodeLocation.has_value() && nodeLocation->end.offset == tag->end;
   }
-  const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
-  return nodeLocation.has_value() && nodeLocation->end.offset == tag->end;
+
+  // Only text can be between the opening tag and the first child.
+  const std::size_t contentStart = std::max(FindContentStart(element), tag->end);
+  bool hasUnknownTag = false;
+  Tokenize(document.source().substr(tag->end, contentStart - tag->end),
+           [&](const XMLToken& token) { hasUnknownTag |= token.type == XMLTokenType::TagOpen; });
+  return !hasUnknownTag;
 }
 
 struct NodeInsertionPlan {
@@ -1178,24 +1206,6 @@ std::string DetectIndentUnit(std::string_view source) {
   return "  ";
 }
 
-/// Offset of the last \p closingTag in the source from \p start to \p end, outside any comment or
-/// CDATA section.
-std::optional<std::size_t> FindLastClosingTag(std::string_view source, std::size_t start,
-                                              std::size_t end, std::string_view closingTag) {
-  if (end < start) {
-    return std::nullopt;
-  }
-  std::optional<std::size_t> lastOffset;
-  const std::string_view range = source.substr(start, end - start);
-  Tokenize(range, [&](const XMLToken& token) {
-    const std::size_t offset = token.range.start.offset.value();
-    if (token.type == XMLTokenType::TagOpen && SourceHasClosingTagAt(range, offset, closingTag)) {
-      lastOffset = start + offset;
-    }
-  });
-  return lastOffset;
-}
-
 std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument& document,
                                                                const XMLNode& parent) {
   const std::string closingTag = ClosingTagFor(parent);
@@ -1221,7 +1231,12 @@ std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument
     searchStart = std::max(searchStart,
                            childLocation.has_value() ? childLocation->end.offset.value_or(0) : 0);
   }
-  return FindLastClosingTag(document.source(), searchStart, *nodeLocation->end.offset, closingTag);
+  const std::size_t nodeEnd = *nodeLocation->end.offset;
+  if (nodeEnd < searchStart + closingTag.size() ||
+      !SourceHasClosingTagAt(document.source(), nodeEnd - closingTag.size(), closingTag)) {
+    return std::nullopt;
+  }
+  return nodeEnd - closingTag.size();
 }
 
 void ApplyParentInsertionPlan(XMLNode& parent, const NodeInsertionPlan& plan) {
@@ -1247,6 +1262,11 @@ std::optional<NodeInsertionPlan> PlanInsertionBeforeSibling(const XMLDocument& d
 
   std::optional<SourceRange> referenceLocation = referenceNode.getNodeLocation();
   if (!referenceLocation.has_value() || !referenceLocation->start.offset.has_value()) {
+    return std::nullopt;
+  }
+  // Replacing the whole reference node moves its start past the replacement, which can be a tag.
+  if (referenceLocation->end.offset.has_value() &&
+      referenceLocation->end.offset < referenceLocation->start.offset) {
     return std::nullopt;
   }
 
@@ -2648,24 +2668,6 @@ void SetOpeningTagPosition(XMLNode node, SourceEditRange tag) {
   node.setOpeningTagLocation(ToSourceRange(tag));
 }
 
-/// Where the content of an element starts, or the end of the element if it has none. Leading text
-/// is skipped because an edit next to it can move its start into the tag. Zero if the position is
-/// not known.
-std::size_t FindContentStart(const XMLNode& element) {
-  std::optional<XMLNode> child = element.firstChild();
-  while (child.has_value() && child->type() == XMLNode::Type::Data) {
-    child = child->nextSibling();
-  }
-  std::optional<SourceRange> content = element.getClosingTagLocation();
-  if (child.has_value()) {
-    content = child->getNodeLocation();
-  } else if (!content.has_value()) {
-    const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
-    return nodeLocation.has_value() ? nodeLocation->end.offset.value_or(0) : 0;
-  }
-  return content.has_value() ? content->start.offset.value_or(0) : 0;
-}
-
 ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XMLEditIntent& intent,
                                                 const OpeningTagEdit& edit,
                                                 ApplySourceEditResult result) {
@@ -2678,7 +2680,7 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
 
   // The source before the edit is unchanged, so the tag still starts where it did.
   const std::size_t tagStart = edit.tagStart;
-  const std::optional<std::size_t> tagEnd = XMLParser::FindOpeningTagEnd(document.source(), tagStart);
+  const std::optional<std::size_t> tagEnd = FindOpeningTagEnd(document.source(), tagStart);
   if (!tagEnd.has_value()) {
     SourceRange dirtyRange = intent.range;
     if (nodeLocation->end.offset.has_value()) {

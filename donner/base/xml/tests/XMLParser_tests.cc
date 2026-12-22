@@ -3926,7 +3926,8 @@ TEST(XMLParserOpeningTag, RejectsAnythingElse) {
 
 TEST(XMLParserOpeningTag, FindOpeningTagEndSkipsQuotedValues) {
   EXPECT_THAT(XMLParser::FindOpeningTagEnd("<a>", 0), testing::Optional(Eq(3u)));
-  EXPECT_THAT(XMLParser::FindOpeningTagEnd(R"(x<a b=">'" c='"<'/>y>)", 1), testing::Optional(Eq(19u)));
+  EXPECT_THAT(XMLParser::FindOpeningTagEnd(R"(x<a b=">'" c='"<'/>y>)", 1),
+              testing::Optional(Eq(19u)));
   for (const std::string_view source : {"", "a>", "<a", "<a<b>", R"(<a b=">)", R"(<a b='>">)"}) {
     EXPECT_THAT(XMLParser::FindOpeningTagEnd(source, 0), Eq(std::nullopt)) << source;
   }
@@ -3941,10 +3942,9 @@ TEST(XMLParserOpeningTag, GetOpeningTagLocationFindsTheClose) {
   const auto isTag = [](std::size_t closeStart, std::size_t end, bool selfClosing) {
     return testing::Optional(
         AllOf(Field("start", &XMLOpeningTagLocation::start, 0u),
-                       Field("closeStart", &XMLOpeningTagLocation::closeStart, closeStart),
-                       Field("end", &XMLOpeningTagLocation::end, end),
-                       Field("selfClosing", &XMLOpeningTagLocation::selfClosing,
-                                      selfClosing)));
+              Field("closeStart", &XMLOpeningTagLocation::closeStart, closeStart),
+              Field("end", &XMLOpeningTagLocation::end, end),
+              Field("selfClosing", &XMLOpeningTagLocation::selfClosing, selfClosing)));
   };
   EXPECT_THAT(location("<a>", "a"), isTag(2, 3, false));
   EXPECT_THAT(location("<a/><a>", "a"), isTag(2, 4, true));

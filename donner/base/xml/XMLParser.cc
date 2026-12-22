@@ -2325,8 +2325,8 @@ std::optional<XMLAttributeSourceLocation> XMLParser::GetAttributeValueLocation(
   }
   return XMLAttributeSourceLocation{
       .fullRange = attributeRange,
-      .valueRange = SourceRange{FileOffset::Offset(*end - text.size() + 1),
-                                FileOffset::Offset(*end - 1)},
+      .valueRange =
+          SourceRange{FileOffset::Offset(*end - text.size() + 1), FileOffset::Offset(*end - 1)},
       .quote = text.front(),
   };
 }
