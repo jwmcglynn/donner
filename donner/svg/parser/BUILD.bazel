@@ -1,9 +1,23 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//build_defs:rules.bzl", "donner_cc_binary", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
+# Budget-scale document parse tests convert tens of thousands of XML nodes into
+# SVG elements in fastbuild sanitizer runs. Keep explicit debug and release
+# configurations unchanged.
+config_setting(
+    name = "parser_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_PARSER_FASTBUILD_COPTS = select({
+    ":parser_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "parser",
     srcs = ["SVGParser.cc"],
+    copts = _PARSER_FASTBUILD_COPTS,
     # INVARIANT: Only text builds see SheenBidi headers, so these objects cannot be shared.
     variant_neutral = False,
     visibility = ["//visibility:public"],
@@ -71,6 +85,7 @@ donner_cc_library(
     name = "attribute_parser",
     srcs = ["AttributeParser.cc"],
     hdrs = ["AttributeParser.h"],
+    copts = _PARSER_FASTBUILD_COPTS,
     # INVARIANT: Only text builds see SheenBidi headers, so these objects cannot be shared.
     variant_neutral = False,
     deps = [

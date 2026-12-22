@@ -1397,6 +1397,38 @@ TEST(Path, IsInsideUsesDownwardClosingEdgeForWinding) {
   EXPECT_FALSE(path.isInside({2, 5}, FillRule::NonZero));
 }
 
+TEST(Path, IsInsideClosesOpenSubpathsImplicitly) {
+  // Neither triangle is closed. Each must fill as if it ended with a line back to its start.
+  Path path = PathBuilder()
+                  .moveTo({0, 0})
+                  .lineTo({10, 0})
+                  .lineTo({10, 10})
+                  .moveTo({20, 0})
+                  .lineTo({30, 0})
+                  .lineTo({30, 10})
+                  .build();
+
+  EXPECT_THAT(path.isInside({8, 5}, FillRule::NonZero), testing::Eq(true));
+  EXPECT_THAT(path.isInside({2, 5}, FillRule::NonZero), testing::Eq(false));
+  EXPECT_THAT(path.isInside({28, 5}, FillRule::EvenOdd), testing::Eq(true));
+  EXPECT_THAT(path.isInside({22, 5}, FillRule::EvenOdd), testing::Eq(false));
+  EXPECT_THAT(path.isInside({15, 5}, FillRule::NonZero), testing::Eq(false));
+  EXPECT_THAT(path.isInside({5, 5}, FillRule::NonZero, 1e-6), testing::Eq(true))
+      << "on the implicit closing edge";
+  EXPECT_THAT(path.isInside({5, 5.5}, FillRule::NonZero, 1e-6), testing::Eq(false))
+      << "just outside the implicit closing edge";
+}
+
+TEST(Path, IsInsideBoundaryToleranceIsExplicit) {
+  Path path = PathBuilder().addRect(Box2d({0, 0}, {10, 10})).closePath().build();
+
+  EXPECT_THAT(path.isInside({-0.05, 5}, FillRule::NonZero), testing::Eq(true))
+      << "the default tolerance is 0.1";
+  EXPECT_THAT(path.isInside({-0.05, 5}, FillRule::NonZero, 0.01), testing::Eq(false));
+  EXPECT_THAT(path.isInside({-0.005, 5}, FillRule::NonZero, 0.01), testing::Eq(true));
+  EXPECT_THAT(path.isInside({0, 5}, FillRule::NonZero, 0.0), testing::Eq(true));
+}
+
 // =============================================================================
 // Path::isOnPath
 // =============================================================================

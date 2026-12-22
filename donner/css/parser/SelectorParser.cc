@@ -890,6 +890,7 @@ private:
 
     advance();
 
+    matcher.prepare();
     result.matcher = std::move(matcher);
     return result;
   }

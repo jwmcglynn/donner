@@ -20,6 +20,16 @@ donner_cc_library(
 
 # Compile the common element implementations against the system interfaces.
 # The public core below supplies the implementations for the selected text tier.
+config_setting(
+    name = "svg_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_SVG_ELEMENT_FASTBUILD_COPTS = select({
+    ":svg_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "svg_element_impl",
     srcs = [
@@ -95,6 +105,7 @@ donner_cc_library(
         "SVGTitleElement.cc",
         "SVGUnknownElement.cc",
         "SVGUseElement.cc",
+        "SVGViewElement.cc",
         "SizedElementAttributes.cc",
         "SizedElementAttributes.h",
         "UseReference.cc",
@@ -180,7 +191,9 @@ donner_cc_library(
         "SVGTitleElement.h",
         "SVGUnknownElement.h",
         "SVGUseElement.h",
+        "SVGViewElement.h",
     ],
+    copts = _SVG_ELEMENT_FASTBUILD_COPTS,
     deps = [
         ":element_type",
         ":svg_document_handle",
@@ -203,6 +216,7 @@ donner_cc_library(
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/shape:shape_system_headers",
+        "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:selector_dependency_summary",
         "//donner/svg/components/style:style_system_headers",
         "//donner/svg/components/text:text_element_headers",

@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <vector>
@@ -156,5 +157,21 @@ struct ReferenceHighlightSummary {
  */
 [[nodiscard]] ReferenceHighlightSummary ComputeReferenceHighlightSummary(
     const svg::SVGDocument& document, std::span<const svg::SVGElement> selectedElements);
+
+/// Per-table lookup probe counts recorded during focus queries on the calling thread, for tests
+/// verifying that per-element table lookups do not grow linearly with the document.
+struct FocusLookupProbes {
+  std::uint64_t visitedElements = 0;       ///< Probes into `visitedElements`.
+  std::uint64_t elementReferenceKeys = 0;  ///< Probes into `elementReferenceKeys`.
+  std::uint64_t cssLinkKeys = 0;           ///< Probes into `cssLinkKeys`.
+  std::uint64_t variableGroupIndices = 0;  ///< Probes into `variableGroupIndices`.
+  std::uint64_t cssRuleIndex = 0;          ///< Probes into `CssRuleReferenceIndex`.
+};
+
+/// Reset the calling thread's focus-table lookup probe counters.
+void ResetFocusLookupProbesForTesting();
+
+/// Calling thread's focus-table lookup probe counters accumulated since reset.
+[[nodiscard]] FocusLookupProbes FocusLookupProbesForTesting();
 
 }  // namespace donner::editor

@@ -348,12 +348,12 @@ Attribute selectors are used within square brackets on the selector list, such a
 | ------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `~=`    | Includes       | Interprets the attribute value as a space-separated list of values. Matches if any value in the list is equal       |
 | `\|=`   | DashMatch      | Matches if the attribute value either exactly matches, or begins with the value immediately followed by a dash, `-` |
-| `^=`    | PrefixMatch    | Matches if the attribute value begins with the matcher value                                                        |
-| `$=`    | SuffixMatch    | Matches if the attribute value ends with the matcher value                                                          |
-| `*=`    | SubstringMatch | Matches if the attribute value contains the matcher value                                                           |
+| `^=`    | PrefixMatch    | Matches if the attribute value begins with the non-empty matcher value                                              |
+| `$=`    | SuffixMatch    | Matches if the attribute value ends with the non-empty matcher value                                                |
+| `*=`    | SubstringMatch | Matches if the attribute value contains the non-empty matcher value                                                 |
 | `=`     | Eq             | Matches if the attribute value exactly matches the matcher value                                                    |
 
-If no matcher is specified, the attribute is matched if it is set to any value, for example, `a[href]`.
+If no matcher is specified, the attribute is matched if it is set to any value, for example, `a[href]`. For `^=`, `$=`, and `*=`, an empty matcher value never matches any element.
 
 ##### Examples
 

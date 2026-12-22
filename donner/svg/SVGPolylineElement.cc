@@ -43,6 +43,15 @@ const std::vector<Vector2d>& SVGPolylineElement::points() const {
                             : nullptr);
 }
 
+std::vector<Vector2d> SVGPolylineElement::computedPoints() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  const auto* component = handle_.try_get<components::PolyComponent>();
+  return component && component->type == components::PolyComponent::Type::Polyline
+             ? component->points
+             : std::vector<Vector2d>();
+}
+
 void SVGPolylineElement::invalidate() const {
   DocumentWriteAccess access = handle_.writeAccess();
   handle_.remove<components::ComputedPathComponent>(access);

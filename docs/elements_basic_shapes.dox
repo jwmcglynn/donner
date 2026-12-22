@@ -16,4 +16,25 @@ Basic shapes have the DOM base class \ref donner::svg::SVGGeometryElement "SVGGe
 - \subpage xml_polyline (\ref donner::svg::SVGPolylineElement "SVGPolylineElement")
 - \subpage xml_rect (\ref donner::svg::SVGRectElement "SVGRectElement")
 
+\section elements_basic_shapes_geometry_queries Geometry queries
+
+Every basic shape answers the SVG geometry queries in its own user space, the coordinate system its
+geometry is authored in:
+
+- \ref donner::svg::SVGGeometryElement::isPointInFill "isPointInFill" tests a point against the
+  fill area under the computed `fill-rule`, whether or not the fill paints.
+- \ref donner::svg::SVGGeometryElement::isPointInStroke "isPointInStroke" tests a point against the
+  stroke outline built from the computed stroke properties, dashes and caps included, whether or
+  not the stroke paints.
+- \ref donner::svg::SVGGeometryElement::computedPathLength "computedPathLength" and
+  \ref donner::svg::SVGGeometryElement::getPointAtLength "getPointAtLength" measure the path and
+  sample it, clamping the distance to the path's length.
+
+```cpp
+SVGGeometryElement shape = document.querySelector("#shape")->cast<SVGGeometryElement>();
+if (shape.isPointInStroke(Vector2d(10, 20))) {
+  std::optional<Vector2d> middle = shape.getPointAtLength(shape.computedPathLength() / 2.0);
+}
+```
+
 */

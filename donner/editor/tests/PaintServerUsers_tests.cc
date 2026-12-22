@@ -215,6 +215,52 @@ TEST_F(PaintServerUsersTest, IndexingPaintAttributesDoesNotConstructARegistryPer
   }
 }
 
+// Common presentation-attribute paint values do not need CSS component-value tokenization during
+// usage indexing, while escaped, commented, quoted, functional and malformed values still fall
+// back to the CSS tokenizer.
+TEST_F(PaintServerUsersTest, IndexingCommonPaintAttributesAvoidsComponentTokenization) {
+  constexpr std::string_view kCommonElements[] = {
+      R"svg(<rect width="1" height="1" fill="url(#g)" stroke="none"/>)svg",
+      R"svg(<rect width="1" height="1" fill="url(#g) red" stroke="#112233"/>)svg",
+      R"svg(<rect width="1" height="1" fill="url(#g) #00ff00" stroke="currentColor"/>)svg",
+      R"svg(<rect width="1" height="1" fill="url(#g) none" stroke="context-stroke"/>)svg",
+  };
+  for (const int userCount : {500, 2000}) {
+    SCOPED_TRACE(::testing::Message() << userCount << " users");
+    std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="g"/>)svg";
+    for (int i = 0; i < userCount; ++i) {
+      source += kCommonElements[static_cast<std::size_t>(i) % std::size(kCommonElements)];
+    }
+    load(source + "</svg>");
+
+    const PaintServerUsageIndex index(app_.document().document());
+    ASSERT_TRUE(index.complete());
+    EXPECT_THAT(index.paintValueTokenizationsForTesting(), ::testing::Eq(0u));
+    EXPECT_THAT(index.directUsersOf(element("g")),
+                ::testing::SizeIs(static_cast<std::size_t>(userCount)));
+  }
+}
+
+TEST_F(PaintServerUsersTest, IndexingComplexPaintAttributesFallsBackToComponentTokenization) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <linearGradient id="g"/>
+    <rect id="escaped" width="5" height="5" fill="u\72l(#g)"/>
+    <rect id="commented" width="5" height="5" fill="url(#g)/*c*/"/>
+    <rect id="quoted" width="5" height="5" fill='url("#g")'/>
+    <rect id="functional" width="5" height="5" fill="rgb(1, 2, 3)"/>
+    <rect id="malformed" width="5" height="5" fill="url(#"/>
+  </svg>)svg");
+
+  const PaintServerUsageIndex index(app_.document().document());
+  EXPECT_THAT(index.paintValueTokenizationsForTesting(), ::testing::Eq(5u));
+  EXPECT_THAT(
+      index.usersOf(element("g")).users,
+      UnorderedElementsAre(User("escaped", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("commented", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("quoted", GradientReferenceKind::PresentationAttribute, kFill)));
+}
+
 // Paint attribute values are parsed one after another, so each must be read on its own: an
 // invalid or keyword value must not report the paint of an earlier element.
 TEST_F(PaintServerUsersTest, EachPaintAttributeIsParsedIndependently) {

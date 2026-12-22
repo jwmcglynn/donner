@@ -2287,6 +2287,25 @@ std::optional<SVGElement> SVGDocument::querySelector(std::string_view str) {
   return details::QuerySelectorSearch(selector, root);
 }
 
+std::vector<SVGElement> SVGDocument::querySelectorAll(std::string_view str) {
+  const auto selectorResult = css::parser::SelectorParser::Parse(str);
+  if (selectorResult.hasError()) {
+    return {};
+  }
+
+  DocumentReadAccess access = documentState_->read();
+  Registry& registry = access.registry();
+  EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
+  return details::QuerySelectorAllSearch(selectorResult.result(), root);
+}
+
+std::optional<SVGElement> SVGDocument::getElementById(std::string_view id) const {
+  const DocumentReadAccess access = readAccess();
+  Registry& registry = access.registry();
+  EntityHandle root(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
+  return details::FindElementById(id, root);
+}
+
 xml::XMLDocument SVGDocument::xmlDocument() const {
   return xml::XMLDocument::CreateFromRegistry(documentState_->sharedRegistry());
 }

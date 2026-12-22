@@ -13,6 +13,14 @@ lowering path.
 - `filterUnits` (objectBoundingBox, userSpaceOnUse) and `primitiveUnits` are fully supported.
 - `color-interpolation-filters` (linearRGB/sRGB) is handled per-primitive.
 - CSS shorthand filter functions map to the same filter graph as SVG `<filter>` elements.
+- A filter on the root `<svg>` element filters the whole document, including the canvas
+  background from `background-color` (CSS Compositing 1 section 8.3). Covered by the resvg row
+  `filters/filter/on-the-root-svg` (`ResvgUbMarkerOracleTests.FilterOnRootSvg`) and
+  `RendererRegressionTests.RootBackgroundColorIsInsideTheRootGroupEffects`. One exception follows
+  Chromium, matching Firefox and WebKit as measured, because the spec is ambiguous there: a single
+  `filter: url()` reference whose filter region keeps the default objectBoundingBox units and
+  extent leaves the canvas background unfiltered, while the root's content is filtered
+  (`RendererRegressionTests.RootBackgroundColorIsBelowADefaultRegionRootFilterReference`).
 - The resvg test suite passes on both backends, excluding documented skips for unimplemented features and known bugs (see the skip list in `donner/svg/renderer/tests/resvg_test_suite.cc`).
 
 **Tracking:** [#151](https://github.com/jwmcglynn/donner/issues/151)
@@ -274,7 +282,6 @@ produce transparent pixels (no edge clamping) to prevent images from bleeding be
   `enable-background` snapshot is not implemented. The editor's compositor keeps no cached layers
   while the document contains a `<filter>` that reads either input (used or not), so every edit or
   drag re-rasterizes the whole document in paint order; large documents become slow to edit.
-- Filter application on the root `<svg>` element is not supported.
 - CSS `backdrop-filter` is not supported.
 - Filter parameter animation is not supported (separate animation milestone).
 - Color space in mixed `url()` + CSS filter chains (`filter: url(#f) grayscale()`) has ambiguous

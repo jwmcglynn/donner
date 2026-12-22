@@ -141,6 +141,12 @@ public:
   /// Return exact source-anchor resource accounting.
   [[nodiscard]] ResourceStats resourceStats() const;
 
+  /// Anchor-table probes and entry moves performed by \ref invalidateAnchor, so tests can check
+  /// that retiring an anchor does amortized constant work independent of total live anchors.
+  [[nodiscard]] std::uint64_t anchorRetirementWorkForTesting() const {
+    return anchorRetirementWork_;
+  }
+
   /**
    * Replace the resource limits without changing source or anchors.
    *
@@ -250,6 +256,7 @@ private:
   struct Anchor {
     std::size_t offset = 0;
     SourceAnchorBias bias = SourceAnchorBias::Before;
+    bool retired = false;
   };
 
   struct AnchorEntry {
@@ -261,6 +268,9 @@ private:
   [[nodiscard]] static bool IsValidUtf8(std::string_view value);
   [[nodiscard]] Anchor* findAnchor(SourceAnchorId id);
   [[nodiscard]] const Anchor* findAnchor(SourceAnchorId id) const;
+  [[nodiscard]] bool shouldCompactRetiredAnchors() const;
+  void compactRetiredAnchors();
+  void maybeShrinkAnchorCapacity();
 
   void recordCreatedAnchor();
   void recordRetiredAnchor();
@@ -270,12 +280,14 @@ private:
   std::uint64_t sourceVersion_ = 0;
   std::uint32_t nextAnchorId_ = 1;
   std::vector<AnchorEntry> anchors_;
+  std::size_t liveAnchorCount_ = 0;
   std::size_t peakLiveAnchorCount_ = 0;
   std::uint64_t totalCreatedAnchors_ = 0;
   std::uint64_t totalRetiredAnchors_ = 0;
   std::uint64_t totalAnchorUpdateWork_ = 0;
   std::size_t lastAnchorUpdateWork_ = 0;
   std::uint64_t anchorUpdateWorkRejections_ = 0;
+  std::uint64_t anchorRetirementWork_ = 0;
 
   /// Line table for \ref source_, built on demand by \ref resolveLineInfo.
   mutable std::optional<donner::parser::LineOffsets> lineOffsets_;

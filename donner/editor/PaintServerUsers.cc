@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <deque>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,6 +20,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/properties/PaintAttributeFastParse.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -122,6 +124,18 @@ std::optional<svg::Reference> GradientHref(const svg::SVGElement& gradient) {
   return svg::Reference(*href);
 }
 
+struct StringViewHash {
+  using is_transparent = void;
+  std::size_t operator()(std::string_view value) const noexcept {
+    return std::hash<std::string_view>{}(value);
+  }
+};
+
+bool IsAnimationElementType(svg::ElementType type) {
+  return type == svg::ElementType::Animate || type == svg::ElementType::Set ||
+         type == svg::ElementType::AnimateTransform || type == svg::ElementType::AnimateMotion;
+}
+
 std::string DescribeElement(const svg::SVGElement& element) {
   const RcString tag = element.tagName().name;
   const RcString id = element.id();
@@ -135,9 +149,7 @@ std::string DescribeElement(const svg::SVGElement& element) {
 }  // namespace
 
 bool IsAnimationElement(const svg::SVGElement& element) {
-  const svg::ElementType type = element.type();
-  return type == svg::ElementType::Animate || type == svg::ElementType::Set ||
-         type == svg::ElementType::AnimateTransform || type == svg::ElementType::AnimateMotion;
+  return IsAnimationElementType(element.type());
 }
 
 std::string_view PaintPropertyName(PaintProperty property) {
@@ -331,23 +343,32 @@ private:
   }
 
   void visit(const svg::SVGElement& element) {
-    if (const auto style = element.tryCast<svg::SVGStyleElement>();
-        style.has_value() && !indexSelectorIdsOnce(*style)) {
+    const svg::ElementType type = element.type();
+    if (type == svg::ElementType::Style &&
+        !indexSelectorIdsOnce(element.cast<svg::SVGStyleElement>())) {
       return;
+    }
+    const bool isGradient = svg::SVGGradientElement::IsBaseOf(type);
+    if (isGradient) {
+      gradientEntities_.insert(element.entity());
     }
     index_.elementsByEntity_.emplace(element.entity(), element);
     addAttributeUsers(element);
     addInlineStyleUsers(element);
     addRuleUsers(element);
-    addHrefUser(element);
-    addAnimationUsers(element);
-    addAnimationTarget(element);
+    if (isGradient) {
+      addUser(element, GradientReferenceKind::Href, std::nullopt, GradientHref(element));
+    }
+    if (IsAnimationElementType(type)) {
+      addAnimationUsers(element);
+      addAnimationTarget(element);
+    }
   }
 
   /// Remember the element an animation's `href` targets, so that a missing target's id is
   /// recorded: a new element with that id would start animating.
   void addAnimationTarget(const svg::SVGElement& element) {
-    if (!IsAnimationElement(element) || !charge(1)) {
+    if (!charge(1)) {
       return;
     }
     std::optional<RcString> href = element.getAttribute("href");
@@ -363,9 +384,8 @@ private:
     for (const PaintProperty property : kPaintProperties) {
       const std::optional<RcString> value = element.getAttribute(PaintPropertyName(property));
       if (value.has_value()) {
-        const ParsedPaint paint = parseValuePaint(property, std::string_view(*value));
-        addUser(element, GradientReferenceKind::PresentationAttribute, property,
-                ReferenceForUser(element, property, paint));
+        addPaintValueUser(element, GradientReferenceKind::PresentationAttribute, property,
+                          std::string_view(*value), /*resolvePendingVariable=*/true);
       }
     }
   }
@@ -402,12 +422,6 @@ private:
     }
   }
 
-  void addHrefUser(const svg::SVGElement& element) {
-    if (IsGradientElement(element)) {
-      addUser(element, GradientReferenceKind::Href, std::nullopt, GradientHref(element));
-    }
-  }
-
   void addAnimationUsers(const svg::SVGElement& element) {
     const std::optional<svg::SVGAnimatedAttributeValues> animated =
         svg::AnimatedAttributeValues(element);
@@ -428,15 +442,72 @@ private:
       return;
     }
     for (const std::string& value : animated->values) {
-      addUser(element, GradientReferenceKind::Animation, property,
-              ReferenceOf(parseValuePaint(*property, value).paint));
+      addPaintValueUser(element, GradientReferenceKind::Animation, *property, value,
+                        /*resolvePendingVariable=*/false);
     }
+  }
+
+  Entity resolveSameDocumentHref(const svg::SVGElement& element, std::string_view href) {
+    if (const auto cached = resolvedTargetsByHref_.find(href);
+        cached != resolvedTargetsByHref_.end()) {
+      return cached->second;
+    }
+    const Entity target =
+        element.withReadAccess([href](svg::DocumentReadAccess& access, EntityHandle) -> Entity {
+          const std::optional<svg::ResolvedReference> resolved =
+              svg::Reference(RcString(href)).resolve(access.registry());
+          return resolved.has_value() ? resolved->handle.entity() : Entity(entt::null);
+        });
+    resolvedTargetsByHref_.emplace(std::string(href), target);
+    return target;
+  }
+
+  void addSameDocumentHrefUser(const svg::SVGElement& element, GradientReferenceKind kind,
+                               std::optional<PaintProperty> property, std::string_view href) {
+    if (!charge(1)) {
+      return;
+    }
+    const Entity target = resolveSameDocumentHref(element, href);
+    if (target != entt::null) {
+      pending_.push_back({element, kind, property, target});
+    } else if (href.size() > 1) {
+      index_.missingIds_.emplace(href.substr(1));
+    }
+  }
+
+  void addPaintValueUser(const svg::SVGElement& element, GradientReferenceKind kind,
+                         PaintProperty property, std::string_view value,
+                         bool resolvePendingVariable) {
+    if (const std::optional<svg::parser::FastParsedPaintServer> fast =
+            svg::parser::TryParsePaintServerFast(value)) {
+      if (fast->kind == svg::parser::FastPaintServerKind::ElementReference) {
+        if (fast->referenceHref.starts_with('#')) {
+          addSameDocumentHrefUser(element, kind, property, fast->referenceHref);
+        } else {
+          addUser(element, kind, property, svg::Reference(RcString(fast->referenceHref)));
+        }
+      }
+      return;
+    }
+    const ParsedPaint paint = parseValuePaint(property, value);
+    const std::optional<svg::Reference> reference = resolvePendingVariable
+                                                        ? ReferenceForUser(element, property, paint)
+                                                        : ReferenceOf(paint.paint);
+    addUser(element, kind, property, reference);
   }
 
   void addUser(const svg::SVGElement& element, GradientReferenceKind kind,
                std::optional<PaintProperty> property,
                const std::optional<svg::Reference>& reference) {
-    if (!reference.has_value() || reference->isExternal() || !charge(1)) {
+    if (!reference.has_value() || reference->isExternal()) {
+      return;
+    }
+    const std::string_view href(reference->href);
+    if (href.starts_with('#')) {
+      addSameDocumentHrefUser(element, kind, property, href);
+      return;
+    }
+    if (!charge(1)) {
       return;
     }
     const Entity target = element.withReadAccess([&reference](svg::DocumentReadAccess& access,
@@ -455,25 +526,32 @@ private:
   /// more than parsing a typical paint value, so values that cannot reference a CSS variable reuse
   /// one registry, with its paint properties reset before each parse.
   ParsedPaint parseValuePaint(PaintProperty property, std::string_view value) {
+    const std::uint64_t tokenizationsBefore =
+        svg::parser::PropertyParseFnParams::componentValueTokenizationsForTesting();
+    ParsedPaint result;
     // A value with a `var()` reference leaves deferred state in the registry beyond the paint
     // property, so it gets a fresh registry. Every spelling of `var(`, escaped or not, contains
     // `v`, `V` or a backslash.
     if (value.find_first_of("vV\\") != std::string_view::npos) {
       ++index_.paintParseRegistries_;
-      return ParseValuePaint(property, value);
+      result = ParseValuePaint(property, value);
+    } else {
+      if (!scratch_.has_value()) {
+        ++index_.paintParseRegistries_;
+        scratch_.emplace();
+      }
+      scratch_->registry.fill = scratch_->fill;
+      scratch_->registry.stroke = scratch_->stroke;
+      const ParseResult<bool> parsed =
+          scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
+      if (!parsed.hasError() && parsed.result()) {
+        result = ReadParsedPaint(scratch_->registry, property);
+      }
     }
-    if (!scratch_.has_value()) {
-      ++index_.paintParseRegistries_;
-      scratch_.emplace();
-    }
-    scratch_->registry.fill = scratch_->fill;
-    scratch_->registry.stroke = scratch_->stroke;
-    const ParseResult<bool> parsed =
-        scratch_->registry.parsePresentationAttribute(PaintPropertyName(property), value);
-    if (parsed.hasError() || !parsed.result()) {
-      return ParsedPaint{};
-    }
-    return ReadParsedPaint(scratch_->registry, property);
+    index_.paintValueTokenizations_ +=
+        svg::parser::PropertyParseFnParams::componentValueTokenizationsForTesting() -
+        tokenizationsBefore;
+    return result;
   }
 
   /// Remember the id named by an unresolved same-document \p reference.
@@ -487,7 +565,7 @@ private:
   void resolveReferences() {
     for (const PendingReference& reference : pending_) {
       const auto found = index_.elementsByEntity_.find(reference.target);
-      if (found != index_.elementsByEntity_.end() && IsGradientElement(found->second)) {
+      if (found != index_.elementsByEntity_.end() && gradientEntities_.contains(found->first)) {
         index_.countReferenceKeyProbes(index_.referencesByGradient_, found->first);
         index_.referencesByGradient_[found->first].push_back(index_.references_.size());
         index_.countReferenceKeyProbes(index_.referencesByElement_, reference.element.entity());
@@ -513,9 +591,12 @@ private:
 
   /// A registry reused across paint values, with the unset paint properties to restore.
   struct ScratchRegistry {
-    svg::PropertyRegistry registry;                                    ///< Reused registry.
-    decltype(svg::PropertyRegistry::fill) fill = registry.fill;        ///< Unset `fill`.
-    decltype(svg::PropertyRegistry::stroke) stroke = registry.stroke;  ///< Unset `stroke`.
+    /// Captures the initial paint values to restore between parses.
+    ScratchRegistry() : fill(registry.fill), stroke(registry.stroke) {}
+
+    svg::PropertyRegistry registry;                  ///< Reused registry.
+    decltype(svg::PropertyRegistry::fill) fill;      ///< Unset `fill`.
+    decltype(svg::PropertyRegistry::stroke) stroke;  ///< Unset `stroke`.
   };
 
   PaintServerUsageIndex& index_;
@@ -527,6 +608,8 @@ private:
   std::size_t ruleCount_ = 0;
   std::size_t work_ = 0;
   std::unordered_set<Entity> indexedSelectorSheets_;
+  std::unordered_set<Entity> gradientEntities_;
+  std::unordered_map<std::string, Entity, StringViewHash, std::equal_to<>> resolvedTargetsByHref_;
   bool overBudget_ = false;
 };
 

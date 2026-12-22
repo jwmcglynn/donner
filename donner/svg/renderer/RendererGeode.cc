@@ -533,22 +533,36 @@ bool radialCirclesCoincide(const Vector2d& center, double radius, const Vector2d
           NearEquals(radius, focalRadius, kConcentricRadiusTolerance));
 }
 
+bool IsFiniteGradientTransform(const Transform2d& destFromSource) {
+  return std::all_of(std::begin(destFromSource.data), std::end(destFromSource.data),
+                     [](double value) { return std::isfinite(value); });
+}
+
 /// Resolve the `gradientTransform` attribute of a gradient into a concrete
 /// Transform2d. If the referenced entity has no transform component, returns
-/// identity. Mirrors the logic in the software renderer.
-Transform2d resolveGradientTransform(
+/// identity. Returns `std::nullopt` if resolving or pivoting the transform overflows.
+/// Mirrors the logic in the software renderer.
+std::optional<Transform2d> resolveGradientTransform(
     const components::ComputedLocalTransformComponent* maybeTransformComponent,
     const Box2d& viewBox) {
   if (maybeTransformComponent == nullptr) {
     return Transform2d();
   }
   const Vector2d origin = maybeTransformComponent->transformOrigin;
-  const Transform2d parentFromEntity =
-      maybeTransformComponent->rawCssTransform.compute(viewBox, FontMetrics());
+  const std::optional<Transform2d> maybeParentFromEntity =
+      maybeTransformComponent->rawCssTransform.tryCompute(viewBox, FontMetrics());
+  if (!maybeParentFromEntity.has_value()) {
+    return std::nullopt;
+  }
   // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609) and the software
-  // renderer: `Translate(-origin)·M·Translate(origin)` (left-first `operator*`). The reversed order
+  // renderer: `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
   // pushes a scaled gradient's center off the shape, collapsing it to one stop color (#621).
-  return Transform2d::Translate(-origin) * parentFromEntity * Transform2d::Translate(origin);
+  const Transform2d pivotedParentFromEntity =
+      Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
+  if (!IsFiniteGradientTransform(pivotedParentFromEntity)) {
+    return std::nullopt;
+  }
+  return pivotedParentFromEntity;
 }
 
 /// Resolved frame for either kind of gradient: the bounds against which
@@ -560,6 +574,32 @@ struct ResolvedGradientFrame {
   Box2d coordBounds;
   bool numbersArePercent = false;
 };
+
+std::optional<Transform2d> resolveGradientPathTransform(
+    const EntityHandle handle, bool objectBoundingBox, const Box2d& referenceBounds,
+    const Box2d& viewBox, const std::optional<components::PaintContextRemap>& contextRemap) {
+  const Box2d gradientBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
+  const std::optional<Transform2d> maybeGradientFrameFromGradient = resolveGradientTransform(
+      handle.try_get<components::ComputedLocalTransformComponent>(), gradientBounds);
+  if (!maybeGradientFrameFromGradient.has_value()) {
+    return std::nullopt;
+  }
+
+  Transform2d pathFromGradient = *maybeGradientFrameFromGradient;
+  if (objectBoundingBox) {
+    const Transform2d bboxFromUnit = Transform2d::Scale(referenceBounds.size()) *
+                                     Transform2d::Translate(referenceBounds.topLeft);
+    pathFromGradient = pathFromGradient * bboxFromUnit;
+  }
+  if (contextRemap) {
+    // Gradient units -> context element user space, then context -> path local space.
+    pathFromGradient = pathFromGradient * contextRemap->entityFromContextTransform;
+  }
+  if (!IsFiniteGradientTransform(pathFromGradient)) {
+    return std::nullopt;
+  }
+  return pathFromGradient;
+}
 
 /// Resolve the gradient's coordinate frame and `gradientFromPath` transform.
 /// Returns nullopt for malformed or degenerate frames (degenerate
@@ -601,29 +641,22 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   //                    = Scale(size) · Translate(topLeft) · gradientTransform
   // (post-multiply because the gradientTransform is applied first in the
   // gradient's own local frame.)
-  Transform2d pathFromGradient;
-  if (objectBoundingBox) {
-    const Transform2d gradientTransform = resolveGradientTransform(
-        handle.try_get<components::ComputedLocalTransformComponent>(), kUnitPathBounds);
-    const Transform2d bboxFromUnit = Transform2d::Scale(referenceBounds.size()) *
-                                     Transform2d::Translate(referenceBounds.topLeft);
-    pathFromGradient = gradientTransform * bboxFromUnit;
-  } else {
-    pathFromGradient = resolveGradientTransform(
-        handle.try_get<components::ComputedLocalTransformComponent>(), viewBox);
+  const std::optional<Transform2d> maybePathFromGradient = resolveGradientPathTransform(
+      handle, objectBoundingBox, referenceBounds, viewBox, contextRemap);
+  if (!maybePathFromGradient.has_value()) {
+    return std::nullopt;
   }
-
-  if (contextRemap) {
-    // Gradient units -> context element user space, then context -> path local space.
-    pathFromGradient = pathFromGradient * contextRemap->entityFromContextTransform;
-  }
-
-  if (std::abs(pathFromGradient.determinant()) < 1e-12) {
+  const Transform2d& pathFromGradient = *maybePathFromGradient;
+  const double determinant = pathFromGradient.determinant();
+  if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12) {
     return std::nullopt;
   }
 
   ResolvedGradientFrame frame;
   frame.gradientFromPath = pathFromGradient.inverse();
+  if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
+    return std::nullopt;
+  }
   frame.coordBounds = objectBoundingBox ? kUnitPathBounds : viewBox;
   frame.numbersArePercent = objectBoundingBox;
   return frame;

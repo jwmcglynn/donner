@@ -29,6 +29,7 @@
 #include "donner/svg/parser/CssTransformParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/TransformParser.h"
+#include "donner/svg/properties/PaintAttributeFastParse.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
@@ -997,6 +998,20 @@ PaintServer PaintForKeyword(PaintKeyword keyword) {
   UTILS_UNREACHABLE();
 }
 
+PaintServer PaintFromFastParsed(const parser::FastParsedPaintServer& fast) {
+  switch (fast.kind) {
+    case parser::FastPaintServerKind::None: return PaintServer(PaintServer::None());
+    case parser::FastPaintServerKind::ContextFill: return PaintServer(PaintServer::ContextFill());
+    case parser::FastPaintServerKind::ContextStroke:
+      return PaintServer(PaintServer::ContextStroke());
+    case parser::FastPaintServerKind::Solid: return PaintServer(PaintServer::Solid(fast.color));
+    case parser::FastPaintServerKind::ElementReference:
+      return PaintServer(
+          PaintServer::ElementReference(RcString(fast.referenceHref), fast.fallback));
+  }
+  UTILS_UNREACHABLE();
+}
+
 ParseResult<PaintServer> ParsePaintServer(std::span<const css::ComponentValue> components) {
   if (components.empty()) {
     ParseDiagnostic err;
@@ -1038,6 +1053,17 @@ ParseResult<PaintServer> ParsePaintServer(std::span<const css::ComponentValue> c
   err.reason = "Invalid paint server";
   err.range.start = firstComponent.sourceOffset();
   return err;
+}
+
+ParseResult<PaintServer> ParsePaintServer(const parser::PropertyParseFnParams& params) {
+  if (const std::string_view* str = std::get_if<std::string_view>(&params.valueOrComponents)) {
+    const std::string_view attributeValue = *str;
+    if (const std::optional<parser::FastParsedPaintServer> paint =
+            parser::TryParsePaintServerFast(attributeValue)) {
+      return PaintFromFastParsed(*paint);
+    }
+  }
+  return ParsePaintServer(params.components());
 }
 
 constexpr std::pair<std::string_view, FillRule> kFillRuleKeywords[] = {
@@ -2734,6 +2760,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
 
                    return maybeError;
                  }},  //
+                {"background-color",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return css::parser::ColorParser::Parse(value.components());
+                       },
+                       &registry.backgroundColor);
+                 }},  //
                 {"font-family",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -3152,7 +3187,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParsePaintServer(params.components());
+                         return ParsePaintServer(params);
                        },
                        &registry.fill);
                  }},  //
@@ -3179,7 +3214,7 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                    return Parse(
                        params,
                        [](const parser::PropertyParseFnParams& params) {
-                         return ParsePaintServer(params.components());
+                         return ParsePaintServer(params);
                        },
                        &registry.stroke);
                  }},  //

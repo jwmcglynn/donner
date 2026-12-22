@@ -13,6 +13,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/core/HitTestMode.h"
@@ -47,6 +48,25 @@ void ForgetMissingFallbackFontReport(Registry& registry);
  */
 bool IsDormantDefinitionUse(Registry& registry, Entity entity,
                             const ShadowTreeComponent& shadowTree);
+
+/**
+ * Select the direct child of a \ref xml_switch that renders. Language-conditioned children before
+ * the first unconditional child are ranked by user preference, with document order breaking
+ * ties. An unconditional child matches at its document position, so later children cannot win.
+ *
+ * Non-element children (comments, text) and children that are not directly-rendered element
+ * types (descriptive elements, `defs`, `symbol`, unknown elements) are never selected.
+ * Children failing non-language conditionals (`requiredExtensions`) are ineligible regardless
+ * of language. `display` does not participate in selection, so a selected child with
+ * `display: none` still wins and renders nothing.
+ *
+ * @param registry Document registry.
+ * @param switchEntity The `<switch>` element, or its shadow instance.
+ * @param context User languages, in priority order, and declared extensions.
+ * @return The selected child entity, or `entt::null` if no child matches.
+ */
+Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
+                         const ConditionalProcessingContext& context);
 
 /**
  * Rendering controller, which instantiates and and manages the rendering tree.

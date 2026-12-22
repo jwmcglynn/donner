@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -93,17 +95,45 @@ public:
   using Element = std::variant<Simple, Translate, Scale, Rotate, Skew, Matrix>;
 
   /**
+   * Compute the final transform from the list of transforms and deferred operations, or
+   * `std::nullopt` if composing the steps overflows to a non-finite matrix.
+   *
+   * Individual deferred lengths, percentages, and math scalars are clamped to the finite `double`
+   * range per CSS Values 4. If multiplying the steps still overflows, CSS Transforms 1 treats the
+   * object like one with a non-invertible transformation matrix, so it and its content are not
+   * displayed.
+   *
+   * @param viewBox ViewBox size, used to resolve percentage and viewport units.
+   * @param fontMetrics Font metrics, used to resolve font-relative units (`em`, `lh`, `cap`, etc.).
+   * @return The finite composed transform (`parentFromLocal`), or `std::nullopt` if composition
+   *   overflowed.
+   */
+  std::optional<Transform2d> tryCompute(const Box2d& viewBox,
+                                        const FontMetrics& fontMetrics) const {
+    Transform2d parentFromLocal;
+    for (const auto& element : elements_) {
+      parentFromLocal = ComputeElement(element, viewBox, fontMetrics) * parentFromLocal;
+      if (!IsFinite(parentFromLocal)) {
+        return std::nullopt;
+      }
+    }
+    return parentFromLocal;
+  }
+
+  /**
    * Compute the final transform from the list of transforms and deferred operations.
+   *
+   * Individual deferred lengths, percentages, and math scalars are clamped to the finite `double`
+   * range per CSS Values 4. If multiplying the steps still overflows, returns the singular
+   * zero-scale matrix (`Transform2d::Scale(0.0, 0.0)`), which is finite and non-invertible. Call
+   * \ref tryCompute() when the caller needs to distinguish composition overflow from an authored
+   * singular transform.
    *
    * @param viewBox ViewBox size, used to resolve percentage and viewport units.
    * @param fontMetrics Font metrics, used to resolve font-relative units (`em`, `lh`, `cap`, etc.).
    */
   Transform2d compute(const Box2d& viewBox, const FontMetrics& fontMetrics) const {
-    Transform2d result;
-    for (const auto& element : elements_) {
-      result = ComputeElement(element, viewBox, fontMetrics) * result;
-    }
-    return result;
+    return tryCompute(viewBox, fontMetrics).value_or(Transform2d::Scale(0.0, 0.0));
   }
 
   /**
@@ -212,46 +242,57 @@ public:
   bool isFinite() const { return isFinite_; }
 
 private:
+  /// Clamps infinities to the finite `double` range and censors NaN to 0 per CSS Values 4.
+  static double ClampToFinite(double value) {
+    if (std::isnan(value)) {
+      return 0.0;
+    }
+    return std::clamp(value, std::numeric_limits<double>::lowest(),
+                      std::numeric_limits<double>::max());
+  }
+
   static Transform2d ComputeStep(const Simple& simple, const Box2d&, const FontMetrics&) {
     return simple.transform;
   }
   static Transform2d ComputeStep(const Translate& translate, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    return Transform2d::Translate(
-        Vector2d(translate.x.toPixels(viewBox, fontMetrics, Lengthd::Extent::X),
-                 translate.y.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y)));
+    const double tx = ClampToFinite(translate.x.toPixels(viewBox, fontMetrics, Lengthd::Extent::X));
+    const double ty = ClampToFinite(translate.y.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y));
+    return Transform2d::Translate(Vector2d(tx, ty));
   }
   static Transform2d ComputeStep(const Scale& scale, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    const double sx = scale.x.evaluate(viewBox, fontMetrics, Lengthd::Extent::X);
-    const double sy = scale.y.evaluate(viewBox, fontMetrics, Lengthd::Extent::Y);
-    return (std::isfinite(sx) && std::isfinite(sy)) ? Transform2d::Scale(Vector2d(sx, sy))
-                                                    : Transform2d();
+    const double sx = ClampToFinite(scale.x.evaluate(viewBox, fontMetrics, Lengthd::Extent::X));
+    const double sy = ClampToFinite(scale.y.evaluate(viewBox, fontMetrics, Lengthd::Extent::Y));
+    return Transform2d::Scale(Vector2d(sx, sy));
   }
   static Transform2d ComputeStep(const Rotate& rotate, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    const double angle = rotate.angleRadians.evaluate(viewBox, fontMetrics);
-    return std::isfinite(angle) ? Transform2d::Rotate(angle) : Transform2d();
+    const double angleRadians = rotate.angleRadians.evaluate(viewBox, fontMetrics);
+    if (!std::isfinite(angleRadians)) {
+      return Transform2d();
+    }
+    const Transform2d parentFromLocal = Transform2d::Rotate(angleRadians);
+    return IsFinite(parentFromLocal) ? parentFromLocal : Transform2d();
   }
   static Transform2d ComputeStep(const Skew& skew, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    const double alpha = skew.alphaRadians.evaluate(viewBox, fontMetrics);
-    const double beta = skew.betaRadians.evaluate(viewBox, fontMetrics);
-    if (!std::isfinite(alpha) || !std::isfinite(beta)) {
-      return Transform2d();
-    }
+    const double alphaRadians = skew.alphaRadians.evaluate(viewBox, fontMetrics);
+    const double betaRadians = skew.betaRadians.evaluate(viewBox, fontMetrics);
     Transform2d parentFromLocal;
-    parentFromLocal.data[2] = std::tan(alpha);
-    parentFromLocal.data[1] = std::tan(beta);
-    return IsFinite(parentFromLocal) ? parentFromLocal : Transform2d();
+    parentFromLocal.data[2] =
+        std::isfinite(alphaRadians) ? ClampToFinite(std::tan(alphaRadians)) : 0.0;
+    parentFromLocal.data[1] =
+        std::isfinite(betaRadians) ? ClampToFinite(std::tan(betaRadians)) : 0.0;
+    return parentFromLocal;
   }
   static Transform2d ComputeStep(const Matrix& matrix, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
     Transform2d parentFromLocal(Transform2d::uninitialized);
     for (size_t i = 0; i < 6; ++i) {
-      parentFromLocal.data[i] = matrix.data[i].evaluate(viewBox, fontMetrics);
+      parentFromLocal.data[i] = ClampToFinite(matrix.data[i].evaluate(viewBox, fontMetrics));
     }
-    return IsFinite(parentFromLocal) ? parentFromLocal : Transform2d();
+    return parentFromLocal;
   }
   static Transform2d ComputeElement(const Element& element, const Box2d& viewBox,
                                     const FontMetrics& fontMetrics) {

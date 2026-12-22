@@ -100,6 +100,22 @@ std::optional<Lengthd> SVGImageElement::height() const {
   return details::GetSizedElementLength(handle_, &SizedElementProperties::height);
 }
 
+Lengthd SVGImageElement::computedX() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::x).value();
+}
+
+Lengthd SVGImageElement::computedY() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::y).value();
+}
+
+std::optional<Lengthd> SVGImageElement::computedWidth() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::width);
+}
+
+std::optional<Lengthd> SVGImageElement::computedHeight() const {
+  return details::GetComputedSizedElementLength(handle_, &SizedElementProperties::height);
+}
+
 std::optional<Box2d> SVGImageElement::computedBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
