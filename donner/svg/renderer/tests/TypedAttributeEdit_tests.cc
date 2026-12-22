@@ -38,7 +38,6 @@ using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
 using testing::Gt;
-using testing::HasSubstr;
 using testing::Ne;
 using testing::Optional;
 
@@ -633,9 +632,9 @@ INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
 
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
 
-// An edit re-derives only the edited attribute: values set through the typed setters, which do not
-// write attributes, survive, and the element keeps its identity with no subtree or document
-// reparse.
+// An edit re-derives only the edited attribute: values set through the typed setters, most of
+// which do not write attributes, survive, and the element keeps its identity with no subtree or
+// document reparse.
 TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
   const Source source = GetParam();
   std::optional<SVGDocument> parsed =
@@ -758,7 +757,7 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
 
 // The typed setters write the attribute but not the source text, and later edits to an authored
 // attribute still apply.
-TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepLaterAttributeEditsWorking) {
+TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEditable) {
   const auto keywordsAre = [](TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
     return testing::AllOf(testing::Property("method", &SVGTextPathElement::method, Eq(method)),
                           testing::Property("spacing", &SVGTextPathElement::spacing, Eq(spacing)),
