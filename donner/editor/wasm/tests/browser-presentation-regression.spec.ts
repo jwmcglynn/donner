@@ -3569,6 +3569,7 @@ test("crossing completion progress retires real pending work without waiting", a
     running: boolean;
     clientReturned: boolean;
     deviceId: number;
+    logicalDevice: number;
     submitted: number;
     completed: number;
     pendingBefore: number;
@@ -3583,8 +3584,8 @@ test("crossing completion progress retires real pending work without waiting", a
     };
     return scope.__donnerReadGpuOwnerCompletionProgressProbe?.() ?? null;
   });
-  // Install the hook disarmed. Only the synchronous submission made by this probe can
-  // acquire the hold. All other editor work must continue to retire on its normal schedule.
+  // Install the hook disarmed. Only this probe's own submission keeps the hold. All other editor
+  // work must continue to retire on its normal schedule.
   const holdsInstalled = await holdGpuCompletions(page, [owner.worker], false);
   expect(holdsInstalled).toBe(1);
   let released = false;
@@ -3600,8 +3601,11 @@ test("crossing completion progress retires real pending work without waiting", a
             completionProgressIntervalReady?: boolean;
           };
           __donnerGpuCompletionHold?: GpuCompletionHold;
+          __donnerKeepGpuCompletionHold?: (device: number, serial: number) => boolean;
           __donnerExerciseGpuOwnerCompletionProgress?: (submitWork: boolean) => boolean;
+          __donnerReadGpuOwnerCompletionProgressProbe?: () => ProgressProbe;
           __donnerReadGpuTimeline?: () => Array<Array<string | number>>;
+          __donnerProbeSubmission?: Array<string | number>;
         };
         const gpu = scope.__donnerReadGpuObjectStats?.();
         if (gpu?.pendingSubmissions !== 0 || !gpu.completionProgressIntervalReady ||
@@ -3612,14 +3616,22 @@ test("crossing completion progress retires real pending work without waiting", a
           if (!scope.__donnerExerciseGpuOwnerCompletionProgress?.(true)) {
             throw new Error("the real pending-work completion probe could not start");
           }
-          // The bridge appends the real submission synchronously on this worker. Capture
-          // that job here, before a later editor frame can add another queue entry.
-          const timeline = scope.__donnerReadGpuTimeline?.() ?? [];
-          const entry = timeline.reverse().find((item) => item[0] === "s");
-          if (!entry || entry[6] !== 0 || hold.calls !== 1) {
+          // Starting the probe can block the owner, which then runs other clients' requests, so
+          // another device's submission can request its completion while the hold is armed. Name
+          // the probe's submission by device and serial, and let every other one retire.
+          const { logicalDevice, submitted } = scope.__donnerReadGpuOwnerCompletionProgressProbe!();
+          const entry = scope.__donnerReadGpuTimeline?.().find((item) =>
+            item[0] === "s" && item[1] === logicalDevice && item[2] === submitted
+          );
+          if (
+            !entry || entry[6] !== 0
+            || !scope.__donnerKeepGpuCompletionHold!(logicalDevice, submitted)
+          ) {
             throw new Error("the controlled queue submission was not held");
           }
-          return [Number(entry[1]), Number(entry[2])];
+          // Keep the live entry for a later read: the bounded timeline can drop it.
+          scope.__donnerProbeSubmission = entry;
+          return [logicalDevice, submitted];
         } finally {
           hold.armed = false;
         }
@@ -3669,8 +3681,12 @@ test("crossing completion progress retires real pending work without waiting", a
       (sum, hold) => sum + hold.calls,
       0,
     );
-    expect(heldCalls, "the controlled submission must have a genuinely held completion")
-      .toBeGreaterThan(0);
+    expect(heldCalls, "the controlled submission must have a genuinely held completion").toBe(1);
+    const observedAt = await owner.worker.evaluate(() =>
+      (globalThis as typeof globalThis & { __donnerProbeSubmission?: Array<string | number> })
+        .__donnerProbeSubmission?.[6]
+    );
+    expect(observedAt, "the controlled completion must stay unobserved until the release").toBe(0);
 
     await releaseGpuCompletions(page, [owner.worker]);
     released = true;
@@ -5704,6 +5720,8 @@ async function holdGpuCompletions(
           }
           const scope = globalThis as typeof globalThis & {
             __donnerGpuCompletionHold?: GpuCompletionHold;
+            __donnerKeepGpuCompletionHold?: (device: number, serial: number) => boolean;
+            __donnerReadGpuTimeline?: () => Array<Array<string | number>>;
             __donnerReleaseGpuCompletions?: () => void;
           };
           const original = GPUQueue.prototype.onSubmittedWorkDone;
@@ -5712,13 +5730,28 @@ async function holdGpuCompletions(
             release = resolve;
           });
           const state: GpuCompletionHold = { installed: true, armed, calls: 0, released: false };
+          const heldCalls: Array<{ submission?: Array<string | number>; held: boolean }> = [];
           const held = function(this: GPUQueue) {
             const completion = original.call(this);
             if (!state.armed || state.released) {
               return completion;
             }
             ++state.calls;
-            return completion.then(() => hold);
+            // The library adds a submission to its timeline just before requesting its completion.
+            const submission = scope.__donnerReadGpuTimeline?.()
+              .findLast((item) => item[0] === "s");
+            const call = { submission, held: true };
+            heldCalls.push(call);
+            return completion.then(() => call.held ? hold : undefined);
+          };
+          // Ends the hold of every submission but one. Call it in the task that armed the hold:
+          // no completion is delivered before that task ends, so the others are never delayed.
+          const keep = (device: number, serial: number) => {
+            for (const call of heldCalls) {
+              call.held = call.submission?.[1] === device && call.submission[2] === serial;
+            }
+            state.calls = heldCalls.filter((call) => call.held).length;
+            return state.calls === 1;
           };
           const restore = () => {
             if (state.released) {
@@ -5731,6 +5764,7 @@ async function holdGpuCompletions(
             release();
           };
           scope.__donnerGpuCompletionHold = state;
+          scope.__donnerKeepGpuCompletionHold = keep;
           scope.__donnerReleaseGpuCompletions = restore;
           GPUQueue.prototype.onSubmittedWorkDone = held;
           return true;

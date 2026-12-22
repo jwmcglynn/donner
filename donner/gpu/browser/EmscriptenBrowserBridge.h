@@ -148,6 +148,10 @@ public:
   BridgeStatus presentSurface(BrowserObjectId surfaceId, SurfaceStatus& status) override;
   BridgeStatus abandonCurrentTexture(BrowserObjectId surfaceId) override;
 
+  /// @return The handle this bridge names its logical device by in library calls, which is also the
+  ///   device field of the library's GPU timeline entries.
+  uint32_t logicalDeviceForTesting() const { return logicalDevice_; }
+
 private:
   struct PendingCommand {
     const char* operation;
