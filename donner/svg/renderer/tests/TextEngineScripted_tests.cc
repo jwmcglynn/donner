@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/FontFace.h"
@@ -648,11 +649,11 @@ TEST(TextEngineScriptedTest, CachedGeometryBuildsCharacterGlyphAndBoundsData) {
   EXPECT_THAT(engine.getComputedTextLength(rootHandle), Gt(0.0));
   EXPECT_THAT(engine.getSubStringLength(rootHandle, 0, 1), ::testing::Optional(Gt(0.0)));
   EXPECT_EQ(engine.getStartPositionOfChar(rootHandle, 3), std::nullopt);
-  EXPECT_NE(engine.getRotationOfChar(rootHandle, 0), 0.0);
-  EXPECT_THAT(engine.getExtentOfChar(rootHandle, 0).value().width(), Gt(0.0));
-  EXPECT_EQ(
-      engine.getCharNumAtPosition(rootHandle, engine.getStartPositionOfChar(rootHandle, 0).value()),
-      0);
+  EXPECT_THAT(engine.getRotationOfChar(rootHandle, 0), testing::Optional(testing::Ne(0.0)));
+  EXPECT_THAT(ValueOrTestFailure(engine.getExtentOfChar(rootHandle, 0)).width(), Gt(0.0));
+  EXPECT_EQ(engine.getCharNumAtPosition(
+                rootHandle, ValueOrTestFailure(engine.getStartPositionOfChar(rootHandle, 0))),
+            0);
 }
 
 TEST(TextEngineScriptedTest, HorizontalLayoutCoversChunkAndSpanPositioningBranches) {
@@ -3707,8 +3708,8 @@ TEST(TextEngineScriptedTest, VerticalTextPathCachedLengthUsesOneInlineAdvance) {
       EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(advance));
       EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), ::testing::Optional(DoubleEq(advance)));
       if (method == components::TextPathMethod::Stretch) {
-        const Vector2d start = engine.getStartPositionOfChar(handle, 0).value();
-        const Vector2d end = engine.getEndPositionOfChar(handle, 0).value();
+        const Vector2d start = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 0));
+        const Vector2d end = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 0));
         EXPECT_THAT(end, AllOf(Field("x", &Vector2d::x, DoubleEq(start.x)),
                                Field("y", &Vector2d::y, DoubleEq(start.y + advance))));
       }
@@ -4988,9 +4989,13 @@ TEST(TextEngineScriptedTest, FullWidthCharacterApisRetainOriginalUtf16Indices) {
   const auto handle = target->unsafeEntityHandle();
   engine.prepareForElement(handle, warnings);
   EXPECT_THAT(engine.getNumberOfChars(handle), Eq(5));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 4).value().x, DoubleNear(35, 1e-9));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 2).value().x,
-              DoubleNear(engine.getStartPositionOfChar(handle, 3).value().x, 1e-9));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 4),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleNear(35, 1e-9))));
+  EXPECT_THAT(
+      engine.getStartPositionOfChar(handle, 2),
+      testing::Optional(testing::Field(
+          "x", &Vector2d::x,
+          DoubleNear(ValueOrTestFailure(engine.getStartPositionOfChar(handle, 3)).x, 1e-9))));
   EXPECT_THAT(handle.get<components::TextComponent>().text.str(), Eq(sourceText));
 }
 

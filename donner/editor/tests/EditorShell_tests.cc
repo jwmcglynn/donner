@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/css/Color.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorDockLayout.h"
@@ -7742,7 +7743,7 @@ TEST(EditorShellTest, SelectDoubleClickOnTextSwitchesToTextEditingAtClick) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u).value();
+        return ValueOrTestFailure(labelText.getExtentOfChar(2u));
       });
   const Vector2d clickPoint(extent.topLeft.x + extent.size().x * 0.25,
                             extent.topLeft.y + extent.size().y * 0.5);
@@ -7850,7 +7851,7 @@ TEST(EditorShellTest, TextToolFamilyChangeUsesOneSessionUndo) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u).value();
+        return ValueOrTestFailure(labelText.getExtentOfChar(2u));
       });
   MouseModifiers modifiers;
   modifiers.doubleClick = true;
@@ -11977,7 +11978,7 @@ void BeginTextSessionOnLabel(EditorShell& shell) {
   svg::SVGTextElement labelText = label->cast<svg::SVGTextElement>();
   const Box2d extent =
       labelText.withWriteAccess([&labelText](svg::DocumentWriteAccess&, EntityHandle) {
-        return labelText.getExtentOfChar(2u).value();
+        return ValueOrTestFailure(labelText.getExtentOfChar(2u));
       });
   MouseModifiers modifiers;
   modifiers.doubleClick = true;

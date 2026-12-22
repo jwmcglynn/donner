@@ -20,6 +20,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -919,14 +920,15 @@ TEST(TextEngineTest, CachedGeometryApisFilterToRequestedSubtree) {
   EXPECT_EQ(engine.getNumberOfChars(rootHandle), 2);
   EXPECT_EQ(engine.getNumberOfChars(childHandle), 1);
   EXPECT_DOUBLE_EQ(engine.getComputedTextLength(rootHandle), 11.0);
-  EXPECT_DOUBLE_EQ(engine.getSubStringLength(rootHandle, 1, 99).value(), 6.0);
+  EXPECT_THAT(engine.getSubStringLength(rootHandle, 1, 99),
+              testing::Optional(testing::DoubleEq(6.0)));
   EXPECT_EQ(engine.getStartPositionOfChar(childHandle, 0), Vector2d(10.0, 0.0));
   EXPECT_EQ(engine.getStartPositionOfChar(childHandle, 1), std::nullopt);
   EXPECT_EQ(engine.getEndPositionOfChar(childHandle, 0), Vector2d(16.0, 0.0));
   EXPECT_EQ(engine.getEndPositionOfChar(childHandle, 1), std::nullopt);
   EXPECT_EQ(engine.getExtentOfChar(childHandle, 0), Box2d::FromXYWH(10.0, 0.0, 6.0, 5.0));
   EXPECT_EQ(engine.getExtentOfChar(childHandle, 1), std::nullopt);
-  EXPECT_DOUBLE_EQ(engine.getRotationOfChar(childHandle, 0).value(), 15.0);
+  EXPECT_THAT(engine.getRotationOfChar(childHandle, 0), testing::Optional(testing::DoubleEq(15.0)));
   EXPECT_EQ(engine.getRotationOfChar(childHandle, 1), std::nullopt);
   EXPECT_EQ(engine.getSubStringLength(childHandle, 1, 1), std::nullopt);
   EXPECT_EQ(engine.getCharNumAtPosition(rootHandle, Vector2d(12.0, 2.0)), 1);
@@ -1349,10 +1351,14 @@ TEST(TextEngineTest, BidiNormalDomIndicesKeepUtf16AliasesAndExcludeSourceControl
   EXPECT_THAT(engine.getRotationOfChar(handle, 3), ::testing::Optional(DoubleEq(20)));
   EXPECT_THAT(engine.getRotationOfChar(handle, 4), ::testing::Optional(DoubleEq(30)));
   EXPECT_THAT(engine.getRotationOfChar(handle, 5), ::testing::Optional(DoubleEq(40)));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 3).value().x,
-              Gt(engine.getEndPositionOfChar(handle, 3).value().x));
-  EXPECT_THAT(engine.getEndPositionOfChar(handle, 3).value().x, DoubleEq(82));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 5).value().x, DoubleEq(144));
+  EXPECT_THAT(
+      engine.getStartPositionOfChar(handle, 3),
+      testing::Optional(testing::Field(
+          "x", &Vector2d::x, Gt(ValueOrTestFailure(engine.getEndPositionOfChar(handle, 3)).x))));
+  EXPECT_THAT(engine.getEndPositionOfChar(handle, 3),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(82))));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 5),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(144))));
 }
 
 TEST(TextEngineTest, BidiNormalPreparedOrdinaryDomControlHasSupplementaryAliases) {
@@ -1379,8 +1385,10 @@ TEST(TextEngineTest, BidiNormalPreparedOrdinaryDomControlHasSupplementaryAliases
   EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
               Eq(engine.getStartPositionOfChar(handle, 2)));
   EXPECT_THAT(engine.getRotationOfChar(handle, 3), ::testing::Optional(DoubleEq(20)));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 3).value().x, DoubleEq(82));
-  EXPECT_THAT(engine.getStartPositionOfChar(handle, 5).value().x, DoubleEq(144));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 3),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(82))));
+  EXPECT_THAT(engine.getStartPositionOfChar(handle, 5),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(144))));
 }
 
 TEST(TextEngineTest, BidiNormalResourceRefusalCannotReturnAnAdmittedPrefix) {
@@ -1871,7 +1879,8 @@ TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
     ASSERT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(IsEmpty()),
                                        RunGlyphsAre(SizeIs(1))));
     EXPECT_GT(geom.runs[2].glyphs[0].stretchScaleX, 1.0);
-    EXPECT_GT(docEngine.getSubStringLength(innerHandle, 0, 1).value(), 20.0);
+    EXPECT_THAT(docEngine.getSubStringLength(innerHandle, 0, 1),
+                testing::Optional(testing::Gt(20.0)));
   }
 }
 
@@ -1952,14 +1961,19 @@ TEST(TextEngineTest, CrossSpanShapedTspanPreservesDomCharacterGeometryApis) {
 
     for (std::size_t i = 0; i < expectedChars; ++i) {
       SCOPED_TRACE(i);
-      const Vector2d expectedStart = engineUnsplit.getStartPositionOfChar(unsplitHandle, i).value();
-      const Vector2d expectedEnd = engineUnsplit.getEndPositionOfChar(unsplitHandle, i).value();
-      const Box2d expectedExtent = engineUnsplit.getExtentOfChar(unsplitHandle, i).value();
+      const Vector2d expectedStart =
+          ValueOrTestFailure(engineUnsplit.getStartPositionOfChar(unsplitHandle, i));
+      const Vector2d expectedEnd =
+          ValueOrTestFailure(engineUnsplit.getEndPositionOfChar(unsplitHandle, i));
+      const Box2d expectedExtent =
+          ValueOrTestFailure(engineUnsplit.getExtentOfChar(unsplitHandle, i));
       ASSERT_THAT(expectedExtent.isEmpty(), testing::IsFalse());
 
-      const Vector2d actualStart = engineSplit.getStartPositionOfChar(splitHandle, i).value();
-      const Vector2d actualEnd = engineSplit.getEndPositionOfChar(splitHandle, i).value();
-      const Box2d actualExtent = engineSplit.getExtentOfChar(splitHandle, i).value();
+      const Vector2d actualStart =
+          ValueOrTestFailure(engineSplit.getStartPositionOfChar(splitHandle, i));
+      const Vector2d actualEnd =
+          ValueOrTestFailure(engineSplit.getEndPositionOfChar(splitHandle, i));
+      const Box2d actualExtent = ValueOrTestFailure(engineSplit.getExtentOfChar(splitHandle, i));
       EXPECT_NEAR(actualStart.x, expectedStart.x, 1e-6);
       EXPECT_NEAR(actualStart.y, expectedStart.y, 1e-6);
       EXPECT_NEAR(actualEnd.x, expectedEnd.x, 1e-6);
@@ -1970,8 +1984,11 @@ TEST(TextEngineTest, CrossSpanShapedTspanPreservesDomCharacterGeometryApis) {
       EXPECT_NEAR(actualExtent.bottomRight.y, expectedExtent.bottomRight.y, 1e-6);
     }
 
-    EXPECT_NEAR(engineSplit.getSubStringLength(splitHandle, 0, expectedChars).value(),
-                engineUnsplit.getSubStringLength(unsplitHandle, 0, expectedChars).value(), 1e-6);
+    EXPECT_THAT(
+        engineSplit.getSubStringLength(splitHandle, 0, expectedChars),
+        testing::Optional(testing::DoubleNear(
+            ValueOrTestFailure(engineUnsplit.getSubStringLength(unsplitHandle, 0, expectedChars)),
+            1e-6)));
 
     const auto tspanEl = docSplit.querySelector(tspanSelector);
     ASSERT_THAT(tspanEl, testing::Optional(_));
@@ -2291,9 +2308,9 @@ TEST(TextEngineTest, BidiExcludedFullWidthDomControlsKeepSupplementaryAliasesAnd
                   Eq(engine.getStartPositionOfChar(handle, 2)));
       std::vector<std::tuple<Vector2d, Vector2d, double>> result;
       for (size_t index = 0; index < 4; ++index) {
-        result.emplace_back(engine.getStartPositionOfChar(handle, index).value(),
-                            engine.getEndPositionOfChar(handle, index).value(),
-                            engine.getRotationOfChar(handle, index).value());
+        result.emplace_back(ValueOrTestFailure(engine.getStartPositionOfChar(handle, index)),
+                            ValueOrTestFailure(engine.getEndPositionOfChar(handle, index)),
+                            ValueOrTestFailure(engine.getRotationOfChar(handle, index)));
       }
       return result;
     };
@@ -2454,11 +2471,12 @@ std::vector<double> BidiLengthDomGeometry(std::string_view adjust, bool split) {
   EXPECT_THAT(geometry.runs, Not(IsEmpty()));
   std::vector<double> result{
       std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity(),
-      engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0).value().x};
+      ValueOrTestFailure(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0)).x};
   for (size_t index = 0; index < 4; ++index) {
     const double start =
-        engine.getStartPositionOfChar(owner->unsafeEntityHandle(), index).value().x;
-    const double end = engine.getEndPositionOfChar(owner->unsafeEntityHandle(), index).value().x;
+        ValueOrTestFailure(engine.getStartPositionOfChar(owner->unsafeEntityHandle(), index)).x;
+    const double end =
+        ValueOrTestFailure(engine.getEndPositionOfChar(owner->unsafeEntityHandle(), index)).x;
     result[0] = std::min({result[0], start, end});
     result[1] = std::max({result[1], start, end});
     result.push_back(start);
@@ -2514,8 +2532,8 @@ std::vector<std::pair<double, double>> DomInlineCells(TextEngine& engine, Entity
   std::vector<std::pair<double, double>> result;
   const long count = engine.getNumberOfChars(handle);
   for (long index = 0; index < count; ++index) {
-    result.emplace_back(engine.getStartPositionOfChar(handle, index).value().x,
-                        engine.getEndPositionOfChar(handle, index).value().x);
+    result.emplace_back(ValueOrTestFailure(engine.getStartPositionOfChar(handle, index)).x,
+                        ValueOrTestFailure(engine.getEndPositionOfChar(handle, index)).x);
   }
   return result;
 }
@@ -2595,7 +2613,7 @@ std::optional<BidiOwnerDomSnapshot> CaptureBidiOwnerDom(std::string_view adjust,
   BidiOwnerDomSnapshot result;
   result.ownerCells = DomInlineCells(engine, owner->unsafeEntityHandle());
   result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
-  result.tailX = engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0).value().x;
+  result.tailX = ValueOrTestFailure(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0)).x;
   result.preserved = engine.bidiNestedOwnersPreservedForTesting();
   for (const auto& run : geometry.runs) {
     for (const auto& glyph : run.glyphs) {
@@ -3060,7 +3078,8 @@ TEST(TextEngineTest, BidiNormalParentKeepsBacktrackingChildExtentAndLogicalCarry
   const auto [left, right] = DomInlineBounds(DomInlineCells(engine, root->unsafeEntityHandle()));
   EXPECT_THAT(left, DoubleEq(-20));
   EXPECT_THAT(right, DoubleEq(80));
-  EXPECT_THAT(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0).value().x, DoubleEq(70));
+  EXPECT_THAT(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0),
+              testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(70))));
 }
 
 class BidiMarkEndpointBackend : public BidiBacktrackingBackend {

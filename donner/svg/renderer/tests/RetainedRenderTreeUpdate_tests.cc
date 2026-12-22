@@ -22,6 +22,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGeometryElement.h"
@@ -690,7 +691,7 @@ TEST(RetainedRenderTreeUpdateTest, ClassGeometryEditRepositionsAnExternalTextPat
   ASSERT_THAT(label, Optional(testing::_));
   const auto text = label->cast<SVGTextContentElement>();
   ASSERT_THAT(text.getNumberOfChars(), Eq(6));
-  const double initialY = text.getStartPositionOfChar(0).value().y;
+  const double initialY = ValueOrTestFailure(text.getStartPositionOfChar(0)).y;
 
   Element(retained, "#curve").setClassName("moved");
   Element(reference, "#curve").setClassName("moved");
@@ -701,7 +702,8 @@ TEST(RetainedRenderTreeUpdateTest, ClassGeometryEditRepositionsAnExternalTextPat
   editor::tests::CompareBitmapToBitmap(updated, expected.takeSnapshot(), "external-text-path-d",
                                        editor::tests::PixelmatchIdentityParams());
   ASSERT_THAT(text.getNumberOfChars(), Eq(6));
-  EXPECT_GT(text.getStartPositionOfChar(0).value().y, initialY + 20.0);
+  EXPECT_THAT(text.getStartPositionOfChar(0),
+              testing::Optional(testing::Field("y", &Vector2d::y, testing::Gt(initialY + 20.0))));
   EXPECT_THAT(updated.pixels, testing::Not(Eq(initial.pixels)));
   RecordProperty("renderedCharacters", static_cast<int>(text.getNumberOfChars()));
   const auto after = ReadCounters(retained);

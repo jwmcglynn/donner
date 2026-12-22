@@ -25,6 +25,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
@@ -2851,7 +2852,7 @@ PostPathSceneResult RenderPostPathScene(std::string_view markup, std::size_t tai
   EXPECT_THAT(result.tailExtent.size().y, Gt(0.0));
   for (long index = 0; index < result.characters; ++index) {
     result.positions.push_back(
-        label.getStartPositionOfChar(static_cast<std::size_t>(index)).value());
+        ValueOrTestFailure(label.getStartPositionOfChar(static_cast<std::size_t>(index))));
   }
   ReadPostPathOffsetPremises(document, result);
   return result;
@@ -3091,7 +3092,7 @@ TEST(RendererPublicApiTest, PostTextPathCursorWhitespaceCannotInventOriginHit) {
   ASSERT_FALSE(geometry.characters[1].hasExtent);
   ASSERT_EQ(geometry.characters[1].extent, Box2d());
 
-  const Box2d visibleExtent = label.getExtentOfChar(2).value();
+  const Box2d visibleExtent = ValueOrTestFailure(label.getExtentOfChar(2));
   ASSERT_THAT(visibleExtent.width(), Gt(0.0));
   ASSERT_THAT(visibleExtent.height(), Gt(0.0));
   ASSERT_EQ(label.getCharNumAtPosition((visibleExtent.topLeft + visibleExtent.bottomRight) / 2.0),
@@ -3136,10 +3137,12 @@ TEST(RendererPublicApiTest, PostTextPathCursorHiddenLogicalMetricsPreserveNoPain
   EXPECT_EQ(hiddenLabel.getNumberOfChars(), visibleLabel.getNumberOfChars());
   EXPECT_EQ(hiddenLabel.getStartPositionOfChar(0), visibleLabel.getStartPositionOfChar(0));
   EXPECT_EQ(hiddenLabel.getEndPositionOfChar(0), visibleLabel.getEndPositionOfChar(0));
-  EXPECT_DOUBLE_EQ(hiddenLabel.getSubStringLength(0, 1).value(),
-                   visibleLabel.getSubStringLength(0, 1).value());
-  EXPECT_DOUBLE_EQ(hiddenLabel.getRotationOfChar(0).value(),
-                   visibleLabel.getRotationOfChar(0).value());
+  EXPECT_THAT(hiddenLabel.getSubStringLength(0, 1),
+              testing::Optional(
+                  testing::DoubleEq(ValueOrTestFailure(visibleLabel.getSubStringLength(0, 1)))));
+  EXPECT_THAT(
+      hiddenLabel.getRotationOfChar(0),
+      testing::Optional(testing::DoubleEq(ValueOrTestFailure(visibleLabel.getRotationOfChar(0)))));
   EXPECT_EQ(hiddenLabel.getCharNumAtPosition(Vector2d::Zero()), -1);
 
   SVGDocument blank =
@@ -3172,8 +3175,8 @@ TEST(RendererPublicApiTest, TextPathPairSplitMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired = pairedText.getStartPositionOfChar(1).value().x -
-                        pairedText.getStartPositionOfChar(0).value().x;
+  const double paired = ValueOrTestFailure(pairedText.getStartPositionOfChar(1)).x -
+                        ValueOrTestFailure(pairedText.getStartPositionOfChar(0)).x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3336,9 +3339,9 @@ TEST(RendererPublicApiTest, TextPathInlinePrecedenceAndInvalidFallbackHaveCanoni
     EXPECT_THAT(characters, testing::Gt(0));
     for (long index = 0; index < characters; ++index) {
       const std::size_t character = static_cast<std::size_t>(index);
-      result.starts.push_back(text.getStartPositionOfChar(character).value());
-      result.ends.push_back(text.getEndPositionOfChar(character).value());
-      result.rotations.push_back(text.getRotationOfChar(character).value());
+      result.starts.push_back(ValueOrTestFailure(text.getStartPositionOfChar(character)));
+      result.ends.push_back(ValueOrTestFailure(text.getEndPositionOfChar(character)));
+      result.rotations.push_back(ValueOrTestFailure(text.getRotationOfChar(character)));
     }
     return result;
   };
@@ -3430,8 +3433,8 @@ TEST(RendererPublicApiTest, TextPathPairYOnlySpanMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired = pairedText.getStartPositionOfChar(1).value().x -
-                        pairedText.getStartPositionOfChar(0).value().x;
+  const double paired = ValueOrTestFailure(pairedText.getStartPositionOfChar(1)).x -
+                        ValueOrTestFailure(pairedText.getStartPositionOfChar(0)).x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3463,8 +3466,8 @@ TEST(RendererPublicApiTest, TextPathPairEmptySpanMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe();
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired = pairedText.getStartPositionOfChar(1).value().x -
-                        pairedText.getStartPositionOfChar(0).value().x;
+  const double paired = ValueOrTestFailure(pairedText.getStartPositionOfChar(1)).x -
+                        ValueOrTestFailure(pairedText.getStartPositionOfChar(0)).x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();
@@ -3496,8 +3499,8 @@ TEST(RendererPublicApiTest, TextPathPairNoKerningMatchesUnsplitPixels) {
   SVGDocument probe = MakeTextPathPairFontProbe(false);
   const auto pairedText = probe.querySelector("#pair")->cast<SVGTextElement>();
   ASSERT_EQ(pairedText.getNumberOfChars(), 2);
-  const double paired = pairedText.getStartPositionOfChar(1).value().x -
-                        pairedText.getStartPositionOfChar(0).value().x;
+  const double paired = ValueOrTestFailure(pairedText.getStartPositionOfChar(1)).x -
+                        ValueOrTestFailure(pairedText.getStartPositionOfChar(0)).x;
   const auto standaloneText = probe.querySelector("#first")->cast<SVGTextElement>();
   ASSERT_EQ(standaloneText.getNumberOfChars(), 1);
   const double separate = standaloneText.getComputedTextLength();

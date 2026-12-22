@@ -35,6 +35,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
@@ -661,7 +662,7 @@ std::string SeparatelyStrokedGroups(SVGDocument& run, std::size_t glyphs, std::s
       font-family="Noto Sans" font-size="40">)svg";
   for (std::size_t first = 0; first < glyphs; first += groupSize) {
     const Vector2d start =
-        text->cast<SVGTextContentElement>().getStartPositionOfChar(first).value();
+        ValueOrTestFailure(text->cast<SVGTextContentElement>().getStartPositionOfChar(first));
     body += std::format(
         R"svg(<text x="{}" y="{}" fill="none" stroke="black" stroke-width="8">{}</text>)svg",
         start.x, start.y, std::string(std::min(groupSize, glyphs - first), 'e'));
