@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -58,13 +58,12 @@ namespace donner::svg {
  * Erodes or dilates the input image by the specified radius. Erode computes the per-channel
  * minimum over a rectangular window; dilate computes the maximum.
  */
-class SVGFEMorphologyElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEMorphologyElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEMorphologyElement wrapper from an entity.
-  explicit SVGFEMorphologyElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEMorphologyElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

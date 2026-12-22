@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -101,12 +101,12 @@ namespace donner::svg {
 /**
  * DOM object for a \ref xml_feMergeNode element.
  */
-class SVGFEMergeNodeElement : public SVGElement {
+class SVGFEMergeNodeElement : public SVGFilterInput<SVGElement> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEMergeNodeElement wrapper from an entity.
-  explicit SVGFEMergeNodeElement(EntityHandle handle) : SVGElement(handle) {}
+  explicit SVGFEMergeNodeElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEMergeNodeElement CreateOn(EntityHandle handle);

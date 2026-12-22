@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -63,13 +63,12 @@ namespace donner::svg {
  * Applies a matrix transformation to the RGBA color and alpha values of every pixel of the
  * input graphics to produce an output with a new set of color values.
  */
-class SVGFEColorMatrixElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEColorMatrixElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEColorMatrixElement wrapper from an entity.
-  explicit SVGFEColorMatrixElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEColorMatrixElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEColorMatrixElement CreateOn(EntityHandle handle);

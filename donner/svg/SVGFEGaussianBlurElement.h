@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -66,13 +66,12 @@ namespace donner::svg {
  * <rect filter="url(#MyFilter)" width="300" height="300" />
  * ```
  */
-class SVGFEGaussianBlurElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEGaussianBlurElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEGaussianBlurElement wrapper from an entity.
-  explicit SVGFEGaussianBlurElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEGaussianBlurElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref donner::Entity.
@@ -98,9 +97,6 @@ public:
     SVGFEGaussianBlurElement result = CreateOn(CreateEmptyEntity(access));
     return result;
   }
-
-  // TODO: Add attribute accessor
-  // - in
 
   /**
    * Get the X-axis of the standard deviation, which is used to control the blur level.
