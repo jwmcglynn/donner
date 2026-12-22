@@ -22,7 +22,8 @@ This copy of the tools qualifies v0.8.1, a patch release built from the `release
 Where this page says `main`, the assembly, preflight attestation, coverage, documentation build and
 Release checks require exactly `release/v0.8.1` instead. The release commit must be on that branch
 and descend from the v0.8.0 commit. Documentation deployment and registry submission still accept
-only `main`, so neither can use a v0.8.1 record.
+only `main`, so neither can use a v0.8.1 record. Registry submission as described below also reads
+the record from the release page, where v0.8.1 does not attach it.
 
 ## Record fields
 
@@ -213,9 +214,10 @@ The `Release` workflow then:
    verifier again, with the 30-day publication window, against the tag checkout.
 4. Verifies the record's attestation from this workflow and the preflight attestations of the
    source archive, binaries, lockfiles and notices.
-5. Uploads exactly the files of the `source`, `cli-linux`, `cli-macos` and `editor-macos` roles that the record
-   names, plus the record itself as `donner-X.Y.Z.candidate.json`, through the write-once
-   publisher. It builds, repackages and selects nothing else.
+5. Uploads only the source `.tar.gz`, the Linux and macOS CLI binaries, the native editor `.zip`
+   and their four `.sha256` files through the write-once publisher. The record, provenance,
+   lockfiles and notices are verified first and stay in the retained Actions artifacts. It builds,
+   repackages and selects nothing else.
 
 A missing, ambiguous, expired, mismatched or rewritten record fails the release before any upload.
 The docs site and BCR fork preparation are published by their own manually dispatched workflows;
@@ -298,5 +300,5 @@ or rendering. Before approving a release, the release checklist requires a maint
 and render from the exact retained ZIP, recording its SHA-256 in the release audit. Candidate
 verification on Linux validates the frozen bytes and producer provenance; it does not run macOS
 signature or GUI checks. Main preflight attests the ZIP, generated lock and NOTICE. Release
-verifies those exact subjects and uploads the retained ZIP and sidecars without rebuilding,
+verifies those exact subjects and uploads the retained ZIP and its checksum without rebuilding,
 repacking, signing or replacing published assets.
