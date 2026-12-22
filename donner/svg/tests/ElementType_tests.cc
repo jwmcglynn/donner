@@ -69,6 +69,7 @@ TEST(ElementTypeTest, OstreamOutput) {
   EXPECT_THAT(ElementType::TSpan, ToStringIs("TSpan"));
   EXPECT_THAT(ElementType::Unknown, ToStringIs("Unknown"));
   EXPECT_THAT(ElementType::Use, ToStringIs("Use"));
+  EXPECT_THAT(ElementType::View, ToStringIs("View"));
 }
 
 }  // namespace donner::svg

@@ -107,6 +107,7 @@ donner_cc_test(
         "SVGTitleElement_tests.cc",
         "SVGUnknownElement_tests.cc",
         "SVGUseElement_tests.cc",
+        "SVGViewElement_tests.cc",
     ],
     data = [
         "//third_party/public-sans:public-sans_resource_files",

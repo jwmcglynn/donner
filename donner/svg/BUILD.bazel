@@ -105,6 +105,7 @@ donner_cc_library(
         "SVGTitleElement.cc",
         "SVGUnknownElement.cc",
         "SVGUseElement.cc",
+        "SVGViewElement.cc",
         "SizedElementAttributes.cc",
         "SizedElementAttributes.h",
         "UseReference.cc",
@@ -190,6 +191,7 @@ donner_cc_library(
         "SVGTitleElement.h",
         "SVGUnknownElement.h",
         "SVGUseElement.h",
+        "SVGViewElement.h",
     ],
     copts = _SVG_ELEMENT_FASTBUILD_COPTS,
     deps = [
