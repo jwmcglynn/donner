@@ -10,6 +10,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
@@ -194,14 +195,29 @@ TEST_F(LayoutSystemTest, ParseSizedElementPresentationAttributeDirect) {
                   handle, "x", parser::PropertyParseFnParams::CreateForAttribute("25")),
               ParseResultIs(true));
   EXPECT_THAT(ParseSizedElementPresentationAttribute(
+                  handle, "width", parser::PropertyParseFnParams::CreateForAttribute("50")),
+              ParseResultIs(true));
+  EXPECT_THAT(ParseSizedElementPresentationAttribute(
+                  handle, "height", parser::PropertyParseFnParams::CreateForAttribute("60")),
+              ParseResultIs(true));
+  EXPECT_THAT(ParseSizedElementPresentationAttribute(
                   handle, "width", parser::PropertyParseFnParams::CreateForAttribute("bogus")),
+              ParseErrorIs("Invalid length or percentage"));
+  EXPECT_THAT(ParseSizedElementPresentationAttribute(
+                  handle, "width", parser::PropertyParseFnParams::CreateForAttribute("auto")),
+              ParseErrorIs("Invalid length or percentage"));
+  EXPECT_THAT(ParseSizedElementPresentationAttribute(
+                  handle, "height", parser::PropertyParseFnParams::CreateForAttribute("AUTO")),
               ParseErrorIs("Invalid length or percentage"));
   EXPECT_THAT(ParseSizedElementPresentationAttribute(
                   handle, "unknown", parser::PropertyParseFnParams::CreateForAttribute("10")),
               ParseResultIs(false));
 
   const auto& sized = handle.get<SizedElementComponent>();
-  EXPECT_THAT(sized.properties.x.get(), testing::Optional(Lengthd(25, Lengthd::Unit::None)));
+  EXPECT_THAT(sized.properties.x.get(), testing::Optional(LengthIs(25.0, Lengthd::Unit::None)));
+  EXPECT_THAT(sized.properties.width.get(), testing::Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(sized.properties.height.get(),
+              testing::Optional(LengthIs(60.0, Lengthd::Unit::None)));
 }
 
 TEST_F(LayoutSystemTest, GetSetEntityFromParentTransform) {
@@ -1920,8 +1936,178 @@ TEST_F(LayoutSystemTest, RemoveUseGeometryAttributeAllowsStylesheetRule) {
 
     SVGDocument fresh = ParseSVG(makeSvg(testCase.remainingAttrs));
     const Box2d freshBounds = computeUseBounds(fresh);
-    EXPECT_EQ(editedBounds, freshBounds);
+    EXPECT_THAT(editedBounds, BoxEq(freshBounds.topLeft, freshBounds.bottomRight));
+    if (testCase.name == "x") {
+      EXPECT_DOUBLE_EQ(editedBounds.topLeft.x, 25.0);
+    } else if (testCase.name == "y") {
+      EXPECT_DOUBLE_EQ(editedBounds.topLeft.y, 30.0);
+    } else if (testCase.name == "width") {
+      EXPECT_DOUBLE_EQ(editedBounds.width(), 100.0);
+    } else if (testCase.name == "height") {
+      EXPECT_DOUBLE_EQ(editedBounds.height(), 100.0);
+    }
   }
+}
+
+TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
+  const std::string svg = std::string(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="100" height="40"
+         style="width: auto">
+      <image id="widthAuto" href=")svg") +
+                          std::string(kTinyPngDataUrl) +
+                          R"svg(" width="10" height="12" style="width: auto"/>
+      <image id="heightAuto" href=")svg" +
+                          std::string(kTinyPngDataUrl) +
+                          R"svg(" width="10" height="12" style="height: auto"/>
+      <image id="bothAuto" href=")svg" +
+                          std::string(kTinyPngDataUrl) +
+                          R"svg(" width="10" height="12" style="width: auto; height: AUTO"/>
+      <image id="widthInitial" href=")svg" +
+                          std::string(kTinyPngDataUrl) +
+                          R"svg(" width="10" height="12" style="width: initial"/>
+      <foreignObject id="foWidthAuto" width="10" height="12" style="width: auto"/>
+    </svg>)svg";
+
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  Registry& registry = document.registry();
+
+  registry.ctx().get<ResourceManagerContext>().loadResources(warnings);
+  StyleSystem().computeAllStyles(registry, warnings);
+  EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(registry),
+              testing::Optional(Vector2Eq(80, 40)));
+  layoutSystem.instantiateAllComputedComponents(registry, warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  EXPECT_THAT(layoutSystem.calculateDocumentSize(registry), Vector2Eq(80, 40));
+
+  const auto boundsOf = [&](std::string_view selector) {
+    return document.querySelector(selector)
+        ->entityHandle()
+        .get<ComputedSizedElementComponent>()
+        .bounds;
+  };
+  EXPECT_THAT(boundsOf("#widthAuto"), BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
+  EXPECT_THAT(boundsOf("#widthInitial"), BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
+  EXPECT_THAT(boundsOf("#heightAuto"), BoxEq(Vector2d(0, 0), Vector2d(10, 10)));
+  EXPECT_THAT(boundsOf("#bothAuto"), BoxEq(Vector2d(0, 0), Vector2d(2, 2)));
+  EXPECT_THAT(boundsOf("#foWidthAuto"), BoxEq(Vector2d(0, 0), Vector2d(0, 12)));
+
+  const std::string cascadeSvg = std::string(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <style>
+        image { width: 20px; }
+        #e { width: auto; }
+      </style>
+      <image id="e" href=")svg") +
+                                 std::string(kTinyPngDataUrl) + R"svg(" height="12"/>
+    </svg>)svg";
+  ParseWarningSink cascadeWarnings;
+  auto parsedCascade = parser::SVGParser::ParseSVG(cascadeSvg, cascadeWarnings);
+  ASSERT_THAT(parsedCascade, NoParseError());
+  SVGDocument cascadeDocument = std::move(parsedCascade).result();
+  Registry& cascadeRegistry = cascadeDocument.registry();
+  cascadeRegistry.ctx().get<ResourceManagerContext>().loadResources(cascadeWarnings);
+  StyleSystem().computeAllStyles(cascadeRegistry, cascadeWarnings);
+  layoutSystem.instantiateAllComputedComponents(cascadeRegistry, cascadeWarnings);
+  EXPECT_THAT(cascadeWarnings.warnings(), testing::IsEmpty());
+  const EntityHandle cascadeImage = cascadeDocument.querySelector("#e")->entityHandle();
+  EXPECT_THAT(cascadeImage.get<ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
+
+  // CSS `var()` substitution into `width: auto` resets `width`, whereas XML `width="auto"` emits a
+  // parse warning and live `setAttribute("width", "auto")` preserves the prior `50 x 12` layout.
+  ParseWarningSink xmlAutoWarnings;
+  auto parsedXmlAuto = parser::SVGParser::ParseSVG(
+      std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <image id="cssVar" href=")svg") +
+          std::string(kTinyPngDataUrl) +
+          R"svg(" width="10" height="12" style="--w: auto; width: var(--w)"/>
+        <image id="badXml" href=")svg" +
+          std::string(kTinyPngDataUrl) + R"svg(" width="auto" height="12"/>
+        <image id="keep50" href=")svg" +
+          std::string(kTinyPngDataUrl) + R"svg(" width="50" height="12"/>
+      </svg>)svg",
+      xmlAutoWarnings);
+  ASSERT_THAT(parsedXmlAuto, NoParseError());
+  EXPECT_THAT(xmlAutoWarnings.warnings(),
+              testing::ElementsAre(ParseErrorIs("Invalid length or percentage")));
+  SVGDocument xmlAutoDoc = std::move(parsedXmlAuto).result();
+  xmlAutoDoc.querySelector("#keep50")->setAttribute("width", "auto");
+  Registry& xmlAutoRegistry = xmlAutoDoc.registry();
+  ParseWarningSink layoutWarnings;
+  xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings);
+  StyleSystem().computeAllStyles(xmlAutoRegistry, layoutWarnings);
+  layoutSystem.instantiateAllComputedComponents(xmlAutoRegistry, layoutWarnings);
+  EXPECT_THAT(layoutWarnings.warnings(), testing::IsEmpty());
+  const EntityHandle cssVarImage = xmlAutoDoc.querySelector("#cssVar")->entityHandle();
+  const EntityHandle keep50Image = xmlAutoDoc.querySelector("#keep50")->entityHandle();
+  EXPECT_THAT(cssVarImage.get<ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
+  EXPECT_THAT(keep50Image.get<ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(50, 12)));
+}
+
+TEST_F(LayoutSystemTest, NestedSvgUseAndSymbolIgnoreCssSizing) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>
+        .nestedRule { x: 4px; y: 5px; width: 60px !important; height: 50px !important; }
+        use { width: 60px !important; height: 50px !important; }
+        symbol { x: 50px !important; y: 60px !important; width: 0px !important; height: 0px !important; }
+      </style>
+      <defs>
+        <symbol id="symPlain" style="x: 50px; y: 60px; width: 0px; height: 0px">
+          <rect width="10" height="10"/>
+        </symbol>
+        <symbol id="symAttrs" x="1" y="2" width="40" height="20"
+                style="x: 50px; y: 60px; width: 0px; height: 0px">
+          <rect width="10" height="10"/>
+        </symbol>
+      </defs>
+      <svg id="nestedAttrsAndCss" class="nestedRule" width="20" height="10"
+           style="width: 60px; height: 50px"/>
+      <svg id="nestedCssOnly" class="nestedRule" style="width: 60px; height: 50px"/>
+      <svg id="nestedAutoCss" width="10" height="12" style="width: auto; height: initial"/>
+      <use id="useCssOnly" href="#symPlain" style="x: 3px; y: 4px; width: 60px; height: 50px"/>
+      <use id="useZeroCss" href="#symPlain" x="1" y="2" style="width: 0px; height: 0px"/>
+      <use id="useAttrs" href="#symAttrs" width="20" height="10"
+           style="width: 60px; height: 50px"/>
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  Registry& registry = document.registry();
+
+  StyleSystem().computeAllStyles(registry, warnings);
+  layoutSystem.instantiateAllComputedComponents(registry, warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  const auto boundsOf = [&](std::string_view selector) {
+    return document.querySelector(selector)
+        ->entityHandle()
+        .get<ComputedSizedElementComponent>()
+        .bounds;
+  };
+  EXPECT_THAT(boundsOf("#nestedAttrsAndCss"), BoxEq(Vector2d(4, 5), Vector2d(24, 15)));
+  EXPECT_THAT(boundsOf("#nestedCssOnly"), BoxEq(Vector2d(4, 5), Vector2d(204, 105)));
+  EXPECT_THAT(boundsOf("#nestedAutoCss"), BoxEq(Vector2d(0, 0), Vector2d(10, 12)));
+
+  EXPECT_THAT(boundsOf("#useCssOnly"), BoxEq(Vector2d(3, 4), Vector2d(203, 104)));
+  EXPECT_THAT(boundsOf("#useZeroCss"), BoxEq(Vector2d(1, 2), Vector2d(201, 102)));
+  EXPECT_THAT(boundsOf("#useAttrs"), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+
+  EXPECT_THAT(boundsOf("#symPlain"), BoxEq(Vector2d(0, 0), Vector2d(200, 100)));
+  EXPECT_THAT(boundsOf("#symAttrs"), BoxEq(Vector2d(1, 2), Vector2d(41, 22)));
+
+  const auto symAttrs = document.querySelector("#symAttrs")->cast<SVGSymbolElement>();
+  EXPECT_THAT(symAttrs.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(symAttrs.y(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(symAttrs.width(), testing::Optional(LengthIs(40.0, Lengthd::Unit::None)));
+  EXPECT_THAT(symAttrs.height(), testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
 }
 
 TEST_F(LayoutSystemTest, CssTransformComputeClampsAndHandlesOverflowedComposition) {

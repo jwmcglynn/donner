@@ -862,4 +862,91 @@ TEST(RendererAnimation, AnimatedSizedGeometryRespectsImportantStylesAndTypedMuta
               testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
 }
 
+TEST(RendererAnimation, AnimatedNestedSvgAndUseWidthIgnoreCssSizingIncludingImportant) {
+  auto doc = parseAnimated(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <svg id="nested" y="0" width="4" height="4" style="width: 16px !important">
+      <animate attributeName="width" to="12" dur="2s"/>
+      <rect width="100%" height="100%" fill="black"/>
+    </svg>
+    <use id="u" href="#sym" y="8" width="4" height="4" style="width: 16px !important">
+      <set attributeName="width" to="10" dur="2s"/>
+    </use>)svg");
+
+  doc.setTime(1.0);
+  const auto nested = doc.querySelector("#nested")->cast<SVGSVGElement>();
+  const auto use = doc.querySelector("#u")->cast<SVGUseElement>();
+  const AsciiImage rendered = RendererTestUtils::renderToAsciiImage(doc);
+  EXPECT_THAT(nested.width(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(nested.computedWidth(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+  EXPECT_THAT(use.width(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.computedWidth(), testing::Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  const AsciiImage expected = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="0" y="0" width="8" height="4" fill="black"/>
+    <rect x="0" y="8" width="10" height="4" fill="black"/>)svg");
+  EXPECT_THAT(rendered.generated, testing::Eq(expected.generated));
+
+  ParseWarningSink rootWarnings = ParseWarningSink::Disabled();
+  auto rootImportantResult = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"
+         style="width: 40px !important">
+      <set attributeName="width" to="12" dur="2s"/>
+    </svg>)svg",
+                                                         rootWarnings);
+  ASSERT_THAT(rootImportantResult, NoParseError());
+  SVGDocument rootImportant = std::move(rootImportantResult).result();
+  rootImportant.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(rootImportant, /*verbose=*/false, rootWarnings);
+  EXPECT_THAT(rootImportant.svgElement().computedWidth(),
+              testing::Optional(LengthIs(40.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(rootImportant.canvasSize(), Vector2Eq(40, 10));
+}
+
+TEST(RendererAnimationTests, SymbolCssTransformBaseWorksWhileFilterPrimitiveIgnoresCssSizing) {
+  SVGDocument symbolDoc = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" style="transform: matrix(1, 0, 0, 1, 4, 0)">
+        <animateTransform attributeName="transform" type="translate" by="4 0" dur="2s"/>
+      </symbol>
+    </defs>)svg");
+  symbolDoc.setTime(1.0);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(symbolDoc, /*verbose=*/false, warnings);
+  const auto symbol = symbolDoc.querySelector("#sym");
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  EXPECT_THAT(symbol->cast<SVGSymbolElement>().transform(),
+              TransformEq(Transform2d::Translate({6.0, 0.0})));
+
+  SVGDocument floodWithCss = instantiateSubtree(R"svg(
+    <defs>
+      <filter id="f" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse"
+              x="0" y="0" width="16" height="16">
+        <feFlood flood-color="black" style="x: 8px !important; width: 4px !important">
+          <animate attributeName="width" to="12" dur="2s"/>
+        </feFlood>
+      </filter>
+    </defs>
+    <rect width="16" height="16" filter="url(#f)"/>)svg");
+  SVGDocument floodBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <filter id="f" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse"
+              x="0" y="0" width="16" height="16">
+        <feFlood flood-color="black">
+          <animate attributeName="width" to="12" dur="2s"/>
+        </feFlood>
+      </filter>
+    </defs>
+    <rect width="16" height="16" filter="url(#f)"/>)svg");
+  floodWithCss.setTime(1.0);
+  floodBaseline.setTime(1.0);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(floodWithCss).generated,
+              testing::Eq(RendererTestUtils::renderToAsciiImage(floodBaseline).generated));
+}
+
 }  // namespace donner::svg

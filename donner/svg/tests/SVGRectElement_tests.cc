@@ -6,8 +6,11 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/core/tests/PathTestUtils.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -226,17 +229,54 @@ TEST(SVGRectElementTests, ExplicitAutoRadiiUseOtherAxis) {
   }
 }
 
-TEST(SVGRectElementTests, InvalidAutoWidthHeightPreservesEarlierValidCssLength) {
+TEST(SVGRectElementTests, InvalidWidthHeightPreservesEarlierValidCssLength) {
   auto fragment = instantiateSubtreeElementAs<SVGRectElement>(R"(
       <rect width="10" height="20" />
       <style>
         rect { width: 50px; height: 60px; }
-        rect { width: auto; height: auto; }
+        rect { width: bogus; height: bogus; }
       </style>
     )");
 
   EXPECT_THAT(fragment->computedWidth(), LengthIs(50, Lengthd::Unit::Px));
   EXPECT_THAT(fragment->computedHeight(), LengthIs(60, Lengthd::Unit::Px));
+}
+
+TEST(SVGRectElementTests, CssAutoWidthAndHeightResolveToZeroAndDoNotRender) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <style>
+        rect { width: 12px; height: 14px; }
+        #sheetAuto { width: auto; height: AUTO; }
+      </style>
+      <rect id="inlineWidthAuto" width="10" height="10" style="width: auto" fill="black" />
+      <rect id="inlineHeightAuto" width="10" height="10" style="height: AUTO" fill="black" />
+      <rect id="sheetAuto" width="10" height="10" fill="black" />
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  const auto inlineWidthAuto = document.querySelector("#inlineWidthAuto")->cast<SVGRectElement>();
+  EXPECT_THAT(inlineWidthAuto.width(), LengthIs(10.0, Lengthd::Unit::None));
+  EXPECT_THAT(inlineWidthAuto.computedWidth(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(inlineWidthAuto.computedHeight(), LengthIs(14.0, Lengthd::Unit::Px));
+  EXPECT_THAT(inlineWidthAuto.computedSpline(), Eq(std::nullopt));
+
+  const auto inlineHeightAuto = document.querySelector("#inlineHeightAuto")->cast<SVGRectElement>();
+  EXPECT_THAT(inlineHeightAuto.computedWidth(), LengthIs(12.0, Lengthd::Unit::Px));
+  EXPECT_THAT(inlineHeightAuto.computedHeight(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(inlineHeightAuto.computedSpline(), Eq(std::nullopt));
+
+  const auto sheetAuto = document.querySelector("#sheetAuto")->cast<SVGRectElement>();
+  EXPECT_THAT(sheetAuto.computedWidth(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(sheetAuto.computedHeight(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(sheetAuto.computedSpline(), Eq(std::nullopt));
+
+  const AsciiImage empty = RendererTestUtils::renderToAsciiImage("");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated, Eq(empty.generated));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 }
 
 }  // namespace donner::svg
