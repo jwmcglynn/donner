@@ -142,8 +142,8 @@ public:
   std::optional<Lengthd> startOffset() const;
 
   /**
-   * Set the `method` attribute, which selects how glyphs are placed along the path. Updates the
-   * content attribute, and the source text if the document keeps it, like \ref setAttribute.
+   * Set the `method` attribute, which selects how glyphs are placed along the path. This writes the
+   * `method` attribute, and does not edit the document's source text.
    *
    * @param method Glyph placement method.
    */
@@ -157,8 +157,8 @@ public:
 
   /**
    * Set the `spacing` attribute, which controls the spacing between glyphs. Both values currently
-   * produce the same layout. Updates the content attribute, and the source text if the document
-   * keeps it, like \ref setAttribute.
+   * produce the same layout. This writes the `spacing` attribute, and does not edit the document's
+   * source text.
    *
    * @param spacing Glyph spacing mode.
    */
@@ -171,8 +171,8 @@ public:
   TextPathSpacing spacing() const;
 
   /**
-   * Set the `side` attribute, which selects the side of the path text is placed on. Updates the
-   * content attribute, and the source text if the document keeps it, like \ref setAttribute.
+   * Set the `side` attribute, which selects the side of the path text is placed on. This writes the
+   * `side` attribute, and does not edit the document's source text.
    *
    * @param side Side of the path.
    */

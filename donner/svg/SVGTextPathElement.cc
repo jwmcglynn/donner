@@ -48,8 +48,8 @@ void SVGTextPathElement::setMethod(TextPathMethod method) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::TextPathComponent>(access).method = method;
-  // setAttribute() only reapplies typed values when the SVG parser is linked in, so both are set.
-  setAttribute("method", method == TextPathMethod::Stretch ? "stretch" : "align");
+  (void)setAttributeFromXMLMutation("method",
+                                    method == TextPathMethod::Stretch ? "stretch" : "align");
   invalidateTextGeometry();
 }
 
@@ -62,7 +62,7 @@ void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::TextPathComponent>(access).spacing = spacing;
-  setAttribute("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
+  (void)setAttributeFromXMLMutation("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
   invalidateTextGeometry();
 }
 
@@ -75,7 +75,7 @@ void SVGTextPathElement::setSide(TextPathSide side) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::TextPathComponent>(access).side = side;
-  setAttribute("side", side == TextPathSide::Right ? "right" : "left");
+  (void)setAttributeFromXMLMutation("side", side == TextPathSide::Right ? "right" : "left");
   invalidateTextGeometry();
 }
 
