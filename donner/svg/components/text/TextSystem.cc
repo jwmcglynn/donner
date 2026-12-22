@@ -879,11 +879,11 @@ private:
     computed_.positioningListProbes += depth;
   }
 
-  /// Positioning lists presented on \p entity, or empty for a `<textPath>`, which has none.
-  std::optional<TextPositioningComponent> authoredPositioning(Entity entity) const {
+  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none.
+  const TextPositioningComponent* authoredPositioning(Entity entity) const {
     return registry_.any_of<TextPathComponent>(entity)
-               ? std::nullopt
-               : PresentedTextPositioningComponent(registry_, entity);
+               ? nullptr
+               : registry_.try_get<TextPositioningComponent>(entity);
   }
 
   /// Fills one positioning list for the current span. Each character takes its value from the
@@ -896,11 +896,11 @@ private:
     for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend() && filled < charCount;
          ++it) {
       ++computed_.positioningListProbes;
-      const std::optional<TextPositioningComponent> positioning = authoredPositioning(it->entity);
+      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
       if (!positioning) {
         continue;
       }
-      const auto& authored = (*positioning).*member;
+      const auto& authored = positioning->*member;
       if (it->charOffset >= authored.size()) {
         continue;
       }
@@ -935,7 +935,7 @@ private:
   /// Resolves rotations from the nearest authored list, indexed across that element's subtree.
   void resolveInheritedRotations(size_t charCount, SmallVector<double, 1>& rotations) const {
     for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend(); ++it) {
-      const std::optional<TextPositioningComponent> positioning = authoredPositioning(it->entity);
+      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
       if (!positioning || positioning->rotateDegrees.empty()) {
         continue;
       }
@@ -1001,8 +1001,7 @@ private:
     span.startsNewChunk = !isTextPath && !span.xList.empty() &&
                           (span.xList.front().has_value() || span.yList.front().has_value());
 
-    const auto positioning = PresentedTextPositioningComponent(registry_, pending.handle.entity())
-                                 .value_or(TextPositioningComponent{});
+    const auto& positioning = pending.handle.get<TextPositioningComponent>();
     populateRotations(positioning, applyPositioning, charCount, span);
     advanceSubtreeOffsets(charCount);
 
