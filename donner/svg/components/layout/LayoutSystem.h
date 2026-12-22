@@ -73,6 +73,21 @@ public:
   static void preparePendingLayoutForPublicQuery(Registry& registry);
 
   /**
+   * Whether \p entity accepts the CSS property \p name for sized-element geometry resolution.
+   *
+   * Properties other than `x`, `y`, `width`, and `height` return `true`. For `x`, `y`, `width`,
+   * and `height`, per SVG 2 sections 7.6-7.8, the outermost `<svg>`, `<image>`, `<foreignObject>`,
+   * and `<rect>` (plus `<pattern>`) accept all four; nested `<svg>` and `<use>` accept `x` and `y`
+   * while ignoring CSS `width` and `height`; and `<symbol>` and other non-sized element types
+   * ignore all four CSS geometry properties.
+   *
+   * @param entity Entity handle (light or shadow).
+   * @param name CSS property name.
+   * @return True if the CSS property applies to \p entity.
+   */
+  static bool acceptsSizedElementCssProperty(EntityHandle entity, std::string_view name);
+
+  /**
    * Calculate the intrinsic aspect ratio per
    * https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS, which defines how content is scaled to
    * fit the viewport. This may return std::nullopt if the aspect ratio is not defined.
@@ -309,6 +324,21 @@ public:
    */
   SizedElementProperties resolveSizeProperties(
       const SizedElementProperties& sizeProperties,
+      const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
+      ParseWarningSink& warningSink);
+
+  /**
+   * Apply the size-property cascade for \p entity while preserving unresolved lengths, ignoring
+   * CSS declarations that do not apply to \p entity's element type.
+   *
+   * @param entity Entity handle receiving the resolved properties.
+   * @param sizeProperties Typed properties, including their cascade specificity.
+   * @param unparsedProperties CSS declarations to apply.
+   * @param warningSink Destination for invalid-property diagnostics.
+   * @return Resolved properties with authored length units retained.
+   */
+  SizedElementProperties resolveSizeProperties(
+      EntityHandle entity, const SizedElementProperties& sizeProperties,
       const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
       ParseWarningSink& warningSink);
 

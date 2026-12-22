@@ -3122,12 +3122,23 @@ void ApplyRootSizeDeclarations(const PropertyRegistry& properties, SizedElementP
     if (!destination) {
       continue;
     }
-    std::ignore = Parse(
-        parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default),
-        [](const parser::PropertyParseFnParams& params) {
-          return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-        },
-        destination);
+    const auto params =
+        parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default);
+    if (property.variableFromPresentation) {
+      std::ignore = Parse(
+          params,
+          [](const parser::PropertyParseFnParams& input) {
+            return parser::ParseLengthPercentage(input.components(), input.allowUserUnits());
+          },
+          destination);
+    } else {
+      std::ignore = Parse(
+          params,
+          [](const parser::PropertyParseFnParams& input) {
+            return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
+          },
+          destination);
+    }
   }
 }
 
