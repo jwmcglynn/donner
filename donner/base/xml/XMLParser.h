@@ -193,6 +193,16 @@ public:
   static std::optional<SourceRange> GetAttributeLocation(std::string_view str,
                                                          FileOffset elementStartOffset,
                                                          const XMLQualifiedNameRef& attributeName);
+
+  /**
+   * Check that a string is exactly one complete opening tag, such as `<rect fill="red"/>`, or one
+   * complete XML declaration.
+   *
+   * @param str Text to check, from `<` up to and including `>`.
+   * @param tagName Expected name of the tag, which is `xml` for an XML declaration.
+   * @return true if \p str is one well-formed opening tag with this name and nothing else.
+   */
+  static bool IsCompleteOpeningTag(std::string_view str, const XMLQualifiedNameRef& tagName);
 };
 
 }  // namespace donner::xml

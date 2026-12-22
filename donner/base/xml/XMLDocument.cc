@@ -11,6 +11,7 @@
 
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLIncrementalParser.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
@@ -914,32 +915,106 @@ bool IsAncestorOf(const XMLNode& ancestor, const XMLNode& node) {
   return false;
 }
 
-std::optional<AttributeValueEdit> GetAttributeValueEditForNode(const XMLDocument& document,
-                                                               const XMLNode& node,
-                                                               const XMLQualifiedName& name) {
-  if (std::optional<XMLAttributeSourceLocation> sourceLocation =
-          node.getAttributeSourceLocation(name)) {
-    if (!sourceLocation->valueRange.start.offset.has_value() ||
-        !sourceLocation->valueRange.end.offset.has_value()) {
-      return std::nullopt;
-    }
+/// Name that starts a node's opening tag in the source.
+XMLQualifiedName SourceTagName(const XMLNode& node) {
+  return node.type() == XMLNode::Type::XMLDeclaration ? XMLQualifiedName("xml") : node.tagName();
+}
 
-    return AttributeValueEdit{
-        .node = node,
-        .name = name,
-        .attributeLocation = sourceLocation->fullRange,
-        .valueStart = *sourceLocation->valueRange.start.offset,
-        .valueEnd = *sourceLocation->valueRange.end.offset,
-        .quote = sourceLocation->quote,
-    };
+/// Whether \p tag starts with the name of \p node.
+bool StartsWithTagName(std::string_view tag, const XMLNode& node) {
+  std::string tagPrefix = node.type() == XMLNode::Type::XMLDeclaration ? "<?" : "<";
+  AppendQualifiedName(tagPrefix, SourceTagName(node));
+  if (!tag.starts_with(tagPrefix) || tag.size() == tagPrefix.size()) {
+    return false;
   }
+  const char afterName = tag[tagPrefix.size()];
+  return IsXmlWhitespace(afterName) || afterName == '/' || afterName == '>' || afterName == '?';
+}
 
-  std::optional<SourceRange> attributeLocation = node.getAttributeLocation(document.source(), name);
-  if (!attributeLocation.has_value()) {
+/**
+ * Returns the source range of a node's own opening tag, or `std::nullopt` if the recorded position
+ * is not on that tag.
+ *
+ * Replacing the whole tag moves its recorded start past the replacement and leaves its recorded end
+ * before it, so the range becomes empty and stays empty through later edits. The start alone may
+ * then be on a neighbor, which is why both are needed. An edit can also split the tag in two inside
+ * its recorded range, so the first tag in the range has to end where the range does.
+ */
+std::optional<SourceEditRange> GetOwnOpeningTag(const XMLDocument& document, const XMLNode& node) {
+  const std::optional<SourceRange> nodeLocation = node.getNodeLocation();
+  const std::optional<SourceRange> tagLocation = node.getOpeningTagLocation();
+  if (!nodeLocation.has_value() || !tagLocation.has_value() ||
+      nodeLocation->start.offset != tagLocation->start.offset ||
+      !IsAncestorOf(document.root(), node)) {
     return std::nullopt;
   }
 
-  return GetAttributeValueSpan(node, name, *attributeLocation, document.source());
+  const std::optional<SourceEditRange> range = ResolveEditRange(*tagLocation, document.source());
+  if (!range.has_value() || range->end <= range->start ||
+      FindOpeningTagEnd(document.source(), range->start) != range->end) {
+    return std::nullopt;
+  }
+
+  const std::string_view tag = document.source().substr(range->start, range->end - range->start);
+  return StartsWithTagName(tag, node) ? range : std::nullopt;
+}
+
+/// Whether every attribute in \p tag, from \ref GetOwnOpeningTag, is well-formed.
+bool IsCompleteOpeningTag(const XMLDocument& document, const XMLNode& node, SourceEditRange tag) {
+  return XMLParser::IsCompleteOpeningTag(document.source().substr(tag.start, tag.end - tag.start),
+                                         SourceTagName(node));
+}
+
+/// Returns the attribute at \p location if it is inside \p tag and has the expected name.
+std::optional<AttributeValueEdit> GetAttributeInOpeningTag(const XMLDocument& document,
+                                                           const XMLNode& node, SourceEditRange tag,
+                                                           const XMLQualifiedName& name,
+                                                           const SourceRange& location) {
+  const std::string_view source = document.source();
+  const std::optional<SourceEditRange> range = ResolveEditRange(location, source);
+  if (!range.has_value() || range->start <= tag.start || range->end >= tag.end) {
+    return std::nullopt;
+  }
+
+  std::string expectedName;
+  AppendQualifiedName(expectedName, name);
+  std::string_view attribute = source.substr(range->start, range->end - range->start);
+  if (!attribute.starts_with(expectedName)) {
+    return std::nullopt;
+  }
+  attribute.remove_prefix(expectedName.size());
+  while (!attribute.empty() && IsXmlWhitespace(attribute.front())) {
+    attribute.remove_prefix(1);
+  }
+  if (!attribute.starts_with('=')) {
+    return std::nullopt;
+  }
+  return GetAttributeValueSpan(node, name, location, source);
+}
+
+std::optional<AttributeValueEdit> GetAttributeValueEditForNode(const XMLDocument& document,
+                                                               const XMLNode& node,
+                                                               const XMLQualifiedName& name) {
+  const std::optional<SourceEditRange> tag = GetOwnOpeningTag(document, node);
+  if (!tag.has_value()) {
+    return std::nullopt;
+  }
+
+  if (const std::optional<XMLAttributeSourceLocation> recorded =
+          node.getAttributeSourceLocation(name)) {
+    if (std::optional<AttributeValueEdit> edit =
+            GetAttributeInOpeningTag(document, node, *tag, name, recorded->fullRange)) {
+      return edit;
+    }
+  }
+
+  if (!IsCompleteOpeningTag(document, node, *tag)) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> found = XMLParser::GetAttributeLocation(
+      document.source().substr(0, tag->end), FileOffset::Offset(tag->start), name);
+  return found.has_value() ? GetAttributeInOpeningTag(document, node, *tag, name, *found)
+                           : std::nullopt;
 }
 
 void RefreshAttributeSourceLocation(const XMLDocument& document, XMLNode& node,
@@ -965,23 +1040,13 @@ void RefreshAttributeSourceLocation(const XMLDocument& document, XMLNode& node,
 
 std::optional<std::size_t> GetAttributeInsertionOffset(const XMLDocument& document,
                                                        const XMLNode& node) {
-  std::optional<SourceRange> nodeLocation = node.getNodeLocation();
-  if (!nodeLocation.has_value() || !nodeLocation->start.offset.has_value()) {
+  const std::optional<SourceEditRange> tag = GetOwnOpeningTag(document, node);
+  if (!tag.has_value() || !IsCompleteOpeningTag(document, node, *tag)) {
     return std::nullopt;
   }
 
-  std::optional<std::size_t> tagEnd =
-      FindOpeningTagEnd(document.source(), *nodeLocation->start.offset);
-  if (!tagEnd.has_value() || *tagEnd == 0) {
-    return std::nullopt;
-  }
-
-  if (*tagEnd >= 2 &&
-      (document.source()[*tagEnd - 2] == '/' || document.source()[*tagEnd - 2] == '?')) {
-    return *tagEnd - 2;
-  }
-
-  return *tagEnd - 1;
+  const char beforeClose = document.source()[tag->end - 2];
+  return beforeClose == '/' || beforeClose == '?' ? tag->end - 2 : tag->end - 1;
 }
 
 std::string SerializeAttributeInsertion(std::string_view source, std::size_t insertionOffset,
@@ -1001,10 +1066,11 @@ std::string SerializeAttributeInsertion(std::string_view source, std::size_t ins
 std::optional<SourceEditRange> GetAttributeRemovalRange(const XMLDocument& document,
                                                         const XMLNode& node,
                                                         const XMLQualifiedName& name) {
-  std::optional<SourceRange> attributeLocation = node.getAttributeLocation(document.source(), name);
-  std::optional<SourceEditRange> attributeRange =
-      attributeLocation.has_value() ? ResolveEditRange(*attributeLocation, document.source())
-                                    : std::nullopt;
+  const std::optional<AttributeValueEdit> attribute =
+      GetAttributeValueEditForNode(document, node, name);
+  const std::optional<SourceEditRange> attributeRange =
+      attribute.has_value() ? ResolveEditRange(attribute->attributeLocation, document.source())
+                            : std::nullopt;
   if (!attributeRange.has_value()) {
     return std::nullopt;
   }
@@ -2589,6 +2655,37 @@ void ClearSpansReconciledByRename(XMLDocument& document, const ApplySourceEditRe
   }
 }
 
+/// Record where a node's opening tag is after an edit to that tag.
+void SetOpeningTagPosition(XMLNode node, SourceEditRange tag) {
+  const std::optional<SourceRange> nodeLocation = node.getNodeLocation();
+  if (!nodeLocation.has_value() || nodeLocation->start.offset != tag.start) {
+    node.setSourceStartOffset(FileOffset::Offset(tag.start));
+  }
+  // Replacing the end of a self-closing tag leaves the end of the node inside the tag.
+  if (nodeLocation.has_value() && nodeLocation->end.offset < tag.end) {
+    node.setSourceEndOffset(FileOffset::Offset(tag.end));
+  }
+  node.setOpeningTagLocation(ToSourceRange(tag));
+}
+
+/// Where the content of an element starts, or the end of the element if it has none. Leading text
+/// is skipped because an edit next to it can move its start into the tag. Zero if the position is
+/// not known.
+std::size_t FindContentStart(const XMLNode& element) {
+  std::optional<XMLNode> child = element.firstChild();
+  while (child.has_value() && child->type() == XMLNode::Type::Data) {
+    child = child->nextSibling();
+  }
+  std::optional<SourceRange> content = element.getClosingTagLocation();
+  if (child.has_value()) {
+    content = child->getNodeLocation();
+  } else if (!content.has_value()) {
+    const std::optional<SourceRange> nodeLocation = element.getNodeLocation();
+    return nodeLocation.has_value() ? nodeLocation->end.offset.value_or(0) : 0;
+  }
+  return content.has_value() ? content->start.offset.value_or(0) : 0;
+}
+
 ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XMLEditIntent& intent,
                                                 const OpeningTagEdit& edit,
                                                 ApplySourceEditResult result) {
@@ -2599,7 +2696,8 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
     return result;
   }
 
-  const std::size_t tagStart = *nodeLocation->start.offset;
+  // The source before the edit is unchanged, so the tag still starts where it did.
+  const std::size_t tagStart = edit.tagStart;
   const std::optional<std::size_t> tagEnd = FindOpeningTagEnd(document.source(), tagStart);
   if (!tagEnd.has_value()) {
     SourceRange dirtyRange = intent.range;
@@ -2611,6 +2709,16 @@ ApplySourceEditResult ApplyOpeningTagSourceEdit(XMLDocument& document, const XML
         MakeEditDiagnostic("Opening tag edit left the opening tag malformed", dirtyRange);
     return result;
   }
+  // An earlier edit may have ended the tag early, for example with an extra `>`. Undoing it moves
+  // the end past the recorded one, which is correct up to where the content starts.
+  const XMLSourceDelta& delta = result.sourceDeltas.back();
+  const std::size_t expectedEnd = edit.tagEnd - delta.removedLength + delta.insertedLength;
+  if (*tagEnd > std::max(expectedEnd, FindContentStart(edit.node))) {
+    result.diagnostic = MakeEditDiagnostic("Opening tag edit runs into the source after the tag",
+                                           ToSourceRange({.start = tagStart, .end = *tagEnd}));
+    return result;
+  }
+  SetOpeningTagPosition(edit.node, SourceEditRange{.start = tagStart, .end = *tagEnd});
 
   const std::string_view fragment = document.source().substr(tagStart, *tagEnd - tagStart);
   ParseResult<XMLDocument> parsed = XMLIncrementalParser::ParseOpeningTag(
@@ -2797,6 +2905,9 @@ ApplySourceEditResult ApplyElementSubtreeSourceEdit(XMLDocument& document,
   std::vector<XMLMutation> subtreeMutations;
   ReplaceChildrenFromParsedNode(document, target, *parsedNode, nodeStart, &subtreeMutations,
                                 ReparseScope::ElementSubtree);
+  if (const std::optional<SourceRange> openingTag = parsedNode->getOpeningTagLocation()) {
+    target.setOpeningTagLocation(OffsetRange(*openingTag, nodeStart));
+  }
   result.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::SubtreeReplaced,
       .node = target,
@@ -2864,6 +2975,11 @@ ApplySourceEditResult ApplyAttributeValueSourceEdit(XMLDocument& document,
   std::optional<XMLNode> parsedNode = parsed.result().root().firstChild();
   if (!parsedNode.has_value()) {
     result.diagnostic = MakeEditDiagnostic("Attribute value edit did not produce an element",
+                                           ToSourceRange(*ranges.attribute));
+    return result;
+  }
+  if (parsedNode->firstChild().has_value() || parsedNode->nextSibling().has_value()) {
+    result.diagnostic = MakeEditDiagnostic("Attribute value edit ended the opening tag",
                                            ToSourceRange(*ranges.attribute));
     return result;
   }

@@ -603,6 +603,7 @@ public:
     if (!tryConsume(remaining_, "<")) {
       return std::nullopt;
     }
+    (void)tryConsume(remaining_, "?");  // XML declarations have attributes too.
 
     // Extract element name
     auto maybeName = consumeQualifiedName();
@@ -637,6 +638,34 @@ public:
     }
 
     return std::nullopt;
+  }
+
+  /// Used by \ref XMLParser::IsCompleteOpeningTag.
+  bool isCompleteOpeningTag(const XMLQualifiedNameRef& tagName) {
+    if (!tryConsume(remaining_, "<")) {
+      return false;
+    }
+    const bool isDeclaration = tryConsume(remaining_, "?");
+
+    const auto maybeName = consumeQualifiedName();
+    if (maybeName.hasError() || maybeName.result() != tagName) {
+      return false;
+    }
+
+    bool hasMoreAttributes = true;
+    while (hasMoreAttributes) {
+      skipWhitespace(remaining_);
+      const ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
+      if (maybeAttribute.hasError()) {
+        return false;
+      }
+      hasMoreAttributes = maybeAttribute.result().has_value();
+    }
+
+    const bool isClosed = isDeclaration
+                              ? tryConsume(remaining_, "?>")
+                              : tryConsume(remaining_, "/>") || tryConsume(remaining_, ">");
+    return isClosed && remaining_.empty();
   }
 
 private:
@@ -2201,6 +2230,13 @@ std::optional<SourceRange> XMLParser::GetAttributeLocation(
   }
 
   return std::nullopt;
+}
+
+bool XMLParser::IsCompleteOpeningTag(std::string_view str, const XMLQualifiedNameRef& tagName) {
+  Options options;
+  options.disableEntityTranslation = true;
+  XMLParserImpl parser(str, options);
+  return parser.isCompleteOpeningTag(tagName);
 }
 
 }  // namespace donner::xml

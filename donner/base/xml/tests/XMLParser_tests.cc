@@ -3907,4 +3907,21 @@ TEST_F(XMLParserTests, QuadraticCustomEntityBlowupStopsAtResolutionLimit) {
   EXPECT_THAT(node->getAttribute("attr"), testing::Optional(Eq(expected)));
 }
 
+TEST(XMLParserOpeningTag, AcceptsOneCompleteTag) {
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag("<a>", "a"));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag("<a/>", "a"));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag(R"(<a b="1" c='>' >)", "a"));
+  EXPECT_TRUE(
+      XMLParser::IsCompleteOpeningTag(R"(<n:a n:b="&unknown;"/>)", XMLQualifiedNameRef("n", "a")));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag(R"(<?xml version="1.0"?>)", "xml"));
+}
+
+TEST(XMLParserOpeningTag, RejectsAnythingElse) {
+  for (const std::string_view source :
+       {"", "<", "<a", "a>", "</a>", "<ab>", "<n:a>", "<a b>", "<a b=>", R"(<a b="1>)", "<a><b/>",
+        "<a/> ", "<a?>", "<?a>", "<!--a-->"}) {
+    EXPECT_FALSE(XMLParser::IsCompleteOpeningTag(source, "a")) << source;
+  }
+}
+
 }  // namespace donner::xml
