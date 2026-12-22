@@ -1590,7 +1590,9 @@ TEST(RendererAnimationPresentation, TextPathKeywordGettersKeepTheAuthoredValue) 
                      "<set href='#t' attributeName='" + std::string(testCase.attribute) + "' to='" +
                          std::string(testCase.animatedValue) + "' dur='1s'/>");
     auto expected = textPathWith(testCase.expectedAttributes, "");
-    const auto textPath = document.querySelector("#t")->cast<SVGTextPathElement>();
+    const auto element = document.querySelector("#t");
+    ASSERT_THAT(element, testing::Ne(std::nullopt));
+    const auto textPath = element->cast<SVGTextPathElement>();
 
     document.setTime(2);
     const auto base = RendererTestUtils::renderToAsciiImage(document).generated;

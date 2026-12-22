@@ -765,8 +765,9 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEd
   ASSERT_THAT(document, Optional(testing::_));
   SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
   // The getters read the attributes and text layout reads the component, so both are checked.
-  const auto expectKeywords = [&](TextPathMethod method, TextPathSpacing spacing,
-                                  TextPathSide side) {
+  const auto expectKeywords = [&](std::string_view step, TextPathMethod method,
+                                  TextPathSpacing spacing, TextPathSide side) {
+    SCOPED_TRACE(step);
     EXPECT_THAT(textPath.method(), Eq(method));
     EXPECT_THAT(textPath.spacing(), Eq(spacing));
     EXPECT_THAT(textPath.side(), Eq(side));
@@ -783,19 +784,22 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEd
 
   const std::string source(document->source());
   setAll();
-  expectKeywords(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right);
+  expectKeywords("after the typed setters", TextPathMethod::Stretch, TextPathSpacing::Auto,
+                 TextPathSide::Right);
   EXPECT_THAT(document->source(), Eq(source));
 
   textPath.setAttribute("method", "align");
   textPath.setAttribute("spacing", "exact");
   textPath.setAttribute("side", "left");
-  expectKeywords(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left);
+  expectKeywords("after setAttribute", TextPathMethod::Align, TextPathSpacing::Exact,
+                 TextPathSide::Left);
 
   setAll();
   textPath.removeAttribute("method");
   textPath.removeAttribute("spacing");
   textPath.removeAttribute("side");
-  expectKeywords(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left);
+  expectKeywords("after removeAttribute", TextPathMethod::Align, TextPathSpacing::Exact,
+                 TextPathSide::Left);
   EXPECT_THAT(textPath.getAttribute("method"), Eq(std::nullopt));
   EXPECT_THAT(textPath.getAttribute("spacing"), Eq(std::nullopt));
   EXPECT_THAT(textPath.getAttribute("side"), Eq(std::nullopt));
