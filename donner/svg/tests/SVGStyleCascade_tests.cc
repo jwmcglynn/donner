@@ -22,6 +22,7 @@
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
+using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
@@ -790,10 +791,10 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
   const auto maybeUBox = inlineDoc.querySelector("#uBox");
   ASSERT_THAT(maybeUBox, Optional(testing::_));
   const auto uBox = maybeUBox->cast<SVGUseElement>();
-  EXPECT_EQ(uBox.x(), Lengthd(1.0, Lengthd::Unit::None));
-  EXPECT_EQ(uBox.y(), Lengthd(2.0, Lengthd::Unit::None));
-  EXPECT_EQ(uBox.computedX(), Lengthd(5.0, Lengthd::Unit::Px));
-  EXPECT_EQ(uBox.computedY(), Lengthd(6.0, Lengthd::Unit::Px));
+  EXPECT_THAT(uBox.x(), Eq(Lengthd(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.y(), Eq(Lengthd(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.computedX(), Eq(Lengthd(5.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(uBox.computedY(), Eq(Lengthd(6.0, Lengthd::Unit::Px)));
   EXPECT_THAT(uBox.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(9.0, 9.0))));
 
   const auto maybeUSym = inlineDoc.querySelector("#uSym");
@@ -805,7 +806,8 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
     <rect x="5" y="6" width="4" height="3" fill="black"/>
     <rect x="2" y="11" width="6" height="3" fill="black"/>
   )svg");
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(inlineDoc).generated, expectedInline.generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(inlineDoc).generated,
+              Eq(expectedInline.generated));
 
   auto sheetDoc = instantiateSubtree(R"svg(
     <style>
@@ -841,7 +843,8 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
     <rect x="5" y="6" width="3" height="2" fill="black"/>
     <rect x="9" y="10" width="3" height="2" fill="black"/>
   )svg");
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(sheetDoc).generated, expectedSheet.generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(sheetDoc).generated,
+              Eq(expectedSheet.generated));
 }
 
 TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
@@ -859,7 +862,7 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   const auto maybeUBad = doc.querySelector("#uBad");
   ASSERT_THAT(maybeUBad, Optional(testing::_));
   const auto uBad = maybeUBad->cast<SVGUseElement>();
-  EXPECT_EQ(uBad.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(uBad.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(uBad.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
 
   const auto maybeUse = doc.querySelector("#u");
@@ -871,20 +874,20 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   // yields where `<style>` declares `y`.
   use.setAttribute("x", "4");
   use.setAttribute("y", "9");
-  EXPECT_EQ(use.x(), Lengthd(4.0, Lengthd::Unit::None));
-  EXPECT_EQ(use.y(), Lengthd(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.y(), Eq(Lengthd(9.0, Lengthd::Unit::None)));
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
 
   // Live `setAttribute` with an invalid presentation value keeps the last valid geometry while
   // storing the raw attribute string; `removeAttribute` clears it back to the default 0.
   use.setAttribute("x", "bogus");
   EXPECT_THAT(use.getAttribute("x"), Optional(RcString("bogus")));
-  EXPECT_EQ(use.x(), Lengthd(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
 
   use.removeAttribute("x");
   use.removeAttribute("y");
-  EXPECT_EQ(use.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
 
   // C++ typed setters write at Override specificity, beating stylesheet and inline !important
@@ -928,8 +931,8 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) 
   EXPECT_THAT(withAttrs.computedWidth(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
   EXPECT_THAT(withAttrs.computedHeight(), Optional(Lengthd(4.0, Lengthd::Unit::None)));
   EXPECT_THAT(withAttrs.worldBounds(), Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
-            RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated));
 
   // 2. `<symbol>` with all four geometry attributes beats competing CSS rules.
   auto symbolWithCss = instantiateSubtree(R"svg(
@@ -958,8 +961,8 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) 
   ASSERT_THAT(maybeUSymAttrs, Optional(testing::_));
   EXPECT_THAT(maybeUSymAttrs->cast<SVGUseElement>().worldBounds(),
               Optional(Box2d(Vector2d(3.0, 3.0), Vector2d(9.0, 7.0))));
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
-            RendererTestUtils::renderToAsciiImage(symbolBaseline).generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(symbolBaseline).generated));
 
   // 3. `<mask>` and `<pattern>` geometry attributes remain plain non-presentation attributes.
   auto maskedWithCss = instantiateSubtree(R"svg(
@@ -987,8 +990,8 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) 
   const auto mask = maybeMask->cast<SVGMaskElement>();
   EXPECT_THAT(mask.x(), Optional(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(mask.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
-            RendererTestUtils::renderToAsciiImage(maskedBaseline).generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(maskedBaseline).generated));
 
   auto patternWithCss = instantiateSubtree(R"svg(
     <style>
@@ -1013,10 +1016,10 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) 
   const auto maybePattern = patternWithCss.querySelector("#p");
   ASSERT_THAT(maybePattern, Optional(testing::_));
   const auto pattern = maybePattern->cast<SVGPatternElement>();
-  EXPECT_EQ(pattern.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(pattern.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(pattern.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
-  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,
-            RendererTestUtils::renderToAsciiImage(patternBaseline).generated);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(patternBaseline).generated));
 }
 
 // ---------------------------------------------------------------------------
