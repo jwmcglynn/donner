@@ -1872,6 +1872,35 @@ CSS Values and Units Level 4:
   presentation attributes, so the `<rect line-height="50">` attribute is ignored while CSS
   `line-height` applies.
 
+## Thin variable glyphs
+
+The release cases `wght-100.svg` and `explicit-overrides-auto.svg` both select
+Roboto Flex at weight 100. In the latter the explicit variation overrides a bold
+weight request. Keep both upstream pairs unmodified. Compare their live text against
+`donner-roboto-flex-thin.png`, a 300 by 300 TinySkia rendering of `roboto-flex-thin.svg`.
+The static control uses paths only and exercises neither Donner shaper nor its
+variable font decoder.
+
+The source face is the Roboto Flex subset under
+`third_party/resvg-test-suite/fonts/case-scoped/text/font-variation-settings`,
+with its SIL Open Font License notice. Pin all axes at their defaults except
+`wght=100,opsz=40` using fontTools 4.53.0 `instantiateVariableFont`. With the original
+subset and those two variations, `hb-shape --no-glyph-names` gives glyphs 53, 73, 74
+and 79 and advances 1040, 1003, 330 and 1003 in 2048-unit design space. Center that
+advance at x=100 with baseline y=110, em size 40, and invert the Y coordinate.
+The saved paths are the resulting SVGPathPen commands at eight decimal places.
+To reproduce `donner-roboto-flex-thin.png`, render this static SVG through the default
+text suite at the dimensions of the weight-100 case and retain the actual output.
+
+At 300 pixels the T stem spans x=115.038 to 116.515. Pixel columns 115 and 116
+at y=137 therefore have about 245 and 131 alpha. The release has 255 and 128.
+The T outline has area 101.34 square pixels by fontTools AreaPen. The release
+covers 106.26, versus 101.29 for the basic TinySkia text rendering. Both live
+backends also check all nine glyphs in Thin and Grade against independent design
+units. At the default 0.02 threshold and 100-pixel limit, both live inputs differ
+from the static control by zero pixels in both TinySkia text tiers and 16 pixels
+in both Geode tiers on software Vulkan.
+
 ## Polygon coverage at text markers
 
 `donner-marker-text-coverage.png` is a 500 × 500 TinySkia simple-text regression
@@ -1957,6 +1986,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-rect-lh-values.png` | `fccf3ce6960f55a4dac75c75027f4c2a3f3ba1c4d7ea889aba0f7b4690e8ec8c` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-rect-rlh-values.png` | `fccf3ce6960f55a4dac75c75027f4c2a3f3ba1c4d7ea889aba0f7b4690e8ec8c` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-rect-vi-and-vb-values.png` | `bdb07f957ce46cb0c29272e42c3f7ed10adb33a8f0d6ae33e169b1dfce42c93b` | Donner renderings of CSS Values 4 relative-unit rows |
+| `donner-roboto-flex-thin.png` | `afd1b9b035f1824897347b98021922cbce5cc591e06430c51e6c2938b96bdf66` | Thin variable glyphs |
 | `donner-tb-and-punctuation.png` | `808ecdad9093a3ae53788d51c85da384f842eee74ba6bf439c80e035e4caf6b7` | Donner-rendered references |
 | `donner-text-em-and-ex-coordinates.png` | `0afa9c4a34bd92adde5aaaaa6c08e26dd7d3f243e71c4399b3cf75241274b094` | Donner renderings of CSS Values 4 relative-unit rows |
 | `donner-textPath-closed-path.png` | `5f3626753b794115604b30ade45817c59ff9764e3407163ed82699f42f9166ce` | textPath/closed-path references |

@@ -1430,6 +1430,30 @@ INSTANTIATE_TEST_SUITE_P(
     TestNameFromFilename);
 
 INSTANTIATE_TEST_SUITE_P(
+    TextFontVariationSettings, ImageComparisonTestFixture,
+    Combine(ValuesIn(getTestsInCategory(
+                "text/font-variation-settings",
+                {{"explicit-overrides-auto.svg",
+                  Params::WithGoldenOverride(
+                      "donner/svg/renderer/testdata/golden/donner-roboto-flex-thin.png",
+                      kDefaultThreshold,
+                      "Reference disagreement: the release quantizes thin stem coverage. "
+                      "Check against independently instanced outlines. See the golden README.")
+                      .withFontDirectory("fonts/case-scoped/text/font-variation-settings")
+                      .setCanvasSize(300, 300)},
+                 {"wght-100.svg",
+                  Params::WithGoldenOverride(
+                      "donner/svg/renderer/testdata/golden/donner-roboto-flex-thin.png",
+                      kDefaultThreshold,
+                      "Reference disagreement: the release quantizes thin stem coverage. "
+                      "Check against independently instanced outlines. See the golden README.")
+                      .withFontDirectory("fonts/case-scoped/text/font-variation-settings")
+                      .setCanvasSize(300, 300)}},
+                Params().withFontDirectory("fonts/case-scoped/text/font-variation-settings"))),
+            ValuesIn(ActiveComparisonModes())),
+    TestNameFromFilename);
+
+INSTANTIATE_TEST_SUITE_P(
     TextDominantBaseline, ImageComparisonTestFixture,
     Combine(ValuesIn(getTestsInCategory(
                 "text/dominant-baseline",
