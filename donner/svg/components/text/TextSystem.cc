@@ -299,12 +299,7 @@ std::optional<double> resolveTargetPathLength(EntityHandle targetHandle) {
       style && style->properties() && style->properties()->pathLength.isSpecified()) {
     return style->properties()->pathLength.get();
   }
-  if (const auto* pathLength = targetHandle.try_get<PathLengthComponent>()) {
-    if (pathLength->value >= 0.0) {
-      return pathLength->value;
-    }
-  }
-  return std::nullopt;
+  return PresentedPathLength(*targetHandle.registry(), targetHandle.entity());
 }
 
 /// Scales a non-percentage `startOffset` by `actualLength / authoredPathLength` per SVG 2 §9.6.2.
@@ -346,17 +341,18 @@ void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathC
       return;
     }
   }
-  if (!textPath.startOffset) {
+  const std::optional<Lengthd> startOffset = PresentedTextPathStartOffset(registry, textPathEntity);
+  if (!startOffset) {
     return;
   }
 
   const double actualLength = span.pathSpline->pathLength();
-  if (textPath.startOffset->usesPercentage()) {
-    span.pathStartOffset = textPath.startOffset->toPixels(
-        Box2d::FromXYWH(0, 0, actualLength, actualLength), FontMetrics(), Lengthd::Extent::X);
+  if (startOffset->usesPercentage()) {
+    span.pathStartOffset = startOffset->toPixels(Box2d::FromXYWH(0, 0, actualLength, actualLength),
+                                                 FontMetrics(), Lengthd::Extent::X);
   } else {
     const double rawPx =
-        textPath.startOffset->toPixels(Box2d({0, 0}, {0, 0}), FontMetrics(), Lengthd::Extent::X);
+        startOffset->toPixels(Box2d({0, 0}, {0, 0}), FontMetrics(), Lengthd::Extent::X);
     span.pathStartOffset = applyPathLengthToStartOffset(rawPx, /*usesPercentage=*/false,
                                                         authoredPathLength, actualLength);
   }
@@ -883,11 +879,11 @@ private:
     computed_.positioningListProbes += depth;
   }
 
-  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none.
-  const TextPositioningComponent* authoredPositioning(Entity entity) const {
+  /// Positioning lists presented on \p entity, or empty for a `<textPath>`, which has none.
+  std::optional<TextPositioningComponent> authoredPositioning(Entity entity) const {
     return registry_.any_of<TextPathComponent>(entity)
-               ? nullptr
-               : registry_.try_get<TextPositioningComponent>(entity);
+               ? std::nullopt
+               : PresentedTextPositioningComponent(registry_, entity);
   }
 
   /// Fills one positioning list for the current span. Each character takes its value from the
@@ -900,11 +896,11 @@ private:
     for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend() && filled < charCount;
          ++it) {
       ++computed_.positioningListProbes;
-      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
+      const std::optional<TextPositioningComponent> positioning = authoredPositioning(it->entity);
       if (!positioning) {
         continue;
       }
-      const auto& authored = positioning->*member;
+      const auto& authored = (*positioning).*member;
       if (it->charOffset >= authored.size()) {
         continue;
       }
@@ -939,7 +935,7 @@ private:
   /// Resolves rotations from the nearest authored list, indexed across that element's subtree.
   void resolveInheritedRotations(size_t charCount, SmallVector<double, 1>& rotations) const {
     for (auto it = spanAncestors_.rbegin(); it != spanAncestors_.rend(); ++it) {
-      const TextPositioningComponent* positioning = authoredPositioning(it->entity);
+      const std::optional<TextPositioningComponent> positioning = authoredPositioning(it->entity);
       if (!positioning || positioning->rotateDegrees.empty()) {
         continue;
       }
@@ -1005,7 +1001,8 @@ private:
     span.startsNewChunk = !isTextPath && !span.xList.empty() &&
                           (span.xList.front().has_value() || span.yList.front().has_value());
 
-    const auto& positioning = pending.handle.get<TextPositioningComponent>();
+    const auto positioning = PresentedTextPositioningComponent(registry_, pending.handle.entity())
+                                 .value_or(TextPositioningComponent{});
     populateRotations(positioning, applyPositioning, charCount, span);
     advanceSubtreeOffsets(charCount);
 

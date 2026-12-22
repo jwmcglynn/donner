@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include <optional>
+#include <utility>
+
+#include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/core/Pattern.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
@@ -26,6 +29,54 @@ struct PatternComponent {
   /// Contains the `x`, `y`, `width`, and `height` properties of the pattern tile rectangle.
   SizedElementProperties sizeProperties;
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_pattern element's tile geometry and coordinate
+ * unit attributes.
+ */
+struct AnimatedPatternComponent {
+  std::optional<Lengthd> x;                  ///< Animated `x` override, if active.
+  std::optional<Lengthd> y;                  ///< Animated `y` override, if active.
+  std::optional<Lengthd> width;              ///< Animated `width` override, if active.
+  std::optional<Lengthd> height;             ///< Animated `height` override, if active.
+  std::optional<PatternUnits> patternUnits;  ///< Animated `patternUnits`, if active.
+  std::optional<PatternContentUnits> patternContentUnits;  ///< Animated `patternContentUnits`.
+
+  /// Overlay one optional animated length onto a `Property<Lengthd>` at animation specificity.
+  static void overlayLength(Property<Lengthd>& dst, const std::optional<Lengthd>& src) {
+    if (src) {
+      dst.substitute(*src);
+      dst.specificity = css::Specificity::Animation();
+    }
+  }
+
+  /// Return \p base overlaid with any active animated pattern attributes.
+  PatternComponent applyTo(PatternComponent base) const {
+    overlayLength(base.sizeProperties.x, x);
+    overlayLength(base.sizeProperties.y, y);
+    overlayLength(base.sizeProperties.width, width);
+    overlayLength(base.sizeProperties.height, height);
+    if (patternUnits) {
+      base.patternUnits = patternUnits;
+    }
+    if (patternContentUnits) {
+      base.patternContentUnits = patternContentUnits;
+    }
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref PatternComponent for \p entity overlaid with any active
+ * \ref AnimatedPatternComponent values.
+ */
+inline PatternComponent PresentedPatternComponent(const Registry& registry, Entity entity) {
+  PatternComponent result = registry.get<PatternComponent>(entity);
+  if (const auto* animated = registry.try_get<AnimatedPatternComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
 
 /**
  * Computed properties for \ref xml_pattern elements, after resolving and inheriting values from

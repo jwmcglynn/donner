@@ -3,8 +3,9 @@
 
 #include <optional>
 #include <string_view>
+#include <utility>
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
 #include "donner/css/Color.h"
@@ -41,6 +42,57 @@ struct FilterPrimitiveComponent {
 };
 
 /**
+ * Active SMIL animation overrides for \ref SVGFilterPrimitiveStandardAttributes (`x`, `y`,
+ * `width`, `height`, `result`, `in`, `in2`).
+ */
+struct AnimatedFilterPrimitiveComponent {
+  std::optional<Lengthd> x;        ///< Animated `x` override, if active.
+  std::optional<Lengthd> y;        ///< Animated `y` override, if active.
+  std::optional<Lengthd> width;    ///< Animated `width` override, if active.
+  std::optional<Lengthd> height;   ///< Animated `height` override, if active.
+  std::optional<RcString> result;  ///< Animated `result` override, if active.
+  std::optional<FilterInput> in;   ///< Animated `in` override, if active.
+  std::optional<FilterInput> in2;  ///< Animated `in2` override, if active.
+
+  /// Overlay one optional animated value onto a destination optional field.
+  template <typename T>
+  static void overlay(std::optional<T>& dst, const std::optional<T>& src) {
+    if (src) {
+      dst = src;
+    }
+  }
+
+  /// Return \p base overlaid with any active animated primitive attributes.
+  FilterPrimitiveComponent applyTo(FilterPrimitiveComponent base) const {
+    overlay(base.x, x);
+    overlay(base.y, y);
+    overlay(base.width, width);
+    overlay(base.height, height);
+    overlay(base.result, result);
+    overlay(base.in, in);
+    overlay(base.in2, in2);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref FilterPrimitiveComponent for \p entity overlaid with any active
+ * \ref AnimatedFilterPrimitiveComponent values.
+ */
+inline std::optional<FilterPrimitiveComponent> PresentedFilterPrimitiveComponent(
+    const Registry& registry, Entity entity) {
+  const auto* base = registry.try_get<FilterPrimitiveComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  FilterPrimitiveComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedFilterPrimitiveComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
+
+/**
  * Parameters for \ref SVGFEGaussianBlurElement.
  */
 struct FEGaussianBlurComponent {
@@ -55,6 +107,40 @@ struct FEGaussianBlurComponent {
   double stdDeviationY = 0.0;  ///< The standard deviation of the Gaussian blur in the y direction.
   EdgeMode edgeMode = EdgeMode::None;  ///< Edge handling mode (default: none).
 };
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEGaussianBlurElement (`stdDeviation`, `edgeMode`).
+ */
+struct AnimatedFEGaussianBlurComponent {
+  std::optional<double> stdDeviationX;                        ///< Animated X standard deviation.
+  std::optional<double> stdDeviationY;                        ///< Animated Y standard deviation.
+  std::optional<FEGaussianBlurComponent::EdgeMode> edgeMode;  ///< Animated edge mode.
+
+  /// Return \p base overlaid with any active animated Gaussian blur parameters.
+  FEGaussianBlurComponent applyTo(FEGaussianBlurComponent base) const {
+    base.stdDeviationX = stdDeviationX.value_or(base.stdDeviationX);
+    base.stdDeviationY = stdDeviationY.value_or(base.stdDeviationY);
+    base.edgeMode = edgeMode.value_or(base.edgeMode);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref FEGaussianBlurComponent for \p entity overlaid with any active
+ * \ref AnimatedFEGaussianBlurComponent values.
+ */
+inline std::optional<FEGaussianBlurComponent> PresentedFEGaussianBlurComponent(
+    const Registry& registry, Entity entity) {
+  const auto* base = registry.try_get<FEGaussianBlurComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  FEGaussianBlurComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedFEGaussianBlurComponent>(entity)) {
+    result = animated->applyTo(result);
+  }
+  return result;
+}
 
 /**
  * Parameters for \ref SVGFEFloodElement.
@@ -76,6 +162,38 @@ struct FEOffsetComponent {
   double dx = 0.0;  ///< The horizontal offset.
   double dy = 0.0;  ///< The vertical offset.
 };
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEOffsetElement (`dx`, `dy`).
+ */
+struct AnimatedFEOffsetComponent {
+  std::optional<double> dx;  ///< Animated horizontal offset, if active.
+  std::optional<double> dy;  ///< Animated vertical offset, if active.
+
+  /// Return \p base overlaid with any active animated offset coordinates.
+  FEOffsetComponent applyTo(FEOffsetComponent base) const {
+    base.dx = dx.value_or(base.dx);
+    base.dy = dy.value_or(base.dy);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref FEOffsetComponent for \p entity overlaid with any active
+ * \ref AnimatedFEOffsetComponent values.
+ */
+inline std::optional<FEOffsetComponent> PresentedFEOffsetComponent(const Registry& registry,
+                                                                   Entity entity) {
+  const auto* base = registry.try_get<FEOffsetComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  FEOffsetComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedFEOffsetComponent>(entity)) {
+    result = animated->applyTo(result);
+  }
+  return result;
+}
 
 /**
  * Parameters for \ref SVGFECompositeElement.

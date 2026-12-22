@@ -2,8 +2,9 @@
 /// @file
 
 #include <optional>
+#include <utility>
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 
 namespace donner::svg::components {
@@ -36,6 +37,53 @@ struct RadialGradientComponent {
    */
   void inheritAttributes(EntityHandle handle, EntityHandle base);
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_radialGradient element's circle geometry.
+ */
+struct AnimatedRadialGradientComponent {
+  std::optional<Lengthd> cx;  ///< Animated `cx` override, if active.
+  std::optional<Lengthd> cy;  ///< Animated `cy` override, if active.
+  std::optional<Lengthd> r;   ///< Animated `r` override, if active.
+  std::optional<Lengthd> fx;  ///< Animated `fx` override, if active.
+  std::optional<Lengthd> fy;  ///< Animated `fy` override, if active.
+  std::optional<Lengthd> fr;  ///< Animated `fr` override, if active.
+
+  /// Overlay one optional animated length onto a destination optional length.
+  static void overlay(std::optional<Lengthd>& dst, const std::optional<Lengthd>& src) {
+    if (src) {
+      dst = src;
+    }
+  }
+
+  /// Return \p base overlaid with any active animated radial coordinates.
+  RadialGradientComponent applyTo(RadialGradientComponent base) const {
+    overlay(base.cx, cx);
+    overlay(base.cy, cy);
+    overlay(base.r, r);
+    overlay(base.fx, fx);
+    overlay(base.fy, fy);
+    overlay(base.fr, fr);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref RadialGradientComponent for \p entity overlaid with any active
+ * \ref AnimatedRadialGradientComponent values.
+ */
+inline std::optional<RadialGradientComponent> PresentedRadialGradientComponent(
+    const Registry& registry, Entity entity) {
+  const auto* base = registry.try_get<RadialGradientComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  RadialGradientComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedRadialGradientComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
 
 /**
  * Computed properties for a \ref xml_radialGradient element. This is used to store the resolved

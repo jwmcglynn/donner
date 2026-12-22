@@ -4,6 +4,7 @@
 #include <optional>
 
 #include "donner/base/Box.h"
+#include "donner/base/EcsRegistry.h"
 
 namespace donner::svg::components {
 
@@ -15,6 +16,26 @@ struct ViewBoxComponent {
   /// Stored viewBox, if any.
   std::optional<Box2d> viewBox;
 };
+
+/**
+ * Active SMIL animation override for an element's `viewBox` attribute.
+ */
+struct AnimatedViewBoxComponent {
+  /// Animated `viewBox` override presented at the last render preparation.
+  Box2d viewBox;
+};
+
+/**
+ * Return the presented `viewBox` for \p entity, overlaying any active \ref AnimatedViewBoxComponent
+ * over \ref ViewBoxComponent.
+ */
+inline std::optional<Box2d> PresentedViewBox(const Registry& registry, Entity entity) {
+  if (const auto* animated = registry.try_get<AnimatedViewBoxComponent>(entity)) {
+    return animated->viewBox;
+  }
+  const auto* base = registry.try_get<ViewBoxComponent>(entity);
+  return base ? base->viewBox : std::nullopt;
+}
 
 /**
  * Computed value of a viewBox for the current element. If this element does not define a viewBox,

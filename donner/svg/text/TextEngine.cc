@@ -446,8 +446,8 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
-  params.textLength = textComp.textLength;
-  params.lengthAdjust = textComp.lengthAdjust;
+  params.textLength = components::PresentedTextLength(registry, handle.entity());
+  params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
   // SVG2 inline-size: resolve the length to pixels in the inline (X) axis. A value <= 0 means no
   // wrapping area. inline-size is non-inherited and applies to the <text> root, so it is read from
@@ -681,9 +681,30 @@ PositionLookup<Value> LookupSampledTextPosition(
 }
 
 template <typename Value>
-std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, size_t index,
-                                              size_t attributeIndex, bool repeatLast) {
-  const auto* values = TextPositionValues<SmallVector<Value, 1>>(registry, owner, attributeIndex);
+const SmallVector<Value, 1>* PresentedPositionValues(
+    const components::TextPositioningComponent& positioning, size_t attributeIndex);
+
+template <>
+const SmallVector<Lengthd, 1>* PresentedPositionValues(
+    const components::TextPositioningComponent& positioning, size_t attributeIndex) {
+  switch (attributeIndex) {
+    case 0: return &positioning.x;
+    case 1: return &positioning.y;
+    case 2: return &positioning.dx;
+    case 3: return &positioning.dy;
+    default: return nullptr;
+  }
+}
+
+template <>
+const SmallVector<double, 1>* PresentedPositionValues(
+    const components::TextPositioningComponent& positioning, size_t) {
+  return &positioning.rotateDegrees;
+}
+
+template <typename Value>
+std::optional<Value> SelectPositionListItem(const SmallVector<Value, 1>* values, size_t index,
+                                            bool repeatLast) {
   if (!values || values->empty()) {
     return std::nullopt;
   }
@@ -691,6 +712,19 @@ std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, 
     return (*values)[index];
   }
   return repeatLast ? std::optional(values->back()) : std::nullopt;
+}
+
+template <typename Value>
+std::optional<Value> LookupStaticTextPosition(Registry& registry, Entity owner, size_t index,
+                                              size_t attributeIndex, bool repeatLast) {
+  if (registry.any_of<components::TextPathComponent>(owner)) {
+    return std::nullopt;
+  }
+  const auto positioning = components::PresentedTextPositioningComponent(registry, owner);
+  return positioning
+             ? SelectPositionListItem(PresentedPositionValues<Value>(*positioning, attributeIndex),
+                                      index, repeatLast)
+             : std::nullopt;
 }
 
 template <typename Value>
@@ -1155,9 +1189,8 @@ void ResolveTextLengthOwnerStyles(Registry& registry, components::ComputedTextCo
       continue;
     }
     fontSize = resolved.style->properties()->fontSize.get().value();
-    const auto* component = registry.try_get<components::TextComponent>(owner);
-    const bool measured =
-        component && component->textLength && LengthNeedsMeasuredFont(*component->textLength);
+    const auto textLength = components::PresentedTextLength(registry, owner);
+    const bool measured = textLength && LengthNeedsMeasuredFont(*textLength);
     text.textLengthOwnerFontMetrics[owner] = metrics.get(resolved.entity, measured);
   }
 }
@@ -1222,12 +1255,12 @@ void ResolveSpanAncestorShifts(Registry& registry,
 }
 
 void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent::TextSpan& span) {
-  const auto* component = registry.try_get<components::TextComponent>(span.sourceEntity);
-  if (!component || !component->textLength.has_value()) {
+  const auto textLength = components::PresentedTextLength(registry, span.sourceEntity);
+  if (!textLength.has_value()) {
     return;
   }
-  span.textLength = component->textLength;
-  span.lengthAdjust = component->lengthAdjust;
+  span.textLength = textLength;
+  span.lengthAdjust = components::PresentedLengthAdjust(registry, span.sourceEntity);
 }
 
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
@@ -2439,9 +2472,9 @@ private:
         scope.metrics.fontSize = pixels;
       }
     }
-    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
-      scope.authoredTarget = component->textLength;
-      scope.adjust = component->lengthAdjust;
+    if (registry_.all_of<components::TextComponent>(owner)) {
+      scope.authoredTarget = components::PresentedTextLength(registry_, owner);
+      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
     }
     scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
     hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
@@ -5627,8 +5660,8 @@ private:
   }
 
   bool managedLengthOwner(Entity owner) const {
-    const auto* component = registry_.try_get<components::TextComponent>(owner);
-    const bool authored = component && component->textLength && component->textLength->value >= 0;
+    const auto textLength = components::PresentedTextLength(registry_, owner);
+    const bool authored = textLength && textLength->value >= 0;
     return authored || components::ContextualLengthFor(registry_, owner, "textLength") != nullptr;
   }
 
@@ -5708,8 +5741,9 @@ private:
       if (!depth) {
         return std::nullopt;
       }
-      const auto* component = registry_.try_get<components::TextComponent>(owner);
-      const bool scaling = component && component->lengthAdjust == LengthAdjust::SpacingAndGlyphs;
+      const bool scaling =
+          registry_.all_of<components::TextComponent>(owner) &&
+          components::PresentedLengthAdjust(registry_, owner) == LengthAdjust::SpacingAndGlyphs;
       owners.push_back(
           {range.begin, range.end, scaling,
            positions.potentialBacktracking(spans[range.begin].first, spans[range.end - 1].end),
@@ -9595,8 +9629,7 @@ private:
   Entity nearestTextLengthOwner(const TextSpan& span) const {
     Entity current = span.sourceEntity;
     while (current != entt::null && registry_.valid(current)) {
-      const auto* textComp = registry_.try_get<components::TextComponent>(current);
-      if (textComp && textComp->textLength.has_value()) {
+      if (components::PresentedTextLength(registry_, current).has_value()) {
         return current;
       }
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);

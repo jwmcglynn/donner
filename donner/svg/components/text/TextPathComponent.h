@@ -4,6 +4,7 @@
 #include <optional>
 #include <string_view>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
@@ -72,6 +73,27 @@ struct TextPathComponent {
     return value == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Default;
   }
 };
+
+/**
+ * Active SMIL animation override for a \ref xml_textPath element's `startOffset` attribute.
+ */
+struct AnimatedTextPathComponent {
+  std::optional<Lengthd> startOffset;  ///< Animated `startOffset` override, if active.
+};
+
+/**
+ * Return the presented `startOffset` for \p entity, overlaying any active
+ * \ref AnimatedTextPathComponent override onto \ref TextPathComponent.
+ */
+inline std::optional<Lengthd> PresentedTextPathStartOffset(const Registry& registry,
+                                                           Entity entity) {
+  if (const auto* animated = registry.try_get<AnimatedTextPathComponent>(entity);
+      animated && animated->startOffset.has_value()) {
+    return animated->startOffset;
+  }
+  const auto* base = registry.try_get<TextPathComponent>(entity);
+  return base ? base->startOffset : std::nullopt;
+}
 
 /**
  * The element a \ref xml_textPath's `href` resolved to when its glyphs were last placed along it,

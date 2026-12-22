@@ -115,8 +115,8 @@ void ApplyLinearGradientAttributes(EntityHandle source, EntityHandle target) {
   if (!target.all_of<LinearGradientComponent>()) {
     return;
   }
-  const auto* linear = source.try_get<LinearGradientComponent>();
-  if (linear == nullptr) {
+  const auto linear = PresentedLinearGradientComponent(*source.registry(), source.entity());
+  if (!linear) {
     return;
   }
   auto& computed = target.get_or_emplace<ComputedLinearGradientComponent>();
@@ -138,8 +138,8 @@ void ApplyRadialGradientAttributes(EntityHandle source, EntityHandle target) {
   if (!target.all_of<RadialGradientComponent>()) {
     return;
   }
-  const auto* radial = source.try_get<RadialGradientComponent>();
-  if (radial == nullptr) {
+  const auto radial = PresentedRadialGradientComponent(*source.registry(), source.entity());
+  if (!radial) {
     return;
   }
   auto& computed = target.get_or_emplace<ComputedRadialGradientComponent>();
@@ -165,7 +165,8 @@ void ApplyRadialGradientAttributes(EntityHandle source, EntityHandle target) {
 
 void ApplyGradientAttributes(EntityHandle source, EntityHandle target,
                              ComputedGradientComponent& computedGradient) {
-  const GradientComponent& gradient = source.get<GradientComponent>();
+  const GradientComponent gradient =
+      PresentedGradientComponent(*source.registry(), source.entity());
   if (gradient.gradientUnits) {
     computedGradient.gradientUnits = gradient.gradientUnits.value();
   }
@@ -177,7 +178,7 @@ void ApplyGradientAttributes(EntityHandle source, EntityHandle target,
 }
 
 void ApplyPatternAttributes(EntityHandle source, ComputedPatternComponent& computedPattern) {
-  const PatternComponent& pattern = source.get<PatternComponent>();
+  const PatternComponent pattern = PresentedPatternComponent(*source.registry(), source.entity());
   if (pattern.patternUnits) {
     computedPattern.patternUnits = pattern.patternUnits.value();
   }
@@ -196,11 +197,12 @@ void ApplyPatternAttributes(EntityHandle source, ComputedPatternComponent& compu
   if (pattern.sizeProperties.height.isSpecified()) {
     computedPattern.sizeProperties.height = pattern.sizeProperties.height;
   }
-  if (const auto& viewBox = source.get<ViewBoxComponent>(); viewBox.viewBox) {
-    if (const auto* component = source.try_get<PreserveAspectRatioComponent>()) {
-      computedPattern.preserveAspectRatio = component->preserveAspectRatio;
+  if (const auto viewBox = PresentedViewBox(*source.registry(), source.entity())) {
+    if (source.any_of<PreserveAspectRatioComponent, AnimatedPreserveAspectRatioComponent>()) {
+      computedPattern.preserveAspectRatio =
+          PresentedPreserveAspectRatio(*source.registry(), source.entity());
     }
-    computedPattern.viewBox = viewBox.viewBox.value();
+    computedPattern.viewBox = *viewBox;
   }
 }
 
@@ -447,7 +449,8 @@ const ComputedStopComponent& PaintSystem::createComputedStopWithStyle(
     EntityHandle handle, const StopComponent& stop, const ComputedStyleComponent& style,
     ParseWarningSink& warningSink) {
   return handle.emplace_or_replace<ComputedStopComponent>(
-      stop.properties, style, style.properties()->unparsedProperties, warningSink);
+      PresentedStopProperties(*handle.registry(), handle.entity(), stop.properties), style,
+      style.properties()->unparsedProperties, warningSink);
 }
 
 // Instantiate shadow trees for valid "href" attributes in gradient elements for all elements in

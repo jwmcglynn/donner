@@ -557,7 +557,7 @@ private:
     }
 
     Transform2d targetFromClipRoot = targetFromUser;
-    if (clipPathElement->get<ClipPathComponent>().clipPathUnits.value_or(ClipPathUnits::Default) ==
+    if (PresentedClipPathUnits(registry_, clipPathElement->entity()) ==
         ClipPathUnits::ObjectBoundingBox) {
       // The object bounding box, in the same user space as the clip.
       const OptionalBox objectBox = measure(element, Transform2d(), {});
@@ -645,8 +645,7 @@ private:
       return ClipRegion{.applies = true};
     }
     const bool objectBoundingBoxUnits =
-        nested->get<ClipPathComponent>().clipPathUnits.value_or(ClipPathUnits::Default) ==
-        ClipPathUnits::ObjectBoundingBox;
+        PresentedClipPathUnits(registry_, nested->entity()) == ClipPathUnits::ObjectBoundingBox;
     const ClipRegion region = clipPathContentRegion(
         *nested, objectBoundingBoxUnits ? targetFromClipRoot : targetFromClipContent,
         targetFromClipRoot);
@@ -738,7 +737,7 @@ private:
       EntityHandle element, EntityHandle data, EntityHandle markerElement,
       const std::optional<ResolvedMarkerLengths>& lengths, const Path::Vertex& vertex,
       MarkerOrient::MarkerType orientType) {
-    const MarkerComponent& marker = markerElement.get<MarkerComponent>();
+    const MarkerComponent marker = *PresentedMarkerComponent(registry_, markerElement.entity());
     // Marker percentages use the referencing shape's viewport.
     const Box2d percentViewport = layout_.getViewBox(data);
     const Vector2d dimensions =
@@ -759,9 +758,9 @@ private:
     const double markerScale =
         marker.markerUnits == MarkerUnits::StrokeWidth ? ResolveComputedStrokeWidth(element) : 1.0;
     const Transform2d markerUnitsFromViewBox =
-        markerElement.get<PreserveAspectRatioComponent>()
-            .preserveAspectRatio.elementContentFromViewBoxTransform(
-                Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y), viewBox);
+        PresentedPreserveAspectRatio(registry_, markerElement.entity())
+            .elementContentFromViewBoxTransform(Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y),
+                                                viewBox);
     const double scaleX = markerUnitsFromViewBox.data[0];
     const double scaleY = markerUnitsFromViewBox.data[3];
     return MarkerPlacement{

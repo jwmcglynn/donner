@@ -2849,8 +2849,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
   if (textComp) {
-    params.textLength = textComp->textLength;
-    params.lengthAdjust = textComp->lengthAdjust;
+    params.textLength = components::PresentedTextLength(registry, textRootHandle.entity());
+    params.lengthAdjust = components::PresentedLengthAdjust(registry, textRootHandle.entity());
   }
 
   params.textIndentPx =
@@ -3682,8 +3682,7 @@ namespace {
 
 /// The `preserveAspectRatio` of a sized element, or the default when it has none.
 PreserveAspectRatio ElementPreserveAspectRatio(const EntityHandle& data) {
-  const auto* component = data.try_get<components::PreserveAspectRatioComponent>();
-  return component != nullptr ? component->preserveAspectRatio : PreserveAspectRatio::Default();
+  return components::PresentedPreserveAspectRatio(*data.registry(), data.entity());
 }
 
 }  // namespace
@@ -5565,12 +5564,17 @@ bool MaskSubtreeIsOpaque(RenderingInstanceView& view, Registry& registry,
   return false;
 }
 
-const components::MaskComponent* UserSpaceMaskForProof(const components::ResolvedMask& mask) {
-  const auto* component = mask.reference.handle.try_get<components::MaskComponent>();
+std::optional<components::MaskComponent> UserSpaceMaskForProof(
+    const components::ResolvedMask& mask) {
+  if (!mask.reference.handle.valid()) {
+    return std::nullopt;
+  }
+  const auto component = components::PresentedMaskComponent(*mask.reference.handle.registry(),
+                                                            mask.reference.handle.entity());
   return component && component->maskUnits == MaskUnits::UserSpaceOnUse &&
                  component->maskContentUnits == MaskContentUnits::UserSpaceOnUse
              ? component
-             : nullptr;
+             : std::nullopt;
 }
 
 bool ValidDamageMaskInteriorInputs(const Box2d& cullingBounds, const Box2d& region,
@@ -5605,6 +5609,23 @@ void PushMaskWithColorSpace(RendererInterface& renderer, const std::optional<Box
   }
 }
 
+void LogVerboseMaskStep(std::size_t chainSize, const std::optional<Box2d>& maskBounds,
+                        const Transform2d& surfaceFromCanvas, const Transform2d& worldFromEntity,
+                        MaskContentUnits maskContentUnits) {
+  std::cout << "[renderMask] chain depth=" << chainSize
+            << " maskBounds=" << (maskBounds ? "yes" : "none")
+            << "\n  surfaceFromCanvas=" << surfaceFromCanvas
+            << "\n  worldFromEntity=" << worldFromEntity << "\n  maskContentUnits="
+            << (maskContentUnits == MaskContentUnits::ObjectBoundingBox ? "OBB" : "userSpace")
+            << "\n";
+}
+
+bool MarkerNeedsOverflowClip(EntityHandle markerHandle) {
+  const auto& markerStyle = markerHandle.get<components::ComputedStyleComponent>();
+  const Overflow overflow = markerStyle.properties()->overflow.get().value();
+  return overflow != Overflow::Visible && overflow != Overflow::Auto;
+}
+
 }  // namespace
 
 int RendererDriver::renderRangeMask(RenderingInstanceView& view, Registry& registry,
@@ -5629,7 +5650,7 @@ bool RendererDriver::skipOpaqueDamageMask(RenderingInstanceView& view, Registry&
       externalUseStyleWork_->rejected()) {
     return false;
   }
-  const auto* maskStyle = UserSpaceMaskForProof(mask);
+  const auto maskStyle = UserSpaceMaskForProof(mask);
   if (!maskStyle) {
     return false;
   }
@@ -5696,8 +5717,9 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
     return 0;
   }
 
-  const auto* maskComponent = maskHandle.try_get<components::MaskComponent>();
-  if (maskComponent == nullptr) {
+  const auto maskComponent =
+      components::PresentedMaskComponent(*maskHandle.registry(), maskHandle.entity());
+  if (!maskComponent) {
     return 0;
   }
 
@@ -5710,11 +5732,10 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
   const Box2d shapeLocalBounds = maskObjectBounds(registry, instance, *maskComponent);
 
   for (const auto* m : chain) {
-    if (!m->reference.handle.valid()) {
-      continue;
-    }
-
-    const auto* mc = m->reference.handle.try_get<components::MaskComponent>();
+    const auto mc = m->reference.handle.valid()
+                        ? components::PresentedMaskComponent(*m->reference.handle.registry(),
+                                                             m->reference.handle.entity())
+                        : std::nullopt;
     if (!mc) {
       continue;
     }
@@ -5724,14 +5745,8 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
     const auto [maskType, colorInterpolation] = MaskPaintOptions(m->reference.handle);
 
     if (verbose_) {
-      std::cout << "[renderMask] chain depth=" << chain.size()
-                << " maskBounds=" << (maskBounds ? "yes" : "none")
-                << "\n  surfaceFromCanvas=" << surfaceFromCanvasTransform_
-                << "\n  worldFromEntity=" << instance.worldFromEntityTransform
-                << "\n  maskContentUnits="
-                << (mc->maskContentUnits == MaskContentUnits::ObjectBoundingBox ? "OBB"
-                                                                                : "userSpace")
-                << "\n";
+      LogVerboseMaskStep(chain.size(), maskBounds, surfaceFromCanvasTransform_,
+                         instance.worldFromEntityTransform, mc->maskContentUnits);
     }
     PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
 
@@ -6181,12 +6196,11 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
                                 MarkerOrient::MarkerType markerOrientType,
                                 const components::ComputedStyleComponent& style) {
   const EntityHandle markerHandle = marker.reference.handle;
-  if (!markerHandle.valid()) {
-    return;
-  }
-
-  const auto* markerComponent = markerHandle.try_get<components::MarkerComponent>();
-  if (markerComponent == nullptr) {
+  const auto markerComponent =
+      markerHandle.valid()
+          ? components::PresentedMarkerComponent(*markerHandle.registry(), markerHandle.entity())
+          : std::nullopt;
+  if (!markerComponent) {
     return;
   }
 
@@ -6215,7 +6229,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   const Vector2d referencePoint =
       MarkerReferencePoint(marker, *markerComponent, refPercentViewport);
   const PreserveAspectRatio preserveAspectRatio =
-      markerHandle.get<components::PreserveAspectRatioComponent>().preserveAspectRatio;
+      components::PresentedPreserveAspectRatio(*markerHandle.registry(), markerHandle.entity());
 
   const double angleRadians =
       markerComponent->orient.computeAngleRadians(direction, markerOrientType);
@@ -6250,9 +6264,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
 
   // Apply overflow clipping if needed. The clip rect is in the marker's content coordinates, so it
   // turns with the marker.
-  const auto& markerStyle = markerHandle.get<components::ComputedStyleComponent>();
-  const Overflow overflow = markerStyle.properties()->overflow.get().value();
-  const bool needsClip = overflow != Overflow::Visible && overflow != Overflow::Auto;
+  const bool needsClip = MarkerNeedsOverflowClip(markerHandle);
 
   if (needsClip) {
     renderer_.setTransform(markerUserSpaceFromWorld);

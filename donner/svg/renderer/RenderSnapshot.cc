@@ -426,7 +426,9 @@ private:
     cloneIfPresent<components::ComputedRadialGradientComponent>(source, target);
     cloneIfPresent<components::ComputedLocalTransformComponent>(source, target);
     cloneIfPresent<components::ComputedPatternComponent>(source, target);
-    cloneIfPresent<components::MaskComponent>(source, target);
+    if (const auto mask = components::PresentedMaskComponent(*source.registry(), source.entity())) {
+      registry_.emplace_or_replace<components::MaskComponent>(target, *mask);
+    }
     cloneIfPresent<components::ComputedFilterComponent>(source, target);
 
     return EntityHandle(registry_, target);

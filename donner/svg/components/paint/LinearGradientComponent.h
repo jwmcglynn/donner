@@ -2,8 +2,9 @@
 /// @file
 
 #include <optional>
+#include <utility>
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 
 namespace donner::svg::components {
@@ -30,6 +31,49 @@ struct LinearGradientComponent {
    */
   void inheritAttributes(EntityHandle handle, EntityHandle base);
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_linearGradient element's vector coordinates.
+ */
+struct AnimatedLinearGradientComponent {
+  std::optional<Lengthd> x1;  ///< Animated `x1` override, if active.
+  std::optional<Lengthd> y1;  ///< Animated `y1` override, if active.
+  std::optional<Lengthd> x2;  ///< Animated `x2` override, if active.
+  std::optional<Lengthd> y2;  ///< Animated `y2` override, if active.
+
+  /// Overlay one optional animated length onto a destination optional length.
+  static void overlay(std::optional<Lengthd>& dst, const std::optional<Lengthd>& src) {
+    if (src) {
+      dst = src;
+    }
+  }
+
+  /// Return \p base overlaid with any active animated coordinates.
+  LinearGradientComponent applyTo(LinearGradientComponent base) const {
+    overlay(base.x1, x1);
+    overlay(base.y1, y1);
+    overlay(base.x2, x2);
+    overlay(base.y2, y2);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref LinearGradientComponent for \p entity overlaid with any active
+ * \ref AnimatedLinearGradientComponent values.
+ */
+inline std::optional<LinearGradientComponent> PresentedLinearGradientComponent(
+    const Registry& registry, Entity entity) {
+  const auto* base = registry.try_get<LinearGradientComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  LinearGradientComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedLinearGradientComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
 
 /**
  * Computed properties for a \ref xml_linearGradient element. This is used to store the resolved

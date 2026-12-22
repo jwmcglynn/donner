@@ -4,7 +4,7 @@
 #include <map>
 #include <optional>
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/properties/PropertyParsing.h"
@@ -61,6 +61,25 @@ struct StopComponent {
   /// The properties of the \ref xml_stop element.
   StopProperties properties;
 };
+
+/**
+ * Active SMIL animation override for a \ref xml_stop element's `offset` attribute.
+ */
+struct AnimatedStopComponent {
+  /// Animated stop `offset` override in [0, 1].
+  float offset = 0.0f;
+};
+
+/**
+ * Return \p properties overlaid with any active \ref AnimatedStopComponent `offset` for \p entity.
+ */
+inline StopProperties PresentedStopProperties(const Registry& registry, Entity entity,
+                                              StopProperties properties) {
+  if (const auto* animated = registry.try_get<AnimatedStopComponent>(entity)) {
+    properties.offset = animated->offset;
+  }
+  return properties;
+}
 
 /**
  * Parse presentation attributes for a \ref xml_stop element, such as stop-color and stop-opacity.

@@ -30,12 +30,7 @@ std::optional<double> ResolveAuthoredPathLength(EntityHandle dataHandle,
   if (properties.pathLength.isSpecified()) {
     return properties.pathLength.get();
   }
-  if (const auto* pathLengthComp = dataHandle.try_get<PathLengthComponent>()) {
-    if (pathLengthComp->value >= 0.0) {
-      return pathLengthComp->value;
-    }
-  }
-  return std::nullopt;
+  return PresentedPathLength(*dataHandle.registry(), dataHandle.entity());
 }
 
 double SmallestPositiveNonPercentDash(double dashOffsetPx, bool dashOffsetIsPercent,

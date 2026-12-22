@@ -2,7 +2,9 @@
 /// @file
 
 #include <optional>
+#include <utility>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/filter/FilterGraph.h"
@@ -42,6 +44,50 @@ struct FilterComponent {
   /// space for filter operations.
   std::optional<ColorInterpolationFilters> colorInterpolationFilters;
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_filter element's region bounds and unit
+ * attributes.
+ */
+struct AnimatedFilterComponent {
+  std::optional<Lengthd> x;                      ///< Animated `x` override, if active.
+  std::optional<Lengthd> y;                      ///< Animated `y` override, if active.
+  std::optional<Lengthd> width;                  ///< Animated `width` override, if active.
+  std::optional<Lengthd> height;                 ///< Animated `height` override, if active.
+  std::optional<FilterUnits> filterUnits;        ///< Animated `filterUnits`, if active.
+  std::optional<PrimitiveUnits> primitiveUnits;  ///< Animated `primitiveUnits`, if active.
+
+  /// Overlay one optional animated value onto a destination optional field.
+  template <typename T>
+  static void overlay(std::optional<T>& dst, const std::optional<T>& src) {
+    if (src) {
+      dst = src;
+    }
+  }
+
+  /// Return \p base overlaid with any active animated filter attributes.
+  FilterComponent applyTo(FilterComponent base) const {
+    overlay(base.x, x);
+    overlay(base.y, y);
+    overlay(base.width, width);
+    overlay(base.height, height);
+    overlay(base.filterUnits, filterUnits);
+    overlay(base.primitiveUnits, primitiveUnits);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref FilterComponent for \p entity overlaid with any active
+ * \ref AnimatedFilterComponent values.
+ */
+inline FilterComponent PresentedFilterComponent(const Registry& registry, Entity entity) {
+  FilterComponent result = registry.get<FilterComponent>(entity);
+  if (const auto* animated = registry.try_get<AnimatedFilterComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
 
 /**
  * Computed filter parameters parsed by \ref FilterSystem, represents the resolved DOM hierarchy of
