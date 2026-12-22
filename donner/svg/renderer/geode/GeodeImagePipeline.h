@@ -44,8 +44,12 @@ public:
   /// Move assignment operator.
   GeodeImagePipeline& operator=(GeodeImagePipeline&&) noexcept = default;
 
-  /// The compiled render pipeline.
-  const gpu::RenderPipeline& pipeline() const { return pipeline_; }
+  /// Ordinary images use source-over. When the shader already includes the sampled backdrop,
+  /// the pipeline must write the composite exactly once, including on translucent targets.
+  /// @param includesBackdrop True when the shader output already composites against the backdrop.
+  const gpu::RenderPipeline& pipeline(bool includesBackdrop = false) const {
+    return includesBackdrop ? compositePipeline_ : pipeline_;
+  }
 
   /// Bind group layout used by the pipeline.
   const gpu::BindGroupLayout& bindGroupLayout() const { return bindGroupLayout_; }
@@ -67,6 +71,7 @@ private:
   gpu::BindGroupLayout bindGroupLayout_;
   gpu::PipelineLayout pipelineLayout_;
   gpu::RenderPipeline pipeline_;
+  gpu::RenderPipeline compositePipeline_;
   gpu::Sampler linearSampler_;
   gpu::Sampler nearestSampler_;
 };
