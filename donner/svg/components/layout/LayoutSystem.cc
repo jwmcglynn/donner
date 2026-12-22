@@ -1288,17 +1288,23 @@ bool IsConnectedToDocument(const Registry& registry, Entity entity) {
   return false;
 }
 
+/// \p destFromSource, or zero scale if it overflowed to a non-finite matrix.
+Transform2d FiniteOrZeroScale(const Transform2d& destFromSource) {
+  return IsFiniteLayoutTransform(destFromSource) ? destFromSource : Transform2d::Scale(0.0, 0.0);
+}
+
 /**
  * The parent-from-element transform that \p element contributes to its own or a descendant's CTM.
  *
  * @param layout Layout system computing the transform.
  * @param element Element in the document tree.
  * @param isQueried Whether \p element is the element whose CTM is being computed.
+ * @return The transform, or std::nullopt if it overflowed to a non-finite matrix.
  */
-Transform2d DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool isQueried) {
+std::optional<Transform2d> DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool isQueried) {
   const auto* type = element.try_get<ElementTypeComponent>();
   if (type == nullptr) {
-    return layout.getEntityContentFromParentTransform(element);
+    return layout.tryGetEntityContentFromParentTransform(element);
   }
   if (type->type() == ElementType::Symbol) {
     // A `symbol` in the document tree has no viewport size of its own.
@@ -1309,9 +1315,9 @@ Transform2d DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool is
     // Chromium, leave them out: they are inside the use element's bounding box instead. Only the
     // queried element drops them; a use ancestor of non-rendered document-tree children keeps its
     // full content transform.
-    return layout.getEntityFromParentTransform(element);
+    return layout.tryGetEntityFromParentTransform(element);
   }
-  return layout.getEntityContentFromParentTransform(element);
+  return layout.tryGetEntityContentFromParentTransform(element);
 }
 
 /**
@@ -1323,7 +1329,8 @@ Transform2d DocumentTreeStep(LayoutSystem& layout, EntityHandle element, bool is
  * @param stopAtNearestViewport Stop after the nearest viewport-establishing ancestor instead of
  *   continuing to the canvas.
  * @return The ancestor-from-entity transform, or std::nullopt if \p entity is not connected to the
- * document root.
+ * document root. A chain that overflows to a non-finite matrix is zero scale, as for absolute
+ * transforms.
  */
 std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, EntityHandle entity,
                                                         bool stopAtNearestViewport) {
@@ -1336,15 +1343,21 @@ std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, En
   for (Entity current = entity.entity(); current != rootEntity;
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
     const auto* type = registry.try_get<ElementTypeComponent>(current);
-    ancestorFromEntity =
-        ancestorFromEntity *
+    const std::optional<Transform2d> parentFromCurrent =
         DocumentTreeStep(layout, EntityHandle(registry, current), current == entity.entity());
+    if (!parentFromCurrent) {
+      return Transform2d::Scale(0.0, 0.0);
+    }
+    ancestorFromEntity = ancestorFromEntity * *parentFromCurrent;
     if (stopAtNearestViewport && current != entity.entity() && type != nullptr &&
         LayoutSystem::establishesViewport(type->type())) {
-      return ancestorFromEntity;
+      return FiniteOrZeroScale(ancestorFromEntity);
     }
   }
-  return ancestorFromEntity * layout.getCanvasFromDocumentTransform(registry);
+  const std::optional<Transform2d> canvasFromDocument =
+      layout.tryGetCanvasFromDocumentTransform(registry);
+  return canvasFromDocument ? FiniteOrZeroScale(ancestorFromEntity * *canvasFromDocument)
+                            : Transform2d::Scale(0.0, 0.0);
 }
 
 }  // namespace

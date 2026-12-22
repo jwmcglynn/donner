@@ -224,21 +224,27 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
   EXPECT_THAT(ctm->transformBox(useBox), BoxNear(renderedOnCanvas));
 }
 
-// Each scale is finite, but their product is not. Like elementFromWorld(), the matrix collapses to
-// zero scale instead of reporting infinities.
+// A chain that overflows is zero scale rather than infinite, whether two finite scales multiply out
+// of range or one element's own transform does; the outer translations do not show through.
 TEST(SVGGraphicsElementTests, GetCTMOfOverflowingTransformsIsZeroScale) {
   SVGDocument document = ParseDocument(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50">
-      <g transform="scale(1e200)">
-        <rect id="overflowing" width="1" height="1" transform="scale(1e200)"/>
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 50 50">
+      <g transform="translate(10 20) scale(1e200)">
+        <rect id="product" width="1" height="1" transform="scale(1e200)"/>
+      </g>
+      <g transform="translate(10 20)">
+        <rect id="ownTransform" width="1" height="1" transform="scale(1e200) scale(1e200)"/>
       </g>
     </svg>
   )svg");
-  const SVGGraphicsElement overflowing = Graphics(document, "#overflowing");
 
-  EXPECT_THAT(overflowing.elementFromWorld(), TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-  EXPECT_THAT(overflowing.getCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
-  EXPECT_THAT(overflowing.getScreenCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
+  for (const std::string_view selector : {"#product", "#ownTransform"}) {
+    SCOPED_TRACE(selector);
+    const SVGGraphicsElement element = Graphics(document, selector);
+    EXPECT_THAT(element.elementFromWorld(), TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+    EXPECT_THAT(element.getCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
+    EXPECT_THAT(element.getScreenCTM(), Optional(TransformIs(0.0, 0.0, 0.0, 0.0, 0.0, 0.0)));
+  }
 }
 
 TEST(SVGGraphicsElementTests, GetCTMOfNestedSvgWithoutViewBoxUsesPosition) {

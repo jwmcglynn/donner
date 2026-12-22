@@ -134,6 +134,10 @@ public:
    */
   Transform2d getEntityFromParentTransform(EntityHandle entity);
 
+  /// As \ref getEntityFromParentTransform, but `std::nullopt` instead of zero scale when the
+  /// transform overflowed to a non-finite matrix.
+  std::optional<Transform2d> tryGetEntityFromParentTransform(EntityHandle entity);
+
   /**
    * Get the root `<svg>` element's viewBox-to-viewport transform before applying any `transform`
    * attribute/property on the root `<svg>` itself.
@@ -192,6 +196,10 @@ public:
    * @param entity Current entity.
    */
   Transform2d getEntityContentFromParentTransform(EntityHandle entity);
+
+  /// As \ref getEntityContentFromParentTransform, but `std::nullopt` instead of zero scale when the
+  /// transform overflowed to a non-finite matrix.
+  std::optional<Transform2d> tryGetEntityContentFromParentTransform(EntityHandle entity);
 
   /**
    * Set the parentFromEntity transform for the current entity. This will be transformed with
@@ -401,8 +409,6 @@ public:
   /// @}
 
 private:
-  std::optional<Transform2d> tryGetEntityFromParentTransform(EntityHandle entity);
-  std::optional<Transform2d> tryGetEntityContentFromParentTransform(EntityHandle entity);
   std::optional<Transform2d> tryCascadeAbsoluteTransform(EntityHandle entity,
                                                          const Transform2d& worldFromParent);
   void cascadeAbsoluteTransforms(Registry& registry, SmallVector<Entity, 8>& parents,

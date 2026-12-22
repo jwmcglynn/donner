@@ -99,12 +99,13 @@ public:
    *
    * For a \ref xml_use, the `x` and `y` attributes are not part of the matrix. SVG 2 is ambiguous
    * about whether they apply to the `<use>` element itself or to its content; like Chromium, Donner
-   * places them inside the `<use>` element's bounding box and leaves them out of its matrix, so the
-   * matrix maps that box to where the instance renders. Elements in the document tree under a
-   * `<use>`, which do not render, still include its `x` and `y`.
+   * places them inside the `<use>` element's bounding box (\ref getBBox) and leaves them out of its
+   * matrix, so the matrix maps that box to where the instance renders. Elements in the document
+   * tree under a `<use>`, which do not render, still include its `x` and `y`.
    *
    * Elements that are not rendered, such as those inside `<defs>` or under `display="none"`,
-   * still return the matrix implied by their position in the document tree.
+   * still return the matrix implied by their position in the document tree. If a transform
+   * in the chain overflows to a non-finite matrix, the result is zero scale.
    *
    * @return The viewport-from-element transform, or \c std::nullopt if this element is not
    * connected to the document tree.
@@ -118,7 +119,8 @@ public:
    * every ancestor transform and viewport mapping, and the outermost \ref xml_svg element's
    * `viewBox` fit and `transform`; it equals \ref elementFromWorld composed with \ref
    * SVGDocument::canvasFromDocumentTransform for rendered elements, except that for a \ref xml_use
-   * it leaves out the `x` and `y` attributes, as \ref getCTM does.
+   * it leaves out the `x` and `y` attributes, and that a chain that overflows is zero scale, as for
+   * \ref getCTM.
    *
    * @return The canvas-from-element transform, or \c std::nullopt if this element is not
    * connected to the document tree.
