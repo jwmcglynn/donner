@@ -272,7 +272,9 @@ TEST(SVGQuerySelector, SvgElementGetElementByIdSearchesOnlyItsDescendants) {
     </svg>
   )");
   const SVGSVGElement root = document.svgElement();
-  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  const std::optional<SVGElement> nestedElement = document.querySelector("#nested");
+  ASSERT_THAT(QueriedId(nestedElement), Optional(Eq("nested")));
+  const SVGSVGElement nested = nestedElement->cast<SVGSVGElement>();
 
   EXPECT_THAT(QueriedId(nested.getElementById("group")), Optional(Eq("group")));
   EXPECT_THAT(QueriedId(nested.getElementById("inner")), Optional(Eq("inner")));
@@ -319,13 +321,18 @@ TEST(SVGQuerySelector, SvgElementGetElementByIdFollowsTreeChangesAndDetachedTree
       <g id="sibling"/>
     </svg>
   )");
-  SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
-  SVGElement target = document.querySelector("#target").value();
+  const std::optional<SVGElement> nestedElement = document.querySelector("#nested");
+  std::optional<SVGElement> sibling = document.querySelector("#sibling");
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(QueriedId(nestedElement), Optional(Eq("nested")));
+  ASSERT_THAT(QueriedId(sibling), Optional(Eq("sibling")));
+  ASSERT_THAT(QueriedId(target), Optional(Eq("target")));
+  SVGSVGElement nested = nestedElement->cast<SVGSVGElement>();
 
-  document.querySelector("#sibling")->appendChild(target);
+  sibling->appendChild(*target);
   EXPECT_THAT(QueriedId(nested.getElementById("target")), Eq(std::nullopt));
 
-  nested.appendChild(target);
+  nested.appendChild(*target);
   EXPECT_THAT(QueriedId(nested.getElementById("target")), Optional(Eq("target")));
 
   // A detached <svg> still finds its own descendants, which the document no longer sees.
@@ -344,7 +351,9 @@ TEST(SVGQuerySelector, SvgElementGetElementByIdIgnoresUseShadowTrees) {
   Renderer renderer;
   renderer.draw(document);
 
-  const SVGSVGElement nested = document.querySelector("#nested")->cast<SVGSVGElement>();
+  const std::optional<SVGElement> nestedElement = document.querySelector("#nested");
+  ASSERT_THAT(QueriedId(nestedElement), Optional(Eq("nested")));
+  const SVGSVGElement nested = nestedElement->cast<SVGSVGElement>();
   EXPECT_THAT(QueriedId(nested.getElementById("instance")), Optional(Eq("instance")));
   EXPECT_THAT(QueriedId(nested.getElementById("shape")), Eq(std::nullopt));
 }
