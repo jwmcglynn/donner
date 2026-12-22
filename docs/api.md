@@ -194,6 +194,14 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGTSpanElement          | \ref xml_tspan          |
 | \ref donner::svg::SVGUnknownElement        | _any unknown tag_       |
 | \ref donner::svg::SVGUseElement            | \ref xml_use            |
+| \ref donner::svg::SVGViewElement           | \ref xml_view           |
+
+#### Bounding boxes
+
+\ref donner::svg::SVGGraphicsElement::getBBox "SVGGraphicsElement::getBBox()" returns an
+element's bounding box in its own user coordinate system, following the SVG 2 bounding box
+algorithm. \ref donner::svg::SVGBoundingBoxOptions selects whether the box includes the fill
+geometry, the stroke, marker content, and clipping.
 
 #### Manipulating the tree
 

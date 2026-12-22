@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <memory>
 
 #include "donner/base/EcsRegistry_fwd.h"
@@ -101,6 +102,10 @@ struct PropertyParseFnParams {
 
   /// Get the list of \ref css::ComponentValue for the property value.
   std::span<const css::ComponentValue> components() const UTILS_LIFETIME_BOUND;
+
+  /// CSS component-value tokenizations performed by \ref components() on the calling thread,
+  /// so counted tests can verify when presentation-attribute fast paths avoid tokenizing.
+  [[nodiscard]] static std::uint64_t componentValueTokenizationsForTesting();
 
   /// Returns true if user units are allowed for the property.
   bool allowUserUnits() const { return parseBehavior == PropertyParseBehavior::AllowUserUnits; }

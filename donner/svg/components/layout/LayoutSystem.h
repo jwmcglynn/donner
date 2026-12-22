@@ -274,6 +274,16 @@ public:
       ParseWarningSink& warningSink);
 
   /**
+   * Resolve the outermost `svg` element's size properties the way document sizing does. Unlike \ref
+   * resolveSizeProperties, this ignores nonzero CSS lengths without a unit (other than those from a
+   * presentation attribute that uses `var()`), and applies CSS only to `width` and `height`.
+   *
+   * @param registry ECS registry.
+   * @return Resolved properties with authored length units retained.
+   */
+  SizedElementProperties resolveRootSizeProperties(Registry& registry) const;
+
+  /**
    * Evaluates SizedElementProperties and returns the resulting bounds, using precomputed style
    * information.
    *

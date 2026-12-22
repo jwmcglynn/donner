@@ -190,8 +190,8 @@ license(
     package_url = "https://github.com/pongasoft/emscripten-glfw",
 )
 
-# The runtime that Emscripten links statically into the editor's WebAssembly modules. No
-# dependency edge reaches it, so the notice lists it through EMSCRIPTEN_RUNTIME_LICENSES.
+# The runtime that Emscripten links statically into Donner's WebAssembly modules. No
+# dependency edge reaches it, so WebAssembly notices list it through EMSCRIPTEN_RUNTIME_LICENSES.
 # Each text is a byte-for-byte copy from the release named by _EMSCRIPTEN_VERSION, which
 # //tools:release_and_fuzz_workflow_policy_tests ties to the `emsdk` version in MODULE.bazel;
 # docs/updating_dependencies.md lists the upstream path of each file.
@@ -472,6 +472,34 @@ donner_notice_file_auto(
         "//conditions:default": "//donner/editor:editor_notice_inputs",
     }),
     variant = "editor (auto-detected from current build)",
+)
+
+_RENDERER_WASM_BASE_LICENSES = [
+    license
+    for license in ALL_KNOWN_LICENSES
+    if license != ":public-sans"
+]
+
+donner_notice_file_auto(
+    name = "notice_renderer_wasm",
+    # //donner/svg/resources:font_manager compiles the Public Sans digest header in every
+    # configuration, while the font bytes ship only when text is enabled.
+    available_licenses = _RENDERER_WASM_BASE_LICENSES + select({
+        "//donner/svg/renderer:text_enabled": [":public-sans"],
+        "//conditions:default": [],
+    }),
+    # //donner/svg/renderer/wasm:renderer_wasm_notice_tests keeps these in each variant's notice.
+    required_licenses = EMSCRIPTEN_RUNTIME_LICENSES,
+    target = select({
+        "//donner/svg/renderer/wasm:wasm_geode_browser": "//donner/svg/renderer/wasm:donner_wasm_geode_bin",
+        "//conditions:default": "//donner/svg/renderer/wasm:donner_wasm_bin",
+    }),
+    target_compatible_with = ["@platforms//os:emscripten"] + select({
+        "//donner/svg/renderer/wasm:wasm_geode_browser": [],
+        "//donner/svg/renderer/wasm:wasm_tiny_skia": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    variant = "standalone WebAssembly renderer (auto-detected from current build)",
 )
 
 # The svg_video example embeds this, its own dependencies' notice, decoder included.

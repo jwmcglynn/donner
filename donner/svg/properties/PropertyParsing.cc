@@ -12,6 +12,9 @@ namespace {
 static constexpr css::Specificity kSpecificityPresentationAttribute =
     css::Specificity::FromABC(0, 0, 0);
 
+/// Component-value tokenizations of presentation-attribute strings on this thread.
+thread_local std::uint64_t gComponentValueTokenizations = 0;
+
 std::span<const css::ComponentValue> TrimWhitespace(
     std::span<const css::ComponentValue> components) {
   while (!components.empty() && components.front().isToken<css::Token::Whitespace>()) {
@@ -83,6 +86,7 @@ PropertyParseFnParams PropertyParseFnParams::CreateForAttribute(std::string_view
 std::span<const css::ComponentValue> PropertyParseFnParams::components() const {
   if (const std::string_view* str = std::get_if<std::string_view>(&valueOrComponents)) {
     if (!parsedComponents_) {
+      ++gComponentValueTokenizations;
       parsedComponents_ = std::make_optional(css::parser::ValueParser::Parse(*str));
     }
 
@@ -90,6 +94,10 @@ std::span<const css::ComponentValue> PropertyParseFnParams::components() const {
   } else {
     return std::get<std::span<const css::ComponentValue>>(valueOrComponents);
   }
+}
+
+std::uint64_t PropertyParseFnParams::componentValueTokenizationsForTesting() {
+  return gComponentValueTokenizations;
 }
 
 std::optional<RcString> TryGetSingleIdent(std::span<const css::ComponentValue> components) {

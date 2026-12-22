@@ -1026,6 +1026,16 @@ donner_cc_library(
     ],
 )
 
+config_setting(
+    name = "editor_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_PAINT_SERVER_EDITING_FASTBUILD_COPTS = select({
+    ":editor_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "paint_server_editing",
     srcs = [
@@ -1035,6 +1045,10 @@ donner_cc_library(
     hdrs = [
         "PaintServerEditing.h",
         "PaintServerUsers.h",
+    ],
+    copts = _PAINT_SERVER_EDITING_FASTBUILD_COPTS,
+    implementation_deps = [
+        "//donner/svg/properties:paint_attribute_fast_parse",
     ],
     deps = [
         ":command_queue",

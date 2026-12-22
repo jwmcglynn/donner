@@ -30,6 +30,38 @@ cc_library(
 )
 
 cc_library(
+    name = "stroke_geometry_headers",
+    hdrs = ["StrokeGeometry.h"],
+    visibility = [
+        "//donner/svg:__pkg__",
+        "//donner/svg/renderer:__pkg__",
+    ],
+    deps = [
+        ":components",
+        "//donner/base",
+        "//donner/svg/core",
+        "//donner/svg/properties:property_parsing",
+    ],
+)
+
+cc_library(
+    name = "stroke_geometry",
+    copts = DONNER_THREADING_COPTS,
+    srcs = ["StrokeGeometry.cc"],
+    visibility = [
+        "//donner/svg/components:__subpackages__",
+    ],
+    deps = [
+        ":components",
+        ":stroke_geometry_headers",
+        "//donner/base",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components/layout:components",
+        "//donner/svg/components/layout:layout_system",
+    ],
+)
+
+cc_library(
     name = "shape_system_headers",
     hdrs = [
         "BoundsGeometry.h",

@@ -301,4 +301,26 @@ TEST(SVGImageElementTests, CreateViaDocument) {
 }
 
 }  // namespace
+
+/// Computed geometry applies CSS geometry properties, keeping their units, while the authored
+/// getters keep the attribute values.
+TEST(SVGImageElementTests, ComputedGeometryAppliesCss) {
+  auto image = instantiateSubtreeElementAs<SVGImageElement>(
+      R"(<image x="1" y="2" width="3" style="x: 5px; height: 25%" />)");
+  EXPECT_THAT(image->computedX(), LengthIs(5.0, Lengthd::Unit::Px));
+  EXPECT_THAT(image->computedY(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(image->computedWidth(), Optional(LengthIs(3.0, Lengthd::Unit::None)));
+  EXPECT_THAT(image->computedHeight(), Optional(LengthIs(25.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(image->x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(image->height(), Eq(std::nullopt));
+}
+
+/// An omitted width or height computes to `auto`, which has no value.
+TEST(SVGImageElementTests, ComputedGeometryAuto) {
+  auto image = instantiateSubtreeElementAs<SVGImageElement>(R"(<image />)");
+  EXPECT_THAT(image->computedX(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(image->computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(image->computedHeight(), Eq(std::nullopt));
+}
+
 }  // namespace donner::svg
