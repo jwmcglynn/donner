@@ -6,12 +6,15 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/FontFace.h"
@@ -297,9 +300,10 @@ TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdva
       const double advance = adjusted ? 24.0 : ordinary.getComputedTextLength();
       ASSERT_THAT(advance, testing::Gt(0.0));
       EXPECT_THAT(onPath.getComputedTextLength(), testing::DoubleNear(advance, 1e-6));
-      EXPECT_THAT(onPath.getSubStringLength(0, 1), testing::DoubleNear(advance, 1e-6));
-      const Vector2d start = onPath.getStartPositionOfChar(0);
-      EXPECT_THAT(onPath.getEndPositionOfChar(0), Vector2Near(start.x, start.y + advance));
+      EXPECT_THAT(onPath.getSubStringLength(0, 1), Optional(testing::DoubleNear(advance, 1e-6)));
+      const Vector2d start = ValueOrTestFailure(onPath.getStartPositionOfChar(0));
+      EXPECT_THAT(onPath.getEndPositionOfChar(0),
+                  Optional(Vector2Near(start.x, start.y + advance)));
     }
   }
 }
@@ -316,8 +320,9 @@ TEST(SVGTextElementPublicApiTests, AlignEndpointFollowsTheSlopedPathFrame) {
     ASSERT_THAT(element, Optional(testing::_));
     auto text = element->cast<SVGTextElement>();
     ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
-    const Vector2d start = text.getStartPositionOfChar(0);
-    EXPECT_THAT(text.getEndPositionOfChar(0), Vector2Near(start.x + 16.0, start.y + 12.0));
+    const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
+    EXPECT_THAT(text.getEndPositionOfChar(0),
+                Optional(Vector2Near(start.x + 16.0, start.y + 12.0)));
   }
 }
 
@@ -336,8 +341,9 @@ TEST(SVGTextElementPublicApiTests, PathEndpointIncludesAuthoredRotationInBothWri
       ASSERT_THAT(element, Optional(testing::_));
       auto text = element->cast<SVGTextElement>();
       ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
-      const Vector2d start = text.getStartPositionOfChar(0);
-      EXPECT_THAT(text.getEndPositionOfChar(0), Vector2Near(start.x - 12.0, start.y + 16.0));
+      const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
+      EXPECT_THAT(text.getEndPositionOfChar(0),
+                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
     }
   }
 }
@@ -392,8 +398,9 @@ TEST(SVGTextElementPublicApiTests, UprightPathEndpointIncludesAuthoredRotation) 
         ASSERT_THAT(run->glyphs[1].yAdvance, testing::DoubleEq(0.0));
         EXPECT_THAT(text.getEndPositionOfChar(1), Eq(text.getEndPositionOfChar(0)));
       }
-      const Vector2d start = text.getStartPositionOfChar(0);
-      EXPECT_THAT(text.getEndPositionOfChar(0), Vector2Near(start.x - 12.0, start.y + 16.0));
+      const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
+      EXPECT_THAT(text.getEndPositionOfChar(0),
+                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
     }
   }
 }
@@ -411,9 +418,9 @@ TEST(SVGTextElementPublicApiTests, PathEndpointUsesAdvanceDirectionAcrossAContou
     ASSERT_THAT(element, Optional(testing::_));
     auto text = element->cast<SVGTextElement>();
     ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
-    ASSERT_THAT(text.getRotationOfChar(0), testing::DoubleNear(0.0, 1e-6));
-    const Vector2d start = text.getStartPositionOfChar(0);
-    EXPECT_THAT(text.getEndPositionOfChar(0), Vector2Near(start.x + 20.0, start.y));
+    ASSERT_THAT(text.getRotationOfChar(0), Optional(testing::DoubleNear(0.0, 1e-6)));
+    const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
+    EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(start.x + 20.0, start.y)));
   }
 }
 
@@ -429,10 +436,10 @@ TEST(SVGTextElementPublicApiTests, FlatEndpointsKeepTheirWritingModeAdvance) {
     ASSERT_THAT(element, Optional(testing::_));
     auto text = element->cast<SVGTextElement>();
     ASSERT_THAT(text.getComputedTextLength(), testing::DoubleNear(20.0, 1e-6));
-    const Vector2d start = text.getStartPositionOfChar(0);
+    const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
     const Vector2d expected = writingMode == "horizontal-tb" ? Vector2d(start.x + 20.0, start.y)
                                                              : Vector2d(start.x, start.y + 20.0);
-    EXPECT_THAT(text.getEndPositionOfChar(0), Vector2Near(expected.x, expected.y));
+    EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(expected.x, expected.y)));
   }
 }
 
@@ -446,18 +453,19 @@ TEST(SVGTextElementPublicApiTests, TextGeometryApisReturnComputedValues) {
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
-  EXPECT_EQ(textElement.getNumberOfChars(), 3);
+  ASSERT_EQ(textElement.getNumberOfChars(), 3);
   EXPECT_NEAR(textElement.getComputedTextLength(), 25.0, 0.05);
-  EXPECT_NEAR(textElement.getSubStringLength(0, 2), 16.66, 0.05);
+  EXPECT_THAT(textElement.getSubStringLength(0, 2),
+              testing::Optional(testing::DoubleNear(16.66, 0.05)));
 
-  const Vector2d start = textElement.getStartPositionOfChar(0);
+  const Vector2d start = ValueOrTestFailure(textElement.getStartPositionOfChar(0));
   EXPECT_NEAR(start.x, 10.0, 0.5);
   EXPECT_NEAR(start.y, 20.0, 0.5);
-  const Vector2d end = textElement.getEndPositionOfChar(0);
+  const Vector2d end = ValueOrTestFailure(textElement.getEndPositionOfChar(0));
   EXPECT_GE(end.x, start.x);
   EXPECT_NEAR(end.y, start.y, 1.0);
 
-  const Box2d extent = textElement.getExtentOfChar(0);
+  const Box2d extent = ValueOrTestFailure(textElement.getExtentOfChar(0));
   EXPECT_THAT(extent, BoxEq(Vector2Near(10.4531, 11.3281), Vector2Near(18.125, 20.0)));
   EXPECT_EQ(textElement.getCharNumAtPosition((extent.topLeft + extent.bottomRight) * 0.5), 0);
 
@@ -516,8 +524,8 @@ TEST(SVGTextElementPublicApiTests, EndPositionOfCharReturnsComputedValue) {
                                        kExperimentalOptions);
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
-  const Vector2d start = textElement.getStartPositionOfChar(0);
-  const Vector2d end = textElement.getEndPositionOfChar(0);
+  const Vector2d start = ValueOrTestFailure(textElement.getStartPositionOfChar(0));
+  const Vector2d end = ValueOrTestFailure(textElement.getEndPositionOfChar(0));
   EXPECT_GT(end.x, start.x);
   EXPECT_NEAR(end.y, start.y, 1.0);
 }
@@ -567,8 +575,8 @@ TEST(SVGTextElementPublicApiTests, SizeAdjustCharacterGeometryMatchesExplicitFon
                 testing::DoubleNear(control.getComputedTextLength(), 1e-4));
     for (size_t i = 0; i < 4; ++i) {
       SCOPED_TRACE(i);
-      const Vector2d expectedSize = control.getExtentOfChar(i).size();
-      EXPECT_THAT(adjusted.getExtentOfChar(i).size(),
+      const Vector2d expectedSize = ValueOrTestFailure(control.getExtentOfChar(i)).size();
+      EXPECT_THAT(ValueOrTestFailure(adjusted.getExtentOfChar(i)).size(),
                   Vector2Eq(testing::DoubleNear(expectedSize.x, 1e-4),
                             testing::DoubleNear(expectedSize.y, 1e-4)));
     }
@@ -644,14 +652,14 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
   const auto control = document.querySelector("#control")->cast<SVGTSpanElement>();
   for (size_t index = 0; index < 2; ++index) {
     EXPECT_THAT(local.getStartPositionOfChar(index),
-                Vector2Near(control.getStartPositionOfChar(index).x,
-                            control.getStartPositionOfChar(index).y));
+                Optional(Vector2Near(ValueOrTestFailure(control.getStartPositionOfChar(index)).x,
+                                     ValueOrTestFailure(control.getStartPositionOfChar(index)).y)));
   }
   const auto shiftLocal = document.querySelector("#shift-local")->cast<SVGTSpanElement>();
   const auto shiftControl = document.querySelector("#shift-control")->cast<SVGTSpanElement>();
   EXPECT_THAT(shiftLocal.getStartPositionOfChar(0),
-              Vector2Near(shiftControl.getStartPositionOfChar(0).x,
-                          shiftControl.getStartPositionOfChar(0).y));
+              Optional(Vector2Near(ValueOrTestFailure(shiftControl.getStartPositionOfChar(0)).x,
+                                   ValueOrTestFailure(shiftControl.getStartPositionOfChar(0)).y)));
   const auto lengthLocal = document.querySelector("#length-local")->cast<SVGTSpanElement>();
   const auto lengthControl = document.querySelector("#length-control")->cast<SVGTSpanElement>();
   const auto lengthDescendant =
@@ -661,31 +669,34 @@ TEST(SVGTextElementPublicApiTests, SpanLengthsUseTheSpansMeasuredLineMetrics) {
   EXPECT_THAT(lengthLocal.getComputedTextLength(),
               testing::DoubleNear(lengthControl.getComputedTextLength(), 1e-6));
   for (size_t index = 0; index < 2; ++index) {
-    EXPECT_THAT(lengthLocal.getStartPositionOfChar(index),
-                Vector2Near(lengthControl.getStartPositionOfChar(index).x,
-                            lengthControl.getStartPositionOfChar(index).y));
+    EXPECT_THAT(
+        lengthLocal.getStartPositionOfChar(index),
+        Optional(Vector2Near(ValueOrTestFailure(lengthControl.getStartPositionOfChar(index)).x,
+                             ValueOrTestFailure(lengthControl.getStartPositionOfChar(index)).y)));
   }
   for (const auto& [localId, controlId] :
        {std::pair{"#normal-local", "#normal-control"}, std::pair{"#ex-local", "#ex-control"}}) {
     const auto measured = document.querySelector(localId)->cast<SVGTSpanElement>();
     const auto explicitPixels = document.querySelector(controlId)->cast<SVGTSpanElement>();
-    EXPECT_THAT(measured.getStartPositionOfChar(0),
-                Vector2Near(explicitPixels.getStartPositionOfChar(0).x,
-                            explicitPixels.getStartPositionOfChar(0).y));
+    EXPECT_THAT(
+        measured.getStartPositionOfChar(0),
+        Optional(Vector2Near(ValueOrTestFailure(explicitPixels.getStartPositionOfChar(0)).x,
+                             ValueOrTestFailure(explicitPixels.getStartPositionOfChar(0)).y)));
   }
   const auto ancestorLocal =
       document.querySelector("#ancestor-position-local")->cast<SVGTSpanElement>();
   const auto ancestorControl =
       document.querySelector("#ancestor-position-control")->cast<SVGTSpanElement>();
-  EXPECT_THAT(ancestorLocal.getStartPositionOfChar(0),
-              Vector2Near(ancestorControl.getStartPositionOfChar(0).x,
-                          ancestorControl.getStartPositionOfChar(0).y));
+  EXPECT_THAT(
+      ancestorLocal.getStartPositionOfChar(0),
+      Optional(Vector2Near(ValueOrTestFailure(ancestorControl.getStartPositionOfChar(0)).x,
+                           ValueOrTestFailure(ancestorControl.getStartPositionOfChar(0)).y)));
   const auto pathLocal = document.querySelector("#path-position-local")->cast<SVGTSpanElement>();
   const auto pathControl =
       document.querySelector("#path-position-control")->cast<SVGTSpanElement>();
   EXPECT_THAT(pathLocal.getStartPositionOfChar(0),
-              Vector2Near(pathControl.getStartPositionOfChar(0).x,
-                          pathControl.getStartPositionOfChar(0).y));
+              Optional(Vector2Near(ValueOrTestFailure(pathControl.getStartPositionOfChar(0)).x,
+                                   ValueOrTestFailure(pathControl.getStartPositionOfChar(0)).y)));
 }
 
 TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPercentages) {
@@ -701,7 +712,8 @@ TEST(SVGTextElementPublicApiTests, CalculatedBaselineShiftUsesDeclaringFontForPe
     </svg>)svg",
                                             {}, Vector2i(300, 200));
   const auto position = [&](std::string_view selector) {
-    return document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0);
+    return ValueOrTestFailure(
+        document.querySelector(selector)->cast<SVGTSpanElement>().getStartPositionOfChar(0));
   };
   const Vector2d literal = position("#literal");
   const Vector2d pixels = position("#pixels");
@@ -720,8 +732,9 @@ TEST(SVGTextElementPublicApiTests, SpanCanDisableInheritedSizeAdjustment) {
   const auto control = document.querySelector("#control")->cast<SVGTextElement>();
   EXPECT_THAT(reset.getComputedTextLength(),
               testing::DoubleNear(control.getComputedTextLength(), 1e-4));
-  EXPECT_THAT(reset.getExtentOfChar(0).size(), Vector2Near(control.getExtentOfChar(0).size().x,
-                                                           control.getExtentOfChar(0).size().y));
+  EXPECT_THAT(ValueOrTestFailure(reset.getExtentOfChar(0)).size(),
+              Vector2Near(ValueOrTestFailure(control.getExtentOfChar(0)).size().x,
+                          ValueOrTestFailure(control.getExtentOfChar(0)).size().y));
 }
 
 TEST(SVGTextElementPublicApiTests, SelectSubstringIsNoOp) {
@@ -751,13 +764,13 @@ TEST(SVGTextElementPublicApiTests, ZeroAdjustedSizePreservesAddressableCharacter
   ASSERT_EQ(root.getNumberOfChars(), 3);
   ASSERT_EQ(span.getNumberOfChars(), 2);
   EXPECT_DOUBLE_EQ(root.getComputedTextLength(), 0.0);
-  EXPECT_DOUBLE_EQ(root.getSubStringLength(1, 2), 0.0);
+  EXPECT_THAT(root.getSubStringLength(1, 2), testing::Optional(testing::DoubleEq(0.0)));
   EXPECT_THAT(root.convertToPath(), testing::IsEmpty());
   EXPECT_THAT(root.inkBoundingBox().isEmpty(), testing::IsTrue());
   for (long index = 0; index < 3; ++index) {
     EXPECT_EQ(root.getStartPositionOfChar(index), Vector2d(10, 20));
     EXPECT_EQ(root.getEndPositionOfChar(index), Vector2d(10, 20));
-    EXPECT_EQ(root.getExtentOfChar(index).size(), Vector2d::Zero());
+    EXPECT_EQ(ValueOrTestFailure(root.getExtentOfChar(index)).size(), Vector2d::Zero());
   }
   EXPECT_EQ(span.getStartPositionOfChar(0), root.getStartPositionOfChar(1));
 }
@@ -773,7 +786,9 @@ TEST(SVGTextElementPublicApiTests, ZeroAdjustedSizeFollowsAnchoringAndLengthAdju
         kExperimentalOptions);
     auto root = doc.querySelector("#root")->cast<SVGTextElement>();
     ASSERT_EQ(root.getNumberOfChars(), 2);
-    EXPECT_NEAR(root.getEndPositionOfChar(0).x, 80.0, 1e-6);
+    EXPECT_THAT(
+        root.getEndPositionOfChar(0),
+        testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(80.0, 1e-6))));
     EXPECT_EQ(root.getStartPositionOfChar(1), root.getEndPositionOfChar(0));
     EXPECT_EQ(root.getEndPositionOfChar(1), root.getEndPositionOfChar(0));
   }
@@ -808,12 +823,144 @@ TEST(SVGTextElementPublicApiTests, TspanApisFilterToOwnSubtree) {
   auto root = doc.querySelector("#root")->cast<SVGTextElement>();
   auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
 
-  EXPECT_EQ(root.getNumberOfChars(), 3);
-  EXPECT_EQ(span.getNumberOfChars(), 2);
-  EXPECT_NEAR(span.getComputedTextLength(), root.getSubStringLength(1, 2), 1e-6);
+  ASSERT_EQ(root.getNumberOfChars(), 3);
+  ASSERT_EQ(span.getNumberOfChars(), 2);
+  EXPECT_NEAR(span.getComputedTextLength(), ValueOrTestFailure(root.getSubStringLength(1, 2)),
+              1e-6);
   EXPECT_EQ(span.getExtentOfChar(0), root.getExtentOfChar(1));
-  EXPECT_DOUBLE_EQ(span.getRotationOfChar(0), 30.0);
+  EXPECT_THAT(span.getRotationOfChar(0), testing::Optional(testing::DoubleEq(30.0)));
   EXPECT_EQ(span.getStartPositionOfChar(0), root.getStartPositionOfChar(1));
+}
+
+// An index at or past getNumberOfChars() is the spec's IndexSizeError, reported as std::nullopt.
+TEST(SVGTextElementPublicApiTests, OutOfRangeCharacterIndexReportsNoValue) {
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 120 40">
+      <text id="root" x="10" y="20" font-size="12px">AB<tspan id="span" rotate="30">CD</tspan></text>
+      <text id="empty" x="10" y="30"></text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
+  auto empty = doc.querySelector("#empty")->cast<SVGTextElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 4);
+  ASSERT_EQ(span.getNumberOfChars(), 2);
+  ASSERT_EQ(empty.getNumberOfChars(), 0);
+
+  constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
+  for (const std::size_t index : {std::size_t{4}, std::size_t{5}, kHuge}) {
+    SCOPED_TRACE(testing::Message() << "root index " << index);
+    EXPECT_THAT(root.getStartPositionOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getEndPositionOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getExtentOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getRotationOfChar(index), Eq(std::nullopt));
+    EXPECT_THAT(root.getSubStringLength(index, 0), Eq(std::nullopt));
+    EXPECT_THAT(root.getSubStringLength(index, 1), Eq(std::nullopt));
+  }
+
+  // Indices on a tspan count from its own first character, so its range ends before the root's.
+  EXPECT_THAT(root.getStartPositionOfChar(3), Ne(std::nullopt));
+  EXPECT_THAT(span.getStartPositionOfChar(1), Optional(Eq(root.getStartPositionOfChar(3))));
+  EXPECT_THAT(span.getRotationOfChar(1), Optional(testing::DoubleEq(30.0)));
+  EXPECT_THAT(span.getStartPositionOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getEndPositionOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getExtentOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getRotationOfChar(2), Eq(std::nullopt));
+  EXPECT_THAT(span.getSubStringLength(2, 1), Eq(std::nullopt));
+
+  // An element without addressable characters has no valid index, not even 0.
+  EXPECT_THAT(empty.getStartPositionOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getEndPositionOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getExtentOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getRotationOfChar(0), Eq(std::nullopt));
+  EXPECT_THAT(empty.getSubStringLength(0, 0), Eq(std::nullopt));
+}
+
+// getSubStringLength clamps a range that runs past the last character instead of failing.
+TEST(SVGTextElementPublicApiTests, SubStringLengthClampsRangePastTheEnd) {
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 120 40">
+      <text id="root" x="10" y="20" font-size="12px">ABCD</text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 4);
+  const double total = root.getComputedTextLength();
+  ASSERT_THAT(total, testing::Gt(0.0));
+  const std::optional<double> last = root.getSubStringLength(3, 1);
+  ASSERT_THAT(last, Optional(testing::Gt(0.0)));
+
+  constexpr std::size_t kHuge = std::numeric_limits<std::size_t>::max();
+  EXPECT_THAT(root.getSubStringLength(0, kHuge), Optional(testing::DoubleNear(total, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, 2), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, kHuge), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, kHuge - 2), Optional(testing::DoubleNear(*last, 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(3, 0), Optional(testing::DoubleEq(0.0)));
+}
+
+// DOM text methods index UTF-16 code units: a supplementary code point is two characters and a
+// combining mark is its own character. Units that belong to one typographic character report its
+// geometry, and only the first of them carries its advance.
+TEST(SVGTextElementPublicApiTests, CharacterIndicesCountUtf16CodeUnits) {
+  // The rotate list is indexed by code point instead, so the b takes its sixth value.
+  // Root units: a=0, U+1F600=1,2, e=3, U+0301=4; tspan units: U+1F600=5,6, b=7.
+  SVGDocument doc = instantiateSubtree(R"-(
+    <svg viewBox="0 0 200 40">
+      <text id="root" x="10" y="20" font-size="12px" rotate="10 20 30 40 50 60">a&#x1F600;e&#x301;<tspan id="span">&#x1F600;b</tspan></text>
+    </svg>
+  )-",
+                                       kExperimentalOptions);
+
+  auto root = doc.querySelector("#root")->cast<SVGTextElement>();
+  auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
+  ASSERT_EQ(root.getNumberOfChars(), 8);
+  ASSERT_EQ(span.getNumberOfChars(), 3);
+
+  const auto expectSameTypographicCharacter = [&root](std::size_t first, std::size_t alias) {
+    SCOPED_TRACE(testing::Message() << "units " << first << " and " << alias);
+    ASSERT_THAT(root.getStartPositionOfChar(first), Ne(std::nullopt));
+    EXPECT_THAT(root.getStartPositionOfChar(alias), Eq(root.getStartPositionOfChar(first)));
+    EXPECT_THAT(root.getEndPositionOfChar(alias), Eq(root.getEndPositionOfChar(first)));
+    EXPECT_THAT(root.getExtentOfChar(alias), Eq(root.getExtentOfChar(first)));
+    EXPECT_THAT(root.getRotationOfChar(alias), Eq(root.getRotationOfChar(first)));
+    ASSERT_THAT(root.getSubStringLength(first, 1), Optional(testing::Gt(0.0)));
+    EXPECT_THAT(root.getSubStringLength(alias, 1), Optional(testing::DoubleEq(0.0)));
+    EXPECT_THAT(root.getSubStringLength(first, 2),
+                Optional(testing::DoubleEq(ValueOrTestFailure(root.getSubStringLength(first, 1)))));
+  };
+  expectSameTypographicCharacter(1, 2);  // Surrogate pair.
+  expectSameTypographicCharacter(3, 4);  // Base letter and combining acute.
+  expectSameTypographicCharacter(5, 6);  // Surrogate pair inside the tspan.
+
+  EXPECT_THAT(root.getRotationOfChar(0), Optional(testing::DoubleEq(10.0)));
+  EXPECT_THAT(root.getRotationOfChar(2), Optional(testing::DoubleEq(20.0)));
+  EXPECT_THAT(root.getRotationOfChar(4), Optional(testing::DoubleEq(30.0)));
+  EXPECT_THAT(root.getRotationOfChar(6), Optional(testing::DoubleEq(50.0)));
+  EXPECT_THAT(root.getRotationOfChar(7), Optional(testing::DoubleEq(60.0)));
+
+  // The unit after each sequence starts a new typographic character.
+  EXPECT_THAT(root.getStartPositionOfChar(3), Ne(root.getStartPositionOfChar(1)));
+  EXPECT_THAT(root.getStartPositionOfChar(5), Ne(root.getStartPositionOfChar(3)));
+  EXPECT_THAT(root.getStartPositionOfChar(7), Ne(root.getStartPositionOfChar(5)));
+
+  // The tspan's indices are the root's, shifted to the tspan's first unit.
+  for (std::size_t index = 0; index < 3; ++index) {
+    SCOPED_TRACE(testing::Message() << "span index " << index);
+    EXPECT_THAT(span.getStartPositionOfChar(index), Eq(root.getStartPositionOfChar(index + 5)));
+    EXPECT_THAT(span.getEndPositionOfChar(index), Eq(root.getEndPositionOfChar(index + 5)));
+    EXPECT_THAT(span.getExtentOfChar(index), Eq(root.getExtentOfChar(index + 5)));
+  }
+  EXPECT_THAT(
+      span.getSubStringLength(0, 3),
+      Optional(testing::DoubleNear(ValueOrTestFailure(root.getSubStringLength(5, 3)), 1e-9)));
+  EXPECT_THAT(root.getSubStringLength(0, 8),
+              Optional(testing::DoubleNear(root.getComputedTextLength(), 1e-9)));
+  EXPECT_THAT(span.getStartPositionOfChar(3), Eq(std::nullopt));
+  EXPECT_THAT(root.getStartPositionOfChar(8), Eq(std::nullopt));
 }
 
 // ── Cache invalidation tests ────────────────────────────────────────────────
@@ -846,11 +993,11 @@ TEST(SVGTextElementCacheTests, SetTextLengthInvalidatesCache) {
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
   // textLength affects glyph positions, so use start position of last char.
-  const Vector2d posBefore = textElement.getStartPositionOfChar(5);
+  const Vector2d posBefore = ValueOrTestFailure(textElement.getStartPositionOfChar(5));
 
   // Setting textLength should invalidate the cache and change glyph positions.
   textElement.setTextLength(Lengthd(200.0, Lengthd::Unit::Px));
-  const Vector2d posAfter = textElement.getStartPositionOfChar(5);
+  const Vector2d posAfter = ValueOrTestFailure(textElement.getStartPositionOfChar(5));
   // The last character should have moved significantly.
   EXPECT_GT(std::abs(posAfter.x - posBefore.x), 10.0);
 }
@@ -875,18 +1022,19 @@ TEST(SVGTextElementPublicApiTests, TSpanTextLengthAdvancesFollowingText) {
   auto naturalSpan = natural.querySelector("#span")->cast<SVGTSpanElement>();
   auto root = adjusted.querySelector("#root")->cast<SVGTextElement>();
   auto span = adjusted.querySelector("#span")->cast<SVGTSpanElement>();
-  const double adjustedStart = span.getStartPositionOfChar(0).x;
-  const double adjustedEnd = span.getEndPositionOfChar(3).x;
+  const double adjustedStart = ValueOrTestFailure(span.getStartPositionOfChar(0)).x;
+  const double adjustedEnd = ValueOrTestFailure(span.getEndPositionOfChar(3)).x;
   const double gapAdjustment =
-      (span.getStartPositionOfChar(1).x - adjustedStart) -
-      (naturalSpan.getStartPositionOfChar(1).x - naturalSpan.getStartPositionOfChar(0).x);
-  const double naturalFollowingGap =
-      naturalRoot.getStartPositionOfChar(8).x - naturalSpan.getEndPositionOfChar(3).x;
+      (ValueOrTestFailure(span.getStartPositionOfChar(1)).x - adjustedStart) -
+      (ValueOrTestFailure(naturalSpan.getStartPositionOfChar(1)).x -
+       ValueOrTestFailure(naturalSpan.getStartPositionOfChar(0)).x);
+  const double naturalFollowingGap = ValueOrTestFailure(naturalRoot.getStartPositionOfChar(8)).x -
+                                     ValueOrTestFailure(naturalSpan.getEndPositionOfChar(3)).x;
 
   EXPECT_NEAR(adjustedEnd - adjustedStart, 80.0, 0.5);
   EXPECT_THAT(gapAdjustment, testing::Gt(1.0));
-  EXPECT_NEAR(root.getStartPositionOfChar(8).x - adjustedEnd, naturalFollowingGap + gapAdjustment,
-              1e-6);
+  EXPECT_NEAR(ValueOrTestFailure(root.getStartPositionOfChar(8)).x - adjustedEnd,
+              naturalFollowingGap + gapAdjustment, 1e-6);
 }
 
 TEST(SVGTextElementCacheTests, SetPositionInvalidatesCache) {
@@ -899,12 +1047,12 @@ TEST(SVGTextElementCacheTests, SetPositionInvalidatesCache) {
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
-  const Vector2d startBefore = textElement.getStartPositionOfChar(0);
+  const Vector2d startBefore = ValueOrTestFailure(textElement.getStartPositionOfChar(0));
   EXPECT_NEAR(startBefore.x, 10.0, 0.5);
 
   // Change X position.
   textElement.setX(Lengthd(50.0, Lengthd::Unit::Px));
-  const Vector2d startAfter = textElement.getStartPositionOfChar(0);
+  const Vector2d startAfter = ValueOrTestFailure(textElement.getStartPositionOfChar(0));
   EXPECT_NEAR(startAfter.x, 50.0, 0.5);
 }
 
@@ -945,12 +1093,16 @@ TEST(SVGTextElementCacheTests, TextAnchorAttributeChangeInvalidatesCache) {
 
   const double length = textElement.getComputedTextLength();
   ASSERT_GT(length, 0.0);
-  ASSERT_THAT(textElement.getStartPositionOfChar(0).x, testing::DoubleNear(100.0, 0.5));
+  ASSERT_THAT(
+      textElement.getStartPositionOfChar(0),
+      testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(100.0, 0.5))));
 
   textElement.setAttribute("text-anchor", "end");
 
   // `text-anchor: end` puts the *end* of the run on the anchor point.
-  EXPECT_THAT(textElement.getStartPositionOfChar(0).x, testing::DoubleNear(100.0 - length, 0.5));
+  EXPECT_THAT(textElement.getStartPositionOfChar(0),
+              testing::Optional(
+                  testing::Field("x", &Vector2d::x, testing::DoubleNear(100.0 - length, 0.5))));
 }
 
 TEST(SVGTextElementCacheTests, StyleAttributeChangeInvalidatesCache) {
@@ -1031,11 +1183,11 @@ TEST(SVGTextElementCacheTests, TSpanPositionChangeInvalidatesParent) {
   auto span = doc.querySelector("#span")->cast<SVGTSpanElement>();
 
   // Prime the cache.
-  const Vector2d spanStartBefore = span.getStartPositionOfChar(0);
+  const Vector2d spanStartBefore = ValueOrTestFailure(span.getStartPositionOfChar(0));
 
   // Change dx on the tspan.
   span.setDx(Lengthd(20.0, Lengthd::Unit::Px));
-  const Vector2d spanStartAfter = span.getStartPositionOfChar(0);
+  const Vector2d spanStartAfter = ValueOrTestFailure(span.getStartPositionOfChar(0));
   // The span's character should have moved by ~20px.
   EXPECT_NEAR(spanStartAfter.x - spanStartBefore.x, 20.0, 1.0);
 }
@@ -1052,9 +1204,9 @@ TEST(SVGTextElementPublicApiTests, GetRotationOfCharWithRotateAttribute) {
 
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(0), 0.0);
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(1), 45.0);
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(2), 90.0);
+  EXPECT_THAT(textElement.getRotationOfChar(0), testing::Optional(testing::DoubleEq(0.0)));
+  EXPECT_THAT(textElement.getRotationOfChar(1), testing::Optional(testing::DoubleEq(45.0)));
+  EXPECT_THAT(textElement.getRotationOfChar(2), testing::Optional(testing::DoubleEq(90.0)));
 }
 
 TEST(SVGTextElementPublicApiTests, GetRotationOfCharLastValueRepeats) {
@@ -1069,10 +1221,10 @@ TEST(SVGTextElementPublicApiTests, GetRotationOfCharLastValueRepeats) {
   auto textElement = doc.querySelector("#t")->cast<SVGTextElement>();
 
   // All characters should get the single rotate value of 15.
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(0), 15.0);
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(1), 15.0);
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(2), 15.0);
-  EXPECT_DOUBLE_EQ(textElement.getRotationOfChar(3), 15.0);
+  EXPECT_THAT(textElement.getRotationOfChar(0), testing::Optional(testing::DoubleEq(15.0)));
+  EXPECT_THAT(textElement.getRotationOfChar(1), testing::Optional(testing::DoubleEq(15.0)));
+  EXPECT_THAT(textElement.getRotationOfChar(2), testing::Optional(testing::DoubleEq(15.0)));
+  EXPECT_THAT(textElement.getRotationOfChar(3), testing::Optional(testing::DoubleEq(15.0)));
 }
 
 // ── Word-spacing tests ──────────────────────────────────────────────────────
@@ -1095,8 +1247,8 @@ TEST(SVGTextElementPublicApiTests, WordSpacingAffectsCharacterPositions) {
   auto textWithSpacing = docWithSpacing.querySelector("#t")->cast<SVGTextElement>();
 
   // The character after the space ("W" at index 3) should be shifted right by the word-spacing.
-  const double posWithout = textNoSpacing.getStartPositionOfChar(3).x;
-  const double posWith = textWithSpacing.getStartPositionOfChar(3).x;
+  const double posWithout = ValueOrTestFailure(textNoSpacing.getStartPositionOfChar(3)).x;
+  const double posWith = ValueOrTestFailure(textWithSpacing.getStartPositionOfChar(3)).x;
 
   // Word-spacing of 20px should shift characters after the space by ~20px.
   EXPECT_NEAR(posWith - posWithout, 20.0, 1.0);
@@ -1122,8 +1274,8 @@ TEST(SVGTextElementPublicApiTests, LetterSpacingAffectsCharacterPositions) {
   auto textWithSpacing = docWithSpacing.querySelector("#t")->cast<SVGTextElement>();
 
   // The third character 'C' (index 2) should be shifted right by letter-spacing * 2 (two gaps).
-  const double posWithout = textNoSpacing.getStartPositionOfChar(2).x;
-  const double posWith = textWithSpacing.getStartPositionOfChar(2).x;
+  const double posWithout = ValueOrTestFailure(textNoSpacing.getStartPositionOfChar(2)).x;
+  const double posWith = ValueOrTestFailure(textWithSpacing.getStartPositionOfChar(2)).x;
 
   // Letter-spacing of 10px applied twice (A->B and B->C) should shift C by ~20px.
   EXPECT_NEAR(posWith - posWithout, 20.0, 1.0);
@@ -1149,8 +1301,8 @@ TEST(SVGTextElementPublicApiTests, TextAnchorMiddleShiftsStartPosition) {
   auto textStart = docStart.querySelector("#t")->cast<SVGTextElement>();
   auto textMiddle = docMiddle.querySelector("#t")->cast<SVGTextElement>();
 
-  const double startX = textStart.getStartPositionOfChar(0).x;
-  const double middleX = textMiddle.getStartPositionOfChar(0).x;
+  const double startX = ValueOrTestFailure(textStart.getStartPositionOfChar(0)).x;
+  const double middleX = ValueOrTestFailure(textMiddle.getStartPositionOfChar(0)).x;
 
   // With text-anchor:middle, the text is shifted left by half the text length.
   const double textLen = textStart.getComputedTextLength();
@@ -1175,8 +1327,8 @@ TEST(SVGTextElementPublicApiTests, TextAnchorEndShiftsStartPosition) {
   auto textStart = docStart.querySelector("#t")->cast<SVGTextElement>();
   auto textEnd = docEnd.querySelector("#t")->cast<SVGTextElement>();
 
-  const double startX = textStart.getStartPositionOfChar(0).x;
-  const double endX = textEnd.getStartPositionOfChar(0).x;
+  const double startX = ValueOrTestFailure(textStart.getStartPositionOfChar(0)).x;
+  const double endX = ValueOrTestFailure(textEnd.getStartPositionOfChar(0)).x;
 
   // With text-anchor:end, the text is shifted left by the full text length.
   const double textLen = textStart.getComputedTextLength();
@@ -1193,7 +1345,9 @@ TEST(SVGTextElementPublicApiTests, RtlDirectionMirrorsStartAndEndAnchors) {
                            R"-(><text id="t" x="100" y="20" font-family="fallback-font"
         font-size="12px">ABC</text></g>
     </svg>)-");
-    return document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(0).x;
+    return ValueOrTestFailure(
+               document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(0))
+        .x;
   };
 
   const double ltrStart = firstCharacterX(R"(text-anchor="start")");
@@ -1226,8 +1380,10 @@ TEST(SVGTextElementPublicApiTests, RtlChunkWithoutAbsoluteXContinuesLeftward) {
                            std::string(textAttributes) + R"-(>AB<tspan y="40" )-" +
                            std::string(tspanAttributes) + R"-(>CD</tspan></text></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    return Layout{text.getStartPositionOfChar(0).x, text.getEndPositionOfChar(1).x,
-                  text.getStartPositionOfChar(2).x, text.getEndPositionOfChar(3).x};
+    return Layout{ValueOrTestFailure(text.getStartPositionOfChar(0)).x,
+                  ValueOrTestFailure(text.getEndPositionOfChar(1)).x,
+                  ValueOrTestFailure(text.getStartPositionOfChar(2)).x,
+                  ValueOrTestFailure(text.getEndPositionOfChar(3)).x};
   };
   const Layout ltr = layOut("", "");
   const double widthAB = ltr.bEnd - ltr.aStart;
@@ -1263,11 +1419,17 @@ TEST(SVGTextElementPublicApiTests, RtlChunkWithoutAbsoluteXContinuesLeftward) {
       <text id="t" x="200" y="20" font-family="fallback-font" font-size="12px" direction="rtl">AB<tspan
         direction="ltr" y="40">CD</tspan><tspan direction="ltr" y="60">EF</tspan></text></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    EXPECT_THAT(text.getEndPositionOfChar(3).x,
-                testing::DoubleNear(text.getStartPositionOfChar(0).x, 1e-6))
+    EXPECT_THAT(
+        text.getEndPositionOfChar(3),
+        testing::Optional(testing::Field(
+            "x", &Vector2d::x,
+            testing::DoubleNear(ValueOrTestFailure(text.getStartPositionOfChar(0)).x, 1e-6))))
         << "CD ends at AB's pen end, its left edge";
-    EXPECT_THAT(text.getEndPositionOfChar(5).x,
-                testing::DoubleNear(text.getStartPositionOfChar(2).x, 1e-6))
+    EXPECT_THAT(
+        text.getEndPositionOfChar(5),
+        testing::Optional(testing::Field(
+            "x", &Vector2d::x,
+            testing::DoubleNear(ValueOrTestFailure(text.getStartPositionOfChar(2)).x, 1e-6))))
         << "EF ends where CD starts";
   }
 
@@ -1285,11 +1447,15 @@ TEST(SVGTextElementPublicApiTests, RtlChunkInLtrParagraphContinuesRightward) {
     <text id="t" x="20" y="20" font-family="fallback-font" font-size="12px">AB<tspan
       direction="rtl" y="40">CD</tspan><tspan y="60">EF</tspan></text></svg>)-");
   const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-  const double abEnd = text.getEndPositionOfChar(1).x;
-  const double cdLeft = std::min(text.getStartPositionOfChar(2).x, text.getEndPositionOfChar(3).x);
-  const double cdRight = std::max(text.getStartPositionOfChar(2).x, text.getEndPositionOfChar(3).x);
+  const double abEnd = ValueOrTestFailure(text.getEndPositionOfChar(1)).x;
+  const double cdLeft = std::min(ValueOrTestFailure(text.getStartPositionOfChar(2)).x,
+                                 ValueOrTestFailure(text.getEndPositionOfChar(3)).x);
+  const double cdRight = std::max(ValueOrTestFailure(text.getStartPositionOfChar(2)).x,
+                                  ValueOrTestFailure(text.getEndPositionOfChar(3)).x);
   EXPECT_THAT(cdLeft, testing::DoubleNear(abEnd, 1e-6)) << "CD starts at AB's right edge";
-  EXPECT_THAT(text.getStartPositionOfChar(4).x, testing::DoubleNear(cdRight, 1e-6))
+  EXPECT_THAT(
+      text.getStartPositionOfChar(4),
+      testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(cdRight, 1e-6))))
       << "EF continues at CD's right edge";
 }
 
@@ -1303,7 +1469,7 @@ std::vector<double> CharacterCenters(SVGDocument& document, long count) {
   const auto text = document.querySelector("#t")->cast<SVGTextElement>();
   std::vector<double> centers;
   for (long index = 0; index < count; ++index) {
-    const Box2d extent = text.getExtentOfChar(index);
+    const Box2d extent = ValueOrTestFailure(text.getExtentOfChar(index));
     centers.push_back((extent.topLeft.x + extent.bottomRight.x) / 2.0);
   }
   return centers;
@@ -1414,7 +1580,8 @@ TEST(SVGTextElementPublicApiTests, PlaintextDetectsTheParagraphBaseDirection) {
         R"-(font-family="fallback-font" font-size="12px" )-" + std::string(attributes) +
         R"-(>ab.</text></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    return std::pair(text.getStartPositionOfChar(1).x, text.getStartPositionOfChar(2).x);
+    return std::pair(ValueOrTestFailure(text.getStartPositionOfChar(1)).x,
+                     ValueOrTestFailure(text.getStartPositionOfChar(2)).x);
   };
   {
     const auto [b, period] = layOut("");
@@ -1444,10 +1611,14 @@ TEST(SVGTextElementPublicApiTests, PlaintextAnchorsAndContinuesInTheDetectedDire
       <text id="t" x="100" y="20" font-family="fallback-font" font-size="12px" direction="rtl"
         unicode-bidi="plaintext">ab<tspan y="40">cd</tspan></text></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    EXPECT_THAT(text.getStartPositionOfChar(0).x, testing::DoubleNear(100.0, 1e-6))
+    EXPECT_THAT(
+        text.getStartPositionOfChar(0),
+        testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(100.0, 1e-6))))
         << "ab starts at x";
-    EXPECT_THAT(text.getStartPositionOfChar(2).x,
-                testing::DoubleNear(text.getEndPositionOfChar(1).x, 1e-6))
+    EXPECT_THAT(text.getStartPositionOfChar(2),
+                testing::Optional(testing::Field(
+                    "x", &Vector2d::x,
+                    testing::DoubleNear(ValueOrTestFailure(text.getEndPositionOfChar(1)).x, 1e-6))))
         << "cd continues at ab's right edge";
   }
   {
@@ -1457,9 +1628,10 @@ TEST(SVGTextElementPublicApiTests, PlaintextAnchorsAndContinuesInTheDetectedDire
       <text id="t" x="100" y="20" font-family="fallback-font" font-size="12px"
         unicode-bidi="plaintext">&#x5d0;&#x5d1;</text></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    const std::vector<double> edges{
-        text.getStartPositionOfChar(0).x, text.getEndPositionOfChar(0).x,
-        text.getStartPositionOfChar(1).x, text.getEndPositionOfChar(1).x};
+    const std::vector<double> edges{ValueOrTestFailure(text.getStartPositionOfChar(0)).x,
+                                    ValueOrTestFailure(text.getEndPositionOfChar(0)).x,
+                                    ValueOrTestFailure(text.getStartPositionOfChar(1)).x,
+                                    ValueOrTestFailure(text.getEndPositionOfChar(1)).x};
     const auto [left, right] = std::minmax_element(edges.begin(), edges.end());
     ASSERT_THAT(*right - *left, testing::Gt(1.0)) << "the letters have advances";
     EXPECT_THAT(*right, testing::DoubleNear(100.0, 1e-6)) << "the word's right edge is at x";
@@ -1472,8 +1644,8 @@ std::pair<double, double> HorizontalSpan(SVGDocument& document, long first, long
   const auto text = document.querySelector("#t")->cast<SVGTextElement>();
   std::vector<double> edges;
   for (long index = first; index < first + count; ++index) {
-    edges.push_back(text.getStartPositionOfChar(index).x);
-    edges.push_back(text.getEndPositionOfChar(index).x);
+    edges.push_back(ValueOrTestFailure(text.getStartPositionOfChar(index)).x);
+    edges.push_back(ValueOrTestFailure(text.getEndPositionOfChar(index)).x);
   }
   const auto [left, right] = std::minmax_element(edges.begin(), edges.end());
   return {*left, *right};
@@ -1558,7 +1730,8 @@ TEST(SVGTextElementPublicApiTests, BidiOverrideAppliesOnlyToTheTextElementItself
         R"-(><text id="t" x="100" y="20" font-family="fallback-font" font-size="12px" )-" +
         std::string(textAttributes) + R"-(>ab</text></g></svg>)-");
     const auto text = document.querySelector("#t")->cast<SVGTextElement>();
-    return text.getStartPositionOfChar(1).x - text.getStartPositionOfChar(0).x;
+    return ValueOrTestFailure(text.getStartPositionOfChar(1)).x -
+           ValueOrTestFailure(text.getStartPositionOfChar(0)).x;
   };
 
   // Normal rtl reordering keeps the Latin word in order: `b` stays right of `a`.
@@ -1590,13 +1763,16 @@ TEST(SVGTextElementPublicApiTests, MultipleTSpanPerCharacterPositioning) {
   auto root = doc.querySelector("#root")->cast<SVGTextElement>();
 
   // Character 'A' should be at x=10.
-  EXPECT_NEAR(root.getStartPositionOfChar(0).x, 10.0, 0.5);
+  EXPECT_THAT(root.getStartPositionOfChar(0),
+              testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(10.0, 0.5))));
 
   // Character 'B' (first in tspan) should be at x=50 (tspan's own x overrides).
-  EXPECT_NEAR(root.getStartPositionOfChar(1).x, 50.0, 0.5);
+  EXPECT_THAT(root.getStartPositionOfChar(1),
+              testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(50.0, 0.5))));
 
   // Character 'C' (second in tspan) should be at x=70.
-  EXPECT_NEAR(root.getStartPositionOfChar(2).x, 70.0, 0.5);
+  EXPECT_THAT(root.getStartPositionOfChar(2),
+              testing::Optional(testing::Field("x", &Vector2d::x, testing::DoubleNear(70.0, 0.5))));
 }
 
 // ── convertToPath tests ─────────────────────────────────────────────────────
@@ -1658,7 +1834,8 @@ TEST(SVGTextElementPublicApiTests, GetCharNumAtPositionFindsCorrectChar) {
 
   // Use the center of each character's extent to verify lookup.
   for (long i = 0; i < textElement.getNumberOfChars(); ++i) {
-    const Box2d extent = textElement.getExtentOfChar(static_cast<std::size_t>(i));
+    const Box2d extent =
+        ValueOrTestFailure(textElement.getExtentOfChar(static_cast<std::size_t>(i)));
     const Vector2d center = (extent.topLeft + extent.bottomRight) * 0.5;
     EXPECT_EQ(textElement.getCharNumAtPosition(center), i) << "Failed for character index " << i;
   }

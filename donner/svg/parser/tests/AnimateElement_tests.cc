@@ -1700,7 +1700,7 @@ TEST(SVGAnimateElement, MixedTextPositionUnitsUseTheirOwnViewportAxis) {
   auto text = document.querySelector("#r");
   ASSERT_THAT(text, testing::Ne(std::nullopt));
   EXPECT_THAT(text->cast<SVGTextElement>().getStartPositionOfChar(0),
-              testing::Eq(Vector2d(55, 30)));
+              ::testing::Optional(testing::Eq(Vector2d(55, 30))));
 }
 
 TEST(SVGAnimateElement, ReferenceValuesAreDiscreteAndNonAdditive) {
