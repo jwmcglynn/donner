@@ -758,17 +758,23 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
 // The typed setters write the attribute but not the source text, and later edits to an authored
 // attribute still apply.
 TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEditable) {
-  const auto keywordsAre = [](TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
-    return testing::AllOf(testing::Property("method", &SVGTextPathElement::method, Eq(method)),
-                          testing::Property("spacing", &SVGTextPathElement::spacing, Eq(spacing)),
-                          testing::Property("side", &SVGTextPathElement::side, Eq(side)));
-  };
   std::optional<SVGDocument> document =
       Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
                    "spacing='exact' side='left'>Text on</textPath></text>"),
             GetParam());
   ASSERT_THAT(document, Optional(testing::_));
   SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
+  // The getters read the attributes and text layout reads the component, so both are checked.
+  const auto expectKeywords = [&](TextPathMethod method, TextPathSpacing spacing,
+                                  TextPathSide side) {
+    EXPECT_THAT(textPath.method(), Eq(method));
+    EXPECT_THAT(textPath.spacing(), Eq(spacing));
+    EXPECT_THAT(textPath.side(), Eq(side));
+    const auto& component = textPath.unsafeEntityHandle().get<components::TextPathComponent>();
+    EXPECT_THAT(component.method, Eq(method));
+    EXPECT_THAT(component.spacing, Eq(spacing));
+    EXPECT_THAT(component.side, Eq(side));
+  };
   const auto setAll = [&]() {
     textPath.setMethod(TextPathMethod::Stretch);
     textPath.setSpacing(TextPathSpacing::Auto);
@@ -777,22 +783,19 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEd
 
   const std::string source(document->source());
   setAll();
-  EXPECT_THAT(textPath,
-              keywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+  expectKeywords(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right);
   EXPECT_THAT(document->source(), Eq(source));
 
   textPath.setAttribute("method", "align");
   textPath.setAttribute("spacing", "exact");
   textPath.setAttribute("side", "left");
-  EXPECT_THAT(textPath,
-              keywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+  expectKeywords(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left);
 
   setAll();
   textPath.removeAttribute("method");
   textPath.removeAttribute("spacing");
   textPath.removeAttribute("side");
-  EXPECT_THAT(textPath,
-              keywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+  expectKeywords(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left);
   EXPECT_THAT(textPath.getAttribute("method"), Eq(std::nullopt));
   EXPECT_THAT(textPath.getAttribute("spacing"), Eq(std::nullopt));
   EXPECT_THAT(textPath.getAttribute("side"), Eq(std::nullopt));
