@@ -4,6 +4,7 @@
 #include <string>
 #include <string_view>
 
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -211,8 +212,9 @@ TEST(FilterReferenceStages, StagesCanMoveOffCanvasInputsIntoView) {
 }
 
 TEST(FilterReferenceStages, OverflowedHueRotateRendersAsZeroRotation) {
-  constexpr std::string_view kExpected =
-      R"svg(<rect x="12" y="12" width="20" height="20" fill="red" filter="hue-rotate(0deg)"/>)svg";
+  const RendererBitmap expected = RenderStageScene(
+      R"svg(<rect x="12" y="12" width="20" height="20" fill="red" filter="hue-rotate(0deg)"/>)svg");
+  ASSERT_FALSE(expected.empty());
   for (const std::string_view filter : {
            "hue-rotate(1e999deg)",
            "hue-rotate(-1e999deg)",
@@ -223,7 +225,11 @@ TEST(FilterReferenceStages, OverflowedHueRotateRendersAsZeroRotation) {
            "hue-rotate(calc(infinity * 1deg))",
        }) {
     SCOPED_TRACE(filter);
-    ExpectStageImage(RenderStageChain("", filter), kExpected, "overflowed_hue_rotate");
+    const RendererBitmap actual = RenderStageChain("", filter);
+    ASSERT_FALSE(actual.empty());
+    EXPECT_THAT(test::PixelAt(actual, 2, 2), test::RgbaEq(0, 255, 0, 255));
+    editor::tests::CompareBitmapToBitmap(actual, expected, "overflowed_hue_rotate",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 

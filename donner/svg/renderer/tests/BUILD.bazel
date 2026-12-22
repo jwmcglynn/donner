@@ -2916,6 +2916,7 @@ donner_cc_test(
     deps = [
         ":image_comparison_test_fixture",
         ":rgba_test_matchers",
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
