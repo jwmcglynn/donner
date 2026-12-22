@@ -347,6 +347,431 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+TEST_F(RendererRegressionTests, RootBackgroundColorUsesCascadeAndPaintsBehindArtwork) {
+  SVGDocument document = instantiateSubtree(R"svg(
+      <style>svg { background-color: currentColor !important }</style>
+      <rect width="16" height="16" fill="green"/>)svg",
+                                            {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "color: red; background-color: blue");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAre(0, 128, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(255, 0, 0, 255));
+  const auto expected = RenderReferenceContract(R"svg(
+      <rect width="64" height="64" fill="red"/>
+      <rect width="16" height="16" fill="green"/>)svg");
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_cascade",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, RootBackgroundColorFillsEmptyCanvasAndRespectsDisplayNone) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "background-color: #0000ff80");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 60), testing::ElementsAre(0, 0, 255, 128));
+  // The authored alpha byte is exactly 128. A 50% fill would introduce a separate rounding
+  // decision on the reference path.
+  RendererBitmap expected;
+  expected.dimensions = Vector2i(64, 64);
+  expected.alphaType = AlphaType::Unpremultiplied;
+  expected.rowBytes = 64u * 4u;
+  expected.pixels.assign(64u * expected.rowBytes, 0u);
+  for (size_t i = 0; i < expected.pixels.size(); i += 4) {
+    expected.pixels[i + 2] = 255;
+    expected.pixels[i + 3] = 128;
+  }
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_empty",
+                                       editor::tests::PixelmatchIdentityParams());
+  document.svgElement().setAttribute("style", "display: none; background-color: red");
+  const auto hidden = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(hidden, 3, 60), testing::ElementsAre(0, 0, 0, 0));
+  editor::tests::CompareBitmapToBitmap(hidden, RenderReferenceContract(""),
+                                       "root_background_hidden",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, RootBackgroundColorCoversLetterboxedCanvasOutsideViewBox) {
+  // The 2:1 viewBox maps to rows 16 to 48 of the 64x64 canvas; the canvas background is not
+  // limited to that band or to the viewBox origin.
+  SVGDocument document = instantiateSubtree(
+      R"svg(<rect x="-8" y="-8" width="4" height="4" fill="green"/>)svg", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("viewBox", "-10 -10 20 10");
+  document.svgElement().setAttribute("style", "background-color: #0000ff80");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 3), testing::ElementsAre(0, 0, 255, 128));
+  EXPECT_THAT(PixelAt(bitmap, 60, 60), testing::ElementsAre(0, 0, 255, 128));
+
+  SVGDocument expectedDocument = instantiateSubtree(R"svg(
+      <rect x="-10" y="-15" width="20" height="20" fill="#0000ff80"/>
+      <rect x="-8" y="-8" width="4" height="4" fill="green"/>)svg",
+                                                    {}, Vector2i(64, 64));
+  expectedDocument.svgElement().setAttribute("viewBox", "-10 -10 20 10");
+  const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "root_background_letterbox",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// Compositing 1 section 8.3 paints the canvas background into the root element group, and the
+// root's filter, clip-path, mask and opacity then apply to the group. Each case compares against
+// an independent document that draws the background as an ordinary canvas-sized rectangle inside
+// the same root group; user-space regions keep that rectangle from changing any effect region.
+TEST_F(RendererRegressionTests, RootBackgroundColorIsInsideTheRootGroupEffects) {
+  constexpr std::string_view kDefs = R"svg(<defs>
+      <filter id="invert" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <feColorMatrix type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+      </filter>
+      <clipPath id="clip"><rect width="32" height="32"/></clipPath>
+      <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="32" height="32" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* effects;
+    // Background pixel (48, 48) with the background inside the group, checked so a model change
+    // cannot pass by matching an equally wrong reference. Alpha below 255 marks opacity.
+    bool expectInverted;
+    bool expectTransparent;
+    bool expectTranslucent;
+  };
+  for (const Case& testCase : {
+           Case{"opacity", "opacity: 0.5", false, false, true},
+           Case{"filter_function", "filter: invert(1)", true, false, false},
+           Case{"filter_function_with_opacity", "opacity: 0.5; filter: invert(1)", true, false,
+                true},
+           Case{"filter_reference", "filter: url(#invert)", true, false, false},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; filter: url(#invert)", true, false,
+                true},
+           Case{"clip_path", "clip-path: url(#clip)", false, true, false},
+           Case{"mask", "mask: url(#mask)", false, true, false},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(kDefs, {}, Vector2i(64, 64));
+    document.svgElement().setAttribute(
+        "style", std::string("background-color: #0000ff; ") + testCase.effects);
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+
+    const auto background = PixelAt(bitmap, 48, 48);
+    if (testCase.expectTransparent) {
+      EXPECT_THAT(background, testing::ElementsAre(0, 0, 0, 0));
+    } else {
+      EXPECT_EQ(background[0], testCase.expectInverted ? 255 : 0);
+      EXPECT_EQ(background[1], testCase.expectInverted ? 255 : 0);
+      EXPECT_EQ(background[2], testCase.expectInverted ? 0 : 255);
+      if (testCase.expectTranslucent) {
+        EXPECT_GT(background[3], 0);
+        EXPECT_LT(background[3], 255);
+      } else {
+        EXPECT_EQ(background[3], 255);
+      }
+    }
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        std::string(R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg") + std::string(kDefs),
+        {}, Vector2i(64, 64));
+    expectedDocument.svgElement().setAttribute("style", testCase.effects);
+    const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, expected, std::string("root_background_group_effects_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A root `filter: url()` whose filter region keeps the default objectBoundingBox units and extent
+// is the one root effect where Compositing 1 section 8.3 is ambiguous for the canvas background:
+// the region is a fraction of the root's object bounding box, and CSS Masking's mapping for an
+// element with a layout box could instead read that box as the viewport. Donner follows Chromium
+// there, which leaves the background unfiltered while the root's content is filtered; the
+// background stays inside the root's opacity. The reference draws the background as a canvas-sized
+// rectangle below a group that carries the same filter and opacity, whose bounding box is the
+// root's.
+TEST_F(RendererRegressionTests, RootBackgroundColorIsBelowADefaultRegionRootFilterReference) {
+  constexpr std::string_view kDefs = R"svg(<defs>
+        <filter id="invert">
+          <feColorMatrix type="matrix" values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+        </filter>
+      </defs>)svg";
+  constexpr std::string_view kContent =
+      R"svg(<rect x="16" y="16" width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* opacity;
+    bool expectTranslucent;
+  };
+  for (const Case& testCase : {
+           Case{"filter_reference", "", false},
+           Case{"filter_reference_with_opacity", "opacity: 0.5; ", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document =
+        instantiateSubtree(std::string(kDefs) + std::string(kContent), {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("style", std::string("background-color: #0000ff; ") +
+                                                    testCase.opacity + "filter: url(#invert)");
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    // Outside the region (14.4 to 33.6), inside it beside the content, and far from it, the
+    // background stays its unfiltered blue. The content itself is inverted.
+    for (const auto& [x, y] : {std::pair{2, 2}, std::pair{15, 15}, std::pair{48, 48}}) {
+      SCOPED_TRACE(testing::Message() << "pixel " << x << "," << y);
+      const auto background = PixelAt(bitmap, x, y);
+      EXPECT_EQ(background[0], 0);
+      EXPECT_EQ(background[1], 0);
+      EXPECT_EQ(background[2], 255);
+      if (testCase.expectTranslucent) {
+        EXPECT_GT(background[3], 0);
+        EXPECT_LT(background[3], 255);
+      } else {
+        EXPECT_EQ(background[3], 255);
+      }
+    }
+    const auto content = PixelAt(bitmap, 24, 24);
+    EXPECT_EQ(content[0], 255);
+    EXPECT_EQ(content[2], 255);
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        std::string(kDefs) + R"svg(<g style=")svg" + testCase.opacity +
+            R"svg("><rect width="64" height="64" fill="#0000ff"/><g filter="url(#invert)">)svg" +
+            std::string(kContent) + "</g></g>",
+        {}, Vector2i(64, 64));
+    const auto expected = RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, expected, std::string("root_background_below_default_filter_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The Chromium reading above covers only the default objectBoundingBox region that browsers were
+// measured on. A root filter with an explicit objectBoundingBox region, or a root mask with its
+// default objectBoundingBox region, keeps the spec model: the background is inside the root group.
+// The filter case shows the background filtered inside its region and removed outside it. The mask
+// case shows the background is masked (it is not painted below the mask); its mask content matches
+// the root's content, so it does not test the mask region itself. Each document holds only the
+// resource it uses, so neither changes the root's bounding box (16 to 32).
+TEST_F(RendererRegressionTests, RootBackgroundColorStaysInsideOtherObjectBoundingBoxRegions) {
+  constexpr std::string_view kContent =
+      R"svg(<rect x="16" y="16" width="16" height="16" fill="green"/>)svg";
+  struct Case {
+    const char* name;
+    const char* defs;
+    const char* effect;
+  };
+  for (const Case& testCase : {
+           Case{"explicit_filter_region", R"svg(<defs>
+                  <filter id="invert" x="-0.5" y="-0.5" width="2" height="2">
+                    <feColorMatrix type="matrix"
+                        values="-1 0 0 0 1  0 -1 0 0 1  0 0 -1 0 1  0 0 0 1 0"/>
+                  </filter>
+                </defs>)svg",
+                "filter: url(#invert)"},
+           Case{"default_mask_region", R"svg(<defs>
+                  <mask id="mask"><rect x="16" y="16" width="16" height="16" fill="white"/></mask>
+                </defs>)svg",
+                "mask: url(#mask)"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(std::string(testCase.defs) + std::string(kContent),
+                                              {}, Vector2i(64, 64));
+    document.svgElement().setAttribute(
+        "style", std::string("background-color: #0000ff; ") + testCase.effect);
+    const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    if (std::string_view(testCase.name) == "explicit_filter_region") {
+      // Inside the region (8 to 40) and beside the content, the background is inverted.
+      EXPECT_THAT(PixelAt(bitmap, 10, 10), testing::ElementsAre(255, 255, 0, 255));
+    } else {
+      // The mask keeps only the content area, so the background beside it is masked away.
+      EXPECT_THAT(PixelAt(bitmap, 10, 10), testing::ElementsAre(0, 0, 0, 0));
+      EXPECT_THAT(PixelAt(bitmap, 20, 20), testing::ElementsAre(0, 128, 0, 255));
+    }
+    EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+// A root whose conditional processing attributes evaluate to false is not rendered, like a root
+// with `display: none`, so it generates no box and propagates no canvas background. Donner does not
+// render a zero-size root either, so it paints no background. A root with `visibility: hidden`
+// keeps its box, so its background still paints the canvas while its hidden content does not.
+TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRendered) {
+  struct Case {
+    const char* name;
+    const char* attribute;
+    const char* value;
+    const char* content;
+    bool expectBackground;
+  };
+  constexpr const char* kRect = R"svg(<rect width="16" height="16" fill="green"/>)svg";
+  for (const Case& testCase : {
+           Case{"system_language", "systemLanguage", "zz", kRect, false},
+           Case{"required_extensions", "requiredExtensions", "https://example.com/unsupported",
+                kRect, false},
+           Case{"zero_width", "width", "0", kRect, false},
+           Case{"visibility_hidden", "visibility", "hidden", kRect, true},
+           Case{"visibility_hidden_empty", "visibility", "hidden", "", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = instantiateSubtree(testCase.content, {}, Vector2i(64, 64));
+    document.svgElement().setAttribute("style", "background-color: #0000ff");
+    document.svgElement().setAttribute(testCase.attribute, testCase.value);
+
+    // A root that is not rendered leaves no entities to traverse. The whole-document draw then
+    // paints nothing, while the interruptible draw (used by the compositor and editor) and the
+    // in-frame draw (used by atlas tiles) have their own empty-document branches, so each entry
+    // point is checked.
+    std::vector<std::pair<std::string, RendererBitmap>> renders;
+    renders.emplace_back("draw", RenderDocumentWithBackend(document, ActiveRendererBackend()));
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_NE(renderer, nullptr);
+    RendererDriver driver(*renderer);
+    RenderViewport viewport;
+    viewport.size = Vector2d(64, 64);
+    viewport.devicePixelRatio = 1.0;
+    ASSERT_TRUE(driver.drawInterruptibly(document, viewport, Transform2d(), [] { return false; }));
+    renders.emplace_back("draw_interruptibly", renderer->takeSnapshot());
+    {
+      auto access = document.writeAccess();
+      renderer->beginFrame(viewport);
+      driver.drawDocumentIntoCurrentFrame(document, viewport, Transform2d());
+      renderer->endFrame();
+    }
+    renders.emplace_back("draw_into_current_frame", renderer->takeSnapshot());
+
+    SVGDocument expectedDocument = instantiateSubtree(
+        testCase.expectBackground ? R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg" : "",
+        {}, Vector2i(64, 64));
+    const RendererBitmap expectedBitmap =
+        RenderDocumentWithBackend(expectedDocument, ActiveRendererBackend());
+    // (8, 8) is inside the green rect, which never paints: the root is either not rendered or
+    // hidden. (48, 48) is canvas background only.
+    const std::array<uint8_t, 4> expected = testCase.expectBackground
+                                                ? std::array<uint8_t, 4>{0, 0, 255, 255}
+                                                : std::array<uint8_t, 4>{0, 0, 0, 0};
+    for (const auto& [entryPoint, bitmap] : renders) {
+      SCOPED_TRACE(entryPoint);
+      EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAreArray(expected));
+      EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAreArray(expected));
+      editor::tests::CompareBitmapToBitmap(
+          bitmap, expectedBitmap,
+          std::string("root_background_rendered_") + testCase.name + "_" + entryPoint,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// An SVG document drawn through `<image>` or an external `<use>` does not paint its own root
+// background yet (#3189), while the outer document's root background still paints. Each case is
+// compared with the same host whose embedded document has no background.
+TEST_F(RendererRegressionTests, EmbeddedSvgRootBackgroundIsNotPainted) {
+  class EmbeddedSvgLoader final : public ResourceLoaderInterface {
+  public:
+    explicit EmbeddedSvgLoader(std::string svg) : bytes_(svg.begin(), svg.end()) {}
+
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      if (url != "embedded.svg") {
+        return ResourceLoaderError::NotFound;
+      }
+      return bytes_;
+    }
+
+  private:
+    std::vector<uint8_t> bytes_;
+  };
+
+  const auto embeddedSvg = [](std::string_view viewBox, bool withBackground) {
+    return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="100")svg") +
+           R"svg( height="100" viewBox=")svg" + std::string(viewBox) + "\"" +
+           (withBackground ? R"svg( style="background-color: red")svg" : "") +
+           R"svg(><rect x="100" y="100" width="10" height="10" fill="green"/></svg>)svg";
+  };
+  const auto dataUrl = [](std::string_view source) {
+    constexpr char kHex[] = "0123456789ABCDEF";
+    std::string result = "data:image/svg+xml,";
+    for (const unsigned char value : source) {
+      result += '%';
+      result += kHex[value >> 4];
+      result += kHex[value & 15];
+    }
+    return result;
+  };
+  const auto render = [&](std::string_view viewBox, bool image, bool withBackground) {
+    const std::string embedded = embeddedSvg(viewBox, withBackground);
+    const std::string reference =
+        image ? R"svg(<image width="32" height="32" href=")svg" + dataUrl(embedded) + R"svg("/>)svg"
+              : std::string(R"svg(<use href="embedded.svg#root"/>)svg");
+    const std::string hostSvg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg"
+        R"svg( style="background-color: blue">)svg" +
+        reference + "</svg>";
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<EmbeddedSvgLoader>(embedded);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    if (parsed.hasError()) {
+      ADD_FAILURE() << parsed.error();
+      return RendererBitmap();
+    }
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(64, 64);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  struct Case {
+    const char* name;
+    const char* viewBox;
+    bool image;
+  };
+  for (const Case& testCase : {
+           Case{"image", "0 0 100 100", true},
+           // Painted with the traversal transform, this background would land outside the image
+           // clip, so the case pins the result rather than separating the two models.
+           Case{"image_offset_view_box", "100 100 100 100", true},
+           Case{"external_use", "0 0 100 100", false},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap bitmap = render(testCase.viewBox, testCase.image, true);
+    // (20, 20) is inside the embedded document's area and outside its green artwork, so only the
+    // outer document's blue background reaches it.
+    EXPECT_THAT(PixelAt(bitmap, 20, 20), testing::ElementsAre(0, 0, 255, 255));
+    EXPECT_THAT(PixelAt(bitmap, 60, 60), testing::ElementsAre(0, 0, 255, 255));
+    editor::tests::CompareBitmapToBitmap(
+        bitmap, render(testCase.viewBox, testCase.image, false),
+        std::string("embedded_svg_root_background_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Only the `background-color` longhand paints the canvas; the `background` shorthand is not
+// supported, so a document that uses it renders no canvas background.
+TEST_F(RendererRegressionTests, BackgroundShorthandDoesNotPaint) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("style", "background: blue");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 3, 60), testing::ElementsAre(0, 0, 0, 0));
+  editor::tests::CompareBitmapToBitmap(bitmap, RenderReferenceContract(""),
+                                       "root_background_shorthand_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, BackgroundColorPresentationAttributeDoesNotPaint) {
+  SVGDocument document = instantiateSubtree("", {}, Vector2i(64, 64));
+  document.svgElement().setAttribute("background-color", "red");
+  const auto bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  editor::tests::CompareBitmapToBitmap(bitmap, RenderReferenceContract(""),
+                                       "root_background_attribute_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, NestedSvgBackgroundColorDoesNotPaintDocumentCanvas) {
+  const auto bitmap = RenderReferenceContract(R"svg(
+      <svg width="16" height="16" style="background-color: red"><circle r="2"/></svg>)svg");
+  EXPECT_THAT(PixelAt(bitmap, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(bitmap, 48, 48), testing::ElementsAre(0, 0, 0, 0));
+  const auto expected = RenderReferenceContract(R"svg(
+      <svg width="16" height="16"><circle r="2"/></svg>)svg");
+  editor::tests::CompareBitmapToBitmap(bitmap, expected, "nested_background_ignored",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, GradientUrlResolvesDigitLeadingId) {
   const auto actual = RenderReferenceContract(R"svg(
       <defs><linearGradient id="0-1">
