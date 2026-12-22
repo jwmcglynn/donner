@@ -194,7 +194,7 @@ TEST(SVGTextPathElementTests, ParseMethodSideSpacingAndPositioningLists) {
   EXPECT_EQ(component.spacing, components::TextPathSpacing::Auto);
 }
 
-// ── method, spacing and side ───────────────────────────────────────────────
+// method, spacing and side accessors.
 
 /// Matches an SVGTextPathElement by the values of its three keyword accessors.
 auto KeywordsAre(TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
