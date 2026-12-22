@@ -11129,9 +11129,9 @@ TEST(RendererPublicApiTest, RenderElementPartitionsSiblingEffectOwningTextSpans)
 
   SVGTextElement typedText = textEl->cast<SVGTextElement>();
   ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(3));
-  const Box2d char0Extent = typedText.getExtentOfChar(0);
-  const Box2d char1Extent = typedText.getExtentOfChar(1);
-  const Box2d char2Extent = typedText.getExtentOfChar(2);
+  const Box2d char0Extent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d char1Extent = ValueOrTestFailure(typedText.getExtentOfChar(1));
+  const Box2d char2Extent = ValueOrTestFailure(typedText.getExtentOfChar(2));
   const Box2d expectedSpanACrop = char0Extent.inflatedBy(8.0);
   const Box2d expectedAllCrop =
       Box2d::Union(Box2d::Union(expectedSpanACrop, char1Extent), char2Extent.inflatedBy(6.0));
