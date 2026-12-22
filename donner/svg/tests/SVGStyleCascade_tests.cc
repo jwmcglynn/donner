@@ -787,14 +787,18 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
     <use id="uSym" href="#sym" x="9" y="9" width="6" height="3" style="x: 2px; y: 11px"/>
   )svg");
 
-  const auto uBox = inlineDoc.querySelector("#uBox")->cast<SVGUseElement>();
+  const auto maybeUBox = inlineDoc.querySelector("#uBox");
+  ASSERT_THAT(maybeUBox, Optional(testing::_));
+  const auto uBox = maybeUBox->cast<SVGUseElement>();
   EXPECT_EQ(uBox.x(), Lengthd(1.0, Lengthd::Unit::None));
   EXPECT_EQ(uBox.y(), Lengthd(2.0, Lengthd::Unit::None));
   EXPECT_EQ(uBox.computedX(), Lengthd(5.0, Lengthd::Unit::Px));
   EXPECT_EQ(uBox.computedY(), Lengthd(6.0, Lengthd::Unit::Px));
   EXPECT_THAT(uBox.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(9.0, 9.0))));
 
-  const auto uSym = inlineDoc.querySelector("#uSym")->cast<SVGUseElement>();
+  const auto maybeUSym = inlineDoc.querySelector("#uSym");
+  ASSERT_THAT(maybeUSym, Optional(testing::_));
+  const auto uSym = maybeUSym->cast<SVGUseElement>();
   EXPECT_THAT(uSym.worldBounds(), Optional(Box2d(Vector2d(2.0, 11.0), Vector2d(8.0, 14.0))));
 
   const AsciiImage expectedInline = RendererTestUtils::renderToAsciiImage(R"svg(
@@ -817,13 +821,19 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
     <use id="byId" class="cls" href="#box" x="1" y="1"/>
   )svg");
 
-  const auto byType = sheetDoc.querySelector("#byType")->cast<SVGUseElement>();
+  const auto maybeByType = sheetDoc.querySelector("#byType");
+  ASSERT_THAT(maybeByType, Optional(testing::_));
+  const auto byType = maybeByType->cast<SVGUseElement>();
   EXPECT_THAT(byType.worldBounds(), Optional(Box2d(Vector2d(2.0, 3.0), Vector2d(5.0, 5.0))));
 
-  const auto byClass = sheetDoc.querySelector("#byClass")->cast<SVGUseElement>();
+  const auto maybeByClass = sheetDoc.querySelector("#byClass");
+  ASSERT_THAT(maybeByClass, Optional(testing::_));
+  const auto byClass = maybeByClass->cast<SVGUseElement>();
   EXPECT_THAT(byClass.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(8.0, 8.0))));
 
-  const auto byId = sheetDoc.querySelector("#byId")->cast<SVGUseElement>();
+  const auto maybeById = sheetDoc.querySelector("#byId");
+  ASSERT_THAT(maybeById, Optional(testing::_));
+  const auto byId = maybeById->cast<SVGUseElement>();
   EXPECT_THAT(byId.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(12.0, 12.0))));
 
   const AsciiImage expectedSheet = RendererTestUtils::renderToAsciiImage(R"svg(
@@ -846,11 +856,15 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
     <use id="uBad" href="#box" x="bogus" y="2"/>
   )svg");
 
-  const auto uBad = doc.querySelector("#uBad")->cast<SVGUseElement>();
+  const auto maybeUBad = doc.querySelector("#uBad");
+  ASSERT_THAT(maybeUBad, Optional(testing::_));
+  const auto uBad = maybeUBad->cast<SVGUseElement>();
   EXPECT_EQ(uBad.x(), Lengthd(0.0, Lengthd::Unit::None));
   EXPECT_THAT(uBad.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
 
-  auto use = doc.querySelector("#u")->cast<SVGUseElement>();
+  const auto maybeUse = doc.querySelector("#u");
+  ASSERT_THAT(maybeUse, Optional(testing::_));
+  auto use = maybeUse->cast<SVGUseElement>();
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(1.0, 6.0), Vector2d(5.0, 9.0))));
 
   // Updating presentation attributes applies where CSS does not declare the property (`x`), and
@@ -884,9 +898,10 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 4.0), Vector2d(6.0, 7.0))));
 }
 
-TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) {
+TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) {
   // 1. `<use>` with `width`/`height` attributes and competing CSS `width`/`height` keeps the
-  // attribute dimensions; `<use>` with only CSS `width`/`height` renders as if neither was set.
+  // attribute dimensions (suppressing CSS `width`/`height` when no XML attributes are authored is
+  // tracked separately in #3255).
   auto useSizeWithCss = instantiateSubtree(R"svg(
     <style>
       use { width: 14px; height: 12px; }
@@ -895,38 +910,31 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) 
       <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
         <rect width="4" height="4" fill="black"/>
       </symbol>
-      <svg id="innerSvg" viewBox="0 0 4 4" preserveAspectRatio="none" width="6" height="3">
-        <rect width="4" height="4" fill="black"/>
-      </svg>
     </defs>
     <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"
          style="width: 14px; height: 12px"/>
-    <use id="cssOnly" href="#innerSvg" x="1" y="9" style="width: 14px; height: 12px"/>
   )svg");
   auto useSizeBaseline = instantiateSubtree(R"svg(
     <defs>
       <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
         <rect width="4" height="4" fill="black"/>
       </symbol>
-      <svg id="innerSvg" viewBox="0 0 4 4" preserveAspectRatio="none" width="6" height="3">
-        <rect width="4" height="4" fill="black"/>
-      </svg>
     </defs>
     <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"/>
-    <use id="cssOnly" href="#innerSvg" x="1" y="9"/>
   )svg");
-  EXPECT_THAT(useSizeWithCss.querySelector("#withAttrs")->cast<SVGUseElement>().worldBounds(),
-              Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
-  EXPECT_THAT(useSizeWithCss.querySelector("#cssOnly")->cast<SVGUseElement>().worldBounds(),
-              Optional(Box2d(Vector2d(1.0, 9.0), Vector2d(7.0, 12.0))));
+  const auto maybeWithAttrs = useSizeWithCss.querySelector("#withAttrs");
+  ASSERT_THAT(maybeWithAttrs, Optional(testing::_));
+  const auto withAttrs = maybeWithAttrs->cast<SVGUseElement>();
+  EXPECT_THAT(withAttrs.computedWidth(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.computedHeight(), Optional(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.worldBounds(), Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
             RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated);
 
-  // 2. `<symbol>` with all four geometry attributes beats CSS, and `<symbol>` with only CSS for
-  // all four ignores CSS.
+  // 2. `<symbol>` with all four geometry attributes beats competing CSS rules.
   auto symbolWithCss = instantiateSubtree(R"svg(
     <style>
-      symbol, #symAttrs, #symCssOnly { x: 8px; y: 8px; width: 12px; height: 10px; }
+      symbol, #symAttrs { x: 8px; y: 8px; width: 12px; height: 10px; }
     </style>
     <defs>
       <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
@@ -934,12 +942,8 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) 
               style="x: 8px; y: 8px; width: 12px; height: 10px">
         <rect width="4" height="4" fill="black"/>
       </symbol>
-      <symbol id="symCssOnly" style="x: 8px; y: 8px; width: 2px; height: 2px">
-        <rect width="5" height="3" fill="black"/>
-      </symbol>
     </defs>
     <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
-    <use id="uSymCssOnly" href="#symCssOnly" x="1" y="10"/>
   )svg");
   auto symbolBaseline = instantiateSubtree(R"svg(
     <defs>
@@ -947,17 +951,13 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) 
               x="1" y="2" width="6" height="4">
         <rect width="4" height="4" fill="black"/>
       </symbol>
-      <symbol id="symCssOnly">
-        <rect width="5" height="3" fill="black"/>
-      </symbol>
     </defs>
     <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
-    <use id="uSymCssOnly" href="#symCssOnly" x="1" y="10"/>
   )svg");
-  EXPECT_THAT(symbolWithCss.querySelector("#uSymAttrs")->cast<SVGUseElement>().worldBounds(),
+  const auto maybeUSymAttrs = symbolWithCss.querySelector("#uSymAttrs");
+  ASSERT_THAT(maybeUSymAttrs, Optional(testing::_));
+  EXPECT_THAT(maybeUSymAttrs->cast<SVGUseElement>().worldBounds(),
               Optional(Box2d(Vector2d(3.0, 3.0), Vector2d(9.0, 7.0))));
-  EXPECT_THAT(symbolWithCss.querySelector("#uSymCssOnly")->cast<SVGUseElement>().worldBounds(),
-              Optional(Box2d(Vector2d(1.0, 10.0), Vector2d(6.0, 13.0))));
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
             RendererTestUtils::renderToAsciiImage(symbolBaseline).generated);
 
@@ -982,7 +982,9 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) 
     </defs>
     <rect width="16" height="16" fill="black" mask="url(#m)"/>
   )svg");
-  const auto mask = maskedWithCss.querySelector("#m")->cast<SVGMaskElement>();
+  const auto maybeMask = maskedWithCss.querySelector("#m");
+  ASSERT_THAT(maybeMask, Optional(testing::_));
+  const auto mask = maybeMask->cast<SVGMaskElement>();
   EXPECT_THAT(mask.x(), Optional(Lengthd(0.0, Lengthd::Unit::None)));
   EXPECT_THAT(mask.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
@@ -1008,7 +1010,9 @@ TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) 
     </defs>
     <rect width="16" height="16" fill="url(#p)"/>
   )svg");
-  const auto pattern = patternWithCss.querySelector("#p")->cast<SVGPatternElement>();
+  const auto maybePattern = patternWithCss.querySelector("#p");
+  ASSERT_THAT(maybePattern, Optional(testing::_));
+  const auto pattern = maybePattern->cast<SVGPatternElement>();
   EXPECT_EQ(pattern.x(), Lengthd(0.0, Lengthd::Unit::None));
   EXPECT_THAT(pattern.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,

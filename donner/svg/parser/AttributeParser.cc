@@ -254,6 +254,17 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
   return true;
 }
 
+/**
+ * Parses `width` and `height` values for elements whose `x` and `y` attributes participate in the
+ * presentation-attribute cascade instead of typed `Override` setters.
+ *
+ * @tparam T Element type, which must provide `setWidth` and `setHeight` methods.
+ * @param context The XML parser context.
+ * @param element The element to set the values on.
+ * @param name The name of the attribute.
+ * @param value The value of the attribute.
+ * @return True if the attribute was `width` or `height`.
+ */
 template <typename T>
 bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
                       std::string_view value) {
@@ -2546,9 +2557,9 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // the typed setters, which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
   if (IsRemovedUseSizeAttribute(element, editedName, editedValue)) {
-    // Removing a `<use>` size attribute already cleared its SizedElementComponent property
-    // back to NotSet; re-parsing an empty string through the typed setter would re-stamp
-    // Override specificity and block matching rules.
+    // Removing a `<use>` `width` or `height` attribute already cleared its SizedElementComponent
+    // property back to NotSet; re-parsing an empty string through the typed setter would stamp an
+    // explicit Override nullopt instead of leaving the property unset.
     context.setTypedAttributesOnly(wasTypedOnly);
     return components::TypedAttributeEdit{.typed = true};
   }
