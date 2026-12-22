@@ -408,10 +408,11 @@ public:
    * Compute conservative canvas-space bounds of a prepared entity range that remain valid when
    * the same range is later drawn under any uniform or per-axis scale, without a renderer.
    *
-   * A masked element is bounded by its unmasked content. The result is unknown, and no bounds
-   * are returned, when the range holds text, an image, marker geometry, external `<use>`
-   * content, a filtered element, or a painted stroke whose width does not scale with its
-   * geometry. Bounds are exact unions of path boxes and stroke reach: nothing is padded.
+   * Subtree bounds are intersected with enclosing viewport clip rectangles, `clip-path` geometry,
+   * and `<mask>` regions and content bounds. The result is unknown, and no bounds are returned,
+   * when the range or a referenced mask holds text, an image, marker geometry, external `<use>`
+   * content, a filtered element, or a painted stroke whose width does not scale with its geometry.
+   * Bounds are exact unions of path boxes and stroke reach: nothing is padded.
    *
    * @param registry Registry containing the prepared render tree.
    * @param firstEntity First entity in the traversal range.

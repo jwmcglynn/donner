@@ -6,7 +6,9 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <set>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -298,12 +300,15 @@ public:
   explicit RenderingContextImpl(Registry& registry, bool verbose,
                                 const ContextPaintServers& initialContext = {},
                                 bool ignoreNonrenderable = false,
-                                const std::function<bool()>* shouldCancel = nullptr)
+                                const std::function<bool()>* shouldCancel = nullptr,
+                                std::span<const Entity> isolatedSpine = {})
       : registry_(registry),
         verbose_(verbose),
         ignoreNonrenderable_(ignoreNonrenderable),
         contextPaintServers_(initialContext),
-        shouldCancel_(shouldCancel) {
+        shouldCancel_(shouldCancel),
+        isolatedSpine_(isolatedSpine),
+        onIsolatedSpine_(!isolatedSpine.empty()) {
     // Get the LayoutSystem from the registry context if available
     LayoutSystem* layoutSystem = nullptr;
     if (registry_.ctx().contains<LayoutSystem*>()) {
@@ -1006,16 +1011,32 @@ public:
    * @param lastRenderedEntityIfSubtree Optional, entity of the last rendered element if this is a
    *   subtree.
    */
+  bool tryStepIsolatedSpine(Entity treeEntity, std::optional<Entity> requiredChild = std::nullopt) {
+    if (!onIsolatedSpine_ || isolatedSpineIndex_ + 1 >= isolatedSpine_.size() ||
+        isolatedSpine_[isolatedSpineIndex_] != treeEntity) {
+      return false;
+    }
+    const Entity nextOnSpine = isolatedSpine_[isolatedSpineIndex_ + 1];
+    if (!isCancelled() && (!requiredChild.has_value() || *requiredChild == nextOnSpine)) {
+      ++isolatedSpineIndex_;
+      traverseTree(nextOnSpine);
+    }
+    return true;
+  }
+
   void traverseChildren(Entity treeEntity, bool selectSwitchChild) {
-    const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
     if (selectSwitchChild) {
       // <switch> ranks language matches up to the first unconditional child.
-      if (const Entity selectedChild = this->selectSwitchChild(treeEntity);
-          selectedChild != entt::null) {
+      const Entity selectedChild = this->selectSwitchChild(treeEntity);
+      if (!tryStepIsolatedSpine(treeEntity, selectedChild) && selectedChild != entt::null) {
         traverseTree(selectedChild);
       }
       return;
     }
+    if (tryStepIsolatedSpine(treeEntity)) {
+      return;
+    }
+    const auto& tree = registry_.get<donner::components::TreeComponent>(treeEntity);
     for (auto cur = tree.firstChild(); cur != entt::null && !isCancelled();
          cur = registry_.get<donner::components::TreeComponent>(cur).nextSibling()) {
       traverseTree(cur);
@@ -1421,8 +1442,10 @@ public:
       return SubtreeInfo{firstEntity, firstEntity, 0};
     }
 
+    const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
+    onIsolatedSpine_ = savedOnIsolatedSpine;
 
     if (lastEntity != entt::null) {
       offscreenSubtreeLastEntity_[firstEntity] = lastEntity;
@@ -1943,6 +1966,9 @@ private:
   /// Extension IRIs the host declared, for evaluating `requiredExtensions`. Empty by default.
   std::vector<RcString> supportedExtensions_;
   const std::function<bool()>* shouldCancel_ = nullptr;
+  std::span<const Entity> isolatedSpine_;
+  std::size_t isolatedSpineIndex_ = 0;
+  bool onIsolatedSpine_ = false;
   bool cancelled_ = false;
 
   /// The cached languages and extensions, for conditional-processing evaluation. The result
@@ -2253,6 +2279,18 @@ void RenderingContext::clearInitialContextPaint() {
   initialContextFill_.reset();
   initialContextStroke_.reset();
   getRenderTreeState(registry_).needsInstanceRebuild = true;
+}
+
+void RenderingContext::setIsolatedTarget(Entity target) {
+  if (isolatedTarget_ == target) {
+    return;
+  }
+  isolatedTarget_ = target;
+  getRenderTreeState(registry_).needsInstanceRebuild = true;
+}
+
+void RenderingContext::clearIsolatedTarget() {
+  setIsolatedTarget(entt::null);
 }
 
 namespace {
@@ -3479,6 +3517,39 @@ std::optional<RenderingContext::FeImageSubtreeResult> RenderingContext::createFe
   return FeImageSubtreeResult{shadowRoot, lastEntity};
 }
 
+namespace {
+
+/// Builds the ancestor spine from `rootEntity` down to `isolatedTarget` when isolated-target
+/// rendering is active. Sets `outUnreachable` to true if `isolatedTarget` is not a descendant of
+/// `rootEntity`.
+std::vector<Entity> BuildIsolatedTargetSpine(const Registry& registry, Entity rootEntity,
+                                             Entity instanceRoot, Entity isolatedTarget,
+                                             bool& outUnreachable) {
+  outUnreachable = false;
+  std::vector<Entity> isolatedSpine;
+  if (isolatedTarget == entt::null || instanceRoot != entt::null || isolatedTarget == rootEntity) {
+    return isolatedSpine;
+  }
+
+  constexpr std::size_t kMaximumIsolatedSpineDepth = 1024;
+  for (Entity current = isolatedTarget; current != entt::null && registry.valid(current) &&
+                                        isolatedSpine.size() < kMaximumIsolatedSpineDepth;) {
+    isolatedSpine.push_back(current);
+    if (current == rootEntity) {
+      std::ranges::reverse(isolatedSpine);
+      return isolatedSpine;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
+    current = tree != nullptr ? tree->parent() : Entity(entt::null);
+  }
+
+  isolatedSpine.clear();
+  outUnreachable = true;
+  return isolatedSpine;
+}
+
+}  // namespace
+
 bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     bool verbose, const std::function<bool()>& shouldCancel) {
   invalidateRenderTree();
@@ -3498,8 +3569,15 @@ bool RenderingContext::instantiateRenderTreeWithPrecomputedTree(
     initialContext.contextStroke = *initialContextStroke_;
   }
 
+  bool isolatedTargetUnreachable = false;
+  const std::vector<Entity> isolatedSpine = BuildIsolatedTargetSpine(
+      registry_, rootEntity, instanceRoot, isolatedTarget_, isolatedTargetUnreachable);
+  if (isolatedTargetUnreachable) {
+    return true;
+  }
+
   RenderingContextImpl impl(registry_, verbose, initialContext, /*ignoreNonrenderable=*/false,
-                            shouldCancel ? &shouldCancel : nullptr);
+                            shouldCancel ? &shouldCancel : nullptr, isolatedSpine);
   impl.traverseTree(rootEntity);
   if (impl.wasCancelled()) {
     invalidateRenderTree();
