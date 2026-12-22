@@ -1800,7 +1800,8 @@ TEST(CompositorGeodeSplashTest, AnimatedMaskUnitsDecideWhetherAMovedChildIsPatch
   // the owner's tile keeps its size and placement. A mask in objectBoundingBox units then changes
   // far outside the target's old and new coverage, so the owner has to be drawn in full. An
   // animation can switch the units, so each case pairs the units in effect with whether the owner
-  // may be patched.
+  // may be patched. The mask content stays inside the owner's bounds: it counts toward the size of
+  // the owner's tile, and a tile that covers the whole canvas is never patched.
   struct Case {
     std::string_view label;
     std::string_view mask;
@@ -1812,14 +1813,14 @@ TEST(CompositorGeodeSplashTest, AnimatedMaskUnitsDecideWhetherAMovedChildIsPatch
            {"mask_units_stay_user_space",
             R"svg(<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"
                         x="0" y="0" width="60" height="96">
-                    <rect width="96" height="96" fill="white"/>
+                    <rect y="8" width="96" height="60" fill="white"/>
                     <set attributeName="maskUnits" to="userSpaceOnUse" dur="2s"/>
                   </mask>)svg",
             1},
            {"mask_units_become_bounding_box",
             R"svg(<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"
                         x="0" y="0" width="0.5" height="1">
-                    <rect x="-20" width="136" height="96" fill="white"/>
+                    <rect y="8" width="96" height="60" fill="white"/>
                     <set attributeName="maskUnits" to="objectBoundingBox" dur="2s"/>
                   </mask>)svg",
             0},
