@@ -3859,4 +3859,77 @@ TEST(SVGDocument, SettingsOwnUserAgentStylesheetAcrossLocalBufferLifetime) {
   EXPECT_THAT(constructedRect.getComputedStyle().opacity.get(), Optional(0.25));
 }
 
+// An element without an id keeps its entity and typed state when a sibling is inserted before it,
+// and structural selectors are evaluated again for the elements that remain.
+TEST(SVGDocument, SourceInsertionKeepsSiblingElementsAndRestylesThem) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><style>rect:first-child { opacity: .2 } "
+      "circle + rect { opacity: .6 }</style><g><rect width='4' height='5' "
+      "transform='translate(3)'/><ellipse/></g></svg>");
+  SVGElement rect = document.querySelector("rect").value();
+  const SVGElement ellipse = document.querySelector("ellipse").value();
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
+
+  const FileOffset insertion = FileOffset::Offset(document.source().find("<rect"));
+  const xml::ApplySourceEditResult inserted = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{insertion, insertion},
+      .replacement = "<circle/>",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_THAT(inserted.diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(document.querySelector("rect"), Optional(Eq(rect)));
+  EXPECT_THAT(document.querySelector("ellipse"), Optional(Eq(ellipse)));
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.6));
+  EXPECT_EQ(rect.cast<SVGRectElement>().width(), Lengthd(4));
+  EXPECT_EQ(rect.cast<SVGGraphicsElement>().transform(), Transform2d::Translate(Vector2d(3, 0)));
+
+  ASSERT_THAT(ReplaceInSource(document, "<circle/>", "<rect/>").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
+  EXPECT_THAT(document.querySelector("rect"), Optional(testing::Ne(rect)));
+
+  ASSERT_THAT(ReplaceInSource(document, "<rect/>", "").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(document.querySelector("rect"), Optional(Eq(rect)));
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
+}
+
+// A kept <style> is older than one inserted before it, but still comes later in the cascade.
+TEST(SVGDocument, SourceInsertionBeforeStylesheetKeepsCascadeOrder) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><title/><style>rect { opacity: .2 }</style>"
+      "<rect/></svg>");
+  const SVGElement style = document.querySelector("style").value();
+  const SVGElement rect = document.querySelector("rect").value();
+
+  ASSERT_THAT(
+      ReplaceInSource(document, "<title/>", "<style>rect { opacity: .6; stroke-width: 3 }</style>")
+          .diagnostic,
+      Eq(std::nullopt));
+
+  EXPECT_THAT(document.svgElement().firstChild()->nextSibling(), Optional(Eq(style)));
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
+}
+
+// One edit can rebind a prefix on a parent and leave a child that uses it untouched. The child
+// keeps its node but is matched and rendered by its new namespace.
+TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g' "
+      "xmlns:s='http://www.w3.org/2000/svg'><title/><s:rect width='4' height='5'/></g></svg>");
+  const SVGElement rect = document.querySelector("#g")->lastChild().value();
+  ASSERT_EQ(rect.type(), ElementType::Rect);
+
+  const xml::ApplySourceEditResult result = ReplaceInSource(
+      document, "http://www.w3.org/2000/svg'><title/>", "http://example.test/foreign'>");
+
+  ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
+  const SVGElement child = document.querySelector("#g")->firstChild().value();
+  EXPECT_EQ(child, rect);
+  EXPECT_EQ(child.type(), ElementType::Unknown);
+}
+
 }  // namespace donner::svg

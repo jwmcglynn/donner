@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -61,8 +62,12 @@ struct TextNodeEdit {
   bool elementTextContent = false;
 };
 
+/// Source range after an edit of every node that the edit leaves untouched.
+using UntouchedNodeRanges = std::unordered_map<Entity, SourceEditRange>;
+
 struct ElementSubtreeEdit {
   XMLNode node;
+  UntouchedNodeRanges untouched;  //!< Descendants of `node` that the edit leaves untouched.
 };
 
 struct SourceEditClassification {
@@ -424,9 +429,7 @@ std::optional<ElementSubtreeEdit> GetElementSubtreeEdit(const XMLDocument& docum
             FindClosingTagStart(document.source(), *nodeLocation->end.offset);
         if (tagEnd.has_value() && closingTagStart.has_value() && range.start >= *tagEnd &&
             range.end <= *closingTagStart) {
-          return ElementSubtreeEdit{
-              .node = *node,
-          };
+          return ElementSubtreeEdit{.node = *node, .untouched = {}};
         }
       }
     }
@@ -1620,23 +1623,127 @@ std::optional<std::uint64_t> CountSubtreeNodes(const XMLNode& root) {
   return count;
 }
 
-std::optional<std::uint64_t> CountNewNodesRequired(const XMLNode& target,
-                                                   const XMLNode& parsedTarget) {
-  std::vector<XMLNode> oldChildren;
-  for (std::optional<XMLNode> child = target.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    oldChildren.push_back(*child);
+bool HasCompatibleNodeIdentity(const XMLNode& target, const XMLNode& parsedNode);
+
+/// Collect the post-edit range of every descendant of \p root whose whole source range lies outside
+/// the bytes that \p range replaces with \p insertedLength new ones. Call before the edit applies.
+UntouchedNodeRanges CollectUntouchedNodes(const XMLNode& root, SourceEditRange range,
+                                          std::size_t insertedLength) {
+  UntouchedNodeRanges untouched;
+  std::vector<XMLNode> pending{root};
+  while (!pending.empty()) {
+    const XMLNode node = pending.back();
+    pending.pop_back();
+    for (std::optional<XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+      pending.push_back(*child);
+      const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(*child);
+      // A node deleted while its parent did not parse is left with an empty range.
+      if (!span || span->start == span->end) {
+        continue;
+      }
+      const Entity entity = child->entityHandle().entity();
+      if (span->end <= range.start) {
+        untouched.emplace(entity, *span);
+      } else if (span->start >= range.end) {
+        const std::size_t shift = range.start + insertedLength;
+        untouched.emplace(entity, SourceEditRange{.start = span->start - range.end + shift,
+                                                  .end = span->end - range.end + shift});
+      }
+    }
   }
-  std::vector<bool> usedChildren(oldChildren.size(), false);
+  return untouched;
+}
+
+/// Pairs the existing children of an element with the children that a reparse produced for it.
+struct ChildMatches {
+  std::vector<XMLNode> oldChildren;  //!< Existing children, in document order.
+  std::vector<bool> reused;          //!< Whether each existing child is paired.
+  /// Index into `oldChildren` for each parsed child, or nullopt if it needs a new node.
+  std::vector<std::optional<std::size_t>> oldIndexes;
+};
+
+/// Find the index in \p oldChildren of the untouched child that \p parsedChild is a reparse of.
+/// \p indexByStart maps the post-edit start of each untouched child to its index.
+std::optional<std::size_t> FindUntouchedChild(
+    const std::vector<XMLNode>& oldChildren,
+    const std::unordered_map<std::size_t, std::size_t>& indexByStart, const XMLNode& parsedChild,
+    std::size_t sourceOffsetBase, const UntouchedNodeRanges& untouched) {
+  const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(parsedChild);
+  if (!span) {
+    return std::nullopt;
+  }
+  const auto it = indexByStart.find(sourceOffsetBase + span->start);
+  if (it == indexByStart.end()) {
+    return std::nullopt;
+  }
+  const XMLNode& oldChild = oldChildren[it->second];
+  const std::size_t oldEnd = untouched.at(oldChild.entityHandle().entity()).end;
+  if (oldEnd != sourceOffsetBase + span->end || !HasCompatibleNodeIdentity(oldChild, parsedChild)) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
+/**
+ * Pair each child of \p parsedTarget with the child of \p target it came from.
+ *
+ * A child that the edit left untouched is the parsed child with exactly its post-edit range. Only
+ * the children left over are paired by tag name and id.
+ *
+ * @param target Element whose children are reconciled.
+ * @param parsedTarget Reparsed version of \p target.
+ * @param sourceOffsetBase Source offset of the parsed fragment.
+ * @param untouched Nodes that the edit left untouched.
+ */
+ChildMatches MatchChildren(const XMLNode& target, const XMLNode& parsedTarget,
+                           std::size_t sourceOffsetBase, const UntouchedNodeRanges& untouched) {
+  ChildMatches matches;
+  std::unordered_map<std::size_t, std::size_t> untouchedIndexByStart;
+  for (std::optional<XMLNode> child = target.firstChild(); child; child = child->nextSibling()) {
+    if (const auto it = untouched.find(child->entityHandle().entity()); it != untouched.end()) {
+      untouchedIndexByStart.emplace(it->second.start, matches.oldChildren.size());
+    }
+    matches.oldChildren.push_back(*child);
+  }
+  matches.reused.resize(matches.oldChildren.size(), false);
+
+  for (std::optional<XMLNode> parsed = parsedTarget.firstChild(); parsed;
+       parsed = parsed->nextSibling()) {
+    const std::optional<std::size_t> index = FindUntouchedChild(
+        matches.oldChildren, untouchedIndexByStart, *parsed, sourceOffsetBase, untouched);
+    if (index) {
+      matches.reused[*index] = true;
+    }
+    matches.oldIndexes.push_back(index);
+  }
+
+  std::size_t position = 0;
+  for (std::optional<XMLNode> parsed = parsedTarget.firstChild(); parsed;
+       parsed = parsed->nextSibling(), ++position) {
+    std::optional<std::size_t>& index = matches.oldIndexes[position];
+    if (!index) {
+      index = FindReusableChild(*parsed, matches.oldChildren, matches.reused);
+      if (index) {
+        matches.reused[*index] = true;
+      }
+    }
+  }
+  return matches;
+}
+
+std::optional<std::uint64_t> CountNewNodesRequired(const XMLNode& target,
+                                                   const XMLNode& parsedTarget,
+                                                   std::size_t sourceOffsetBase = 0,
+                                                   const UntouchedNodeRanges& untouched = {}) {
+  const ChildMatches matches = MatchChildren(target, parsedTarget, sourceOffsetBase, untouched);
 
   std::uint64_t required = 0;
+  std::size_t position = 0;
   for (std::optional<XMLNode> parsedChild = parsedTarget.firstChild(); parsedChild.has_value();
        parsedChild = parsedChild->nextSibling()) {
-    if (std::optional<std::size_t> oldIndex =
-            FindReusableChild(*parsedChild, oldChildren, usedChildren)) {
-      usedChildren[*oldIndex] = true;
-      std::optional<std::uint64_t> nested =
-          CountNewNodesRequired(oldChildren[*oldIndex], *parsedChild);
+    if (const std::optional<std::size_t> oldIndex = matches.oldIndexes[position++]) {
+      std::optional<std::uint64_t> nested = CountNewNodesRequired(
+          matches.oldChildren[*oldIndex], *parsedChild, sourceOffsetBase, untouched);
       if (!nested.has_value() || !CheckedAccumulate(required, *nested)) {
         return std::nullopt;
       }
@@ -1760,23 +1867,21 @@ bool ReplaceAttributeCount(std::uint64_t& total, std::uint64_t oldCount, std::ui
 }
 
 bool ApplySyncedSubtreeAttributeCount(std::uint64_t& total, const XMLNode& target,
-                                      const XMLNode& parsedTarget);
+                                      const XMLNode& parsedTarget, std::size_t sourceOffsetBase,
+                                      const UntouchedNodeRanges& untouched);
 
 bool ApplyReplacedChildrenAttributeCount(std::uint64_t& total, const XMLNode& target,
-                                         const XMLNode& parsedTarget) {
-  std::vector<XMLNode> oldChildren;
-  for (std::optional<XMLNode> child = target.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    oldChildren.push_back(*child);
-  }
-  std::vector<bool> usedChildren(oldChildren.size(), false);
+                                         const XMLNode& parsedTarget,
+                                         std::size_t sourceOffsetBase = 0,
+                                         const UntouchedNodeRanges& untouched = {}) {
+  const ChildMatches matches = MatchChildren(target, parsedTarget, sourceOffsetBase, untouched);
 
+  std::size_t position = 0;
   for (std::optional<XMLNode> parsedChild = parsedTarget.firstChild(); parsedChild.has_value();
        parsedChild = parsedChild->nextSibling()) {
-    if (std::optional<std::size_t> oldIndex =
-            FindReusableChild(*parsedChild, oldChildren, usedChildren)) {
-      usedChildren[*oldIndex] = true;
-      if (!ApplySyncedSubtreeAttributeCount(total, oldChildren[*oldIndex], *parsedChild)) {
+    if (const std::optional<std::size_t> oldIndex = matches.oldIndexes[position++]) {
+      if (!ApplySyncedSubtreeAttributeCount(total, matches.oldChildren[*oldIndex], *parsedChild,
+                                            sourceOffsetBase, untouched)) {
         return false;
       }
     } else {
@@ -1790,9 +1895,11 @@ bool ApplyReplacedChildrenAttributeCount(std::uint64_t& total, const XMLNode& ta
 }
 
 bool ApplySyncedSubtreeAttributeCount(std::uint64_t& total, const XMLNode& target,
-                                      const XMLNode& parsedTarget) {
+                                      const XMLNode& parsedTarget, std::size_t sourceOffsetBase,
+                                      const UntouchedNodeRanges& untouched) {
   return ReplaceAttributeCount(total, AttributeCount(target), AttributeCount(parsedTarget)) &&
-         ApplyReplacedChildrenAttributeCount(total, target, parsedTarget);
+         ApplyReplacedChildrenAttributeCount(total, target, parsedTarget, sourceOffsetBase,
+                                             untouched);
 }
 
 std::optional<ParseDiagnostic> ValidateOpeningTagAttributeLimit(XMLDocument& document,
@@ -1811,12 +1918,26 @@ std::optional<ParseDiagnostic> ValidateOpeningTagAttributeLimit(XMLDocument& doc
   return std::nullopt;
 }
 
+/// Whether the document stays within its total-attribute limit after a subtree edit.
+bool FitsTotalAttributeLimit(XMLDocument& document, const ElementSubtreeEdit& edit,
+                             const XMLNode& parsedTarget, std::size_t sourceOffsetBase) {
+  std::optional<std::uint64_t> attributes = CountLiveXmlAttributes(document);
+  return attributes.has_value() &&
+         ApplyReplacedChildrenAttributeCount(*attributes, edit.node, parsedTarget, sourceOffsetBase,
+                                             edit.untouched) &&
+         *attributes <=
+             document.registry().ctx().get<XMLDocumentContext>().maximumSourceEditTotalAttributes;
+}
+
 std::optional<ParseDiagnostic> ValidateIncrementalTreeLimits(XMLDocument& document,
-                                                             const XMLNode& target,
+                                                             const ElementSubtreeEdit& edit,
                                                              const XMLNode& parsedTarget,
+                                                             std::size_t sourceOffsetBase,
                                                              SourceRange diagnosticRange) {
+  const XMLNode& target = edit.node;
   const auto& context = document.registry().ctx().get<XMLDocumentContext>();
-  const std::optional<std::uint64_t> requiredNewNodes = CountNewNodesRequired(target, parsedTarget);
+  const std::optional<std::uint64_t> requiredNewNodes =
+      CountNewNodesRequired(target, parsedTarget, sourceOffsetBase, edit.untouched);
   const std::uint64_t liveNodes = CountLiveXmlNodes(document);
   if (!requiredNewNodes.has_value() || liveNodes > context.maximumSourceEditTreeNodes ||
       *requiredNewNodes > context.maximumSourceEditTreeNodes - liveNodes) {
@@ -1841,10 +1962,7 @@ std::optional<ParseDiagnostic> ValidateIncrementalTreeLimits(XMLDocument& docume
                               diagnosticRange);
   }
 
-  std::optional<std::uint64_t> prospectiveAttributes = CountLiveXmlAttributes(document);
-  if (!prospectiveAttributes.has_value() ||
-      !ApplyReplacedChildrenAttributeCount(*prospectiveAttributes, target, parsedTarget) ||
-      *prospectiveAttributes > context.maximumSourceEditTotalAttributes) {
+  if (!FitsTotalAttributeLimit(document, edit, parsedTarget, sourceOffsetBase)) {
     return MakeEditDiagnostic("Incremental source edit exceeds the document total-attribute limit",
                               diagnosticRange);
   }
@@ -1871,16 +1989,18 @@ XMLNode CloneParsedNodeInto(XMLDocument& document, const XMLNode& parsedNode,
 void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
                                    const XMLNode& parsedTarget, std::size_t sourceOffsetBase,
                                    std::vector<XMLMutation>* mutations = nullptr,
-                                   ReparseScope mutationScope = ReparseScope::Document);
+                                   ReparseScope mutationScope = ReparseScope::Document,
+                                   const UntouchedNodeRanges& untouched = {});
 
 void SyncNodeFromParsed(XMLDocument& document, XMLNode& target, const XMLNode& parsedNode,
                         std::size_t sourceOffsetBase, std::vector<XMLMutation>* mutations = nullptr,
-                        ReparseScope mutationScope = ReparseScope::Document) {
+                        ReparseScope mutationScope = ReparseScope::Document,
+                        const UntouchedNodeRanges& untouched = {}) {
   if (target.type() == XMLNode::Type::Element || target.type() == XMLNode::Type::XMLDeclaration) {
     SyncAttributesFromParsed(target, parsedNode, mutations, mutationScope);
     SyncAttributeSourceLocationsFromParsed(target, parsedNode, sourceOffsetBase);
     ReplaceChildrenFromParsedNode(document, target, parsedNode, sourceOffsetBase, mutations,
-                                  mutationScope);
+                                  mutationScope, untouched);
   }
 
   SyncValueFromParsed(target, parsedNode, mutations, mutationScope);
@@ -1963,7 +2083,8 @@ std::optional<ParseDiagnostic> ValidateStructuralTreeLimits(
     attributesValid = oldAttributes && newAttributes &&
                       ReplaceAttributeCount(*attributes, *oldAttributes, *newAttributes);
   } else if (attributesValid) {
-    attributesValid = ApplySyncedSubtreeAttributeCount(*attributes, node, parsedNode);
+    attributesValid = ApplySyncedSubtreeAttributeCount(*attributes, node, parsedNode,
+                                                       /*sourceOffsetBase=*/0, /*untouched=*/{});
   }
   if (!attributesValid || *attributes > context.maximumSourceEditTotalAttributes) {
     return MakeEditDiagnostic("Structural edit exceeds the document total-attribute limit",
@@ -2042,30 +2163,23 @@ XMLNode CloneParsedNodeInto(XMLDocument& document, const XMLNode& parsedNode,
 
 void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
                                    const XMLNode& parsedTarget, std::size_t sourceOffsetBase,
-                                   std::vector<XMLMutation>* mutations,
-                                   ReparseScope mutationScope) {
-  std::vector<XMLNode> oldChildren;
-  for (std::optional<XMLNode> child = target.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    oldChildren.push_back(*child);
-  }
-
-  for (const XMLNode& child : oldChildren) {
+                                   std::vector<XMLMutation>* mutations, ReparseScope mutationScope,
+                                   const UntouchedNodeRanges& untouched) {
+  const ChildMatches matches = MatchChildren(target, parsedTarget, sourceOffsetBase, untouched);
+  for (const XMLNode& child : matches.oldChildren) {
     target.removeChild(child);
   }
 
-  std::vector<bool> usedChildren(oldChildren.size(), false);
+  std::size_t position = 0;
   for (std::optional<XMLNode> child = parsedTarget.firstChild(); child.has_value();
        child = child->nextSibling()) {
     std::optional<XMLNode> nodeToAppend;
     bool reusedExistingChild = false;
-    if (std::optional<std::size_t> oldIndex =
-            FindReusableChild(*child, oldChildren, usedChildren)) {
-      usedChildren[*oldIndex] = true;
-      nodeToAppend = oldChildren[*oldIndex];
+    if (const std::optional<std::size_t> oldIndex = matches.oldIndexes[position++]) {
+      nodeToAppend = matches.oldChildren[*oldIndex];
       reusedExistingChild = true;
       SyncNodeFromParsed(document, *nodeToAppend, *child, sourceOffsetBase, mutations,
-                         mutationScope);
+                         mutationScope, untouched);
     } else {
       nodeToAppend = CloneParsedNodeInto(document, *child, sourceOffsetBase);
     }
@@ -2082,13 +2196,13 @@ void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
     }
   }
 
-  for (std::size_t index = 0; index < oldChildren.size(); ++index) {
-    if (!usedChildren[index]) {
-      ClearSourceLocationsRecursive(oldChildren[index]);
+  for (std::size_t index = 0; index < matches.oldChildren.size(); ++index) {
+    if (!matches.reused[index]) {
+      ClearSourceLocationsRecursive(matches.oldChildren[index]);
       if (mutations != nullptr) {
         mutations->push_back(XMLMutation{
             .kind = XMLMutation::Kind::NodeRemoved,
-            .node = oldChildren[index],
+            .node = matches.oldChildren[index],
             .attributeName = XMLQualifiedName(""),
             .value = std::nullopt,
             .scope = mutationScope,
@@ -2245,9 +2359,8 @@ ParseResult<StructuralReparse> ParseStructuralSubtree(XMLDocument& document, con
 /// Tree limits for replacing \p node with \p parsedNode under a renamed tag. The replaced
 /// element stays live once detached, so nothing it holds is credited back. The new element adds
 /// one node and its own attributes. Children shaped like the parsed ones move into it unchanged;
-/// otherwise children are reconciled like a subtree edit, which reuses children with matching ids
-/// and clones the rest (children without an id lose their nodes, as in a subtree edit), and their
-/// attributes are counted the way that reconciliation changes them.
+/// otherwise children with matching ids are reused and the rest are cloned (children without an id
+/// lose their nodes), and their attributes are counted the way that reconciliation changes them.
 std::optional<ParseDiagnostic> ValidateOpeningTagRenameLimits(
     XMLDocument& document, const XMLNode& parent, const XMLNode& node, const XMLNode& parsedNode,
     bool reuseChildren, SourceRange diagnosticRange) {
@@ -2406,7 +2519,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ElementSubtreeOffsets(
 
 std::optional<ParseDiagnostic> PreflightElementSubtreeEdit(XMLDocument& document,
                                                            XMLSourceStore& store,
-                                                           const ElementSubtreeEdit& edit,
+                                                           ElementSubtreeEdit& edit,
                                                            SourceEditRange range,
                                                            const XMLEditIntent& intent) {
   const std::optional<std::pair<std::size_t, std::size_t>> offsets =
@@ -2432,11 +2545,12 @@ std::optional<ParseDiagnostic> PreflightElementSubtreeEdit(XMLDocument& document
   if (!parsedNode.has_value()) {
     return std::nullopt;
   }
-  return ValidateIncrementalTreeLimits(document, edit.node, *parsedNode, intent.range);
+  edit.untouched = CollectUntouchedNodes(edit.node, range, intent.replacement.size());
+  return ValidateIncrementalTreeLimits(document, edit, *parsedNode, offsets->first, intent.range);
 }
 
 std::optional<ParseDiagnostic> PreflightSourceEdit(XMLDocument& document, XMLSourceStore& store,
-                                                   const SourceEditClassification& classification,
+                                                   SourceEditClassification& classification,
                                                    SourceEditRange range,
                                                    const XMLEditIntent& intent) {
   if (classification.openingTag.has_value()) {
@@ -2505,7 +2619,7 @@ ApplySourceEditResult ApplyOpeningTagRename(XMLDocument& document, const XMLEdit
     }
   } else {
     // Children differ in shape, for example when the reparse keeps a comment the initial parse
-    // dropped: reconcile them like a subtree edit, so children with matching ids keep their nodes.
+    // dropped: reconcile them by id, so children with matching ids keep their nodes.
     while (std::optional<XMLNode> child = oldNode.firstChild()) {
       renamed.appendChild(*child);
     }
@@ -2913,7 +3027,7 @@ ApplySourceEditResult ApplyElementSubtreeSourceEdit(XMLDocument& document,
   XMLNode target = edit.node;
   std::vector<XMLMutation> subtreeMutations;
   ReplaceChildrenFromParsedNode(document, target, *parsedNode, nodeStart, &subtreeMutations,
-                                ReparseScope::ElementSubtree);
+                                ReparseScope::ElementSubtree, edit.untouched);
   if (const std::optional<SourceRange> openingTag = parsedNode->getOpeningTagLocation()) {
     target.setOpeningTagLocation(OffsetRange(*openingTag, nodeStart));
   }
@@ -3385,7 +3499,7 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
     return result;
   }
 
-  const SourceEditClassification classification = ClassifySourceEdit(*this, *range);
+  SourceEditClassification classification = ClassifySourceEdit(*this, *range);
   result.scope = classification.scope;
   if (std::optional<ParseDiagnostic> diagnostic =
           PreflightSourceEdit(*this, *store, classification, *range, intent)) {
