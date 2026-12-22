@@ -1,5 +1,18 @@
 load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
+# Budget-scale document parse and paint-usage tests exercise tens of thousands of
+# SVG elements in fastbuild sanitizer runs. Keep explicit debug and release
+# configurations unchanged.
+config_setting(
+    name = "properties_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_PROPERTIES_FASTBUILD_COPTS = select({
+    ":properties_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "property_parsing",
     srcs = [
@@ -17,6 +30,8 @@ donner_cc_library(
         "PropertyRegistry.h",
         "RxRyProperties.h",
     ],
+    copts = _PROPERTIES_FASTBUILD_COPTS,
+    implementation_deps = [":paint_attribute_fast_parse"],
     visibility = [
         "//donner/editor:__pkg__",
         "//donner/svg:__subpackages__",
@@ -66,6 +81,21 @@ donner_cc_library(
     ],
     # Sees the text engine's headers and include paths through its deps only in the text tiers.
     variant_neutral = False,
+)
+
+donner_cc_library(
+    name = "paint_attribute_fast_parse",
+    srcs = ["PaintAttributeFastParse.cc"],
+    hdrs = ["PaintAttributeFastParse.h"],
+    copts = _PROPERTIES_FASTBUILD_COPTS,
+    visibility = [
+        "//donner/editor:__pkg__",
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+    ],
 )
 
 donner_cc_library(

@@ -137,6 +137,12 @@ public:
     return paintParseRegistries_;
   }
 
+  /// CSS component-value tokenizations performed while parsing paint attribute values during index
+  /// construction, so a test can check that common paint attributes avoid retokenization.
+  [[nodiscard]] std::uint64_t paintValueTokenizationsForTesting() const {
+    return paintValueTokenizations_;
+  }
+
   /**
    * Whether a same-document reference or visible stylesheet selector names \p id. A new element
    * given that id would start receiving the reference or matching the selector, so generated ids
@@ -252,6 +258,7 @@ private:
   std::unordered_map<Entity, std::vector<std::size_t>> referencesByElement_;
   mutable std::uint64_t referenceKeyProbes_ = 0;
   std::uint64_t paintParseRegistries_ = 0;
+  std::uint64_t paintValueTokenizations_ = 0;
   std::set<std::string, std::less<>> missingIds_;
   std::set<std::string, std::less<>> selectorIds_;
   std::set<std::string, std::less<>> caseInsensitiveSelectorIds_;

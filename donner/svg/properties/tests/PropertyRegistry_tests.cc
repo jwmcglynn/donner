@@ -848,6 +848,110 @@ TEST(PropertyRegistry, PaintUrlsRejectMalformedArgumentsAndTrailingTokens) {
   }
 }
 
+TEST(PropertyRegistry, CommonPaintPresentationAttributesAvoidComponentTokenization) {
+  struct ValidFastCase {
+    std::string_view value;
+    PaintServer expected;
+  };
+  const ValidFastCase cases[] = {
+      {"url(#g)", PaintServer(PaintServer::ElementReference("#g"))},
+      {" \t\n\r\fURL( #g )\t ", PaintServer(PaintServer::ElementReference("#g"))},
+      {"none", PaintServer(PaintServer::None())},
+      {"NONE", PaintServer(PaintServer::None())},
+      {"context-fill", PaintServer(PaintServer::ContextFill())},
+      {"Context-Stroke", PaintServer(PaintServer::ContextStroke())},
+      {"red", PaintServer(PaintServer::Solid(Color(RGBA(0xFF, 0, 0, 0xFF))))},
+      {"currentColor", PaintServer(PaintServer::Solid(Color(Color::CurrentColor())))},
+      {"transparent", PaintServer(PaintServer::Solid(Color(RGBA(0, 0, 0, 0))))},
+      {"#123", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0xFF))))},
+      {"#1234", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x44))))},
+      {"#112233", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0xFF))))},
+      {"#11223380", PaintServer(PaintServer::Solid(Color(RGBA(0x11, 0x22, 0x33, 0x80))))},
+      {"url(#g) none", PaintServer(PaintServer::ElementReference("#g"))},
+      {"url(#g) red",
+       PaintServer(PaintServer::ElementReference("#g", Color(RGBA(0xFF, 0, 0, 0xFF))))},
+      {"url(#g) currentColor",
+       PaintServer(PaintServer::ElementReference("#g", Color(Color::CurrentColor())))},
+      {"url(#g) #00ff00",
+       PaintServer(PaintServer::ElementReference("#g", Color(RGBA(0, 0xFF, 0, 0xFF))))},
+  };
+
+  for (std::string_view property : {"fill", "stroke"}) {
+    for (const ValidFastCase& test : cases) {
+      SCOPED_TRACE(testing::Message() << property << ": " << test.value);
+      PropertyRegistry registry;
+      const std::uint64_t tokenizationsBefore =
+          parser::PropertyParseFnParams::componentValueTokenizationsForTesting();
+      EXPECT_THAT(registry.parsePresentationAttribute(property, test.value), ParseResultIs(true));
+      EXPECT_THAT(parser::PropertyParseFnParams::componentValueTokenizationsForTesting() -
+                      tokenizationsBefore,
+                  Eq(0u));
+      const auto& paint = property == "fill" ? registry.fill : registry.stroke;
+      EXPECT_THAT(paint.get(), Optional(Eq(test.expected)));
+    }
+  }
+}
+
+TEST(PropertyRegistry, ComplexAndInvalidPaintPresentationAttributesFallBackToTokenizer) {
+  struct ValidFallbackCase {
+    std::string_view value;
+    PaintServer expected;
+  };
+  const ValidFallbackCase validCases[] = {
+      {R"(u\72l(#g))", PaintServer(PaintServer::ElementReference("#g"))},
+      {R"(url(#\67))", PaintServer(PaintServer::ElementReference("#g"))},
+      {"url(#g)/*c*/", PaintServer(PaintServer::ElementReference("#g"))},
+      {R"(url("#g"))", PaintServer(PaintServer::ElementReference("#g"))},
+      {"rgb(1, 2, 3)", PaintServer(PaintServer::Solid(Color(RGBA(1, 2, 3, 0xFF))))},
+      {"url(#g) rgb(1, 2, 3)",
+       PaintServer(PaintServer::ElementReference("#g", Color(RGBA(1, 2, 3, 0xFF))))},
+  };
+
+  for (std::string_view property : {"fill", "stroke"}) {
+    for (const ValidFallbackCase& test : validCases) {
+      SCOPED_TRACE(testing::Message() << property << ": " << test.value);
+      PropertyRegistry registry;
+      const std::uint64_t tokenizationsBefore =
+          parser::PropertyParseFnParams::componentValueTokenizationsForTesting();
+      EXPECT_THAT(registry.parsePresentationAttribute(property, test.value), ParseResultIs(true));
+      EXPECT_THAT(parser::PropertyParseFnParams::componentValueTokenizationsForTesting() -
+                      tokenizationsBefore,
+                  Eq(1u));
+      const auto& paint = property == "fill" ? registry.fill : registry.stroke;
+      EXPECT_THAT(paint.get(), Optional(Eq(test.expected)));
+    }
+  }
+
+  struct InvalidFallbackCase {
+    std::string_view value;
+    std::string_view reason;
+    std::size_t offset;
+  };
+  const InvalidFallbackCase invalidCases[] = {
+      {"url(#", "Invalid paint server url, failed to parse fallback", 5u},
+      {"  url(#g) bogus", "Invalid paint server url, failed to parse fallback", 10u},
+      {"  none extra", "Unexpected tokens after paint server value", 6u},
+      {"  url(#a #b)", "Invalid paint server", 2u},
+      {"  bogus", "Invalid paint server", 2u},
+  };
+
+  for (std::string_view property : {"fill", "stroke"}) {
+    for (const InvalidFallbackCase& test : invalidCases) {
+      SCOPED_TRACE(testing::Message() << property << ": " << test.value);
+      PropertyRegistry registry;
+      const std::uint64_t tokenizationsBefore =
+          parser::PropertyParseFnParams::componentValueTokenizationsForTesting();
+      EXPECT_THAT(registry.parsePresentationAttribute(property, test.value),
+                  testing::AllOf(ParseErrorIs(test.reason), ParseErrorPos(0, test.offset)));
+      EXPECT_THAT(parser::PropertyParseFnParams::componentValueTokenizationsForTesting() -
+                      tokenizationsBefore,
+                  Eq(1u));
+      const auto& paint = property == "fill" ? registry.fill : registry.stroke;
+      EXPECT_THAT(paint.isSpecified(), testing::IsFalse());
+    }
+  }
+}
+
 TEST(PropertyRegistry, Stroke) {
   // Initial value of stroke is none.
   const PaintServer kInitialFill(PaintServer::None{});
