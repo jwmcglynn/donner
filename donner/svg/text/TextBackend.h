@@ -363,9 +363,9 @@ public:
       size_t bytes;
       size_t calls;
       bool rejected = false;
-      /// Aggregate untrusted outline expansion admitted before vertical metric callbacks.
+      /// Aggregate outline expansion admitted during shaping and vertical metric callbacks.
       size_t glyphOutlineVertices = fonts::kMaximumExpandedGlyphVertices;
-      /// Aggregate untrusted decode work admitted before vertical metric callbacks.
+      /// Aggregate outline decode work admitted during shaping and vertical metric callbacks.
       size_t glyphOutlineWork = fonts::kMaximumGlyphOutlineWork;
 
       /// Charge range traversal, uncached context detection and bounded surrounding context.
@@ -379,6 +379,19 @@ public:
         }
         bytes -= rangeBytes + contextBytes + 40u;
         --calls;
+        return true;
+      }
+
+      /// Charge one distinct variable glyph's bounded outline/coherence work.
+      bool consumeGlyphOutline(std::size_t vertices, std::size_t work) {
+        if (rejected || vertices > glyphOutlineVertices || work > glyphOutlineWork) {
+          rejected = true;
+          glyphOutlineVertices = 0;
+          glyphOutlineWork = 0;
+          return false;
+        }
+        glyphOutlineVertices -= vertices;
+        glyphOutlineWork -= work;
         return true;
       }
     };

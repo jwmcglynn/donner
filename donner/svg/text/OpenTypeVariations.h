@@ -37,6 +37,11 @@ std::optional<double> CoherentVariablePairAdvanceAdjustment(const FontManager& m
                                                             int rightGlyph,
                                                             const FontVariationSettings& settings);
 
+/// Return the varied pair adjustment after the caller admitted both glyph instances coherently.
+std::optional<double> VariablePairAdvanceAdjustmentForCoherentGlyphs(
+    const FontManager& manager, FontHandle font, int leftGlyph, int rightGlyph,
+    const FontVariationSettings& settings);
+
 /// Return the varied advance only when the simple backend can render the same glyph instance.
 ///
 /// Valid variable formats the simple backend does not implement fall back coherently to the

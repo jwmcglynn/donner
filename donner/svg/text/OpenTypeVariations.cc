@@ -1798,6 +1798,25 @@ std::optional<double> CoherentVariablePairAdvanceAdjustment(const FontManager& m
                                                             FontHandle font, int leftGlyph,
                                                             int rightGlyph,
                                                             const FontVariationSettings& settings) {
+  const auto adjustment = VariablePairAdvanceAdjustmentForCoherentGlyphs(
+      manager, font, leftGlyph, rightGlyph, settings);
+  if (!adjustment) {
+    return std::nullopt;
+  }
+  const auto instance = ReadVariationInstance(manager, font, settings);
+  if (!instance) {
+    return std::nullopt;
+  }
+  const auto coherent = [&](int glyph) {
+    return VariableHorizontalAdvanceDeltaForInstance(manager, font, glyph, *instance).has_value() &&
+           DecodeVariableTrueTypeGlyph(manager, font, glyph, *instance).has_value();
+  };
+  return coherent(leftGlyph) && coherent(rightGlyph) ? adjustment : std::nullopt;
+}
+
+std::optional<double> VariablePairAdvanceAdjustmentForCoherentGlyphs(
+    const FontManager& manager, FontHandle font, int leftGlyph, int rightGlyph,
+    const FontVariationSettings& settings) {
   if (AnyTrue(leftGlyph <= 0, rightGlyph <= 0, leftGlyph > std::numeric_limits<uint16_t>::max(),
               rightGlyph > std::numeric_limits<uint16_t>::max(), !manager.isTrustedFont(font))) {
     return std::nullopt;
@@ -1809,14 +1828,7 @@ std::optional<double> CoherentVariablePairAdvanceAdjustment(const FontManager& m
   const auto adjustment =
       VariablePairAdvanceAdjustmentForInstance(manager, font, static_cast<uint16_t>(leftGlyph),
                                                static_cast<uint16_t>(rightGlyph), *instance);
-  if (!adjustment) {
-    return std::nullopt;
-  }
-  const auto coherent = [&](int glyph) {
-    return VariableHorizontalAdvanceDeltaForInstance(manager, font, glyph, *instance).has_value() &&
-           VariableGlyphOutlineComplexityForInstance(manager, font, glyph, *instance).has_value();
-  };
-  return coherent(leftGlyph) && coherent(rightGlyph) ? adjustment : std::nullopt;
+  return adjustment;
 }
 
 std::optional<Path> DecodeVariableTrueTypeOutline(const FontManager& manager, FontHandle font,
