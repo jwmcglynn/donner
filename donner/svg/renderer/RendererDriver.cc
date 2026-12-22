@@ -1399,7 +1399,8 @@ bool RootBackgroundIsBelowFilter(Registry& registry,
 /// early returns leave it as they found it.
 class ScopedFlag {
 public:
-  explicit ScopedFlag(bool& flag) : flag_(flag), saved_(std::exchange(flag, true)) {}
+  explicit ScopedFlag(bool& flag, bool value = true)
+      : flag_(flag), saved_(std::exchange(flag, value)) {}
   ~ScopedFlag() { flag_ = saved_; }
   ScopedFlag(const ScopedFlag&) = delete;
   ScopedFlag& operator=(const ScopedFlag&) = delete;
@@ -5206,9 +5207,9 @@ void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
   // A root hidden by an unusable filter renders nothing, so its group holds no background. An
-  // OpenType SVG glyph document has no canvas and paints none; an SVG drawn through `<image>` or an
-  // external `<use>` does not paint it yet (#3189). Each traversal calls this once below the filter
-  // layers and once inside them; only the call matching RootBackgroundIsBelowFilter paints.
+  // OpenType SVG glyph document or external `<use>` target has no canvas and paints none. Each
+  // traversal calls this once below the filter layers and once inside them; only the call matching
+  // RootBackgroundIsBelowFilter paints.
   if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
       filterHidesElement || drawingWithoutCanvas_ ||
       belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
@@ -6695,6 +6696,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   setSubDocumentContextPaint(subDocument, instance.resolvedFill, instance.resolvedStroke);
   const Transform2d surfaceFromHost =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
+  const ScopedFlag withoutCanvas(drawingWithoutCanvas_);
   if (!fragment.empty()) {
     const ExternalUseInstanceScope instanceScope(child, root,
                                                  EntityHandle(hostRegistry, hostEntity));
@@ -6723,6 +6725,7 @@ void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& view
   const ActiveFontSubDocument active(*activeFontSubDocuments_, child.get());
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child->registry());
+  const ScopedFlag withCanvas(drawingWithoutCanvas_, false);
   drawAdmittedSubDocument(subDocument, viewportBounds, aspectRatio, parentAbsoluteTransform,
                           hostRegistry, hostEntity);
 }
@@ -6801,28 +6804,18 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
   imageClip.clipRect = viewportBounds;
   renderer_.pushClip(imageClip);
 
-  // Compute the base transform that maps sub-document coordinates into device space.
-  // This composes:
-  //   1. The parent element's absolute device transform (document-to-device scaling)
-  //   2. preserveAspectRatio mapping from sub-doc viewport to the <image> bounds
-  //   3. The sub-document's own viewBox-to-document transform
-  // traverse() will compose this with each sub-document entity's worldFromEntityTransform.
-  const Transform2d subDocFromLocal =
+  // Each sub-document instance's worldFromEntityTransform already maps entity coordinates to the
+  // sub-document canvas, so composing hostEntityFromSubCanvas with parentAbsoluteTransform maps
+  // the sub-document canvas (including its root background) to the render surface.
+  const Transform2d hostEntityFromSubCanvas =
       aspectRatio.elementContentFromViewBoxTransform(viewportBounds, subDocRect);
-  const Transform2d canvasFromDoc = subDocument.canvasFromDocumentTransform();
-  // Compose the transform chain. Transform2d operator* uses left-first order: A * B = "apply A,
-  // then B". The sub-doc root entity's worldFromEntityTransform already includes canvasFromDoc
-  // (mapping from document to canvas/device space). Including canvasFromDoc here cancels that
-  // out, so the net result maps sub-doc element coordinates through subDocFromLocal (to parent
-  // document space), then through parentAbsoluteTransform (to device space).
-  const Transform2d baseTransform = subDocFromLocal * parentAbsoluteTransform * canvasFromDoc;
+  const Transform2d surfaceFromSubCanvas = hostEntityFromSubCanvas * parentAbsoluteTransform;
 
   // Save and override surfaceFromCanvasTransform for sub-document rendering.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
-  surfaceFromCanvasTransform_ = baseTransform;
+  surfaceFromCanvasTransform_ = surfaceFromSubCanvas;
 
   // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
-  const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
