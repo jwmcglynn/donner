@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -114,6 +115,13 @@ public:
 
   /**
    * Returns the total number of addressable characters in the element.
+   *
+   * Character indices used by the methods below count UTF-16 code units, as the SVG DOM text
+   * methods require: a code point above U+FFFF, such as most emoji, is two characters, and a
+   * combining mark is its own character. Characters that share one typographic character (a
+   * surrogate pair, a base letter and its combining marks, or a ligature) report the geometry of
+   * that typographic character.
+   *
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getNumberOfChars
    */
   long getNumberOfChars() const;
@@ -126,13 +134,16 @@ public:
 
   /**
    * Computes the advance distance for a substring of text.
-   * The substring is defined by the character positions [charnum, charnum + nchars).
+   * The substring is defined by the character positions [charnum, charnum + nchars); a range that
+   * extends past the last character is clamped to it.
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getSubStringLength
    *
    * @param charnum Index of the first addressable character in the substring.
    * @param nchars Number of characters in the substring.
+   * @return The advance distance, or `std::nullopt` if \p charnum is not less than
+   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
    */
-  double getSubStringLength(std::size_t charnum, std::size_t nchars) const;
+  std::optional<double> getSubStringLength(std::size_t charnum, std::size_t nchars) const;
 
   /**
    * Returns the start position (in user space) of the glyphs
@@ -140,8 +151,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getStartPositionOfChar
    *
    * @param charnum Index of the addressable character.
+   * @return The start position, or `std::nullopt` if \p charnum is not less than
+   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
    */
-  Vector2d getStartPositionOfChar(std::size_t charnum) const;
+  std::optional<Vector2d> getStartPositionOfChar(std::size_t charnum) const;
 
   /**
    * Returns the end position (in user space) of the glyphs
@@ -149,8 +162,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getEndPositionOfChar
    *
    * @param charnum Index of the addressable character.
+   * @return The end position, or `std::nullopt` if \p charnum is not less than
+   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
    */
-  Vector2d getEndPositionOfChar(std::size_t charnum) const;
+  std::optional<Vector2d> getEndPositionOfChar(std::size_t charnum) const;
 
   /**
    * Returns the bounding box of the glyph cell for the specified character,
@@ -158,8 +173,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getExtentOfChar
    *
    * @param charnum Index of the addressable character.
+   * @return The glyph cell, or `std::nullopt` if \p charnum is not less than
+   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
    */
-  Box2d getExtentOfChar(std::size_t charnum) const;
+  std::optional<Box2d> getExtentOfChar(std::size_t charnum) const;
 
   /**
    * Returns the rotation applied to the glyphs corresponding to the
@@ -167,8 +184,10 @@ public:
    * \see https://www.w3.org/TR/SVG2/text.html#__svg__SVGTextContentElement__getRotationOfChar
    *
    * @param charnum Index of the addressable character.
+   * @return The rotation in degrees, or `std::nullopt` if \p charnum is not less than
+   *   \ref getNumberOfChars (the spec's `IndexSizeError`).
    */
-  double getRotationOfChar(std::size_t charnum) const;
+  std::optional<double> getRotationOfChar(std::size_t charnum) const;
 
   /**
    * Given a point in the element's coordinate space, returns which character

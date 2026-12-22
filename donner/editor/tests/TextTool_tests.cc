@@ -7,6 +7,7 @@
 #include <string_view>
 #include <thread>
 
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SelectionAabb.h"
@@ -497,8 +498,8 @@ TEST_F(TextToolTest, SelectedFormattingSurvivesTypingAndReopening) {
   EXPECT_THAT(std::string(app.document().document().source()),
               testing::HasSubstr("font-weight=\"bold\""));
 
-  const Vector2d glyphStart = text().getStartPositionOfChar(1);
-  const Vector2d glyphEnd = text().getEndPositionOfChar(1);
+  const Vector2d glyphStart = ValueOrTestFailure(text().getStartPositionOfChar(1));
+  const Vector2d glyphEnd = ValueOrTestFailure(text().getEndPositionOfChar(1));
   clickAt(Vector2d(glyphStart.x + (glyphEnd.x - glyphStart.x) * 0.75, glyphStart.y));
   ASSERT_TRUE(tool.isEditing());
   EXPECT_THAT(tool.sessionContent(), Eq(U"AxD"));
@@ -522,8 +523,8 @@ TEST_F(TextToolTest, StyledBoxTextKeepsSoftWrapOnReopen) {
 
   svg::SVGTextElement element = text();
   EXPECT_EQ(element.getNumberOfChars(), 9);
-  const Vector2d glyphStart = element.getStartPositionOfChar(8);
-  const Vector2d glyphEnd = element.getEndPositionOfChar(8);
+  const Vector2d glyphStart = ValueOrTestFailure(element.getStartPositionOfChar(8));
+  const Vector2d glyphEnd = ValueOrTestFailure(element.getEndPositionOfChar(8));
   clickAt(Vector2d(glyphStart.x + (glyphEnd.x - glyphStart.x) * 0.75, glyphStart.y));
   ASSERT_TRUE(tool.isEditing());
   EXPECT_THAT(tool.sessionContent(), Eq(U"MMMM MMMM"));
@@ -538,8 +539,8 @@ TEST_F(TextToolTest, PointerCaretUsesFormattingAtNewPosition) {
   ASSERT_TRUE(tool.activeStyle().bold);
 
   svg::SVGTextElement element = text();
-  const Vector2d firstStart = element.getStartPositionOfChar(0);
-  const Vector2d firstEnd = element.getEndPositionOfChar(0);
+  const Vector2d firstStart = ValueOrTestFailure(element.getStartPositionOfChar(0));
+  const Vector2d firstEnd = ValueOrTestFailure(element.getEndPositionOfChar(0));
   clickAt(Vector2d(firstStart.x + (firstEnd.x - firstStart.x) * 0.75, firstStart.y));
   ASSERT_EQ(tool.caretIndex(), 1u);
   EXPECT_FALSE(tool.activeStyle().bold);
@@ -727,7 +728,7 @@ protected:
     svg::SVGTextElement element = text();
     const Box2d extent =
         element.withWriteAccess([&element, charIndex](svg::DocumentWriteAccess&, EntityHandle) {
-          return element.getExtentOfChar(charIndex);
+          return ValueOrTestFailure(element.getExtentOfChar(charIndex));
         });
     EXPECT_FALSE(extent.isEmpty());
     const double x = rightHalf ? extent.topLeft.x + extent.size().x * 0.75
@@ -789,8 +790,9 @@ TEST_F(TextToolExistingTextTest, DragSelectionIsReplacedByTyping) {
   const Box2d expectedSelection =
       element.withWriteAccess([&element](svg::DocumentWriteAccess&, EntityHandle) {
         const Box2d emBox = element.objectBoundingBox();
-        return Box2d(Vector2d(element.getStartPositionOfChar(1u).x, emBox.topLeft.y),
-                     Vector2d(element.getEndPositionOfChar(3u).x, emBox.bottomRight.y));
+        return Box2d(
+            Vector2d(ValueOrTestFailure(element.getStartPositionOfChar(1u)).x, emBox.topLeft.y),
+            Vector2d(ValueOrTestFailure(element.getEndPositionOfChar(3u)).x, emBox.bottomRight.y));
       });
   ASSERT_EQ(chrome->selectionQuadsDoc.size(), 1u);
   EXPECT_EQ(chrome->selectionQuadsDoc[0],
@@ -848,8 +850,8 @@ TEST_F(TextToolTest, DragSelectionAcrossWhitespaceKeepsNearestCaret) {
   svg::SVGTextElement element = text();
   const Vector2d spacePoint =
       element.withWriteAccess([&element](svg::DocumentWriteAccess&, EntityHandle) {
-        const Vector2d start = element.getStartPositionOfChar(5u);
-        const Vector2d end = element.getEndPositionOfChar(5u);
+        const Vector2d start = ValueOrTestFailure(element.getStartPositionOfChar(5u));
+        const Vector2d end = ValueOrTestFailure(element.getEndPositionOfChar(5u));
         return Vector2d(start.x + (end.x - start.x) * 0.25, start.y - 8.0);
       });
   tool.onMouseDown(app, Vector2d(43.0, 67.0), MouseModifiers{});
@@ -1000,8 +1002,9 @@ TEST_F(TextToolExistingTextTest, CommitToExistingTextFinalizesPriorSessionBefore
   type("!");
   const std::string afterFirst(app.document().document().source());
   auto second = app.document().document().querySelector("#second")->cast<svg::SVGTextElement>();
-  const Box2d extent = second.withWriteAccess(
-      [&second](svg::DocumentWriteAccess&, EntityHandle) { return second.getExtentOfChar(0); });
+  const Box2d extent = second.withWriteAccess([&second](svg::DocumentWriteAccess&, EntityHandle) {
+    return ValueOrTestFailure(second.getExtentOfChar(0));
+  });
   clickAt((extent.topLeft + extent.bottomRight) * 0.5);
   ASSERT_EQ(tool.isEditing(), true);
   EXPECT_EQ(tool.sessionContent(), U"World");
@@ -1573,7 +1576,7 @@ TEST_F(TextToolTest, TopEdgeFrameResizeKeepsTextBaselineFixed) {
   svg::SVGTextElement resizedText = text();
   const Box2d firstGlyphExtent =
       resizedText.withWriteAccess([&resizedText](svg::DocumentWriteAccess&, EntityHandle) {
-        return resizedText.getExtentOfChar(0);
+        return ValueOrTestFailure(resizedText.getExtentOfChar(0));
       });
   clickAt((firstGlyphExtent.topLeft + firstGlyphExtent.bottomRight) * 0.5);
   ASSERT_TRUE(tool.isEditing());
@@ -1958,7 +1961,7 @@ protected:
     svg::SVGTextElement element = text();
     const Box2d extent =
         element.withWriteAccess([&element, charIndex](svg::DocumentWriteAccess&, EntityHandle) {
-          return element.getExtentOfChar(charIndex);
+          return ValueOrTestFailure(element.getExtentOfChar(charIndex));
         });
     EXPECT_FALSE(extent.isEmpty());
     return Vector2d(extent.topLeft.x + extent.size().x * 0.25,

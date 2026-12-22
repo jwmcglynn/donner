@@ -8,6 +8,7 @@
 #include <string>
 
 #include "donner/base/SmallVector.h"
+#include "donner/css/Color.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 
@@ -40,6 +41,7 @@ struct MatchedPropertiesKey {
   bool noInheritPaint = false;
   bool instanceSymbol = false;
   bool documentRoot = false;
+  std::optional<css::RGBA> userAgentRootColor;
   MatchedOpacityInput stop;
   MatchedOpacityInput flood;
 

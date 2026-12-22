@@ -595,8 +595,10 @@ void AppendTextBaselines(const svg::SVGTextElement& text,
   double runStartX = 0.0;
   double runEndX = 0.0;
   for (long i = 0; i < charCount; ++i) {
-    const Vector2d startLocal = text.getStartPositionOfChar(static_cast<std::size_t>(i));
-    const Vector2d endLocal = text.getEndPositionOfChar(static_cast<std::size_t>(i));
+    const Vector2d startLocal =
+        text.getStartPositionOfChar(static_cast<std::size_t>(i)).value_or(Vector2d());
+    const Vector2d endLocal =
+        text.getEndPositionOfChar(static_cast<std::size_t>(i)).value_or(Vector2d());
     if (!runBaselineY.has_value() ||
         std::abs(startLocal.y - *runBaselineY) > kBaselineYToleranceLocal) {
       if (runBaselineY.has_value()) {

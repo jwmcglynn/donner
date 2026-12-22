@@ -523,12 +523,13 @@ TEST_F(MixedVerticalTextConvergence, AmiriPrimaryKeepsJoinedArabicInRotatedSourc
   for (const auto& glyph : joined_.glyphs) {
     const size_t character = 6 + glyph.cluster / 2;
     const Vector2d origin(160 - central - glyph.yOffset, pen + glyph.xOffset);
-    EXPECT_THAT(text.getStartPositionOfChar(character),
-                Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
-                          testing::DoubleNear(origin.y + glyph.xAdvance, 1e-6)));
     EXPECT_THAT(
-        text.getEndPositionOfChar(character),
-        Vector2Eq(testing::DoubleNear(origin.x, 1e-6), testing::DoubleNear(origin.y, 1e-6)));
+        text.getStartPositionOfChar(character),
+        ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
+                                      testing::DoubleNear(origin.y + glyph.xAdvance, 1e-6))));
+    EXPECT_THAT(text.getEndPositionOfChar(character),
+                ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
+                                              testing::DoubleNear(origin.y, 1e-6))));
     pen += glyph.xAdvance;
   }
 }

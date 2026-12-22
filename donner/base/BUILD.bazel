@@ -215,6 +215,14 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "optional_test_utils",
+    testonly = 1,
+    hdrs = ["tests/OptionalTestUtils.h"],
+    visibility = donner_internal_visibility(),
+    deps = ["@com_google_gtest//:gtest"],
+)
+
+donner_cc_library(
     name = "base_test_utils",
     testonly = 1,
     srcs = ["tests/ScopedCommaDecimalGlobalLocale.cc"],
@@ -413,6 +421,7 @@ donner_cc_test(
         "tests/MathUtils_tests.cc",
         "tests/MemoryAttribution_tests.cc",
         "tests/OptionalRef_tests.cc",
+        "tests/OptionalTestUtils_tests.cc",
         "tests/ParseDiagnostic_tests.cc",
         "tests/ParseResult_tests.cc",
         "tests/ParseWarningSink_tests.cc",
@@ -444,6 +453,7 @@ donner_cc_test(
         ":diagnostic_renderer",
         ":gtest_timeout_budget",
         ":memory_attribution",
+        ":optional_test_utils",
         ":stall_guard",
         "@com_google_gtest//:gtest_main",
     ],
