@@ -545,7 +545,7 @@ text_layout	feat:svg2/text-selection	not-applicable	-	-	yes
 text_layout	feat:svg2/text-hit-char-at-position	conformant	-	-	yes
 text_layout	feat:svg2/text-dom-lengths-and-counts	conformant	-	-	yes
 text_layout	feat:svg2/text-dom-positions-extents-rotation	conformant	-	-	yes
-text_layout	feat:svg2/text-dom-index-errors	divergent	low	S	no
+text_layout	feat:svg2/text-dom-index-errors	conformant	-	-	yes
 text_layout	feat:svg2/text-font-fallback	partial	medium	M	yes
 text_layout	feat:svg2/text-missing-glyph	partial	low	S	no
 text_layout	feat:svg2/text-a-inline	partial	low	S	yes

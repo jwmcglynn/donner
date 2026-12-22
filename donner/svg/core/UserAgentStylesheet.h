@@ -28,4 +28,34 @@ svg:not(:root), image, marker, pattern, symbol { overflow: hidden; }
 }
 )";
 
+/// The user agent stylesheet for OpenType `SVG ` table glyph documents, adding the OpenType SVG
+/// profile rules on top of \ref kUserAgentStylesheet.
+constexpr std::string_view kOpenTypeSvgGlyphUserAgentStylesheet = R"(
+@namespace url(http://www.w3.org/2000/svg);
+@namespace xml url(http://www.w3.org/XML/1998/namespace);
+
+*|style { display: none !important; }
+*|symbol { display: none !important; }
+
+svg:not(:root), image, marker, pattern, symbol { overflow: hidden; }
+
+*:not(svg),
+*:not(foreignObject) > svg {
+  transform-origin: 0 0;
+}
+
+:link, :visited {
+  cursor: pointer;
+}
+
+text, foreignObject {
+  display: none !important;
+}
+
+:root {
+  fill: context-fill;
+  stroke: context-stroke;
+}
+)";
+
 }  // namespace donner::svg

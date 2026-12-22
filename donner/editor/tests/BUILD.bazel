@@ -72,6 +72,7 @@ donner_cc_library(
         "//donner/svg/renderer/geode:__pkg__",
         "//donner/svg/renderer/tests:__pkg__",
         "//donner/svg/resources:__pkg__",
+        "//donner/svg/tests:__pkg__",
         "//donner/svg/tool:__pkg__",
         "//examples:__pkg__",
         "//tools/mcp-servers/editor-control:__pkg__",
@@ -262,6 +263,7 @@ donner_cc_test(
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
         ":render_coordinator_test_access",
+        "//donner/base:optional_test_utils",
         "//donner/base/encoding:base64",
         "//donner/editor:clipboard_interface",
         "//donner/editor:embedded_svg_icon",
@@ -1234,6 +1236,7 @@ donner_cc_test(
     srcs = ["TextTool_tests.cc"],
     deps = [
         "//donner/base",
+        "//donner/base:optional_test_utils",
         "//donner/editor:command_queue",
         "//donner/editor:editor_app",
         "//donner/editor:text_tool",
@@ -1925,6 +1928,7 @@ donner_cc_test(
     deps = [
         ":bitmap_golden_compare",
         "//donner/base",
+        "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/css",
         "//donner/editor:async_svg_document",

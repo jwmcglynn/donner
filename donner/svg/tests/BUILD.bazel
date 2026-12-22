@@ -127,8 +127,10 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/css:core",
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/base/encoding:base64",
         "//donner/svg/components/animation:animation_system",
