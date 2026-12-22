@@ -10,11 +10,16 @@
 #include "donner/css/selectors/AttributeSelector.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGMaskElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Optional;
@@ -768,6 +773,246 @@ TEST(SVGStyleCascadeTests, StylesheetOverridesPresentationAttribute) {
   const auto& style = rect->getComputedStyle();
   EXPECT_THAT(style.fill.get(),
               Optional(PaintServer(PaintServer::Solid(Color(RGBA(0, 0x80, 0, 0xFF))))));
+}
+
+TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
+  auto inlineDoc = instantiateSubtree(R"svg(
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uBox" href="#box" x="1" y="2" style="x: 5px; y: 6px"/>
+    <use id="uSym" href="#sym" x="9" y="9" width="6" height="3" style="x: 2px; y: 11px"/>
+  )svg");
+
+  const auto uBox = inlineDoc.querySelector("#uBox")->cast<SVGUseElement>();
+  EXPECT_EQ(uBox.x(), Lengthd(1.0, Lengthd::Unit::None));
+  EXPECT_EQ(uBox.y(), Lengthd(2.0, Lengthd::Unit::None));
+  EXPECT_EQ(uBox.computedX(), Lengthd(5.0, Lengthd::Unit::Px));
+  EXPECT_EQ(uBox.computedY(), Lengthd(6.0, Lengthd::Unit::Px));
+  EXPECT_THAT(uBox.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(9.0, 9.0))));
+
+  const auto uSym = inlineDoc.querySelector("#uSym")->cast<SVGUseElement>();
+  EXPECT_THAT(uSym.worldBounds(), Optional(Box2d(Vector2d(2.0, 11.0), Vector2d(8.0, 14.0))));
+
+  const AsciiImage expectedInline = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="5" y="6" width="4" height="3" fill="black"/>
+    <rect x="2" y="11" width="6" height="3" fill="black"/>
+  )svg");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(inlineDoc).generated, expectedInline.generated);
+
+  auto sheetDoc = instantiateSubtree(R"svg(
+    <style>
+      use { x: 2px; y: 3px; }
+      .cls { x: 5px; y: 6px; }
+      #byId { x: 9px; y: 10px; }
+    </style>
+    <defs>
+      <rect id="box" width="3" height="2" fill="black"/>
+    </defs>
+    <use id="byType" href="#box" x="1" y="1"/>
+    <use id="byClass" class="cls" href="#box" x="1" y="1"/>
+    <use id="byId" class="cls" href="#box" x="1" y="1"/>
+  )svg");
+
+  const auto byType = sheetDoc.querySelector("#byType")->cast<SVGUseElement>();
+  EXPECT_THAT(byType.worldBounds(), Optional(Box2d(Vector2d(2.0, 3.0), Vector2d(5.0, 5.0))));
+
+  const auto byClass = sheetDoc.querySelector("#byClass")->cast<SVGUseElement>();
+  EXPECT_THAT(byClass.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(8.0, 8.0))));
+
+  const auto byId = sheetDoc.querySelector("#byId")->cast<SVGUseElement>();
+  EXPECT_THAT(byId.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(12.0, 12.0))));
+
+  const AsciiImage expectedSheet = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="2" y="3" width="3" height="2" fill="black"/>
+    <rect x="5" y="6" width="3" height="2" fill="black"/>
+    <rect x="9" y="10" width="3" height="2" fill="black"/>
+  )svg");
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(sheetDoc).generated, expectedSheet.generated);
+}
+
+TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
+  auto doc = instantiateSubtree(R"svg(
+    <style>
+      use { y: 6px; }
+    </style>
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+    </defs>
+    <use id="u" href="#box" x="1" y="2"/>
+    <use id="uBad" href="#box" x="bogus" y="2"/>
+  )svg");
+
+  const auto uBad = doc.querySelector("#uBad")->cast<SVGUseElement>();
+  EXPECT_EQ(uBad.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(uBad.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  auto use = doc.querySelector("#u")->cast<SVGUseElement>();
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(1.0, 6.0), Vector2d(5.0, 9.0))));
+
+  // Updating presentation attributes applies where CSS does not declare the property (`x`), and
+  // yields where `<style>` declares `y`.
+  use.setAttribute("x", "4");
+  use.setAttribute("y", "9");
+  EXPECT_EQ(use.x(), Lengthd(4.0, Lengthd::Unit::None));
+  EXPECT_EQ(use.y(), Lengthd(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  // Live `setAttribute` with an invalid presentation value keeps the last valid geometry while
+  // storing the raw attribute string; `removeAttribute` clears it back to the default 0.
+  use.setAttribute("x", "bogus");
+  EXPECT_THAT(use.getAttribute("x"), Optional(RcString("bogus")));
+  EXPECT_EQ(use.x(), Lengthd(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  use.removeAttribute("x");
+  use.removeAttribute("y");
+  EXPECT_EQ(use.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  // C++ typed setters write at Override specificity, beating stylesheet and inline !important
+  // rules, and survive removing the XML attribute.
+  use.setStyle("x: 9px !important; y: 10px !important");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(13.0, 13.0))));
+
+  use.setX(Lengthd(2.0, Lengthd::Unit::Px));
+  use.setY(Lengthd(4.0, Lengthd::Unit::Px));
+  use.removeAttribute("y");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 4.0), Vector2d(6.0, 7.0))));
+}
+
+TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternGeometryIgnoreCss) {
+  // 1. `<use>` with `width`/`height` attributes and competing CSS `width`/`height` keeps the
+  // attribute dimensions; `<use>` with only CSS `width`/`height` renders as if neither was set.
+  auto useSizeWithCss = instantiateSubtree(R"svg(
+    <style>
+      use { width: 14px; height: 12px; }
+    </style>
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+      <svg id="innerSvg" viewBox="0 0 4 4" preserveAspectRatio="none" width="6" height="3">
+        <rect width="4" height="4" fill="black"/>
+      </svg>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"
+         style="width: 14px; height: 12px"/>
+    <use id="cssOnly" href="#innerSvg" x="1" y="9" style="width: 14px; height: 12px"/>
+  )svg");
+  auto useSizeBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+      <svg id="innerSvg" viewBox="0 0 4 4" preserveAspectRatio="none" width="6" height="3">
+        <rect width="4" height="4" fill="black"/>
+      </svg>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"/>
+    <use id="cssOnly" href="#innerSvg" x="1" y="9"/>
+  )svg");
+  EXPECT_THAT(useSizeWithCss.querySelector("#withAttrs")->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
+  EXPECT_THAT(useSizeWithCss.querySelector("#cssOnly")->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(1.0, 9.0), Vector2d(7.0, 12.0))));
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
+            RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated);
+
+  // 2. `<symbol>` with all four geometry attributes beats CSS, and `<symbol>` with only CSS for
+  // all four ignores CSS.
+  auto symbolWithCss = instantiateSubtree(R"svg(
+    <style>
+      symbol, #symAttrs, #symCssOnly { x: 8px; y: 8px; width: 12px; height: 10px; }
+    </style>
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4"
+              style="x: 8px; y: 8px; width: 12px; height: 10px">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+      <symbol id="symCssOnly" style="x: 8px; y: 8px; width: 2px; height: 2px">
+        <rect width="5" height="3" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+    <use id="uSymCssOnly" href="#symCssOnly" x="1" y="10"/>
+  )svg");
+  auto symbolBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+      <symbol id="symCssOnly">
+        <rect width="5" height="3" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+    <use id="uSymCssOnly" href="#symCssOnly" x="1" y="10"/>
+  )svg");
+  EXPECT_THAT(symbolWithCss.querySelector("#uSymAttrs")->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(3.0, 3.0), Vector2d(9.0, 7.0))));
+  EXPECT_THAT(symbolWithCss.querySelector("#uSymCssOnly")->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(1.0, 10.0), Vector2d(6.0, 13.0))));
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
+            RendererTestUtils::renderToAsciiImage(symbolBaseline).generated);
+
+  // 3. `<mask>` and `<pattern>` geometry attributes remain plain non-presentation attributes.
+  auto maskedWithCss = instantiateSubtree(R"svg(
+    <style>
+      mask, #m { x: 8px; y: 8px; width: 8px; height: 8px; }
+    </style>
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16"
+            style="x: 8px; y: 8px; width: 8px; height: 8px">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  auto maskedBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  const auto mask = maskedWithCss.querySelector("#m")->cast<SVGMaskElement>();
+  EXPECT_THAT(mask.x(), Optional(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
+            RendererTestUtils::renderToAsciiImage(maskedBaseline).generated);
+
+  auto patternWithCss = instantiateSubtree(R"svg(
+    <style>
+      pattern, #p { x: 4px; y: 4px; width: 16px; height: 16px; }
+    </style>
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"
+               style="x: 4px; y: 4px; width: 16px; height: 16px">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  auto patternBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  const auto pattern = patternWithCss.querySelector("#p")->cast<SVGPatternElement>();
+  EXPECT_EQ(pattern.x(), Lengthd(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(pattern.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,
+            RendererTestUtils::renderToAsciiImage(patternBaseline).generated);
 }
 
 // ---------------------------------------------------------------------------
