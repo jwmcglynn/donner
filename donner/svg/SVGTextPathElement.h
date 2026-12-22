@@ -5,6 +5,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGTextPositioningElement.h"
+#include "donner/svg/core/TextPath.h"
 
 namespace donner::svg {
 
@@ -139,6 +140,49 @@ public:
    * Get the `startOffset` attribute value.
    */
   std::optional<Lengthd> startOffset() const;
+
+  /**
+   * Set the `method` attribute, which selects how glyphs are placed along the path. Updates the
+   * content attribute, and the source text if the document keeps it, like \ref setAttribute.
+   *
+   * @param method Glyph placement method.
+   */
+  void setMethod(TextPathMethod method);
+
+  /**
+   * Get the `method` attribute value. Returns \ref TextPathMethod::Align, the initial value, when
+   * the attribute is absent or invalid.
+   */
+  TextPathMethod method() const;
+
+  /**
+   * Set the `spacing` attribute, which controls the spacing between glyphs. Both values currently
+   * produce the same layout. Updates the content attribute, and the source text if the document
+   * keeps it, like \ref setAttribute.
+   *
+   * @param spacing Glyph spacing mode.
+   */
+  void setSpacing(TextPathSpacing spacing);
+
+  /**
+   * Get the `spacing` attribute value. Returns \ref TextPathSpacing::Exact, the initial value,
+   * when the attribute is absent or invalid.
+   */
+  TextPathSpacing spacing() const;
+
+  /**
+   * Set the `side` attribute, which selects the side of the path text is placed on. Updates the
+   * content attribute, and the source text if the document keeps it, like \ref setAttribute.
+   *
+   * @param side Side of the path.
+   */
+  void setSide(TextPathSide side);
+
+  /**
+   * Get the `side` attribute value. Returns \ref TextPathSide::Left, the initial value, when the
+   * attribute is absent or invalid.
+   */
+  TextPathSide side() const;
 
 private:
   /// Invalidate cached data from the render or layout tree.

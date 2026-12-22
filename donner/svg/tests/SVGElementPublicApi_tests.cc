@@ -19,8 +19,10 @@
 using testing::DoubleNear;
 using testing::Eq;
 using testing::FloatNear;
+using testing::IsEmpty;
 using testing::Ne;
 using testing::Optional;
+using testing::SizeIs;
 
 namespace donner::svg {
 
@@ -234,6 +236,42 @@ TEST(SVGTextPositioningElementTest, RotateList) {
                                                             kExperimentalOptions);
 
   EXPECT_EQ(tspan->rotateList().size(), 3u);
+}
+
+TEST(SVGTextPositioningElementTest, AbsentEmptyAndClearedListsReadAsEmpty) {
+  const auto expectAllEmpty = [](SVGTSpanElement tspan) {
+    EXPECT_THAT(tspan.xList(), IsEmpty());
+    EXPECT_THAT(tspan.yList(), IsEmpty());
+    EXPECT_THAT(tspan.dxList(), IsEmpty());
+    EXPECT_THAT(tspan.dyList(), IsEmpty());
+    EXPECT_THAT(tspan.rotateList(), IsEmpty());
+  };
+
+  {
+    SCOPED_TRACE("absent");
+    expectAllEmpty(instantiateSubtreeElementAs<SVGTSpanElement>("<tspan />"));
+  }
+  {
+    SCOPED_TRACE("empty");
+    expectAllEmpty(instantiateSubtreeElementAs<SVGTSpanElement>(
+        R"(<tspan x="" y="" dx="" dy="" rotate="" />)"));
+  }
+  {
+    SCOPED_TRACE("cleared");
+    auto tspan = instantiateSubtreeElementAs<SVGTSpanElement>(
+        R"(<tspan x="1 2" y="3 4" dx="5 6" dy="7 8" rotate="9 10" />)");
+    ASSERT_THAT(tspan->xList(), SizeIs(2));
+    ASSERT_THAT(tspan->yList(), SizeIs(2));
+    ASSERT_THAT(tspan->dxList(), SizeIs(2));
+    ASSERT_THAT(tspan->dyList(), SizeIs(2));
+    ASSERT_THAT(tspan->rotateList(), SizeIs(2));
+    tspan->setXList({});
+    tspan->setYList({});
+    tspan->setDx(std::nullopt);
+    tspan->setDy(std::nullopt);
+    tspan->setRotateList({});
+    expectAllEmpty(tspan);
+  }
 }
 
 }  // namespace donner::svg

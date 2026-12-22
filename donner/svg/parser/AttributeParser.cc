@@ -2517,7 +2517,7 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // Every type-specific attribute takes its initial value when its value is empty or does not
   // parse, so parsing only the edited attribute, with an empty value once it is removed, gives it
   // the state a fresh parse would and leaves every other value alone, including values set through
-  // the typed setters, which do not write attributes.
+  // the typed setters, most of which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
   if (IsRemovedUseGeometryAttribute(element, editedName, editedValue)) {
     // Removing a `<use>` geometry attribute already cleared its SizedElementComponent property

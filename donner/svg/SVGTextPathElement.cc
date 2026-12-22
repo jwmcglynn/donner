@@ -44,4 +44,22 @@ std::optional<Lengthd> SVGTextPathElement::startOffset() const {
   return std::nullopt;
 }
 
+void SVGTextPathElement::setMethod(TextPathMethod /*method*/) {}
+
+TextPathMethod SVGTextPathElement::method() const {
+  return TextPathMethod::Default;
+}
+
+void SVGTextPathElement::setSpacing(TextPathSpacing /*spacing*/) {}
+
+TextPathSpacing SVGTextPathElement::spacing() const {
+  return TextPathSpacing::Default;
+}
+
+void SVGTextPathElement::setSide(TextPathSide /*side*/) {}
+
+TextPathSide SVGTextPathElement::side() const {
+  return TextPathSide::Default;
+}
+
 }  // namespace donner::svg

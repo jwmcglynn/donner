@@ -51,6 +51,7 @@ cc_library(
         "TextAnchor.h",
         "TextDecoration.h",
         "TextOrientation.h",
+        "TextPath.h",
         "TextTransform.h",
         "UnicodeBidi.h",
         "TransformOrigin.h",

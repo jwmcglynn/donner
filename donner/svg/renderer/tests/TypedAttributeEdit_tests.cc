@@ -6,6 +6,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -37,6 +38,7 @@ using testing::ElementsAre;
 using testing::Eq;
 using testing::Field;
 using testing::Gt;
+using testing::HasSubstr;
 using testing::Ne;
 using testing::Optional;
 
@@ -716,6 +718,87 @@ TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
   textPath.setAttribute(AttributeName("spacing"), "auto");
   textPath.removeAttribute(AttributeName("spacing"));
   EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+}
+
+// The typed setters re-lay out text that a retained renderer has already drawn.
+TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    GTEST_SKIP() << "Feature disabled in this configuration";
+  }
+  const auto textPathWith = [](std::string_view attributes) {
+    return TextOf("<text font-size='6'><textPath id='p' href='#a' " + std::string(attributes) +
+                  ">Text on</textPath></text>");
+  };
+  const std::pair<const char*, std::function<void(SVGTextPathElement&)>> edits[] = {
+      {"method='stretch'",
+       [](SVGTextPathElement& textPath) { textPath.setMethod(TextPathMethod::Stretch); }},
+      {"side='right'", [](SVGTextPathElement& textPath) { textPath.setSide(TextPathSide::Right); }},
+  };
+  for (const auto& [attribute, edit] : edits) {
+    SCOPED_TRACE(attribute);
+    std::optional<SVGDocument> fresh = Parse(textPathWith(attribute), GetParam());
+    std::optional<SVGDocument> document = Parse(textPathWith(""), GetParam());
+    ASSERT_THAT(fresh, Optional(testing::_));
+    ASSERT_THAT(document, Optional(testing::_));
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(*fresh);
+
+    std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    renderer->draw(*document);
+    const std::string label = "text-path-typed-" + std::string(attribute, 4);
+    ASSERT_THAT(IdentityMismatchCount(SnapshotActiveFrame(*renderer), expected, label + "-premise"),
+                Gt(0));
+
+    SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
+    edit(textPath);
+    renderer->draw(*document);
+    editor::tests::CompareBitmapToBitmap(SnapshotActiveFrame(*renderer), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The typed setters write the attribute and any source text, so later attribute edits still apply.
+TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepLaterAttributeEditsWorking) {
+  const auto keywordsAre = [](TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
+    return testing::AllOf(testing::Property("method", &SVGTextPathElement::method, Eq(method)),
+                          testing::Property("spacing", &SVGTextPathElement::spacing, Eq(spacing)),
+                          testing::Property("side", &SVGTextPathElement::side, Eq(side)));
+  };
+  std::optional<SVGDocument> document =
+      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' side='left'>Text on</textPath>"
+                   "</text>"),
+            GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
+  const auto setAll = [&]() {
+    textPath.setMethod(TextPathMethod::Stretch);
+    textPath.setSpacing(TextPathSpacing::Auto);
+    textPath.setSide(TextPathSide::Right);
+  };
+
+  setAll();
+  EXPECT_THAT(textPath,
+              keywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+  if (GetParam() == Source::Store) {
+    EXPECT_THAT(std::string(document->source()),
+                testing::AllOf(HasSubstr("method=\"stretch\""), HasSubstr("spacing=\"auto\""),
+                               HasSubstr("side='right'")));
+  }
+
+  textPath.setAttribute("method", "align");
+  textPath.setAttribute("spacing", "exact");
+  textPath.setAttribute("side", "left");
+  EXPECT_THAT(textPath,
+              keywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+
+  setAll();
+  textPath.removeAttribute("method");
+  textPath.removeAttribute("spacing");
+  textPath.removeAttribute("side");
+  EXPECT_THAT(textPath,
+              keywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+  EXPECT_THAT(textPath.getAttribute("method"), Eq(std::nullopt));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Eq(std::nullopt));
+  EXPECT_THAT(textPath.getAttribute("side"), Eq(std::nullopt));
 }
 
 TEST(TypedAttributeEditProgrammaticTest, ProgrammaticDocumentAppliesTypedAttributeEdits) {
