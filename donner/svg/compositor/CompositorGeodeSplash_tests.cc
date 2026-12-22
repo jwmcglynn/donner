@@ -1795,6 +1795,89 @@ RendererBitmap FreshOwnerAfterEdit(std::string_view source,
   return layer->textureSnapshot()->takeSnapshot();
 }
 
+TEST(CompositorGeodeSplashTest, AnimatedMaskUnitsDecideWhetherAMovedChildIsPatched) {
+  // The target runs off the left canvas edge, so moving it changes the owner's bounding box while
+  // the owner's tile keeps its size and placement. A mask in objectBoundingBox units then changes
+  // far outside the target's old and new coverage, so the owner has to be drawn in full. An
+  // animation can switch the units, so each case pairs the units in effect with whether the owner
+  // may be patched.
+  struct Case {
+    std::string_view label;
+    std::string_view mask;
+    int damagePatchTiles;
+  };
+  const RenderViewport viewport{Vector2d(96, 96)};
+  const Vector2d translation(8, 0);
+  for (const auto& [label, mask, damagePatchTiles] : std::initializer_list<Case>{
+           {"mask_units_stay_user_space",
+            R"svg(<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"
+                        x="0" y="0" width="60" height="96">
+                    <rect width="96" height="96" fill="white"/>
+                    <set attributeName="maskUnits" to="userSpaceOnUse" dur="2s"/>
+                  </mask>)svg",
+            1},
+           {"mask_units_become_bounding_box",
+            R"svg(<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"
+                        x="0" y="0" width="0.5" height="1">
+                    <rect x="-20" width="136" height="96" fill="white"/>
+                    <set attributeName="maskUnits" to="objectBoundingBox" dur="2s"/>
+                  </mask>)svg",
+            0},
+           {"mask_content_units_become_bounding_box",
+            R"svg(<mask id="m" maskUnits="userSpaceOnUse" maskContentUnits="userSpaceOnUse"
+                        x="0" y="0" width="96" height="96">
+                    <rect width="0.5" height="1" fill="white"/>
+                    <set attributeName="maskContentUnits" to="objectBoundingBox" dur="2s"/>
+                  </mask>)svg",
+            0}}) {
+    SCOPED_TRACE(label);
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+                <defs>)svg" +
+        std::string(mask) + R"svg(</defs>
+                <g id="owner" mask="url(#m)">
+                  <rect x="0" y="8" width="96" height="60" fill="#0a0"/>
+                  <rect id="target" x="-20" y="20" width="30" height="10" fill="#c00"/>
+                </g>
+              </svg>)svg";
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    document.setCanvasSize(96, 96);
+    document.setTime(1.0);
+    Renderer renderer;
+    CompositorConfig config;
+    config.deferFirstFrameWarmup = false;
+    CompositorController compositor(document, renderer, config);
+    compositor.renderFrame(viewport);
+    const auto target = document.querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+    ASSERT_TRUE(
+        compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
+            .owningTilesRequired());
+
+    target->cast<SVGGraphicsElement>().setTransform(Transform2d::Translate(translation));
+    compositor.renderFrame(viewport);
+    EXPECT_EQ(compositor.lastRenderFrameStats().damagePatchTileCount, damagePatchTiles);
+
+    const CompositorLayer* ownerLayer = compositor.findLayerForTest(
+        document.querySelector("#owner")->unsafeEntityHandle().entity());
+    ASSERT_NE(ownerLayer, nullptr);
+    ASSERT_NE(ownerLayer->textureSnapshot(), nullptr);
+    const RendererBitmap reference =
+        FreshOwnerAfterEdit(source, [&translation](SVGDocument& fresh) {
+          fresh.setTime(1.0);
+          fresh.querySelector("#target")->cast<SVGGraphicsElement>().setTransform(
+              Transform2d::Translate(translation));
+        });
+    ASSERT_FALSE(reference.empty());
+    editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(), reference,
+                                         std::string(label) + "_vs_full_owner",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(CompositorGeodeSplashTest, MaskedChildDragRebuildsDirtyOwnerFromSource) {
   // A frame that dirties the owner and stops before rasterizing it leaves the pieces stale; the
   // next held frame must render the owner from source.
