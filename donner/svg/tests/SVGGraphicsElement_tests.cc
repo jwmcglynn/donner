@@ -225,7 +225,8 @@ TEST(SVGGraphicsElementTests, GetCTMOfUseMapsItsBoxToTheRenderedPosition) {
 }
 
 // A chain that overflows is zero scale rather than infinite, whether two finite scales multiply out
-// of range or one element's own transform does; the outer translations do not show through.
+// of range or one element's own transform does; the outer translations do not show through. The own
+// transform needs a relative length, because parsing already rejects one that overflows without it.
 TEST(SVGGraphicsElementTests, GetCTMOfOverflowingTransformsIsZeroScale) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" viewBox="0 0 50 50">
@@ -233,7 +234,8 @@ TEST(SVGGraphicsElementTests, GetCTMOfOverflowingTransformsIsZeroScale) {
         <rect id="product" width="1" height="1" transform="scale(1e200)"/>
       </g>
       <g transform="translate(10 20)">
-        <rect id="ownTransform" width="1" height="1" transform="scale(1e200) scale(1e200)"/>
+        <rect id="ownTransform" width="1" height="1"
+              style="transform: scale(1e200) translate(1em) scale(1e200)"/>
       </g>
       <svg x="5" y="5" width="20" height="20">
         <g transform="translate(10 20) scale(1e200)">
