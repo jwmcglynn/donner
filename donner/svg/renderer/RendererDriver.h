@@ -213,6 +213,14 @@ public:
                        const RenderViewport& viewport, const Transform2d& surfaceFromCanvas);
 
   /**
+   * Draw documents as having no canvas of their own, so a root `background-color` is not painted.
+   * An OpenType SVG glyph document is drawn this way: it is a glyph, not a page.
+   *
+   * @param withoutCanvas True to skip the root canvas background in every later draw.
+   */
+  void setDrawsWithoutCanvas(bool withoutCanvas) { drawingWithoutCanvas_ = withoutCanvas; }
+
+  /**
    * Render a prepared entity range while polling @p shouldCancel between shapes.
    *
    * The renderer frame is always balanced and ended before this method returns. A cancelled
@@ -335,6 +343,18 @@ public:
    */
   [[nodiscard]] static int LastDrawOrderOfDrawnContent(
       Registry& registry, const components::RenderingInstanceComponent& instance);
+
+  /**
+   * Canvas rectangle, in canvas coordinates, of the root background that an entity range
+   * beginning at @p firstEntity paints into the root element group. The root's own effects may
+   * reduce what reaches the output. Empty when the range begins below the root or the root paints
+   * no background.
+   *
+   * @param registry Registry holding the document.
+   * @param firstEntity First entity of the range.
+   */
+  [[nodiscard]] static std::optional<Box2d> CanvasBackgroundRect(Registry& registry,
+                                                                 Entity firstEntity);
 
   /// Controls visibility and transform handling when computing an entity range's bounds.
   struct EntityRangeBoundsOptions {
@@ -841,6 +861,11 @@ private:
   /// paths (translations commute, rotations don't) - see
   /// `TightBoundsRotatedEllipseWithRotatingGradient`.
   Transform2d surfaceFromCanvasTransform_;
+  /// True while the root background is not painted. An OpenType SVG glyph document, set with
+  /// \ref setDrawsWithoutCanvas, has no canvas and paints no root background. An SVG drawn through
+  /// `<image>` or an external `<use>` does not paint it yet (issue #3189): the traversal transform
+  /// there maps the embedded document's user space, not its canvas.
+  bool drawingWithoutCanvas_ = false;
   Vector2i renderingSize_ = Vector2i::Zero();
   /// Extent of the surface this driver draws into when it is not the canvas. An feImage fragment
   /// raster window can be larger than the canvas or offset from it, so viewport culling tests
@@ -921,6 +946,16 @@ private:
   void syncFilterPreparationStats();
   bool pushRangeEntityIsolatedLayer(Entity entity, const components::ComputedStyleComponent& style,
                                     bool filterHidesElement);
+  /// Paints the canvas background as the first draw of the root element group when @p entity is
+  /// the root, inside its pushed opacity, mask, clip-path and filter layers, then restores the
+  /// entity's transform and @p paint. Paints nothing when @p filterHidesElement is set. Called once
+  /// before the filter layers are pushed, with @p belowFilter set, and once after; a root whose
+  /// filter is a `url()` reference with the default objectBoundingBox region paints in the first
+  /// call (following Chromium, as the spec is ambiguous there), every other root in the second.
+  void paintRootGroupBackground(Registry& registry, Entity entity,
+                                const components::RenderingInstanceComponent& instance,
+                                const PaintParams& paint, bool filterHidesElement,
+                                bool belowFilter);
 
   Entity deferredRootOpacityEntity_ = entt::null;
   double deferredRootOpacity_ = 1.0;

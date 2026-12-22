@@ -135,6 +135,7 @@ public:
  * | Property | Member | Default |
  * |----------|--------|---------|
  * | `color` | \ref color | `black` |
+ * | `background-color` | \ref backgroundColor | `transparent` |
  * | `flood-color` | \ref floodColor | `black` |
  * | `stop-color` | \ref stopColor | `black` |
  * | `lighting-color` | \ref lightingColor | `white` |
@@ -188,6 +189,11 @@ public:
   /// stroke or \ref fill instead.
   Property<css::Color, PropertyCascade::Inherit> color{
       "color", []() -> std::optional<css::Color> { return css::Color(css::RGBA(0, 0, 0, 0xFF)); }};
+
+  /// Non-inherited CSS canvas background on the document root.
+  Property<css::Color> backgroundColor{"background-color", []() -> std::optional<css::Color> {
+                                         return css::Color(css::RGBA(0, 0, 0, 0));
+                                       }};
 
   /// `flood-color` property, used by filter floods and drop shadows. Only explicit inheritance
   /// propagates this color from an ancestor.
@@ -625,8 +631,8 @@ public:
    */
   auto allProperties() const {
     return std::forward_as_tuple(
-        color, floodColor, stopColor, lightingColor, display, opacity, visibility, overflow,
-        transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity, strokeWidth,
+        color, floodColor, stopColor, lightingColor, backgroundColor, display, opacity, visibility,
+        overflow, transformOrigin, fill, fillRule, fillOpacity, stroke, strokeOpacity, strokeWidth,
         strokeLinecap, strokeLinejoin, strokeMiterlimit, strokeDasharray, strokeDashoffset,
         pathLength, vectorEffect, clipPath, clipRule, mask, maskType, colorInterpolation, filter,
         colorInterpolationFilters, pointerEvents, cursor, markerStart, markerMid, markerEnd,

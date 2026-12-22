@@ -4531,4 +4531,74 @@ TEST_F(StyleSystemTest, SharedSelectorBudgetBoundsCompoundSelectorMatchingAcross
               testing::Optional(PaintServer(Solid(css::RGBA::RGB(0, 0, 0)))));
 }
 
+TEST_F(StyleSystemTest, StylesheetSourceIndexLookupsDoNotGrowWithSheetCount) {
+  constexpr double kMaximumProbesPerLookup = 8.0;
+  for (const int sheetCount : {200, 800}) {
+    SCOPED_TRACE(testing::Message() << sheetCount << " stylesheets");
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>";
+    for (int i = 0; i < sheetCount; ++i) {
+      source += "<style>.s" + std::to_string(i) + " { fill: red; }</style>";
+    }
+    source += "<rect/></svg>";
+
+    auto document = ParseSVG(source);
+    const std::uint64_t probesBefore = StyleSystem::StylesheetSourceIndexProbesForTesting();
+    const std::vector<SVGStylesheetRule> rules = CollectStylesheetRules(document);
+    ASSERT_THAT(rules, testing::SizeIs(static_cast<std::size_t>(sheetCount)));
+
+    // Each rule maps its rule range, selector range, and single declaration range (3 lookups).
+    const double probesPerLookup =
+        static_cast<double>(StyleSystem::StylesheetSourceIndexProbesForTesting() - probesBefore) /
+        (3.0 * static_cast<double>(sheetCount));
+    RecordProperty("sheets_" + std::to_string(sheetCount) + "_probesPerLookup",
+                   std::to_string(probesPerLookup));
+    EXPECT_THAT(probesPerLookup, testing::Le(kMaximumProbesPerLookup));
+  }
+}
+
+TEST_F(StyleSystemTest, InlineStyleSourceMapLookupsDoNotGrowWithAncestorDepth) {
+  constexpr double kMaximumProbesPerLookup = 8.0;
+  for (const int ancestorCount : {50, 200}) {
+    SCOPED_TRACE(testing::Message() << ancestorCount << " inline-styled ancestors");
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>";
+    std::vector<std::string> ownedNames;
+    ownedNames.reserve(static_cast<std::size_t>(ancestorCount) * 2u);
+    for (int i = 0; i < ancestorCount; ++i) {
+      const std::string nameA = "--a" + std::to_string(i);
+      const std::string nameB = "--b" + std::to_string(i);
+      source += "<g style='" + nameA + ": 1; " + nameB + ": 2'>";
+      ownedNames.push_back(nameA);
+      ownedNames.push_back(nameB);
+    }
+    source += "<rect id='leaf'/>";
+    for (int i = 0; i < ancestorCount; ++i) {
+      source += "</g>";
+    }
+    source += "</svg>";
+
+    auto document = ParseAndComputeStyles(source);
+    const auto leaf = document.querySelector("#leaf");
+    ASSERT_THAT(leaf, testing::Optional(testing::_));
+
+    std::vector<std::string_view> names;
+    names.reserve(ownedNames.size());
+    for (const std::string& name : ownedNames) {
+      names.push_back(name);
+    }
+
+    const std::uint64_t probesBefore = StyleSystem::InlineStyleSourceMapProbesForTesting();
+    const SVGCustomPropertyDeclarationBatch batch = FindCustomPropertyDeclarations(
+        *leaf, names, StyleSystem::kMaximumCustomPropertyDeclarationQueryWork);
+    ASSERT_TRUE(batch.complete);
+    EXPECT_FALSE(batch.budgetExceeded);
+
+    const double probesPerLookup =
+        static_cast<double>(StyleSystem::InlineStyleSourceMapProbesForTesting() - probesBefore) /
+        static_cast<double>(names.size());
+    RecordProperty("ancestors_" + std::to_string(ancestorCount) + "_probesPerLookup",
+                   std::to_string(probesPerLookup));
+    EXPECT_THAT(probesPerLookup, testing::Le(kMaximumProbesPerLookup));
+  }
+}
+
 }  // namespace donner::svg::components

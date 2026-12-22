@@ -3,9 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <limits>
 #include <map>
+#include <span>
+#include <string_view>
 #include <tuple>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "donner/base/RcString.h"
 #include "donner/base/element/tests/FakeElement.h"
@@ -455,6 +461,107 @@ TEST_F(SelectorTests, AttributeMatch) {
   EXPECT_FALSE(matches("[dash=INVALID i]", root));
   EXPECT_TRUE(matches("[long=\"THE QUICK BROWN FOX\" i]", root));
   EXPECT_FALSE(matches("[long=\"THE QUICK BROWN\" i]", root));
+}
+
+TEST_F(SelectorTests, EmptySubstringPrefixAndSuffixAttributeSelectorsNeverMatch) {
+  FakeElement nonEmpty("rect");
+  nonEmpty.setAttribute(XMLQualifiedName("a"), "x");
+  nonEmpty.setAttribute(XMLQualifiedName("ns", "a"), "x");
+
+  FakeElement emptyVal("rect");
+  emptyVal.setAttribute(XMLQualifiedName("a"), "");
+  emptyVal.setAttribute(XMLQualifiedName("ns", "a"), "");
+
+  FakeElement spaced("rect");
+  spaced.setAttribute(XMLQualifiedName("a"), "x y");
+  spaced.setAttribute(XMLQualifiedName("ns", "a"), " ");
+
+  FakeElement absent("rect");
+  absent.setAttribute(XMLQualifiedName("other"), "x");
+
+  const std::array<std::pair<std::string_view, const FakeElement*>, 4> candidates = {{
+      {"nonEmpty", &nonEmpty},
+      {"emptyVal", &emptyVal},
+      {"spaced", &spaced},
+      {"absent", &absent},
+  }};
+
+  const auto matchingLabels = [&](std::string_view selector) -> std::vector<std::string_view> {
+    auto parsed = SelectorParser::Parse(selector);
+    EXPECT_THAT(parsed, NoParseError()) << selector;
+    if (parsed.hasError()) {
+      return {"<parse-error>"};
+    }
+    std::vector<std::string_view> hits;
+    for (const auto& [label, element] : candidates) {
+      if (parsed.result().matches(*element).matched) {
+        hits.push_back(label);
+      }
+    }
+    return hits;
+  };
+
+  // Selectors Level 4 section 6.3.2: for [att^=val], [att$=val], and [att*=val], if val is the
+  // empty string then the selector does not represent anything.
+  for (const std::string_view selector : {
+           "[a*=\"\"]",      "[a^=\"\"]",      "[a$=\"\"]",      "[a*='']",      "[a^='']",
+           "[a$='']",        "[a*=\"\" i]",    "[a^=\"\" i]",    "[a$=\"\" i]",  "[a*=\"\" I]",
+           "[a^=\"\" I]",    "[a$=\"\" I]",    "[a*=\"\" s]",    "[a^=\"\" s]",  "[a$=\"\" s]",
+           "[|a*=\"\"]",     "[|a^=\"\"]",     "[|a$=\"\"]",     "[|a*=\"\" i]", "[|a^=\"\" i]",
+           "[|a$=\"\" i]",   "[*|a*=\"\"]",    "[*|a^=\"\"]",    "[*|a$=\"\"]",  "[*|a*=\"\" i]",
+           "[*|a^=\"\" i]",  "[*|a$=\"\" i]",  "[ns|a*=\"\"]",   "[ns|a^=\"\"]", "[ns|a$=\"\"]",
+           "[ns|a*=\"\" i]", "[ns|a^=\"\" i]", "[ns|a$=\"\" i]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), testing::IsEmpty());
+  }
+
+  // Selectors Level 4 section 6.3.1: for [att~=val], an empty string or whitespace-containing
+  // value never represents anything.
+  for (const std::string_view selector : {
+           "[a~=\"\"]",
+           "[a~=\"\" i]",
+           "[a~=\"\" s]",
+           "[a~=\" \"]",
+           "[a~=\"x y\"]",
+           "[*|a~=\"\"]",
+           "[ns|a~=\"\"]",
+           "[ns|a~=\" \"]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), testing::IsEmpty());
+  }
+
+  // Negating never-matching empty substring/prefix/suffix selectors matches every element.
+  for (const std::string_view selector : {
+           ":not([a*=\"\"])",
+           ":not([a^=\"\"])",
+           ":not([a$=\"\"])",
+           ":not([*|a*=\"\" i])",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(matchingLabels(selector), ElementsAre("nonEmpty", "emptyVal", "spaced", "absent"));
+  }
+
+  // Positive controls: presence and exact empty-string matchers continue to match as specified.
+  EXPECT_THAT(matchingLabels("[a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[*|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+  EXPECT_THAT(matchingLabels("[ns|a]"), ElementsAre("nonEmpty", "emptyVal", "spaced"));
+
+  EXPECT_THAT(matchingLabels("[a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[a=\"\" i]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[a=\"\" s]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[*|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[ns|a=\"\"]"), ElementsAre("emptyVal"));
+  EXPECT_THAT(matchingLabels("[ns|a=\"\" i]"), ElementsAre("emptyVal"));
+
+  EXPECT_THAT(matchingLabels("[a=\"x\"]"), ElementsAre("nonEmpty"));
+  EXPECT_THAT(matchingLabels("[a=\"X\" i]"), ElementsAre("nonEmpty"));
+  EXPECT_THAT(matchingLabels("[a*=\"x\"]"), ElementsAre("nonEmpty", "spaced"));
+  EXPECT_THAT(matchingLabels("[a^=\"x\"]"), ElementsAre("nonEmpty", "spaced"));
+  EXPECT_THAT(matchingLabels("[a$=\"x\"]"), ElementsAre("nonEmpty"));
 }
 
 TEST_F(SelectorTests, PseudoClassSelectorSimple) {
@@ -1211,6 +1318,62 @@ TEST_F(SelectorTests, CaseSensitiveSubstringMatchHandlesRepetitiveText) {
   EXPECT_FALSE(budget.rejected());
 }
 
+TEST_F(SelectorTests, SubstringAttributeSelectorBuildsPrefixTableOnceAcrossElements) {
+  constexpr std::size_t kElementCount = 200;
+  std::vector<FakeElement> elements;
+  elements.reserve(kElementCount);
+  for (std::size_t i = 0; i < kElementCount; ++i) {
+    FakeElement rect("rect");
+    std::string value;
+    if (i % 4 == 1) {
+      value = "aabaabaac_" + std::to_string(i);
+    } else if (i % 4 == 3) {
+      value = "AaBaAbAaC_" + std::to_string(i);
+    } else {
+      value = "aabaabaab_" + std::to_string(i);
+    }
+    rect.setAttribute(XMLQualifiedName("data-tag"), RcString(value));
+    rect.setAttribute(XMLQualifiedName("ns", "tag"), RcString(value));
+    elements.push_back(std::move(rect));
+  }
+
+  struct Case {
+    std::string_view selector;
+    std::size_t expectedMatches;
+    std::size_t expectedTotalTableBuilds;
+  };
+
+  const std::array<Case, 6> cases = {{
+      {"[data-tag*='aabaac']", 50, 1},
+      {"[data-tag*='AABAAC' i]", 100, 1},
+      {"[*|tag*='AABAAC' i]", 100, 1},
+      {"[data-tag^='aabaab']", 150, 0},
+      {"[data-tag='aabaabaac_1']", 1, 0},
+      {"[data-tag*='']", 0, 0},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.selector);
+    const std::size_t before = css::details::SubstringPrefixTableBuildsForTesting();
+    auto parsed = SelectorParser::Parse(testCase.selector);
+    ASSERT_THAT(parsed, NoParseError());
+    const std::size_t afterParse = css::details::SubstringPrefixTableBuildsForTesting();
+
+    const Selector selectorCopy = parsed.result();
+    std::size_t matchedCount = 0;
+    for (const FakeElement& element : elements) {
+      if (selectorCopy.matches(element).matched) {
+        ++matchedCount;
+      }
+    }
+    const std::size_t afterMatches = css::details::SubstringPrefixTableBuildsForTesting();
+
+    EXPECT_EQ(matchedCount, testCase.expectedMatches);
+    EXPECT_EQ(afterMatches - before, testCase.expectedTotalTableBuilds);
+    EXPECT_EQ(afterMatches - afterParse, 0u);
+  }
+}
+
 /// Character folds performed by one failed search of `a...a` for `a...ab`, the input that makes a
 /// restarting search compare the whole needle at every offset.
 std::size_t SubstringSearchFolds(std::size_t valueBytes, std::size_t needleBytes) {
@@ -1233,6 +1396,13 @@ TEST(AttributeSubstringSearch, WorkIsLinearInValueAndNeedleLength) {
 }
 
 TEST(AttributeSubstringSearch, FindsNeedlesAtEveryPosition) {
+  static_assert(std::is_nothrow_copy_constructible_v<AttributeSelector>);
+  static_assert(std::is_nothrow_copy_assignable_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_constructible_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_assignable_v<AttributeSelector>);
+  static_assert(std::is_nothrow_move_constructible_v<AttributeSelector::Matcher>);
+  static_assert(std::is_nothrow_move_assignable_v<AttributeSelector::Matcher>);
+
   const auto identity = [](char ch) { return ch; };
   const auto lower = [](char ch) {
     return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
@@ -1245,6 +1415,47 @@ TEST(AttributeSubstringSearch, FindsNeedlesAtEveryPosition) {
   EXPECT_FALSE(css::details::ContainsLinear("ab", "abc", identity));
   EXPECT_FALSE(css::details::ContainsLinear("abcabd", "ABD", identity));
   EXPECT_TRUE(css::details::ContainsLinear("abcabd", "ABD", lower));
+
+  const std::vector<std::size_t> lps = css::details::BuildSubstringPrefixTable("aabaac", identity);
+  const std::size_t beforePrebuilt = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_TRUE(css::details::ContainsLinear("abc", "", std::span<const std::size_t>{}, identity));
+  EXPECT_TRUE(css::details::ContainsLinear("aabaabaac", "aabaac", lps, identity));
+  EXPECT_FALSE(css::details::ContainsLinear("aabaabaab", "aabaac", lps, identity));
+  EXPECT_EQ(css::details::SubstringPrefixTableBuildsForTesting(), beforePrebuilt);
+}
+
+TEST_F(SelectorTests, SubstringAttributeSelectorMutatedMatcherFallsBackUntilReprepared) {
+  auto parsed = SelectorParser::Parse("[data-tag*='aabaac']");
+  ASSERT_THAT(parsed, NoParseError());
+
+  auto& entry = parsed.result().entries.front().entries.front().compoundSelector.entries.front();
+  auto* attribute = std::get_if<AttributeSelector>(&entry);
+  ASSERT_THAT(attribute, testing::NotNull());
+  ASSERT_THAT(attribute->matcher, testing::Optional(testing::_));
+
+  FakeElement oldTarget("rect");
+  oldTarget.setAttribute("data-tag", "xxaabaacyy");
+  FakeElement newTarget("rect");
+  newTarget.setAttribute("data-tag", "xxxyzzxyyy");
+  FakeElement upperTarget("rect");
+  upperTarget.setAttribute("data-tag", "XXXYZZXYYY");
+
+  // Mutating `value` directly without calling `prepare()` must not read the stale prefix table.
+  attribute->matcher->value = "xyzzxy";
+  EXPECT_THAT(parsed.result().matches(oldTarget).matched, testing::IsFalse());
+  EXPECT_THAT(parsed.result().matches(newTarget).matched, testing::IsTrue());
+  EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsFalse());
+
+  // Re-preparing updates the cached table so subsequent matches do not rebuild it.
+  attribute->matcher->prepare();
+  const std::size_t afterReprepare = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_THAT(parsed.result().matches(newTarget).matched, testing::IsTrue());
+  EXPECT_THAT(parsed.result().matches(oldTarget).matched, testing::IsFalse());
+  EXPECT_EQ(css::details::SubstringPrefixTableBuildsForTesting(), afterReprepare);
+
+  // Toggling `caseInsensitive` directly without calling `prepare()` also falls back safely.
+  attribute->matcher->caseInsensitive = true;
+  EXPECT_THAT(parsed.result().matches(upperTarget).matched, testing::IsTrue());
 }
 
 }  // namespace donner::css::parser

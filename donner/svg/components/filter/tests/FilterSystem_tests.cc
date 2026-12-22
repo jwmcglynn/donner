@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1521,6 +1522,77 @@ TEST_F(FilterSystemTest, UnspecifiedIn2IsThePreviousResult) {
     ASSERT_THAT(node.inputs, SizeIs(2));
     EXPECT_TRUE(std::holds_alternative<FilterStandardInput>(node.inputs[0].value));
     EXPECT_TRUE(std::holds_alternative<FilterInput::Previous>(node.inputs[1].value));
+  }
+}
+
+namespace {
+
+struct FilterBudgetProbeRatios {
+  double structuralProbesPerFilter = 0;
+  double sharedImageProbesPerFilter = 0;
+};
+
+std::ostream& operator<<(std::ostream& os, const FilterBudgetProbeRatios& ratios) {
+  return os << "{structuralProbesPerFilter=" << ratios.structuralProbesPerFilter
+            << ", sharedImageProbesPerFilter=" << ratios.sharedImageProbesPerFilter << "}";
+}
+
+}  // namespace
+
+TEST_F(FilterSystemTest, PerFilterBudgetLookupsDoNotGrowWithTheDocument) {
+  constexpr double kMaximumProbesPerFilter = 8.0;
+  for (const int filterCount : {500, 2000}) {
+    SCOPED_TRACE(testing::Message() << filterCount << " filters");
+    std::string source = "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs>";
+    for (int i = 0; i < filterCount; ++i) {
+      source += "<filter id=\"f" + std::to_string(i) + "\"><feFlood flood-color=\"red\"/></filter>";
+    }
+    source += "</defs></svg>";
+
+    auto document = ParseAndComputeFilters(source);
+    auto& registry = document.registry();
+    const auto& budget = registry.ctx().get<ComputedFilterResourceBudget>();
+    EXPECT_THAT(budget.rejected(), testing::IsFalse());
+
+    std::vector<Entity> filterEntities;
+    filterEntities.reserve(static_cast<std::size_t>(filterCount));
+    for (const Entity entity : registry.view<ComputedFilterComponent>()) {
+      filterEntities.push_back(entity);
+    }
+    ASSERT_THAT(filterEntities, SizeIs(static_cast<std::size_t>(filterCount)));
+    for (const Entity entity : filterEntities) {
+      registry.remove<ComputedFilterComponent>(entity);
+    }
+    EXPECT_EQ(budget.retainedBytes(), 0u);
+
+    ComputedFilterResourceBudget imageBudget;
+    Registry imageRegistry;
+    const std::vector<std::uint8_t> pixels{0xff, 0, 0, 0xff};
+    std::vector<std::shared_ptr<const std::vector<std::uint8_t>>> retainedImages;
+    retainedImages.reserve(static_cast<std::size_t>(filterCount));
+    for (int i = 0; i < filterCount; ++i) {
+      const Entity sourceEntity = imageRegistry.create();
+      retainedImages.push_back(imageBudget.shareImage(sourceEntity, 1, pixels));
+      ASSERT_TRUE(imageBudget.reserve(sourceEntity, 64));
+    }
+
+    const FilterBudgetProbeRatios ratios{
+        .structuralProbesPerFilter =
+            static_cast<double>(budget.lookupProbesForTesting()) / static_cast<double>(filterCount),
+        .sharedImageProbesPerFilter = static_cast<double>(imageBudget.lookupProbesForTesting()) /
+                                      static_cast<double>(filterCount),
+    };
+    const std::string prefix = "filters_" + std::to_string(filterCount) + "_";
+    RecordProperty(prefix + "structuralProbesPerFilter",
+                   std::to_string(ratios.structuralProbesPerFilter));
+    RecordProperty(prefix + "sharedImageProbesPerFilter",
+                   std::to_string(ratios.sharedImageProbesPerFilter));
+    EXPECT_THAT(ratios, AllOf(testing::Field("structuralProbesPerFilter",
+                                             &FilterBudgetProbeRatios::structuralProbesPerFilter,
+                                             testing::Le(kMaximumProbesPerFilter)),
+                              testing::Field("sharedImageProbesPerFilter",
+                                             &FilterBudgetProbeRatios::sharedImageProbesPerFilter,
+                                             testing::Le(kMaximumProbesPerFilter))));
   }
 }
 

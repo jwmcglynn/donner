@@ -14,6 +14,8 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/XMLSourceStore.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGElement.h"
@@ -1253,6 +1255,87 @@ TEST(SVGParser, PerElementTableLookupsDoNotGrowWithTheDocument) {
                       testing::Field("namespaceScopesPerElement",
                                      &ParseLookupProbes::namespaceScopesPerElement,
                                      testing::Le(kMaximumProbesPerElement))));
+  }
+}
+
+namespace {
+
+/// Per-removed-text-node maintenance work during SVG parsing of `<text>` children containing
+/// character data.
+struct ProjectedTextRemovalWork {
+  double namespaceScopeMaintenancePerNode = 0;  //!< XMLNamespaceContext invalidation/destroy work.
+  double anchorRetirementWorkPerNode = 0;       //!< XMLSourceStore::invalidateAnchor work.
+};
+
+std::ostream& operator<<(std::ostream& os, const ProjectedTextRemovalWork& work) {
+  return os << "{namespaceScopeMaintenancePerNode=" << work.namespaceScopeMaintenancePerNode
+            << ", anchorRetirementWorkPerNode=" << work.anchorRetirementWorkPerNode << "}";
+}
+
+ProjectedTextRemovalWork CountProjectedTextRemovalWork(std::string_view childTagName,
+                                                       int childCount) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg"><text>)";
+  source.reserve(source.size() +
+                 static_cast<std::size_t>(childCount) * (childTagName.size() * 2 + 6) + 16);
+  for (int i = 0; i < childCount; ++i) {
+    source += '<';
+    source += childTagName;
+    source += ">a</";
+    source += childTagName;
+    source += '>';
+  }
+  source += "</text></svg>";
+
+  ParseWarningSink warnings;
+  auto result = SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(result, NoParseError());
+  if (result.hasError()) {
+    return {};
+  }
+
+  const Registry& registry = result.result().registry();
+  const auto& sourceStore =
+      registry.ctx().get<xml::components::XMLDocumentContext>().sourceStoreHolder->store;
+  EXPECT_NE(sourceStore, nullptr);
+  if (sourceStore == nullptr) {
+    return {};
+  }
+
+  const double removedNodes = static_cast<double>(childCount);
+  return {
+      .namespaceScopeMaintenancePerNode =
+          static_cast<double>(registry.ctx()
+                                  .get<xml::components::XMLNamespaceContext>()
+                                  .scopeMaintenanceWorkForTesting()) /
+          removedNodes,
+      .anchorRetirementWorkPerNode =
+          static_cast<double>(sourceStore->anchorRetirementWorkForTesting()) / removedNodes,
+  };
+}
+
+}  // namespace
+
+// Removing each projected character-data child inside `<text>` must not scan the namespace-scope
+// cache or shift the tail of the source-anchor vector.
+TEST(SVGParser, ProjectedTextRemovalWorkDoesNotGrowWithTheDocument) {
+  constexpr double kMaximumWorkPerRemovedTextNode = 8;
+  for (const std::string_view childTagName : {std::string_view("tspan"), std::string_view("g")}) {
+    for (const int childCount : {500, 2000}) {
+      SCOPED_TRACE(testing::Message() << childCount << " <" << childTagName << "> children");
+      const ProjectedTextRemovalWork work = CountProjectedTextRemovalWork(childTagName, childCount);
+      const std::string prefix = std::string(childTagName) + "_" + std::to_string(childCount) + "_";
+      RecordProperty(prefix + "namespaceScopeMaintenancePerNode",
+                     std::to_string(work.namespaceScopeMaintenancePerNode));
+      RecordProperty(prefix + "anchorRetirementWorkPerNode",
+                     std::to_string(work.anchorRetirementWorkPerNode));
+      EXPECT_THAT(work,
+                  AllOf(testing::Field("namespaceScopeMaintenancePerNode",
+                                       &ProjectedTextRemovalWork::namespaceScopeMaintenancePerNode,
+                                       testing::Le(kMaximumWorkPerRemovedTextNode)),
+                        testing::Field("anchorRetirementWorkPerNode",
+                                       &ProjectedTextRemovalWork::anchorRetirementWorkPerNode,
+                                       testing::Le(kMaximumWorkPerRemovedTextNode))));
+    }
   }
 }
 

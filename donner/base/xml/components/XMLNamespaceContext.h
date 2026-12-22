@@ -16,7 +16,6 @@
 #include "donner/base/RcString.h"
 #include "donner/base/SmallVector.h"
 #include "donner/base/VectorMap.h"
-#include "donner/base/VectorSet.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -72,6 +71,7 @@ public:
     }
 
     declarations_[entity].insertOrAssign(prefix.value(), uri);
+    recordDeclarationMutationLookup(entity);
     invalidateScopes();
   }
 
@@ -88,10 +88,11 @@ public:
       return;
     }
 
-    if (auto* it = declarations_.find(entity); it != declarations_.end()) {
+    recordDeclarationMutationLookup(entity);
+    if (auto it = declarations_.find(entity); it != declarations_.end()) {
       it->second.erase(prefix.value());
       if (it->second.empty()) {
-        declarations_.eraseUnsorted(it);
+        declarations_.erase(it);
       }
     }
 
@@ -116,7 +117,7 @@ public:
       return resolveNamespaceUriUncached(registry, entity, prefix);
     }
 
-    const ScopeMap& scope = *resolveScope(registry, entity);
+    const ScopeMap& scope = resolveScope(registry, entity)->bindings;
 
     // Cache admission can fail while resolving this lookup. Falling back to a direct ancestor
     // walk preserves namespace semantics without retaining another amplified scope map.
@@ -157,6 +158,12 @@ public:
   /// lookup cost per element does not grow with the document.
   [[nodiscard]] std::uint64_t scopeCacheProbesForTesting() const { return scopeCacheProbes_; }
 
+  /// Scope-cache entries and binding records examined while invalidating or destroying entities,
+  /// so a test can check that tree removals and entity destruction do not scan the whole cache.
+  [[nodiscard]] std::uint64_t scopeMaintenanceWorkForTesting() const {
+    return scopeMaintenanceWork_;
+  }
+
   /// Number of unique prefix bindings retained by cached scope maps.
   [[nodiscard]] std::size_t cachedScopeBindingsForTesting() const { return cachedScopeBindings_; }
 
@@ -170,6 +177,12 @@ private:
 
   /// Every prefix in scope for an element: its own declarations layered over its ancestors'.
   using ScopeMap = DeclarationMap;
+
+  /// Shared scope bindings paired with the number of \ref scopeCache_ entries referencing them.
+  struct CachedScope {
+    ScopeMap bindings;
+    std::size_t activeCacheRefs = 0;
+  };
 
   /// Map the `xmlns` or `xmlns:prefix` attribute name to the prefix it declares, or
   /// `std::nullopt` if the name is not a namespace declaration.
@@ -185,9 +198,10 @@ private:
     return std::nullopt;
   }
 
-  /// The scope used by elements with no namespace declarations anywhere above them.
-  static const std::shared_ptr<const ScopeMap>& EmptyScope() {
-    static const std::shared_ptr<const ScopeMap> kEmpty = std::make_shared<const ScopeMap>();
+  /// The scope used by elements with no namespace declarations anywhere above them. Its empty
+  /// bindings map is never mutated or reference-counted, so sharing it statically is thread-safe.
+  static const std::shared_ptr<CachedScope>& EmptyScope() {
+    static const std::shared_ptr<CachedScope> kEmpty = std::make_shared<CachedScope>();
     return kEmpty;
   }
 
@@ -204,8 +218,8 @@ private:
         maximumNodes == std::numeric_limits<std::uint64_t>::max() ? maximumNodes : maximumNodes + 1;
     Entity current = entity;
     while (current != entt::null && remaining > 0) {
-      if (const auto* it = declarations_.find(current); it != declarations_.end()) {
-        if (const auto* match = it->second.find(prefix); match != it->second.end()) {
+      if (const auto* declarations = findDeclarations(current)) {
+        if (const auto* match = declarations->find(prefix); match != declarations->end()) {
           return match->second;
         }
       }
@@ -229,14 +243,14 @@ private:
    * @param registry Registry to use for the lookup.
    * @param entity Entity to resolve the scope for.
    */
-  const std::shared_ptr<const ScopeMap>& resolveScope(Registry& registry, Entity entity) const {
+  const std::shared_ptr<CachedScope>& resolveScope(Registry& registry, Entity entity) const {
     if (entity == entt::null || scopeCacheRejected_) {
       return EmptyScope();
     }
 
     // Walk up until we reach a cached scope or run out of ancestors.
     SmallVector<Entity, 8> pending;
-    const std::shared_ptr<const ScopeMap>* nearestCached = &EmptyScope();
+    const std::shared_ptr<CachedScope>* nearestCached = &EmptyScope();
 
     Entity current = entity;
     while (current != entt::null) {
@@ -258,14 +272,14 @@ private:
     }
 
     // Extend that scope back down towards `entity`, caching each level on the way.
-    std::shared_ptr<const ScopeMap> scope = *nearestCached;
+    std::shared_ptr<CachedScope> scope = *nearestCached;
     for (size_t i = pending.size(); i > 0; --i) {
       const Entity pendingEntity = pending[i - 1];
       scope = extendScope(registry, pendingEntity, std::move(scope));
       if (scopeCacheRejected_) {
         return EmptyScope();
       }
-      scopeCache_.insert_or_assign(pendingEntity, scope);
+      cacheEntityScope(pendingEntity, scope);
       ++scopeResolutionCount_;
     }
 
@@ -274,12 +288,87 @@ private:
   }
 
   /// The cached scope for \p entity, or null if none is cached.
-  const std::shared_ptr<const ScopeMap>* findCachedScope(Entity entity) const {
+  const std::shared_ptr<CachedScope>* findCachedScope(Entity entity) const {
     if (scopeCache_.bucket_count() != 0) {
       scopeCacheProbes_ += scopeCache_.bucket_size(scopeCache_.bucket(entity));
     }
     const auto it = scopeCache_.find(entity);
     return it != scopeCache_.end() ? &it->second : nullptr;
+  }
+
+  const DeclarationMap* findDeclarations(Entity entity) const {
+    if (declarations_.bucket_count() != 0) {
+      scopeCacheProbes_ += declarations_.bucket_size(declarations_.bucket(entity));
+    }
+    const auto it = declarations_.find(entity);
+    return it != declarations_.end() ? &it->second : nullptr;
+  }
+
+  void recordDeclarationMutationLookup(Entity entity) const {
+    if (declarations_.bucket_count() != 0) {
+      scopeMaintenanceWork_ +=
+          std::max<std::size_t>(1, declarations_.bucket_size(declarations_.bucket(entity)));
+    }
+  }
+
+  void acquireScopeRef(const std::shared_ptr<CachedScope>& scope) const {
+    if (scope && !scope->bindings.empty()) {
+      if (scope->activeCacheRefs == 0) {
+        cachedScopeBindings_ += scope->bindings.size();
+      }
+      ++scope->activeCacheRefs;
+    }
+  }
+
+  void releaseScopeRef(const std::shared_ptr<CachedScope>& scope) const {
+    if (scope && !scope->bindings.empty()) {
+      assert(scope->activeCacheRefs > 0);
+      --scope->activeCacheRefs;
+      if (scope->activeCacheRefs == 0) {
+        assert(cachedScopeBindings_ >= scope->bindings.size());
+        cachedScopeBindings_ -= scope->bindings.size();
+      }
+    }
+  }
+
+  void cacheEntityScope(Entity entity, std::shared_ptr<CachedScope> scope) const {
+    auto [it, inserted] = scopeCache_.try_emplace(entity, nullptr);
+    if (!inserted && it->second == scope) {
+      return;
+    }
+    if (!inserted) {
+      releaseScopeRef(it->second);
+    }
+    acquireScopeRef(scope);
+    it->second = std::move(scope);
+  }
+
+  bool eraseCachedScope(Entity entity) {
+    if (scopeCache_.empty()) {
+      return false;
+    }
+    if (scopeCache_.bucket_count() != 0) {
+      scopeMaintenanceWork_ +=
+          std::max<std::size_t>(1, scopeCache_.bucket_size(scopeCache_.bucket(entity)));
+    }
+    const auto it = scopeCache_.find(entity);
+    if (it == scopeCache_.end()) {
+      return false;
+    }
+    releaseScopeRef(it->second);
+    scopeCache_.erase(it);
+    return true;
+  }
+
+  void clearScopeCache() const {
+    for (auto& [entity, scope] : scopeCache_) {
+      (void)entity;
+      if (scope && !scope->bindings.empty()) {
+        scope->activeCacheRefs = 0;
+      }
+    }
+    scopeCache_.clear();
+    cachedScopeBindings_ = 0;
   }
 
   /**
@@ -292,39 +381,37 @@ private:
    * @param entity Entity whose declarations are applied.
    * @param parentScope Scope inherited from the entity's ancestors.
    */
-  std::shared_ptr<const ScopeMap> extendScope(Registry& registry, Entity entity,
-                                              std::shared_ptr<const ScopeMap> parentScope) const {
+  std::shared_ptr<CachedScope> extendScope(Registry& registry, Entity entity,
+                                           std::shared_ptr<CachedScope> parentScope) const {
     const auto* attributes = registry.try_get<donner::components::AttributesComponent>(entity);
     if (attributes == nullptr || !attributes->hasNamespaceOverrides()) {
       return parentScope;
     }
 
-    const auto* it = declarations_.find(entity);
-    if (it == declarations_.end() || it->second.empty()) {
+    const auto* declarations = findDeclarations(entity);
+    if (declarations == nullptr || declarations->empty()) {
       return parentScope;
     }
 
-    if (parentScope->size() > maximumCachedScopeBindings_ - cachedScopeBindings_ ||
-        it->second.size() >
-            maximumCachedScopeBindings_ - cachedScopeBindings_ - parentScope->size()) {
-      scopeCache_.clear();
-      cachedScopeBindings_ = 0;
+    const std::size_t parentSize = parentScope->bindings.size();
+    if (parentSize > maximumCachedScopeBindings_ - cachedScopeBindings_ ||
+        declarations->size() > maximumCachedScopeBindings_ - cachedScopeBindings_ - parentSize) {
+      clearScopeCache();
       scopeCacheRejected_ = true;
       return EmptyScope();
     }
 
-    auto extended = std::make_shared<ScopeMap>(*parentScope);
-    for (const auto& [prefix, uri] : it->second) {
-      extended->insertOrAssign(prefix, uri);
+    auto extended = std::make_shared<CachedScope>();
+    extended->bindings = parentScope->bindings;
+    for (const auto& [prefix, uri] : *declarations) {
+      extended->bindings.insertOrAssign(prefix, uri);
     }
 
-    if (extended->size() > maximumCachedScopeBindings_ - cachedScopeBindings_) {
-      scopeCache_.clear();
-      cachedScopeBindings_ = 0;
+    if (extended->bindings.size() > maximumCachedScopeBindings_ - cachedScopeBindings_) {
+      clearScopeCache();
       scopeCacheRejected_ = true;
       return EmptyScope();
     }
-    cachedScopeBindings_ += extended->size();
 
     return extended;
   }
@@ -332,8 +419,7 @@ private:
   /// Drop all cached scopes, after a declaration change that may apply anywhere below the
   /// declaring element.
   void invalidateScopes() {
-    scopeCache_.clear();
-    cachedScopeBindings_ = 0;
+    clearScopeCache();
     scopeCacheRejected_ = false;
   }
 
@@ -349,7 +435,7 @@ private:
     while (!stack.empty()) {
       const Entity current = stack.back();
       stack.pop_back();
-      scopeCache_.erase(current);
+      eraseCachedScope(current);
 
       if (const auto* tree = registry.try_get<donner::components::TreeComponent>(current)) {
         for (Entity child = tree->firstChild(); child != entt::null;) {
@@ -358,36 +444,22 @@ private:
         }
       }
     }
-    recomputeCachedScopeBindings();
-  }
-
-  void recomputeCachedScopeBindings() {
-    VectorSet<const ScopeMap*> seen;
-    std::size_t total = 0;
-    for (const auto& [entity, scope] : scopeCache_) {
-      (void)entity;
-      if (scope && seen.insert(scope.get())) {
-        total += scope->size();
-      }
-    }
-    cachedScopeBindings_ = total;
   }
 
   /// Called when an entity is destroyed.
   void onEntityDestroy(Registry& registry, Entity entity) {
-    const bool removedCachedScope = scopeCache_.erase(entity) != 0;
+    eraseCachedScope(entity);
 
     const auto& attributes = registry.get<donner::components::AttributesComponent>(entity);
     if (attributes.hasNamespaceOverrides()) {
+      recordDeclarationMutationLookup(entity);
       declarations_.erase(entity);
       invalidateScopes();
-    } else if (removedCachedScope) {
-      recomputeCachedScopeBindings();
     }
   }
 
   /// Namespace declarations made by each element that has any.
-  VectorMap<Entity, DeclarationMap> declarations_;
+  std::unordered_map<Entity, DeclarationMap> declarations_;
 
   /**
    * Resolved scopes, rebuilt on demand after any declaration or tree-structure change.
@@ -401,7 +473,7 @@ private:
    * different key and can never hit a stale entry. It holds one entry per element, so lookups
    * must not scan it.
    */
-  mutable std::unordered_map<Entity, std::shared_ptr<const ScopeMap>> scopeCache_;
+  mutable std::unordered_map<Entity, std::shared_ptr<CachedScope>> scopeCache_;
 
   std::size_t maximumCachedScopeBindings_ = kMaximumCachedScopeBindings;
   mutable std::size_t cachedScopeBindings_ = 0;
@@ -412,6 +484,9 @@ private:
 
   /// Counts cached-scope entries examined by \ref findCachedScope.
   mutable std::uint64_t scopeCacheProbes_ = 0;
+
+  /// Counts scope-cache entries and binding records examined during scope invalidation/destruction.
+  mutable std::uint64_t scopeMaintenanceWork_ = 0;
 };
 
 }  // namespace donner::xml::components

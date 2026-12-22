@@ -3203,9 +3203,9 @@ selectors_cascade	feat:selectors-4/attr-presence	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-equals	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-includes	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-dash-match	conformant	-	-	yes
-selectors_cascade	feat:selectors-4/attr-prefix-match	partial	low	S	yes
-selectors_cascade	feat:selectors-4/attr-suffix-match	partial	low	S	yes
-selectors_cascade	feat:selectors-4/attr-substring-match	partial	low	S	yes
+selectors_cascade	feat:selectors-4/attr-prefix-match	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/attr-suffix-match	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/attr-substring-match	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-flag-i	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-flag-s	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/attr-value-ident-or-string	conformant	-	-	yes

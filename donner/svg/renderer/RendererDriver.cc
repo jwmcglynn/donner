@@ -1212,18 +1212,21 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
       target.try_get<components::ComputedLocalTransformComponent>();
-  Transform2d patternTransform;
+  Transform2d contextFromPattern;
   if (maybeTransformComponent) {
     const Vector2d origin = maybeTransformComponent->transformOrigin;
     // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
-    // `Translate(-origin)·M·Translate(origin)` (left-first `operator*`). The reversed order
+    // `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
     // offsets the pattern tile away from its `transform-origin` pivot (#621).
     const FontMetrics patternFontMetrics =
         components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
-    patternTransform =
-        Transform2d::Translate(-origin) *
-        maybeTransformComponent->rawCssTransform.compute(viewBox, patternFontMetrics) *
-        Transform2d::Translate(origin);
+    const std::optional<Transform2d> maybeParentFromEntity =
+        maybeTransformComponent->rawCssTransform.tryCompute(viewBox, patternFontMetrics);
+    if (!maybeParentFromEntity.has_value()) {
+      return std::nullopt;
+    }
+    contextFromPattern =
+        Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   }
 
   // Context paints are positioned in the context element's user space, then remapped into the
@@ -1231,7 +1234,11 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Transform2d entityFromContextTransform =
       ref.contextRemap ? ref.contextRemap->entityFromContextTransform : Transform2d();
   const Transform2d targetFromPattern =
-      Transform2d::Translate(rect.topLeft) * patternTransform * entityFromContextTransform;
+      Transform2d::Translate(rect.topLeft) * contextFromPattern * entityFromContextTransform;
+  if (!std::all_of(std::begin(targetFromPattern.data), std::end(targetFromPattern.data),
+                   [](double value) { return std::isfinite(value); })) {
+    return std::nullopt;
+  }
 
   return PatternPlacement{rect.toOrigin(), patternContentFromPatternTile, targetFromPattern};
 }
@@ -1437,6 +1444,128 @@ bool UseHostSpaceStroke(const components::RenderingInstanceComponent& instance,
  */
 css::RGBA ResolvedCurrentColor(const PropertyRegistry& properties) {
   return properties.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
+}
+
+/// The canvas background painted into the root element group: its color and its rectangle in
+/// canvas coordinates.
+struct RootCanvasBackground {
+  css::RGBA color;
+  Box2d canvasRect;
+};
+
+/// CSS Backgrounds 3 section 2.11.1 propagates the root background to the canvas. Compositing 1
+/// section 8.3 paints it into the root element group, so it is drawn as the root's first paint,
+/// inside the root's opacity, mask, clip-path and filter layers (except a default-region filter
+/// reference; see RootBackgroundIsBelowFilter), in canvas coordinates rather than the root's
+/// viewBox user space. A range beginning at a descendant (a layer, mask or thumbnail)
+/// retains its transparent backdrop and has no value here.
+std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& registry,
+                                                                Entity first = entt::null) {
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (first != entt::null && first != root) {
+    return std::nullopt;
+  }
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(root);
+  if (!style || !style->properties()) {
+    return std::nullopt;
+  }
+  const auto& properties = *style->properties();
+  // A root with `display: none` has no rendering instance and never reaches here; the check is
+  // kept so the function stays correct on its own.
+  if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
+    return std::nullopt;
+  }
+  const auto color =
+      properties.backgroundColor.get().value().resolve(ResolvedCurrentColor(properties), 1.0f);
+  if (color.a == 0) {
+    return std::nullopt;
+  }
+  const Vector2i size = components::LayoutSystem().calculateCanvasScaledDocumentSize(
+      registry, components::LayoutSystem::InvalidSizeBehavior::ReturnDefault,
+      /*allowMutation=*/false);
+  if (size.x <= 0 || size.y <= 0) {
+    return std::nullopt;
+  }
+  return RootCanvasBackground{color, Box2d::FromXYWH(0, 0, size.x, size.y)};
+}
+
+/// Whether the canvas background is painted below the root's filter rather than inside it. That
+/// holds only for a single `filter: url()` reference whose filter region keeps the default
+/// objectBoundingBox units and extent. Compositing 1 section 8.3 puts the background inside the
+/// root group, but such a region is a fraction of the root's object bounding box, and CSS Masking's
+/// mapping for an element with a layout box could instead read that box as the viewport. With the
+/// spec ambiguous there, Donner follows Chromium, which (like Firefox and WebKit, as measured)
+/// leaves the background unfiltered. The background stays inside the root's opacity, clip-path and
+/// mask either way, as the spec describes; no measured browser applies root opacity to it. The
+/// region counts as default when its computed values equal the defaults, so `x="-10%"` qualifies
+/// while the equivalent `x="-0.1"` keeps the spec model.
+bool RootBackgroundIsBelowFilter(Registry& registry,
+                                 const components::RenderingInstanceComponent& instance) {
+  const auto* reference = instance.resolvedFilter.has_value()
+                              ? std::get_if<ResolvedReference>(&*instance.resolvedFilter)
+                              : nullptr;
+  const auto* filter =
+      reference ? registry.try_get<components::ComputedFilterComponent>(*reference) : nullptr;
+  if (!filter) {
+    return false;
+  }
+  const components::ComputedFilterComponent defaults;
+  return filter->filterUnits == FilterUnits::ObjectBoundingBox && filter->x == defaults.x &&
+         filter->y == defaults.y && filter->width == defaults.width &&
+         filter->height == defaults.height;
+}
+
+/// Sets a flag for the guard's lifetime and then restores its previous value, so nested scopes and
+/// early returns leave it as they found it.
+class ScopedFlag {
+public:
+  explicit ScopedFlag(bool& flag) : flag_(flag), saved_(std::exchange(flag, true)) {}
+  ~ScopedFlag() { flag_ = saved_; }
+  ScopedFlag(const ScopedFlag&) = delete;
+  ScopedFlag& operator=(const ScopedFlag&) = delete;
+
+private:
+  bool& flag_;
+  bool saved_;
+};
+
+/// Paints the canvas background when @p first is the root. Returns the root entity when it painted,
+/// else null.
+Entity PaintRootBackground(RendererInterface& renderer, Registry& registry,
+                           const Transform2d& surfaceFromCanvas, Entity first = entt::null) {
+  const std::optional<RootCanvasBackground> background =
+      ResolveRootCanvasBackground(registry, first);
+  if (!background.has_value()) {
+    return entt::null;
+  }
+  PaintParams paint;
+  paint.fill = PaintServer::Solid(css::Color(background->color));
+  paint.viewBox = background->canvasRect;
+  renderer.setTransform(surfaceFromCanvas);
+  renderer.setPaint(paint);
+  renderer.drawRect(paint.viewBox, {});
+  return registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+}
+
+/// Extends the scanned bounds of a range by the canvas background that the root paints when the
+/// range begins at the root. The root's effects can only shrink that area, so the union stays a
+/// superset. Unknown bounds stay unknown.
+std::optional<Box2d> WithRootBackgroundBounds(Registry& registry, Entity firstEntity,
+                                              const Transform2d& surfaceFromCanvas,
+                                              const std::optional<Box2d>& scanned, bool unknown) {
+  if (unknown) {
+    return scanned;
+  }
+  const std::optional<RootCanvasBackground> background =
+      ResolveRootCanvasBackground(registry, firstEntity);
+  if (!background.has_value()) {
+    return scanned;
+  }
+  Box2d bounds = surfaceFromCanvas.transformBox(background->canvasRect);
+  if (scanned.has_value()) {
+    bounds.addBox(*scanned);
+  }
+  return bounds;
 }
 
 PaintParams toPaintParams(Registry& registry,
@@ -3344,6 +3473,9 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
   if (mainEntities.empty()) {
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
+    // No rendered entities means the root itself is not rendered (`display: none`, a false
+    // conditional processing attribute, or a zero width or height, which Donner does not render),
+    // so there is no canvas background to paint.
     renderer_.endFrame();
     fontRenderScope.finish();
   } else {
@@ -3510,6 +3642,7 @@ void RendererDriver::drawDocumentIntoCurrentFrame(SVGDocument& document,
 
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
+  // A root that is not rendered has no box and no canvas background; see drawInterruptibly.
   if (mainEntities.empty()) {
     return;
   }
@@ -3914,8 +4047,12 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
 
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/true);
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/false);
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
@@ -4300,8 +4437,9 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
   if (options.outUnknown != nullptr) {
     *options.outUnknown = scanned.unknown;
   }
-  std::optional<Box2d> bounds =
-      FinalizeRangeBounds(scanned.bounds, canvasSize, options.clipToCanvas);
+  const std::optional<Box2d> accumulated = WithRootBackgroundBounds(
+      registry, firstEntity, surfaceFromCanvas, scanned.bounds, scanned.unknown);
+  std::optional<Box2d> bounds = FinalizeRangeBounds(accumulated, canvasSize, options.clipToCanvas);
   forgetAllEffectBounds();
   textFrameCache_->hostFonts.clear();
   return bounds;
@@ -4988,8 +5126,12 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
     renderer_.setPaint(paint);
 
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/true);
     pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
                                  static_cast<std::uint32_t>(maskDepth));
+    paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
+                             /*belowFilter=*/false);
 
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
@@ -5178,6 +5320,32 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 
     popEndedSubtrees(localDeferred, entity);
   }
+}
+
+void RendererDriver::paintRootGroupBackground(
+    Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
+    const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
+  // A root hidden by an unusable filter renders nothing, so its group holds no background. An
+  // OpenType SVG glyph document has no canvas and paints none; an SVG drawn through `<image>` or an
+  // external `<use>` does not paint it yet (#3189). Each traversal calls this once below the filter
+  // layers and once inside them; only the call matching RootBackgroundIsBelowFilter paints.
+  if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
+      filterHidesElement || drawingWithoutCanvas_ ||
+      belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
+      PaintRootBackground(renderer_, registry, surfaceFromCanvasTransform_, entity) == entt::null) {
+    return;
+  }
+  renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
+  renderer_.setPaint(paint);
+}
+
+std::optional<Box2d> RendererDriver::CanvasBackgroundRect(Registry& registry, Entity firstEntity) {
+  const std::optional<RootCanvasBackground> background =
+      ResolveRootCanvasBackground(registry, firstEntity);
+  if (!background.has_value()) {
+    return std::nullopt;
+  }
+  return background->canvasRect;
 }
 
 int RendererDriver::LastDrawOrderOfDrawnContent(
@@ -6774,6 +6942,7 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
   surfaceFromCanvasTransform_ = baseTransform;
 
   // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
+  const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
@@ -6831,6 +7000,7 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
   // The render tree holds only the instance, so a full traversal applies every layer and viewport
   // clip a same-document instance gets. The target's viewport clip is in the <use> element's space.
   renderer_.setTransform(parentAbsoluteTransform);
+  const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(subDocument, targetEntity, hostRegistry, hostEntity);

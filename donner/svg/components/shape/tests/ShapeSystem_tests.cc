@@ -14,11 +14,15 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shape/BoundsGeometry.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -804,6 +808,228 @@ TEST_F(ShapeSystemTest, GetShapeBoundsGroupChildren) {
   EXPECT_NEAR(bounds->bottomRight.y, 70.0, 1.0);
 }
 
+TEST_F(ShapeSystemTest, ContainerBoundsExcludeNonrenderableChildren) {
+  struct NonrenderableChildCase {
+    std::string_view name;
+    std::string_view markup;
+  };
+  constexpr std::array<NonrenderableChildCase, 9> kCases = {{
+      {"defs", R"(<defs><rect x="0" y="0" width="200" height="200"/></defs>)"},
+      {"defs_mask",
+       R"(<defs><mask id="m"><rect x="0" y="0" width="200" height="200"/></mask></defs>)"},
+      {"direct_mask", R"(<mask id="m"><rect x="0" y="0" width="200" height="200"/></mask>)"},
+      {"defs_clipPath",
+       R"(<defs><clipPath id="c"><rect x="0" y="0" width="200" height="200"/></clipPath></defs>)"},
+      {"direct_clipPath",
+       R"(<clipPath id="c"><rect x="0" y="0" width="200" height="200"/></clipPath>)"},
+      {"defs_pattern",
+       R"(<defs><pattern id="p" width="10" height="10"><rect x="0" y="0" width="200" height="200"/></pattern></defs>)"},
+      {"direct_pattern",
+       R"(<pattern id="p" width="10" height="10"><rect x="0" y="0" width="200" height="200"/></pattern>)"},
+      {"direct_marker",
+       R"(<marker id="mk" markerWidth="10" markerHeight="10"><rect x="0" y="0" width="200" height="200"/></marker>)"},
+      {"unknown_element",
+       R"(<customWidget><rect x="0" y="0" width="200" height="200"/></customWidget>)"},
+  }};
+
+  for (const auto& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+
+    {
+      const std::string groupSvg =
+          std::string(
+              R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><g id="grp">)") +
+          std::string(testCase.markup) +
+          R"(<rect x="16" y="16" width="16" height="16" stroke="black" stroke-width="4"/></g></svg>)";
+      auto document = ParseAndComputeShapes(groupSvg);
+      auto group = document.querySelector("#grp");
+      ASSERT_THAT(group, testing::Optional(testing::_));
+
+      EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+                  testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+      EXPECT_THAT(shapeSystem.getStrokeBounds(group->entityHandle()),
+                  testing::Optional(BoxEq(Vector2d(14, 14), Vector2d(34, 34))));
+
+      std::vector<BoundsGeometryPiece> pieces;
+      BoundsGeometryPaths paths;
+      StyleResourceBudget budget;
+      EXPECT_THAT(shapeSystem.collectShapeGeometry(
+                      group->entityHandle(), Transform2d(),
+                      BoundsGeometryCollector{.pieces = pieces, .paths = paths, .budget = budget}),
+                  testing::Eq(true));
+      EXPECT_THAT(BoundGeometryPieces(pieces, Transform2d()),
+                  testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+    }
+
+    {
+      const std::string rootSvg =
+          std::string(
+              R"(<svg id="root" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">)") +
+          std::string(testCase.markup) +
+          R"(<rect x="16" y="16" width="16" height="16" stroke="black" stroke-width="4"/></svg>)";
+      auto document = ParseAndComputeShapes(rootSvg);
+      const SVGSVGElement root = document.svgElement();
+
+      EXPECT_THAT(shapeSystem.getShapeBounds(root.entityHandle()),
+                  testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+      EXPECT_THAT(shapeSystem.getStrokeBounds(root.entityHandle()),
+                  testing::Optional(BoxEq(Vector2d(14, 14), Vector2d(34, 34))));
+
+      std::vector<BoundsGeometryPiece> pieces;
+      BoundsGeometryPaths paths;
+      StyleResourceBudget budget;
+      EXPECT_THAT(shapeSystem.collectShapeGeometry(
+                      root.entityHandle(), Transform2d(),
+                      BoundsGeometryCollector{.pieces = pieces, .paths = paths, .budget = budget}),
+                  testing::Eq(true));
+      EXPECT_THAT(BoundGeometryPieces(pieces, Transform2d()),
+                  testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+    }
+  }
+}
+
+TEST_F(ShapeSystemTest, ContainerWithOnlyNonrenderableChildrenHasEmptyBounds) {
+  auto document = ParseAndComputeShapes(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="grp">
+        <defs><rect x="0" y="0" width="200" height="200"/></defs>
+        <mask id="m"><rect x="0" y="0" width="200" height="200"/></mask>
+        <clipPath id="c"><rect x="0" y="0" width="200" height="200"/></clipPath>
+        <pattern id="p" width="10" height="10"><rect x="0" y="0" width="200" height="200"/></pattern>
+        <marker id="mk" markerWidth="10" markerHeight="10"><rect x="0" y="0" width="200" height="200"/></marker>
+        <symbol id="s"><rect x="0" y="0" width="200" height="200"/></symbol>
+        <linearGradient id="lg"><rect x="0" y="0" width="200" height="200"/></linearGradient>
+        <title id="ttl"><rect x="0" y="0" width="200" height="200"/></title>
+        <customWidget id="unk"><rect x="0" y="0" width="200" height="200"/></customWidget>
+      </g>
+    </svg>
+  )");
+
+  auto group = document.querySelector("#grp");
+  auto defs = document.querySelector("defs");
+  auto mask = document.querySelector("#m");
+  auto clip = document.querySelector("#c");
+  auto pattern = document.querySelector("#p");
+  auto marker = document.querySelector("#mk");
+  auto symbol = document.querySelector("#s");
+  auto gradient = document.querySelector("#lg");
+  auto title = document.querySelector("#ttl");
+  auto unknown = document.querySelector("#unk");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+  ASSERT_THAT(defs, testing::Optional(testing::_));
+  ASSERT_THAT(mask, testing::Optional(testing::_));
+  ASSERT_THAT(clip, testing::Optional(testing::_));
+  ASSERT_THAT(pattern, testing::Optional(testing::_));
+  ASSERT_THAT(marker, testing::Optional(testing::_));
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  ASSERT_THAT(gradient, testing::Optional(testing::_));
+  ASSERT_THAT(title, testing::Optional(testing::_));
+  ASSERT_THAT(unknown, testing::Optional(testing::_));
+
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()), testing::Eq(std::nullopt));
+  // Per SVG 2 section 7.12, container elements not in the rendering tree still bound their own
+  // rendered children when queried directly (for example CSS basic-shape `clip-path` reference
+  // boxes on `<clipPath>`), while contributing nothing to any ancestor container.
+  EXPECT_THAT(shapeSystem.getShapeBounds(defs->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(0, 0), Vector2d(200, 200))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(mask->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(0, 0), Vector2d(200, 200))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(clip->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(0, 0), Vector2d(200, 200))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(pattern->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(0, 0), Vector2d(200, 200))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(marker->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(0, 0), Vector2d(200, 200))));
+  // Light-tree `<symbol>` carries `display: none !important` from the UA stylesheet.
+  EXPECT_THAT(shapeSystem.getShapeBounds(symbol->entityHandle()), testing::Eq(std::nullopt));
+  // Non-container non-renderables have no bounding box even when queried directly.
+  EXPECT_THAT(shapeSystem.getShapeBounds(gradient->entityHandle()), testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeBounds(title->entityHandle()), testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeBounds(unknown->entityHandle()), testing::Eq(std::nullopt));
+
+  std::vector<BoundsGeometryPiece> pieces;
+  BoundsGeometryPaths paths;
+  StyleResourceBudget budget;
+  EXPECT_THAT(shapeSystem.collectShapeGeometry(
+                  group->entityHandle(), Transform2d(),
+                  BoundsGeometryCollector{.pieces = pieces, .paths = paths, .budget = budget}),
+              testing::Eq(true));
+  EXPECT_THAT(pieces, testing::IsEmpty());
+}
+
+TEST_F(ShapeSystemTest, SymbolExcludedDirectlyButIncludedAtUseShadowInstanceRoot) {
+  auto document = ParseSVG(R"(
+    <svg id="root" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <symbol id="sym">
+        <defs id="symDefs"><path id="symDefsPath" d="M0 0 H200 V200 H0 Z"/></defs>
+        <mask id="symMask"><path id="symMaskPath" d="M0 0 H200 V200 H0 Z"/></mask>
+        <path id="symPath" d="M16 16 H32 V32 H16 Z"/>
+      </symbol>
+      <g id="grp">
+        <symbol id="inlineSym">
+          <path d="M0 0 H200 V200 H0 Z"/>
+        </symbol>
+        <use id="useSym" href="#sym"/>
+      </g>
+    </svg>
+  )");
+
+  Registry& registry = document.registry();
+  // Even without the built-in UA `symbol { display: none !important }` rule, uninstantiated
+  // `<symbol>` subtrees remain shadow-only and do not contribute to container bounds.
+  for (const Entity sheetEntity : registry.view<StylesheetComponent>()) {
+    if (registry.get<StylesheetComponent>(sheetEntity).isUserAgentStylesheet) {
+      registry.remove<StylesheetComponent>(sheetEntity);
+    }
+  }
+
+  auto symbol = document.querySelector("#sym");
+  auto symDefs = document.querySelector("#symDefs");
+  auto symDefsPath = document.querySelector("#symDefsPath");
+  auto symMask = document.querySelector("#symMask");
+  auto symMaskPath = document.querySelector("#symMaskPath");
+  auto symPath = document.querySelector("#symPath");
+  auto group = document.querySelector("#grp");
+  auto useSym = document.querySelector("#useSym");
+  const SVGSVGElement root = document.svgElement();
+  ASSERT_THAT(symbol, testing::Optional(testing::_));
+  ASSERT_THAT(symDefs, testing::Optional(testing::_));
+  ASSERT_THAT(symDefsPath, testing::Optional(testing::_));
+  ASSERT_THAT(symMask, testing::Optional(testing::_));
+  ASSERT_THAT(symMaskPath, testing::Optional(testing::_));
+  ASSERT_THAT(symPath, testing::Optional(testing::_));
+  ASSERT_THAT(group, testing::Optional(testing::_));
+  ASSERT_THAT(useSym, testing::Optional(testing::_));
+
+  const auto createShadowChild = [&](Entity shadowParent, Entity lightTarget) {
+    const Entity shadow = registry.create();
+    const auto& lightTree = registry.get<donner::components::TreeComponent>(lightTarget);
+    registry.emplace<donner::components::TreeComponent>(shadow, lightTree.tagName());
+    registry.emplace<ShadowEntityComponent>(shadow, lightTarget);
+    registry.emplace<ComputedStyleComponent>(shadow);
+    registry.get<donner::components::TreeComponent>(shadowParent).appendChild(registry, shadow);
+    return shadow;
+  };
+
+  const Entity shadowSym =
+      createShadowChild(useSym->entityHandle().entity(), symbol->entityHandle().entity());
+  registry.emplace<ShadowTreeRootComponent>(shadowSym, useSym->entityHandle().entity());
+  const Entity shadowDefs = createShadowChild(shadowSym, symDefs->entityHandle().entity());
+  createShadowChild(shadowDefs, symDefsPath->entityHandle().entity());
+  const Entity shadowMask = createShadowChild(shadowSym, symMask->entityHandle().entity());
+  createShadowChild(shadowMask, symMaskPath->entityHandle().entity());
+  createShadowChild(shadowSym, symPath->entityHandle().entity());
+
+  ParseWarningSink warnings;
+  StyleSystem().computeAllStyles(registry, warnings);
+  shapeSystem.instantiateAllComputedPaths(registry, warnings);
+
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(root.entityHandle()),
+              testing::Optional(BoxEq(Vector2d(16, 16), Vector2d(32, 32))));
+}
+
 // --- CSS units ---
 
 TEST_F(ShapeSystemTest, RectWithPercentageUnits) {
@@ -1334,6 +1560,51 @@ TEST_F(ShapeSystemPathCacheTest, MalformedPathDataReportsDiagnosticOnEveryPass) 
   StyleSystem().computeAllStyles(document.registry(), secondSink);
   shapeSystem.instantiateAllComputedPaths(document.registry(), secondSink);
   EXPECT_TRUE(secondSink.hasWarnings());
+}
+
+TEST_F(ShapeSystemTest, SuppressedOverflowTransformExcludedFromBoundsAndPreservesClipBudget) {
+  auto document = ParseAndComputeShapes(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="group">
+        <rect id="validChild" x="40" y="40" width="20" height="20"/>
+        <rect id="overflowedChild" x="0" y="0" width="10" height="10"
+              style="transform: scale(1e200) translate(1em) scale(1e200)"/>
+        <g id="scaledParent" style="transform: scale(1e200)">
+          <rect id="chainedOverflowChild" x="0" y="0" width="10" height="10"
+                style="transform: scale(1e200)"/>
+        </g>
+      </g>
+    </svg>
+  )svg");
+
+  const auto group = document.querySelector("#group");
+  const auto overflowedChild = document.querySelector("#overflowedChild");
+  const auto chainedOverflowChild = document.querySelector("#chainedOverflowChild");
+  ASSERT_THAT(group, testing::Optional(testing::_));
+  ASSERT_THAT(overflowedChild, testing::Optional(testing::_));
+  ASSERT_THAT(chainedOverflowChild, testing::Optional(testing::_));
+
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(40, 40), Vector2d(60, 60))));
+  EXPECT_THAT(shapeSystem.getShapeBounds(group->entityHandle()),
+              testing::Optional(BoxEq(Vector2d(40, 40), Vector2d(60, 60))));
+
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getStrokeBounds(overflowedChild->entityHandle()),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shapeSystem.getShapeWorldBounds(chainedOverflowChild->entityHandle()),
+              testing::Eq(std::nullopt));
+
+  CircleClipPath circle;
+  circle.box = CircleClipPath::Box::Fill;
+  CircleClipGeometryBudget budget;
+  EXPECT_THAT(
+      shapeSystem.circleClipPath(overflowedChild->entityHandle(), circle, budget).commands(),
+      testing::IsEmpty());
+  EXPECT_THAT(budget.rejected, testing::IsFalse());
 }
 
 }  // namespace donner::svg::components

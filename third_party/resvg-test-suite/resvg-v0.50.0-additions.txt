@@ -40,6 +40,8 @@ tests/structure/style/current-color-fill-before-color.svg
 tests/structure/style/current-color-stroke-before-color.svg
 tests/structure/style/empty-type.svg
 tests/structure/style/uppercase-type.svg
+tests/structure/svg/background-color-with-viewbox.svg
+tests/structure/svg/background-color.svg
 tests/structure/svg/nested-svg-with-transform-and-opacity.svg
 tests/structure/use/href-precedence-over-xlink.svg
 tests/text/color-font/cbdt.svg

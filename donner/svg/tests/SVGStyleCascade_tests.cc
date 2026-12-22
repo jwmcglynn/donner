@@ -7,6 +7,7 @@
 #include <tuple>
 #include <vector>
 
+#include "donner/css/selectors/AttributeSelector.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
@@ -896,6 +897,155 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceBatchDistinguishesUnpreparedFromB
   EXPECT_FALSE(noWork.complete);
   EXPECT_TRUE(noWork.budgetExceeded);
   EXPECT_EQ(noWork.work, 0u);
+}
+
+TEST(SVGStyleCascadeTests, EmptySubstringPrefixAndSuffixAttributeSelectorsMatchNothing) {
+  auto doc = instantiateSubtree(R"svg(
+    <style><![CDATA[
+      rect { fill: black; stroke: black; }
+      [a] { stroke: blue; }
+      [a=""] { fill: green; }
+      [a="" i] { opacity: 0.5; }
+      [a*=""] { fill: red; }
+      [a^=""] { fill: red; }
+      [a$=""] { fill: red; }
+      [a*="" i] { stroke: red; }
+      [a^="" i] { stroke: red; }
+      [a$="" i] { stroke: red; }
+      [|a*=""] { fill: red; }
+      [*|a*=""] { fill: red; }
+      [ns|a*=""] { fill: red; }
+    ]]></style>
+    <g id="container" xmlns:ns="urn:example:ns">
+      <rect id="non-empty" a="x" ns:a="x" width="10" height="10" />
+      <rect id="empty-val" a="" ns:a="" width="10" height="10" />
+      <rect id="absent" width="10" height="10" />
+    </g>
+  )svg");
+
+  auto container = doc.querySelector("#container");
+  auto nonEmpty = doc.querySelector("#non-empty");
+  auto emptyVal = doc.querySelector("#empty-val");
+  auto absent = doc.querySelector("#absent");
+  ASSERT_THAT(container, Optional(testing::_));
+  ASSERT_THAT(nonEmpty, Optional(testing::_));
+  ASSERT_THAT(emptyVal, Optional(testing::_));
+  ASSERT_THAT(absent, Optional(testing::_));
+
+  const auto queriedId = [](auto& queryRoot, std::string_view selector) -> std::optional<RcString> {
+    if (const std::optional<SVGElement> match = queryRoot.querySelector(selector)) {
+      return match->id();
+    }
+    return std::nullopt;
+  };
+
+  for (const std::string_view selector : {
+           "[a*=\"\"]",
+           "[a^=\"\"]",
+           "[a$=\"\"]",
+           "[a*=\"\" i]",
+           "[a^=\"\" i]",
+           "[a$=\"\" i]",
+           "[a*=\"\" s]",
+           "[a^=\"\" s]",
+           "[a$=\"\" s]",
+           "[|a*=\"\"]",
+           "[*|a*=\"\"]",
+           "[ns|a*=\"\"]",
+           "[a~=\"\"]",
+           "[a~=\"\" i]",
+       }) {
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(queriedId(doc, selector), testing::Eq(std::nullopt));
+    EXPECT_THAT(queriedId(*container, selector), testing::Eq(std::nullopt));
+  }
+
+  EXPECT_THAT(queriedId(doc, "[a]"), Optional(testing::Eq("non-empty")));
+  EXPECT_THAT(queriedId(doc, "[a=\"\"]"), Optional(testing::Eq("empty-val")));
+  EXPECT_THAT(queriedId(doc, "[a=\"\" i]"), Optional(testing::Eq("empty-val")));
+
+  const PaintServer black = PaintServer::Solid(Color(RGBA(0, 0, 0, 255)));
+  const PaintServer blue = PaintServer::Solid(Color(RGBA(0, 0, 255, 255)));
+  const PaintServer green = PaintServer::Solid(Color(RGBA(0, 128, 0, 255)));
+
+  const auto& nonEmptyStyle = nonEmpty->getComputedStyle();
+  EXPECT_THAT(nonEmptyStyle.fill.get(), Optional(black));
+  EXPECT_THAT(nonEmptyStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(nonEmptyStyle.opacity.get(), Optional(testing::DoubleEq(1.0)));
+
+  const auto& emptyValStyle = emptyVal->getComputedStyle();
+  EXPECT_THAT(emptyValStyle.fill.get(), Optional(green));
+  EXPECT_THAT(emptyValStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(emptyValStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
+
+  const auto& absentStyle = absent->getComputedStyle();
+  EXPECT_THAT(absentStyle.fill.get(), Optional(black));
+  EXPECT_THAT(absentStyle.stroke.get(), Optional(black));
+  EXPECT_THAT(absentStyle.opacity.get(), Optional(testing::DoubleEq(1.0)));
+
+  absent->setAttribute("a", "");
+  const auto& mutatedEmptyStyle = absent->getComputedStyle();
+  EXPECT_THAT(mutatedEmptyStyle.fill.get(), Optional(green));
+  EXPECT_THAT(mutatedEmptyStyle.stroke.get(), Optional(blue));
+  EXPECT_THAT(mutatedEmptyStyle.opacity.get(), Optional(testing::DoubleEq(0.5)));
+  EXPECT_THAT(queriedId(doc, "[a*=\"\"]"), testing::Eq(std::nullopt));
+}
+
+TEST(SVGStyleCascadeTests, SubstringAttributeSelectorsBuildPrefixTableOnceAcrossCascadeAndQuery) {
+  constexpr std::size_t kElementCount = 200;
+  std::string svgSource = R"svg(
+    <style><![CDATA[
+      rect { fill: black; stroke: black; }
+      [data-tag*="aabaac"] { fill: green; }
+      [*|tag*="AABAAC" i] { stroke: blue; }
+    ]]></style>
+    <g id="container" xmlns:ns="urn:example:ns">
+  )svg";
+  for (std::size_t i = 0; i < kElementCount; ++i) {
+    const std::string suffix = std::to_string(1000 + i);
+    std::string value;
+    if (i % 4 == 1) {
+      value = "aabaabaac_" + suffix;
+    } else if (i % 4 == 3) {
+      value = "AaBaAbAaC_" + suffix;
+    } else {
+      value = "aabaabaab_" + suffix;
+    }
+    svgSource += "<rect id=\"r" + std::to_string(i) + "\" data-tag=\"" + value + "\" ns:tag=\"" +
+                 value + "\" width=\"10\" height=\"10\" />\n";
+  }
+  svgSource += "</g>";
+
+  const std::size_t before = css::details::SubstringPrefixTableBuildsForTesting();
+  auto doc = instantiateSubtree(svgSource);
+
+  auto r0 = doc.querySelector("#r0");
+  auto r1 = doc.querySelector("#r1");
+  auto r3 = doc.querySelector("#r3");
+  ASSERT_THAT(r0, Optional(testing::_));
+  ASSERT_THAT(r1, Optional(testing::_));
+  ASSERT_THAT(r3, Optional(testing::_));
+
+  const PaintServer black = PaintServer::Solid(Color(RGBA(0, 0, 0, 255)));
+  const PaintServer green = PaintServer::Solid(Color(RGBA(0, 128, 0, 255)));
+  const PaintServer blue = PaintServer::Solid(Color(RGBA(0, 0, 255, 255)));
+
+  EXPECT_THAT(r0->getComputedStyle().fill.get(), Optional(black));
+  EXPECT_THAT(r0->getComputedStyle().stroke.get(), Optional(black));
+  EXPECT_THAT(r1->getComputedStyle().fill.get(), Optional(green));
+  EXPECT_THAT(r1->getComputedStyle().stroke.get(), Optional(blue));
+  EXPECT_THAT(r3->getComputedStyle().fill.get(), Optional(black));
+  EXPECT_THAT(r3->getComputedStyle().stroke.get(), Optional(blue));
+
+  const auto match197 = doc.querySelector("[data-tag*='aabaac_1197']");
+  const auto match199 = doc.querySelector("[*|tag*='AABAAC_1199' i]");
+  ASSERT_THAT(match197, Optional(testing::_));
+  ASSERT_THAT(match199, Optional(testing::_));
+  EXPECT_EQ(match197->id(), "r197");
+  EXPECT_EQ(match199->id(), "r199");
+
+  const std::size_t after = css::details::SubstringPrefixTableBuildsForTesting();
+  EXPECT_EQ(after - before, 4u);
 }
 
 }  // namespace

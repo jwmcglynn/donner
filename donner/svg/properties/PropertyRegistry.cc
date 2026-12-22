@@ -2734,6 +2734,15 @@ DONNER_CONSTEXPR_MAP auto kProperties =
 
                    return maybeError;
                  }},  //
+                {"background-color",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& value) {
+                         return css::parser::ColorParser::Parse(value.components());
+                       },
+                       &registry.backgroundColor);
+                 }},  //
                 {"font-family",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(

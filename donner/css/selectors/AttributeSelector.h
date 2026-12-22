@@ -2,7 +2,12 @@
 /// @file
 
 #include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <cstddef>
+#include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -27,9 +32,9 @@ enum class AttrMatcher {
                 ///< and one of them exactly matches the matcher value.
   DashMatch,    ///< "|=", matches if the attribute value either exactly matches, or begins with the
                 ///< value immediately followed by a dash ("-").
-  PrefixMatch,  ///< "^=", matches if the attribute value begins with the matcher value.
-  SuffixMatch,  ///< "$=", matches if the attribute value ends with the matcher value.
-  SubstringMatch,  ///< "*=", matches if the attribute value contains the matcher value.
+  PrefixMatch,  ///< "^=", matches if the attribute value begins with the non-empty matcher value.
+  SuffixMatch,  ///< "$=", matches if the attribute value ends with the non-empty matcher value.
+  SubstringMatch,  ///< "*=", matches if the attribute value contains the non-empty matcher value.
   Eq,              ///< "=", matches if the attribute value exactly matches the matcher value.
 };
 
@@ -49,9 +54,22 @@ inline std::ostream& operator<<(std::ostream& os, AttrMatcher matcher) {
 
 namespace details {
 
+/// Locale-independent ASCII lowercase fold used by case-insensitive attribute matchers.
+constexpr char ToLowerAscii(char ch) {
+  return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
+}
+
+inline constinit std::atomic<std::size_t> gSubstringPrefixTableBuilds{0};
+
+/// Returns the cumulative number of substring prefix tables built in this process.
+inline std::size_t SubstringPrefixTableBuildsForTesting() {
+  return gSubstringPrefixTableBuilds.load(std::memory_order_relaxed);
+}
+
 /// Knuth-Morris-Pratt failure table for \p needle, comparing characters after \p fold.
 template <typename Fold>
 std::vector<std::size_t> BuildSubstringPrefixTable(std::string_view needle, Fold fold) {
+  gSubstringPrefixTableBuilds.fetch_add(1, std::memory_order_relaxed);
   std::vector<std::size_t> lps(needle.size(), 0);
   std::size_t matched = 0;
   for (std::size_t i = 1; i < needle.size(); ++i) {
@@ -67,22 +85,30 @@ std::vector<std::size_t> BuildSubstringPrefixTable(std::string_view needle, Fold
   return lps;
 }
 
-/// Substring search whose work is linear in both lengths for every input, so the text bytes
-/// charged for an attribute substring match bound it. `std::string_view::find` can be quadratic in
-/// common standard library implementations for a repetitive haystack and a needle that almost
-/// matches at every offset. Characters are compared after \p fold, which is applied a bounded
-/// number of times per input character.
+/**
+ * Substring search using a prebuilt Knuth-Morris-Pratt \p prefixTable for \p needle with the same
+ * character \p fold. Performs no heap allocation and runs in time linear in both lengths.
+ *
+ * @param haystack Candidate attribute value to inspect.
+ * @param needle Substring pattern to find.
+ * @param prefixTable Failure table built for \p needle under \p fold.
+ * @param fold Per-character normalization function.
+ */
 template <typename Fold>
-bool ContainsLinear(std::string_view haystack, std::string_view needle, Fold fold) {
+bool ContainsLinear(std::string_view haystack, std::string_view needle,
+                    std::span<const std::size_t> prefixTable, Fold fold) {
+  assert(prefixTable.size() == needle.size() && "Prefix table size must match needle length");
   if (needle.empty()) {
     return true;
   }
-  const std::vector<std::size_t> lps = BuildSubstringPrefixTable(needle, fold);
+  if (needle.size() > haystack.size()) {
+    return false;
+  }
   std::size_t matched = 0;
   for (const char raw : haystack) {
     const char ch = fold(raw);
     while (matched > 0 && fold(needle[matched]) != ch) {
-      matched = lps[matched - 1];
+      matched = prefixTable[matched - 1];
     }
     if (fold(needle[matched]) == ch) {
       ++matched;
@@ -93,6 +119,46 @@ bool ContainsLinear(std::string_view haystack, std::string_view needle, Fold fol
   }
   return false;
 }
+
+/// Substring search whose work is linear in both lengths for every input, so the text bytes
+/// charged for an attribute substring match bound it. `std::string_view::find` can be quadratic in
+/// common standard library implementations for a repetitive haystack and a needle that almost
+/// matches at every offset. Characters are compared after \p fold, which is applied a bounded
+/// number of times per input character.
+template <typename Fold>
+bool ContainsLinear(std::string_view haystack, std::string_view needle, Fold fold) {
+  if (needle.empty()) {
+    return true;
+  }
+  if (needle.size() > haystack.size()) {
+    return false;
+  }
+  const std::vector<std::size_t> lps = BuildSubstringPrefixTable(needle, fold);
+  return ContainsLinear(haystack, needle, std::span<const std::size_t>(lps), fold);
+}
+
+/**
+ * Immutable prebuilt Knuth-Morris-Pratt search table shared across copies of a parsed substring
+ * \ref AttributeSelector::Matcher.
+ */
+struct PreparedSubstringSearch {
+  RcString needle;                       ///< Pattern the prefix table was built from.
+  bool caseInsensitive = false;          ///< Case-folding mode used to build \ref prefixTable.
+  std::vector<std::size_t> prefixTable;  ///< Knuth-Morris-Pratt failure table for \ref needle.
+
+  /**
+   * Returns true when this prepared table matches \p currentNeedle and \p currentCaseInsensitive.
+   *
+   * @param currentNeedle Current matcher value on the selector.
+   * @param currentCaseInsensitive Current case-insensitivity flag on the selector.
+   */
+  bool matches(const RcString& currentNeedle, bool currentCaseInsensitive) const {
+    if (caseInsensitive != currentCaseInsensitive || needle.size() != currentNeedle.size()) {
+      return false;
+    }
+    return needle.data() == currentNeedle.data() || needle == currentNeedle;
+  }
+};
 
 }  // namespace details
 
@@ -125,6 +191,22 @@ struct AttributeSelector {
     AttrMatcher op;                ///< The match operator.
     RcString value;                ///< The value to match against.
     bool caseInsensitive = false;  ///< Whether to match case-insensitively.
+    std::shared_ptr<const details::PreparedSubstringSearch>
+        preparedSubstring;  ///< Optional prebuilt search table for non-empty `SubstringMatch`.
+
+    /// Prebuild or clear \ref preparedSubstring to match \ref op, \ref value, and
+    /// \ref caseInsensitive.
+    void prepare() {
+      if (op == AttrMatcher::SubstringMatch && !value.empty()) {
+        std::vector<std::size_t> table =
+            caseInsensitive ? details::BuildSubstringPrefixTable(value, details::ToLowerAscii)
+                            : details::BuildSubstringPrefixTable(value, [](char ch) { return ch; });
+        preparedSubstring = std::make_shared<const details::PreparedSubstringSearch>(
+            details::PreparedSubstringSearch{value, caseInsensitive, std::move(table)});
+      } else {
+        preparedSubstring.reset();
+      }
+    }
   };
 
   WqName name;                     ///< Attribute name.
@@ -162,6 +244,10 @@ struct AttributeSelector {
    */
   template <ElementLike T>
   bool matches(const T& element, SelectorTraversalBudget* traversalBudget = nullptr) const {
+    if (matcher && isNeverMatchingSubstringOp(*matcher)) {
+      return false;
+    }
+
     if (name.name.namespacePrefix == "*") {
       return matchesWildcardAttribute(element, traversalBudget);
     }
@@ -242,9 +328,15 @@ private:
     return value == m.value || StringUtils::StartsWith(value, m.value + "-");
   }
 
+  static bool isNeverMatchingSubstringOp(const Matcher& m) {
+    return m.value.empty() &&
+           (m.op == AttrMatcher::PrefixMatch || m.op == AttrMatcher::SuffixMatch ||
+            m.op == AttrMatcher::SubstringMatch);
+  }
+
   static bool prefixMatches(const Matcher& m, const RcString& value,
                             SelectorTraversalBudget* traversalBudget) {
-    if (value.size() < m.value.size() ||
+    if (m.value.empty() || value.size() < m.value.size() ||
         (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
       return false;
     }
@@ -254,7 +346,7 @@ private:
 
   static bool suffixMatches(const Matcher& m, const RcString& value,
                             SelectorTraversalBudget* traversalBudget) {
-    if (value.size() < m.value.size() ||
+    if (m.value.empty() || value.size() < m.value.size() ||
         (traversalBudget != nullptr && !traversalBudget->consumeTextBytes(m.value.size()))) {
       return false;
     }
@@ -262,19 +354,22 @@ private:
                              : StringUtils::EndsWith(value, m.value);
   }
 
-  static char toLowerAscii(char ch) {
-    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch - 'A' + 'a') : ch;
-  }
-
   static bool substringMatches(const Matcher& m, const RcString& value,
                                SelectorTraversalBudget* traversalBudget) {
-    if (m.value.size() > value.size() ||
+    if (m.value.empty() || m.value.size() > value.size() ||
         (traversalBudget != nullptr &&
          !traversalBudget->consumeTextBytes(value.size() + m.value.size()))) {
       return false;
     }
+    if (m.preparedSubstring && m.preparedSubstring->matches(m.value, m.caseInsensitive)) {
+      const std::span<const std::size_t> table(m.preparedSubstring->prefixTable);
+      if (m.caseInsensitive) {
+        return details::ContainsLinear(value, m.value, table, details::ToLowerAscii);
+      }
+      return details::ContainsLinear(value, m.value, table, [](char ch) { return ch; });
+    }
     if (m.caseInsensitive) {
-      return details::ContainsLinear(value, m.value, toLowerAscii);
+      return details::ContainsLinear(value, m.value, details::ToLowerAscii);
     }
     return details::ContainsLinear(value, m.value, [](char ch) { return ch; });
   }
