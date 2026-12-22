@@ -1035,6 +1035,29 @@ std::size_t FindContentStart(const XMLNode& element) {
   return content.has_value() ? content->start.offset.value_or(0) : 0;
 }
 
+/// Whether the source from \p start to \p end has a tag, outside any comment or CDATA section.
+bool HasTagBetween(std::string_view source, std::size_t start, std::size_t end) {
+  if (start >= end || end > source.size()) {
+    return false;
+  }
+  bool hasTag = false;
+  Tokenize(source.substr(start, end - start),
+           [&](const XMLToken& token) { hasTag |= token.type == XMLTokenType::TagOpen; });
+  return hasTag;
+}
+
+/// Whether a tag that is not in the tree is between \p offset and the child of \p parent before it.
+bool HasUnknownTagBefore(const XMLDocument& document, const XMLNode& parent,
+                         std::optional<XMLNode> previousChild, std::size_t offset) {
+  while (previousChild.has_value() && previousChild->type() == XMLNode::Type::Data) {
+    previousChild = previousChild->previousSibling();
+  }
+  const std::optional<SourceRange> before =
+      previousChild.has_value() ? previousChild->getNodeLocation() : parent.getOpeningTagLocation();
+  return before.has_value() && before->end.offset.has_value() &&
+         HasTagBetween(document.source(), *before->end.offset, offset);
+}
+
 /**
  * Whether the recorded tags of an element still enclose its own content. They do not if an edit
  * split the opening tag, because the closing tag then belongs to the second of the two elements.
@@ -1052,12 +1075,8 @@ bool HasUsableContentPosition(const XMLDocument& document, const XMLNode& elemen
     return nodeLocation.has_value() && nodeLocation->end.offset == tag->end;
   }
 
-  // Only text can be between the opening tag and the first child.
-  const std::size_t contentStart = std::max(FindContentStart(element), tag->end);
-  bool hasUnknownTag = false;
-  Tokenize(document.source().substr(tag->end, contentStart - tag->end),
-           [&](const XMLToken& token) { hasUnknownTag |= token.type == XMLTokenType::TagOpen; });
-  return !hasUnknownTag;
+  // A tag before the first child is not in the tree.
+  return !HasTagBetween(document.source(), tag->end, FindContentStart(element));
 }
 
 struct NodeInsertionPlan {
@@ -1225,14 +1244,14 @@ std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument
   }
 
   // A matching closing tag before the end of the last child belongs to a descendant.
-  std::size_t searchStart = *nodeLocation->start.offset;
+  std::size_t contentEnd = *nodeLocation->start.offset;
   if (const std::optional<XMLNode> child = parent.lastChild(); child.has_value()) {
     const std::optional<SourceRange> childLocation = child->getNodeLocation();
-    searchStart = std::max(searchStart,
-                           childLocation.has_value() ? childLocation->end.offset.value_or(0) : 0);
+    contentEnd =
+        std::max(contentEnd, childLocation.has_value() ? childLocation->end.offset.value_or(0) : 0);
   }
   const std::size_t nodeEnd = *nodeLocation->end.offset;
-  if (nodeEnd < searchStart + closingTag.size() ||
+  if (nodeEnd < contentEnd + closingTag.size() ||
       !SourceHasClosingTagAt(document.source(), nodeEnd - closingTag.size(), closingTag)) {
     return std::nullopt;
   }
@@ -1264,13 +1283,12 @@ std::optional<NodeInsertionPlan> PlanInsertionBeforeSibling(const XMLDocument& d
   if (!referenceLocation.has_value() || !referenceLocation->start.offset.has_value()) {
     return std::nullopt;
   }
-  // Replacing the whole reference node moves its start past the replacement, which can be a tag.
-  if (referenceLocation->end.offset.has_value() &&
-      referenceLocation->end.offset < referenceLocation->start.offset) {
+
+  const std::size_t offset = *referenceLocation->start.offset;
+  if (HasUnknownTagBefore(document, parent, referenceNode.previousSibling(), offset)) {
     return std::nullopt;
   }
 
-  const std::size_t offset = *referenceLocation->start.offset;
   std::string suffix;
   if (formatting == InsertionFormatting::kStructural) {
     if (std::optional<std::string_view> refIndent = LineIndentBefore(document.source(), offset)) {
@@ -1404,6 +1422,9 @@ std::optional<NodeInsertionPlan> GetNodeInsertionPlan(const XMLDocument& documen
 
   if (const std::optional<std::size_t> closingTagOffset =
           FindParentClosingTagInsertionOffset(document, parent)) {
+    if (HasUnknownTagBefore(document, parent, parent.lastChild(), *closingTagOffset)) {
+      return std::nullopt;
+    }
     return PlanInsertionBeforeClosingTag(document.source(), *closingTagOffset, formatting);
   }
 

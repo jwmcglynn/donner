@@ -116,11 +116,11 @@ void fuzzGetAttributeLocation(std::string_view source, const uint8_t* data, size
 }
 
 /// Splits a name at its first colon.
-XMLQualifiedNameRef toQualifiedName(std::string_view name) {
+XMLQualifiedName toQualifiedName(std::string_view name) {
   const std::size_t colon = name.find(':');
   return colon == std::string_view::npos
-             ? XMLQualifiedNameRef(name)
-             : XMLQualifiedNameRef(name.substr(0, colon), name.substr(colon + 1));
+             ? XMLQualifiedName(RcString(name))
+             : XMLQualifiedName(RcString(name.substr(0, colon)), RcString(name.substr(colon + 1)));
 }
 
 /// Drive the functions that structured editing runs at a possibly stale offset, with the name that
@@ -131,7 +131,7 @@ void fuzzStructuredEditLocations(std::string_view source) {
     const std::string_view tag = source.substr(tagStart);
     const std::size_t nameEnd = std::min(tag.find_first_of(" \t\r\n/>"), tag.size());
     const std::string_view name = tag.substr(1, nameEnd - 1);
-    const XMLQualifiedNameRef tagName = toQualifiedName(name);
+    const XMLQualifiedName tagName = toQualifiedName(name);
     (void)XMLParser::IsCompleteOpeningTag(tag, tagName);
     (void)XMLParser::GetOpeningTagLocation(source, tagStart, tagName,
                                            XMLNode::Type::XMLDeclaration);

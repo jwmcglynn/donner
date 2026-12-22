@@ -4655,6 +4655,23 @@ TEST_F(XMLDocumentTests, InsertNodeBeforeReplacedSiblingFails) {
   EXPECT_EQ(doc.source(), source);
 }
 
+TEST_F(XMLDocumentTests, InsertNodeAfterUnclosedTagIsTypedFails) {
+  XMLDocument doc = ParseDocument("<svg><g><r/></g><c/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode group = svg.firstChild().value();
+  XMLNode sibling = group.nextSibling().value();
+  (void)ReplaceRange(doc, doc.source().find("</g>"), 0, "<g>");
+  (void)ReplaceRange(doc, doc.source().find("<c/>"), 0, "<b>");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><g><r/><g></g><b><c/></svg>");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
 TEST_F(XMLDocumentTests, EditsAfterTagBecomesProcessingInstructionFail) {
   XMLDocument doc = ParseDocument(R"(<svg><r x="1"/></svg>)");
   XMLNode element = doc.root().firstChild()->firstChild().value();
