@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -466,29 +467,107 @@ void UnionLocalBounds(Box2d& total, bool& hasBounds, const Box2d& box) {
   }
 }
 
-struct TextBoundsContext {
+/// Index of a character or glyph in a text root's geometry, with the opacity of its span layers.
+struct IndexedSpanItemForBounds {
+  std::size_t index = 0;
+  double layerOpacity = 1.0;
+};
+
+/// The parts of a text root's geometry that one rendering instance paints.
+struct TextEffectOwnerBoundsBucket {
+  std::vector<IndexedSpanItemForBounds> characters;
+  std::vector<IndexedSpanItemForBounds> glyphs;
+  std::vector<IndexedSpanItemForBounds> intrinsicGlyphs;
+};
+
+/// A text root's geometry partitioned by the instance that paints it. Light-tree text borrows the
+/// registry's geometry component; a `<use>` occurrence owns its geometry and style context.
+struct TextRootBoundsGeometry {
   Entity textRootEntity = entt::null;
-  Entity expectedEffectOwner = entt::null;
-  bool spansHaveOwnEffectInstances = true;
+  const components::ComputedTextGeometryComponent* lightGeometry = nullptr;
+  std::optional<components::ComputedTextGeometryComponent> shadowGeometry;
+  std::optional<TextStyleContext> shadowStyleContext;
+  Box2d viewBox;
+  /// Keyed by effect-owning span, with `entt::null` for what the text root itself paints.
+  std::unordered_map<Entity, TextEffectOwnerBoundsBucket> bucketsByEffectOwner;
+
+  const components::ComputedTextGeometryComponent* geometry() const {
+    return shadowGeometry ? &*shadowGeometry : lightGeometry;
+  }
+
+  const TextStyleContext* styleContext() const {
+    return shadowStyleContext ? &*shadowStyleContext : nullptr;
+  }
+};
+
+/// Geometry of the most recent light-tree text root, shared by its effect-owning spans, which
+/// follow it in draw order. Only one root is kept, because preparing another root can move or
+/// replace the component that `lightGeometry` points to.
+using LightTextRootBoundsCache = std::optional<TextRootBoundsGeometry>;
+
+TextSpanOwnershipForBounds ResolveMemoizedTextSpanOwnership(
+    Registry& registry, Entity textRootEntity, Entity spanSourceEntity,
+    bool spansHaveOwnEffectInstances,
+    std::unordered_map<Entity, TextSpanOwnershipForBounds>& memo) {
+  auto [it, inserted] = memo.try_emplace(spanSourceEntity);
+  if (inserted) {
+    it->second = ResolveTextSpanOwnershipForBounds(registry, textRootEntity, spanSourceEntity,
+                                                   spansHaveOwnEffectInstances);
+  }
+  return it->second;
+}
+
+void PartitionTextGeometryByEffectOwner(
+    Registry& registry, Entity textRootEntity, bool spansHaveOwnEffectInstances,
+    const components::ComputedTextGeometryComponent& geometry,
+    std::unordered_map<Entity, TextEffectOwnerBoundsBucket>& buckets) {
+  EnsureTextEngineForBounds(registry).recordElementBoundsVisits(
+      geometry.characters.size() + geometry.glyphs.size() + geometry.intrinsicGlyphs.size());
+  std::unordered_map<Entity, TextSpanOwnershipForBounds> ownershipBySource;
+  for (std::size_t i = 0; i < geometry.characters.size(); ++i) {
+    const auto& character = geometry.characters[i];
+    if (!character.hasExtent) {
+      continue;
+    }
+    const TextSpanOwnershipForBounds ownership =
+        ResolveMemoizedTextSpanOwnership(registry, textRootEntity, character.sourceEntity,
+                                         spansHaveOwnEffectInstances, ownershipBySource);
+    buckets[ownership.effectOwner].characters.push_back({i, ownership.layerOpacity});
+  }
+  for (std::size_t i = 0; i < geometry.glyphs.size(); ++i) {
+    const auto& glyph = geometry.glyphs[i];
+    const TextSpanOwnershipForBounds ownership =
+        ResolveMemoizedTextSpanOwnership(registry, textRootEntity, glyph.sourceEntity,
+                                         spansHaveOwnEffectInstances, ownershipBySource);
+    buckets[ownership.effectOwner].glyphs.push_back({i, ownership.layerOpacity});
+  }
+  for (std::size_t i = 0; i < geometry.intrinsicGlyphs.size(); ++i) {
+    const auto& intrinsic = geometry.intrinsicGlyphs[i];
+    if (!intrinsic.strokedExtent.has_value()) {
+      continue;
+    }
+    const TextSpanOwnershipForBounds ownership =
+        ResolveMemoizedTextSpanOwnership(registry, textRootEntity, intrinsic.sourceEntity,
+                                         spansHaveOwnEffectInstances, ownershipBySource);
+    buckets[ownership.effectOwner].intrinsicGlyphs.push_back({i, ownership.layerOpacity});
+  }
+}
+
+struct TextBoundsContext {
   double instanceOpacity = 1.0;
   double strokeLengthScale = 1.0;
   Box2d viewBox;
   const TextStyleContext* styleContext = nullptr;
 };
 
-void AccumulateTextCharacterInkBounds(Registry& registry,
-                                      const components::ComputedTextGeometryComponent& geometry,
-                                      const TextBoundsContext& ctx, Box2d& localBounds,
-                                      bool& hasLocalBounds) {
-  for (const auto& character : geometry.characters) {
-    if (!character.hasExtent) {
-      continue;
-    }
-    const TextSpanOwnershipForBounds ownership = ResolveTextSpanOwnershipForBounds(
-        registry, ctx.textRootEntity, character.sourceEntity, ctx.spansHaveOwnEffectInstances);
-    if (ownership.effectOwner == ctx.expectedEffectOwner &&
-        ctx.instanceOpacity * ownership.layerOpacity > 0.0) {
-      UnionLocalBounds(localBounds, hasLocalBounds, character.extent);
+void AccumulateTextCharacterInkBounds(const components::ComputedTextGeometryComponent& geometry,
+                                      const TextEffectOwnerBoundsBucket& bucket,
+                                      double instanceOpacity, Box2d& localBounds,
+                                      bool& hasLocalBounds, std::size_t& visits) {
+  for (const IndexedSpanItemForBounds& item : bucket.characters) {
+    ++visits;
+    if (instanceOpacity * item.layerOpacity > 0.0) {
+      UnionLocalBounds(localBounds, hasLocalBounds, geometry.characters[item.index].extent);
     }
   }
 }
@@ -496,15 +575,16 @@ void AccumulateTextCharacterInkBounds(Registry& registry,
 bool AccumulateTextOutlineStrokeBounds(Registry& registry,
                                        const components::RenderingInstanceComponent& instance,
                                        const components::ComputedTextGeometryComponent& geometry,
+                                       const TextEffectOwnerBoundsBucket& bucket,
                                        const TextBoundsContext& ctx, Box2d& localBounds,
-                                       bool& hasLocalBounds) {
-  for (const auto& glyph : geometry.glyphs) {
-    const TextSpanOwnershipForBounds ownership = ResolveTextSpanOwnershipForBounds(
-        registry, ctx.textRootEntity, glyph.sourceEntity, ctx.spansHaveOwnEffectInstances);
-    const double effectiveOpacity = ctx.instanceOpacity * ownership.layerOpacity;
-    if (ownership.effectOwner != ctx.expectedEffectOwner || effectiveOpacity <= 0.0) {
+                                       bool& hasLocalBounds, std::size_t& visits) {
+  for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
+    ++visits;
+    const double effectiveOpacity = ctx.instanceOpacity * item.layerOpacity;
+    if (effectiveOpacity <= 0.0) {
       continue;
     }
+    const auto& glyph = geometry.glyphs[item.index];
     UnionLocalBounds(localBounds, hasLocalBounds, glyph.extent);
 
     const auto [styleEntity, spanStyle] =
@@ -541,18 +621,16 @@ bool AccumulateTextOutlineStrokeBounds(Registry& registry,
 void AccumulateTextIntrinsicStrokeBounds(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedTextGeometryComponent& geometry,
+                                         const TextEffectOwnerBoundsBucket& bucket,
                                          const TextBoundsContext& ctx, Box2d& localBounds,
-                                         bool& hasLocalBounds) {
-  for (const auto& intrinsic : geometry.intrinsicGlyphs) {
-    if (!intrinsic.strokedExtent.has_value()) {
+                                         bool& hasLocalBounds, std::size_t& visits) {
+  for (const IndexedSpanItemForBounds& item : bucket.intrinsicGlyphs) {
+    ++visits;
+    const double effectiveOpacity = ctx.instanceOpacity * item.layerOpacity;
+    if (effectiveOpacity <= 0.0) {
       continue;
     }
-    const TextSpanOwnershipForBounds ownership = ResolveTextSpanOwnershipForBounds(
-        registry, ctx.textRootEntity, intrinsic.sourceEntity, ctx.spansHaveOwnEffectInstances);
-    const double effectiveOpacity = ctx.instanceOpacity * ownership.layerOpacity;
-    if (ownership.effectOwner != ctx.expectedEffectOwner || effectiveOpacity <= 0.0) {
-      continue;
-    }
+    const auto& intrinsic = geometry.intrinsicGlyphs[item.index];
     const auto [styleEntity, spanStyle] =
         ResolveTextSpanStyleForBounds(registry, ctx.styleContext, intrinsic.sourceEntity);
     (void)styleEntity;
@@ -630,9 +708,15 @@ bool AccumulateShapeInstanceBounds(Registry& registry,
 }
 
 struct PreparedTextBoundsInput {
+  PreparedTextBoundsInput() = default;
+  /// Not copyable or movable: the pointers below can refer to `shadowRoot`.
+  PreparedTextBoundsInput(const PreparedTextBoundsInput&) = delete;
+  PreparedTextBoundsInput& operator=(const PreparedTextBoundsInput&) = delete;
+
+  /// Owns the geometry of a `<use>` occurrence; unset for light-tree text.
+  std::optional<TextRootBoundsGeometry> shadowRoot;
   const components::ComputedTextGeometryComponent* geometry = nullptr;
-  std::optional<components::ComputedTextGeometryComponent> shadowGeometry;
-  std::optional<TextStyleContext> shadowStyleContext;
+  const TextEffectOwnerBoundsBucket* bucket = nullptr;
   TextBoundsContext context;
 };
 
@@ -645,36 +729,54 @@ const components::ComputedStyleComponent* ResolveTextRootStyleForBounds(
   return (style != nullptr && style->properties()) ? style : nullptr;
 }
 
-bool PopulatePreparedTextGeometryForBounds(Registry& registry, Entity storageEntity,
-                                           Entity textRootEntity, bool isShadow,
-                                           const components::ComputedTextComponent& computedText,
-                                           PreparedTextBoundsInput& out) {
+const TextRootBoundsGeometry& EnsureLightTextRootBounds(Registry& registry, Entity textRootEntity,
+                                                        LightTextRootBoundsCache& cache) {
+  if (cache && cache->textRootEntity == textRootEntity) {
+    return *cache;
+  }
   TextEngine& textEngine = EnsureTextEngineForBounds(registry);
   const EntityHandle textRootHandle(registry, textRootEntity);
-  if (isShadow) {
-    out.shadowStyleContext = BuildShadowTextStyleContext(registry, storageEntity, computedText);
-    if (!out.shadowStyleContext) {
-      return false;
-    }
-    out.shadowGeometry = textEngine.occurrenceGeometry(textRootHandle, *out.shadowStyleContext,
-                                                       /*retainOutlines=*/true);
-    out.geometry = &*out.shadowGeometry;
-    out.context.styleContext = &*out.shadowStyleContext;
-    out.context.viewBox = components::LayoutSystem().getViewBox(
-        EntityHandle(registry, out.shadowStyleContext->rootEntity));
-    return true;
-  }
-
+  TextRootBoundsGeometry& root = cache.emplace();
+  root.textRootEntity = textRootEntity;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   textEngine.prepareForElement(textRootHandle, warnings);
-  out.geometry = &textEngine.ensureComputedTextGeometryComponent(textRootHandle);
-  out.context.viewBox = components::LayoutSystem().getViewBox(textRootHandle);
+  root.lightGeometry = &textEngine.ensureComputedTextGeometryComponent(textRootHandle);
+  root.viewBox = components::LayoutSystem().getViewBox(textRootHandle);
+  PartitionTextGeometryByEffectOwner(registry, textRootEntity,
+                                     /*spansHaveOwnEffectInstances=*/true, *root.lightGeometry,
+                                     root.bucketsByEffectOwner);
+  return root;
+}
+
+/// Builds the geometry of one `<use>` occurrence of a text root. Each occurrence has a single
+/// rendering instance, so nothing can reuse the result and the caller drops it afterwards.
+bool BuildShadowTextRootBounds(Registry& registry, Entity storageEntity, Entity textRootEntity,
+                               const components::ComputedTextComponent& computedText,
+                               TextRootBoundsGeometry& root) {
+  root.textRootEntity = textRootEntity;
+  root.shadowStyleContext = BuildShadowTextStyleContext(registry, storageEntity, computedText);
+  if (!root.shadowStyleContext) {
+    return false;
+  }
+  root.shadowGeometry = EnsureTextEngineForBounds(registry).occurrenceGeometry(
+      EntityHandle(registry, textRootEntity), *root.shadowStyleContext, /*retainOutlines=*/true);
+  root.viewBox = components::LayoutSystem().getViewBox(
+      EntityHandle(registry, root.shadowStyleContext->rootEntity));
+  PartitionTextGeometryByEffectOwner(registry, textRootEntity,
+                                     /*spansHaveOwnEffectInstances=*/false, *root.shadowGeometry,
+                                     root.bucketsByEffectOwner);
   return true;
+}
+
+Entity ResolveExpectedTextEffectOwner(Registry& registry,
+                                      const components::RenderingInstanceComponent& instance) {
+  return (!instance.isShadow(registry) && instance.textSpanRoot != entt::null) ? instance.dataEntity
+                                                                               : entt::null;
 }
 
 bool PrepareTextBoundsInput(Registry& registry, Entity storageEntity,
                             const components::RenderingInstanceComponent& instance,
-                            PreparedTextBoundsInput& out) {
+                            LightTextRootBoundsCache& lightCache, PreparedTextBoundsInput& out) {
   const Entity textRootEntity = InstanceTextRootEntityForBounds(registry, instance);
   const auto* computedText =
       textRootEntity != entt::null
@@ -694,37 +796,49 @@ bool PrepareTextBoundsInput(Registry& registry, Entity storageEntity,
   }
 
   const bool isShadow = instance.isShadow(registry);
-  if (!PopulatePreparedTextGeometryForBounds(registry, storageEntity, textRootEntity, isShadow,
-                                             *computedText, out)) {
+  if (isShadow && !BuildShadowTextRootBounds(registry, storageEntity, textRootEntity, *computedText,
+                                             out.shadowRoot.emplace())) {
     return false;
   }
-  out.context.textRootEntity = textRootEntity;
-  out.context.expectedEffectOwner =
-      (!isShadow && instance.textSpanRoot != entt::null) ? instance.dataEntity : entt::null;
-  out.context.spansHaveOwnEffectInstances = !isShadow;
+  const TextRootBoundsGeometry& root =
+      isShadow ? *out.shadowRoot : EnsureLightTextRootBounds(registry, textRootEntity, lightCache);
+  const Entity expectedEffectOwner = ResolveExpectedTextEffectOwner(registry, instance);
+  const auto bucketIt = root.bucketsByEffectOwner.find(expectedEffectOwner);
+  if (bucketIt == root.bucketsByEffectOwner.end()) {
+    return false;
+  }
+
+  out.geometry = root.geometry();
+  out.bucket = &bucketIt->second;
   out.context.instanceOpacity = instanceOpacity;
   out.context.strokeLengthScale = TextStrokeLengthScaleForBounds(instance, *textRootStyle);
+  out.context.viewBox = root.viewBox;
+  out.context.styleContext = root.styleContext();
   return true;
 }
 
 bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
                                   const components::RenderingInstanceComponent& instance,
+                                  LightTextRootBoundsCache& lightCache,
                                   std::optional<Box2d>& worldBounds) {
   PreparedTextBoundsInput prepared;
-  if (!PrepareTextBoundsInput(registry, storageEntity, instance, prepared)) {
+  if (!PrepareTextBoundsInput(registry, storageEntity, instance, lightCache, prepared)) {
     return true;
   }
 
   Box2d localBounds;
   bool hasLocalBounds = false;
-  AccumulateTextCharacterInkBounds(registry, *prepared.geometry, prepared.context, localBounds,
-                                   hasLocalBounds);
-  if (!AccumulateTextOutlineStrokeBounds(registry, instance, *prepared.geometry, prepared.context,
-                                         localBounds, hasLocalBounds)) {
+  std::size_t visits = 0;
+  AccumulateTextCharacterInkBounds(*prepared.geometry, *prepared.bucket,
+                                   prepared.context.instanceOpacity, localBounds, hasLocalBounds,
+                                   visits);
+  if (!AccumulateTextOutlineStrokeBounds(registry, instance, *prepared.geometry, *prepared.bucket,
+                                         prepared.context, localBounds, hasLocalBounds, visits)) {
     return false;
   }
-  AccumulateTextIntrinsicStrokeBounds(registry, instance, *prepared.geometry, prepared.context,
-                                      localBounds, hasLocalBounds);
+  AccumulateTextIntrinsicStrokeBounds(registry, instance, *prepared.geometry, *prepared.bucket,
+                                      prepared.context, localBounds, hasLocalBounds, visits);
+  EnsureTextEngineForBounds(registry).recordElementBoundsVisits(visits);
   if (hasLocalBounds && !localBounds.isEmpty()) {
     AccumulateWorldBounds(worldBounds, instance.worldFromEntityTransform.transformBox(localBounds));
   }
@@ -734,6 +848,7 @@ bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
 SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
                                            const std::vector<Entity>& sortedSubtreeEntities) {
   SubtreeRenderSpan span;
+  LightTextRootBoundsCache lightTextCache;
   int firstDrawOrder = 0;
   int lastDrawOrder = 0;
   for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
@@ -759,7 +874,8 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
                            .template try_get<components::ComputedPathComponent>();
     if (path == nullptr) {
       // Text instances draw through the text engine rather than `ComputedPathComponent`.
-      if (!AccumulateTextInstanceBounds(registry, storageEntity, instance, span.worldBounds)) {
+      if (!AccumulateTextInstanceBounds(registry, storageEntity, instance, lightTextCache,
+                                        span.worldBounds)) {
         span.worldBounds.reset();
         return span;
       }

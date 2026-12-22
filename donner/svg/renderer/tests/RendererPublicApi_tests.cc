@@ -11083,5 +11083,110 @@ TEST(RendererPublicApiTest, RenderElementPadsUseShadowTextAndNonScalingStroke) {
       "render_element_non_scaling_stroke_text", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RenderElementPartitionsSiblingEffectOwningTextSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const Vector2i kMaxSize(160, 160);
+  constexpr std::string_view kMultiEffectTspansSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140">
+        <defs>
+          <clipPath id="fullClip">
+            <rect x="0" y="0" width="240" height="140"/>
+          </clipPath>
+          <mask id="fullMask">
+            <rect x="0" y="0" width="240" height="140" fill="white"/>
+          </mask>
+        </defs>
+        <g id="group">
+          <text id="target" x="40" y="72" font-family="sans-serif" font-size="48"
+                fill="rgb(30, 90, 200)" stroke="none"><tspan id="spanA"
+                clip-path="url(#fullClip)" fill="rgb(250, 220, 40)"
+                stroke="rgb(220, 30, 30)" stroke-width="16"
+                stroke-linejoin="round">I</tspan><tspan id="spanB"
+                mask="url(#fullMask)" dx="24" fill="rgb(40, 170, 90)"
+                opacity="0.75">I</tspan><tspan id="spanC"
+                clip-path="url(#fullClip)" dx="24" fill="rgb(20, 80, 210)"
+                stroke="rgb(20, 20, 20)" stroke-width="12"
+                stroke-linejoin="round">I</tspan></text>
+        </g>
+      </svg>
+    )svg";
+
+  SVGDocument document = ParseDocument(kMultiEffectTspansSvg);
+  const std::optional<SVGElement> groupEl = document.querySelector("#group");
+  const std::optional<SVGElement> textEl = document.querySelector("#target");
+  const std::optional<SVGElement> spanAEl = document.querySelector("#spanA");
+  ASSERT_THAT(groupEl.has_value(), testing::IsTrue());
+  ASSERT_THAT(textEl.has_value(), testing::IsTrue());
+  ASSERT_THAT(spanAEl.has_value(), testing::IsTrue());
+
+  SVGTextElement typedText = textEl->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(3));
+  const Box2d char0Extent = typedText.getExtentOfChar(0);
+  const Box2d char1Extent = typedText.getExtentOfChar(1);
+  const Box2d char2Extent = typedText.getExtentOfChar(2);
+  const Box2d expectedSpanACrop = char0Extent.inflatedBy(8.0);
+  const Box2d expectedAllCrop =
+      Box2d::Union(Box2d::Union(expectedSpanACrop, char1Extent), char2Extent.inflatedBy(6.0));
+  const Vector2i expectedAllSize = ComputeExpectedElementImageSize(expectedAllCrop, kMaxSize);
+  const Vector2i expectedSpanASize = ComputeExpectedElementImageSize(expectedSpanACrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap textCrop =
+      NormalizeSnapshot(renderer.renderElement(*textEl, kMaxSize).bitmap());
+  ASSERT_THAT(textCrop.empty(), testing::IsFalse());
+  EXPECT_THAT(textCrop.dimensions, testing::Eq(expectedAllSize));
+  ExpectNoFullDocumentInkOutsideCrop(kMultiEffectTspansSvg, expectedAllCrop,
+                                     "multi_effect_tspans_text");
+  editor::tests::CompareBitmapToBitmap(
+      textCrop, RenderFullDocumentRegion(kMultiEffectTspansSvg, expectedAllCrop, expectedAllSize),
+      "render_element_multi_effect_tspans_text", editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap groupCrop =
+      NormalizeSnapshot(renderer.renderElement(*groupEl, kMaxSize).bitmap());
+  ASSERT_THAT(groupCrop.empty(), testing::IsFalse());
+  EXPECT_THAT(groupCrop.dimensions, testing::Eq(expectedAllSize));
+  editor::tests::CompareBitmapToBitmap(groupCrop, textCrop,
+                                       "render_element_multi_effect_tspans_group",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap spanACrop =
+      NormalizeSnapshot(renderer.renderElement(*spanAEl, kMaxSize).bitmap());
+  ASSERT_THAT(spanACrop.empty(), testing::IsFalse());
+  EXPECT_THAT(spanACrop.dimensions, testing::Eq(expectedSpanASize));
+}
+
+/// Characters and glyphs that `renderElement` examines to bound a group holding one text element
+/// with \p spanCount sibling spans that each own a clip.
+std::size_t ElementBoundsVisitsForClippedSpans(int spanCount) {
+  std::string svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="800" height="80">
+        <defs><clipPath id="c"><rect width="800" height="80"/></clipPath></defs>
+        <g id="group"><text x="8" y="48" font-family="sans-serif" font-size="16">)svg";
+  for (int i = 0; i < spanCount; ++i) {
+    svg += R"svg(<tspan clip-path="url(#c)" stroke="black" stroke-width="2">I</tspan>)svg";
+  }
+  svg += "</text></g></svg>";
+
+  SVGDocument document = ParseDocument(svg);
+  const std::optional<SVGElement> group = document.querySelector("#group");
+  if (!group.has_value()) {
+    ADD_FAILURE() << "Missing #group";
+    return 0;
+  }
+  Renderer renderer;
+  EXPECT_THAT(renderer.renderElement(*group, Vector2i(160, 64)).bitmap().empty(),
+              testing::IsFalse());
+  return document.registry().ctx().get<TextEngine>().elementBoundsVisitsForTesting();
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const std::size_t visitsFor32 = ElementBoundsVisitsForClippedSpans(32);
+  EXPECT_THAT(visitsFor32, testing::Ge(std::size_t{32}));
+  EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
+}
+
 }  // namespace
 }  // namespace donner::svg

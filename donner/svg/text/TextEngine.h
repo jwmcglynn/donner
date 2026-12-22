@@ -131,6 +131,12 @@ public:
     return objectBoundingBoxSpanVisits_;
   }
 
+  /// Count characters and glyphs that an element-image bounds query examined.
+  void recordElementBoundsVisits(std::size_t count) { elementBoundsVisits_ += count; }
+
+  /// Characters and glyphs examined by element-image bounds queries, for CPU-work regression tests.
+  [[nodiscard]] std::size_t elementBoundsVisitsForTesting() const { return elementBoundsVisits_; }
+
   /// Resolve a style owner's face and adjusted used size for declaring-element font metrics.
   ResolvedTextFont resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                    const FontMetrics& fontMetrics) const;
@@ -343,6 +349,7 @@ private:
   std::optional<std::size_t> bidiRunCandidateLimit_;
   bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
+  std::size_t elementBoundsVisits_ = 0;
   mutable Mutex faceUnitsCacheMutex_;
   mutable std::unordered_map<uint64_t, CachedFaceUnits> faceUnitsCache_;
 };
