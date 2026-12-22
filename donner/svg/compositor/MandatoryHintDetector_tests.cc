@@ -405,4 +405,41 @@ TEST(MandatoryHintDetectorTest, ContentDrawnForAnElementIsNotPromoted) {
   EXPECT_EQ(detector.stats().hintsPublished, 1u);
 }
 
+TEST(MandatoryHintDetectorTest, AllScopeSkipsQualifyingDescendantsUnderIsolatedAncestor) {
+  // An ancestor with `isolatedLayer` (e.g. `<svg style="opacity: 0.5">` or `<g opacity="0.5">`)
+  // rasterizes its entire subtree in one `drawEntityRange` pass. Promoting qualifying descendants
+  // (`clip-path` -> `isolatedLayer`, `mask`, or `filter`) into their own layers would composite
+  // them a second time on top of the ancestor layer without the ancestor's opacity or blend mode.
+  Registry registry;
+  MandatoryHintDetector detector(MandatoryHintScope::All);
+
+  const Entity isolatedRoot = makeTreeEntity(registry, entt::null);
+  registry.emplace<RenderingInstanceComponent>(isolatedRoot).isolatedLayer = true;
+
+  const Entity clippedChild = makeTreeEntity(registry, isolatedRoot);
+  auto& clippedInstance = registry.emplace<RenderingInstanceComponent>(clippedChild);
+  clippedInstance.isolatedLayer = true;
+  clippedInstance.clipPath = components::ResolvedClipPath{};
+
+  const Entity maskedChild = makeTreeEntity(registry, isolatedRoot);
+  auto& maskedInstance = registry.emplace<RenderingInstanceComponent>(maskedChild);
+  maskedInstance.isolatedLayer = true;
+  maskedInstance.mask = components::ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
+                                                 MaskContentUnits::Default};
+
+  const Entity filteredChild = makeTreeEntity(registry, isolatedRoot);
+  auto& filteredInstance = registry.emplace<RenderingInstanceComponent>(filteredChild);
+  filteredInstance.isolatedLayer = true;
+  filteredInstance.resolvedFilter.emplace(std::vector<FilterEffect>{});
+
+  detector.reconcile(registry);
+
+  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(isolatedRoot));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(clippedChild));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(maskedChild));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filteredChild));
+  EXPECT_EQ(detector.stats().hintsPublished, 1u);
+  EXPECT_EQ(detector.stats().hintsActive, 1u);
+}
+
 }  // namespace donner::svg::compositor

@@ -51,6 +51,8 @@ struct Pixel {
   uint8_t b = 0;
   uint8_t a = 0;
 
+  bool operator==(const Pixel&) const = default;
+
   friend std::ostream& operator<<(std::ostream& os, const Pixel& p) {
     return os << "Pixel(" << int(p.r) << "," << int(p.g) << "," << int(p.b) << "," << int(p.a)
               << ")";
@@ -4595,6 +4597,278 @@ TEST_F(CompositorGoldenTest, UploadedTilesApplyDeferredRootOpacityForTranslucent
   editor::tests::CompareBitmapToBitmap(uploadedComposite, reference,
                                        "uploaded_tiles_translucent_path_markers",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(CompositorGoldenTest, RootOpacityWithClippedChildOnCachedRootLayer) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" style="opacity: 0.5">
+      <defs><clipPath id="clip"><circle cx="50" cy="50" r="30"/></clipPath></defs>
+      <rect x="20" y="20" width="60" height="60" fill="red" clip-path="url(#clip)"/>
+    </svg>
+  )svg");
+
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  compositor.renderFrame(viewport_);
+  const RendererBitmap composited = renderer_.takeSnapshot();
+
+  std::vector<CompositorTile> tiles = compositor.snapshotTilesForUpload();
+  std::ranges::sort(tiles, {}, &CompositorTile::paintOrderIndex);
+  const RendererBitmap uploadedComposite =
+      ComposeUploadedTilesViaRenderer(renderer_, viewport_, tiles);
+
+  RendererDriver referenceDriver(renderer_);
+  referenceDriver.draw(document);
+  const RendererBitmap reference = renderer_.takeSnapshot();
+
+  const CompositorLayer* rootLayer =
+      compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+  ASSERT_NE(rootLayer, nullptr);
+  EXPECT_FALSE(rootLayer->isImmediate());
+  EXPECT_TRUE(rootLayer->hasRenderablePayload());
+  EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+  EXPECT_EQ(compositor.layerCount(), 1u);
+
+  EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
+  EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+  editor::tests::CompareBitmapToBitmap(composited, reference,
+                                       "compositor_root_opacity_clipped_child",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(uploadedComposite, reference,
+                                       "compositor_root_opacity_clipped_child_tiles",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(CompositorGoldenTest, RootOpacityWithMaskedChildOnCachedRootLayer) {
+  for (const MandatoryHintScope scope : {MandatoryHintScope::All, MandatoryHintScope::FilterOnly}) {
+    SCOPED_TRACE(scope == MandatoryHintScope::All ? "All" : "FilterOnly");
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" style="opacity: 0.5">
+        <defs>
+          <mask id="m"><circle cx="50" cy="50" r="30" fill="white"/></mask>
+        </defs>
+        <rect x="20" y="20" width="60" height="60" fill="red" mask="url(#m)"/>
+      </svg>
+    )svg");
+
+    CompositorConfig config;
+    config.mandatoryHintScope = scope;
+    CompositorController compositor(document, renderer_, config);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    std::vector<CompositorTile> tiles = compositor.snapshotTilesForUpload();
+    std::ranges::sort(tiles, {}, &CompositorTile::paintOrderIndex);
+    const RendererBitmap uploadedComposite =
+        ComposeUploadedTilesViaRenderer(renderer_, viewport_, tiles);
+
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    const CompositorLayer* rootLayer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    if (scope == MandatoryHintScope::All) {
+      ASSERT_NE(rootLayer, nullptr);
+      EXPECT_FALSE(rootLayer->isImmediate());
+      EXPECT_TRUE(rootLayer->hasRenderablePayload());
+      EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+      EXPECT_EQ(compositor.layerCount(), 1u);
+    } else {
+      EXPECT_EQ(rootLayer, nullptr);
+      EXPECT_EQ(compositor.layerCount(), 0u);
+    }
+
+    const std::string suffix = scope == MandatoryHintScope::All ? "all" : "filter_only";
+    EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         "compositor_root_opacity_masked_child_" + suffix,
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(uploadedComposite, reference,
+                                         "compositor_root_opacity_masked_child_tiles_" + suffix,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(CompositorGoldenTest, RootOpacityWithFilteredChildOnCachedRootLayer) {
+#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+  GTEST_SKIP() << "Filtered child case requires filter rendering";
+#endif
+  for (const MandatoryHintScope scope : {MandatoryHintScope::All, MandatoryHintScope::FilterOnly}) {
+    SCOPED_TRACE(scope == MandatoryHintScope::All ? "All" : "FilterOnly");
+    SVGDocument document = parseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100" style="opacity: 0.5">
+        <defs>
+          <filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>
+        </defs>
+        <rect x="20" y="20" width="60" height="60" fill="red" filter="url(#blur)"/>
+      </svg>
+    )svg");
+
+    CompositorConfig config;
+    config.mandatoryHintScope = scope;
+    CompositorController compositor(document, renderer_, config);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    std::vector<CompositorTile> tiles = compositor.snapshotTilesForUpload();
+    std::ranges::sort(tiles, {}, &CompositorTile::paintOrderIndex);
+    const RendererBitmap uploadedComposite =
+        ComposeUploadedTilesViaRenderer(renderer_, viewport_, tiles);
+
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    const CompositorLayer* rootLayer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    if (scope == MandatoryHintScope::All) {
+      ASSERT_NE(rootLayer, nullptr);
+      EXPECT_FALSE(rootLayer->isImmediate());
+      EXPECT_TRUE(rootLayer->hasRenderablePayload());
+      EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+      EXPECT_EQ(compositor.layerCount(), 1u);
+    } else {
+      EXPECT_EQ(rootLayer, nullptr);
+      EXPECT_EQ(compositor.layerCount(), 0u);
+    }
+
+    const std::string suffix = scope == MandatoryHintScope::All ? "all" : "filter_only";
+    EXPECT_EQ(getPixel(reference, 50, 50), (Pixel{255, 0, 0, 128}));
+    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    editor::tests::CompareBitmapToBitmap(composited, reference,
+                                         "compositor_root_opacity_filtered_child_" + suffix,
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(uploadedComposite, reference,
+                                         "compositor_root_opacity_filtered_child_tiles_" + suffix,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(CompositorGoldenTest, RootOpacityAndBackgroundColorWithEffectChildrenOnCachedRootLayer) {
+  struct EffectCase {
+    const char* name;
+    const char* childAttr;
+    bool requiresFilters;
+  };
+  const std::string defs = R"svg(<defs>
+        <clipPath id="clip"><circle cx="50" cy="50" r="30"/></clipPath>
+        <mask id="m"><circle cx="50" cy="50" r="30" fill="white"/></mask>
+        <filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>
+      </defs>)svg";
+
+  for (const EffectCase& testCase : {
+           EffectCase{"clip_path", "clip-path=\"url(#clip)\"", false},
+           EffectCase{"mask", "mask=\"url(#m)\"", false},
+           EffectCase{"filter", "filter=\"url(#blur)\"", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+    if (testCase.requiresFilters) {
+      continue;
+    }
+#endif
+    const std::string childMarkup =
+        std::string("<rect x=\"20\" y=\"20\" width=\"60\" height=\"60\" fill=\"red\" ") +
+        testCase.childAttr + "/>";
+    SVGDocument document = parseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                   style="background-color: #0000ff; opacity: 0.5">)svg" +
+        defs + childMarkup + "</svg>");
+
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    const CompositorLayer* rootLayer =
+        compositor.findLayerForTest(document.svgElement().unsafeEntityHandle().entity());
+    ASSERT_NE(rootLayer, nullptr);
+    EXPECT_FALSE(rootLayer->isImmediate());
+    EXPECT_TRUE(rootLayer->hasRenderablePayload());
+    EXPECT_DOUBLE_EQ(rootLayer->opacity(), 0.5);
+    EXPECT_EQ(compositor.layerCount(), 1u);
+
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(document);
+    const RendererBitmap fullRender = renderer_.takeSnapshot();
+
+    SVGDocument explicitBgDoc = parseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+                   style="opacity: 0.5">)svg" +
+        defs + R"svg(<rect width="200" height="100" fill="#0000ff"/>)svg" + childMarkup + "</svg>");
+    referenceDriver.draw(explicitBgDoc);
+    const RendererBitmap explicitBgRender = renderer_.takeSnapshot();
+
+    EXPECT_EQ(getPixel(composited, 2, 2), (Pixel{0, 0, 255, 128}));
+    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    editor::tests::CompareBitmapToBitmap(
+        composited, fullRender,
+        std::string("compositor_root_opacity_bg_effect_full_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        composited, explicitBgRender,
+        std::string("compositor_root_opacity_bg_effect_explicit_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(CompositorGoldenTest, GroupOpacityWithEffectChildrenDoesNotDoubleComposite) {
+  struct EffectCase {
+    const char* name;
+    const char* childAttr;
+    bool requiresFilters;
+  };
+  const std::string defs = R"svg(<defs>
+        <clipPath id="clip"><circle cx="50" cy="50" r="30"/></clipPath>
+        <mask id="m"><circle cx="50" cy="50" r="30" fill="white"/></mask>
+        <filter id="blur"><feGaussianBlur stdDeviation="2"/></filter>
+      </defs>)svg";
+
+  for (const EffectCase& testCase : {
+           EffectCase{"clip_path", "clip-path=\"url(#clip)\"", false},
+           EffectCase{"mask", "mask=\"url(#m)\"", false},
+           EffectCase{"filter", "filter=\"url(#blur)\"", true},
+       }) {
+    SCOPED_TRACE(testCase.name);
+#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+    if (testCase.requiresFilters) {
+      continue;
+    }
+#endif
+    SVGDocument document = parseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">)svg" + defs +
+        R"svg(<g id="translucent" style="opacity: 0.5">
+                <rect x="20" y="20" width="60" height="60" fill="red" )svg" +
+        testCase.childAttr + "/></g></svg>");
+
+    CompositorController compositor(document, renderer_);
+    compositor.renderFrame(viewport_);
+    compositor.renderFrame(viewport_);
+    const RendererBitmap composited = renderer_.takeSnapshot();
+
+    const auto group = document.querySelector("#translucent");
+    ASSERT_TRUE(group.has_value());
+    const CompositorLayer* groupLayer =
+        compositor.findLayerForTest(group->unsafeEntityHandle().entity());
+    ASSERT_NE(groupLayer, nullptr);
+    EXPECT_FALSE(groupLayer->isImmediate());
+    EXPECT_TRUE(groupLayer->hasRenderablePayload());
+    EXPECT_DOUBLE_EQ(groupLayer->opacity(), 0.5);
+    EXPECT_EQ(compositor.layerCount(), 1u);
+
+    RendererDriver referenceDriver(renderer_);
+    referenceDriver.draw(document);
+    const RendererBitmap reference = renderer_.takeSnapshot();
+
+    EXPECT_EQ(getPixel(composited, 50, 50), (Pixel{255, 0, 0, 128}));
+    editor::tests::CompareBitmapToBitmap(
+        composited, reference, std::string("compositor_group_opacity_effect_") + testCase.name,
+        editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 /// A comparison artifact name for the running test and @p step, safe as a file name.

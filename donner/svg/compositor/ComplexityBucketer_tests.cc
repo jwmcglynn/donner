@@ -566,4 +566,34 @@ TEST(ComplexityBucketerDocumentTest, ParsedDocumentBucketsTopLevelSubtreesInDraw
   }
 }
 
+TEST_F(ComplexityBucketerTest, RootWithCompositingContextProducesNoChildBuckets) {
+  // When the document root itself establishes an isolated/clipped/masked/filtered compositing
+  // group (e.g. `<svg style="opacity: 0.5">`), bucketing top-level children would either double-
+  // paint them over the promoted root layer or split the root's inline compositing group.
+  const Entity root = makeInstance();
+  const Entity filteredChild = makeInstance();
+  const Entity maskedChild = makeInstance();
+  setSubtreeEnd(root, maskedChild);
+
+  registry_.get<RenderingInstanceComponent>(filteredChild).resolvedFilter =
+      components::ResolvedFilterEffect{std::vector<FilterEffect>{}};
+  registry_.get<RenderingInstanceComponent>(maskedChild).mask = components::ResolvedMask{
+      ResolvedReference{EntityHandle()}, std::nullopt, MaskContentUnits::Default};
+
+  ComplexityBucketer bucketer;
+  reconcileInDrawOrder(bucketer);
+  ASSERT_EQ(bucketer.stats().bucketsActive, 2u);
+
+  // Turning the root into an isolated layer (e.g. root opacity < 1) must drop all child buckets.
+  registry_.get<RenderingInstanceComponent>(root).isolatedLayer = true;
+  reconcileInDrawOrder(bucketer);
+
+  EXPECT_EQ(bucketer.stats().candidatesConsidered, 0u);
+  EXPECT_EQ(bucketer.stats().bucketsPublished, 0u);
+  EXPECT_EQ(bucketer.stats().bucketsDropped, 2u);
+  EXPECT_EQ(bucketer.stats().bucketsActive, 0u);
+  EXPECT_EQ(countHints(filteredChild, HintSource::ComplexityBucket), 0u);
+  EXPECT_EQ(countHints(maskedChild, HintSource::ComplexityBucket), 0u);
+}
+
 }  // namespace donner::svg::compositor
