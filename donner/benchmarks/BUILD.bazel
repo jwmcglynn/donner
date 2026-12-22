@@ -136,6 +136,7 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:renderer_tiny_skia",

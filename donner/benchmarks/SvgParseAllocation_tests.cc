@@ -1,5 +1,5 @@
 /// @file
-/// @brief C++ allocation and peak-live-requested-byte ceilings for SVG parsing.
+/// @brief C++ allocation and peak-live-requested-byte ceilings for SVG parsing and drawing.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -16,10 +16,13 @@
 #include <string_view>
 #include <thread>
 
+#include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/benchmarks/SvgParseAllocationTracker.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
 
@@ -254,6 +257,75 @@ TEST(SvgParseAllocationTest, PathClipDrawStopsCopyingAfterGeometryRefusal) {
   PrintSnapshot("path_clip_draw_128", *larger);
   // Both draws exhaust geometry work; the larger rejected tail needs only small instance records.
   EXPECT_LE(larger->allocationBytes, smaller->allocationBytes + 1024u * 1024u);
+}
+
+/// Number of one-character `<tspan>` siblings, and of values in the long `dx` list.
+constexpr std::size_t kPositionedSpans = 2000;
+
+/// Measures the first draw of a `<text>` with \ref kPositionedSpans one-character spans.
+///
+/// @param dxValueCount Number of zeros in the `dx` list on the `<text>`. The glyph positions do not
+///   depend on it, so two draws that differ only in this count do the same layout.
+/// @param animated Whether an active animation sets `y`, which makes the text engine look up every
+///   character's position again.
+std::optional<Snapshot> MeasurePositionedTextDraw(std::size_t dxValueCount, bool animated) {
+  std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><text id='t' y='20' dx='";
+  for (std::size_t i = 0; i < dxValueCount; ++i) {
+    source += "0 ";
+  }
+  source += "'>";
+  if (animated) {
+    source += "<set attributeName='y' to='30' dur='2s'/>";
+  }
+  for (std::size_t i = 0; i < kPositionedSpans; ++i) {
+    source += "<tspan>a</tspan>";
+  }
+  source += "</text></svg>";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  if (!parsed.hasResult()) {
+    return std::nullopt;
+  }
+  auto document = std::move(parsed).result();
+  document.setCanvasSize(64, 64);
+  document.setTime(1.0);
+
+  svg::RendererTinySkia renderer;
+  parse_allocations::Scope scope;
+  renderer.draw(document);
+  const Snapshot snapshot = scope.stop();
+
+  // The animated value is only visible if the per-character lookup ran.
+  const auto text = document.querySelector("#t")->cast<svg::SVGTextElement>();
+  EXPECT_NEAR(ValueOrTestFailure(text.getStartPositionOfChar(0)).y, animated ? 30.0 : 20.0, 1e-3);
+  return snapshot;
+}
+
+/// Expects that drawing with a long `dx` list allocates little more than with a one-value list.
+/// Copying the list once per span allocates `kPositionedSpans` times its size, which grows with the
+/// square of the document. The allowance is an eighth of that.
+void ExpectPositionListsAreNotCopiedPerSpan(bool animated) {
+  const auto oneValue = MeasurePositionedTextDraw(1, animated);
+  const auto manyValues = MeasurePositionedTextDraw(kPositionedSpans, animated);
+  ASSERT_THAT(oneValue, testing::Optional(testing::_));
+  ASSERT_THAT(manyValues, testing::Optional(testing::_));
+  PrintSnapshot(animated ? "animated_text_dx_1" : "text_dx_1", *oneValue);
+  PrintSnapshot(animated ? "animated_text_dx_many" : "text_dx_many", *manyValues);
+
+  constexpr std::uint64_t kListBytes = kPositionedSpans * sizeof(Lengthd);
+  EXPECT_LE(manyValues->allocationBytes,
+            oneValue->allocationBytes + kPositionedSpans * kListBytes / 8);
+}
+
+TEST(SvgParseAllocationTest, TextPositionListsAreNotCopiedPerSpan) {
+  ExpectPositionListsAreNotCopiedPerSpan(/*animated=*/false);
+}
+
+TEST(SvgParseAllocationTest, AnimatedTextPositionListsAreNotCopiedPerCharacter) {
+  ExpectPositionListsAreNotCopiedPerSpan(/*animated=*/true);
 }
 
 TEST(SvgParseAllocationTest, RepeatedAttributes) {
