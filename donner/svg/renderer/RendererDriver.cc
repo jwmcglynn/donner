@@ -6769,8 +6769,7 @@ void EnsureSubDocumentOccurrenceViewport(SVGDocument& subDocument, const Box2d& 
   if (!subRegistry.valid(ctx.rootEntity)) {
     return;
   }
-  if (const auto* viewBox = subRegistry.try_get<components::ViewBoxComponent>(ctx.rootEntity);
-      viewBox != nullptr && viewBox->viewBox.has_value()) {
+  if (components::PresentedViewBox(subRegistry, ctx.rootEntity).has_value()) {
     return;
   }
   const std::optional<float> intrinsicRatio = components::LayoutSystem().intrinsicAspectRatio(
