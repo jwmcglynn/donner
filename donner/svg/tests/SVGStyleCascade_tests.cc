@@ -1,11 +1,23 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/encoding/Base64.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Optional;
@@ -15,6 +27,158 @@ namespace {
 
 using css::Color;
 using css::RGBA;
+
+/// Renders \p source, parsed as a whole file, and returns its top left pixel as RGBA.
+std::array<std::uint8_t, 4> RenderTopLeftPixel(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_FALSE(parsed.hasError());
+  if (parsed.hasError()) {
+    return {};
+  }
+  SVGDocument document = std::move(parsed.result());
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_FALSE(bitmap.empty());
+  if (bitmap.empty()) {
+    return {};
+  }
+  return {bitmap.pixels[0], bitmap.pixels[1], bitmap.pixels[2], bitmap.pixels[3]};
+}
+
+/// A 16x16 file with \p stylesheet and one rect that covers it. The file also has the kinds of
+/// node that are not elements.
+std::string RectFile(std::string_view stylesheet) {
+  return "<?xml version=\"1.0\"?><!-- before --><?before data?>"
+         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><style>" +
+         std::string(stylesheet) +
+         "</style><!-- inside --><?inside data?>text<![CDATA[data]]>"
+         "<rect id=\"r\" class=\"c\" width=\"16\" height=\"16\"/></svg><!-- after -->";
+}
+
+constexpr std::array<std::uint8_t, 4> kRedPixel{255, 0, 0, 255};
+constexpr std::array<std::uint8_t, 4> kBlackPixel{0, 0, 0, 255};
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassRenders) {
+  EXPECT_THAT(RenderTopLeftPixel(RectFile(":defined { fill: red }")), testing::Eq(kRedPixel));
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassInsideIsRenders) {
+  EXPECT_THAT(RenderTopLeftPixel(RectFile(":is(:defined) { fill: red }")), testing::Eq(kRedPixel));
+}
+
+TEST(SVGStyleCascadeTests, NotDefinedPseudoClassRenders) {
+  EXPECT_THAT(RenderTopLeftPixel(RectFile("*:not(:defined) { stroke-width: 2 }")),
+              testing::Eq(kBlackPixel));
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
+  const std::string inner = RectFile(":defined { fill: red }");
+  const std::string outer =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+      "<image width=\"16\" height=\"16\" href=\"data:image/svg+xml;base64," +
+      EncodeBase64Data(
+          std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size())) +
+      "\"/></svg>";
+  EXPECT_THAT(RenderTopLeftPixel(outer), testing::Eq(kRedPixel));
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
+  auto [document, rect] = instantiateSubtreeElement(R"svg(
+    <rect id="r" width="5" height="6"/>
+    <style>
+      :defined:not(rect) { stroke-width: 7 }
+      :not(:defined):not(rect) { stroke-width: 3 }
+    </style>
+  )svg");
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::TryCast(rect.unsafeEntityHandle()).value();
+  xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "wrapper");
+  node.parentElement().value().appendChild(wrapper);
+  wrapper.appendChild(node);
+
+  // The rect matches neither rule, so it inherits the raw XML element's value.
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(),
+              Optional(testing::Eq(Lengthd(3, Lengthd::Unit::None))));
+}
+
+// The cascade also styles the document node and the nodes before the root element. Rules whose
+// selector does not parse are dropped, so this checks that the rest are safe to match, not what
+// they match.
+TEST(SVGStyleCascadeTests, SelectorFormsRenderWithNodesThatAreNotElements) {
+  constexpr std::string_view kSelectors[] = {
+      ":root",
+      ":scope",
+      ":empty",
+      ":first-child",
+      ":last-child",
+      ":only-child",
+      ":first-of-type",
+      ":last-of-type",
+      ":only-of-type",
+      ":defined",
+      ":nth-child(n)",
+      ":nth-child(2n+1 of :defined)",
+      ":nth-last-child(n)",
+      ":nth-last-child(n of :defined)",
+      ":nth-of-type(n)",
+      ":nth-last-of-type(n)",
+      ":is(rect, :defined)",
+      ":where(:defined)",
+      ":not(:defined)",
+      ":not(rect)",
+      ":has(> :defined)",
+      ":has(:defined)",
+      ":has(+ :defined)",
+      ":has(~ :defined)",
+      ":hover",
+      ":unknown",
+      ":unknown(1)",
+      "::before",
+      "*",
+      "rect",
+      "#r",
+      ".c",
+      "[id]",
+      "[id=r]",
+      "[id~=r]",
+      "[id|=r]",
+      "[id^=r]",
+      "[id$=r]",
+      "[id*=r]",
+      "[*|id]",
+  };
+  constexpr std::string_view kForms[] = {
+      "S",         "*S",
+      "*|*S",      "|*S",
+      ":not(S)",   ":is(S)",
+      ":where(S)", ":has(S)",
+      "S *",       "S > *",
+      "S + *",     "S ~ *",
+      "* S",       "* > S",
+      "* + S",     "* ~ S",
+      "S:defined", ":defined S",
+      "S > S",     ":not(:is(S))",
+      ":is(S, *)", ":nth-child(n of S)",
+  };
+  for (const std::string_view selector : kSelectors) {
+    std::string stylesheet;
+    for (const std::string_view form : kForms) {
+      std::string rule;
+      for (const char c : form) {
+        if (c == 'S') {
+          rule += selector;
+        } else {
+          rule += c == '>' ? "&gt;" : std::string(1, c);
+        }
+      }
+      stylesheet += rule + " { stroke-width: 2 }\n";
+    }
+    SCOPED_TRACE(selector);
+    EXPECT_THAT(RenderTopLeftPixel(RectFile(stylesheet)), testing::Eq(kBlackPixel));
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 1. Inline style overrides presentation attribute

@@ -102,6 +102,7 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base/encoding:base64",
         "//donner/css:core",
         "//donner/svg",
         "//donner/svg/core/tests:core_test_utils",
