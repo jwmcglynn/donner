@@ -1,10 +1,84 @@
 # Donner
 
-## v0.8: Donner SVG Editor & Engine
+## v0.8.1
 
 _Date: <unreleased>_
 
-These notes describe the upcoming v0.8 release, which has not been published yet.
+v0.8.1 is v0.8.0 plus one crash fix. If you render SVG files you do not trust, update to it.
+
+### Fixed
+
+- **Crash on stylesheets that use `:defined`.** Rendering an SVG whose stylesheet has a rule with
+  the `:defined` pseudo-class could read out of bounds and crash. While computing styles, Donner
+  also matches rules against the XML document node, which has no SVG element type, and `:defined`
+  read that missing type. An ordinary render is enough to reach it, including when the file is
+  embedded through `<image>` or the pseudo-class is nested, as in `:is(:defined)`. `:defined` now
+  matches only elements that Donner knows as SVG elements.
+
+Every earlier release, back to v0.1.0, contains the same code. Only v0.8.0 was run, and it crashed in
+most runs but not all, because an out-of-bounds read does not always crash. Fixes are made only for
+v0.8, so users of older versions should move to v0.8.1.
+
+### Upgrading
+
+There are no API changes. `MODULE.bazel` no longer sets `compatibility_level = 0`, which is the
+default, so dependency resolution is unchanged.
+
+### What's Included
+
+- `donner-0.8.1.tar.gz`, the source archive for Bazel and CMake builds.
+- `donner-svg_linux_x86_64` and `donner-svg_darwin_arm64`, the command-line tool.
+- `donner-editor_darwin_arm64.zip`, the Donner SVG Editor for Apple silicon Macs. The application is
+  ad-hoc signed, not Developer ID signed or notarized like the current v0.8.0 download, so macOS may
+  refuse to open it.
+
+Each download has a `.sha256` checksum file.
+
+Code that renders with v0.8.0 needs no change. As before, this parses an SVG, finds an element by
+its `data-*` attribute, restyles it and renders it to a PNG:
+
+<!-- example: examples/svg_quickstart.cc [quickstart] -->
+
+```cpp
+constexpr std::string_view kSvg = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+    <rect data-role="status" width="64" height="64" fill="gray" />
+  </svg>)";
+
+donner::ParseWarningSink warnings;
+donner::ParseResult<donner::svg::SVGDocument> maybeDocument =
+    donner::svg::parser::SVGParser::ParseSVG(kSvg, warnings);
+if (maybeDocument.hasError()) {
+  std::cerr << "Parse Error: " << maybeDocument.error() << "\n";
+  return 1;
+}
+
+donner::svg::SVGDocument document = std::move(maybeDocument.result());
+
+// Custom data-* attributes are kept by default, so attribute selectors match them.
+std::optional<donner::svg::SVGElement> status = document.querySelector("[data-role=status]");
+if (!status) {
+  std::cerr << "No element has data-role=status\n";
+  return 1;
+}
+status->setStyle("fill: green");
+
+donner::svg::Renderer renderer;
+renderer.draw(document);
+if (!renderer.save("output.png")) {
+  std::cerr << "Could not save output.png\n";
+  return 1;
+}
+```
+
+The complete program is `examples/svg_quickstart.cc`; run it with
+`bazel run //examples:svg_quickstart`.
+
+**Full Changelog:** [v0.8.0...v0.8.1](https://github.com/jwmcglynn/donner/compare/v0.8.0...v0.8.1)
+
+## v0.8: Donner SVG Editor & Engine
+
+_Date: 2026-10-23_
 
 v0.8 makes Donner both an SVG editor and an engine you can embed. The editor runs on the desktop
 and in the browser on Donner's own GPU renderer, and the engine adds declarative animation, a
@@ -76,14 +150,13 @@ See `SECURITY.md`.
 
 - The Donner SVG Editor as a native desktop application and a WebAssembly edition.
 - `donner-editor_darwin_arm64.zip` for Apple silicon Macs, containing `Donner SVG Editor.app`,
-  `LICENSE` and `NOTICE.txt`, with checksum and build-provenance sidecars. The application is
-  ad-hoc signed; it is not Developer ID signed or notarized.
+  `LICENSE` and `NOTICE.txt`, with a checksum sidecar. The application is
+  Developer ID-signed and Apple-notarized as of the October 26, 2026 signing update.
 - `donner-svg`, a CLI tool that renders SVG files to PNG or animated GIF and previews them in the
   terminal.
 - An embeddable C++20 API for parsing, inspecting, modifying, animating and rendering SVGs.
-- Prebuilt `donner-svg_linux_x86_64` and `donner-svg_darwin_arm64` binaries, each with a checksum,
-  build provenance and a `.NOTICE.txt` listing the third-party licenses it includes, attached by
-  release automation.
+- Prebuilt `donner-svg_linux_x86_64` and `donner-svg_darwin_arm64` binaries, each with a checksum.
+  Build provenance and third-party license notices are retained in the verified Actions artifacts.
 
 Parse an SVG, find an element by its `data-*` attribute, restyle it, and render it to a PNG with
 the default renderer:
@@ -125,7 +198,7 @@ if (!renderer.save("output.png")) {
 The complete program is `examples/svg_quickstart.cc`; run it with
 `bazel run //examples:svg_quickstart`.
 
-**Full Changelog:** generated when the `v0.8.0` tag is cut.
+**Full Changelog:** [v0.5.0...v0.8.0](https://github.com/jwmcglynn/donner/compare/v0.5.0...v0.8.0)
 
 ## v0.5.0
 
