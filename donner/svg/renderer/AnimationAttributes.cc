@@ -40,7 +40,6 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
-#include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -158,12 +157,6 @@ std::size_t RetainedValueBytes(const Value& value) {
 template <typename Value>
 bool PresentationValueMatches(const Value& current, const Value& applied) {
   return current == applied;
-}
-
-template <typename Value, std::size_t Size>
-bool PresentationValueMatches(const SmallVector<Value, Size>& current,
-                              const SmallVector<Value, Size>& applied) {
-  return std::equal(current.begin(), current.end(), applied.begin(), applied.end());
 }
 
 template <typename Value, PropertyCascade Cascade>
@@ -922,8 +915,7 @@ bool ApplyPatternLength(Registry& registry, Entity entity, std::string_view name
 
 UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::string_view name,
                                       std::string_view value) {
-  static constexpr std::array<std::string_view, 5> attributes = {"x", "y", "width", "height",
-                                                                 "textLength"};
+  static constexpr std::array<std::string_view, 4> attributes = {"x", "y", "width", "height"};
   if (std::find(attributes.begin(), attributes.end(), name) == attributes.end()) {
     return false;
   }
@@ -932,64 +924,10 @@ UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::st
     return false;
   }
   const Lengthd length = lengths->front();
-  if (name == "textLength") {
-    return SetSeparatedField<TextComponent, AnimatedTextComponent>(
-        registry, entity, &AnimatedTextComponent::textLength, length);
-  }
   return ApplyRegionLength<MaskComponent, AnimatedMaskComponent>(registry, entity, name, length) ||
          ApplyRegionLength<FilterComponent, AnimatedFilterComponent>(registry, entity, name,
                                                                      length) ||
-         ApplyRegionLength<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
-             registry, entity, name, length) ||
          ApplyPatternLength(registry, entity, name, length);
-}
-
-bool ApplyTextRotatePosition(Registry& registry, Entity entity, std::string_view value) {
-  if (const auto numbers = AnimationNumbers(value)) {
-    SmallVector<double, 1> list;
-    for (double number : *numbers) {
-      list.push_back(number);
-    }
-    (void)SetSeparatedField<TextPositioningComponent, AnimatedTextPositioningComponent>(
-        registry, entity, &AnimatedTextPositioningComponent::rotateDegrees, std::move(list));
-  }
-  return true;
-}
-
-bool ApplyTextLengthListPosition(Registry& registry, Entity entity, std::string_view name,
-                                 std::string_view value) {
-  using Field = std::optional<SmallVector<Lengthd, 1>> AnimatedTextPositioningComponent::*;
-  static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"x", &AnimatedTextPositioningComponent::x},
-      {"y", &AnimatedTextPositioningComponent::y},
-      {"dx", &AnimatedTextPositioningComponent::dx},
-      {"dy", &AnimatedTextPositioningComponent::dy}};
-  for (const auto& [fieldName, field] : fields) {
-    if (fieldName != name) {
-      continue;
-    }
-    if (const auto lengths = ParseAnimationLengths(value)) {
-      SmallVector<Lengthd, 1> list;
-      for (Lengthd length : *lengths) {
-        list.push_back(length);
-      }
-      (void)SetSeparatedField<TextPositioningComponent, AnimatedTextPositioningComponent>(
-          registry, entity, field, std::move(list));
-    }
-    return true;
-  }
-  return false;
-}
-
-UTILS_NOINLINE bool ApplyTextPosition(Registry& registry, Entity entity, std::string_view name,
-                                      std::string_view value) {
-  if (!registry.all_of<TextPositioningComponent>(entity)) {
-    return false;
-  }
-  if (name == "rotate") {
-    return ApplyTextRotatePosition(registry, entity, value);
-  }
-  return ApplyTextLengthListPosition(registry, entity, name, value);
 }
 
 bool ApplyTextLengthAdjust(Registry& registry, Entity entity, std::string_view value) {
@@ -1055,15 +993,9 @@ bool ApplyReferenceLength(
 
 UTILS_NOINLINE bool ApplyViewportReferenceLength(Registry& registry, Entity entity,
                                                  std::string_view name, std::string_view value) {
-  return ApplyReferenceLength<MarkerComponent, AnimatedMarkerComponent>(
-             registry, entity, name, value,
-             {{"markerWidth", &AnimatedMarkerComponent::markerWidth},
-              {"markerHeight", &AnimatedMarkerComponent::markerHeight},
-              {"refX", &AnimatedMarkerComponent::refX},
-              {"refY", &AnimatedMarkerComponent::refY}}) ||
-         ApplyReferenceLength<SymbolComponent, AnimatedSymbolComponent>(
-             registry, entity, name, value,
-             {{"refX", &AnimatedSymbolComponent::refX}, {"refY", &AnimatedSymbolComponent::refY}});
+  return ApplyReferenceLength<SymbolComponent, AnimatedSymbolComponent>(
+      registry, entity, name, value,
+      {{"refX", &AnimatedSymbolComponent::refX}, {"refY", &AnimatedSymbolComponent::refY}});
 }
 
 bool ApplyMarkerUnits(Registry& registry, Entity entity, std::string_view value) {
@@ -1129,15 +1061,6 @@ bool ApplyMaskOrClipUnits(Registry& registry, Entity entity, std::string_view na
   return false;
 }
 
-bool ApplyTextPathStartOffset(Registry& registry, Entity entity, std::string_view value) {
-  const auto lengths = ParseAnimationLengths(value);
-  if (!lengths || lengths->size() != 1) {
-    return false;
-  }
-  return SetSeparatedField<TextPathComponent, AnimatedTextPathComponent>(
-      registry, entity, &AnimatedTextPathComponent::startOffset, lengths->front());
-}
-
 bool ApplyTextPathSide(Registry& registry, Entity entity, std::string_view name,
                        std::string_view value) {
   if (value != "left" && value != "right") {
@@ -1169,9 +1092,6 @@ bool ApplyTextPathAttribute(Registry& registry, Entity entity, std::string_view 
                             std::string_view value) {
   if (!registry.all_of<TextPathComponent>(entity)) {
     return false;
-  }
-  if (name == "startOffset") {
-    return ApplyTextPathStartOffset(registry, entity, value);
   }
   if (name == "side") {
     return ApplyTextPathSide(registry, entity, name, value);
@@ -1293,8 +1213,7 @@ bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view na
 
 UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std::string_view name,
                                          std::string_view value) {
-  if (ApplyTextPosition(registry, entity, name, value) ||
-      ApplyLayoutLength(registry, entity, name, value) ||
+  if (ApplyLayoutLength(registry, entity, name, value) ||
       ApplyLayoutEnumeration(registry, entity, name, value)) {
     return true;
   }
@@ -1425,8 +1344,6 @@ void ClearAllSeparatedAnimationAttributes(Registry& registry) {
   ClearAnimatedComponentPool<AnimatedFEGaussianBlurComponent>(registry);
   ClearAnimatedComponentPool<AnimatedFEOffsetComponent>(registry);
   ClearAnimatedComponentPool<AnimatedTextComponent>(registry);
-  ClearAnimatedComponentPool<AnimatedTextPositioningComponent>(registry);
-  ClearAnimatedComponentPool<AnimatedTextPathComponent>(registry);
 }
 
 void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) {
@@ -1440,8 +1357,7 @@ void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) 
                       AnimatedRadialGradientComponent, AnimatedStopComponent, AnimatedMaskComponent,
                       AnimatedClipPathComponent, AnimatedMarkerComponent, AnimatedFilterComponent,
                       AnimatedFilterPrimitiveComponent, AnimatedFEGaussianBlurComponent,
-                      AnimatedFEOffsetComponent, AnimatedTextComponent,
-                      AnimatedTextPositioningComponent, AnimatedTextPathComponent>(entity);
+                      AnimatedFEOffsetComponent, AnimatedTextComponent>(entity);
   if (!hadAny) {
     return;
   }
@@ -1451,8 +1367,7 @@ void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) 
                   AnimatedRadialGradientComponent, AnimatedStopComponent, AnimatedMaskComponent,
                   AnimatedClipPathComponent, AnimatedMarkerComponent, AnimatedFilterComponent,
                   AnimatedFilterPrimitiveComponent, AnimatedFEGaussianBlurComponent,
-                  AnimatedFEOffsetComponent, AnimatedTextComponent,
-                  AnimatedTextPositioningComponent, AnimatedTextPathComponent>(entity);
+                  AnimatedFEOffsetComponent, AnimatedTextComponent>(entity);
   if (hadStop) {
     registry.remove<ComputedStopComponent>(entity);
   }

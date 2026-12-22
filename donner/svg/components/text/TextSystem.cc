@@ -341,18 +341,17 @@ void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathC
       return;
     }
   }
-  const std::optional<Lengthd> startOffset = PresentedTextPathStartOffset(registry, textPathEntity);
-  if (!startOffset) {
+  if (!textPath.startOffset) {
     return;
   }
 
   const double actualLength = span.pathSpline->pathLength();
-  if (startOffset->usesPercentage()) {
-    span.pathStartOffset = startOffset->toPixels(Box2d::FromXYWH(0, 0, actualLength, actualLength),
-                                                 FontMetrics(), Lengthd::Extent::X);
+  if (textPath.startOffset->usesPercentage()) {
+    span.pathStartOffset = textPath.startOffset->toPixels(
+        Box2d::FromXYWH(0, 0, actualLength, actualLength), FontMetrics(), Lengthd::Extent::X);
   } else {
     const double rawPx =
-        startOffset->toPixels(Box2d({0, 0}, {0, 0}), FontMetrics(), Lengthd::Extent::X);
+        textPath.startOffset->toPixels(Box2d({0, 0}, {0, 0}), FontMetrics(), Lengthd::Extent::X);
     span.pathStartOffset = applyPathLengthToStartOffset(rawPx, /*usesPercentage=*/false,
                                                         authoredPathLength, actualLength);
   }

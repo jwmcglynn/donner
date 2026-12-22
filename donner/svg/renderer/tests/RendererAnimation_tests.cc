@@ -1446,6 +1446,28 @@ TEST(RendererAnimation, MutationsDuringActiveAttributeAnimationUpdateAuthoredBas
   EXPECT_THAT(path.pathLength(), testing::Eq(std::nullopt));
 }
 
+TEST(RendererAnimation, TextPathPositionAnimationKeepsAuthoredValueAndAcceptsEdits) {
+  // Text on a path ignores x, so an animation of it changes nothing, including the getter.
+  auto document = parseAnimated(R"svg(
+    <defs><path id="guide" d="M0 10H32"/></defs>
+    <text><textPath id="tp" href="#guide" x="2">C<set attributeName="x" to="9"
+          dur="2s"/></textPath></text>)svg");
+  auto textPath = document.querySelector("#tp")->cast<SVGTextPathElement>();
+
+  document.setTime(1.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(textPath.x(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+
+  textPath.setAttribute("x", "5");
+  EXPECT_THAT(textPath.x(), testing::Optional(LengthIs(5.0, Lengthd::Unit::None)));
+  textPath.removeAttribute("x");
+  EXPECT_THAT(textPath.x(), testing::Eq(std::nullopt));
+
+  document.setTime(3.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(textPath.x(), testing::Eq(std::nullopt));
+}
+
 TEST(RendererAnimation, AnimatedNestedSvgAndUseWidthIgnoreCssSizingIncludingImportant) {
   auto doc = parseAnimated(R"svg(
     <defs>

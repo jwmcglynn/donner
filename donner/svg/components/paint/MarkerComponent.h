@@ -32,23 +32,16 @@ struct MarkerComponent {
 };
 
 /**
- * Active SMIL animation overrides for a \ref xml_marker element's viewport, reference point,
- * orientation, and unit attributes.
+ * Active SMIL animation overrides for a \ref xml_marker element's orientation and unit attributes.
+ * Animated `markerWidth`, `markerHeight`, `refX` and `refY` depend on the element that uses the
+ * marker, so they are sampled for each use; see \ref ResolvedMarkerLengths.
  */
 struct AnimatedMarkerComponent {
-  std::optional<Lengthd> markerWidth;      ///< Animated `markerWidth` override, if active.
-  std::optional<Lengthd> markerHeight;     ///< Animated `markerHeight` override, if active.
-  std::optional<Lengthd> refX;             ///< Animated `refX` override, if active.
-  std::optional<Lengthd> refY;             ///< Animated `refY` override, if active.
   std::optional<MarkerOrient> orient;      ///< Animated `orient` override, if active.
   std::optional<MarkerUnits> markerUnits;  ///< Animated `markerUnits` override, if active.
 
   /// Return \p base overlaid with any active animated marker attributes.
   MarkerComponent applyTo(MarkerComponent base) const {
-    base.markerWidth = markerWidth.value_or(base.markerWidth);
-    base.markerHeight = markerHeight.value_or(base.markerHeight);
-    base.refX = refX.value_or(base.refX);
-    base.refY = refY.value_or(base.refY);
     base.orient = orient.value_or(base.orient);
     base.markerUnits = markerUnits.value_or(base.markerUnits);
     return base;

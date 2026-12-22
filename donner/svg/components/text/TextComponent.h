@@ -34,26 +34,12 @@ struct TextComponent {
 };
 
 /**
- * Active SMIL animation overrides for a text content element's `textLength` and `lengthAdjust`
- * attributes.
+ * Active SMIL animation override for a text content element's `lengthAdjust` attribute. An animated
+ * `textLength` depends on where the text is used, so the text engine samples it during layout.
  */
 struct AnimatedTextComponent {
-  std::optional<Lengthd> textLength;         ///< Animated `textLength` override, if active.
   std::optional<LengthAdjust> lengthAdjust;  ///< Animated `lengthAdjust` override, if active.
 };
-
-/**
- * Return the presented `textLength` for \p entity, overlaying any active
- * \ref AnimatedTextComponent override onto \ref TextComponent.
- */
-inline std::optional<Lengthd> PresentedTextLength(const Registry& registry, Entity entity) {
-  if (const auto* animated = registry.try_get<AnimatedTextComponent>(entity);
-      animated && animated->textLength.has_value()) {
-    return animated->textLength;
-  }
-  const auto* base = registry.try_get<TextComponent>(entity);
-  return base ? base->textLength : std::nullopt;
-}
 
 /**
  * Return the presented `lengthAdjust` for \p entity, overlaying any active

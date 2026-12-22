@@ -42,14 +42,11 @@ struct FilterPrimitiveComponent {
 };
 
 /**
- * Active SMIL animation overrides for \ref SVGFilterPrimitiveStandardAttributes (`x`, `y`,
- * `width`, `height`, `result`, `in`, `in2`).
+ * Active SMIL animation overrides for \ref SVGFilterPrimitiveStandardAttributes (`result`, `in`,
+ * `in2`). An animated primitive region (`x`, `y`, `width`, `height`) depends on the filtered
+ * element, so it is sampled for each use of the filter.
  */
 struct AnimatedFilterPrimitiveComponent {
-  std::optional<Lengthd> x;        ///< Animated `x` override, if active.
-  std::optional<Lengthd> y;        ///< Animated `y` override, if active.
-  std::optional<Lengthd> width;    ///< Animated `width` override, if active.
-  std::optional<Lengthd> height;   ///< Animated `height` override, if active.
   std::optional<RcString> result;  ///< Animated `result` override, if active.
   std::optional<FilterInput> in;   ///< Animated `in` override, if active.
   std::optional<FilterInput> in2;  ///< Animated `in2` override, if active.
@@ -64,10 +61,6 @@ struct AnimatedFilterPrimitiveComponent {
 
   /// Return \p base overlaid with any active animated primitive attributes.
   FilterPrimitiveComponent applyTo(FilterPrimitiveComponent base) const {
-    overlay(base.x, x);
-    overlay(base.y, y);
-    overlay(base.width, width);
-    overlay(base.height, height);
     overlay(base.result, result);
     overlay(base.in, in);
     overlay(base.in2, in2);

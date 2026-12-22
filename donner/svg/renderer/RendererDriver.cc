@@ -2849,7 +2849,7 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
   if (textComp) {
-    params.textLength = components::PresentedTextLength(registry, textRootHandle.entity());
+    params.textLength = textComp->textLength;
     params.lengthAdjust = components::PresentedLengthAdjust(registry, textRootHandle.entity());
   }
 

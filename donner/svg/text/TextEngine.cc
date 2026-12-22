@@ -446,7 +446,7 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
-  params.textLength = components::PresentedTextLength(registry, handle.entity());
+  params.textLength = textComp.textLength;
   params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
   // SVG2 inline-size: resolve the length to pixels in the inline (X) axis. A value <= 0 means no
@@ -1155,8 +1155,9 @@ void ResolveTextLengthOwnerStyles(Registry& registry, components::ComputedTextCo
       continue;
     }
     fontSize = resolved.style->properties()->fontSize.get().value();
-    const auto textLength = components::PresentedTextLength(registry, owner);
-    const bool measured = textLength && LengthNeedsMeasuredFont(*textLength);
+    const auto* component = registry.try_get<components::TextComponent>(owner);
+    const bool measured =
+        component && component->textLength && LengthNeedsMeasuredFont(*component->textLength);
     text.textLengthOwnerFontMetrics[owner] = metrics.get(resolved.entity, measured);
   }
 }
@@ -1221,11 +1222,11 @@ void ResolveSpanAncestorShifts(Registry& registry,
 }
 
 void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent::TextSpan& span) {
-  const auto textLength = components::PresentedTextLength(registry, span.sourceEntity);
-  if (!textLength.has_value()) {
+  const auto* component = registry.try_get<components::TextComponent>(span.sourceEntity);
+  if (!component || !component->textLength.has_value()) {
     return;
   }
-  span.textLength = textLength;
+  span.textLength = component->textLength;
   span.lengthAdjust = components::PresentedLengthAdjust(registry, span.sourceEntity);
 }
 
@@ -2438,8 +2439,8 @@ private:
         scope.metrics.fontSize = pixels;
       }
     }
-    if (registry_.all_of<components::TextComponent>(owner)) {
-      scope.authoredTarget = components::PresentedTextLength(registry_, owner);
+    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
+      scope.authoredTarget = component->textLength;
       scope.adjust = components::PresentedLengthAdjust(registry_, owner);
     }
     scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
@@ -5626,8 +5627,8 @@ private:
   }
 
   bool managedLengthOwner(Entity owner) const {
-    const auto textLength = components::PresentedTextLength(registry_, owner);
-    const bool authored = textLength && textLength->value >= 0;
+    const auto* component = registry_.try_get<components::TextComponent>(owner);
+    const bool authored = component && component->textLength && component->textLength->value >= 0;
     return authored || components::ContextualLengthFor(registry_, owner, "textLength") != nullptr;
   }
 
@@ -9595,7 +9596,8 @@ private:
   Entity nearestTextLengthOwner(const TextSpan& span) const {
     Entity current = span.sourceEntity;
     while (current != entt::null && registry_.valid(current)) {
-      if (components::PresentedTextLength(registry_, current).has_value()) {
+      const auto* textComp = registry_.try_get<components::TextComponent>(current);
+      if (textComp && textComp->textLength.has_value()) {
         return current;
       }
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);

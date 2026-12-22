@@ -68,7 +68,6 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
-#include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -1193,8 +1192,7 @@ bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handl
   }
   return IsSeparatedBoxLengthName(name) &&
          handle.any_of<components::SizedElementComponent, components::PatternComponent,
-                       components::MaskComponent, components::FilterComponent,
-                       components::FilterPrimitiveComponent>();
+                       components::MaskComponent, components::FilterComponent>();
 }
 
 bool IsSeparatedGradientOrPaintAttribute(EntityHandle handle, std::string_view name) {
@@ -1232,9 +1230,7 @@ bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view
     return true;
   }
   return handle.all_of<components::MarkerComponent>() &&
-         MatchesAttributeName(
-             name, std::array<std::string_view, 6>{"markerWidth", "markerHeight", "refX", "refY",
-                                                   "markerUnits", "orient"});
+         MatchesAttributeName(name, std::array<std::string_view, 2>{"markerUnits", "orient"});
 }
 
 bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
@@ -1255,21 +1251,20 @@ bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
 }
 
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
-  if (handle.all_of<components::TextComponent>() &&
-      MatchesAttributeName(name, std::array<std::string_view, 2>{"textLength", "lengthAdjust"})) {
+  if (handle.all_of<components::TextComponent>() && name == "lengthAdjust") {
     return true;
   }
-  if (handle.all_of<components::TextPathComponent>() && name == "startOffset") {
-    return true;
-  }
-  return handle.all_of<components::TextPositioningComponent>() &&
+  // Text on a path ignores the positioning attributes, so an animation of one stores no value.
+  return handle.all_of<components::TextPathComponent>() &&
          MatchesAttributeName(name,
                               std::array<std::string_view, 5>{"x", "y", "dx", "dy", "rotate"});
 }
 
-/// Whether \p name on \p element stores its SMIL animation override in a dedicated presentation
-/// component rather than mutating the authored typed component in place. Edits during playback
-/// update the authored typed component immediately instead of waiting for animation teardown.
+/// Whether an active SMIL animation of \p name on \p element leaves the authored typed component
+/// alone, because its override is stored in a dedicated presentation component or has no effect.
+/// Edits during playback update the authored typed component immediately instead of waiting for
+/// animation teardown. Attributes sampled for each use, such as a marker's `refX`, need no entry:
+/// they are never stored as an override.
 bool UsesSeparatedAnimationGeometry(const SVGElement& element,
                                     const xml::XMLQualifiedNameRef& name) {
   if (!name.namespacePrefix.empty()) {
