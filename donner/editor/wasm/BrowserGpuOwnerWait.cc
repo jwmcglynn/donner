@@ -160,6 +160,7 @@ struct OwnerCompletionProgressProbe {
   std::atomic<std::uint32_t> synchronousDispatches{0};
   std::atomic<std::uint32_t> progressRequests{0};
   std::uint64_t deviceId = 0;
+  std::uint32_t logicalDevice = 0;
   std::uint64_t submitted = 0;
   std::atomic<std::uint64_t> completed{0};
   std::size_t pendingBefore = 0;
@@ -179,9 +180,10 @@ bool HasControlledSubmissionPending(const OwnerCompletionProgressProbe& probe) {
 }
 
 std::shared_ptr<donner::gpu::browser::BrowserDevice> CreateCompletionProgressProbeDevice(
-    const donner::gpu::browser::BrowserDevice& ownerDevice) {
-  auto request = donner::gpu::browser::BrowserDeviceRequest::Begin(
-      std::make_unique<donner::gpu::browser::EmscriptenBrowserBridge>());
+    const donner::gpu::browser::BrowserDevice& ownerDevice, std::uint32_t& logicalDevice) {
+  auto bridge = std::make_unique<donner::gpu::browser::EmscriptenBrowserBridge>();
+  logicalDevice = bridge->logicalDeviceForTesting();
+  auto request = donner::gpu::browser::BrowserDeviceRequest::Begin(std::move(bridge));
   if (request.state() != donner::gpu::browser::BrowserDeviceRequestState::Ready) {
     return nullptr;
   }
@@ -337,13 +339,15 @@ bool StartGpuOwnerCompletionProgressProbeForTesting(
   }
   gCompletionProgressProbeTexture = {};
   gCompletionProgressProbe.reset();
-  const auto device = CreateCompletionProgressProbeDevice(*ownerDevice);
+  std::uint32_t logicalDevice = 0;
+  const auto device = CreateCompletionProgressProbeDevice(*ownerDevice, logicalDevice);
   if (!device) {
     return false;
   }
   auto probe = std::make_shared<OwnerCompletionProgressProbe>();
   probe->device = device;
   probe->deviceId = device->deviceId();
+  probe->logicalDevice = logicalDevice;
   probe->completed.store(device->completedSerial(), std::memory_order_release);
   probe->submitted = device->lastSubmittedSerial();
   probe->pendingBefore = device->pendingDestroyCountForTesting();
@@ -383,6 +387,7 @@ OwnerCompletionProgressProbeResult ReadGpuOwnerCompletionProgressProbeForTesting
       .running = gCompletionProgressProbe->running.load(std::memory_order_acquire),
       .clientReturned = gCompletionProgressProbe->clientReturned.load(std::memory_order_acquire),
       .deviceId = gCompletionProgressProbe->deviceId,
+      .logicalDevice = gCompletionProgressProbe->logicalDevice,
       .submitted = gCompletionProgressProbe->submitted,
       .completed = gCompletionProgressProbe->completed.load(std::memory_order_acquire),
       .pendingBefore = gCompletionProgressProbe->pendingBefore,

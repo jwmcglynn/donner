@@ -47,13 +47,14 @@ OwnerDispatchProbeProgress ReadGpuOwnerDispatchProbeForTesting();
 
 /// Result of one nonblocking completion-progress request from a detached client.
 struct OwnerCompletionProgressProbeResult {
-  bool running;               ///< Whether the detached client still owns the device.
-  bool clientReturned;        ///< Whether production polling returned on the client.
-  std::uint64_t deviceId;     ///< Logical device used for submission, polling, and retirement.
-  std::uint64_t submitted;    ///< Real submission serial created for the pending control.
-  std::uint64_t completed;    ///< Most recent published completion observed by an owner poll.
-  std::size_t pendingBefore;  ///< Pending destroys before the controlled submission.
-  std::size_t pendingAfter;   ///< Pending destroys at the latest owner observation.
+  bool running;                 ///< Whether the detached client still owns the device.
+  bool clientReturned;          ///< Whether production polling returned on the client.
+  std::uint64_t deviceId;       ///< Logical device used for submission, polling, and retirement.
+  std::uint32_t logicalDevice;  ///< Browser library handle of the same logical device.
+  std::uint64_t submitted;      ///< Real submission serial created for the pending control.
+  std::uint64_t completed;      ///< Most recent published completion observed by an owner poll.
+  std::size_t pendingBefore;    ///< Pending destroys before the controlled submission.
+  std::size_t pendingAfter;     ///< Pending destroys at the latest owner observation.
   std::size_t pendingForSubmission;     ///< Pending destroys tied to \ref submitted.
   std::uint32_t synchronousDispatches;  ///< Client synchronous owner dispatches during the poll.
   std::uint32_t progressRequests;       ///< Nonblocking requests from this client poll only.
