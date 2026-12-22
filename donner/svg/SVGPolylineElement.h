@@ -144,6 +144,14 @@ public:
    */
   const std::vector<Vector2d>& points() const;
 
+  /**
+   * Get the computed points of this polyline, with animation of the `points` attribute applied as
+   * of the last render.
+   *
+   * @return Points list, as a copy.
+   */
+  std::vector<Vector2d> computedPoints() const;
+
 private:
   void invalidate() const;
 };

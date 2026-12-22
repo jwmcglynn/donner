@@ -247,4 +247,19 @@ TEST(SVGForeignObjectElementTests, HitTestingUsesRectangleOnceAFrameIsBound) {
 }
 
 }  // namespace
+
+/// Computed geometry applies stylesheet geometry properties over the attributes.
+TEST(SVGForeignObjectElementTests, ComputedGeometryAppliesCss) {
+  SVGDocument document = instantiateSubtree(R"(
+    <style>#f { y: 2px; width: 7px }</style>
+    <foreignObject id="f" x="1" y="9" width="3" height="4" />)");
+  const auto element = document.querySelector("#f")->cast<SVGForeignObjectElement>();
+  EXPECT_THAT(element.computedX(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedY(), LengthIs(2.0, Lengthd::Unit::Px));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(7.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.y(), LengthIs(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.width(), Optional(LengthIs(3.0, Lengthd::Unit::None)));
+}
+
 }  // namespace donner::svg

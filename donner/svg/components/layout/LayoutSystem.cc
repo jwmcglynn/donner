@@ -1507,6 +1507,11 @@ SizedElementProperties LayoutSystem::resolveSizeProperties(
   return result;
 }
 
+SizedElementProperties LayoutSystem::resolveRootSizeProperties(Registry& registry) const {
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  return EffectiveRootSizeProperties(registry, EntityHandle(registry, rootEntity));
+}
+
 // Evaluates SizedElementProperties and returns the resulting bounds.
 Box2d LayoutSystem::computeSizeProperties(
     EntityHandle entity, const SizedElementProperties& sizeProperties,
