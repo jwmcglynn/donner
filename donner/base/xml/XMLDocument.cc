@@ -1035,25 +1035,31 @@ std::size_t FindContentStart(const XMLNode& element) {
   return content.has_value() ? content->start.offset.value_or(0) : 0;
 }
 
-/// Whether the source from \p start to \p end has a tag, outside any comment or CDATA section.
+/// Whether the source from \p start to \p end has a tag or malformed markup, outside any comment or
+/// CDATA section.
 bool HasTagBetween(std::string_view source, std::size_t start, std::size_t end) {
   if (start >= end || end > source.size()) {
     return false;
   }
   bool hasTag = false;
-  Tokenize(source.substr(start, end - start),
-           [&](const XMLToken& token) { hasTag |= token.type == XMLTokenType::TagOpen; });
+  Tokenize(source.substr(start, end - start), [&](const XMLToken& token) {
+    hasTag |= token.type == XMLTokenType::TagOpen || token.type == XMLTokenType::ErrorRecovery;
+  });
   return hasTag;
 }
 
 /// Whether a tag that is not in the tree is between \p offset and the child of \p parent before it.
 bool HasUnknownTagBefore(const XMLDocument& document, const XMLNode& parent,
                          std::optional<XMLNode> previousChild, std::size_t offset) {
-  while (previousChild.has_value() && previousChild->type() == XMLNode::Type::Data) {
-    previousChild = previousChild->previousSibling();
+  std::optional<SourceRange> before = parent.getOpeningTagLocation();
+  for (; previousChild.has_value(); previousChild = previousChild->previousSibling()) {
+    const std::optional<SourceRange> childLocation = previousChild->getNodeLocation();
+    if (previousChild->type() != XMLNode::Type::Data && childLocation.has_value() &&
+        childLocation->end.offset.has_value()) {
+      before = childLocation;
+      break;
+    }
   }
-  const std::optional<SourceRange> before =
-      previousChild.has_value() ? previousChild->getNodeLocation() : parent.getOpeningTagLocation();
   return before.has_value() && before->end.offset.has_value() &&
          HasTagBetween(document.source(), *before->end.offset, offset);
 }
