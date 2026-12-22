@@ -964,6 +964,7 @@ donner_cc_test(
     deps = [
         ":mock_renderer_interface",
         ":renderer_test_backend",
+        "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -1329,6 +1330,7 @@ donner_cc_test(
     variants = ["text_full"],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/svg",
         "//donner/svg/core",
         "//donner/svg/text:text_backend_full",
@@ -1659,6 +1661,7 @@ donner_cc_test(
     srcs = ["TextEngineScripted_tests.cc"],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/base/xml/components",
         "//donner/svg",
         "//donner/svg/components:components_core",
@@ -3266,6 +3269,7 @@ donner_cc_test(
         ":external_use_sprite_scene",
         ":sprite_field_scene",
         "//donner/base",
+        "//donner/base:optional_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",

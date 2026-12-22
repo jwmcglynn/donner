@@ -6,7 +6,6 @@
 #include <limits>
 #include <memory>
 #include <span>
-#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <utility>
@@ -15,15 +14,24 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
-#include "donner/svg/SVGElement.h"
-#include "donner/svg/SVGSVGElement.h"
-#include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/TreeMutation.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/UserAgentStylesheet.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -157,8 +165,8 @@ bool Cancelled(const std::function<bool()>& shouldCancel) {
 /// Elements the OpenType SVG profile forbids, and raster images, whose ink this renderer cannot
 /// bound without decoding them. A document holding any of them is ineligible as a whole, which
 /// leaves the glyph its bitmap or outline and never spends work removing them.
-bool IsUnsupportedGlyphElement(const SVGElement& element) {
-  switch (element.type()) {
+bool IsUnsupportedGlyphElement(const Registry& registry, Entity entity) {
+  switch (registry.get<components::ElementTypeComponent>(entity).type()) {
     case ElementType::A:
     case ElementType::ForeignObject:
     case ElementType::Image:
@@ -166,29 +174,48 @@ bool IsUnsupportedGlyphElement(const SVGElement& element) {
     case ElementType::Text: return true;
     default: break;
   }
-  const RcString tag = element.tagName().name;
+  const RcString& tag = registry.get<donner::components::TreeComponent>(entity).tagName().name;
   return tag == "font" || tag == "script" || tag == "view";
 }
 
-bool HasUnsupportedGlyphElement(SVGDocument& document) {
-  std::vector<SVGElement> pending;
-  if (std::optional<SVGElement> child = document.svgElement().firstChild()) {
-    pending.push_back(*child);
+void EnqueueTreeNeighbors(const donner::components::TreeComponent* tree, bool includeChildren,
+                          std::vector<Entity>& pending) {
+  if (tree == nullptr) {
+    return;
+  }
+  if (tree->nextSibling() != entt::null) {
+    pending.push_back(tree->nextSibling());
+  }
+  if (includeChildren && tree->firstChild() != entt::null) {
+    pending.push_back(tree->firstChild());
+  }
+}
+
+bool HasUnsupportedGlyphElement(const Registry& registry) {
+  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (rootEntity == entt::null || !registry.all_of<donner::components::TreeComponent>(rootEntity)) {
+    return true;
+  }
+  std::vector<Entity> pending;
+  if (const Entity firstChild =
+          registry.get<donner::components::TreeComponent>(rootEntity).firstChild();
+      firstChild != entt::null) {
+    pending.push_back(firstChild);
   }
   std::size_t visited = 0;
   while (!pending.empty()) {
-    const SVGElement element = std::move(pending.back());
+    const Entity entity = pending.back();
     pending.pop_back();
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(entity);
+    if (!registry.all_of<components::ElementTypeComponent>(entity)) {
+      EnqueueTreeNeighbors(tree, /*includeChildren=*/false, pending);
+      continue;
+    }
     if (++visited > OpenTypeSvgGlyphLimits::kMaximumElements ||
-        IsUnsupportedGlyphElement(element)) {
+        IsUnsupportedGlyphElement(registry, entity)) {
       return true;
     }
-    if (std::optional<SVGElement> sibling = element.nextSibling()) {
-      pending.push_back(*sibling);
-    }
-    if (std::optional<SVGElement> child = element.firstChild()) {
-      pending.push_back(*child);
-    }
+    EnqueueTreeNeighbors(tree, /*includeChildren=*/true, pending);
   }
   return false;
 }
@@ -218,27 +245,11 @@ std::uint32_t PackedColor(const css::RGBA& color) {
          (static_cast<std::uint32_t>(color.b) << 8) | color.a;
 }
 
-void InstallOpenTypeUserAgentStylesheet(SVGDocument& document, const css::RGBA& currentColor) {
-  std::string stylesheet(kUserAgentStylesheet);
-  stylesheet.append(R"css(
-text, foreignObject {
-  display: none !important;
-}
-
-:root {
-  fill: context-fill;
-  stroke: context-stroke;
-}
-)css");
-  const RcString colorRule = RcString::fromFormat(
-      "\n:root {{\n  color: rgba({}, {}, {}, {});\n}}\n", static_cast<int>(currentColor.r),
-      static_cast<int>(currentColor.g), static_cast<int>(currentColor.b), currentColor.a / 255.0);
-  stylesheet.append(colorRule.data(), colorRule.size());
-  auto& component =
-      document.registry().get<components::StylesheetComponent>(document.svgElement().entity());
-  component.parseStylesheet(std::string_view(stylesheet));
-  components::StyleSystem::discardComputedStylesForFullRestyle(document.registry());
-  if (auto* renderContext = document.registry().ctx().find<components::RenderingContext>()) {
+void SetGlyphUserAgentColor(Registry& registry, const css::RGBA& currentColor) {
+  registry.ctx().insert_or_assign<components::UserAgentRootColorContext>(
+      components::UserAgentRootColorContext{.color = currentColor});
+  components::StyleSystem::discardComputedStylesForFullRestyle(registry);
+  if (auto* renderContext = registry.ctx().find<components::RenderingContext>()) {
     renderContext->invalidateRenderTree();
   }
 }
@@ -246,25 +257,37 @@ text, foreignObject {
 /// Select what draws the glyph, as the OpenType SVG table defines it: the root when it carries
 /// the glyph's id, else a `use` of the element that does. Only that entity's render range is
 /// measured and drawn, so the rest of the document stays in place as referenceable content.
-std::optional<Entity> SelectGlyphEntity(SVGDocument& document, int glyphIndex) {
-  SVGSVGElement root = document.svgElement();
-  if (root.getAttribute("id") == RcString::fromFormat("glyph{}", glyphIndex)) {
-    return root.entityHandle().entity();
+std::optional<Entity> SelectGlyphEntity(Registry& registry, int glyphIndex) {
+  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (rootEntity == entt::null) {
+    return std::nullopt;
   }
+  const RcString targetId = RcString::fromFormat("glyph{}", glyphIndex);
+  if (const auto* rootId = registry.try_get<components::IdComponent>(rootEntity);
+      rootId != nullptr && rootId->id() == targetId) {
+    return rootEntity;
+  }
+  const Entity targetEntity = components::FindAttachedEntityById(registry, targetId);
+  if (targetEntity == entt::null || targetEntity == rootEntity) {
+    return std::nullopt;
+  }
+  // Attach the synthesized `<use>` entity directly to the ECS tree without mutating XML source
+  // text or charging the font document's parsed element count.
   const RcString reference = RcString::fromFormat("#glyph{}", glyphIndex);
-  if (!document.querySelector(reference)) {
-    return std::nullopt;
-  }
-  // The one element this adds is not part of the font's document and does not count against it.
-  document.xmlDocument().setSourceEditTreeLimits(OpenTypeSvgGlyphLimits::kMaximumElements + 1,
-                                                 OpenTypeSvgGlyphLimits::kMaximumElementDepth);
-  SVGUseElement instance = SVGUseElement::Create(document);
-  instance.setHref(reference);
-  root.appendChild(instance);
-  if (!instance.parentElement()) {
-    return std::nullopt;
-  }
-  return instance.entityHandle().entity();
+  const Entity useEntity = registry.create();
+  registry.emplace<donner::components::TreeComponent>(useEntity, xml::XMLQualifiedNameRef("use"));
+  registry.emplace<components::ElementTypeComponent>(useEntity, ElementType::Use);
+  registry.emplace<components::TransformComponent>(useEntity);
+  registry.emplace<components::SizedElementComponent>(useEntity).applyTranslationForUseElement =
+      true;
+  auto& shadowTree = registry.emplace<components::ShadowTreeComponent>(useEntity);
+  shadowTree.setMainHref(reference);
+  shadowTree.setsContextColors = true;
+  registry.emplace<donner::components::AttributesComponent>(useEntity).setAttribute(
+      registry, xml::XMLQualifiedName("href"), reference);
+  components::TreeMutation::AppendChild(EntityHandle(registry, rootEntity),
+                                        EntityHandle(registry, useEntity));
+  return useEntity;
 }
 
 /// True when any bound refused part of the glyph document: its resource budget, its parsed
@@ -298,6 +321,7 @@ std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocu
   settings.resourceLoader = std::make_unique<NullResourceLoader>();
   settings.processingMode = ProcessingMode::SecureStatic;
   settings.resourceFamilyBudget = loaded.budget;
+  settings.userAgentStylesheet = kOpenTypeSvgGlyphUserAgentStylesheet;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string_view source(reinterpret_cast<const char*>(decoded.bytes.data()),
                                 decoded.bytes.size());
@@ -307,26 +331,32 @@ std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocu
     return std::nullopt;
   }
   SVGDocument document = std::move(parsed.result());
-  if (GlyphDocumentRefused(document, *loaded.budget) || HasUnsupportedGlyphElement(document)) {
+  Registry& registry = document.registry();
+  if (GlyphDocumentRefused(document, *loaded.budget) || HasUnsupportedGlyphElement(registry)) {
     return std::nullopt;
   }
-  // Select first, so a document without the glyph's element costs no user-agent stylesheet.
-  const std::optional<Entity> glyphEntity = SelectGlyphEntity(document, decoded.glyphIndex);
+  const std::optional<Entity> glyphEntity = SelectGlyphEntity(registry, decoded.glyphIndex);
   if (!glyphEntity) {
     return std::nullopt;
   }
   loaded.glyphEntity = *glyphEntity;
   const css::RGBA black = css::RGBA::RGB(0, 0, 0);
-  InstallOpenTypeUserAgentStylesheet(document, black);
+  registry.ctx().insert_or_assign<components::UserAgentRootColorContext>(
+      components::UserAgentRootColorContext{.color = black});
   loaded.userAgentColor = PackedColor(black);
-  SVGSVGElement root = document.svgElement();
-  root.setAttribute("overflow", "visible");
+  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  std::ignore =
+      registry.get_or_emplace<components::StyleComponent>(rootEntity)
+          .trySetPresentationAttribute(EntityHandle(registry, rootEntity), "overflow", "visible");
   document.setCanvasSize(decoded.unitsPerEm, decoded.unitsPerEm);
-  if (!root.width()) {
-    root.setWidth(Lengthd(decoded.unitsPerEm));
+  auto& sized = registry.get_or_emplace<components::SizedElementComponent>(rootEntity);
+  const css::Specificity uaRootSpecificity =
+      css::Specificity::FromABC(0, 1, 0).toUserAgentSpecificity();
+  if (!sized.properties.width.get()) {
+    sized.properties.width.set(Lengthd(decoded.unitsPerEm), uaRootSpecificity);
   }
-  if (!root.height()) {
-    root.setHeight(Lengthd(decoded.unitsPerEm));
+  if (!sized.properties.height.get()) {
+    sized.properties.height.set(Lengthd(decoded.unitsPerEm), uaRootSpecificity);
   }
   loaded.document = document.handle();
   return loaded;
@@ -720,7 +750,7 @@ std::optional<RendererImage> RenderGlyphDocument(
   SVGDocument document = SVGDocument::CreateFromHandle(entry->loaded.document);
   const std::uint32_t userAgentColor = PackedColor(supportedContext.currentColor);
   if (entry->loaded.userAgentColor != userAgentColor) {
-    InstallOpenTypeUserAgentStylesheet(document, supportedContext.currentColor);
+    SetGlyphUserAgentColor(document.registry(), supportedContext.currentColor);
     entry->loaded.userAgentColor = userAgentColor;
   }
   const ScopedGlyphContextPaint contextScope(document, supportedContext);

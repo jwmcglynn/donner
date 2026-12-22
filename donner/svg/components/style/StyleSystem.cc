@@ -586,6 +586,22 @@ void ApplySymbolInstanceDisplay(entt::basic_handle<const Registry> handle, Entit
   }
 }
 
+void ApplyUserAgentRootColor(const Registry& registry, Entity treeEntity,
+                             PropertyRegistry& properties) {
+  const auto* uaRootColor = registry.ctx().find<UserAgentRootColorContext>();
+  if (!uaRootColor) {
+    return;
+  }
+  const auto* document = registry.ctx().find<SVGDocumentContext>();
+  if (!document || document->rootEntity != treeEntity) {
+    return;
+  }
+  const css::Specificity priority = css::Specificity::FromABC(0, 1, 0).toUserAgentSpecificity();
+  if (!properties.color.isSpecified() || properties.color.specificity <= priority) {
+    properties.color.set(css::Color(uaRootColor->color), priority);
+  }
+}
+
 bool ExternalPaintOrigin(PropertyState local, bool root, const ComputedStyleComponent* parent,
                          bool stroke, bool allowPaint) {
   if (!allowPaint || !InheritsExternalPaint(local)) {
@@ -1108,6 +1124,11 @@ void PopulateMatchedPropertiesKey(const Registry& registry,
   key.flood = FloodOpacityInput(registry, dataEntity);
   const auto* document = registry.ctx().find<SVGDocumentContext>();
   key.documentRoot = document && document->rootEntity == handle.entity();
+  if (key.documentRoot) {
+    if (const auto* uaRootColor = registry.ctx().find<UserAgentRootColorContext>()) {
+      key.userAgentRootColor = uaRootColor->color;
+    }
+  }
 }
 
 struct MatchedCacheState {
@@ -3516,6 +3537,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
     return;
   }
   record = declarations.finishMaterialization(styleComponent, early, std::move(record));
+  ApplyUserAgentRootColor(registry, handle.entity(), record->properties);
   if (!resolveComputedVariables(*record, cacheState.parentStyle, pass, late)) {
     return;
   }

@@ -278,6 +278,26 @@ void* RunOwnerDispatchProbeProducer(void* context) {
   return nullptr;
 }
 
+/// Polls until one progress request is accepted or the probe's submission completes. Every device
+/// shares one request slot, so a poll made while another device holds it is refused and has to be
+/// repeated, as production callers do. The bound returns a client whose slot never frees, so the
+/// test fails on its request count and not on a hang.
+void PollUntilProgressAccepted(const OwnerCompletionProgressProbe& probe,
+                               std::uint32_t acceptedBefore) {
+  constexpr double kRefusedPollBudgetMs = 10000.0;
+  constexpr double kRefusedPollIntervalMs = 1.0;
+  const double deadline = emscripten_get_now() + kRefusedPollBudgetMs;
+  while (true) {
+    probe.device->pollCompletionOnce();
+    const auto totals = donner::gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
+    if (totals.progressByCallingThread != acceptedBefore ||
+        probe.device->completedSerial() >= probe.submitted || emscripten_get_now() >= deadline) {
+      return;
+    }
+    emscripten_thread_sleep(kRefusedPollIntervalMs);
+  }
+}
+
 void* RunOwnerCompletionProgressProbeProducer(void* context) {
   std::unique_ptr<std::shared_ptr<OwnerCompletionProgressProbe>> run(
       static_cast<std::shared_ptr<OwnerCompletionProgressProbe>*>(context));
@@ -286,7 +306,7 @@ void* RunOwnerCompletionProgressProbeProducer(void* context) {
     donner::FatalAbort("owner-completion-progress-probe.producer-is-owner");
   }
   const auto before = donner::gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
-  probe->device->pollCompletionOnce();
+  PollUntilProgressAccepted(*probe, before.progressByCallingThread);
   const auto after = donner::gpu::browser::ReadBrowserGpuOwnerDispatchTotals();
   probe->synchronousDispatches.store(
       after.requestedByCallingThread - before.requestedByCallingThread, std::memory_order_release);

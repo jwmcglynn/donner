@@ -4,6 +4,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -403,10 +404,11 @@ TextVerticalMetrics ResolveTextVerticalMetrics(const svg::SVGTextElement& text,
       return result;
     }
 
-    double minBaselineY = text.getStartPositionOfChar(0u).y;
+    double minBaselineY = text.getStartPositionOfChar(0u).value_or(Vector2d()).y;
     double maxBaselineY = minBaselineY;
     for (long i = 1; i < charCount; ++i) {
-      const double baselineY = text.getStartPositionOfChar(static_cast<std::size_t>(i)).y;
+      const double baselineY =
+          text.getStartPositionOfChar(static_cast<std::size_t>(i)).value_or(Vector2d()).y;
       minBaselineY = std::min(minBaselineY, baselineY);
       maxBaselineY = std::max(maxBaselineY, baselineY);
     }
@@ -854,7 +856,7 @@ void TextTool::loadExistingTextGeometry(const svg::SVGTextElement& text) {
   const std::optional<double> yAttr = ParseNumericAttribute(text, "y");
   originText_ = Vector2d(xAttr.value_or(0.0), yAttr.value_or(0.0));
   if ((!xAttr.has_value() || !yAttr.has_value()) && text.getNumberOfChars() > 0) {
-    const Vector2d firstPen = text.getStartPositionOfChar(0);
+    const Vector2d firstPen = text.getStartPositionOfChar(0).value_or(Vector2d());
     originText_ = Vector2d(xAttr.value_or(firstPen.x), yAttr.value_or(firstPen.y));
   }
   boxText_.reset();
@@ -928,8 +930,8 @@ std::optional<std::size_t> TextTool::caretIndexAtPoint(const Vector2d& documentP
       constexpr double kBaselineYToleranceLocal = 0.25;
       for (long i = 0; i < charCount; ++i) {
         const std::size_t domIndex = static_cast<std::size_t>(i);
-        const Vector2d start = sessionText_->getStartPositionOfChar(domIndex);
-        const Vector2d end = sessionText_->getEndPositionOfChar(domIndex);
+        const Vector2d start = sessionText_->getStartPositionOfChar(domIndex).value_or(Vector2d());
+        const Vector2d end = sessionText_->getEndPositionOfChar(domIndex).value_or(Vector2d());
         if (lines.empty() ||
             std::abs(start.y - lines.back().baselineY) > kBaselineYToleranceLocal) {
           lines.push_back(CaretLine{.baselineY = start.y,
@@ -1706,18 +1708,20 @@ std::vector<double> TextTool::measureCharacterWidths(EditorApp& editor) const {
     return {};
   }
 
-  return sessionText_->withWriteAccess(
-      [this](svg::DocumentWriteAccess&, EntityHandle) -> std::vector<double> {
-        std::vector<double> widths;
-        const long count = sessionText_->getNumberOfChars();
-        widths.reserve(static_cast<std::size_t>(std::max(0L, count)));
-        for (long i = 0; i < count; ++i) {
-          const Vector2d start = sessionText_->getStartPositionOfChar(static_cast<std::size_t>(i));
-          const Vector2d end = sessionText_->getEndPositionOfChar(static_cast<std::size_t>(i));
-          widths.push_back(std::abs(end.x - start.x));
-        }
-        return widths;
-      });
+  return sessionText_->withWriteAccess([this](svg::DocumentWriteAccess&,
+                                              EntityHandle) -> std::vector<double> {
+    std::vector<double> widths;
+    const long count = sessionText_->getNumberOfChars();
+    widths.reserve(static_cast<std::size_t>(std::max(0L, count)));
+    for (long i = 0; i < count; ++i) {
+      const Vector2d start =
+          sessionText_->getStartPositionOfChar(static_cast<std::size_t>(i)).value_or(Vector2d());
+      const Vector2d end =
+          sessionText_->getEndPositionOfChar(static_cast<std::size_t>(i)).value_or(Vector2d());
+      widths.push_back(std::abs(end.x - start.x));
+    }
+    return widths;
+  });
 }
 
 std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
@@ -1900,7 +1904,7 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
     if (domCharsBeforeCaret > 0u) {
       caretX = sessionText_->withWriteAccess(
           [this, domChar = domCharsBeforeCaret - 1u](svg::DocumentWriteAccess&, EntityHandle) {
-            return sessionText_->getEndPositionOfChar(domChar).x;
+            return sessionText_->getEndPositionOfChar(domChar).value_or(Vector2d()).x;
           });
     }
   } else {
@@ -1938,23 +1942,25 @@ std::optional<TextTool::EditingChrome> TextTool::editingChrome(EditorApp& editor
       }
     }
     const std::vector<Box2d> selectedLineExtents =
-        occurrence ? BuildSelectedLineExtents(
-                         content_, *selection, displayLineByLogicalIndex, lines.size(),
-                         verticalMetrics, occurrence->characters.size(),
-                         [&](std::size_t domIndex) {
-                           const auto& character = occurrence->characters[domIndex];
-                           return std::pair(character.startPosition, character.endPosition);
-                         })
-                   : sessionText_->withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
-                       const std::size_t domCharCount =
-                           static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
-                       return BuildSelectedLineExtents(
-                           content_, *selection, displayLineByLogicalIndex, lines.size(),
-                           verticalMetrics, domCharCount, [&](std::size_t domIndex) {
-                             return std::pair(sessionText_->getStartPositionOfChar(domIndex),
-                                              sessionText_->getEndPositionOfChar(domIndex));
-                           });
-                     });
+        occurrence
+            ? BuildSelectedLineExtents(content_, *selection, displayLineByLogicalIndex,
+                                       lines.size(), verticalMetrics, occurrence->characters.size(),
+                                       [&](std::size_t domIndex) {
+                                         const auto& character = occurrence->characters[domIndex];
+                                         return std::pair(character.startPosition,
+                                                          character.endPosition);
+                                       })
+            : sessionText_->withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+                const std::size_t domCharCount =
+                    static_cast<std::size_t>(std::max(0L, sessionText_->getNumberOfChars()));
+                return BuildSelectedLineExtents(
+                    content_, *selection, displayLineByLogicalIndex, lines.size(), verticalMetrics,
+                    domCharCount, [&](std::size_t domIndex) {
+                      return std::pair(
+                          sessionText_->getStartPositionOfChar(domIndex).value_or(Vector2d()),
+                          sessionText_->getEndPositionOfChar(domIndex).value_or(Vector2d()));
+                    });
+              });
     chrome.selectionQuadsDoc.reserve(selectedLineExtents.size());
     for (const Box2d& extent : selectedLineExtents) {
       chrome.selectionQuadsDoc.push_back(FrameCornersDoc(documentFromText_, extent));

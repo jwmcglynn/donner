@@ -480,7 +480,7 @@ TEST(RenderCoordinatorPolicyTest, RefusedDragLayerIsRememberedOnlyForTheSameGest
   RenderResult refused;
   refused.documentGeneration = 3;
   refused.version = 9;
-  refused.compositedPreview.emplace();
+  refused.compositedPreview = RenderResult::CompositedPreview{};
   refused.compositedPreview->entity = entt::null;
   refused.compositedPreview->interactionKind = svg::compositor::InteractionHint::ActiveDrag;
   refused.compositedPreview->representedDragPreview = RenderRequest::DragPreview{

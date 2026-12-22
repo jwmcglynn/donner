@@ -123,10 +123,10 @@ struct SceneRender {
   RendererResourceStats stats;
   std::vector<std::vector<GlyphProbe>> runs;
   Box2d preAdmissionInkBounds;
-  Box2d preAdmissionExtent;
+  std::optional<Box2d> preAdmissionExtent;
   std::vector<Box2d> preAdmissionPathConversionBounds;
   std::vector<Box2d> preAdmissionOutlineConversionBounds;
-  Box2d finalExtent;
+  std::optional<Box2d> finalExtent;
   std::vector<Box2d> finalPathConversionBounds;
   std::vector<Box2d> finalOutlineConversionBounds;
   std::vector<Box2d> preAdmissionGlyphPathBounds;

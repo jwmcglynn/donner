@@ -300,20 +300,26 @@ public:
   /// Return the computed text length for the text subtree rooted at \p handle.
   double getComputedTextLength(EntityHandle handle) const;
 
-  /// Return the substring length for the text subtree rooted at \p handle.
-  double getSubStringLength(EntityHandle handle, std::size_t charnum, std::size_t nchars) const;
+  /// Return the substring length for the text subtree rooted at \p handle, clamping the range to
+  /// the last character, or `std::nullopt` when \p charnum is not less than the character count.
+  std::optional<double> getSubStringLength(EntityHandle handle, std::size_t charnum,
+                                           std::size_t nchars) const;
 
-  /// Return the start position of a character for the text subtree rooted at \p handle.
-  Vector2d getStartPositionOfChar(EntityHandle handle, std::size_t charnum) const;
+  /// Return the start position of a character for the text subtree rooted at \p handle, or
+  /// `std::nullopt` when \p charnum is out of range.
+  std::optional<Vector2d> getStartPositionOfChar(EntityHandle handle, std::size_t charnum) const;
 
-  /// Return the end position of a character for the text subtree rooted at \p handle.
-  Vector2d getEndPositionOfChar(EntityHandle handle, std::size_t charnum) const;
+  /// Return the end position of a character for the text subtree rooted at \p handle, or
+  /// `std::nullopt` when \p charnum is out of range.
+  std::optional<Vector2d> getEndPositionOfChar(EntityHandle handle, std::size_t charnum) const;
 
-  /// Return the extent of a character for the text subtree rooted at \p handle.
-  Box2d getExtentOfChar(EntityHandle handle, std::size_t charnum) const;
+  /// Return the extent of a character for the text subtree rooted at \p handle, or
+  /// `std::nullopt` when \p charnum is out of range.
+  std::optional<Box2d> getExtentOfChar(EntityHandle handle, std::size_t charnum) const;
 
-  /// Return the rotation of a character for the text subtree rooted at \p handle.
-  double getRotationOfChar(EntityHandle handle, std::size_t charnum) const;
+  /// Return the rotation of a character for the text subtree rooted at \p handle, or
+  /// `std::nullopt` when \p charnum is out of range.
+  std::optional<double> getRotationOfChar(EntityHandle handle, std::size_t charnum) const;
 
   /// Return the character index at the given point for the text subtree rooted at \p handle.
   long getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const;

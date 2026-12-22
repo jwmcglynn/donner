@@ -838,10 +838,25 @@ py_test(
     deps = ["//tools:bcr_preflight"],
 )
 
+py_test(
+    name = "native_linked_symbols_tests",
+    size = "small",
+    srcs = [
+        "native_linked_symbols.py",
+        "native_linked_symbols_tests.py",
+    ],
+    main = "native_linked_symbols_tests.py",
+)
+
 _SHIPPED_LINKOPTS = select({
     ":macos_arm64": [
         "-Wl,-dead_strip",
         "-Wl,-deduplicate",
+    ],
+    ":linux_aarch64": [
+        "-fuse-ld=lld",
+        "-Wl,--gc-sections",
+        "-Wl,--icf=safe",
     ],
     ":linux_x86_64": [
         "-fuse-ld=lld",
@@ -887,6 +902,14 @@ config_setting(
 )
 
 config_setting(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
     name = "linux_x86_64",
     constraint_values = [
         "@platforms//os:linux",
@@ -907,14 +930,14 @@ py_test(
         "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
     ] + select({
         ":macos_arm64": [
-            "--budget=donner_svg=3989508",
+            "--budget=donner_svg=3979025",
             "--budget=editor=8870426",
-            "--budget=svg_to_png=4840457",
+            "--budget=svg_to_png=4697015",
         ],
         ":linux_x86_64": [
-            "--budget=donner_svg=4925351",
+            "--budget=donner_svg=4912160",
             "--budget=editor=10343467",
-            "--budget=svg_to_png=5605173",
+            "--budget=svg_to_png=5427400",
         ],
         "//conditions:default": [],
     }),
@@ -931,6 +954,54 @@ py_test(
     ],
     target_compatible_with = select({
         ":macos_arm64": [],
+        ":linux_x86_64": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+# Verifies that preparing OpenType SVG glyph documents does not link source-preserving DOM or
+# live-style edit machinery into shipped non-editor products (#3205). `donner-cli` legitimately
+# uses `appendChild`/`remove`/`setStyle` in `CreateHighlightBitmap` for interactive click-flash
+# overlays, so tree-insert and live-style symbols are forbidden specifically in `svg_to_png` while
+# attribute-mutation and CSS selector-query entry points are forbidden in both CLI products.
+py_test(
+    name = "native_shipped_symbol_absence_test",
+    size = "small",
+    srcs = ["native_linked_symbols.py"],
+    args = [
+        "--product=donner_svg=$(rootpath :shipped_donner_svg)",
+        "--product=svg_to_png=$(rootpath :shipped_svg_to_png)",
+        "--forbid=11SVGDocument19setElementAttribute",
+        "--forbid=11SVGDocument22removeElementAttribute",
+        "--forbid=3xml11XMLDocument12setAttribute",
+        "--forbid=11SVGDocument13querySelector",
+        "--forbid-in=svg_to_png=3xml11XMLDocument10insertNode",
+        "--forbid-in=svg_to_png=10components20ApplyLiveStyleUpdate",
+        "--forbid-in=svg_to_png=11StyleSystem25invalidateStylesheetRules",
+        "--forbid-in=svg_to_png=3xml7XMLNode17serializeToString",
+        "--forbid-in=svg_to_png=11SVGDocument25projectXMLSubtreeContents",
+        "--forbid-in=svg_to_png=3xml8internal20GetNodeInsertionPlan",
+        "--forbid-in=svg_to_png=11ShapeSystem20recomputeStyledPaths",
+        "--forbid-in=svg_to_png=16StylesheetParser18TryReparseTextEdit",
+        "--forbid-in=svg_to_png=16ShadowTreeSystem22appendStyleOccurrences",
+        "--forbid-in=svg_to_png=20ProjectStyleContents",
+        "--forbid-in=svg_to_png=3svg12_GLOBAL__N_121ReapplyTypedAttribute",
+        "--forbid-in=svg_to_png=11StyleSystem18retainedStyleOrder",
+        "--forbid-in=svg_to_png=11SVGDocument13insertElement",
+    ],
+    data = [
+        ":shipped_donner_svg",
+        ":shipped_svg_to_png",
+    ],
+    main = "native_linked_symbols.py",
+    tags = [
+        "manual",
+        "perf",
+        "perf_linux",
+    ],
+    target_compatible_with = select({
+        ":macos_arm64": [],
+        ":linux_aarch64": [],
         ":linux_x86_64": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),

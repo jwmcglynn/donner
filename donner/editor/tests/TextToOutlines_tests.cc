@@ -25,6 +25,7 @@
 #include "donner/base/FillRule.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/editor/AsyncSVGDocument.h"
@@ -971,12 +972,12 @@ TEST(TextToOutlines, MixedBitmapGlyphRefusesPartialOutlineConversionAtomically) 
   const svg::SVGTextElement mixedText = mixed->cast<svg::SVGTextElement>();
 
   const std::vector<Path> pathsBefore = mixedText.convertToPath();
-  const Box2d bitmapExtentBefore = mixedText.getExtentOfChar(1);
+  const Box2d bitmapExtentBefore = ValueOrTestFailure(mixedText.getExtentOfChar(1));
   EXPECT_THAT(pathsBefore, testing::IsEmpty());
   EXPECT_THAT(bitmapExtentBefore.isEmpty(), testing::IsFalse());
   EXPECT_THAT(mixedText.convertToOutlineGlyphs(), testing::IsEmpty());
   EXPECT_THAT(mixedText.convertToPath(), testing::IsEmpty());
-  EXPECT_THAT(mixedText.getExtentOfChar(1), Eq(bitmapExtentBefore));
+  EXPECT_THAT(mixedText.getExtentOfChar(1), Optional(Eq(bitmapExtentBefore)));
 
   const std::string sourceBefore(document.source());
   const std::size_t elementsBefore = document.elementCount();
