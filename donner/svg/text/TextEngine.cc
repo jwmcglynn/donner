@@ -3438,6 +3438,11 @@ struct WrappingGlyph {
   bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
 };
 
+/// The orientation that applies to a line: `text-orientation` only affects vertical text.
+TextOrientation UsedOrientation(bool vertical, TextOrientation orientation) {
+  return vertical ? orientation : TextOrientation::Mixed;
+}
+
 /// Inline advance of a glyph shaped on its own. A backend reports the advance of a sideways glyph
 /// in vertical text on either axis.
 double ShapedInlineAdvance(const TextBackend::ShapedGlyph& glyph, bool vertical) {
@@ -3445,12 +3450,12 @@ double ShapedInlineAdvance(const TextBackend::ShapedGlyph& glyph, bool vertical)
 }
 
 double HalfChAdvance(const TextBackend* backend, const TextRun& run, bool vertical,
-                     TextBackend::VariationWork& variationWork) {
+                     TextOrientation orientation, TextBackend::VariationWork& variationWork) {
   if (!backend) {
     return 0.0;
   }
   const auto shaped = backend->shapeRunWithVariations(
-      run.font, run.usedFontSizePx, "0", 0, 1, vertical, TextOrientation::Mixed,
+      run.font, run.usedFontSizePx, "0", 0, 1, vertical, UsedOrientation(vertical, orientation),
       FontVariant::Normal, true, {run.fontVariationSettings, &variationWork});
   if (shaped.glyphs.empty()) {
     return 0.0;
@@ -3510,9 +3515,10 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
     }
     const auto& span = text.spans[ri];
     const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
-    const double halfCh = spanText.find('\t') != std::string_view::npos
-                              ? HalfChAdvance(backend, runs[ri], vertical, variationWork)
-                              : 0.0;
+    const double halfCh =
+        spanText.find('\t') != std::string_view::npos
+            ? HalfChAdvance(backend, runs[ri], vertical, span.textOrientation, variationWork)
+            : 0.0;
     for (size_t gi = 0; gi < runs[ri].glyphs.size(); ++gi) {
       const auto& glyph = runs[ri].glyphs[gi];
       const auto boundary = AdvanceWrappingChunk(chunks, chunk, ri, gi);
@@ -7243,6 +7249,11 @@ ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, co
 
 namespace {
 
+/// CSS Values 4 takes an unmeasurable zero as 0.5em wide and 1em tall.
+double FallbackChInEm(bool vertical, TextOrientation orientation) {
+  return vertical && orientation == TextOrientation::Upright ? 1.0 : 0.5;
+}
+
 struct ResolvedFaceUnits {
   double exInEm = 0.5;
   double capInEm = 0.7;
@@ -7251,10 +7262,22 @@ struct ResolvedFaceUnits {
   double normalLhInEm = 1.2;
 };
 
+const PropertyRegistry* TryEntityStyleProperties(const Registry& registry, Entity target) {
+  if (target == entt::null || !registry.valid(target)) {
+    return nullptr;
+  }
+  const auto* style = registry.try_get<components::ComputedStyleComponent>(target);
+  return (style && style->properties()) ? &*style->properties() : nullptr;
+}
+
 ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
                                    Entity target, const Box2d& viewBox, double fontSizePx,
                                    bool vertical) {
+  const PropertyRegistry* properties = TryEntityStyleProperties(registry, target);
+  const TextOrientation orientation =
+      properties ? properties->textOrientation.get().value() : TextOrientation::Mixed;
   ResolvedFaceUnits units;
+  units.chInEm = FallbackChInEm(vertical, orientation);
   if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
     return units;
   }
@@ -7265,22 +7288,14 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
   }
   const float shapeSize =
       resolved.usedSizePx > 0.0f ? resolved.usedSizePx : static_cast<float>(fontSizePx);
-  const TextEngine::CachedFaceUnits cached =
-      engine.cachedFaceUnits(resolved.font, shapeSize, fontSizePx, vertical, variations);
+  const TextEngine::CachedFaceUnits cached = engine.cachedFaceUnits(
+      resolved.font, shapeSize, fontSizePx, vertical, orientation, variations);
   units.exInEm = cached.exInEm;
   units.capInEm = cached.capInEm;
   units.chInEm = cached.chInEm;
   units.icInEm = cached.icInEm;
   units.normalLhInEm = cached.normalLhInEm;
   return units;
-}
-
-const PropertyRegistry* TryEntityStyleProperties(const Registry& registry, Entity target) {
-  if (target == entt::null || !registry.valid(target)) {
-    return nullptr;
-  }
-  const auto* style = registry.try_get<components::ComputedStyleComponent>(target);
-  return (style && style->properties()) ? &*style->properties() : nullptr;
 }
 
 bool IsEntityVerticalWritingMode(const Registry& registry, Entity target) {
@@ -7453,16 +7468,17 @@ TextEngine::CachedFaceUnits ScaleCachedFaceUnitsForFontSize(TextEngine::CachedFa
 }  // namespace
 
 double TextEngine::measureAdvanceInEm(FontHandle font, float shapeSize, std::string_view utf8,
-                                      bool vertical, const FontVariationSettings& variations,
+                                      bool vertical, TextOrientation orientation,
+                                      const FontVariationSettings& variations,
                                       double fallback) const {
   TextBackend::VariationWork work;
   work.budget.glyphOutlineWork = variationWorkLimit_;
-  auto run = backend_->shapeRunWithVariations(font, shapeSize, utf8, 0, utf8.size(), vertical,
-                                              TextOrientation::Mixed, FontVariant::Normal, false,
-                                              {variations, &work});
+  auto run =
+      backend_->shapeRunWithVariations(font, shapeSize, utf8, 0, utf8.size(), vertical, orientation,
+                                       FontVariant::Normal, false, {variations, &work});
   if (work.budget.rejected) {
-    run = backend_->shapeRun(font, shapeSize, utf8, 0, utf8.size(), vertical, FontVariant::Normal,
-                             false);
+    run = backend_->shapeRun(font, shapeSize, utf8, 0, utf8.size(), vertical, orientation,
+                             FontVariant::Normal, false);
   }
   if (run.glyphs.size() != 1 || run.glyphs[0].glyphIndex == 0) {
     return fallback;
@@ -7472,14 +7488,16 @@ double TextEngine::measureAdvanceInEm(FontHandle font, float shapeSize, std::str
 }
 
 TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(
-    FontHandle font, float shapeSize, double fontSizePx, bool vertical,
+    FontHandle font, float shapeSize, double fontSizePx, bool vertical, TextOrientation orientation,
     const FontVariationSettings& variations) const {
+  orientation = UsedOrientation(vertical, orientation);
   const double scaled = std::round(static_cast<double>(shapeSize) * 16.0);
   const uint32_t quantizedSize = (std::isfinite(scaled) && scaled > 0.0)
                                      ? static_cast<uint32_t>(std::min(scaled, 2147483647.0))
                                      : 0u;
   FaceUnitsKey key{.face = (static_cast<uint64_t>(entt::to_integral(font.entity())) << 32) |
                            (static_cast<uint64_t>(quantizedSize) << 1) | (vertical ? 1ULL : 0ULL),
+                   .orientation = orientation,
                    .applied = AppliedFontVariations(fontManager_, font, variations)};
   {
     LockGuard lock(faceUnitsCacheMutex_);
@@ -7489,6 +7507,7 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(
   }
 
   CachedFaceUnits units;
+  units.chInEm = FallbackChInEm(vertical, orientation);
   const FontVMetrics vMetrics = backend_->fontVMetrics(font);
   if (vMetrics.unitsPerEm > 0) {
     const double upem = static_cast<double>(vMetrics.unitsPerEm);
@@ -7499,10 +7518,11 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(
     units.normalLhInEm = lineSpan > 0.0 ? lineSpan / upem : 1.2;
   }
   if (shapeSize > 0.0f) {
-    units.chInEm = measureAdvanceInEm(font, shapeSize, "0", vertical, variations, units.chInEm);
+    units.chInEm =
+        measureAdvanceInEm(font, shapeSize, "0", vertical, orientation, variations, units.chInEm);
     static constexpr std::string_view kWaterIdeograph = "\xE6\xB0\xB4";
-    units.icInEm =
-        measureAdvanceInEm(font, shapeSize, kWaterIdeograph, vertical, variations, units.icInEm);
+    units.icInEm = measureAdvanceInEm(font, shapeSize, kWaterIdeograph, vertical, orientation,
+                                      variations, units.icInEm);
   }
   {
     LockGuard lock(faceUnitsCacheMutex_);
@@ -7994,10 +8014,10 @@ private:
           state.fullWidthText
               ? std::string_view(state.fullWidthText->text)
               : std::string_view(span.text.data() + span.start, span.end - span.start);
-      state.emergency.halfCh =
-          state.emergency.logicalText.find('\t') != std::string_view::npos
-              ? HalfChAdvance(&backend_, state.run, state.vertical, variationWork_)
-              : 0.0;
+      state.emergency.halfCh = state.emergency.logicalText.find('\t') != std::string_view::npos
+                                   ? HalfChAdvance(&backend_, state.run, state.vertical,
+                                                   state.orientation, variationWork_)
+                                   : 0.0;
       state.emergency.fontSizePx = state.fontSizePx;
       state.emergency.vertical = state.vertical;
       state.emergency.orientation = state.orientation;

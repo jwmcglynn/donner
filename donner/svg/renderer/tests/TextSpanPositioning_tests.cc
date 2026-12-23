@@ -500,7 +500,9 @@ TEST(TextSpanPositioningTest, FaceUnitsOverTheVariationAllowanceUseTheDefaultIns
     if (limit) {
       engine.setVariationWorkLimitForTesting(*limit);
     }
-    return engine.cachedFaceUnits(font, 40.0f, 40.0, false, WidthSettings(width)).chInEm;
+    return engine
+        .cachedFaceUnits(font, 40.0f, 40.0, false, TextOrientation::Mixed, WidthSettings(width))
+        .chInEm;
   };
   const double defaultAdvance = ch(100.0, std::nullopt);
   EXPECT_THAT(ch(151.0, std::nullopt), testing::Gt(defaultAdvance));
@@ -515,7 +517,9 @@ TEST(TextSpanPositioningTest, FaceUnitCacheStaysBoundedForManyInstances) {
   const FontHandle font = LoadRobotoFlex(fontManager);
   ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
   const auto measure = [&](double width) {
-    return engine.cachedFaceUnits(font, 40.0f, 40.0, false, WidthSettings(width)).chInEm;
+    return engine
+        .cachedFaceUnits(font, 40.0f, 40.0, false, TextOrientation::Mixed, WidthSettings(width))
+        .chInEm;
   };
   const double narrow = measure(25.0);
   EXPECT_THAT(engine.cachedFaceUnitsCountForTesting(), testing::Eq(1u));
@@ -528,7 +532,7 @@ TEST(TextSpanPositioningTest, FaceUnitCacheStaysBoundedForManyInstances) {
   std::size_t largest = 0;
   for (std::size_t index = 0; index < TextEngine::kMaximumCachedFaceUnits + 8; ++index) {
     // A size of zero adds an entry without shaping, which keeps the loop short.
-    (void)engine.cachedFaceUnits(font, 0.0f, 0.0, false,
+    (void)engine.cachedFaceUnits(font, 0.0f, 0.0, false, TextOrientation::Mixed,
                                  WidthSettings(26.0 + static_cast<double>(index) * 0.0625));
     largest = std::max(largest, engine.cachedFaceUnitsCountForTesting());
   }

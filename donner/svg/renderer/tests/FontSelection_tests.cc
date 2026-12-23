@@ -337,9 +337,9 @@ void ReplaceTable(std::vector<uint8_t>& font, std::string_view tag,
   font.resize((font.size() + 3) & ~std::size_t{3}, 0);
 }
 
-/// Roboto Flex with its printable ASCII characters, and with U+6C34 drawn as `W`, so that `ch` and
-/// `ic` both measure a glyph of the variable font.
-std::vector<uint8_t> VariableFontWithIdeograph() {
+/// Roboto Flex with its printable ASCII characters from \p first, and with U+6C34 drawn as `W`, so
+/// that `ch` and `ic` both measure a glyph of the variable font.
+std::vector<uint8_t> VariableFontWithIdeograph(char first = ' ') {
   std::vector<uint8_t> font = ReadFile(TestFontsDir() / "case-scoped" / "text" /
                                        "font-variation-settings" / "RobotoFlex.subset.ttf");
   constexpr std::uint32_t kFirstGlyphDelta = 0x10000 - 0x1f;  // U+0020 is glyph 1.
@@ -347,10 +347,10 @@ std::vector<uint8_t> VariableFontWithIdeograph() {
   std::vector<uint8_t> cmap;
   AppendBE16(cmap, {0, 1, 3, 1, 0, 12});
   AppendBE16(cmap, {4, 40, 0, 6, 4, 1, 2});
-  AppendBE16(cmap, {0x7e, 0x6c34, 0xffff, 0});               // Segment ends.
-  AppendBE16(cmap, {0x20, 0x6c34, 0xffff});                  // Segment starts.
-  AppendBE16(cmap, {kFirstGlyphDelta, kIdeographDelta, 1});  // Glyph index deltas.
-  AppendBE16(cmap, {0, 0, 0});                               // No glyph arrays.
+  AppendBE16(cmap, {0x7e, 0x6c34, 0xffff, 0});                            // Segment ends.
+  AppendBE16(cmap, {static_cast<std::uint32_t>(first), 0x6c34, 0xffff});  // Segment starts.
+  AppendBE16(cmap, {kFirstGlyphDelta, kIdeographDelta, 1});               // Glyph index deltas.
+  AppendBE16(cmap, {0, 0, 0});                                            // No glyph arrays.
   ReplaceTable(font, "cmap", cmap);
   return font;
 }
@@ -407,6 +407,8 @@ TEST(FontSelectionTest, AdvanceUnitsMatchTheDrawnVariableInstance) {
       "font-optical-sizing: auto",
       "font-variation-settings: 'wdth' 151; font-size-adjust: 0.7",
       "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl",
+      "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl; text-orientation: upright",
+      "font-variation-settings: 'wdth' 151; writing-mode: vertical-rl; text-orientation: sideways",
   };
   std::string body;
   for (std::size_t index = 0; index < std::size(kStyles); ++index) {
@@ -426,14 +428,55 @@ TEST(FontSelectionTest, AdvanceUnitsMatchTheDrawnVariableInstance) {
     EXPECT_THAT(metrics.chUnitInEm * metrics.fontSize, testing::DoubleNear(zero, 1e-3));
     EXPECT_THAT(metrics.icUnitInEm * metrics.fontSize,
                 testing::DoubleNear(DrawnLength(document, "#water" + id), 1e-3));
+    // An upright glyph starts at an offset from the position, which both elements share.
+    const auto start = document.querySelector("#zero" + id)
+                           ->cast<SVGTextElement>()
+                           .getStartPositionOfChar(0)
+                           .value_or(Vector2d());
     const auto moved = document.querySelector("#moved" + id)->cast<SVGTextElement>();
-    EXPECT_THAT(moved.getStartPositionOfChar(0),
-                testing::Optional(Field("y", &Vector2d::y, testing::DoubleNear(zero, 1e-3))));
+    EXPECT_THAT(
+        moved.getStartPositionOfChar(0),
+        testing::Optional(Field("y", &Vector2d::y, testing::DoubleNear(start.y + zero, 1e-3))));
     chUnits.push_back(metrics.chUnitInEm);
   }
   EXPECT_THAT(chUnits[1], testing::Gt(chUnits[0] * 1.5));
   EXPECT_THAT(chUnits[3], testing::Gt(chUnits[2] * 1.2));
   EXPECT_THAT(chUnits[5], testing::Gt(chUnits[4]));
+  EXPECT_THAT(chUnits[10], testing::Gt(chUnits[9] * 1.2));
+  EXPECT_THAT(chUnits[11], testing::DoubleNear(chUnits[9], 1e-6));
+}
+
+// CSS Values 4 takes a zero that cannot be measured as 0.5em wide and 1em tall.
+TEST(FontSelectionTest, MissingZeroFallsBackByOrientation) {
+  SVGDocument document = MakeVariableFontDocument(
+      R"svg(<text id="horizontal" style="text-orientation: upright">A</text>
+            <g style="writing-mode: vertical-rl"><text id="mixed">A</text>
+            <text id="upright" style="text-orientation: upright">A</text>
+            <text id="sideways" style="text-orientation: sideways">A</text></g>)svg",
+      VariableFontWithIdeograph('A'), /*trusted=*/true);
+  EXPECT_THAT(MetricsOf(document, "#horizontal").chUnitInEm, testing::DoubleEq(0.5));
+  EXPECT_THAT(MetricsOf(document, "#mixed").chUnitInEm, testing::DoubleEq(0.5));
+  EXPECT_THAT(MetricsOf(document, "#upright").chUnitInEm, testing::DoubleEq(1.0));
+  EXPECT_THAT(MetricsOf(document, "#sideways").chUnitInEm, testing::DoubleEq(0.5));
+}
+
+TEST(FontSelectionTest, InheritedVariationChangeUpdatesAdvanceUnits) {
+  SVGDocument document = MakeVariableFontDocument(
+      R"svg(<g id="group" style="font-variation-settings: 'wdth' 25"><text id="zero">0</text>
+            <text id="moved" dy="1ch">0</text><rect id="box" width="1ch" height="10"/></g>)svg",
+      VariableFontWithIdeograph(), /*trusted=*/true);
+  const auto expectUnitsMatch = [&] {
+    const double zero = DrawnLength(document, "#zero");
+    EXPECT_THAT(document.querySelector("#moved")->cast<SVGTextElement>().getStartPositionOfChar(0),
+                testing::Optional(Field("y", &Vector2d::y, testing::DoubleNear(zero, 1e-3))));
+    const auto box = document.querySelector("#box")->cast<SVGGeometryElement>().worldBounds();
+    EXPECT_THAT(box, testing::Optional(testing::Property("width", &Box2d::width,
+                                                         testing::DoubleNear(zero, 1e-3))));
+    return zero;
+  };
+  const double narrow = expectUnitsMatch();
+  document.querySelector("#group")->setStyle("font-variation-settings: 'wdth' 151");
+  EXPECT_THAT(expectUnitsMatch(), testing::Gt(narrow * 1.5));
 }
 
 /// `ch` of an untrusted font at the default instance and at a wide one, with the drawn wide zero.
@@ -458,6 +501,8 @@ UntrustedAdvances MeasureUntrusted(std::vector<uint8_t> font, std::optional<std:
   return {ch("#default"), ch("#wide"), limit ? 0.0 : DrawnLength(document, "#wide")};
 }
 
+// Only the full tier draws this untrusted font. The base tier replaces it with the fallback font,
+// which does not vary, so there the case only shows that the units follow that font.
 TEST(FontSelectionTest, RefusedVariationsMeasureAdvanceUnitsAtTheDefaultInstance) {
   const UntrustedAdvances ordinary = MeasureUntrusted(VariableFontWithIdeograph(), std::nullopt);
   EXPECT_THAT(ordinary.wideCh, testing::DoubleNear(ordinary.wideDrawn, 1e-3));

@@ -15,6 +15,7 @@
 #include <span>
 #include <sstream>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/MathUtils.h"
@@ -5619,7 +5620,8 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesZeroAdvanceRatherThanSpace) {
   EXPECT_THAT(runs[0].glyphs[1].xAdvance, DoubleEq(87.0));
 }
 
-/// Draws a wider zero at a `wdth` of 151, and reports sideways advances on the x axis.
+/// Draws a wider zero at a `wdth` of 151 or when upright, and reports sideways advances on the x
+/// axis.
 class VariableZeroTextBackend : public TabStopTextBackend {
 public:
   VariableZeroTextBackend() : TabStopTextBackend(/*leadingAdvance=*/72, /*zeroAdvance=*/10) {}
@@ -5631,11 +5633,15 @@ public:
     auto run = TabStopTextBackend::shapeRunWithVariations(
         font, size, text, offset, length, vertical, orientation, variant, logical, variations);
     for (auto& glyph : run.glyphs) {
+      const bool upright = vertical && orientation == TextOrientation::Upright;
+      if (text[glyph.cluster] == '0' && (upright || variations.settings.value(kWidth) == 151.0)) {
+        glyph.xAdvance = 20.0;
+      }
       if (vertical) {
         glyph.yAdvance = 0.0;
       }
-      if (text[glyph.cluster] == '0' && variations.settings.value(kWidth) == 151.0) {
-        glyph.xAdvance = 20.0;
+      if (upright) {
+        std::swap(glyph.xAdvance, glyph.yAdvance);
       }
     }
     return run;
@@ -5644,14 +5650,15 @@ public:
   static constexpr uint32_t kWidth = 0x77647468u;
 };
 
-TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstance) {
-  const auto tabAdvance = [](double width, WritingMode mode) {
+TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstanceAndOrientation) {
+  const auto tabAdvance = [](double width, WritingMode mode, TextOrientation orientation) {
     Registry registry;
     FontManager fontManager(registry);
     TextEngine engine(fontManager, registry, std::make_unique<VariableZeroTextBackend>());
     components::ComputedTextComponent text;
     auto span = MakeSpan("A\tB");
     span.whiteSpace = WhiteSpace::Pre;
+    span.textOrientation = orientation;
     EXPECT_THAT(span.fontVariationSettings.set(VariableZeroTextBackend::kWidth, width),
                 testing::IsTrue());
     text.spans.push_back(span);
@@ -5670,9 +5677,14 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstance) {
   for (const WritingMode mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
     SCOPED_TRACE(testing::Message() << mode);
     const double nextStop = isVertical(mode) ? 6.0 : 7.0;
-    EXPECT_THAT(tabAdvance(100.0, mode), DoubleEq(nextStop));
-    EXPECT_THAT(tabAdvance(151.0, mode), DoubleEq(nextStop + 80.0));
+    EXPECT_THAT(tabAdvance(100.0, mode, TextOrientation::Mixed), DoubleEq(nextStop));
+    EXPECT_THAT(tabAdvance(151.0, mode, TextOrientation::Mixed), DoubleEq(nextStop + 80.0));
   }
+  // An upright zero is as wide as the wide one here. Horizontal text has no upright zero.
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::VerticalRl, TextOrientation::Upright), DoubleEq(86.0));
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::VerticalRl, TextOrientation::Sideways), DoubleEq(6.0));
+  EXPECT_THAT(tabAdvance(100.0, WritingMode::HorizontalTb, TextOrientation::Upright),
+              DoubleEq(7.0));
 }
 
 TEST(TextEngineTest, WrappedNestedSpanOwnsLineAnchors) {

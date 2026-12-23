@@ -16,6 +16,7 @@
 #include "donner/css/FontFace.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/core/TextOrientation.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextBackend.h"
 #include "donner/svg/text/TextLayoutParams.h"
@@ -363,11 +364,13 @@ public:
 
   /// Look up or populate cached face unit ratios for a resolved font at a quantized size.
   ///
-  /// `ch` and `ic` are advances of the requested variable font instance. The other ratios come from
+  /// `ch` and `ic` are advances of the requested variable font instance, along the writing mode and
+  /// in the given orientation. Horizontal text ignores the orientation. The other ratios come from
   /// font-wide metrics, which stay at the default instance. A glyph that exceeds the variation work
   /// allowance of a layout is measured at the default instance.
   CachedFaceUnits cachedFaceUnits(FontHandle font, float shapeSize, double fontSizePx,
-                                  bool vertical, const FontVariationSettings& variations) const;
+                                  bool vertical, TextOrientation orientation,
+                                  const FontVariationSettings& variations) const;
 
   /// Face unit ratios that the cache holds, for memory-bound regression tests.
   [[nodiscard]] std::size_t cachedFaceUnitsCountForTesting() const {
@@ -379,22 +382,26 @@ private:
   std::vector<TextRun> layoutWithResourceStatus(const components::ComputedTextComponent& text,
                                                 const TextLayoutParams& params,
                                                 bool& resourceRejected);
-  /// Face, quantized size and direction, with the coordinates that the face applies.
+  /// Face, quantized size, direction and orientation, with the coordinates that the face applies.
   struct FaceUnitsKey {
     uint64_t face = 0;
+    TextOrientation orientation = TextOrientation::Mixed;
     FontVariationSettings applied;
 
     bool operator==(const FaceUnitsKey& other) const = default;
   };
   struct FaceUnitsKeyHash {
     std::size_t operator()(const FaceUnitsKey& key) const {
-      return static_cast<std::size_t>((key.applied.digest() ^ key.face) * 1099511628211ull);
+      return static_cast<std::size_t>(
+          (key.applied.digest() ^ key.face ^ (static_cast<uint64_t>(key.orientation) << 62)) *
+          1099511628211ull);
     }
   };
 
   /// Advance of one character in ems at \p variations, or \p fallback when the face lacks it.
   double measureAdvanceInEm(FontHandle font, float shapeSize, std::string_view utf8, bool vertical,
-                            const FontVariationSettings& variations, double fallback) const;
+                            TextOrientation orientation, const FontVariationSettings& variations,
+                            double fallback) const;
 
   FontManager& fontManager_;
   Registry& registry_;
