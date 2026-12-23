@@ -177,6 +177,7 @@ TEST(ConditionParser, RatioAndOrientation) {
                                {"(max-aspect-ratio: 1/0)", Media::Matches},
                                {"(aspect-ratio: 4/)", Media::UnknownDoesNotMatch},
                                {"(aspect-ratio: -4/3)", Media::UnknownDoesNotMatch},
+                               {"(device-aspect-ratio: 4/3)", Media::Matches},
                                {"(orientation)", Media::Matches},
                                {"(orientation: landscape)", Media::Matches},
                                {"(orientation: Portrait)", Media::DoesNotMatch},
