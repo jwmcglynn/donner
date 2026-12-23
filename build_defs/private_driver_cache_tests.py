@@ -167,7 +167,11 @@ class PrivateDriverCacheTest(unittest.TestCase):
         code = ("import os, sys; print(sorted(k for k in os.environ"
                 " if k.startswith('MESA_SHADER'))); sys.exit(7)")
         with self.start(code, **extra) as child:
-            output, errors = child.communicate(timeout=HANG_GUARD_SECONDS)
+            try:
+                output, errors = child.communicate(timeout=HANG_GUARD_SECONDS)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGKILL)
         return child.returncode, output, errors
 
     def test_runs_the_test_unchanged_without_a_private_directory(self):
@@ -186,7 +190,8 @@ class PrivateDriverCacheTest(unittest.TestCase):
         for name, value in (("MESA_SHADER_CACHE_DIR", "/chosen"),
                             ("MESA_SHADER_CACHE_DISABLE", "true")):
             with self.subTest(variable=name):
-                self.assertEqual((7, f"['{name}']\n", ""), self.run_unwrapped(**{name: value}))
+                self.assertEqual((7, f"['{name}']\n", ""),
+                                 self.run_unwrapped(SHELLOPTS="errexit", **{name: value}))
                 self.assert_nothing_left()
 
     def test_removes_only_old_directories_of_earlier_runs(self):

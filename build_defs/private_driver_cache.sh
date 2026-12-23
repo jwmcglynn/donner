@@ -36,5 +36,6 @@ use_private_cache() {
   fi
 }
 
-use_private_cache
+# Never stops the test, even if the caller exported errexit.
+use_private_cache || true
 exec "$@"
