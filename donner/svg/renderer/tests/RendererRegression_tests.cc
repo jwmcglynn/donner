@@ -1885,8 +1885,8 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
   }
   const auto makeDocument = [](std::string_view style, std::string_view word) {
     SVGDocument document = instantiateSubtree(
-        std::string(R"svg(<text x="120" y="64" text-anchor="middle" font-family="Roboto Flex"
-                                font-size="48" style=")svg") +
+        std::string(R"svg(<text x="20" y="64" font-family="Roboto Flex" font-size="48"
+                                style=")svg") +
             std::string(style) + R"svg(">)svg" + std::string(word) + "</text>",
         {}, Vector2i(240, 96));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
@@ -1906,7 +1906,8 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
   constexpr std::string_view kWide = "font-variation-settings: 'wdth' 151";
   EXPECT_THAT(textLength(kNarrow), testing::Gt(20.0));
   EXPECT_THAT(textLength(kWide), testing::Gt(textLength(kNarrow) + 40.0));
-  ExpectBitmapsDiffer(render(kNarrow, "Wide"), render(kWide, "Wide"),
+  // One letter at a fixed start only changes when its outline does.
+  ExpectBitmapsDiffer(render(kNarrow, "W"), render(kWide, "W"),
                       "font_variation_settings_width_changes_glyphs");
 
   const RendererBitmap autoOptical = render("font-optical-sizing: auto", "Display");
