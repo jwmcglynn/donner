@@ -3,7 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -13,6 +15,9 @@
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGFEBlendElement.h"
+#include "donner/svg/SVGFECompositeElement.h"
+#include "donner/svg/SVGFEMergeNodeElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
 #include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -563,6 +568,133 @@ TEST(FilterAttributeEditInvalidation, ProgrammaticDocumentAppliesTypedEditWhenPa
       document.setElementAttribute(offset, xml::XMLQualifiedNameRef("dx"), "3");
   EXPECT_EQ(result.diagnostic, std::nullopt);
   EXPECT_DOUBLE_EQ(offset.dx(), 3.0);
+}
+
+/// One typed setter call on `#p`, and the filter authored with the attribute it writes.
+struct SetterCase {
+  const char* name;                        //!< Label for the comparison outputs.
+  std::string base;                        //!< Complete filter element before the call.
+  std::function<void(SVGElement&)> apply;  //!< Calls the setter.
+  std::string expected;                    //!< Complete filter element as authored.
+};
+
+void PrintTo(const SetterCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class FilterTypedSetterTest : public testing::TestWithParam<SetterCase> {};
+
+TEST_P(FilterTypedSetterTest, SetterReachesTheNextFrame) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filters are disabled in this configuration";
+  }
+  const SetterCase& item = GetParam();
+  SVGDocument document = FilteredDocument(item.base);
+  const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  renderer->draw(document);
+  const RendererBitmap before = SnapshotActiveFrame(*renderer);
+
+  std::optional<SVGElement> target = document.querySelector("#p");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  item.apply(*target);
+
+  SVGDocument expectedDocument = FilteredDocument(item.expected);
+  const RendererBitmap expected = RenderDocumentWithActiveBackend(expectedDocument);
+  ASSERT_NE(before.pixels, expected.pixels)
+      << "the setter must change the rendering for this case to detect a stale filter";
+  renderer->draw(document);
+  editor::tests::CompareBitmapToBitmap(SnapshotActiveFrame(*renderer), expected,
+                                       std::string(item.name) + "-typed-setter",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+std::vector<SetterCase> SetterCases() {
+  const auto filter = FloodsFilterOf;
+  const auto composite = [](std::string_view attributes) {
+    return FilterOf(
+        "<feFlood flood-color='red' flood-opacity='.4' result='red'/>"
+        "<feFlood flood-color='blue' flood-opacity='.6' result='blue'/>"
+        "<feComposite id='p' in='red' in2='blue' " +
+        std::string(attributes) + "/>");
+  };
+  const std::string arithmetic = "operator='arithmetic' k1='.25' k2='.25' k3='.25' ";
+  const auto coefficient = [&](const char* name, void (SVGFECompositeElement::*set)(double),
+                               std::string_view expected) {
+    return SetterCase{name, composite(arithmetic),
+                      [set](SVGElement& p) { (p.cast<SVGFECompositeElement>().*set)(0.5); },
+                      composite("operator='arithmetic' " + std::string(expected))};
+  };
+  return {
+      {"in1", filter("<feOffset id='p' in='red'/>"),
+       [](SVGElement& p) { p.cast<SVGFEOffsetElement>().setIn1("SourceGraphic"); },
+       filter("<feOffset in='SourceGraphic'/>")},
+      {"in1-unset", filter("<feOffset id='p' in='red'/>"),
+       [](SVGElement& p) { p.cast<SVGFEOffsetElement>().setIn1(std::nullopt); },
+       filter("<feOffset/>")},
+      {"in1-merge-node",
+       filter("<feMerge><feMergeNode in='SourceGraphic'/><feMergeNode id='p' in='red'/></feMerge>"),
+       [](SVGElement& p) { p.cast<SVGFEMergeNodeElement>().setIn1("blue"); },
+       filter("<feMerge><feMergeNode in='SourceGraphic'/><feMergeNode in='blue'/></feMerge>")},
+      {"in2", filter("<feBlend id='p' in='SourceGraphic' in2='red' mode='multiply'/>"),
+       [](SVGElement& p) { p.cast<SVGFEBlendElement>().setIn2("blue"); },
+       filter("<feBlend in='SourceGraphic' in2='blue' mode='multiply'/>")},
+      {"blend-mode", filter("<feBlend id='p' in='SourceGraphic' in2='blue'/>"),
+       [](SVGElement& p) { p.cast<SVGFEBlendElement>().setMode(MixBlendMode::Screen); },
+       filter("<feBlend in='SourceGraphic' in2='blue' mode='screen'/>")},
+      {"blend-mode-overlay", filter("<feBlend id='p' in='SourceGraphic' in2='blue'/>"),
+       [](SVGElement& p) { p.cast<SVGFEBlendElement>().setMode(MixBlendMode::Overlay); },
+       filter("<feBlend in='SourceGraphic' in2='blue' mode='overlay'/>")},
+      {"composite-operator", composite(""),
+       [](SVGElement& p) {
+         p.cast<SVGFECompositeElement>().setCompositeOperator(CompositeOperator::Xor);
+       },
+       composite("operator='xor'")},
+      coefficient("k1", &SVGFECompositeElement::setK1, "k1='.5' k2='.25' k3='.25'"),
+      coefficient("k2", &SVGFECompositeElement::setK2, "k1='.25' k2='.5' k3='.25'"),
+      coefficient("k3", &SVGFECompositeElement::setK3, "k1='.25' k2='.25' k3='.5'"),
+      coefficient("k4", &SVGFECompositeElement::setK4, "k1='.25' k2='.25' k3='.25' k4='.5'"),
+  };
+}
+
+INSTANTIATE_TEST_SUITE_P(Setters, FilterTypedSetterTest, testing::ValuesIn(SetterCases()),
+                         [](const testing::TestParamInfo<SetterCase>& info) {
+                           std::string name = info.param.name;
+                           std::replace(name.begin(), name.end(), '-', '_');
+                           return name;
+                         });
+
+/// While an animation presents other values, the typed getters return the authored ones, and the
+/// typed setters change the authored ones without ending the animation.
+TEST(FilterTypedAccessorAnimation, AccessorsUseAuthoredValues) {
+  SVGDocument document = FilteredDocument(
+      FloodsFilterOf("<feComposite id='p' in='red' in2='blue' operator='over' k2='1'>"
+                     "<animate attributeName='k2' from='1' to='0' dur='2s'/>"
+                     "<set attributeName='in' to='blue' dur='2s'/>"
+                     "<set attributeName='operator' to='arithmetic' dur='2s'/></feComposite>"));
+  const auto expectRenders = [&](std::string_view composite, const std::string& name) {
+    SVGDocument expected = FilteredDocument(FloodsFilterOf(composite));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                         RenderDocumentWithActiveBackend(expected), name,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  constexpr std::string_view kAnimated =
+      "<feComposite in='blue' in2='blue' operator='arithmetic' k2='.5'/>";
+  document.setTime(1.0);
+  expectRenders(kAnimated, "typed-accessors-animated");
+
+  SVGFECompositeElement composite = document.querySelector("#p")->cast<SVGFECompositeElement>();
+  EXPECT_THAT(composite.in1(), testing::Optional(RcString("red")));
+  EXPECT_THAT(composite.compositeOperator(), testing::Eq(CompositeOperator::Over));
+  EXPECT_THAT(composite.k2(), testing::Eq(1.0));
+
+  composite.setIn1("SourceGraphic");
+  composite.setCompositeOperator(CompositeOperator::Arithmetic);
+  composite.setK2(0.75);
+  expectRenders(kAnimated, "typed-setters-during-animation");
+
+  document.setTime(3.0);
+  expectRenders("<feComposite in='SourceGraphic' in2='blue' operator='arithmetic' k2='.75'/>",
+                "typed-setters-after-animation");
 }
 
 }  // namespace

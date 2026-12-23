@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -64,13 +64,12 @@ namespace donner::svg {
  * Performs per-channel remapping of the input image using transfer functions defined by child
  * feFuncR/G/B/A elements.
  */
-class SVGFEComponentTransferElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEComponentTransferElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEComponentTransferElement wrapper from an entity.
-  explicit SVGFEComponentTransferElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEComponentTransferElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEComponentTransferElement CreateOn(EntityHandle handle);

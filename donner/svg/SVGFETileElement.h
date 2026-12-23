@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -54,12 +54,12 @@ namespace donner::svg {
  * Fills a target rectangle with a repeated, tiled pattern of the input image. The tile is
  * defined by the content within the input filter primitive's primitive subregion.
  */
-class SVGFETileElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFETileElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFETileElement wrapper from an entity.
-  explicit SVGFETileElement(EntityHandle handle) : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFETileElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

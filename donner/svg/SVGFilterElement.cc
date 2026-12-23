@@ -1,12 +1,14 @@
 #include "donner/svg/SVGFilterElement.h"
 
+#include "donner/svg/FilterAttributes.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
 namespace {
+
+using details::InvalidateComputedFilters;
 
 Lengthd DefaultFilterX() {
   return Lengthd(-10.0, Lengthd::Unit::Percent);
@@ -22,12 +24,6 @@ Lengthd DefaultFilterWidth() {
 
 Lengthd DefaultFilterHeight() {
   return Lengthd(120.0, Lengthd::Unit::Percent);
-}
-
-void InvalidateComputedFilters(EntityHandle handle) {
-  Registry& registry = *handle.registry();
-  registry.clear<components::ComputedFilterComponent>();
-  components::RenderingContext(registry).invalidateRenderTree();
 }
 
 }  // namespace

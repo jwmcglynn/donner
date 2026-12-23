@@ -13,6 +13,7 @@ cc_library(
         "ClipRule.h",
         "ColorInterpolation.h",
         "ColorInterpolationFilters.h",
+        "CompositeOperator.h",
         "CssTransform.h",
         "Cursor.h",
         "CursorType.h",

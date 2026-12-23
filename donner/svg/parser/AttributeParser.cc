@@ -770,41 +770,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEBlendElement>(SVGParserContex
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("mode")) {
-    auto& comp = element.entityHandle().get<components::FEBlendComponent>();
-    comp.mode = components::FEBlendComponent().mode;
-    if (value == "normal") {
-      comp.mode = components::FEBlendComponent::Mode::Normal;
-    } else if (value == "multiply") {
-      comp.mode = components::FEBlendComponent::Mode::Multiply;
-    } else if (value == "screen") {
-      comp.mode = components::FEBlendComponent::Mode::Screen;
-    } else if (value == "darken") {
-      comp.mode = components::FEBlendComponent::Mode::Darken;
-    } else if (value == "lighten") {
-      comp.mode = components::FEBlendComponent::Mode::Lighten;
-    } else if (value == "overlay") {
-      comp.mode = components::FEBlendComponent::Mode::Overlay;
-    } else if (value == "color-dodge") {
-      comp.mode = components::FEBlendComponent::Mode::ColorDodge;
-    } else if (value == "color-burn") {
-      comp.mode = components::FEBlendComponent::Mode::ColorBurn;
-    } else if (value == "hard-light") {
-      comp.mode = components::FEBlendComponent::Mode::HardLight;
-    } else if (value == "soft-light") {
-      comp.mode = components::FEBlendComponent::Mode::SoftLight;
-    } else if (value == "difference") {
-      comp.mode = components::FEBlendComponent::Mode::Difference;
-    } else if (value == "exclusion") {
-      comp.mode = components::FEBlendComponent::Mode::Exclusion;
-    } else if (value == "hue") {
-      comp.mode = components::FEBlendComponent::Mode::Hue;
-    } else if (value == "saturation") {
-      comp.mode = components::FEBlendComponent::Mode::Saturation;
-    } else if (value == "color") {
-      comp.mode = components::FEBlendComponent::Mode::Color;
-    } else if (value == "luminosity") {
-      comp.mode = components::FEBlendComponent::Mode::Luminosity;
-    }
+    element.entityHandle().get<components::FEBlendComponent>().mode =
+        components::FEBlendComponent::ModeFromAttribute(value);
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1007,23 +974,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFECompositeElement>(
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("operator")) {
-    auto& comp = element.entityHandle().get<components::FECompositeComponent>();
-    comp.op = components::FECompositeComponent().op;
-    if (value == "over") {
-      comp.op = components::FECompositeComponent::Operator::Over;
-    } else if (value == "in") {
-      comp.op = components::FECompositeComponent::Operator::In;
-    } else if (value == "out") {
-      comp.op = components::FECompositeComponent::Operator::Out;
-    } else if (value == "atop") {
-      comp.op = components::FECompositeComponent::Operator::Atop;
-    } else if (value == "xor") {
-      comp.op = components::FECompositeComponent::Operator::Xor;
-    } else if (value == "lighter") {
-      comp.op = components::FECompositeComponent::Operator::Lighter;
-    } else if (value == "arithmetic") {
-      comp.op = components::FECompositeComponent::Operator::Arithmetic;
-    }
+    element.entityHandle().get<components::FECompositeComponent>().op =
+        components::FECompositeComponent::OperatorFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("k1")) {
     element.entityHandle().get<components::FECompositeComponent>().k1 =
         ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k1);
