@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/css/Color.h"
 #include "donner/editor/EditorCommand.h"
@@ -922,6 +923,63 @@ TEST(EditorShellInternalTest, ResolveDocumentViewBoxFollowsTheAnimatedViewBox) {
   document.setTime(3.0);
   renderer.draw(document);
   EXPECT_EQ(internal::ResolveDocumentViewBox(document), Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0));
+}
+
+/// Without a viewBox the stage has the root size of the frame, during and after an animation, and
+/// whether an attribute or a stylesheet sets that size. The raster canvas never changes it.
+TEST(EditorShellInternalTest, ResolveDocumentViewBoxFollowsTheAnimatedRootSize) {
+  struct Case {
+    std::string_view label;
+    std::string_view source;
+  };
+  for (const Case& testCase :
+       {Case{"attribute",
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+               <set attributeName="width" to="80" dur="2s"/><rect width="9" height="9"/></svg>)svg"},
+        Case{"stylesheet",
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+               <style>svg { width: 40px; height: 40px }</style>
+               <set attributeName="width" to="80" dur="2s"/><rect width="9" height="9"/></svg>)svg"},
+        Case{"style attribute",
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" style="width: 40px; height: 40px">
+               <set attributeName="width" to="80" dur="2s"/>
+               <rect width="9" height="9"/></svg>)svg"}}) {
+    SCOPED_TRACE(testCase.label);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(testCase.source));
+    svg::SVGDocument& document = app.document().document();
+    svg::Renderer renderer;
+    const auto verifyStageMatchesFrameAt = [&](double time, const Vector2i& size) {
+      SCOPED_TRACE(time);
+      document.setTime(time);
+      renderer.draw(document);
+      EXPECT_THAT(renderer.takeSnapshot().dimensions, testing::Eq(size));
+      const auto isFrameSize =
+          BoxEq(Vector2Eq(0.0, 0.0),
+                Vector2Eq(static_cast<double>(size.x), static_cast<double>(size.y)));
+      EXPECT_THAT(internal::ResolveDocumentViewBox(document), isFrameSize);
+
+      for (const int zoom : {2, 7}) {
+        document.setCanvasSize(size.x * zoom, size.y * zoom);
+        EXPECT_THAT(internal::ResolveDocumentViewBox(document), isFrameSize);
+        renderer.draw(document);
+        EXPECT_THAT(internal::ResolveDocumentViewBox(document), isFrameSize);
+      }
+      document.useAutomaticCanvasSize();
+    };
+    verifyStageMatchesFrameAt(1.0, Vector2i(80, 40));
+    verifyStageMatchesFrameAt(3.0, Vector2i(40, 40));
+  }
+}
+
+/// The stage is sized when a document opens, before anything renders it.
+TEST(EditorShellInternalTest, ResolveDocumentViewBoxUsesAStylesheetSizeBeforeTheFirstRender) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+        <style>svg { width: 80px; height: 40px }</style></svg>)svg"));
+  EXPECT_THAT(internal::ResolveDocumentViewBox(app.document().document()),
+              BoxEq(Vector2Eq(0.0, 0.0), Vector2Eq(80.0, 40.0)));
 }
 
 TEST(EditorShellInternalTest, ResolveDocumentViewBoxIgnoresCommittedRasterCanvasSize) {

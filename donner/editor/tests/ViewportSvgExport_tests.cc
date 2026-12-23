@@ -1737,6 +1737,82 @@ TEST(ViewportSvgExportTest, ExportWritesTheAnimatedPreserveAspectRatioOnlyWhenIt
   }
 }
 
+/// An export of the whole document has the size of the frame, during and after an animation of the
+/// root size, and whether an attribute or a stylesheet sets that size.
+TEST(ViewportSvgExportTest, WholeDocumentExportHasTheAnimatedRootSize) {
+  struct Case {
+    std::string label;
+    std::string rootAttributes;
+    std::string style;
+  };
+  const std::string viewBox = " viewBox=\"0 0 40 40\"";
+  for (const Case& testCase :
+       {Case{"attribute", " width=\"40\" height=\"40\"" + viewBox, ""},
+        Case{"attribute_without_viewbox", " width=\"40\" height=\"40\"", ""},
+        Case{"stylesheet", viewBox, "svg { width: 40px; height: 40px }"},
+        Case{"stylesheet_over_attribute", " width=\"10\" height=\"10\"" + viewBox,
+             "svg { width: 40px; height: 40px }"},
+        Case{"style_attribute", " style=\"width: 40px; height: 40px\"" + viewBox, ""}}) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument doc = ParseOrDie("<svg xmlns=\"http://www.w3.org/2000/svg\"" +
+                                 testCase.rootAttributes + "><style>" + testCase.style +
+                                 "</style><set attributeName=\"width\" to=\"80\" dur=\"2s\"/>"
+                                 "<set attributeName=\"height\" to=\"80\" dur=\"2s\"/>"
+                                 "<rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>");
+    svg::Renderer renderer;
+    const auto verifyFrameAt = [&](double time, int size) {
+      SCOPED_TRACE(time);
+      doc.setTime(time);
+      renderer.draw(doc);
+      const svg::RendererBitmap frame = renderer.takeSnapshot();
+      ASSERT_THAT(frame.dimensions, testing::Eq(Vector2i(size, size)));
+      const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
+                                                  Vector2d::Zero(), Vector2d(100.0, 100.0));
+      const Result<std::string, std::string> result = ExportViewportAsSvg(
+          doc, viewport, Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
+      ASSERT_TRUE(result.ok()) << result.error;
+      tests::CompareBitmapToBitmap(
+          RenderSvg(result.value), frame,
+          "viewport_export_size_" + testCase.label + "_" + std::to_string(size),
+          tests::PixelmatchIdentityParams());
+    };
+    verifyFrameAt(1.0, 80);
+    verifyFrameAt(3.0, 40);
+  }
+}
+
+/// The exported size wins over the source stylesheet, which the export keeps.
+TEST(ViewportSvgExportTest, CropOfAStylesheetSizedRootKeepsTheCropSize) {
+  for (const std::string_view priority : {"", " !important"}) {
+    SCOPED_TRACE(priority);
+    const SVGDocument doc = ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\" style=\"fill: red\">"
+        "<style>svg { width: 80px" +
+        std::string(priority) + "; height: 80px" + std::string(priority) +
+        " }</style><rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>");
+    const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
+                                                Vector2d::Zero(), Vector2d(10.0, 20.0));
+    const Result<std::string, std::string> result = ExportViewportAsSvg(
+        doc, viewport, Recti(Vector2i(0, 0), Vector2i(10, 20)), ViewportExportOptions{});
+    ASSERT_TRUE(result.ok()) << result.error;
+    tests::CompareBitmapToBitmap(
+        RenderSvg(result.value),
+        RenderSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"40\" "
+                  "viewBox=\"0 0 10 20\"><rect x=\"5\" y=\"5\" width=\"20\" height=\"30\" "
+                  "fill=\"red\"/></svg>"),
+        "viewport_export_stylesheet_crop", tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A root that CSS does not size gains no `style` attribute.
+TEST(ViewportSvgExportTest, AttributeSizedRootGainsNoStyleAttribute) {
+  const Result<std::string, std::string> result =
+      ExportViewportAsSvg(ParseOrDie(kSelfContainedSvg), IdentityViewport(),
+                          Recti(Vector2i(0, 0), Vector2i(400, 300)), ViewportExportOptions{});
+  ASSERT_TRUE(result.ok()) << result.error;
+  EXPECT_THAT(result.value, Not(HasSubstr("style=")));
+}
+
 /// Every alignment keeps its value when an animated one is exported and parsed again.
 TEST(ViewportSvgExportTest, AnimatedPreserveAspectRatioRoundTripsThroughTheExport) {
   using PreserveAspectRatio = svg::PreserveAspectRatio;
