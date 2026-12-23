@@ -1637,6 +1637,49 @@ private:
   std::size_t total_ = 0;
 };
 
+/// Fields at the start of one glyph's `gvar` data.
+struct GvarGlyphHeader {
+  uint16_t countField = 0;
+  std::size_t serializedOffset = 0;
+
+  std::size_t tupleCount() const { return countField & 0x0fffu; }
+  bool hasSharedPoints() const { return (countField & 0x8000) != 0; }
+};
+
+std::optional<GvarGlyphHeader> ReadGvarGlyphHeader(const Reader& gvar, std::size_t start,
+                                                   std::size_t end) {
+  const auto countField = gvar.u16(start);
+  const auto serializedOffset = gvar.u16(start + 2);
+  if (!countField || !serializedOffset || *serializedOffset > end - start) {
+    return std::nullopt;
+  }
+  return GvarGlyphHeader{*countField, *serializedOffset};
+}
+
+/// Reads and weighs the headers of \p tupleCount tuples into \p plan.
+bool PlanGvarTuples(const Reader& gvar, std::size_t tupleCount, const VariationInstance& instance,
+                    std::size_t pointCount, GvarPlan& plan) {
+  const std::size_t headersEnd = plan.glyphData + plan.serializedOffset;
+  std::size_t cursor = plan.glyphData + 4;
+  GvarWork work;
+  plan.tuples.reserve(tupleCount);
+  for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
+    auto value = ReadTupleHeader(gvar, cursor, plan.header.axisCount, plan.header.sharedTupleCount,
+                                 plan.header.sharedTuplesOffset);
+    if (!value || cursor > headersEnd || !work.addHeader(plan.header.axisCount)) {
+      return false;
+    }
+    value->scalar = TupleScalar(instance, value->peak, value->start, value->end);
+    // This decoder rejects a list with more points than the outline, so no list costs more.
+    if (value->scalar != 0.0 && !work.addActiveTuple(pointCount, 0)) {
+      return false;
+    }
+    plan.tuples.push_back(std::move(*value));
+  }
+  plan.work = work.total();
+  return true;
+}
+
 std::optional<GvarPlan> PlanGvar(const Reader& gvar, uint32_t glyphIndex,
                                  const VariationInstance& instance, std::size_t pointCount) {
   const auto header = ReadGvarHeader(gvar, instance.normalized.size());
@@ -1651,35 +1694,15 @@ std::optional<GvarPlan> PlanGvar(const Reader& gvar, uint32_t glyphIndex,
   if (plan.glyphData == plan.glyphEnd) {
     return plan;
   }
-  const auto countField = gvar.u16(plan.glyphData);
-  const auto serializedOffset = gvar.u16(plan.glyphData + 2);
-  if (!countField || !serializedOffset || *serializedOffset > plan.glyphEnd - plan.glyphData) {
-    return std::nullopt;
-  }
-  plan.serializedOffset = *serializedOffset;
-  const std::size_t tupleCount = *countField & 0x0fff;
+  const auto glyphHeader = ReadGvarGlyphHeader(gvar, plan.glyphData, plan.glyphEnd);
   constexpr std::size_t kMaximumTuples = 256;
-  if (tupleCount > kMaximumTuples) {
+  if (!glyphHeader || glyphHeader->tupleCount() > kMaximumTuples) {
     return std::nullopt;
   }
-  const std::size_t headersEnd = plan.glyphData + plan.serializedOffset;
-  std::size_t cursor = plan.glyphData + 4;
-  GvarWork work;
-  plan.tuples.reserve(tupleCount);
-  for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
-    auto value = ReadTupleHeader(gvar, cursor, header->axisCount, header->sharedTupleCount,
-                                 header->sharedTuplesOffset);
-    if (!value || cursor > headersEnd || !work.addHeader(header->axisCount)) {
-      return std::nullopt;
-    }
-    value->scalar = TupleScalar(instance, value->peak, value->start, value->end);
-    // This decoder rejects a list with more points than the outline, so no list costs more.
-    if (value->scalar != 0.0 && !work.addActiveTuple(pointCount, 0)) {
-      return std::nullopt;
-    }
-    plan.tuples.push_back(std::move(*value));
+  plan.serializedOffset = glyphHeader->serializedOffset;
+  if (!PlanGvarTuples(gvar, glyphHeader->tupleCount(), instance, pointCount, plan)) {
+    return std::nullopt;
   }
-  plan.work = work.total();
   return plan;
 }
 
@@ -2041,23 +2064,35 @@ private:
     if (start == end) {
       return 0;
     }
-    const auto countField = gvar_.u16(start);
-    const auto dataOffset = gvar_.u16(start + 2);
-    if (!countField || !dataOffset || *dataOffset > end - start) {
+    const auto glyphHeader = ReadGvarGlyphHeader(gvar_, start, end);
+    if (!glyphHeader) {
       return std::nullopt;
     }
-    std::size_t data = start + *dataOffset;
+    std::size_t data = start + glyphHeader->serializedOffset;
     std::size_t sharedPoints = 0;
-    if ((*countField & 0x8000) != 0) {
+    if (glyphHeader->hasSharedPoints()) {
       const auto shared = ReadPackedPoints(gvar_, data, end, kMaximumListedPoints);
       if (!shared) {
         return std::nullopt;
       }
       sharedPoints = shared->values.size();
     }
+    return activeTupleWork(start, end, glyphHeader->tupleCount(), data, points, sharedPoints);
+  }
+
+  /// Adds up the tuples that are active at the face's coordinates.
+  /// @param start Start of the glyph's data.
+  /// @param end End of the glyph's data.
+  /// @param tupleCount Number of tuples.
+  /// @param data Start of the first tuple's own data.
+  /// @param points Points in the outline.
+  /// @param sharedPoints Length of the point list that tuples share.
+  std::optional<std::size_t> activeTupleWork(std::size_t start, std::size_t end,
+                                             std::size_t tupleCount, std::size_t data,
+                                             std::size_t points, std::size_t sharedPoints) {
     std::size_t cursor = start + 4;
     GvarWork work;
-    for (std::size_t tuple = 0; tuple < (*countField & 0x0fffu); ++tuple) {
+    for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
       const auto header = ReadTupleHeader(gvar_, cursor, header_.axisCount,
                                           header_.sharedTupleCount, header_.sharedTuplesOffset);
       // Reading headers is itself bounded over all components that this object visits.

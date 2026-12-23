@@ -7597,10 +7597,7 @@ public:
   std::vector<TextRun> run() {
     resolveBaseFont();
     if (!normalBidi_.prepare(text_, params_)) {
-      if (resourceRejected_) {
-        *resourceRejected_ = true;
-      }
-      return {};
+      return rejectLayout();
     }
     prepareEmergency_ = params_.inlineSizePx > 0.0 &&
                         std::any_of(text_.spans.begin(), text_.spans.end(), [](const auto& span) {
@@ -7612,26 +7609,28 @@ public:
     }
     finishTextPath();
     if (normalBidi_.enabled && !placeNormalBidi()) {
-      if (resourceRejected_) {
-        *resourceRejected_ = true;
-      }
-      return {};
+      return rejectLayout();
     }
     applyInlineWrap();
     applyFinalAdjustments();
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
     reportFallbackWork();
     if (variationWork_.budget.rejected) {
-      if (resourceRejected_) {
-        *resourceRejected_ = true;
-      }
-      return {};
+      return rejectLayout();
     }
     return std::move(runs_);
   }
 
 private:
   using TextSpan = components::ComputedTextComponent::TextSpan;
+
+  /// Reports that the layout exceeded a work limit, and returns no runs.
+  std::vector<TextRun> rejectLayout() {
+    if (resourceRejected_) {
+      *resourceRejected_ = true;
+    }
+    return {};
+  }
 
   /// Hands the fallback work counts of this layout to the engine's test counters.
   void reportFallbackWork() {

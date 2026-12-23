@@ -342,6 +342,28 @@ struct PreparedColorGlyphRun {
   PreparedBitmapGlyphRun bitmap;
 };
 
+/// Resolves a run's variation request for each glyph's face. It keeps the last result, because most
+/// runs use one face throughout.
+class RunFaceVariations {
+public:
+  RunFaceVariations(const TextEngine& textEngine, const FontVariationSettings& requested)
+      : textEngine_(textEngine), requested_(requested) {}
+
+  const FontVariationSettings& resolve(FontHandle font) {
+    if (font != font_) {
+      font_ = font;
+      applied_ = textEngine_.appliedFontVariations(font, requested_);
+    }
+    return applied_;
+  }
+
+private:
+  const TextEngine& textEngine_;
+  const FontVariationSettings& requested_;
+  FontHandle font_;
+  FontVariationSettings applied_;
+};
+
 std::optional<PreparedColorGlyphRun> PrepareColorGlyphRun(
     bool supported, RendererInterface& renderer, Registry& registry, const FontManager& fontManager,
     const TextRun& run, TextEngine& textEngine, float runScale, bool runBitmapOnly,
@@ -12119,9 +12141,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const std::span<const TextGlyph> geometryGlyphs = runNeedsGlyphGeometry
                                                           ? std::span<const TextGlyph>(run.glyphs)
                                                           : std::span<const TextGlyph>();
-    // The run's request resolved for the last glyph's face; most runs use one face throughout.
-    FontHandle variationFace;
-    FontVariationSettings faceVariations;
+    RunFaceVariations runVariations(textEngine, run.fontVariationSettings);
     for (std::size_t glyphIndex = 0; glyphIndex < geometryGlyphs.size(); ++glyphIndex) {
       const TextGlyph& glyph = geometryGlyphs[glyphIndex];
       runChunks.noteGlyph(glyph, runGlyphPaths.size());
@@ -12155,11 +12175,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       // mistaken for the original.
       key.fontId = static_cast<uint64_t>(static_cast<uint32_t>(face.font.entity()));
       key.glyphIndex = static_cast<uint32_t>(glyph.glyphIndex);
-      if (face.font != variationFace) {
-        variationFace = face.font;
-        faceVariations = textEngine.appliedFontVariations(face.font, run.fontVariationSettings);
-      }
-      key.variations = faceVariations;
+      key.variations = runVariations.resolve(face.font);
       key.outlineScale = face.scale * glyph.fontSizeScale;
       key.stretchScaleX = glyph.stretchScaleX;
       key.stretchScaleY = glyph.stretchScaleY;
