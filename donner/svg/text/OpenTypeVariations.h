@@ -1,7 +1,10 @@
 #pragma once
 /// @file
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
 
 #include "donner/base/Path.h"
 #include "donner/svg/core/FontVariationSettings.h"
@@ -75,5 +78,17 @@ std::optional<Path> DecodeCoherentVariableTrueTypeOutline(const FontManager& man
 std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineComplexity(
     const FontManager& manager, FontHandle font, int glyphIndex,
     const FontVariationSettings& settings);
+
+/// Return the work FreeType does to apply `gvar` data while it loads one glyph, including every
+/// component of a composite glyph.
+///
+/// Returns nullopt when the work exceeds \ref fonts::kMaximumGlyphOutlineWork or cannot be read.
+/// @param manager Owner of the font tables.
+/// @param font Validated TrueType face.
+/// @param glyphIndex Glyph to load.
+/// @param normalized The face's current normalized 16.16 coordinates, one for each axis.
+std::optional<std::size_t> VariableGlyphLoadWork(const FontManager& manager, FontHandle font,
+                                                 int glyphIndex,
+                                                 std::span<const std::int32_t> normalized);
 
 }  // namespace donner::svg

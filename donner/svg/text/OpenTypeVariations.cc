@@ -8,6 +8,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -1388,6 +1389,7 @@ struct TupleHeader {
   std::vector<double> peak;
   std::vector<double> start;
   std::vector<double> end;
+  double scalar = 0.0;  //!< Contribution at the requested instance; zero for an inactive tuple.
 };
 
 std::optional<std::vector<double>> ReadTuple(const Reader& gvar, std::size_t& cursor,
@@ -1500,8 +1502,8 @@ void InferUntouchedDeltas(const SimpleGlyph& glyph, const std::vector<bool>& tou
 
 bool ApplyTupleDeltas(const Reader& gvar, std::size_t dataStart, std::size_t dataEnd,
                       const TupleHeader& header, const PackedPoints& sharedPoints,
-                      const VariationInstance& instance, const SimpleGlyph& glyph,
-                      std::vector<double>& netX, std::vector<double>& netY) {
+                      const SimpleGlyph& glyph, std::vector<double>& netX,
+                      std::vector<double>& netY) {
   const std::size_t totalPoints = glyph.points.size() + 4;
   std::size_t cursor = dataStart;
   PackedPoints points = sharedPoints;
@@ -1530,10 +1532,9 @@ bool ApplyTupleDeltas(const Reader& gvar, std::size_t dataStart, std::size_t dat
   if (!points.all) {
     InferUntouchedDeltas(glyph, touched, tupleX, tupleY);
   }
-  const double scalar = TupleScalar(instance, header.peak, header.start, header.end);
   for (std::size_t point = 0; point < glyph.points.size(); ++point) {
-    netX[point] += scalar * tupleX[point];
-    netY[point] += scalar * tupleY[point];
+    netX[point] += header.scalar * tupleX[point];
+    netY[point] += header.scalar * tupleY[point];
   }
   return true;
 }
@@ -1599,28 +1600,39 @@ struct GvarPlan {
   std::size_t glyphData = 0;
   std::size_t glyphEnd = 0;
   std::size_t serializedOffset = 0;
-  std::size_t tupleCount = 0;
+  std::vector<TupleHeader> tuples;
   std::size_t work = 0;
 };
 
-std::optional<std::size_t> GvarPlanWork(std::size_t tupleCount, std::size_t pointCount,
-                                        std::size_t axisCount) {
-  const std::size_t pointWork = pointCount + 4;
-  constexpr std::size_t kPerTuplePointWork = 16;
-  constexpr std::size_t kPerTupleAxisWork = 3;
-  if (tupleCount > 256 || pointWork > fonts::kMaximumGlyphOutlineWork ||
-      (tupleCount != 0 &&
-       (pointWork > fonts::kMaximumGlyphOutlineWork / tupleCount / kPerTuplePointWork ||
-        axisCount > fonts::kMaximumGlyphOutlineWork / tupleCount / kPerTupleAxisWork))) {
-    return std::nullopt;
+/// Adds up the work of applying one glyph's tuples, up to the outline work limit.
+class GvarWork {
+public:
+  /// Charges the coordinates that must be read to decide whether a tuple is active.
+  bool addHeader(std::size_t axisCount) { return add(axisCount, 3); }
+
+  /// Charges the deltas of an active tuple: each outline point, or each listed point if the tuple
+  /// lists more points than the outline has.
+  bool addActiveTuple(std::size_t pointCount, std::size_t listedPoints) {
+    return add(std::max(pointCount + kPhantomPoints, listedPoints), kPerPoint);
   }
-  const std::size_t pointTupleWork = tupleCount * pointWork * kPerTuplePointWork;
-  const std::size_t axisTupleWork = tupleCount * axisCount * kPerTupleAxisWork;
-  if (axisTupleWork > fonts::kMaximumGlyphOutlineWork - pointTupleWork) {
-    return std::nullopt;
+
+  std::size_t total() const { return total_; }
+
+private:
+  static constexpr std::size_t kPhantomPoints = 4;
+  /// Reading, scaling, interpolating and adding both deltas of one point.
+  static constexpr std::size_t kPerPoint = 16;
+
+  bool add(std::size_t count, std::size_t unit) {
+    if (count > (fonts::kMaximumGlyphOutlineWork - total_) / unit) {
+      return false;
+    }
+    total_ += count * unit;
+    return true;
   }
-  return pointTupleWork + axisTupleWork;
-}
+
+  std::size_t total_ = 0;
+};
 
 std::optional<GvarPlan> PlanGvar(const Reader& gvar, uint32_t glyphIndex,
                                  const VariationInstance& instance, std::size_t pointCount) {
@@ -1632,50 +1644,45 @@ std::optional<GvarPlan> PlanGvar(const Reader& gvar, uint32_t glyphIndex,
   if (!range) {
     return std::nullopt;
   }
-  const auto [glyphData, glyphEnd] = *range;
-  if (glyphData == glyphEnd) {
-    return GvarPlan{.header = *header, .glyphData = glyphData, .glyphEnd = glyphEnd};
+  GvarPlan plan{.header = *header, .glyphData = range->first, .glyphEnd = range->second};
+  if (plan.glyphData == plan.glyphEnd) {
+    return plan;
   }
-  const auto countField = gvar.u16(glyphData);
-  const auto serializedOffset = gvar.u16(glyphData + 2);
-  if (!countField || !serializedOffset || *serializedOffset > glyphEnd - glyphData) {
+  const auto countField = gvar.u16(plan.glyphData);
+  const auto serializedOffset = gvar.u16(plan.glyphData + 2);
+  if (!countField || !serializedOffset || *serializedOffset > plan.glyphEnd - plan.glyphData) {
     return std::nullopt;
   }
+  plan.serializedOffset = *serializedOffset;
   const std::size_t tupleCount = *countField & 0x0fff;
-  const auto work = GvarPlanWork(tupleCount, pointCount, instance.normalized.size());
-  if (!work) {
+  constexpr std::size_t kMaximumTuples = 256;
+  if (tupleCount > kMaximumTuples) {
     return std::nullopt;
   }
-  return GvarPlan{.header = *header,
-                  .glyphData = glyphData,
-                  .glyphEnd = glyphEnd,
-                  .serializedOffset = *serializedOffset,
-                  .tupleCount = tupleCount,
-                  .work = *work};
-}
-
-std::optional<std::vector<TupleHeader>> ReadTupleHeaders(const Reader& gvar,
-                                                         const GvarHeader& header,
-                                                         std::size_t glyphData,
-                                                         std::size_t headersEnd,
-                                                         std::size_t tupleCount) {
-  std::size_t cursor = glyphData + 4;
-  std::vector<TupleHeader> result;
-  result.reserve(tupleCount);
+  const std::size_t headersEnd = plan.glyphData + plan.serializedOffset;
+  std::size_t cursor = plan.glyphData + 4;
+  GvarWork work;
+  plan.tuples.reserve(tupleCount);
   for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
-    auto value = ReadTupleHeader(gvar, cursor, header.axisCount, header.sharedTupleCount,
-                                 header.sharedTuplesOffset);
-    if (!value || cursor > headersEnd) {
+    auto value = ReadTupleHeader(gvar, cursor, header->axisCount, header->sharedTupleCount,
+                                 header->sharedTuplesOffset);
+    if (!value || cursor > headersEnd || !work.addHeader(header->axisCount)) {
       return std::nullopt;
     }
-    result.push_back(std::move(*value));
+    value->scalar = TupleScalar(instance, value->peak, value->start, value->end);
+    // This decoder rejects a list with more points than the outline, so no list costs more.
+    if (value->scalar != 0.0 && !work.addActiveTuple(pointCount, 0)) {
+      return std::nullopt;
+    }
+    plan.tuples.push_back(std::move(*value));
   }
-  return result;
+  plan.work = work.total();
+  return plan;
 }
 
 bool ApplySerializedTuples(const Reader& gvar, std::size_t dataCursor, std::size_t glyphEnd,
                            uint16_t countField, const std::vector<TupleHeader>& headers,
-                           const VariationInstance& instance, SimpleGlyph& glyph) {
+                           SimpleGlyph& glyph) {
   PackedPoints sharedPoints{.all = true};
   if ((countField & 0x8000) != 0) {
     const auto points = ReadPackedPoints(gvar, dataCursor, glyphEnd, glyph.points.size() + 4);
@@ -1691,8 +1698,8 @@ bool ApplySerializedTuples(const Reader& gvar, std::size_t dataCursor, std::size
       return false;
     }
     const std::size_t tupleEnd = dataCursor + tuple.dataSize;
-    if (!ApplyTupleDeltas(gvar, dataCursor, tupleEnd, tuple, sharedPoints, instance, glyph, netX,
-                          netY)) {
+    if (tuple.scalar != 0.0 &&
+        !ApplyTupleDeltas(gvar, dataCursor, tupleEnd, tuple, sharedPoints, glyph, netX, netY)) {
       return false;
     }
     dataCursor = tupleEnd;
@@ -1718,11 +1725,8 @@ bool ApplyGvar(std::span<const uint8_t> table, uint32_t glyphIndex,
   if (!countField) {
     return false;
   }
-  const std::size_t data = plan->glyphData + plan->serializedOffset;
-  const auto headers =
-      ReadTupleHeaders(gvar, plan->header, plan->glyphData, data, plan->tupleCount);
-  return headers &&
-         ApplySerializedTuples(gvar, data, plan->glyphEnd, *countField, *headers, instance, glyph);
+  return ApplySerializedTuples(gvar, plan->glyphData + plan->serializedOffset, plan->glyphEnd,
+                               *countField, plan->tuples, glyph);
 }
 
 Vector2d ScaledPoint(const GlyphPoint& point, float scale) {
@@ -1831,6 +1835,178 @@ std::optional<SimpleGlyph> DecodeVariableTrueTypeGlyph(const FontManager& manage
   }
   return glyph;
 }
+
+/// Measures the `gvar` work of a FreeType glyph load. It follows FreeType's rules for which tuples
+/// are active, so a tuple that FreeType would apply is never left out.
+class GlyphLoadWork {
+public:
+  GlyphLoadWork(const Reader& gvar, const GvarHeader& header, std::span<const uint8_t> glyf,
+                std::span<const uint8_t> loca, std::span<const uint8_t> head,
+                std::span<const std::int32_t> normalized)
+      : gvar_(gvar), header_(header), glyf_(glyf), loca_(loca), head_(head) {
+    for (const std::int32_t coordinate : normalized) {
+      coordinates_.push_back(coordinate / 65536.0);
+    }
+  }
+
+  /// Work for \p glyphIndex and its components, or nullopt when it is over the limit.
+  std::optional<std::size_t> measure(uint32_t glyphIndex) { return measureGlyph(glyphIndex, 0); }
+
+private:
+  static constexpr int kMaximumDepth = 64;
+
+  std::optional<std::size_t> measureGlyph(uint32_t glyphIndex, int depth) {
+    if (const auto found = measured_.find(glyphIndex); found != measured_.end()) {
+      return found->second;
+    }
+    const auto range = GlyphRange(loca_, head_, glyphIndex, glyf_.size());
+    if (!range || depth >= kMaximumDepth) {
+      return std::nullopt;
+    }
+    std::vector<uint32_t> components;
+    const auto points = readPoints(*range, components);
+    const auto own = points ? tupleWork(glyphIndex, *points) : std::nullopt;
+    if (!own) {
+      return std::nullopt;
+    }
+    std::size_t total = *own;
+    for (const uint32_t component : components) {
+      const auto work = measureGlyph(component, depth + 1);
+      if (!work || *work >= fonts::kMaximumGlyphOutlineWork - total) {
+        return std::nullopt;
+      }
+      total += *work + 1;
+    }
+    measured_.emplace(glyphIndex, total);
+    return total;
+  }
+
+  /// Counts the points that deltas move. A composite glyph has one point for each component.
+  std::optional<std::size_t> readPoints(std::pair<std::size_t, std::size_t> range,
+                                        std::vector<uint32_t>& components) const {
+    if (range.first == range.second) {
+      return 0;
+    }
+    const auto bytes = Reader(glyf_).span(range.first, range.second - range.first);
+    const auto contours = bytes ? Reader(*bytes).i16(0) : std::nullopt;
+    if (!contours) {
+      return std::nullopt;
+    }
+    if (*contours >= 0) {
+      return ReadSimpleGlyphPointCount(glyf_, range);
+    }
+    return readComponents(Reader(*bytes), components) ? std::optional(components.size())
+                                                      : std::nullopt;
+  }
+
+  static bool readComponents(const Reader& glyph, std::vector<uint32_t>& components) {
+    std::size_t cursor = 10;
+    uint16_t flags = kMoreComponents;
+    while ((flags & kMoreComponents) != 0) {
+      const auto nextFlags = glyph.u16(cursor);
+      const auto component = glyph.u16(cursor + 2);
+      if (!nextFlags || !component) {
+        return false;
+      }
+      flags = *nextFlags;
+      components.push_back(*component);
+      cursor += 4 + ((flags & kArgumentsAreWords) != 0 ? 4 : 2);
+      if ((flags & kOneScale) != 0) {
+        cursor += 2;
+      } else if ((flags & kTwoScales) != 0) {
+        cursor += 4;
+      } else if ((flags & kTwoByTwo) != 0) {
+        cursor += 8;
+      }
+    }
+    return true;
+  }
+
+  std::optional<std::size_t> tupleWork(uint32_t glyphIndex, std::size_t points) {
+    if (glyphIndex >= header_.glyphCount) {
+      return 0;
+    }
+    const auto range = ReadGvarGlyphRange(gvar_, header_, glyphIndex);
+    if (!range) {
+      return std::nullopt;
+    }
+    const auto [start, end] = *range;
+    if (start == end) {
+      return 0;
+    }
+    const auto countField = gvar_.u16(start);
+    const auto dataOffset = gvar_.u16(start + 2);
+    if (!countField || !dataOffset || *dataOffset > end - start) {
+      return std::nullopt;
+    }
+    std::size_t data = start + *dataOffset;
+    std::size_t sharedPoints = 0;
+    if ((*countField & 0x8000) != 0) {
+      const auto shared = ReadPackedPoints(gvar_, data, end, kMaximumListedPoints);
+      if (!shared) {
+        return std::nullopt;
+      }
+      sharedPoints = shared->values.size();
+    }
+    std::size_t cursor = start + 4;
+    GvarWork work;
+    for (std::size_t tuple = 0; tuple < (*countField & 0x0fffu); ++tuple) {
+      const auto header = ReadTupleHeader(gvar_, cursor, header_.axisCount,
+                                          header_.sharedTupleCount, header_.sharedTuplesOffset);
+      // Reading headers is itself bounded over all components that this object visits.
+      if (!header || cursor > end || !work.addHeader(header_.axisCount) ||
+          !visited_.addHeader(header_.axisCount)) {
+        return std::nullopt;
+      }
+      if (isActive(*header) &&
+          !work.addActiveTuple(
+              points, (header->flags & 0x2000) != 0 ? listedPoints(data, end) : sharedPoints)) {
+        return std::nullopt;
+      }
+      data += header->dataSize;
+    }
+    return work.total();
+  }
+
+  /// Length of a tuple's own point list. FreeType reads zeros past the end of the glyph's data.
+  std::size_t listedPoints(std::size_t data, std::size_t end) const {
+    return ReadPackedPointCount(gvar_, data, end).value_or(0);
+  }
+
+  bool isActive(const TupleHeader& tuple) const {
+    for (std::size_t axis = 0; axis < coordinates_.size(); ++axis) {
+      const double coordinate = coordinates_[axis];
+      const double peak = tuple.peak[axis];
+      if (peak == coordinate || peak == 0.0) {
+        continue;
+      }
+      const bool inside =
+          tuple.start.empty()
+              ? (peak > coordinate && coordinate > 0.0) || (peak < coordinate && coordinate < 0.0)
+              : coordinate > tuple.start[axis] && coordinate < tuple.end[axis];
+      if (!inside) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static constexpr uint16_t kArgumentsAreWords = 0x0001;
+  static constexpr uint16_t kOneScale = 0x0008;
+  static constexpr uint16_t kMoreComponents = 0x0020;
+  static constexpr uint16_t kTwoScales = 0x0040;
+  static constexpr uint16_t kTwoByTwo = 0x0080;
+  static constexpr std::size_t kMaximumListedPoints = 65536;
+
+  const Reader& gvar_;
+  const GvarHeader& header_;
+  std::span<const uint8_t> glyf_;
+  std::span<const uint8_t> loca_;
+  std::span<const uint8_t> head_;
+  std::vector<double> coordinates_;
+  std::unordered_map<uint32_t, std::size_t> measured_;
+  GvarWork visited_;
+};
 
 std::optional<double> VariableHorizontalAdvanceDeltaForInstance(const FontManager& manager,
                                                                 FontHandle font, int glyphIndex,
@@ -1981,6 +2157,25 @@ std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineC
     return std::nullopt;
   }
   return VariableGlyphOutlineComplexityForInstance(manager, font, glyphIndex, *instance);
+}
+
+std::optional<std::size_t> VariableGlyphLoadWork(const FontManager& manager, FontHandle font,
+                                                 int glyphIndex,
+                                                 std::span<const std::int32_t> normalized) {
+  const auto gvarTable = manager.sfntTable(font, "gvar");
+  if (!gvarTable) {
+    return 0;
+  }
+  const auto glyf = manager.sfntTable(font, "glyf");
+  const auto loca = manager.sfntTable(font, "loca");
+  const auto head = manager.sfntTable(font, "head");
+  const Reader gvar(*gvarTable);
+  const auto header = ReadGvarHeader(gvar, normalized.size());
+  if (AnyTrue(glyphIndex < 0, !glyf, !loca, !head, !header)) {
+    return std::nullopt;
+  }
+  return GlyphLoadWork(gvar, *header, *glyf, *loca, *head, normalized)
+      .measure(static_cast<uint32_t>(glyphIndex));
 }
 
 }  // namespace donner::svg

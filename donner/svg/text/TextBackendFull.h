@@ -1,6 +1,9 @@
 #pragma once
 /// @file
 
+#include <functional>
+#include <optional>
+
 #include "donner/svg/text/TextBackend.h"
 
 struct hb_font_t;
@@ -36,6 +39,8 @@ public:
   Path glyphOutlineWithVariations(FontHandle font, int glyphIndex, float scale,
                                   bool allowSyntheticOblique,
                                   const FontVariationSettings& variations) const override;
+  std::optional<FontManager::GlyphOutlineComplexity> variableGlyphOutlineComplexity(
+      FontHandle font, int glyphIndex, const FontVariationSettings& variations) const override;
   bool isBitmapOnly(FontHandle font) const override;
   bool isCursive(uint32_t codepoint) const override;
   bool hasSmallCapsFeature(FontHandle font) const override;
@@ -113,6 +118,9 @@ public:
     return delegatedVerticalAdvanceCalls_;
   }
 
+  /// Number of admitted glyph loads that apply variation data from an untrusted font.
+  [[nodiscard]] std::size_t variableGlyphLoadsForTesting() const { return variableGlyphLoads_; }
+
   double crossSpanKern(FontHandle previousFont, float previousSize, FontHandle currentFont,
                        float currentSize, uint32_t previousCodepoint, uint32_t currentCodepoint,
                        bool vertical, TextOrientation orientation,
@@ -146,6 +154,7 @@ private:
   mutable std::size_t shapedBytes_ = 0;
   mutable std::size_t delegatedVerticalOriginCalls_ = 0;
   mutable std::size_t delegatedVerticalAdvanceCalls_ = 0;
+  mutable std::size_t variableGlyphLoads_ = 0;
 
   /// Cache entry stored on the font entity.
   struct HbFontEntry;
@@ -161,6 +170,26 @@ private:
   /// Get or create a HarfBuzz font object for a FontHandle.
   hb_font_t* getOrCreateHbFont(FontHandle handle) const;
   HbFontEntry* getOrCreateHbFontEntry(FontHandle handle) const;
+
+  /// Complexity of loading a glyph at the face's current coordinates, including its variation
+  /// data. Returns nullopt for a glyph over the outline work limit.
+  /// @param font Font that owns \p entry.
+  /// @param entry Cached face, already set to \p variations.
+  /// @param glyphIndex Glyph to load.
+  /// @param variations Requested coordinates, or an empty list for the face's initial instance.
+  std::optional<FontManager::GlyphOutlineComplexity> glyphLoadComplexity(
+      FontHandle font, HbFontEntry& entry, int glyphIndex,
+      const FontVariationSettings& variations) const;
+  /// Measures loads that apply variation data from an untrusted face; empty for any other face. The
+  /// result borrows \p entry and \p variations.
+  /// @param font Font that owns \p entry.
+  /// @param entry Cached face, already set to \p variations.
+  /// @param variations Requested coordinates, or an empty list for the face's initial instance.
+  std::function<std::optional<FontManager::GlyphOutlineComplexity>(int)> variableLoadComplexity(
+      FontHandle font, HbFontEntry& entry, const FontVariationSettings& variations) const;
+  /// Whether a glyph may be loaded: always for a trusted face, else within the work limit.
+  bool admitGlyphLoad(FontHandle font, HbFontEntry& entry, int glyphIndex,
+                      const FontVariationSettings& variations) const;
 };
 
 }  // namespace donner::svg

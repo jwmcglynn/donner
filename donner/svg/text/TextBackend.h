@@ -421,6 +421,8 @@ public:
       std::unordered_map<int, std::optional<double>> advances;
       /// Pair adjustments by (left << 32 | right), or nullopt for a default adjustment.
       std::unordered_map<std::uint64_t, std::optional<double>> pairs;
+      /// Backend-defined font-scaled metrics by (kind << 32 | glyph).
+      std::unordered_map<std::uint64_t, std::array<std::int32_t, 4>> metrics;
     };
 
     /// Find or create the measurements for one instance. References stay valid for this object's
