@@ -701,6 +701,34 @@ TEST(SVGBoundingBoxTests, UseInsideDefsResolvesPercentagesLikeRenderedUse) {
   EXPECT_THAT(Graphics(document, "#defsUse").getBBox(), IsBox(0, 0, 100, 50));
 }
 
+// Content inherits the animated value of the `use`, at the current document time.
+TEST(SVGBoundingBoxTests, UseInsideDefsInheritsAnimatedStyles) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" width="10" height="10" />
+        <rect id="em" width="1em" height="1em" />
+        <use id="stroked" href="#r" stroke="black">
+          <animate attributeName="stroke-width" from="2" to="6" dur="1s" fill="freeze" />
+        </use>
+        <use id="sized" href="#em">
+          <animate attributeName="font-size" from="10px" to="30px" dur="1s" fill="freeze" />
+        </use>
+      </defs>
+    </svg>
+  )svg");
+  // The last sample goes back in time.
+  for (const double time : {0.0, 0.5, 1.0, 0.25}) {
+    SCOPED_TRACE(time);
+    document.setTime(time);
+    const double strokeWidth = 2 + 4 * time;
+    EXPECT_THAT(Graphics(document, "#stroked").getBBox(StrokeOnly()),
+                IsBox(-strokeWidth / 2, -strokeWidth / 2, 10 + strokeWidth, 10 + strokeWidth));
+    const double fontSize = 10 + 20 * time;
+    EXPECT_THAT(Graphics(document, "#sized").getBBox(), IsBox(0, 0, fontSize, fontSize));
+  }
+}
+
 // `clip-path` on a `use` or a nested `svg` is in the coordinates their content is placed in.
 TEST(SVGBoundingBoxTests, ClippedUseAndNestedSvg) {
   SVGDocument document = ParseDocument(R"svg(

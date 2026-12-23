@@ -33,6 +33,7 @@
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
@@ -11085,6 +11086,151 @@ TEST_F(RendererRegressionTests, FeImageFragmentDrawsAfterManyUseMeasurements) {
   ExpectVisibleBitmap(expected, "fe_image_after_measurements_expected");
   editor::tests::CompareBitmapToBitmap(actual, expected, "fe_image_after_measurements",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+using FamilyBudget = components::DocumentResourceFamilyBudget;
+
+/// Parses \p svg into a document that charges \p family, and prepares it for its first frame.
+SVGDocument PrepareInFamily(std::string_view svg, std::shared_ptr<FamilyBudget> family) {
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = std::move(family);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed =
+      parser::SVGParser::ParseSVG(svg, warnings, parser::SVGParser::Options(), std::move(settings));
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "SVG parse error: " << parsed.error();
+    return SVGDocument();
+  }
+  SVGDocument document = std::move(parsed.result());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  return document;
+}
+
+// A query that runs out of the document family's memory is refused on its own: nothing it does may
+// put the family in its permanent refusal state, which would drop content from later frames.
+TEST_F(RendererRegressionTests, UseMeasurementsNearFamilyLimitDoNotAffectRendering) {
+  // `dashed` needs style bytes for each copy, then path bytes. `plain` needs path bytes only.
+  constexpr int kRects = 32;
+  std::string dashed = R"svg(<g id="dashed">)svg";
+  std::string plain = R"svg(<g id="plain">)svg";
+  for (int i = 0; i < kRects; ++i) {
+    std::string dashes = std::to_string(i + 1);
+    for (int dash = 0; dash < 63; ++dash) {
+      dashes += " 3";
+    }
+    dashed += "<rect width=\"16\" height=\"16\" stroke-dasharray=\"" + dashes + "\" />";
+    plain += R"svg(<rect width="16" height="16" />)svg";
+  }
+  const auto source = [&](std::string_view uses, bool rendered) {
+    const std::string group = "<g id=\"measured\">" + std::string(uses) + "</g>";
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+           dashed + "</g>" + plain + "</g>" + (rendered ? "</defs>" + group : group + "</defs>") +
+           R"svg(<rect id="visible" x="8" y="8" width="32" height="32" fill="#2563eb" /></svg>)svg";
+  };
+  struct Usage {
+    std::size_t styles;
+    std::size_t paths;
+  };
+  const auto usage = [&](std::string_view uses, bool rendered) {
+    const auto family = std::make_shared<FamilyBudget>();
+    const SVGDocument document = PrepareInFamily(source(uses, rendered), family);
+    return Usage{.styles = family->retainedBytes(FamilyBudget::Kind::ComputedStyle),
+                 .paths = family->retainedBytes(FamilyBudget::Kind::Geometry)};
+  };
+
+  // The total is the smallest limit, so it is the one the query meets.
+  constexpr FamilyBudget::Limits kLimits{.maximumTotalRetainedBytes = 32 * 1024 * 1024};
+  constexpr std::string_view kStylesFirst = R"svg(<use href="#dashed" />)svg";
+  constexpr std::string_view kPathsFirst = R"svg(<use href="#plain" /><use href="#dashed" />)svg";
+  for (const std::string_view uses : {kStylesFirst, kPathsFirst}) {
+    SCOPED_TRACE(uses);
+    // Rendering the uses shows what their copies need.
+    const Usage before = usage(uses, /*rendered=*/false);
+    const Usage rendered = usage(uses, /*rendered=*/true);
+    const std::size_t styles = rendered.styles - before.styles;
+    const std::size_t paths = rendered.paths - before.paths;
+    ASSERT_THAT(styles, testing::Gt(paths));
+    ASSERT_THAT(paths, testing::Gt(0u));
+
+    struct Case {
+      std::string_view label;
+      std::size_t available;
+      bool fits;
+    };
+    for (const Case& testCase : {
+             Case{"part of the styles", styles / 2, false},
+             Case{"the first paths and part of the styles", paths / 2 + styles / 2, false},
+             Case{"the styles and part of the paths", styles + paths / 2, false},
+             Case{"one byte less than needed", styles + paths - 1, false},
+             Case{"exactly what is needed", styles + paths, true},
+         }) {
+      SCOPED_TRACE(testCase.label);
+      const auto measuredFamily = std::make_shared<FamilyBudget>(kLimits);
+      const auto untouchedFamily = std::make_shared<FamilyBudget>(kLimits);
+      SVGDocument measured = PrepareInFamily(source(uses, /*rendered=*/false), measuredFamily);
+      SVGDocument untouched = PrepareInFamily(source(uses, /*rendered=*/false), untouchedFamily);
+
+      // Another user of the family leaves only `available` bytes while the query runs. It is gone
+      // before the next frame, because a renderer may reserve far more than the copies need.
+      const std::size_t occupied =
+          measuredFamily->availableBytes(FamilyBudget::Kind::ParsedPayload) - testCase.available;
+      ASSERT_THAT(measuredFamily->reserve(FamilyBudget::Kind::ParsedPayload, occupied),
+                  testing::IsTrue());
+      const Box2d box = measured.querySelector("#measured")->cast<SVGGraphicsElement>().getBBox();
+      measuredFamily->release(FamilyBudget::Kind::ParsedPayload, occupied);
+      if (testCase.fits) {
+        EXPECT_THAT(box, BoxEq(Vector2d(0, 0), Vector2d(16, 16)));
+      }
+      EXPECT_THAT(measuredFamily->securityStats().rejected, testing::IsFalse());
+      EXPECT_THAT(measuredFamily->totalRetainedBytes(),
+                  testing::Eq(untouchedFamily->totalRetainedBytes()));
+
+      for (SVGDocument* document : {&measured, &untouched}) {
+        SVGElement visible = *document->querySelector("#visible");
+        visible.setAttribute("stroke", "#16a34a");
+        visible.setAttribute("stroke-width", "4");
+        visible.setAttribute("stroke-dasharray", "7 3 2 3");
+      }
+      const RendererBitmap actual = RenderDocumentWithBackend(measured, ActiveRendererBackend());
+      const RendererBitmap expected = RenderDocumentWithBackend(untouched, ActiveRendererBackend());
+      ASSERT_THAT(untouchedFamily->securityStats().rejected, testing::IsFalse());
+      EXPECT_THAT(PixelAt(expected, 8, 8), test::Rgba(0x16, 0xa3, 0x4a, 255));
+      editor::tests::CompareBitmapToBitmap(actual, expected, "use_measurement_near_family_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Text measured in the same query as an expanded `use` keeps its outlines, so they stay charged.
+TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs>
+        <path id="curve" d="M8 48 C16 8 48 8 56 48" />
+        <rect id="r" width="8" height="8" />
+        <g id="group">
+          <use href="#r" />
+          <text id="text" font-size="16"><textPath href="#curve" method="stretch">AB</textPath></text>
+        </g>
+      </defs>
+    </svg>
+  )svg";
+  struct Bytes {
+    std::size_t before;
+    std::size_t after;
+  };
+  const auto measure = [&](std::string_view selector) {
+    const auto family = std::make_shared<FamilyBudget>();
+    SVGDocument document = PrepareInFamily(kSource, family);
+    const std::size_t before = family->retainedBytes(FamilyBudget::Kind::Geometry);
+    const Box2d box = document.querySelector(selector)->cast<SVGGraphicsElement>().getBBox();
+    EXPECT_THAT(box.isEmpty(), testing::IsFalse());
+    return Bytes{before, family->retainedBytes(FamilyBudget::Kind::Geometry)};
+  };
+  const Bytes textOnly = measure("#text");
+  const Bytes withUse = measure("#group");
+  EXPECT_THAT(textOnly.after, testing::Gt(textOnly.before));
+  EXPECT_THAT(withUse.after, testing::Eq(textOnly.after));
 }
 
 }  // namespace
