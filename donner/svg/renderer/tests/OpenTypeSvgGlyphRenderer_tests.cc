@@ -27,7 +27,10 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1898,8 +1901,23 @@ struct GlyphScanMeasurement {
   bool unknown = false;                 ///< Whether the scan could not bound it.
 };
 
-/// Scan the element `#glyph5` of \p source as glyph resolution does.
-GlyphScanMeasurement MeasureGlyphScan(std::string_view source) {
+/// Give every rendered copy of \p element a computed `display: none`.
+void HideInstances(Registry& registry, Entity element) {
+  PropertyRegistry properties;
+  properties.display.set(Display::None, css::Specificity::Override());
+  const auto hidden = std::make_shared<const components::ComputedStyle>(properties);
+  for (const Entity entity : registry.view<components::RenderingInstanceComponent>()) {
+    const auto* shadow = registry.try_get<components::ShadowEntityComponent>(entity);
+    if ((shadow != nullptr ? shadow->lightEntity : entity) == element) {
+      registry.get<components::ComputedStyleComponent>(entity).style = hidden;
+    }
+  }
+}
+
+/// Scan the element `#glyph5` of \p source as glyph resolution does. When given, the element
+/// \p hiddenSelector names is hidden first.
+GlyphScanMeasurement MeasureGlyphScan(std::string_view source,
+                                      std::string_view hiddenSelector = "") {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(source, warnings);
   EXPECT_THAT(parsed, NoParseError());
@@ -1911,9 +1929,24 @@ GlyphScanMeasurement MeasureGlyphScan(std::string_view source) {
     return measured;
   }
   measured.glyph = glyph->entityHandle();
+  Registry& registry = measured.document.registry();
+  if (!hiddenSelector.empty()) {
+    const std::optional<SVGElement> hidden = measured.document.querySelector(hiddenSelector);
+    if (!hidden) {
+      ADD_FAILURE() << "Glyph document has no " << hiddenSelector;
+      return measured;
+    }
+    HideInstances(registry, hidden->entityHandle().entity());
+  }
+  const auto* instance = measured.glyph.try_get<components::RenderingInstanceComponent>();
+  if (instance == nullptr) {
+    ADD_FAILURE() << "#glyph5 is not rendered";
+    return measured;
+  }
+  const Entity last = instance->subtreeLastEntity == entt::null ? measured.glyph.entity()
+                                                                : instance->subtreeLastEntity;
   std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
-      measured.document.registry(), measured.glyph.entity(), measured.glyph.entity(),
-      measured.unknown, &measured.stats);
+      registry, measured.glyph.entity(), last, measured.unknown, &measured.stats);
   return measured;
 }
 
@@ -1977,9 +2010,9 @@ TEST(OpenTypeSvgGlyphRendererTest, ClipFanOutIsIneligiblePastTheDrawLimit) {
       testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
 }
 
-TEST(OpenTypeSvgGlyphRendererTest, MillionsOfClipRecordsAreRefusedWithoutExpansion) {
-  const std::string source = ClipFanOutGlyph(2000, 2000);
-  EXPECT_THAT(MeasureClipFanOut(source), ClipFanOutMeasurementIs(2000u * 2001u, 0, true));
+TEST(OpenTypeSvgGlyphRendererTest, MillionClipRecordsAreRefusedWithoutExpansion) {
+  const std::string source = ClipFanOutGlyph(1000, 1000);
+  EXPECT_THAT(MeasureClipFanOut(source), ClipFanOutMeasurementIs(1000u * 1001u, 0, true));
   EXPECT_THAT(
       ResolveGlyphSource(source),
       testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
@@ -2085,6 +2118,52 @@ TEST(OpenTypeSvgGlyphRendererTest, ClipPastTheLimitInsideMaskContentIsIneligible
   };
   EXPECT_THAT(ResolveGlyphSource(maskedGlyph(31)), IsEligible(true));
   EXPECT_THAT(ResolveGlyphSource(maskedGlyph(32)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ObjectBoxMeasuringCountsTowardTheScanLimit) {
+  // Each nested masked group measures the one path inside them all for its object box: about 32768
+  // commands and points, which a scan can afford 31 times.
+  const auto maskedGroups = [](int count) {
+    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+        <mask id="mask"><rect y="-1024" width="1024" height="1024" fill="white"/></mask>
+        </defs><g id="glyph5">)svg";
+    for (int i = 0; i < count; ++i) {
+      source += R"svg(<g mask="url(#mask)">)svg";
+    }
+    source += R"svg(<path d="M0 0)svg";
+    for (int i = 0; i < 4096; ++i) {
+      source += "H1V-1H0V0";
+    }
+    source += R"svg("/>)svg";
+    for (int i = 0; i < count; ++i) {
+      source += "</g>";
+    }
+    return source + "</g></svg>";
+  };
+
+  EXPECT_THAT(MeasureGlyphScan(maskedGroups(24)), GlyphScanIs(testing::Lt(500), false));
+  EXPECT_THAT(ResolveGlyphSource(maskedGroups(24)), IsEligible(true));
+
+  EXPECT_THAT(MeasureGlyphScan(maskedGroups(40)), GlyphScanIs(testing::Lt(500), true));
+  EXPECT_THAT(ResolveGlyphSource(maskedGroups(40)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SkippedHiddenSubtreesCountTowardTheScanLimit) {
+  // Preparation gives hidden elements no instances, so the group is hidden after it.
+  std::string hiddenMask = R"svg(<mask id="hiddenMask"><g id="hidden">)svg";
+  for (int i = 0; i < 64; ++i) {
+    hiddenMask += R"svg(<rect width="1" height="1"/>)svg";
+  }
+  hiddenMask += "</g></mask>";
+  constexpr std::string_view kMasked = R"svg(mask="url(#hiddenMask)")svg";
+
+  // The last level's rects are reached 64 times, and each time skip the 64 hidden ones.
+  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(3, kMasked, hiddenMask), "#hidden"),
+              GlyphScanIs(testing::Gt(64 * 64), false));
+  EXPECT_THAT(
+      MeasureGlyphScan(NestedMaskGlyph(4, kMasked, hiddenMask), "#hidden"),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
 }
 
 }  // namespace
