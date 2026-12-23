@@ -12,6 +12,9 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 
+using testing::Eq;
+using testing::Ne;
+
 namespace donner::svg {
 
 using Type = TransformFunction::Type;
@@ -49,9 +52,9 @@ TEST(TransformFunctionTest, AngleAndCenter) {
   EXPECT_EQ(TransformFunction::Scale({5, 6}).angleDegrees(), 0.0);
   EXPECT_EQ(TransformFunction::Matrix(SkewedMatrix()).angleDegrees(), 0.0);
 
-  EXPECT_EQ(TransformFunction::Rotate(30, {10, 20}).center(), Vector2d(10, 20));
-  EXPECT_EQ(TransformFunction::Rotate(30).center(), Vector2d());
-  EXPECT_EQ(TransformFunction::Translate({5, 6}).center(), Vector2d());
+  EXPECT_THAT(TransformFunction::Rotate(30, {10, 20}).center(), Vector2Eq(10, 20));
+  EXPECT_THAT(TransformFunction::Rotate(30).center(), Vector2Eq(0, 0));
+  EXPECT_THAT(TransformFunction::Translate({5, 6}).center(), Vector2Eq(0, 0));
 }
 
 TEST(TransformFunctionTest, Transform) {
@@ -104,14 +107,14 @@ TEST(TransformFunctionTest, SerializeLeavesOutDefaults) {
 TEST(TransformFunctionTest, KeepsTinyCenter) {
   const TransformFunction function = TransformFunction::Rotate(180, {1e-17, 0});
   EXPECT_THAT(function, ToStringIs("rotate(180 1e-17 0)"));
-  EXPECT_EQ(function.transform().data[4], 2e-17);
+  EXPECT_THAT(function.transform().data[4], Eq(2e-17));
 }
 
 TEST(TransformFunctionTest, Equality) {
-  EXPECT_EQ(TransformFunction::Rotate(30, {1, 2}), TransformFunction::Rotate(30, {1, 2}));
-  EXPECT_NE(TransformFunction::Rotate(30, {1, 2}), TransformFunction::Rotate(30, {1, 3}));
-  EXPECT_NE(TransformFunction::SkewX(30), TransformFunction::SkewY(30));
-  EXPECT_NE(TransformFunction::Translate({1, 1}), TransformFunction::Scale({1, 1}));
+  EXPECT_THAT(TransformFunction::Rotate(30, {1, 2}), Eq(TransformFunction::Rotate(30, {1, 2})));
+  EXPECT_THAT(TransformFunction::Rotate(30, {1, 2}), Ne(TransformFunction::Rotate(30, {1, 3})));
+  EXPECT_THAT(TransformFunction::SkewX(30), Ne(TransformFunction::SkewY(30)));
+  EXPECT_THAT(TransformFunction::Translate({1, 1}), Ne(TransformFunction::Scale({1, 1})));
 }
 
 }  // namespace donner::svg
