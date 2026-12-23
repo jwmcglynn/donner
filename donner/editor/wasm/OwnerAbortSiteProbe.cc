@@ -63,6 +63,7 @@ void PollWorker1(void*) {
   donner_browser_gpu_pulse();
   // clang-format off
   EM_ASM({
+    delete performance.now;
     globalThis['__donnerGpuPulsePort'] = globalThis.__savedPulsePort;
   });
   // clang-format on
@@ -100,6 +101,9 @@ int main(int argc, char** argv) {
       globalThis['__donnerGpuPulsePort'] = {
         postMessage: () => { globalThis.__heldPulses += 1; }
       };
+      // Stop the owner's clock so the inline budget ends on its call limit, not its time limit.
+      const frozenMs = performance.now();
+      performance.now = () => frozenMs;
     });
 // clang-format on
 gWorker1 = std::make_unique<std::thread>([] {
