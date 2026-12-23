@@ -259,6 +259,32 @@ TEST(CssConditionalRulesTests, EditingTextInsideAConditionalRuleRestyles) {
   EXPECT_THAT(Fill(document), FillIs(kGreen));
 }
 
+TEST(CssConditionalRulesTests, SourceEditsKeepTheMediaAttribute) {
+  SVGDocument document =
+      Parse(RectFile("<style>rect { fill: green }</style>"
+                     "<style media='print'>rect { fill: red }</style>"));
+  const auto replaceInSource = [&](std::string_view needle, std::string_view replacement) {
+    const std::size_t start = document.source().find(needle);
+    ASSERT_NE(start, std::string_view::npos) << needle;
+    const auto result = document.applySourceEdit(xml::XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
+        .replacement = replacement,
+        .sourceVersion = document.sourceVersion(),
+    });
+    EXPECT_TRUE(result.applied);
+  };
+  EXPECT_THAT(Fill(document), FillIs(kGreen));
+
+  replaceInSource("fill: red", "fill: blue");
+  EXPECT_THAT(Fill(document), FillIs(kGreen));
+  replaceInSource("print", "screen");
+  EXPECT_THAT(Fill(document), FillIs(css::RGBA(0, 0, 0xFF, 0xFF)));
+  replaceInSource("fill: blue", "fill: red");
+  EXPECT_THAT(Fill(document), FillIs(kRed));
+  replaceInSource("screen", "print");
+  EXPECT_THAT(Fill(document), FillIs(kGreen));
+}
+
 /// Shows \p inner as images of two sizes, 16x16 and 32x32, side by side.
 std::string TwoImagesFile(std::string_view inner) {
   const std::string uri =

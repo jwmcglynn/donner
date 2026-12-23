@@ -217,6 +217,10 @@ struct StylesheetComponent {
    */
   bool applyMediaEnvironment(const css::MediaEnvironment& environment);
 
+  /// Returns true if \ref applyMediaEnvironment or \ref setMedia ever changed the rules that apply.
+  /// Font faces registered before then can be stale or out of order.
+  bool mediaHasChanged() const { return mediaHasChanged_; }
+
   /// Returns a stylesheet with the attributes and environment of this one but no contents, into
   /// which replacement contents can be parsed.
   StylesheetComponent withoutContents() const;
@@ -291,7 +295,8 @@ private:
   void resetImports();
 
   css::MediaEnvironment mediaEnvironment_;
-  bool mediaMatches_ = true;  ///< Whether \ref media matches \ref mediaEnvironment_.
+  bool mediaMatches_ = true;      ///< Whether \ref media matches \ref mediaEnvironment_.
+  bool mediaHasChanged_ = false;  ///< See \ref mediaHasChanged.
 
   std::uint64_t contentRevision_ = 0;
 };

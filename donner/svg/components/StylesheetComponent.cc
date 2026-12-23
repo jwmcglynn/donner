@@ -208,6 +208,7 @@ bool StylesheetComponent::applyMediaEnvironment(const css::MediaEnvironment& env
     changed |= StylesheetParser::ApplyMediaEnvironment(imported, environment);
   }
   if (changed) {
+    mediaHasChanged_ = true;
     resetImports();
     rebuildSelectorCaches();
   }
@@ -222,6 +223,7 @@ StylesheetComponent StylesheetComponent::withoutContents() const {
   result.fontFaceRevision = fontFaceRevision;
   result.mediaEnvironment_ = mediaEnvironment_;
   result.mediaMatches_ = mediaMatches_;
+  result.mediaHasChanged_ = mediaHasChanged_;
   return result;
 }
 

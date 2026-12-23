@@ -4808,10 +4808,13 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
 void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
   auto& resources = registry.ctx().get<ResourceManagerContext>();
   const auto view = registry.view<const StylesheetComponent>();
-  const auto usesLayers = [&](Entity entity) {
-    return HasPotentialLayeredFonts(view.get<const StylesheetComponent>(entity));
+  // Registration only ever adds faces, so a stylesheet whose media conditions changed also needs
+  // the explicit order, which leaves out the faces that no longer apply.
+  const auto needsFontOrder = [&](Entity entity) {
+    const auto& sheet = view.get<const StylesheetComponent>(entity);
+    return sheet.mediaHasChanged() || HasPotentialLayeredFonts(sheet);
   };
-  if (resources.layeredFontFaceOrder() || std::ranges::any_of(view, usesLayers)) {
+  if (resources.layeredFontFaceOrder() || std::ranges::any_of(view, needsFontOrder)) {
     UpdateLayeredFontOrder(registry, resources);
     return;
   }
