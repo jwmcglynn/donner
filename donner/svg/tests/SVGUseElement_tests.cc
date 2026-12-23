@@ -826,4 +826,40 @@ TEST(SVGUseElementTests, InstanceOfSvgFollowsCssPosition) {
   EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
 }
 
+/// Font-relative sizes on a `<use>` refer to its own font, not to that of the referenced element.
+/// Those on the referenced element refer to the font of the instance.
+TEST(SVGUseElementTests, FontRelativeUseSizeFollowsTheFontOfTheUse) {
+  const std::string symbol = Symbol(R"svg(font-size="20")svg");
+  const std::string relativeSymbol = Symbol(R"svg(width="2em" height="1em")svg");
+  constexpr std::string_view kNested =
+      R"svg(<defs><g id="inner"><use href="#target" width="2em" height="1em"/></g></defs>
+            <use id="use" href="#inner" font-size="10"/>)svg";
+  const VariableInstanceCase cases[] = {
+      {"own font", symbol,
+       R"svg(<use id="use" href="#target" width="2em" height="1em" font-size="10"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"inherited font", symbol,
+       R"svg(<g font-size="10"><use id="use" href="#target" width="2em" height="1em"/></g>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"font of the outer instance", symbol, kNested, Box2d::FromXYWH(0, 0, 20, 10)},
+      {"size of the target", relativeSymbol,
+       R"svg(<use id="use" href="#target" font-size="10"/>)svg", Box2d::FromXYWH(0, 0, 20, 10)},
+      {"negative calc() is clamped to zero", symbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" height="5"
+                  style="--w: calc(1px - 2em)"/>)svg",
+       Box2d::FromXYWH(0, 0, 0, 0)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument edited = ParseVariableDocument(symbol + std::string(kNested));
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+  edited.querySelector("#use")->setAttribute("font-size", "15");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(30, 15)));
+}
+
 }  // namespace donner::svg

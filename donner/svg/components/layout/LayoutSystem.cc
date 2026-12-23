@@ -270,12 +270,17 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              : useEntity;
 }
 
-/// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value is
-/// invalid and ignored.
-void OverrideInstanceSize(Property<Lengthd>& size, const Property<Lengthd>& useSize) {
+/// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
+/// is invalid and ignored. A negative `calc()` is clamped to zero instead. The length is resolved
+/// here, because font-relative units refer to the font of the `<use>`, not to that of the element
+/// it references.
+void OverrideInstanceSize(Property<Lengthd>& size, const Property<Lengthd>& useSize,
+                          const Box2d& viewBox, const FontMetrics& useFontMetrics,
+                          Lengthd::Extent extent) {
   const std::optional<Lengthd> value = useSize.get();
   if (value && (value->hasMathExpr() || value->value >= 0.0)) {
-    size = useSize;
+    const double pixels = value->toPixels(viewBox, useFontMetrics, extent);
+    size.substitute(Lengthd(std::max(pixels, 0.0), Lengthd::Unit::None));
   }
 }
 
@@ -1613,8 +1618,21 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
   }
 }
 
+/// Whether the size attributes of \p lightEntity depend on the style of the instance.
+bool SizeDependsOnStyle(EntityHandle lightEntity) {
+  const SizedElementProperties properties =
+      PresentedSizedElementProperties(*lightEntity.registry(), lightEntity.entity());
+  const auto isRelative = [](const Property<Lengthd>& property) {
+    const std::optional<Lengthd> value = property.get();
+    return value && !value->isAbsoluteSize() && value->unit != Lengthd::Unit::Percent;
+  };
+  return HasVariableSizeAttribute(lightEntity) || isRelative(properties.x) ||
+         isRelative(properties.y) || isRelative(properties.width) || isRelative(properties.height);
+}
+
 /// Size the `<use>` instances whose size depends on their styles, now that they have them: those
-/// with `var()` in a size attribute, and those of an `<svg>`, which CSS `x` and `y` position.
+/// with `var()` or a font-relative length in a size attribute, and those of an `<svg>`, which CSS
+/// `x` and `y` position.
 void ResizeStyledInstances(LayoutSystem& layoutSystem, Registry& registry,
                            ParseWarningSink& warningSink) {
   for (const auto& [entity, root, shadow, sized] :
@@ -1624,8 +1642,8 @@ void ResizeStyledInstances(LayoutSystem& layoutSystem, Registry& registry,
            .each()) {
     const EntityHandle use(registry, root.sourceEntity);
     const EntityHandle target(registry, shadow.lightEntity);
-    if (IsElementType(target, ElementType::SVG) || HasVariableSizeAttribute(use) ||
-        HasVariableSizeAttribute(target)) {
+    if (IsElementType(target, ElementType::SVG) || SizeDependsOnStyle(use) ||
+        SizeDependsOnStyle(target)) {
       layoutSystem.createShadowSizedElementComponent(registry, entity, use, shadow.lightEntity,
                                                      ShadowBranchType::Main, warningSink);
     }
@@ -2012,11 +2030,16 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const EntityHandle instance(registry, shadowEntity);
   SizedElementProperties properties =
       InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
+  const EntityHandle occurrence = UseOccurrence(useEntity, instance);
   const SizedElementProperties parentProperties =
-      InstanceSizeProperties(useEntity, UseOccurrence(useEntity, instance));
+      InstanceSizeProperties(useEntity, occurrence);
 
-  OverrideInstanceSize(properties.width, parentProperties.width);
-  OverrideInstanceSize(properties.height, parentProperties.height);
+  const FontMetrics useFontMetrics =
+      resolveFontMetrics(*occurrence.registry(), occurrence.entity(), Box2d());
+  OverrideInstanceSize(properties.width, parentProperties.width, parentViewBox, useFontMetrics,
+                       Lengthd::Extent::X);
+  OverrideInstanceSize(properties.height, parentProperties.height, parentViewBox, useFontMetrics,
+                       Lengthd::Extent::Y);
 
   Vector2d size = parentViewBox.size();
 
