@@ -41,8 +41,9 @@ equivalent to their CSS percentages (for example, `condensed` is `75%`). An omit
 uses its normal value. The last valid occurrence wins; invalid or `!important` descriptors are ignored.
 
 Face matching filters width before style and weight, follows the CSS weight search direction,
-and uses the last declared face when matching descriptors tie. Weight and width ranges select faces;
-they do not instantiate variable-font axes. The public font lookup continues to accept named widths.
+and uses the last declared face when matching descriptors tie. On a variable font, a declared weight
+or width range also limits the axis value that `font-weight` or `font-stretch` selects. It does not
+limit `font-variation-settings`. The public font lookup continues to accept named widths.
 Descriptor `auto`, width math expressions, fractional weights, oblique angles, `unicode-range`,
 and `font-display` remain unsupported.
 

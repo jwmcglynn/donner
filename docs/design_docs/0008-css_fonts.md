@@ -101,6 +101,12 @@ FreeType outline extraction and HarfBuzz shaping on the same instance. The base 
 bounded trusted TrueType subset: simple `glyf` variation outlines, HVAR advances, and supported
 GPOS pair adjustments. A varied pair is used only when both glyphs have coherent variable outlines
 and horizontal advances. Otherwise the pair, outlines and advances use the default instance.
+Composite glyphs, such as many accented letters, are one such case: the base tier draws them at the
+default instance even beside varied letters. The full tier varies them.
+
+The matched `@font-face` rule limits the automatic `wght` and `wdth` coordinates to its declared
+`font-weight` and `font-stretch` ranges. An omitted descriptor sets no limit, and explicit
+`font-variation-settings` values keep the font's own range.
 
 Variable CFF2, `@font-face` variation defaults, named-instance descriptors, and variable vertical
 or font-wide metrics remain unsupported.
