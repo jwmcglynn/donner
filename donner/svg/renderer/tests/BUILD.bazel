@@ -2685,6 +2685,24 @@ configured_dependency_audit_test(
 )
 
 donner_cc_fuzzer(
+    name = "document_edit_query_fuzzer",
+    testonly = True,
+    srcs = ["DocumentEditQuery_fuzzer.cc"],
+    corpus = "document_edit_query_corpus",
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    # Each input prepares a document several times, so it runs only 10 to 15 inputs per second.
+    # In 90 s it found one of the bugs it was written for in 4 of 16 runs, in 300 s in 13 of 16.
+    soak_seconds = 300,
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource_test_fixture",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/renderer",
+    ],
+)
+
+donner_cc_fuzzer(
     name = "svg_document_render_fuzzer",
     testonly = True,
     srcs = [
