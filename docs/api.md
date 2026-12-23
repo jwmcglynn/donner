@@ -293,7 +293,8 @@ in `donner/svg/SVGLength.h`, which resolve relative units for a given element:
 
 - \ref donner::svg::LengthToUserUnits returns the length in user units, or `std::nullopt` for a
   relative length on an element that is not in the document tree.
-- \ref donner::svg::ConvertLengthToUnit returns the same length in another unit.
+- \ref donner::svg::ConvertLengthToUnit returns the same length in another unit, or
+  `std::nullopt` if that is not possible, for example a percentage of an empty viewport.
 
 ```cpp
 const donner::Lengthd x = rect.x();

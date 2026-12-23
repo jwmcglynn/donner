@@ -180,6 +180,8 @@ TEST(SVGLengthTests, OnlyAbsoluteUnitsResolveOutsideTheDocumentTree) {
   // The same element resolves them once it is in the tree.
   Query(document, "#inner").appendChild(rect);
   EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Optional(Near(20)));
+  rect.remove();
+  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Eq(std::nullopt));
 }
 
 TEST(SVGLengthTests, OutermostPercentagesFollowTheCanvasSize) {

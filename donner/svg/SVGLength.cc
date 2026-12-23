@@ -27,7 +27,7 @@ bool IsInDocumentTree(const Registry& registry, Entity entity) {
   while (entity != entt::null && entity != root) {
     entity = registry.get<donner::components::TreeComponent>(entity).parent();
   }
-  return entity == root;
+  return entity != entt::null;
 }
 
 /// The box that a percentage on \p handle refers to, for an element in the document tree.
