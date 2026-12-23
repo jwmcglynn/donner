@@ -21,6 +21,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGAnimationQuery.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
@@ -35,7 +36,9 @@
 #include "donner/svg/components/animation/AnimationStateComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -580,6 +583,72 @@ TEST(SVGDocument, DrawAfterRemovingShapeAndItsPaintContent) {
     renderer.draw(document);
     EXPECT_FALSE(renderer.takeSnapshot().empty());
   }
+}
+
+TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>g { transform: translate(1px, 2px) }</style>"
+               R"(<g id="outer"><g id="inner"/></g><use href="#outer"/></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  Registry& registry = document.unsafeRegistry();
+  const Entity inner = document.querySelector("#inner")->unsafeEntityHandle().entity();
+  Entity instance = entt::null;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    if (shadow.lightEntity == inner) {
+      instance = entity;
+    }
+  }
+  ASSERT_TRUE(instance != entt::null);
+
+  document.querySelector("#inner")->remove();
+  ASSERT_FALSE(registry.valid(inner));
+  EXPECT_THAT(
+      components::LayoutSystem().getEntityFromParentTransform(EntityHandle(registry, instance)),
+      TransformEq(Transform2d::Translate(1, 2)));
+}
+
+// Moves an instanced child out of its group and removes the group. The instance of the child is
+// then below the instance of the destroyed group until the next frame.
+TEST(SVGDocument, WorldBoundsAfterRemovingInstancedGroup) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>g { transform: translate(1px, 2px) }</style>"
+               R"(<g id="outer"><g id="inner"><rect id="moved" width="2" height="3"/></g></g>)"
+               R"(<rect id="host" width="9" height="9"><use href="#outer"/></rect></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity inner = document.querySelector("#inner")->unsafeEntityHandle().entity();
+  document.querySelector("#outer")->appendChild(document.querySelector("#moved").value());
+  document.querySelector("#inner")->remove();
+  ASSERT_FALSE(document.unsafeRegistry().valid(inner));
+  // A new transform on the host discards the transforms that the last frame computed below it.
+  auto host = document.querySelector("#host")->cast<SVGRectElement>();
+  host.setTransform(Transform2d::Translate(1, 0));
+  EXPECT_THAT(host.worldBounds(), Optional(Box2d(Vector2d(1, 0), Vector2d(10, 9))));
+}
+
+// A new element can take the slot of the removed group. The rule matches only a group in a group.
+TEST(SVGDocument, WorldBoundsAfterRemovingInstancedGroupKeepsNewElementTransform) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>g > g { transform: translate(1px, 2px) }</style>"
+               R"(<g id="outer"><g id="inner"><rect id="moved" width="2" height="3"/></g></g>)"
+               R"(<rect id="host" width="9" height="9"><use href="#outer"/></rect></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity inner = document.querySelector("#inner")->unsafeEntityHandle().entity();
+  document.querySelector("#outer")->appendChild(document.querySelector("#moved").value());
+  document.querySelector("#inner")->remove();
+  SVGGElement added = SVGGElement::Create(document);
+  document.svgElement().appendChild(added);
+  ASSERT_EQ(entt::to_entity(added.unsafeEntityHandle().entity()), entt::to_entity(inner));
+
+  auto host = document.querySelector("#host")->cast<SVGRectElement>();
+  host.setTransform(Transform2d::Translate(1, 0));
+  std::ignore = host.worldBounds();
+  EXPECT_THAT(added.transform(), TransformEq(Transform2d()));
 }
 
 /// Whole-document invalidation observed after a typed text edit on a built render tree.

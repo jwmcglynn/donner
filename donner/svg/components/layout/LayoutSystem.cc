@@ -729,7 +729,10 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     lightEntity = EntityHandle(*handle.registry(), shadowComponent->lightEntity);
   }
 
-  TransformComponent& transform = lightEntity.get<TransformComponent>();
+  // An instance keeps its link to a destroyed light element until the shadow tree is rebuilt.
+  TransformComponent withoutLightElement;
+  auto* authored = lightEntity.try_get<TransformComponent>();
+  TransformComponent& transform = authored ? *authored : withoutLightElement;
 
   // TODO(jwmcglynn): This should avoid recomputing the transform each request.
   const auto& properties = style.properties->unparsedProperties;
