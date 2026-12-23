@@ -313,6 +313,21 @@ public:
       ParseWarningSink& warningSink);
 
   /**
+   * Apply the size-property cascade for \p entity while preserving unresolved lengths, ignoring
+   * CSS declarations that do not apply to \p entity's element type.
+   *
+   * @param entity Entity handle receiving the resolved properties.
+   * @param sizeProperties Typed properties, including their cascade specificity.
+   * @param unparsedProperties CSS declarations to apply.
+   * @param warningSink Destination for invalid-property diagnostics.
+   * @return Resolved properties with authored length units retained.
+   */
+  SizedElementProperties resolveSizeProperties(
+      EntityHandle entity, const SizedElementProperties& sizeProperties,
+      const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
+      ParseWarningSink& warningSink);
+
+  /**
    * Resolve the outermost `svg` element's size properties the way document sizing does. Unlike \ref
    * resolveSizeProperties, this ignores nonzero CSS lengths without a unit (other than those from a
    * presentation attribute that uses `var()`), and applies CSS only to `width` and `height`.

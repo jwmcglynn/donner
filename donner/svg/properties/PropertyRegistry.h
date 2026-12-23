@@ -824,6 +824,15 @@ public:
    */
   void clearStyleAttributeProperties();
 
+  /**
+   * Make the unresolved `var()` presentation attribute \p name of \p declared the deferred winner
+   * here, replacing any other declaration. Does nothing if \p declared has no such attribute.
+   *
+   * @param name Name of an element-specific property, such as `width`.
+   * @param declared Local declarations of the element.
+   */
+  void restorePresentationVariable(const RcString& name, const PropertyRegistry& declared);
+
   /// Result of \ref clearPresentationAttribute.
   enum class PresentationAttributeClear : std::uint8_t {
     Cleared,   //!< A declaration the attribute made was removed.

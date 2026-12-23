@@ -5,10 +5,12 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -359,6 +361,97 @@ TEST(SVGUseElementTests, ComputedGeometryAppliesAnimationAndCss) {
   document.setTime(3);
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
   EXPECT_THAT(use.computedX(), LengthIs(1.0, Lengthd::Unit::None));
+}
+
+/// CSS `width` and `height` declarations on `<use>` are ignored for computed getters, bounding-box
+/// queries, and render culling, even when `style="width: 0px; height: 0px"` is specified without
+/// XML `width` or `height` attributes.
+TEST(SVGUseElementTests, CssWidthAndHeightIgnoredForComputedSizeBoundsAndRendering) {
+  SVGDocument zeroCssDoc = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 6 4" preserveAspectRatio="none">
+        <rect width="6" height="4" fill="black" />
+      </symbol>
+    </defs>
+    <use id="uZero" href="#sym" x="1" y="2" style="width: 0px; height: 0px" />)svg");
+  const auto uZero = zeroCssDoc.querySelector("#uZero")->cast<SVGUseElement>();
+  EXPECT_THAT(uZero.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(uZero.computedHeight(), Eq(std::nullopt));
+  EXPECT_THAT(uZero.getBBox(), BoxEq(Vector2d(1.0, 2.0), Vector2d(17.0, 18.0)));
+  EXPECT_THAT(uZero.getBBox({.clipped = true}), BoxEq(Vector2d(1.0, 2.0), Vector2d(17.0, 18.0)));
+  EXPECT_THAT(uZero.worldBounds(), Optional(BoxEq(Vector2d(1.0, 2.0), Vector2d(17.0, 18.0))));
+
+  SVGDocument zeroBaselineDoc = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 6 4" preserveAspectRatio="none">
+        <rect width="6" height="4" fill="black" />
+      </symbol>
+    </defs>
+    <use id="uZero" href="#sym" x="1" y="2" />)svg");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(zeroCssDoc).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(zeroBaselineDoc).generated));
+
+  SVGDocument sizedDoc = instantiateSubtree(R"svg(
+    <style>
+      use { width: 14px !important; height: 12px !important; }
+    </style>
+    <defs>
+      <symbol id="sym" viewBox="0 0 6 4">
+        <rect width="6" height="4" fill="black" />
+      </symbol>
+    </defs>
+    <use id="uCssOnly" href="#sym" style="y: 4px; width: 14px; height: 12px" />
+    <use id="uAttrs" href="#sym" width="8" height="6" style="width: 14px; height: 12px" />)svg");
+  const auto uCssOnly = sizedDoc.querySelector("#uCssOnly")->cast<SVGUseElement>();
+  EXPECT_THAT(uCssOnly.computedY(), LengthIs(4.0, Lengthd::Unit::Px));
+  EXPECT_THAT(uCssOnly.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(uCssOnly.computedHeight(), Eq(std::nullopt));
+
+  const auto uAttrs = sizedDoc.querySelector("#uAttrs")->cast<SVGUseElement>();
+  EXPECT_THAT(uAttrs.computedWidth(), Optional(LengthIs(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uAttrs.computedHeight(), Optional(LengthIs(6.0, Lengthd::Unit::None)));
+}
+
+/// XML `width` and `height` attributes that contain `var()` still size the element.
+TEST(SVGUseElementTests, UseComputedSizeUsesXmlVariableAttributes) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <use id="target" style="--x: 3; --y: 4; --w: 20; --h: 10" />)svg");
+  auto element = document.querySelector("#target")->cast<SVGUseElement>();
+  for (const auto& [name, value] :
+       {std::pair{"x", "var(--x)"}, std::pair{"y", "var(--y)"}, std::pair{"width", "var(--w)"},
+        std::pair{"height", "var(--h)"}}) {
+    EXPECT_THAT(element.trySetPresentationAttribute(name, value), ParseResultIs(true)) << name;
+  }
+  EXPECT_THAT(element.computedX(), LengthIs(3.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedY(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+}
+
+/// Ignored CSS sizing does not replace an XML `var()` attribute, including after attribute edits.
+TEST(SVGUseElementTests, UseIgnoredCssSizingKeepsXmlVariableAttributes) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>#target { x: 7px; height: 50px !important; }</style>
+    <use id="target" style="--x: 3; --y: 4; --w: 20; --h: 10; width: 60px !important" />)svg");
+  auto element = document.querySelector("#target")->cast<SVGUseElement>();
+  for (const auto& [name, value] :
+       {std::pair{"x", "var(--x)"}, std::pair{"y", "var(--y)"}, std::pair{"width", "var(--w)"},
+        std::pair{"height", "var(--h)"}}) {
+    EXPECT_THAT(element.trySetPresentationAttribute(name, value), ParseResultIs(true)) << name;
+  }
+  EXPECT_THAT(element.computedX(), LengthIs(7.0, Lengthd::Unit::Px));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  EXPECT_THAT(element.trySetPresentationAttribute("width", "var(--h)"), ParseResultIs(true));
+  element.setAttribute("height", "30");
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
+
+  element.removeAttribute("width");
+  element.removeAttribute("height");
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
 }
 
 }  // namespace donner::svg

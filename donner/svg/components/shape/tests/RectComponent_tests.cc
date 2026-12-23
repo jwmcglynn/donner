@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
 #include "donner/svg/SVGDocument.h"
@@ -136,6 +137,36 @@ TEST(RectComponent, ParseRectPresentationAttributeReturnsFalseForUnknownAttribut
                                      parser::PropertyParseFnParams::CreateForAttribute("10")),
       ParseResultIs(false));
   EXPECT_FALSE(rect.entityHandle().all_of<RectComponent>());
+}
+
+TEST(RectComponent, ComputedRectComponentAcceptsCssAutoWidthAndHeightAsZero) {
+  RectProperties input;
+  input.width.set(Lengthd(25, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
+  input.height.set(Lengthd(30, Lengthd::Unit::None), css::Specificity::FromABC(0, 0, 0));
+
+  ParseWarningSink warnings;
+  const ComputedRectComponent computed(input, ParseUnparsedProperties("width: auto; height: AUTO"),
+                                       warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  EXPECT_THAT(computed.properties.width.get(), Optional(LengthIs(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(computed.properties.height.get(), Optional(LengthIs(0.0, Lengthd::Unit::None)));
+
+  auto presentationAuto = ParseUnparsedProperties("width: auto");
+  presentationAuto.at("width").variableFromPresentation = true;
+  ParseWarningSink presentationWarnings;
+  const ComputedRectComponent computedPresentationAuto(input, presentationAuto,
+                                                       presentationWarnings);
+  EXPECT_THAT(presentationWarnings.warnings(),
+              testing::Contains(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(computedPresentationAuto.properties.width.get(),
+              Optional(LengthIs(25.0, Lengthd::Unit::None)));
+
+  SVGDocument document;
+  SVGRectElement rect = SVGRectElement::Create(document);
+  EXPECT_THAT(
+      ParseRectPresentationAttribute(rect.entityHandle(), "width",
+                                     parser::PropertyParseFnParams::CreateForAttribute("auto")),
+      ParseErrorIs("Invalid length or percentage"));
 }
 
 }  // namespace donner::svg::components

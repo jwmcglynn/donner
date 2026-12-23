@@ -248,9 +248,9 @@ shapes_paths	val:rx/auto	conformant	-	-	yes
 shapes_paths	val:ry/<length-percentage>	conformant	-	-	yes
 shapes_paths	val:ry/auto	conformant	-	-	yes
 shapes_paths	val:width/<length-percentage>	conformant	-	-	yes
-shapes_paths	val:width/auto	partial	low	S	no
+shapes_paths	val:width/auto	partial	low	S	yes
 shapes_paths	val:height/<length-percentage>	conformant	-	-	yes
-shapes_paths	val:height/auto	partial	low	S	no
+shapes_paths	val:height/auto	partial	low	S	yes
 shapes_paths	val:d/none	conformant-untested	-	-	no
 shapes_paths	val:d/<string>	conformant	-	-	yes
 shapes_paths	val:path-length/none	missing	low	S	no
@@ -3726,7 +3726,7 @@ color_compositing	feat:image-formats/gif	legacy	low	S	yes
 color_compositing	feat:image-formats/decode-limits	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewport-model	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-viewport-from-attributes	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-initial-viewport-css-sizing	divergent	low	S	no
+transforms_coordinates	feat:svg2/coords-initial-viewport-css-sizing	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-viewport-unitless-is-px	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-coordinate-system	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-px-real-world-size	conformant	-	-	yes

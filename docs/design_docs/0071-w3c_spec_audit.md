@@ -365,11 +365,10 @@ review has no range and says so.
   - [ ] Bounding boxes over rendered descendants only (2 to 3 days).
         `feat:svg2/coords-bbox-nonrendered-not-contributing`, `feat:svg2/coords-bbox-alg-container`
         in [transforms_coordinates](../spec_audit/transforms_coordinates.md).
-  - [ ] Sizing: `auto` for `width` and `height`, CSS sizing of the outermost `svg`, the intrinsic
-        ratio rules, `path-length`, `pathLength="0"` (4 to 7 days). `val:width/auto`,
+  - [ ] Sizing: `auto` in the `width` and `height` XML attributes, the intrinsic ratio rules,
+        `path-length`, `pathLength="0"` (4 to 7 days). `val:width/auto`,
         `val:height/auto`, `prop:path-length`, `feat:svg2/pathLength-zero` in
         [shapes_paths](../spec_audit/shapes_paths.md);
-        `feat:svg2/coords-initial-viewport-css-sizing`,
         `feat:svg2/coords-intrinsic-ratio-ignores-preserveAspectRatio` in
         [transforms_coordinates](../spec_audit/transforms_coordinates.md).
   - [ ] `object-fit` and `object-position` on `image`; processing modes for static and animated
@@ -844,7 +843,7 @@ the non-rendering conditions are conformant with tests.
 | Key                                                                                                 | Class              | Impact | Size | Gap                                                                                                            |
 | --------------------------------------------------------------------------------------------------- | ------------------ | ------ | ---- | -------------------------------------------------------------------------------------------------------------- |
 | `feat:svg2/geometry-css-declaration-requires-units`                                                 | divergent          | low    | S    | `circle` and `ellipse` accept unitless CSS values such as `r: 5`; `rect` is strict.                            |
-| `val:width/auto`, `val:height/auto`                                                                 | partial            | low    | S    | The `auto` keyword is a parse error, so a CSS `width: auto` cannot override a valid attribute.                 |
+| `val:width/auto`, `val:height/auto`                                                                 | partial            | low    | S    | The `auto` keyword works in CSS declarations; as an XML attribute value it is rejected.                        |
 | `prop:path-length`, `feat:svg2/pathLength-zero`, `feat:svg2/pathLength-scales-textPath-startOffset` | missing, divergent | low    | S    | No `path-length` property; `pathLength="0"` is ignored; `startOffset` is not scaled by `pathLength`.           |
 | `feat:svg2/points-error-renders-prefix`                                                             | divergent          | low    | S    | The `x,y,,x,y` form of `points` loses the valid prefix.                                                        |
 | `feat:svg2/path-closepath-repeated`                                                                 | divergent          | low    | S    | Repeated closepath; observable only through markers or caps.                                                   |
@@ -1206,7 +1205,7 @@ of the 35 high rows are here, all from two defects in how the computed transform
 | `feat:svg2/coords-unit-em`, `feat:svg2/coords-units-css-values-types`                                                                                                 | partial            | medium | S to M | Sized elements and transform lengths use a fixed 16px; no math functions.                                              |
 | `feat:svg2/coords-bbox-nonrendered-not-contributing`, `feat:svg2/coords-bbox-alg-container`                                                                           | partial            | medium | S      | Shapes under `defs`, `clipPath`, `mask`, `marker` and `pattern` inflate a group's bounding box.                        |
 | `val:transform-origin/three-value-form`                                                                                                                               | divergent          | low    | S      | The three-value form drops the whole declaration.                                                                      |
-| `feat:svg2/coords-initial-viewport-css-sizing`, `feat:svg2/coords-intrinsic-ratio-ignores-preserveAspectRatio`                                                        | divergent          | low    | S      | CSS `width` and `height` are ignored on the outermost `svg`; the intrinsic ratio ignores `preserveAspectRatio="none"`. |
+| `feat:svg2/coords-intrinsic-ratio-ignores-preserveAspectRatio`                                                                                                        | divergent          | low    | S      | The intrinsic ratio ignores `preserveAspectRatio="none"`.                                                              |
 | `feat:svg2/coords-default-object-size-300x150`                                                                                                                        | divergent          | low    | S      | The default size is a documented API default of 512, not 300 by 150.                                                   |
 | `feat:svg2/coords-par-surrounding-whitespace`                                                                                                                         | divergent          | low    | S      | Trailing white space after `meet` or `slice` is an error.                                                              |
 | `prop:translate`, `prop:rotate`, `prop:scale`                                                                                                                         | missing            | low    | M      | The individual transform properties of CSS Transforms 2 (a Working Draft).                                             |

@@ -35,7 +35,7 @@ std::optional<Lengthd> GetComputedSizedElementLength(const ElementAnchor& handle
 
   const components::SizedElementProperties properties =
       components::LayoutSystem().resolveSizeProperties(
-          components::PresentedSizedElementProperties(registry, handle.entity()),
+          handle, components::PresentedSizedElementProperties(registry, handle.entity()),
           style.properties()->unparsedProperties, disabledSink);
   return (properties.*property).get();
 }

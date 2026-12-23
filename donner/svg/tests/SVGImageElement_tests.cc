@@ -3,9 +3,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -321,6 +324,61 @@ TEST(SVGImageElementTests, ComputedGeometryAuto) {
   EXPECT_THAT(image->computedX(), LengthIs(0.0, Lengthd::Unit::None));
   EXPECT_THAT(image->computedWidth(), Eq(std::nullopt));
   EXPECT_THAT(image->computedHeight(), Eq(std::nullopt));
+}
+
+/// CSS `width: auto` and `height: auto` reset presentation attributes and weaker stylesheet rules
+/// back to `auto` (`std::nullopt`) with zero parse warnings.
+TEST(SVGImageElementTests, ComputedGeometryCssAutoOverridesAttributeAndStylesheet) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <style>
+        image { width: 20px; height: 30px; }
+        #sheetAuto { width: auto; }
+      </style>
+      <image id="inlineAuto" width="10" height="12" style="width: auto; height: AUTO" />
+      <image id="sheetAuto" height="12" />
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  const auto inlineAuto = document.querySelector("#inlineAuto")->cast<SVGImageElement>();
+  EXPECT_THAT(inlineAuto.width(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(inlineAuto.height(), Optional(LengthIs(12.0, Lengthd::Unit::None)));
+  EXPECT_THAT(inlineAuto.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(inlineAuto.computedHeight(), Eq(std::nullopt));
+
+  const auto sheetAuto = document.querySelector("#sheetAuto")->cast<SVGImageElement>();
+  EXPECT_THAT(sheetAuto.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(sheetAuto.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::Px)));
+
+  std::ignore = inlineAuto.getComputedStyle();
+  std::ignore = sheetAuto.getComputedStyle();
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+}
+
+/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<image>` and
+/// preserve the last valid geometry on live `setAttribute` mutations.
+TEST(SVGImageElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <image id="bad" width="auto" height="AUTO" />
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::Each(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(warnings.warnings(), testing::SizeIs(2));
+
+  auto valid = instantiateSubtreeElementAs<SVGImageElement>(R"(<image width="50" height="60" />)");
+  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"),
+              ParseErrorIs("Invalid length or percentage"));
+  valid->setAttribute("height", "AUTO");
+  EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg

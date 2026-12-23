@@ -3,11 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <vector>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"  // For a negative cast test.
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -499,8 +503,8 @@ TEST(SVGSVGElementTests, FullAttributeCombination) {
                                      PreserveAspectRatio::MeetOrSlice::Slice}));
 }
 
-/// Computed geometry of a nested `svg` applies CSS geometry properties and the animation of the
-/// last render.
+/// Computed geometry of a nested `svg` applies CSS `x`/`y` and the animation of the last render,
+/// while ignoring CSS `width` and `height`.
 TEST(SVGSVGElementTests, NestedComputedGeometry) {
   SVGDocument document = instantiateSubtree(R"(
     <svg id="n" x="1" width="10" style="x: 3px; height: 50%">
@@ -510,7 +514,7 @@ TEST(SVGSVGElementTests, NestedComputedGeometry) {
   EXPECT_THAT(nested.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
   EXPECT_THAT(nested.computedY(), LengthIs(0.0, Lengthd::Unit::None));
   EXPECT_THAT(nested.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
-  EXPECT_THAT(nested.computedHeight(), Optional(LengthIs(50.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(nested.computedHeight(), Eq(std::nullopt));
   EXPECT_THAT(nested.x(), LengthIs(1.0, Lengthd::Unit::None));
 
   document.setTime(1);
@@ -530,9 +534,8 @@ TEST(SVGSVGElementTests, RootComputedGeometry) {
   EXPECT_THAT(root.width(), Optional(LengthIs(16.0, Lengthd::Unit::None)));
 }
 
-/// The outermost `svg` ignores a CSS `width` or `height` that document sizing ignores, such as a
-/// number without a unit. Layout of a nested `svg` currently accepts one, and its computed size
-/// matches that.
+/// The outermost `svg` ignores a CSS `width` or `height` without a unit, and a nested `svg`
+/// ignores CSS `width` and `height` declarations completely.
 TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   SVGDocument document = parseSvg(R"(
     <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" x="1"
@@ -545,9 +548,9 @@ TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   EXPECT_THAT(root.computedWidth(), Optional(LengthIs(100.0, Lengthd::Unit::None)));
   EXPECT_THAT(root.computedHeight(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
   EXPECT_THAT(root.computedX(), LengthIs(3.0, Lengthd::Unit::Px));
-  EXPECT_EQ(document.canvasSize(), Vector2i(100, 50));
-  EXPECT_THAT(nested.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
-  EXPECT_THAT(nested.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(100, 50));
+  EXPECT_THAT(nested.computedWidth(), Optional(LengthIs(100.0, Lengthd::Unit::None)));
+  EXPECT_THAT(nested.computedHeight(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
 
   document.setTime(1);
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -555,7 +558,199 @@ TEST(SVGSVGElementTests, RootComputedSizeMatchesDocumentSize) {
   EXPECT_THAT(root.computedWidth(), Optional(LengthIs(100.0, Lengthd::Unit::None)));
   EXPECT_THAT(root.computedHeight(),
               Optional(LengthIs(testing::DoubleNear(60.0, 1e-12), Lengthd::Unit::None)));
-  EXPECT_EQ(document.canvasSize(), Vector2i(100, 60));
+  EXPECT_THAT(document.canvasSize(), Vector2Eq(100, 60));
+}
+
+/// CSS `width: auto` and `height: auto` on the outermost `svg` reset attribute or stylesheet
+/// lengths to `auto` (`std::nullopt`), matching `initial` with zero parse warnings.
+TEST(SVGSVGElementTests, RootComputedGeometryCssAutoMatchesInitial) {
+  ParseWarningSink warnings;
+  auto inlineResult = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="100" height="40"
+         style="width: auto" />)svg",
+                                                  warnings);
+  ASSERT_THAT(inlineResult, NoParseError());
+  SVGDocument inlineDoc = std::move(inlineResult).result();
+  const SVGSVGElement inlineRoot = inlineDoc.svgElement();
+  EXPECT_THAT(inlineRoot.width(), Optional(LengthIs(100.0, Lengthd::Unit::None)));
+  EXPECT_THAT(inlineRoot.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(inlineRoot.computedHeight(), Optional(LengthIs(40.0, Lengthd::Unit::None)));
+  EXPECT_THAT(inlineDoc.canvasSize(), Vector2Eq(80, 40));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  auto sheetResult = parser::SVGParser::ParseSVG(R"svg(
+    <svg id="root" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"
+         width="100" height="40">
+      <style>
+        svg { width: 120px; height: 90px; }
+        #root { width: AUTO; height: Auto; }
+      </style>
+    </svg>)svg",
+                                                 warnings);
+  ASSERT_THAT(sheetResult, NoParseError());
+  SVGDocument sheetDoc = std::move(sheetResult).result();
+  const SVGSVGElement sheetRoot = sheetDoc.svgElement();
+  EXPECT_THAT(sheetRoot.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(sheetRoot.computedHeight(), Eq(std::nullopt));
+  EXPECT_THAT(sheetDoc.canvasSize(), Vector2Eq(200, 100));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+}
+
+/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<svg>` and
+/// preserve any previously parsed valid geometry on live `setAttribute` mutations.
+TEST(SVGSVGElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="auto" height="auto" />)svg", warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::Each(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(warnings.warnings(), testing::SizeIs(2));
+
+  SVGDocument validDoc =
+      parseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="50" height="60" />)svg");
+  SVGSVGElement root = validDoc.svgElement();
+  EXPECT_THAT(root.trySetPresentationAttribute("width", "auto"),
+              ParseErrorIs("Invalid length or percentage"));
+  root.setAttribute("height", "AUTO");
+  EXPECT_THAT(root.width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+}
+
+/// Nested `svg` elements ignore CSS `width` and `height` in inline styles and stylesheet rules
+/// (including `auto`, `initial`, and `!important`), while keeping CSS `x` and `y` active.
+TEST(SVGSVGElementTests, NestedComputedGeometryIgnoresCssWidthAndHeight) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>
+        .sized { x: 4px; y: 5px; width: 60px !important; height: 50px !important; }
+        #autoRule { width: auto; height: initial; }
+      </style>
+      <svg id="withAttrs" class="sized" x="1" y="2" width="20" height="10" />
+      <svg id="cssOnly" class="sized" />
+      <svg id="autoRule" width="10" height="12" style="width: auto; height: initial" />
+    </svg>)svg");
+
+  const auto withAttrs = document.querySelector("#withAttrs")->cast<SVGSVGElement>();
+  EXPECT_THAT(withAttrs.computedX(), LengthIs(4.0, Lengthd::Unit::Px));
+  EXPECT_THAT(withAttrs.computedY(), LengthIs(5.0, Lengthd::Unit::Px));
+  EXPECT_THAT(withAttrs.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  const auto cssOnly = document.querySelector("#cssOnly")->cast<SVGSVGElement>();
+  EXPECT_THAT(cssOnly.computedX(), LengthIs(4.0, Lengthd::Unit::Px));
+  EXPECT_THAT(cssOnly.computedY(), LengthIs(5.0, Lengthd::Unit::Px));
+  EXPECT_THAT(cssOnly.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(cssOnly.computedHeight(), Eq(std::nullopt));
+
+  const auto autoRule = document.querySelector("#autoRule")->cast<SVGSVGElement>();
+  EXPECT_THAT(autoRule.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(autoRule.computedHeight(), Optional(LengthIs(12.0, Lengthd::Unit::None)));
+}
+
+/// XML `width` and `height` attributes that contain `var()` still size the element.
+TEST(SVGSVGElementTests, NestedComputedSizeUsesXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <svg id="target" x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"
+           style="--x: 3; --y: 4; --w: 20; --h: 10" />
+    </svg>)svg");
+  const auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedX(), LengthIs(3.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedY(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+}
+
+/// Ignored CSS sizing does not replace an XML `var()` attribute, including after attribute edits.
+TEST(SVGSVGElementTests, NestedIgnoredCssSizingKeepsXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#target { x: 7px; height: 50px !important; }</style>
+      <svg id="target" x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"
+           style="--x: 3; --y: 4; --w: 20; --h: 10; width: 60px !important" />
+    </svg>)svg");
+  auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedX(), LengthIs(7.0, Lengthd::Unit::Px));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  element.setAttribute("width", "var(--h)");
+  element.setAttribute("height", "30");
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
+
+  element.removeAttribute("width");
+  element.removeAttribute("height");
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
+}
+
+/// Adding an inline style after layout overrides only the XML `var()` attributes that CSS may set,
+/// and removing it reveals them again.
+TEST(SVGSVGElementTests, NestedInlineStyleEditHidesAndRevealsXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="--x: 3; --w: 20; --h: 10">
+      <svg id="target" x="var(--x)" width="var(--w)" height="var(--h)"><rect/></svg>
+    </svg>)svg");
+  auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  const auto layoutBounds = [&] {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    return element.entityHandle().get<components::ComputedSizedElementComponent>().bounds;
+  };
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(3, 0), Vector2d(23, 10)));
+
+  element.setAttribute("style", "x: 7px; width: 60px !important; height: auto");
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(7, 0), Vector2d(27, 10)));
+
+  element.removeAttribute("style");
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(3, 0), Vector2d(23, 10)));
+}
+
+/// A nested `svg` inside a referenced `g` resolves its XML `var()` attributes in each tree with the
+/// custom properties inherited there.
+TEST(SVGSVGElementTests, NestedXmlVariableAttributesResolvePerUseInstance) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#target { width: 60px !important; }</style>
+      <g style="--w: 20">
+        <g id="group"><svg id="target" width="var(--w)" height="10"><rect/></svg></g>
+      </g>
+      <use href="#group" style="--w: 40"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  EXPECT_THAT(target.get<components::ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+
+  std::vector<Box2d> instanceBounds;
+  for (const auto [entity, shadow, sized] :
+       document.registry()
+           .view<components::ShadowEntityComponent, components::ComputedSizedElementComponent>()
+           .each()) {
+    if (shadow.lightEntity == target.entity()) {
+      instanceBounds.push_back(sized.bounds);
+    }
+  }
+  EXPECT_THAT(instanceBounds, testing::ElementsAre(BoxEq(Vector2d(0, 0), Vector2d(40, 10))));
+}
+
+/// A cyclic custom property makes an XML `var()` attribute invalid, so it takes its fallback or its
+/// initial value instead of the CSS size that does not apply.
+TEST(SVGSVGElementTests, NestedCyclicXmlVariableAttributeUsesFallbackOrInitial) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <svg id="target" width="var(--a)" height="var(--a, 30)"
+           style="--a: var(--b); --b: var(--a); width: 60px; height: 50px" />
+    </svg>)svg");
+  const auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg

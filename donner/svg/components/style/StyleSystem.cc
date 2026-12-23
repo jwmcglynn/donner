@@ -3122,12 +3122,23 @@ void ApplyRootSizeDeclarations(const PropertyRegistry& properties, SizedElementP
     if (!destination) {
       continue;
     }
-    std::ignore = Parse(
-        parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default),
-        [](const parser::PropertyParseFnParams& params) {
-          return parser::ParseLengthPercentage(params.components(), params.allowUserUnits());
-        },
-        destination);
+    const auto params =
+        parser::PropertyParseFnParams::Create(property, parser::PropertyParseBehavior::Default);
+    if (property.variableFromPresentation) {
+      std::ignore = Parse(
+          params,
+          [](const parser::PropertyParseFnParams& input) {
+            return parser::ParseLengthPercentage(input.components(), input.allowUserUnits());
+          },
+          destination);
+    } else {
+      std::ignore = Parse(
+          params,
+          [](const parser::PropertyParseFnParams& input) {
+            return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
+          },
+          destination);
+    }
   }
 }
 
@@ -3470,6 +3481,27 @@ bool CanShareDeclarationValues(bool streamedOrVariable, const StyleComponent* lo
   return !streamedOrVariable && !HasInlineVariableInputs(local);
 }
 
+constexpr std::array<std::string_view, 4> kSizedElementGeometryNames = {"x", "y", "width",
+                                                                        "height"};
+
+/// Put back each XML `var()` size attribute that a CSS declaration replaced without applying to the
+/// element. Attributes without `var()` are stored outside the property registry.
+void RestoreSizeAttributeVariables(const Registry& registry, Entity dataEntity,
+                                   const StyleComponent* local, PropertyRegistry& properties) {
+  if (!local || !local->properties().mayHaveVariableInputs()) {
+    return;
+  }
+  for (const std::string_view geometryName : kSizedElementGeometryNames) {
+    const RcString name(geometryName);
+    const auto winner = properties.unparsedProperties.find(name);
+    if (winner != properties.unparsedProperties.end() &&
+        !StyleSystem::acceptsSizedElementDeclaration(registry, dataEntity, geometryName,
+                                                     winner->second)) {
+      properties.restorePresentationVariable(name, local->properties());
+    }
+  }
+}
+
 Entity ResolveStyleInheritanceParent(const Registry& registry,
                                      entt::basic_handle<const Registry> handle, Entity dataEntity,
                                      const ShadowEntityComponent* shadowComponent) {
@@ -3483,6 +3515,34 @@ Entity ResolveStyleInheritanceParent(const Registry& registry,
 }
 
 }  // namespace
+
+bool StyleSystem::acceptsSizedElementDeclaration(const Registry& registry, Entity entity,
+                                                 std::string_view name,
+                                                 const parser::UnparsedProperty& declaration) {
+  if (declaration.variableFromPresentation ||
+      std::ranges::find(kSizedElementGeometryNames, name) == kSizedElementGeometryNames.end()) {
+    return true;
+  }
+  if (const auto* shadow = registry.try_get<ShadowEntityComponent>(entity)) {
+    entity = shadow->lightEntity;
+  }
+  const auto* elementType = registry.try_get<ElementTypeComponent>(entity);
+  if (!elementType) {
+    return true;
+  }
+  const ElementType type = elementType->type();
+  const bool isPosition = name == "x" || name == "y";
+  if (type == ElementType::SVG) {
+    const auto* document = registry.ctx().find<SVGDocumentContext>();
+    return isPosition || (document && document->rootEntity == entity);
+  }
+  if (type == ElementType::Use) {
+    return isPosition;
+  }
+  constexpr std::array kFullCssGeometryTypes = {ElementType::Image, ElementType::ForeignObject,
+                                                ElementType::Rect, ElementType::Pattern};
+  return std::ranges::find(kFullCssGeometryTypes, type) != kFullCssGeometryTypes.end();
+}
 
 void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
                                         ComputedStyleComponent& computedStyle, CascadePass& pass,
@@ -3547,6 +3607,7 @@ void StyleSystem::computePropertiesInto(const Registry& registry, Entity entity,
   }
   record = declarations.finishMaterialization(styleComponent, early, std::move(record));
   ApplyUserAgentRootColor(registry, handle.entity(), record->properties);
+  RestoreSizeAttributeVariables(registry, dataEntity, styleComponent, record->properties);
   if (!resolveComputedVariables(*record, cacheState.parentStyle, pass, late)) {
     return;
   }

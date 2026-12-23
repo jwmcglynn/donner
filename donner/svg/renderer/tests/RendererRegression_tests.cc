@@ -10875,5 +10875,112 @@ TEST_F(RendererRegressionTests, ClipPathElementBasicShapeClipResolvesOwnReferenc
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, SizedElementCssAutoRenderingMatchesExpectedSizes) {
+  const std::string imageActualSvg =
+      std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <image x="2" y="2" width="10" height="12" style="width: auto" href=")svg") +
+      std::string(kRedImageDataUri) + R"svg("/>
+        <image x="20" y="2" width="10" height="12" style="height: auto" href=")svg" +
+      std::string(kRedImageDataUri) + R"svg("/>
+        <image x="36" y="2" width="10" height="12" style="width: auto; height: AUTO" href=")svg" +
+      std::string(kRedImageDataUri) + R"svg("/>
+        <rect x="20" y="20" width="20" height="12" style="width: auto" fill="#ff0000"/>
+      </svg>)svg";
+  const RendererBitmap imageActual = RenderFullSvgDocument64(imageActualSvg);
+  const RendererBitmap imageExpected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="2" y="2" width="12" height="12" fill="#ff0000"/>
+      <rect x="20" y="2" width="10" height="10" fill="#ff0000"/>
+      <rect x="36" y="2" width="2" height="2" fill="#ff0000"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(imageExpected, "sized_element_css_auto_image_expected_visible");
+  editor::tests::CompareBitmapToBitmap(imageActual, imageExpected, "sized_element_css_auto_image",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const std::string cascadeActualSvg =
+      std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <style>
+          image { width: 20px; }
+          #e { width: auto; }
+        </style>
+        <image id="e" x="2" y="2" height="12" href=")svg") +
+      std::string(kRedImageDataUri) + R"svg("/>
+      </svg>)svg";
+  const RendererBitmap cascadeActual = RenderFullSvgDocument64(cascadeActualSvg);
+  const RendererBitmap cascadeExpected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <rect x="2" y="2" width="12" height="12" fill="#ff0000"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(cascadeExpected, "sized_element_css_auto_image_cascade_expected_visible");
+  editor::tests::CompareBitmapToBitmap(cascadeActual, cascadeExpected,
+                                       "sized_element_css_auto_image_cascade",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument rootAutoDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 32" width="64" height="16"
+         style="width: auto">
+      <rect width="64" height="32" fill="#00a86b"/>
+    </svg>
+  )svg");
+  SVGDocument rootInitialDoc = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 32" width="32" height="16">
+      <rect width="64" height="32" fill="#00a86b"/>
+    </svg>
+  )svg");
+  const RendererBitmap rootAutoBitmap =
+      RenderDocumentWithBackend(rootAutoDoc, ActiveRendererBackend());
+  const RendererBitmap rootExpectedBitmap =
+      RenderDocumentWithBackend(rootInitialDoc, ActiveRendererBackend());
+  ExpectVisibleBitmap(rootExpectedBitmap, "sized_element_css_auto_root_svg_expected_visible");
+  EXPECT_THAT(rootAutoBitmap.dimensions, Vector2Eq(32, 16));
+  editor::tests::CompareBitmapToBitmap(rootAutoBitmap, rootExpectedBitmap,
+                                       "sized_element_css_auto_root_svg",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, NestedSvgUseAndSymbolIgnoreCssSizingDuringRender) {
+  const RendererBitmap nestedActual = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <style>
+        .ruleSized { width: 50px !important; height: 50px !important; }
+        use { width: 0px !important; height: 0px !important; }
+        symbol { x: 50px !important; y: 50px !important; width: 0px !important; height: 0px !important; }
+      </style>
+      <defs>
+        <symbol id="sym" viewBox="0 0 8 6" preserveAspectRatio="none"
+                style="x: 50px; y: 50px; width: 0px; height: 0px">
+          <rect width="8" height="6" fill="#2563eb"/>
+        </symbol>
+      </defs>
+      <svg x="2" y="2" width="20" height="10" style="width: 50px; height: 40px">
+        <rect width="100%" height="100%" fill="#dc2626"/>
+      </svg>
+      <svg x="26" y="2" width="20" height="10">
+        <svg class="ruleSized" style="width: 4px; height: 4px">
+          <rect width="100%" height="100%" fill="#16a34a"/>
+        </svg>
+      </svg>
+      <use href="#sym" x="2" y="20" width="16" height="12" style="width: 4px; height: 4px"/>
+      <svg x="26" y="20" width="16" height="12">
+        <use href="#sym" style="width: 0px; height: 0px"/>
+      </svg>
+    </svg>
+  )svg");
+  const RendererBitmap nestedExpected = RenderFullSvgDocument64(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect x="2" y="2" width="20" height="10" fill="#dc2626"/>
+      <rect x="26" y="2" width="20" height="10" fill="#16a34a"/>
+      <rect x="2" y="20" width="16" height="12" fill="#2563eb"/>
+      <rect x="26" y="20" width="16" height="12" fill="#2563eb"/>
+    </svg>
+  )svg");
+  ExpectVisibleBitmap(nestedExpected, "nested_svg_use_symbol_css_sizing_expected_visible");
+  editor::tests::CompareBitmapToBitmap(nestedActual, nestedExpected,
+                                       "nested_svg_use_symbol_css_sizing",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

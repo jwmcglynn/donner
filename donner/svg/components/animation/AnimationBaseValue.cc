@@ -45,6 +45,7 @@
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
@@ -1074,6 +1075,34 @@ std::optional<RcString> CascadedAnimationPathData(Registry& registry, Entity tar
   return AnimationPathData(registry, target, budget, true);
 }
 
+static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Entity target,
+                                                         std::string_view attribute,
+                                                         const AnimationValueContext& context,
+                                                         AnimationResourceBudget& budget) {
+  const auto* style = registry.try_get<ComputedStyleComponent>(target);
+  if (!style || !style->properties()) {
+    return std::nullopt;
+  }
+  if (const auto value = StyleValue(*style->properties(), attribute, context, budget)) {
+    return value;
+  }
+  const auto it = style->properties()->unparsedProperties.find(RcString(attribute));
+  if (it == style->properties()->unparsedProperties.end() ||
+      !StyleSystem::acceptsSizedElementDeclaration(registry, target, attribute, it->second)) {
+    return std::nullopt;
+  }
+  const std::size_t bytes = style->properties()->complexPropertyBytes();
+  if (bytes > AnimationResourceBudget::kMaximumSourceBytes / 6 ||
+      !budget.reserveSourceBytes(bytes * 6)) {
+    return std::string{};
+  }
+  std::string value;
+  for (const auto& component : it->second.declaration.values) {
+    value += component.toCssText();
+  }
+  return value;
+}
+
 static std::optional<std::string> AnimationBaseOrUnderlyingValue(
     Registry& registry, Entity target, std::string_view attribute,
     const AnimationValueContext& context, AnimationResourceBudget& budget,
@@ -1152,24 +1181,8 @@ static std::optional<std::string> AnimationBaseOrUnderlyingValue(
       }
     }
   }
-  if (const auto* style = registry.try_get<ComputedStyleComponent>(target);
-      style && style->properties()) {
-    if (const auto value = StyleValue(*style->properties(), attribute, context, budget)) {
-      return *value;
-    }
-    const auto it = style->properties()->unparsedProperties.find(RcString(attribute));
-    if (it != style->properties()->unparsedProperties.end()) {
-      const std::size_t bytes = style->properties()->complexPropertyBytes();
-      if (bytes > AnimationResourceBudget::kMaximumSourceBytes / 6 ||
-          !budget.reserveSourceBytes(bytes * 6)) {
-        return {};
-      }
-      std::string value;
-      for (const auto& component : it->second.declaration.values) {
-        value += component.toCssText();
-      }
-      return value;
-    }
+  if (auto value = CascadedStyleBaseValue(registry, target, attribute, context, budget)) {
+    return *value;
   }
   if (auto* sized = registry.try_get<SizedElementComponent>(target)) {
     if (auto value = PropertyValue(sized->properties, attribute, context)) {

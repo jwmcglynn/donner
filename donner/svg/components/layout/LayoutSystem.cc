@@ -177,19 +177,38 @@ parser::PropertyParseFnParams DeferredTransformParams(const parser::UnparsedProp
   return params;
 }
 
-void ApplyUnparsedProperties(SizedElementProperties& properties,
+std::optional<ParseDiagnostic> ParseSizedCssProperty(SizedElementProperties& properties,
+                                                     std::string_view propertyName,
+                                                     const parser::UnparsedProperty& property,
+                                                     parser::PropertyParseBehavior behavior) {
+  const auto params = parser::PropertyParseFnParams::Create(property, behavior);
+  if (!property.variableFromPresentation && (propertyName == "width" || propertyName == "height")) {
+    Property<Lengthd>& destination = propertyName == "width" ? properties.width : properties.height;
+    return Parse(
+        params,
+        [](const parser::PropertyParseFnParams& input) {
+          return parser::ParseLengthPercentageOrAuto(input.components(), input.allowUserUnits());
+        },
+        &destination);
+  }
+  if (const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(propertyName)) {
+    return (*parseFn)(properties, params);
+  }
+  return std::nullopt;
+}
+
+void ApplyUnparsedProperties(std::optional<EntityHandle> entity, SizedElementProperties& properties,
                              const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
                              ParseWarningSink& warningSink) {
   for (const auto& [name, property] : unparsedProperties) {
-    const SizedElementPresentationAttributeParseFn* parseFn =
-        kProperties.find(static_cast<std::string_view>(name));
-    if (parseFn != nullptr) {
-      auto maybeError =
-          (*parseFn)(properties, parser::PropertyParseFnParams::Create(
-                                     property, parser::PropertyParseBehavior::AllowUserUnits));
-      if (maybeError) {
-        warningSink.add(std::move(maybeError.value()));
-      }
+    const std::string_view propertyName(name);
+    if (entity && !StyleSystem::acceptsSizedElementDeclaration(
+                      *entity->registry(), entity->entity(), propertyName, property)) {
+      continue;
+    }
+    if (auto maybeError = ParseSizedCssProperty(properties, propertyName, property,
+                                                parser::PropertyParseBehavior::AllowUserUnits)) {
+      warningSink.add(std::move(maybeError.value()));
     }
   }
 }
@@ -200,11 +219,8 @@ void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
     if (name != "width" && name != "height") {
       continue;
     }
-    if (const SizedElementPresentationAttributeParseFn* parseFn =
-            kProperties.find(static_cast<std::string_view>(name))) {
-      std::ignore = (*parseFn)(effective, parser::PropertyParseFnParams::Create(
-                                              property, parser::PropertyParseBehavior::Default));
-    }
+    std::ignore = ParseSizedCssProperty(effective, static_cast<std::string_view>(name), property,
+                                        parser::PropertyParseBehavior::Default);
   }
 }
 
@@ -1627,7 +1643,16 @@ SizedElementProperties LayoutSystem::resolveSizeProperties(
     const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
     ParseWarningSink& warningSink) {
   SizedElementProperties result = sizeProperties;
-  ApplyUnparsedProperties(result, unparsedProperties, warningSink);
+  ApplyUnparsedProperties(std::nullopt, result, unparsedProperties, warningSink);
+  return result;
+}
+
+SizedElementProperties LayoutSystem::resolveSizeProperties(
+    EntityHandle entity, const SizedElementProperties& sizeProperties,
+    const std::map<RcString, parser::UnparsedProperty>& unparsedProperties,
+    ParseWarningSink& warningSink) {
+  SizedElementProperties result = sizeProperties;
+  ApplyUnparsedProperties(entity, result, unparsedProperties, warningSink);
   return result;
 }
 
@@ -1641,7 +1666,8 @@ Box2d LayoutSystem::computeSizeProperties(
     EntityHandle entity, const SizedElementProperties& sizeProperties,
     const std::map<RcString, parser::UnparsedProperty>& unparsedProperties, const Box2d& viewBox,
     FontMetrics fontMetrics, ParseWarningSink& warningSink) {
-  const auto properties = resolveSizeProperties(sizeProperties, unparsedProperties, warningSink);
+  const auto properties =
+      resolveSizeProperties(entity, sizeProperties, unparsedProperties, warningSink);
   return calculateSizedElementBounds(entity, properties, viewBox, fontMetrics);
 }
 

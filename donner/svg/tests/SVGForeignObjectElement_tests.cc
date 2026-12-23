@@ -262,4 +262,62 @@ TEST(SVGForeignObjectElementTests, ComputedGeometryAppliesCss) {
   EXPECT_THAT(element.width(), Optional(LengthIs(3.0, Lengthd::Unit::None)));
 }
 
+/// CSS `width: auto` and `height: auto` on `foreignObject` resolve to `auto` (`std::nullopt`),
+/// collapsing that dimension to zero in layout so bounding-box hit-testing does not match.
+TEST(SVGForeignObjectElementTests, CssAutoMatchesInitialAndZerosHitTestBox) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <style>
+        foreignObject { width: 20px; }
+        #sheetAuto { width: AUTO; }
+      </style>
+      <foreignObject id="inlineAuto" x="10" y="10" width="10" height="12"
+                     style="width: auto" pointer-events="bounding-box" />
+      <foreignObject id="sheetAuto" x="10" y="30" height="12"
+                     pointer-events="bounding-box" />
+    </svg>)svg",
+                                            warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+
+  const auto inlineAuto = document.querySelector("#inlineAuto")->cast<SVGForeignObjectElement>();
+  EXPECT_THAT(inlineAuto.width(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(inlineAuto.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(inlineAuto.computedHeight(), Optional(LengthIs(12.0, Lengthd::Unit::None)));
+
+  const auto sheetAuto = document.querySelector("#sheetAuto")->cast<SVGForeignObjectElement>();
+  EXPECT_THAT(sheetAuto.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(sheetAuto.computedHeight(), Optional(LengthIs(12.0, Lengthd::Unit::None)));
+
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 15)), Eq(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(15, 35)), Eq(std::nullopt));
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+}
+
+/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on
+/// `<foreignObject>` and preserve the last valid geometry on live `setAttribute` mutations.
+TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <foreignObject id="bad" width="auto" height="AUTO" />
+      </svg>)svg",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::Each(ParseErrorIs("Invalid length or percentage")));
+  EXPECT_THAT(warnings.warnings(), testing::SizeIs(2));
+
+  auto valid = instantiateSubtreeElementAs<SVGForeignObjectElement>(
+      R"(<foreignObject width="50" height="60" />)");
+  EXPECT_THAT(valid->trySetPresentationAttribute("width", "auto"),
+              ParseErrorIs("Invalid length or percentage"));
+  valid->setAttribute("height", "AUTO");
+  EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+}
+
 }  // namespace donner::svg
