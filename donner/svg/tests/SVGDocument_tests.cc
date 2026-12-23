@@ -28,6 +28,7 @@
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -2630,6 +2631,126 @@ TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
   ASSERT_THAT(targetParent.firstChild(), Optional(ElementIdEq("moved")));
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="a"></g>)"));
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
+}
+
+/// An element move whose moved children have no public handle.
+struct MoveWithoutHandlesCase {
+  std::string_view name;
+  std::string_view moved;  //!< Source of the moved element, whose id is "moved".
+};
+
+void PrintTo(const MoveWithoutHandlesCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class SVGDocumentMoveWithoutHandlesTest : public testing::TestWithParam<MoveWithoutHandlesCase> {
+protected:
+  void SetUp() override { ASSERT_THAT(typeBefore_, Optional(testing::_)); }
+
+  /// Type of the moved element's first child element.
+  std::optional<ElementType> childType() {
+    const std::optional<SVGElement> child = document_.querySelector("#moved > *");
+    return child ? std::optional<ElementType>(child->type()) : std::nullopt;
+  }
+
+  /// Entity of the element with the id "child", without a handle that would keep it alive.
+  std::optional<Entity> entityWithId() {
+    const std::optional<SVGElement> child = document_.querySelector("#child");
+    return child ? std::optional<Entity>(child->entityHandle().entity()) : std::nullopt;
+  }
+
+  /// Expect the moved element at \p selector with the content it had before the move.
+  void expectMovedTo(std::string_view selector) {
+    EXPECT_THAT(QueriedId(document_.querySelector(selector)), Optional(Eq("moved")));
+    EXPECT_THAT(document_.source(), testing::HasSubstr(GetParam().moved));
+    EXPECT_EQ(childType(), typeBefore_);
+    EXPECT_EQ(entityWithId(), entityBefore_) << "a child with an id must stay the same node";
+    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots, testing::IsEmpty())
+        << "replaced nodes must be collected once the insertion ends";
+  }
+
+  SVGDocument document_ = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/>)" +
+                                   std::string(GetParam().moved) + "</svg>");
+  std::optional<ElementType> typeBefore_ = childType();
+  std::optional<Entity> entityBefore_ = entityWithId();
+};
+
+TEST_P(SVGDocumentMoveWithoutHandlesTest, InsertElement) {
+  const xml::ApplySourceEditResult result = document_.insertElement(
+      *document_.querySelector("#target"), *document_.querySelector("#moved"));
+
+  EXPECT_TRUE(result.applied);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  expectMovedTo("#target > #moved");
+}
+
+TEST_P(SVGDocumentMoveWithoutHandlesTest, AppendChild) {
+  document_.querySelector("#target")->appendChild(*document_.querySelector("#moved"));
+
+  expectMovedTo("#target > #moved");
+}
+
+TEST_P(SVGDocumentMoveWithoutHandlesTest, InsertBefore) {
+  document_.svgElement().insertBefore(*document_.querySelector("#moved"),
+                                      document_.querySelector("#target"));
+
+  expectMovedTo("svg > #moved:first-child");
+}
+
+TEST_P(SVGDocumentMoveWithoutHandlesTest, ReplaceChild) {
+  document_.svgElement().replaceChild(*document_.querySelector("#moved"),
+                                      *document_.querySelector("#target"));
+
+  EXPECT_THAT(document_.querySelector("#target"), Eq(std::nullopt));
+  expectMovedTo("svg > #moved");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SVGDocument, SVGDocumentMoveWithoutHandlesTest,
+    testing::Values(MoveWithoutHandlesCase{"NoText", R"(<g id="moved"><rect/></g>)"},
+                    MoveWithoutHandlesCase{"Indented", "<g id=\"moved\">\n    <rect/>\n  </g>"},
+                    MoveWithoutHandlesCase{"IndentedWithId",
+                                           "<g id=\"moved\">\n    <rect id=\"child\"/>\n  </g>"},
+                    MoveWithoutHandlesCase{
+                        "IndentedNested",
+                        "<g id=\"moved\">\n    <g id=\"child\">\n      <rect/>\n    </g>\n  </g>"},
+                    MoveWithoutHandlesCase{"TextBeforeElement", R"(<g id="moved">c<rect/></g>)"},
+                    MoveWithoutHandlesCase{"TextInsideChildWithId",
+                                           R"(<svg id="moved"><text id="child">ab</text></svg>)"},
+                    MoveWithoutHandlesCase{"TextWithSpan",
+                                           R"(<text id="moved">c<tspan>d</tspan></text>)"}),
+    [](const auto& info) { return std::string(info.param.name); });
+
+TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
+  SVGDocument document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/><g id="moved"> <rect/> <circle id="kept"/> </g></svg>)");
+  {
+    DetachedNodeCollectionDeferral outer = document.handle()->deferDetachedNodeCollection();
+    document.removeElement(*document.querySelector("#moved > rect"));
+    EXPECT_TRUE(
+        document
+            .insertElement(*document.querySelector("#target"), *document.querySelector("#moved"))
+            .applied);
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
+  }
+
+  components::NodeLifetimeCollector::Collect(document.registry());
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<circle id="kept"/>)"));
+  EXPECT_THAT(QueriedId(document.querySelector("#target > #moved > circle")), Optional(Eq("kept")));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+}
+
+TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
+  SVGDocument document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="moved"> <g id="inner"/> </g></svg>)");
+
+  const xml::ApplySourceEditResult result =
+      document.insertElement(*document.querySelector("#inner"), *document.querySelector("#moved"));
+
+  EXPECT_FALSE(result.applied);
+  EXPECT_TRUE(result.diagnostic.has_value());
+  EXPECT_THAT(QueriedId(document.querySelector("svg > #moved > #inner")), Optional(Eq("inner")));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
 }
 
 constexpr std::string_view kRenderedShadowSource = R"(
