@@ -69,7 +69,7 @@ structure	val:preserveAspectRatio/xMidYMax	conformant-untested	low	S	yes
 structure	val:preserveAspectRatio/xMaxYMax	conformant	-	-	yes
 structure	val:preserveAspectRatio/meet	conformant	-	-	yes
 structure	val:preserveAspectRatio/slice	conformant	-	-	yes
-structure	val:viewBox/four-numbers-comma-or-whitespace	partial	low	S	yes
+structure	val:viewBox/four-numbers-comma-or-whitespace	conformant	-	-	yes
 structure	val:viewBox/negative-size	conformant	-	-	yes
 structure	val:viewBox/zero-size	partial	low	S	yes
 structure	val:refX/<length>	partial	low	S	yes
@@ -1740,7 +1740,7 @@ painting_properties	val:stroke-width/<number>	conformant	-	-	yes
 painting_properties	val:stroke-width/<length>	conformant	-	-	yes
 painting_properties	val:stroke-width/<percentage>	conformant	-	-	yes
 painting_properties	val:stroke-width/zero	conformant	-	-	yes
-painting_properties	val:stroke-width/negative	partial	low	S	yes
+painting_properties	val:stroke-width/negative	conformant	-	-	yes
 painting_properties	val:stroke-linecap/butt	conformant	-	-	yes
 painting_properties	val:stroke-linecap/round	conformant	-	-	yes
 painting_properties	val:stroke-linecap/square	conformant	-	-	yes
@@ -1759,7 +1759,7 @@ painting_properties	val:stroke-dasharray/length-units	conformant	-	-	yes
 painting_properties	val:stroke-dasharray/percentages	conformant	-	-	yes
 painting_properties	val:stroke-dasharray/comma-and-whitespace	conformant	-	-	yes
 painting_properties	val:stroke-dasharray/odd-count	conformant	-	-	yes
-painting_properties	val:stroke-dasharray/negative	partial	low	S	yes
+painting_properties	val:stroke-dasharray/negative	conformant	-	-	yes
 painting_properties	val:stroke-dasharray/all-zero	conformant	-	-	yes
 painting_properties	val:stroke-dashoffset/<number>	conformant	-	-	yes
 painting_properties	val:stroke-dashoffset/<length>	conformant	-	-	yes
@@ -1871,7 +1871,7 @@ painting_properties	feat:svg2/painting-presentation-attribute-name-case	conforma
 painting_properties	feat:svg2/painting-presentation-attribute-number-syntax	conformant-untested	low	S	no
 painting_properties	feat:svg2/painting-presentation-attribute-comments-and-whitespace	conformant	-	-	yes
 painting_properties	feat:svg2/painting-presentation-attribute-important	conformant	-	-	yes
-painting_properties	feat:svg2/painting-presentation-attribute-invalid-value	divergent	low	S	yes
+painting_properties	feat:svg2/painting-presentation-attribute-invalid-value	conformant	-	-	yes
 painting_properties	feat:svg2/painting-presentation-attribute-specificity	conformant	-	-	yes
 painting_properties	feat:svg2/painting-inherited-value-vs-declared-value	conformant	-	-	yes
 painting_properties	feat:svg2/painting-css-wide-keywords	conformant	-	-	yes
@@ -2786,7 +2786,7 @@ styling_properties	feat:css-syntax-3/property-name-case-insensitive	divergent	lo
 styling_properties	feat:svg2/styling-presattr-author-origin-specificity-zero	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-below-all-author-rules	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-important-invalid	conformant	-	-	yes
-styling_properties	feat:svg2/styling-presattr-invalid-value-initial	divergent	medium	S	yes
+styling_properties	feat:svg2/styling-presattr-invalid-value-initial	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-unitless-number	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-css-comments-escapes	conformant	-	-	yes
 styling_properties	feat:svg2/styling-presattr-case-insensitive-values	conformant-untested	-	-	no
@@ -3154,10 +3154,10 @@ css_syntax_values	feat:svg2-types/presentation-attr-unitless-length-percentage	c
 css_syntax_values	feat:svg2-types/presentation-attr-unitless-angle	conformant-untested	low	S	no
 css_syntax_values	feat:svg2-types/css-declaration-no-unitless	divergent	low	S	yes
 css_syntax_values	feat:svg2-types/presentation-attr-css-comments-escapes	conformant	-	-	yes
-css_syntax_values	feat:svg2-types/other-attr-css-grammar-parsing	divergent	low	S	no
+css_syntax_values	feat:svg2-types/other-attr-css-grammar-parsing	partial	low	S	yes
 css_syntax_values	feat:svg2-types/url-attribute-parsing	partial	low	M	yes
 css_syntax_values	feat:svg2-types/attr-parse-failure-initial	conformant-untested	low	S	no
-css_syntax_values	feat:svg2-types/invalid-presentation-attr-as-initial	divergent	low	S	no
+css_syntax_values	feat:svg2-types/invalid-presentation-attr-as-initial	conformant	-	-	yes
 css_syntax_values	feat:svg2-types/case-insensitive-attribute-values	conformant	-	-	yes
 css_syntax_values	feat:svg2-types/real-number-precision	conformant	-	-	yes
 css_syntax_values	feat:svg2-types/number-with-exponent	conformant	-	-	yes
@@ -3745,7 +3745,7 @@ transforms_coordinates	feat:svg2/coords-viewbox-separators	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-wrong-count	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-negative-size	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-zero-size	partial	low	S	yes
-transforms_coordinates	feat:svg2/coords-viewbox-surrounding-whitespace	divergent	medium	S	yes
+transforms_coordinates	feat:svg2/coords-viewbox-surrounding-whitespace	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-own-geometry-unaffected	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-applicable-elements	partial	low	M	yes
 transforms_coordinates	feat:svg2/coords-viewbox-animatable	conformant	-	-	yes
@@ -3766,7 +3766,7 @@ transforms_coordinates	val:preserveAspectRatio/meet	conformant	-	-	yes
 transforms_coordinates	val:preserveAspectRatio/slice	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-par-initial-value	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-par-ignored-without-viewbox	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-par-surrounding-whitespace	divergent	low	S	yes
+transforms_coordinates	feat:svg2/coords-par-surrounding-whitespace	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-par-invalid-value	conformant-untested	-	-	no
 transforms_coordinates	feat:svg2/coords-par-applicable-elements	partial	low	M	yes
 transforms_coordinates	feat:svg2/coords-par-animatable	conformant	-	-	yes
