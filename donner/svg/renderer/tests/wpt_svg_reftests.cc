@@ -245,6 +245,8 @@ const std::map<std::string_view, std::string_view>& NotRunnable() {
 /// rounding or edge pixels, by path under `svg/`, and how they differ.
 const std::map<std::string_view, std::string_view>& RoundingDifferences() {
   static const std::map<std::string_view, std::string_view> kTests = {
+      {"geometry/reftests/circle-002", "A scaled viewBox and plain units differ at edges"},
+      {"geometry/reftests/ellipse-002", "A scaled viewBox and plain units differ at edges"},
       {"painting/marker-005", "Marker content and plain shapes differ at edges"},
       {"painting/marker-006", "Marker content and plain shapes differ at edges"},
       {"painting/marker-009", "Clipped markers and plain shapes differ by one level"},
