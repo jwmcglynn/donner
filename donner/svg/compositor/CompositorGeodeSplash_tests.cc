@@ -16,6 +16,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGElement.h"
@@ -1843,7 +1844,7 @@ TEST(CompositorGeodeSplashTest, AnimatedMaskUnitsDecideWhetherAMovedChildIsPatch
               </svg>)svg";
     ParseWarningSink warnings = ParseWarningSink::Disabled();
     auto parsed = parser::SVGParser::ParseSVG(source, warnings);
-    ASSERT_FALSE(parsed.hasError());
+    ASSERT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     document.setCanvasSize(96, 96);
     document.setTime(1.0);
@@ -1853,7 +1854,7 @@ TEST(CompositorGeodeSplashTest, AnimatedMaskUnitsDecideWhetherAMovedChildIsPatch
     CompositorController compositor(document, renderer, config);
     compositor.renderFrame(viewport);
     const auto target = document.querySelector("#target");
-    ASSERT_TRUE(target.has_value());
+    ASSERT_THAT(target, testing::Optional(testing::_));
     ASSERT_TRUE(
         compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
             .owningTilesRequired());
