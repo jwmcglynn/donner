@@ -194,5 +194,127 @@ TEST(SVGTextPathElementTests, ParseMethodSideSpacingAndPositioningLists) {
   EXPECT_EQ(component.spacing, components::TextPathSpacing::Auto);
 }
 
+// method, spacing and side accessors.
+
+/// Matches an SVGTextPathElement by the values of its three keyword accessors.
+auto KeywordsAre(TextPathMethod method, TextPathSpacing spacing, TextPathSide side) {
+  return testing::AllOf(testing::Property("method", &SVGTextPathElement::method, Eq(method)),
+                        testing::Property("spacing", &SVGTextPathElement::spacing, Eq(spacing)),
+                        testing::Property("side", &SVGTextPathElement::side, Eq(side)));
+}
+
+TEST(SVGTextPathElementTests, KeywordAccessorsReadInitialValueWithoutComponent) {
+  SVGDocument document;
+  SVGTextPathElement textPath = SVGTextPathElement::Create(document);
+  textPath.entityHandle().remove<components::TextPathComponent>();
+
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+}
+
+TEST(SVGTextPathElementTests, KeywordAccessorsReadTheAttributes) {
+  auto doc = makeTextPathDocument(R"(href="#myPath" method="stretch" spacing="auto" side="right")");
+  EXPECT_THAT(queryTextPath(doc),
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+}
+
+TEST(SVGTextPathElementTests, KeywordAccessorsReadInitialValueWhenAbsentOrInvalid) {
+  for (const std::string_view attributes : {
+           R"(href="#myPath")",
+           R"(href="#myPath" method="" spacing="" side="")",
+           R"(href="#myPath" method="Stretch" spacing="AUTO" side="both")",
+       }) {
+    SCOPED_TRACE(attributes);
+    auto doc = makeTextPathDocument(attributes);
+    EXPECT_THAT(queryTextPath(doc),
+                KeywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+  }
+}
+
+TEST(SVGTextPathElementTests, KeywordSettersUpdateValueAndContentAttribute) {
+  auto doc = makeTextPathDocument();
+  auto textPath = queryTextPath(doc);
+
+  textPath.setMethod(TextPathMethod::Stretch);
+  textPath.setSpacing(TextPathSpacing::Auto);
+  textPath.setSide(TextPathSide::Right);
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+  EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("stretch")));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Optional(ToStringIs("auto")));
+  EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("right")));
+
+  textPath.setMethod(TextPathMethod::Align);
+  textPath.setSpacing(TextPathSpacing::Exact);
+  textPath.setSide(TextPathSide::Left);
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+  EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("align")));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Optional(ToStringIs("exact")));
+  EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("left")));
+}
+
+TEST(SVGTextPathElementTests, KeywordSettersLeaveSourceTextUnchanged) {
+  // `method` is authored and the other two are not.
+  auto doc = makeTextPathDocument(R"(href="#myPath" method="align")");
+  auto textPath = queryTextPath(doc);
+  const std::string source(doc.source());
+  ASSERT_THAT(source, testing::HasSubstr("method=\"align\""));
+
+  textPath.setMethod(TextPathMethod::Stretch);
+  textPath.setSpacing(TextPathSpacing::Auto);
+  textPath.setSide(TextPathSide::Right);
+  EXPECT_THAT(doc.source(), Eq(source));
+
+  // An edit to another attribute does not revert the typed values.
+  textPath.setAttribute("startOffset", "5");
+  EXPECT_THAT(doc.source(), testing::HasSubstr("startOffset=\"5\""));
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+}
+
+TEST(SVGTextPathElementTests, KeywordAccessorsFollowAttributeEdits) {
+  auto doc = makeTextPathDocument();
+  auto textPath = queryTextPath(doc);
+
+  textPath.setAttribute("method", "stretch");
+  textPath.setAttribute("spacing", "auto");
+  textPath.setAttribute("side", "right");
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+
+  textPath.removeAttribute("method");
+  textPath.removeAttribute("spacing");
+  textPath.removeAttribute("side");
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
+}
+
+TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
+  // The document keeps source text, but the created element has none yet.
+  SVGDocument document = makeTextPathDocument();
+  SVGTextPathElement textPath = SVGTextPathElement::Create(document);
+
+  textPath.setMethod(TextPathMethod::Stretch);
+  textPath.setSpacing(TextPathSpacing::Auto);
+  textPath.setSide(TextPathSide::Right);
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+  EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("stretch")));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Optional(ToStringIs("auto")));
+  EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("right")));
+
+  // Inserting it writes the attributes to the source, and later setter calls leave that alone.
+  document.querySelector("text")->appendChild(textPath);
+  EXPECT_THAT(
+      std::string(document.source()),
+      testing::AllOf(testing::HasSubstr("method=\"stretch\""),
+                     testing::HasSubstr("spacing=\"auto\""), testing::HasSubstr("side=\"right\"")));
+  textPath.setMethod(TextPathMethod::Align);
+  EXPECT_THAT(textPath.method(), Eq(TextPathMethod::Align));
+  EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("align")));
+  EXPECT_THAT(std::string(document.source()), testing::HasSubstr("method=\"stretch\""));
+}
+
 }  // namespace
 }  // namespace donner::svg

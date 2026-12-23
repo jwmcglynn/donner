@@ -44,4 +44,41 @@ std::optional<Lengthd> SVGTextPathElement::startOffset() const {
   return std::nullopt;
 }
 
+void SVGTextPathElement::setMethod(TextPathMethod method) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).method = method;
+  (void)setAttributeFromXMLMutation("method",
+                                    method == TextPathMethod::Stretch ? "stretch" : "align");
+  invalidateTextGeometry();
+}
+
+TextPathMethod SVGTextPathElement::method() const {
+  return components::TextPathComponent::MethodFromAttribute(getAttribute("method").value_or(""));
+}
+
+void SVGTextPathElement::setSpacing(TextPathSpacing spacing) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).spacing = spacing;
+  (void)setAttributeFromXMLMutation("spacing", spacing == TextPathSpacing::Auto ? "auto" : "exact");
+  invalidateTextGeometry();
+}
+
+TextPathSpacing SVGTextPathElement::spacing() const {
+  return components::TextPathComponent::SpacingFromAttribute(getAttribute("spacing").value_or(""));
+}
+
+void SVGTextPathElement::setSide(TextPathSide side) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::TextPathComponent>(access).side = side;
+  (void)setAttributeFromXMLMutation("side", side == TextPathSide::Right ? "right" : "left");
+  invalidateTextGeometry();
+}
+
+TextPathSide SVGTextPathElement::side() const {
+  return components::TextPathComponent::SideFromAttribute(getAttribute("side").value_or(""));
+}
+
 }  // namespace donner::svg

@@ -2336,14 +2336,13 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
   } else if (name == XMLQualifiedNameRef("method")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
-        value == "stretch" ? components::TextPathMethod::Stretch
-                           : components::TextPathMethod::Align;
+        components::TextPathComponent::MethodFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
-        value == "right" ? components::TextPathSide::Right : components::TextPathSide::Left;
+        components::TextPathComponent::SideFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
-        value == "auto" ? components::TextPathSpacing::Auto : components::TextPathSpacing::Exact;
+        components::TextPathComponent::SpacingFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("x")) {
     SmallVector<Lengthd, 1> list;
     if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
@@ -2554,7 +2553,7 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // Every type-specific attribute takes its initial value when its value is empty or does not
   // parse, so parsing only the edited attribute, with an empty value once it is removed, gives it
   // the state a fresh parse would and leaves every other value alone, including values set through
-  // the typed setters, which do not write attributes.
+  // the typed setters, most of which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
   if (IsRemovedUseSizeAttribute(element, editedName, editedValue)) {
     // Removing a `<use>` `width` or `height` attribute already cleared its SizedElementComponent
