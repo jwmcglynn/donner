@@ -687,7 +687,8 @@ bool DocumentRectContains(const Box2d& outer, const Box2d& inner) {
 
 bool HasCompleteVisibleCachedCoverage(const GlTextureCache* textures, const ViewportState& viewport,
                                       const EditorRasterViewport& visibleRaster) {
-  if (textures == nullptr || textures->tiles().empty() || textures->metadataOnlyMissCount() != 0) {
+  if (textures == nullptr || !textures->hasActiveTileSet() ||
+      textures->metadataOnlyMissCount() != 0) {
     return false;
   }
   const PresentationCoverageDiagnostics coverage = textures->coverageDiagnostics();
@@ -1847,7 +1848,7 @@ bool RenderCoordinator::canReplaceWithOverview(const RenderResult& result,
 bool HasCurrentVisibleTilesForOverview(const GlTextureCache& textures,
                                        std::uint64_t displayedDocVersion,
                                        const RenderResult& result) {
-  if (textures.tiles().empty() || displayedDocVersion != result.version ||
+  if (!textures.hasActiveTileSet() || displayedDocVersion != result.version ||
       result.capturedPresentation == nullptr) {
     return false;
   }
@@ -1871,14 +1872,14 @@ void RenderCoordinator::acceptOverviewResult(RenderResult result, EditorApp& app
   if (result.version != app.document().currentFrameVersion() && !replacement) {
     return;
   }
-  const bool hasTiles = !textures.tiles().empty();
-  if (hasTiles && replacement) {
+  const bool hasActiveTileSet = textures.hasActiveTileSet();
+  if (hasActiveTileSet && replacement) {
     presentCompositedResult(result, app, result.viewport, textures);
     return;
   }
   const bool visibleAlreadyCurrent =
       HasCurrentVisibleTilesForOverview(textures, displayedDocVersion_, result);
-  if (hasTiles && !visibleAlreadyCurrent) {
+  if (hasActiveTileSet && !visibleAlreadyCurrent) {
     pendingOverviewResult_ = std::move(result);
     return;
   }

@@ -554,8 +554,6 @@ bool PresentedTileQuadIntersectsScreenRect(const PresentedTileQuad& tileQuad,
 void RenderPanePresenter::render(const RenderPanePresenterState& state) const {
   const std::vector<GlTextureCache::TileView> noTiles;
   const auto& tiles = state.presentation ? state.presentation->tiles() : noTiles;
-  const auto& overviewTiles = state.presentation ? state.presentation->overviewTiles() : noTiles;
-  const bool hasPresentedContent = !tiles.empty() || !overviewTiles.empty();
   const Box2d paneRect = Box2d::FromXYWH(state.viewport.paneOrigin.x, state.viewport.paneOrigin.y,
                                          state.viewport.paneSize.x, state.viewport.paneSize.y);
   if (paneRect.bottomRight.x <= paneRect.topLeft.x ||
@@ -573,7 +571,7 @@ void RenderPanePresenter::render(const RenderPanePresenterState& state) const {
   ImDrawList* paneDrawList = ImGui::GetWindowDrawList();
   paneDrawList->PushClipRect(ToImVec2(paneRect.topLeft), ToImVec2(paneRect.bottomRight),
                              /*intersect_with_current_clip_rect=*/true);
-  if (!hasPresentedContent && !state.documentPresentedDirectly) {
+  if (state.presentation == nullptr && !state.documentPresentedDirectly) {
     paneDrawList->PopClipRect();
     return;
   }

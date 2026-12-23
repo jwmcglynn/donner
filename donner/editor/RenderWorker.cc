@@ -460,6 +460,12 @@ bool TilesCoverDesiredEntities(const svg::compositor::CompositorController& comp
          compositor.owningTilesDragCovers(desiredEntities);
 }
 
+/// The interaction phase that a preview for @p request represents.
+svg::compositor::InteractionHint InteractionKindForRequest(const RenderRequest& request) {
+  return request.dragPreview.has_value() ? request.dragPreview->interactionKind
+                                         : svg::compositor::InteractionHint::Selection;
+}
+
 bool CanPublishCompositorTiles(const svg::compositor::CompositorController* compositor) {
   // An earlier tile can succeed before a later allocation fails. Keep the prior presentation
   // until every nonempty paint-order slot has a tile payload from the current raster.
@@ -2405,16 +2411,18 @@ std::optional<RenderResult::CompositedPreview> RenderWorker::buildCompositedPrev
       previewTiles.push_back(std::move(*tile));
     }
   }
-  if (previewTiles.empty()) {
+  // The set is complete here, so a compositor without tiles means that nothing paints on this
+  // raster. Tiles that all lost their payload are a failed frame.
+  const bool completeWithoutTiles = compositorTiles.empty();
+  if (previewTiles.empty() && !completeWithoutTiles) {
     return std::nullopt;
   }
   return RenderResult::CompositedPreview{
       .tiles = std::move(previewTiles),
       .entity = desiredPromotionCoverageComplete ? compositorEntity_ : entt::null,
-      .interactionKind = request.dragPreview.has_value()
-                             ? request.dragPreview->interactionKind
-                             : svg::compositor::InteractionHint::Selection,
+      .interactionKind = InteractionKindForRequest(request),
       .representedDragPreview = request.dragPreview,
+      .completeWithoutTiles = completeWithoutTiles,
   };
 }
 
@@ -2454,9 +2462,7 @@ void RenderWorker::finalizePresentationOutput(
         "A non-Off editor render produced no compositor tiles. Refusing monolithic full-canvas "
         "presentation.");
     const Entity previewEntity = compositor_ != nullptr ? compositorEntity_ : entt::null;
-    const svg::compositor::InteractionHint interactionKind =
-        request.dragPreview.has_value() ? request.dragPreview->interactionKind
-                                        : svg::compositor::InteractionHint::Selection;
+    const svg::compositor::InteractionHint interactionKind = InteractionKindForRequest(request);
     UTILS_RELEASE_ASSERT_MSG(
         fullCanvasPayloadGeneration_ != std::numeric_limits<std::uint64_t>::max(),
         "Full-canvas payload generation exhausted; refusing to alias a fresh raster payload.");

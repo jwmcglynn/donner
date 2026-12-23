@@ -20,6 +20,7 @@ struct FramePresentationTestAccess {
       std::shared_ptr<const GlTextureCache::PresentationResources> resources) {
     const auto& coverage = resources->coverage();
     cache.tiles_ = resources->tiles();
+    cache.hasActiveTileSet_ = resources->hasActiveTileSet();
     cache.activeTilesViewportBounded_ = coverage.activeTilesViewportBounded;
     cache.activeRasterDocumentRect_ = coverage.activeRasterDocumentRect;
     cache.activeOutputSizePx_ = coverage.activeOutputSizePx;
@@ -35,6 +36,7 @@ struct FramePresentationTestAccess {
         new GlTextureCache::PresentationResources());
     result->capture_ = std::move(capture);
     result->tiles_ = std::move(tiles);
+    result->hasActiveTileSet_ = !result->tiles_.empty();
     result->coverage_ = coverage;
     result->overviewCapture_ = std::move(overview);
     result->overviewTiles_ = std::move(overviewTiles);
