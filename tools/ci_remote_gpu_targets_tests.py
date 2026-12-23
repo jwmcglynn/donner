@@ -50,6 +50,8 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
                     "//donner/svg/renderer/tests:resvg_test_suite_geode_ci_remote",
                 "//donner/svg/renderer/tests:resvg_test_suite_geode_max_text":
                     "//donner/svg/renderer/tests:resvg_test_suite_geode_max_text_ci_remote",
+                "//donner/svg/renderer/tests:wpt_svg_reftests_geode":
+                    "//donner/svg/renderer/tests:wpt_svg_reftests_geode_ci_remote",
             },
             REMOTE_TARGETS,
         )

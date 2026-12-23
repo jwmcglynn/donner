@@ -344,7 +344,7 @@ gate is the conformance program in that doc (milestones tracked in
 no scripting still gates through the native scenarios.
 
 - [ ] **M1** — Manifest format + Bazel overlays + SVG 1.1 filter pilot.
-- [ ] **M2** — Static SVG 2 / WPT reftest lane.
+- [x] **M2** — Static SVG 2 / WPT reftest lane.
 - [ ] **M3** — CI policy, reporting, and documentation.
 - [ ] **M4** — Scripted / DOM / animation conformance on top of `donner::script` (depends on
   Phase 6).

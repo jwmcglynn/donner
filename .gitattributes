@@ -2,6 +2,8 @@
 third_party/google_fonts/licenses/*.txt -text -whitespace
 third_party/resvg-test-suite/fonts/NotoSansArabic-LICENSE-OFL.txt -text -whitespace
 third_party/resvg-test-suite/fonts/NotoSansMalayalam-LICENSE-OFL.txt -text -whitespace
+third_party/web-platform-tests/fonts/** -text -whitespace
+third_party/web-platform-tests/svg/** -text -whitespace
 third_party/woff2_bounded_decode.patch -text -whitespace
 third_party/patches/emsdk_declared_java_runtime.patch -text -whitespace
 third_party/patches/emsdk_link_wrapper_symbol_map.patch -text -whitespace
