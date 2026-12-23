@@ -18,6 +18,7 @@
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/css/VariableSubstitution.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/AllSVGElements.h"  // IWYU pragma: keep
 #include "donner/svg/SVGAnimateElement.h"
@@ -279,6 +280,20 @@ bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNa
   }
 
   return true;
+}
+
+bool ContainsVariableReference(std::string_view value) {
+  return value.find('(') != std::string_view::npos &&
+         css::InspectVariableReferences(css::parser::ValueParser::Parse(value)) !=
+             css::VariableReferences::None;
+}
+
+/// Whether \p name is a size attribute whose \p value contains `var()`. Such a value is resolved
+/// with the computed style, so it is a presentation attribute rather than a typed length.
+bool IsVariableSizeAttribute(const XMLQualifiedNameRef& name, std::string_view value) {
+  return name.namespacePrefix.empty() &&
+         (name.name == "x" || name.name == "y" || name.name == "width" || name.name == "height") &&
+         ContainsVariableReference(value);
 }
 
 /**
@@ -1851,7 +1866,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGUseElement>(SVGParserContext& c
                                                              SVGUseElement element,
                                                              const XMLQualifiedNameRef& name,
                                                              std::string_view value) {
-  if (ParseWidthHeight(context, element, name, value)) {
+  if (IsVariableSizeAttribute(name, value)) {
+    return ParseCommonAttribute(context, element, name, value);
+  } else if (ParseWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
@@ -1962,7 +1979,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSymbolElement>(SVGParserContext
                                                                 SVGSymbolElement element,
                                                                 const XMLQualifiedNameRef& name,
                                                                 std::string_view value) {
-  if (ParseXYWidthHeight(context, element, name, value)) {
+  if (IsVariableSizeAttribute(name, value)) {
+    return ParseCommonAttribute(context, element, name, value);
+  } else if (ParseXYWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
   } else if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {

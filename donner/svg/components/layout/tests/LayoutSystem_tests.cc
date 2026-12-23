@@ -2114,8 +2114,7 @@ TEST_F(LayoutSystemTest, NestedSvgUseAndSymbolIgnoreCssSizing) {
 
 namespace {
 
-/// Sets presentation attributes directly, because the document parser accepts only plain lengths
-/// for the size attributes of `<use>` and `<symbol>`.
+/// Sets presentation attributes directly, without the typed attribute parser.
 void SetPresentationAttributes(
     SVGElement element,
     std::initializer_list<std::pair<std::string_view, std::string_view>> attributes) {

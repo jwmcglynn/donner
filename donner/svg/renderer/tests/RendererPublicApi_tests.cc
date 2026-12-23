@@ -1596,6 +1596,20 @@ INSTANTIATE_TEST_SUITE_P(
                               "x='4' y='4'",
                               {5, 5},
                               OpaqueBlue()},
+        ExternalUseTargetCase{"NestedSvgWithVariableSizeFromUse",
+                              "<defs><svg id='t' width='var(--w)' height='var(--w)' "
+                              "viewBox='0 0 2 2'><rect width='2' height='2' fill='blue'/>"
+                              "<rect x='1' y='1' width='1' height='1' fill='lime'/></svg></defs>",
+                              "x='4' y='4' style='--w: 4'",
+                              {7, 7},
+                              test::RgbaEq(0, 255, 0, 255)},
+        ExternalUseTargetCase{"SymbolWithVariableUseSize",
+                              "<symbol id='t' viewBox='0 0 2 2'>"
+                              "<rect width='2' height='2' fill='blue'/>"
+                              "<rect x='1' y='1' width='1' height='1' fill='lime'/></symbol>",
+                              "x='4' y='4' width='var(--w)' height='var(--w)' style='--w: 4'",
+                              {7, 7},
+                              test::RgbaEq(0, 255, 0, 255)},
         ExternalUseTargetCase{"HiddenAncestorOfVisibleDescendant",
                               "<defs><g id='t'><g visibility='hidden'>"
                               "<rect width='4' height='4' fill='red'/>"
