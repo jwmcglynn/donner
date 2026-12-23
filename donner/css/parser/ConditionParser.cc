@@ -530,7 +530,7 @@ private:
       return width;
     }
     const std::optional<double> height = parseRatioNumber(Trim(values.subspan(length + 1)));
-    if (!width || !height || (*width == 0.0 && *height == 0.0)) {
+    if (!width || !height) {
       return std::nullopt;
     }
     return *height == 0.0 ? std::numeric_limits<double>::infinity() : *width / *height;

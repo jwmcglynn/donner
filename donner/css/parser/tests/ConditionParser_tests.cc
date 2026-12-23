@@ -175,6 +175,9 @@ TEST(ConditionParser, RatioAndOrientation) {
                                {"(min-aspect-ratio: 1)", Media::Matches},
                                {"(aspect-ratio > 3/2)", Media::DoesNotMatch},
                                {"(max-aspect-ratio: 1/0)", Media::Matches},
+                               // Like 1/0, as web-platform-tests' aspect-ratio-004 expects.
+                               {"(max-aspect-ratio: 0/0)", Media::Matches},
+                               {"(min-aspect-ratio: 0/0)", Media::DoesNotMatch},
                                {"(aspect-ratio: 4/)", Media::UnknownDoesNotMatch},
                                {"(aspect-ratio: -4/3)", Media::UnknownDoesNotMatch},
                                {"(device-aspect-ratio: 4/3)", Media::Matches},
