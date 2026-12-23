@@ -191,6 +191,34 @@ double ScalableFaceOversample(FT_Face face, float textSizePx) {
   return std::clamp(desiredOversample, 1.0, maxOversample);
 }
 
+/// Applies HarfBuzz's pending update of the FreeType face now. The update clears the transform,
+/// which holds a synthetic slant, so this restores it.
+void UpdateFaceFromHarfBuzz(hb_font_t* font, FT_Face face) {
+  FT_Matrix matrix;
+  FT_Vector offset;
+  FT_Get_Transform(face, &matrix, &offset);
+  hb_ft_hb_font_changed(font);
+  FT_Set_Transform(face, &matrix, &offset);
+}
+
+/// Gives HarfBuzz the size of \p face.
+void UpdateHarfBuzzSize(hb_font_t* font, FT_Face face) {
+  if (!FT_HAS_MULTIPLE_MASTERS(face)) {
+    hb_ft_font_changed(font);
+    return;
+  }
+  // `hb_ft_font_changed` computes the same scale. When HarfBuzz is built with
+  // `HAVE_FT_GET_VAR_BLEND_COORDINATES`, it also copies every named instance and replaces
+  // HarfBuzz's coordinates.
+  const auto scale = [&](FT_Fixed value) {
+    const std::uint64_t product =
+        static_cast<std::uint64_t>(value) * static_cast<std::uint64_t>(face->units_per_EM);
+    return static_cast<int>((product + (1u << 15u)) >> 16u);
+  };
+  hb_font_set_scale(font, scale(face->size->metrics.x_scale), scale(face->size->metrics.y_scale));
+  UpdateFaceFromHarfBuzz(font, face);
+}
+
 /**
  * Sets a scalable face's checked size and refreshes HarfBuzz only after FreeType accepts it.
  *
@@ -208,7 +236,7 @@ bool SetScalableFaceSize(hb_font_t* font, FT_Face face, float sizePx, float text
     if (!characterSize || FT_Set_Char_Size(face, 0, *characterSize, 72, 72) != 0) {
       return false;
     }
-    hb_ft_font_changed(font);
+    UpdateHarfBuzzSize(font, face);
   }
   return true;
 }
@@ -507,9 +535,8 @@ struct TextBackendFull::VariationGuard {
   /// unless it already has them.
   ///
   /// HarfBuzz otherwise makes that update in its next metric callback, after the first glyph is
-  /// measured. The update sets the size and clears the transform, which holds a synthetic slant. A
-  /// HarfBuzz built with `HAVE_FT_GET_VAR_BLEND_COORDINATES` also sets the face's coordinates, and
-  /// replaces its own when the size changes.
+  /// measured. A HarfBuzz built with `HAVE_FT_GET_VAR_BLEND_COORDINATES` also sets the face's
+  /// coordinates in that update.
   static void settle(HbFontEntry* entry, const std::vector<FT_Fixed>& coordinates) {
     std::array<float, FontVariationSettings::kMaximumAxes> requested{};
     std::transform(coordinates.begin(), coordinates.end(), requested.begin(),
@@ -522,11 +549,7 @@ struct TextBackendFull::VariationGuard {
                                     static_cast<unsigned int>(coordinates.size()));
       ++entry->coordinateChanges;
     }
-    FT_Matrix matrix;
-    FT_Vector offset;
-    FT_Get_Transform(entry->ftFace, &matrix, &offset);
-    hb_ft_hb_font_changed(entry->font);
-    FT_Set_Transform(entry->ftFace, &matrix, &offset);
+    UpdateFaceFromHarfBuzz(entry->font, entry->ftFace);
   }
 
   HbFontEntry* entry = nullptr;
@@ -560,24 +583,16 @@ FT_Error OpenShapingFace(std::span<const uint8_t> data, bool useOutlineMetrics, 
   return FT_Open_Face(getFtLibrary(), &args, 0, face);
 }
 
-/// Copies a font with the tables that \p profile hides made empty, which FreeType and HarfBuzz
-/// treat as missing. Returns an empty list when it hides none.
-std::vector<std::uint8_t> CopyWithoutTables(std::span<const std::uint8_t> source,
-                                            const fonts::FontVariationProfile& profile) {
-  if (profile.hiddenTables == 0) {
+/// Copies a font without the variation data that \p profile clears. Returns an empty list when it
+/// clears none.
+std::vector<std::uint8_t> CopyWithoutClearedBytes(std::span<const std::uint8_t> source,
+                                                  const fonts::FontVariationProfile& profile) {
+  if (profile.cleared.empty()) {
     return {};
   }
   std::vector<std::uint8_t> data(source.begin(), source.end());
-  constexpr std::size_t kHeaderSize = 12;
-  constexpr std::size_t kRecordSize = 16;
-  constexpr std::size_t kLengthOffset = 12;
-  const std::size_t tables = static_cast<uint16_t>(ReadInt16Be(data, 4));
-  for (std::size_t index = 0; index < tables; ++index) {
-    const auto record =
-        data.begin() + static_cast<std::ptrdiff_t>(kHeaderSize + index * kRecordSize);
-    if (profile.hides(std::string(record, record + 4))) {
-      std::fill_n(record + kLengthOffset, 4, std::uint8_t{0});
-    }
+  for (const auto& [offset, length] : profile.cleared) {
+    std::fill_n(data.begin() + static_cast<std::ptrdiff_t>(offset), length, std::uint8_t{0});
   }
   return data;
 }
@@ -710,7 +725,7 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
   // larger CFF table span past the caller-owned allocation.
   HbFontEntry entry;
   entry.variations = fontManager_.variationProfile(handle);
-  entry.fontData = CopyWithoutTables(fontManager_.fontData(handle), entry.variations);
+  entry.fontData = CopyWithoutClearedBytes(fontManager_.fontData(handle), entry.variations);
   const auto data = entry.fontData.empty() ? fontManager_.fontData(handle)
                                            : std::span<const uint8_t>(entry.fontData);
   if (data.empty() || data.size() > static_cast<size_t>(std::numeric_limits<FT_Long>::max())) {
@@ -1929,6 +1944,15 @@ struct GlyphMetricAdmission {
 
   bool rejected() const { return work.rejected || variableWork.rejected; }
 
+  /// Charges the variation data of the layout tables for \p calls shaping calls and \p glyphs
+  /// positioned glyphs.
+  bool admitLayoutVariations(std::size_t calls, std::size_t glyphs) {
+    const fonts::FontVariationProfile& profile = manager.variationProfile(handle);
+    const std::size_t regions = appliedVariations.empty() ? 0 : profile.positionRegions;
+    const std::size_t steps = calls * profile.shapingSteps + glyphs * regions;
+    return steps == 0 || variableWork.consumeGlyphOutline(0, steps);
+  }
+
   void selectSize(hb_font_t* parent) {
     const FT_Face face = hb_ft_font_get_ft_face(parent);
     if (variableComplexity && face && face->size) {
@@ -2137,8 +2161,14 @@ bool ShapeWithMetricAdmission(hb_font_t* parent, hb_buffer_t* buffer, const hb_f
   if (admission.rejected()) {
     return false;
   }
+  const std::size_t characters = hb_buffer_get_length(buffer);
+  if (!admission.admitLayoutVariations(1, characters)) {
+    return false;
+  }
   hb_shape(metricFont ? metricFont.get() : parent, buffer, features, numFeatures);
-  return !admission.rejected();
+  // Substitutions can add glyphs.
+  const std::size_t glyphs = std::max<std::size_t>(hb_buffer_get_length(buffer), characters);
+  return admission.admitLayoutVariations(0, glyphs - characters) && !admission.rejected();
 }
 
 /// Returns the first advance of a bounded pair/solo probe without retaining callback state.

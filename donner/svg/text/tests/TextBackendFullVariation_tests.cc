@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <numeric>
 #include <optional>
@@ -438,6 +439,106 @@ TEST(TextBackendFullVariationTest, DeclaredWeightRangeLimitsOnlyAutomaticWeight)
   EXPECT_THAT(advance(900.0, false), testing::Not(testing::DoubleEq(advance(500.0, false))));
 }
 
+/// Glyphs that the layout tables below act on.
+struct LayoutGlyphs {
+  int first = 0;
+  int second = 0;
+  int mark = 0;
+  int varied = 0;
+  int substitute = 0;
+  int kernLeft = 0;
+  int kernRight = 0;
+};
+
+struct LayoutOptions {
+  /// Regions that adjust the varied kerning.
+  std::size_t regions = 1;
+  /// Conditions of the weight substitution.
+  std::size_t conditions = 1;
+};
+
+void AppendAllBE16(std::vector<uint8_t>* bytes, std::initializer_list<int> values) {
+  for (const int value : values) {
+    AppendBE16(bytes, static_cast<uint32_t>(value) & 0xffff);
+  }
+}
+
+/// `GDEF` with one mark, a mark filtering set without it, and a store with one row of kerning.
+std::vector<uint8_t> LayoutGdef(const LayoutGlyphs& glyphs, std::size_t regions) {
+  constexpr int kMarkClass = 3;
+  std::vector<uint8_t> table;
+  AppendAllBE16(&table, {1, 3, 18, 0, 0, 0, 28, 0, 42});
+  AppendAllBE16(&table, {2, 1, glyphs.mark, glyphs.mark, kMarkClass});
+  AppendAllBE16(&table, {1, 1, 0, 8, 1, 1, glyphs.first});
+  const std::size_t regionList = 12;
+  const std::size_t subtable = regionList + 4 + regions * kAxisCount * 6;
+  AppendAllBE16(&table, {1, 0, static_cast<int>(regionList), 1});
+  AppendBE32(&table, static_cast<uint32_t>(subtable));
+  AppendAllBE16(&table, {static_cast<int>(kAxisCount), static_cast<int>(regions)});
+  for (std::size_t region = 0; region < regions; ++region) {
+    for (std::size_t axis = 0; axis < kAxisCount; ++axis) {
+      const int end = axis == kWeightAxis ? 0x4000 : 0;
+      AppendAllBE16(&table, {0, end, end});
+    }
+  }
+  const int count = static_cast<int>(regions);
+  AppendAllBE16(&table, {1, count, count});
+  for (int region = 0; region < count; ++region) {
+    AppendBE16(&table, static_cast<uint32_t>(region));
+  }
+  for (int region = 0; region < count; ++region) {
+    AppendAllBE16(&table, {region == 0 ? -300 : 0});
+  }
+  return table;
+}
+
+/// `GPOS` that kerns one pair by a varied amount.
+std::vector<uint8_t> LayoutGpos(const LayoutGlyphs& glyphs) {
+  constexpr int kAdvanceWithDevice = 0x44;
+  std::vector<uint8_t> table;
+  AppendAllBE16(&table, {1, 0, 10, 30, 44});
+  // Script list, with a default language that uses feature 0.
+  AppendAllBE16(&table, {1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 1, 0});
+  // Feature list, with `kern` using lookup 0.
+  AppendAllBE16(&table, {1, 0x6b65, 0x726e, 8, 0, 1, 0});
+  // Lookup list, with one pair adjustment.
+  AppendAllBE16(&table, {1, 4, 2, 0, 1, 8});
+  AppendAllBE16(&table, {1, 12, kAdvanceWithDevice, 0, 1, 18});
+  AppendAllBE16(&table, {1, 1, glyphs.kernLeft});
+  AppendAllBE16(&table, {1, glyphs.kernRight, -100, 8});
+  // Row 0 of subtable 0 of the `GDEF` store.
+  AppendAllBE16(&table, {0, 0, 0x8000});
+  return table;
+}
+
+/// `GSUB` that joins the first and second glyphs when the mark between them is ignored, and that
+/// replaces the varied glyph at positive weights.
+std::vector<uint8_t> LayoutGsub(const LayoutGlyphs& glyphs, std::size_t conditions) {
+  constexpr int kUseMarkFilteringSet = 0x10;
+  std::vector<uint8_t> table;
+  AppendAllBE16(&table, {1, 1, 14, 36, 60, 0, 122});
+  // Script list, with a default language that uses both features.
+  AppendAllBE16(&table, {1, 0x4446, 0x4c54, 8, 4, 0, 0, 0xffff, 2, 0, 1});
+  // Feature list, with `liga` using lookup 0, and `rvrn` using none.
+  AppendAllBE16(&table, {2, 0x6c69, 0x6761, 14, 0x7276, 0x726e, 20, 0, 1, 0, 0, 0});
+  // Lookup list, with a ligature and a single substitution.
+  AppendAllBE16(&table, {2, 6, 40});
+  AppendAllBE16(&table, {4, kUseMarkFilteringSet, 1, 10, 0});
+  AppendAllBE16(&table,
+                {1, 18, 1, 8, 1, 4, glyphs.substitute, 2, glyphs.second, 1, 1, glyphs.first});
+  AppendAllBE16(&table, {1, 0, 1, 8});
+  AppendAllBE16(&table, {2, 8, 1, glyphs.substitute, 1, 1, glyphs.varied});
+  // One feature variation record, whose substitution gives `rvrn` lookup 1.
+  AppendAllBE16(&table, {1, 0, 0, 1, 0, 34, 0, 16});
+  AppendAllBE16(&table, {1, 0, 1, 1, 0, 12, 0, 1, 1});
+  AppendBE16(&table, static_cast<uint32_t>(conditions));
+  for (std::size_t index = 0; index < conditions; ++index) {
+    AppendBE32(&table, static_cast<uint32_t>(2 + conditions * 4));
+  }
+  AppendAllBE16(&table, {1, static_cast<int>(kWeightAxis), 1, 0x4000});
+  return table;
+}
+
 class UntrustedVariationWork : public testing::Test {
 protected:
   /// Loads the fixture with \p tupleCount tuples on `a` and `b`.
@@ -469,6 +570,47 @@ protected:
     return backend_.shapeRunWithVariations(font, 40.0f, text, 0, text.size(), false,
                                            TextOrientation::Mixed, FontVariant::Normal, false,
                                            {settings, layout});
+  }
+
+  int glyphIndex(std::string_view character) {
+    const FontHandle plain =
+        manager_.loadFontData(LoadVariableFontFixture(), FontDataTrust::Trusted);
+    return shape(plain, character, regular_, nullptr).glyphs.at(0).glyphIndex;
+  }
+
+  LayoutGlyphs layoutGlyphs() {
+    return {.first = glyphIndex("a"),
+            .second = glyphIndex("b"),
+            .mark = glyphIndex("i"),
+            .varied = glyphIndex("e"),
+            .substitute = glyphIndex("l"),
+            .kernLeft = glyphIndex("V"),
+            .kernRight = glyphIndex("r")};
+  }
+
+  FontHandle loadWithLayout(const LayoutGlyphs& glyphs, const LayoutOptions& options) {
+    const FontHandle font =
+        manager_.loadFontData(FixtureWithTables({{"GDEF", LayoutGdef(glyphs, options.regions)},
+                                                 {"GPOS", LayoutGpos(glyphs)},
+                                                 {"GSUB", LayoutGsub(glyphs, options.conditions)}}),
+                              FontDataTrust::Untrusted);
+    EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
+    return font;
+  }
+
+  static std::vector<int> glyphIndices(const TextBackend::ShapedRun& run) {
+    std::vector<int> result;
+    for (const auto& glyph : run.glyphs) {
+      result.push_back(glyph.glyphIndex);
+    }
+    return result;
+  }
+
+  /// Kerning of the pair in \ref LayoutGpos.
+  double kern(FontHandle font, const FontVariationSettings& settings) {
+    return RunAdvance(shape(font, "Vr", settings, nullptr)) -
+           RunAdvance(shape(font, "V", settings, nullptr)) -
+           RunAdvance(shape(font, "r", settings, nullptr));
   }
 
   Registry registry_;
@@ -735,6 +877,58 @@ TEST_F(UntrustedVariationWork, FontOverALimitDrawsItsDefaultInstance) {
       backend_.glyphOutlineWithVariations(over, glyph, scale, true, bold_).points(),
       testing::ElementsAreArray(
           backend_.glyphOutlineWithVariations(within, glyph, scale, true, regular_).points()));
+}
+
+TEST_F(UntrustedVariationWork, LayoutTablesVaryWithinTheLimits) {
+  const LayoutGlyphs glyphs = layoutGlyphs();
+  const FontHandle font = loadWithLayout(glyphs, {.regions = 128});
+  ASSERT_THAT(manager_.variationProfile(font).canVary, testing::IsTrue());
+  EXPECT_THAT(glyphIndices(shape(font, "e", regular_, nullptr)),
+              testing::ElementsAre(glyphs.varied));
+  EXPECT_THAT(glyphIndices(shape(font, "e", bold_, nullptr)),
+              testing::ElementsAre(glyphs.substitute));
+  const double regularKern = kern(font, regular_);
+  EXPECT_THAT(regularKern, testing::Lt(0.0));
+  EXPECT_THAT(kern(font, bold_), testing::Lt(regularKern));
+  EXPECT_THAT(glyphIndices(shape(font, "aib", bold_, nullptr)),
+              testing::ElementsAre(glyphs.substitute, glyphs.mark));
+}
+
+TEST_F(UntrustedVariationWork, LayoutTablesOverALimitKeepTheirOtherData) {
+  const LayoutGlyphs glyphs = layoutGlyphs();
+  const FontHandle within = loadWithLayout(glyphs, {});
+  for (const LayoutOptions& options :
+       {LayoutOptions{.regions = 129}, LayoutOptions{.conditions = 1023}}) {
+    SCOPED_TRACE(testing::Message()
+                 << options.regions << " regions, " << options.conditions << " conditions");
+    const FontHandle over = loadWithLayout(glyphs, options);
+    ASSERT_THAT(manager_.variationProfile(over).canVary, testing::IsFalse());
+    for (const std::string text : {"e", "ab", "aib", "Vr", "Variable"}) {
+      const auto expected = shape(within, text, regular_, nullptr);
+      const auto actual = shape(over, text, bold_, nullptr);
+      EXPECT_THAT(glyphIndices(actual), testing::ElementsAreArray(glyphIndices(expected))) << text;
+      EXPECT_THAT(RunAdvance(actual), testing::DoubleEq(RunAdvance(expected))) << text;
+    }
+    EXPECT_THAT(glyphIndices(shape(over, "aib", bold_, nullptr)),
+                testing::ElementsAre(glyphs.substitute, glyphs.mark));
+    EXPECT_THAT(kern(over, bold_), testing::DoubleNear(kern(within, regular_), 1e-9));
+    EXPECT_THAT(kern(over, bold_), testing::Lt(0.0));
+  }
+}
+
+TEST_F(UntrustedVariationWork, VariedPositionsCountTowardsTheLimits) {
+  constexpr std::size_t kRegions = 100;
+  const FontHandle font = loadWithLayout(layoutGlyphs(), {.regions = kRegions});
+  const std::string text(1000, 'V');
+  TextBackend::VariationWork layout;
+  constexpr std::size_t kMaximumCalls = fonts::kMaximumGlyphOutlineWork / (kRegions * 1000) + 1;
+  std::size_t calls = 0;
+  while (calls <= kMaximumCalls && !layout.budget.rejected) {
+    (void)shape(font, text, bold_, &layout);
+    ++calls;
+  }
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+  EXPECT_THAT(calls, testing::Gt(kMaximumCalls / 2));
 }
 
 TEST_F(UntrustedVariationWork, EmptyMetricsVariationsLeaveTheFontVariable) {
