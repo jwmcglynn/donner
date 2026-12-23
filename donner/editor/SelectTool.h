@@ -166,9 +166,10 @@ public:
   ///
   /// @param editor Editor state used for hit-testing and the current selection.
   /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param pixelsPerDocUnit Viewport scale, see \ref EditorApp::hitTest.
   /// @return true when the point hits an unlocked selected element or selected descendant.
-  [[nodiscard]] bool clickHitsCurrentSelection(EditorApp& editor,
-                                               const Vector2d& documentPoint) const;
+  [[nodiscard]] bool clickHitsCurrentSelection(EditorApp& editor, const Vector2d& documentPoint,
+                                               double pixelsPerDocUnit = 1.0) const;
 
   /// Returns true when live hit-testing at @p documentPoint hits an element that can be selected
   /// immediately by a canvas press.
@@ -178,9 +179,11 @@ public:
   ///
   /// @param editor Editor state used for hit-testing.
   /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param pixelsPerDocUnit Viewport scale, see \ref EditorApp::hitTest.
   /// @return true when the point hits an unlocked geometry element.
   [[nodiscard]] bool clickHitsImmediatelySelectableElement(EditorApp& editor,
-                                                           const Vector2d& documentPoint) const;
+                                                           const Vector2d& documentPoint,
+                                                           double pixelsPerDocUnit = 1.0) const;
 
   /// Whether a drag is currently in progress (button is held after a
   /// successful hit-test on mouse-down).

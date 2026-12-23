@@ -81,14 +81,16 @@ public:
     std::optional<Box2d> textBounds;  ///< Entity-space hit box for text roots and image instances.
     Transform2d entityFromDocumentTransform;  ///< Maps document-space points to entity space.
     FillRule fillRule = FillRule::NonZero;    ///< Computed fill rule for the fill test.
-    double strokeWidth = 0.0;  ///< Computed stroke width, or zero when the stroke is unpainted.
-    bool testFill = false;     ///< Whether the fill area is hit-testable.
-    bool testStroke = false;   ///< Whether the stroke area is hit-testable.
-    bool boundsOnly = false;   ///< Whether `pointer-events: bounding-box` hits the whole bounds.
+    StrokeStyle stroke{.width = 0.0};  ///< Entity-space stroke without its dash pattern. The width
+                                       ///< is zero when the stroke area is not hit-testable.
+    bool testFill = false;             ///< Whether the fill area is hit-testable.
+    bool testStroke = false;           ///< Whether the stroke area is hit-testable.
+    bool boundsOnly = false;  ///< Whether `pointer-events: bounding-box` hits the whole bounds.
 
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.
-    bool contains(const Vector2d& point, const Path* path) const;
+    /// @param strokeTolerance Document-space distance outside the stroke that still hits it.
+    bool contains(const Vector2d& point, const Path* path, double strokeTolerance = 0.0) const;
   };
   /// Owned geometry and internal target identity in front-to-back paint order.
   struct HitRecord {
@@ -161,17 +163,21 @@ public:
    *
    * @param point Point to find the intersecting entity for
    * @param mode Hit eligibility policy.
+   * @param strokeTolerance Document-space distance outside a stroke that still hits it.
    */
-  Entity findIntersecting(const Vector2d& point, HitTestMode mode = HitTestMode::SvgPointerEvents);
+  Entity findIntersecting(const Vector2d& point, HitTestMode mode = HitTestMode::SvgPointerEvents,
+                          double strokeTolerance = 0.0);
 
   /**
    * Find all entities that intersect the given point, ordered front-to-back.
    *
    * @param point Point to find intersecting entities for
    * @param mode Hit eligibility policy.
+   * @param strokeTolerance Document-space distance outside a stroke that still hits it.
    */
   std::vector<Entity> findAllIntersecting(const Vector2d& point,
-                                          HitTestMode mode = HitTestMode::SvgPointerEvents);
+                                          HitTestMode mode = HitTestMode::SvgPointerEvents,
+                                          double strokeTolerance = 0.0);
 
   /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
@@ -288,9 +294,11 @@ private:
    * @param entity Entity to test
    * @param point Point in world coordinates
    * @param mode Hit eligibility policy.
+   * @param strokeTolerance Document-space distance outside the stroke that still hits it.
    * @return true if the entity is hit
    */
-  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode);
+  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
+                     double strokeTolerance);
   /// Prepare metadata and a path borrowed only until the next document mutation.
   bool prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
                           HitTestMode mode = HitTestMode::SvgPointerEvents);

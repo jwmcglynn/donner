@@ -664,11 +664,19 @@ public:
 
   /// Find the topmost geometry element at the given document-space point,
   /// or `std::nullopt` if no element is hit. Coordinates are in the SVG
-  /// canvas space (the same space as the root `<svg>` viewBox).
-  [[nodiscard]] std::optional<svg::SVGGraphicsElement> hitTest(const Vector2d& documentPoint);
+  /// canvas space (the same space as the root `<svg>` viewBox). A stroke is also hit from a few
+  /// screen pixels outside its painted edge, so that thin lines stay selectable.
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param pixelsPerDocUnit Viewport scale that converts the stroke tolerance from screen pixels.
+  [[nodiscard]] std::optional<svg::SVGGraphicsElement> hitTest(const Vector2d& documentPoint,
+                                                               double pixelsPerDocUnit = 1.0);
 
   /// Selectable painted objects at the point, front to back within the active editing scope.
-  [[nodiscard]] std::vector<svg::SVGGraphicsElement> xrayHits(const Vector2d& documentPoint);
+  /// Strokes have the same tolerance as in \ref hitTest.
+  /// @param documentPoint Pointer location in SVG document coordinates.
+  /// @param pixelsPerDocUnit Viewport scale that converts the stroke tolerance from screen pixels.
+  [[nodiscard]] std::vector<svg::SVGGraphicsElement> xrayHits(const Vector2d& documentPoint,
+                                                              double pixelsPerDocUnit = 1.0);
 
   /// Find every geometry element whose painted shape intersects `documentRect`. Used by marquee
   /// selection. Returns elements in document order (root-to-leaf depth-first), so callers that care

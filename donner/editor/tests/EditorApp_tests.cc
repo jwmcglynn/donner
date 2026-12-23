@@ -387,6 +387,30 @@ TEST(EditorAppTest, HitTestReturnsTopElementAtPoint) {
   EXPECT_FALSE(miss.has_value());
 }
 
+// A hairline paints half a pixel to each side, so selecting it needs a tolerance that does not
+// change with the zoom. Filled edges have none.
+TEST(EditorAppTest, HitTestKeepsThinLinesSelectableAtEveryZoom) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="paper" width="200" height="100" fill="white"/>
+      <line id="hairline" x1="10" y1="50" x2="190" y2="50" stroke="black" stroke-width="1"/>
+    </svg>)svg"));
+  const auto idAt = [&](double y, double pixelsPerDocUnit) -> std::string {
+    const auto hit = app.hitTest(Vector2d(100, y), pixelsPerDocUnit);
+    return hit ? std::string(hit->id()) : std::string();
+  };
+
+  EXPECT_THAT(idAt(52.4, 1.0), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(52.6, 1.0), testing::Eq("paper"));
+  EXPECT_THAT(idAt(50.9, 4.0), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(51.1, 4.0), testing::Eq("paper"));
+  EXPECT_THAT(idAt(58.4, 0.25), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(58.6, 0.25), testing::Eq("paper"));
+
+  EXPECT_THAT(idAt(101.0, 1.0), testing::IsEmpty());
+}
+
 TEST(EditorAppTest, EditingHitTestOverUseContentSelectsTheUseElement) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">

@@ -3393,10 +3393,23 @@ void EditorApp::redo() {
   ApplyTimelineSnapshot(*this, document_, *snapshot);
 }
 
-std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& documentPoint) {
+namespace {
+
+/// Distance outside a stroke's painted edge that still selects it, in logical (screen) pixels.
+constexpr double kStrokeHitScreenTolerance = 2.0;
+
+double StrokeHitToleranceDocument(double pixelsPerDocUnit) {
+  return kStrokeHitScreenTolerance / std::max(pixelsPerDocUnit, 0.000001);
+}
+
+}  // namespace
+
+std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& documentPoint,
+                                                          double pixelsPerDocUnit) {
   if (!document_.hasDocument()) {
     return std::nullopt;
   }
+  const double strokeTolerance = StrokeHitToleranceDocument(pixelsPerDocUnit);
 
   // Rebuild the DonnerController whenever the document version advances
   // past the version we built it for. The controller copies the SVGDocument
@@ -3410,8 +3423,9 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
 
   if (focusedUse_) {
     const auto access = document_.document().writeAccess();
-    for (const auto& hit : controller_->hitTestUseContent(
-             documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(), *editingScope_)) {
+    for (const auto& hit :
+         controller_->hitTestUseContent(documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                        *editingScope_, strokeTolerance)) {
       if (isElementInEditingScope(hit)) {
         if (auto graphics = hit.tryCast<svg::SVGGraphicsElement>()) {
           return graphics;
@@ -3422,10 +3436,11 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   }
 
   if (!editingScope_.has_value()) {
-    return controller_->findIntersecting(documentPoint, svg::HitTestMode::EditorSelection);
+    return controller_->findIntersecting(documentPoint, svg::HitTestMode::EditorSelection,
+                                         strokeTolerance);
   }
-  for (const svg::SVGGraphicsElement& hit :
-       controller_->findAllIntersecting(documentPoint, svg::HitTestMode::EditorSelection)) {
+  for (const svg::SVGGraphicsElement& hit : controller_->findAllIntersecting(
+           documentPoint, svg::HitTestMode::EditorSelection, strokeTolerance)) {
     if (isElementInEditingScope(hit)) {
       return hit;
     }
@@ -3433,18 +3448,20 @@ std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& docume
   return std::nullopt;
 }
 
-std::vector<svg::SVGGraphicsElement> EditorApp::xrayHits(const Vector2d& documentPoint) {
+std::vector<svg::SVGGraphicsElement> EditorApp::xrayHits(const Vector2d& documentPoint,
+                                                         double pixelsPerDocUnit) {
   if (!document_.hasDocument()) {
     return {};
   }
   auto& document = document_.document();
   const auto access = document.writeAccess();
   svg::DonnerController controller(document);
-  auto hits =
-      focusedUse_
-          ? controller.findAllInUse(documentPoint, focusedUse_->cast<svg::SVGGraphicsElement>(),
-                                    *editingScope_)
-          : controller.findAllIntersecting(documentPoint, svg::HitTestMode::EditorSelection);
+  const double strokeTolerance = StrokeHitToleranceDocument(pixelsPerDocUnit);
+  auto hits = focusedUse_ ? controller.findAllInUse(documentPoint,
+                                                    focusedUse_->cast<svg::SVGGraphicsElement>(),
+                                                    *editingScope_, strokeTolerance)
+                          : controller.findAllIntersecting(
+                                documentPoint, svg::HitTestMode::EditorSelection, strokeTolerance);
   std::erase_if(hits,
                 [&](const auto& hit) { return !isElementInEditingScope(hit) || IsLocked(hit); });
   return hits;

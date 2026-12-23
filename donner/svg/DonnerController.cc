@@ -219,11 +219,12 @@ std::shared_ptr<const DonnerController::HitTestSnapshot> DonnerController::captu
 DonnerController::DonnerController(SVGDocument document) : document_(std::move(document)) {}
 
 std::optional<SVGGraphicsElement> DonnerController::findIntersecting(const Vector2d& point,
-                                                                     HitTestMode mode) {
+                                                                     HitTestMode mode,
+                                                                     double strokeTolerance) {
   DocumentWriteAccess access = document_.writeAccess();
   Registry& registry = access.registry();
   components::RenderingContext context(registry);
-  const Entity entity = context.findIntersecting(point, mode);
+  const Entity entity = context.findIntersecting(point, mode, strokeTolerance);
   if (entity == entt::null) {
     return std::nullopt;
   }
@@ -231,7 +232,7 @@ std::optional<SVGGraphicsElement> DonnerController::findIntersecting(const Vecto
     return target;
   }
   // Like the captured snapshot, a hit without a graphics target does not occlude the hits below.
-  for (const Entity below : context.findAllIntersecting(point, mode)) {
+  for (const Entity below : context.findAllIntersecting(point, mode, strokeTolerance)) {
     if (std::optional<SVGGraphicsElement> target = HitTarget(registry, below)) {
       return target;
     }
@@ -240,11 +241,12 @@ std::optional<SVGGraphicsElement> DonnerController::findIntersecting(const Vecto
 }
 
 std::vector<SVGGraphicsElement> DonnerController::findAllIntersecting(const Vector2d& point,
-                                                                      HitTestMode mode) {
+                                                                      HitTestMode mode,
+                                                                      double strokeTolerance) {
   DocumentWriteAccess access = document_.writeAccess();
   Registry& registry = access.registry();
   const std::vector<Entity> entities =
-      components::RenderingContext(registry).findAllIntersecting(point, mode);
+      components::RenderingContext(registry).findAllIntersecting(point, mode, strokeTolerance);
   std::vector<SVGGraphicsElement> results;
   results.reserve(entities.size());
   // Several shapes instantiated by one `<use>` report that `<use>` once, at its frontmost hit.
@@ -287,11 +289,12 @@ bool IsWithinScope(const SVGElement& element, const SVGElement& scope) {
 
 std::vector<SVGElement> DonnerController::hitTestUseContent(const Vector2d& point,
                                                             const SVGGraphicsElement& use,
-                                                            const SVGElement& scope) {
+                                                            const SVGElement& scope,
+                                                            double strokeTolerance) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   for (Entity hit : components::RenderingContext(registry).findAllIntersecting(
-           point, HitTestMode::EditorSelection)) {
+           point, HitTestMode::EditorSelection, strokeTolerance)) {
     if (HitTarget(registry, hit) == use) {
       std::vector<SVGElement> path = AttachedInstancePath(registry, hit);
       if (std::ranges::any_of(
@@ -315,11 +318,12 @@ std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
 
 std::vector<SVGGraphicsElement> DonnerController::findAllInUse(const Vector2d& point,
                                                                const SVGGraphicsElement& use,
-                                                               const SVGElement& scope) {
+                                                               const SVGElement& scope,
+                                                               double strokeTolerance) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   auto hits = components::RenderingContext(registry).findAllIntersecting(
-      point, HitTestMode::EditorSelection);
+      point, HitTestMode::EditorSelection, strokeTolerance);
   std::erase_if(hits, [&](Entity hit) { return HitTarget(registry, hit) != use; });
   return ScopedInstanceTargets(registry, hits, scope);
 }

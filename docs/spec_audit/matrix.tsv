@@ -1618,7 +1618,7 @@ interactivity_accessibility	prop:touch-action	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-topmost-target	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-no-target-ignored	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-fill-region	conformant	-	-	yes
-interactivity_accessibility	feat:svg2/interact-hit-stroke-region	divergent	low	M	yes
+interactivity_accessibility	feat:svg2/interact-hit-stroke-region	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-hit-stroke-ignores-stroke-value	divergent	low	S	no
 interactivity_accessibility	feat:svg2/interact-hit-markers	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-text-character-cells	divergent	medium	M	yes

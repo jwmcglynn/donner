@@ -522,7 +522,7 @@ std::optional<MotionHandle> EditorShell::pickMotionHandle(const Vector2d& point)
   auto hit =
       motionHits_ && !app_.editingScope() ? motionHits_->findIntersecting(point) : std::nullopt;
   if (!hit) {
-    hit = app_.hitTest(point);
+    hit = app_.hitTest(point, interactionController_.viewport().pixelsPerDocUnit());
   }
   if (!hit) {
     return std::nullopt;

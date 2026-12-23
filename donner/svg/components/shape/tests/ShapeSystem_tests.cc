@@ -781,6 +781,9 @@ TEST_F(ShapeSystemTest, PathStrokeIntersects) {
   ASSERT_TRUE(element.has_value());
   // Point on the line with a stroke width of 4.
   EXPECT_TRUE(shapeSystem.pathStrokeIntersects(element->entityHandle(), Vector2d(50, 50), 4.0));
+  // The stroke reaches half of its width to each side.
+  EXPECT_TRUE(shapeSystem.pathStrokeIntersects(element->entityHandle(), Vector2d(50, 51.9), 4.0));
+  EXPECT_FALSE(shapeSystem.pathStrokeIntersects(element->entityHandle(), Vector2d(50, 52.1), 4.0));
   // Point far from the line.
   EXPECT_FALSE(shapeSystem.pathStrokeIntersects(element->entityHandle(), Vector2d(50, 90), 4.0));
 }

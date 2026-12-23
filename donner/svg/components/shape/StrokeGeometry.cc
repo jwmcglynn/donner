@@ -192,6 +192,13 @@ Transform2d HostFromEntityTransform(EntityHandle entity) {
   return worldFromEntity * LayoutSystem().getCanvasFromDocumentTransform(*entity.registry());
 }
 
+StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {
+  return StrokeStyle{.width = width,
+                     .cap = ToLineCap(properties.strokeLinecap.get().value()),
+                     .join = ToLineJoin(properties.strokeLinejoin.get().value()),
+                     .miterLimit = properties.strokeMiterlimit.get().value()};
+}
+
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
                             const ComputedPathComponent& computedPath,
                             const Transform2d& worldFromEntity, const Vector2d& point) {
@@ -218,12 +225,9 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
   }
   const Path& centerline = hostCenterline ? *hostCenterline : computedPath.spline;
 
-  const StrokeStyle style{.width = lengths.width,
-                          .cap = ToLineCap(properties.strokeLinecap.get().value()),
-                          .join = ToLineJoin(properties.strokeLinejoin.get().value()),
-                          .miterLimit = properties.strokeMiterlimit.get().value(),
-                          .dashArray = std::move(lengths.dashArray),
-                          .dashOffset = lengths.dashOffset};
+  StrokeStyle style = SolidStrokeStyle(properties, lengths.width);
+  style.dashArray = std::move(lengths.dashArray);
+  style.dashOffset = lengths.dashOffset;
 
   const double extent = Extent(centerline.bounds()) + lengths.width;
   const double tolerance =

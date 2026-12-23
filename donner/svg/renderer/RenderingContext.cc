@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <optional>
@@ -68,6 +69,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
@@ -2830,22 +2832,41 @@ bool RenderingContext::tryRetainedUpdate(ParseWarningSink& warningSink,
   return true;
 }
 
-bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path) const {
+namespace {
+
+/// Whether \p point is in the area of a stroke, or at most \p tolerance outside it.
+bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
+                    double tolerance) {
+  // No cap or join reaches past this distance, so most points need no stroke outline.
+  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + tolerance;
+  if (!(stroke.width > 0.0) || !path.isOnPath(point, reach)) {
+    return false;
+  }
+  const double flattenTolerance = 0.01 * (stroke.width + tolerance);
+  const Path outline = path.strokeToFill(stroke, flattenTolerance);
+  return !outline.empty() && outline.isInside(point, FillRule::NonZero, tolerance);
+}
+
+}  // namespace
+
+bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path,
+                                             double strokeTolerance) const {
   const Vector2d localPoint = entityFromDocumentTransform.transformPosition(point);
   if (textBounds) {
     return textBounds->contains(localPoint);
   }
-  if (!documentBounds.contains(point)) {
+  if (boundsOnly) {
+    return documentBounds.contains(point);
+  }
+  if (path == nullptr || !documentBounds.inflatedBy(strokeTolerance).contains(point)) {
     return false;
   }
-  if (boundsOnly) {
+  if (testFill && path->isInside(localPoint, fillRule)) {
     return true;
   }
-  if (path == nullptr) {
-    return false;
-  }
-  return (testFill && path->isInside(localPoint, fillRule)) ||
-         (testStroke && path->isOnPath(localPoint, strokeWidth));
+  const double localTolerance =
+      strokeTolerance * std::sqrt(std::abs(entityFromDocumentTransform.determinant()));
+  return testStroke && StrokeContains(*path, stroke, localPoint, localTolerance);
 }
 
 namespace {
@@ -2856,10 +2877,11 @@ void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleCom
   geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
   geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
   const EntityHandle handle(registry, entity);
-  geometry.strokeWidth = geometry.testStroke
-                             ? LayoutSystem::resolveStrokeWidth(
-                                   handle, handle, style.properties()->strokeWidth.get().value())
-                             : 0.0;
+  if (geometry.testStroke) {
+    geometry.stroke = SolidStrokeStyle(
+        *style.properties(), LayoutSystem::resolveStrokeWidth(
+                                 handle, handle, style.properties()->strokeWidth.get().value()));
+  }
   geometry.fillRule = style.properties()->fillRule.get().value();
 }
 
@@ -3268,7 +3290,7 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   if (!bounds) {
     return false;
   }
-  geometry.documentBounds = bounds->inflatedBy(geometry.strokeWidth);
+  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
   // A frame bound to a `foreignObject` paints the whole rectangle.
   geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
                         instance->dataHandle(registry_).all_of<RenderTargetComponent>();
@@ -3279,10 +3301,12 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   return true;
 }
 
-bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode) {
+bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
+                                     double strokeTolerance) {
   HitGeometry geometry;
   const Path* path = nullptr;
-  return prepareHitGeometry(entity, geometry, path, mode) && geometry.contains(point, path);
+  return prepareHitGeometry(entity, geometry, path, mode) &&
+         geometry.contains(point, path, strokeTolerance);
 }
 
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
@@ -3314,14 +3338,15 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   return records;
 }
 
-Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode) {
+Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode,
+                                          double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
   // Brute-force reverse scan.
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance)) {
       return *it;
     }
   }
@@ -3329,7 +3354,8 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   return entt::null;
 }
 
-std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point, HitTestMode mode) {
+std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point, HitTestMode mode,
+                                                          double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
@@ -3337,7 +3363,7 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance)) {
       results.push_back(*it);
     }
   }

@@ -1501,6 +1501,64 @@ TEST_F(RenderingContextTest, PointerEventsStrokeHitsHiddenStrokeGeometry) {
   EXPECT_TRUE(ctx.findIntersecting(Vector2d(50, 50)) == entt::null);
 }
 
+TEST_F(RenderingContextTest, StrokeHitAreaEndsAtThePaintedEdge) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <circle id="circle" cx="32" cy="32" r="1" fill="none" stroke="black" stroke-width="40"
+              stroke-linejoin="round"/>
+      <line id="line" x1="70" y1="20" x2="110" y2="20" stroke="black" stroke-width="10"/>
+      <path id="curve" d="M 130 20 Q 160 80 190 20" fill="none" stroke="black" stroke-width="10"/>
+      <line id="scaled" x1="35" y1="40" x2="55" y2="40" stroke="black" stroke-width="5"
+            transform="scale(2)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(51.9, 32)), Eq(entity("#circle")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(53.1, 32)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(57, 32)), Eq(Entity(entt::null)));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(90, 24.9)), Eq(entity("#line")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(90, 25.1)), Eq(Entity(entt::null)));
+
+  // The curve's lowest point is (160, 50).
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(160, 54.8)), Eq(entity("#curve")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(160, 55.2)), Eq(Entity(entt::null)));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(90, 84.9)), Eq(entity("#scaled")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(90, 85.1)), Eq(Entity(entt::null)));
+}
+
+TEST_F(RenderingContextTest, StrokeHitAreaFollowsCapsAndJoins) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <rect id="miter" x="20" y="20" width="60" height="60" fill="none" stroke="black"
+            stroke-width="20"/>
+      <rect id="round" x="120" y="20" width="60" height="60" fill="none" stroke="black"
+            stroke-width="20" stroke-linejoin="round"/>
+      <line id="butt" x1="40" y1="50" x2="60" y2="50" stroke="black" stroke-width="10"/>
+      <line id="square" x1="140" y1="50" x2="160" y2="50" stroke="black" stroke-width="10"
+            stroke-linecap="square"/>
+    </svg>
+  )");
+
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  // The outer corner is painted only by the miter join.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10.5, 10.5)), Eq(entity("#miter")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(110.5, 10.5)), Eq(Entity(entt::null)));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(59, 50)), Eq(entity("#butt")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(61, 50)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(164.5, 54.5)), Eq(entity("#square")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(165.5, 50)), Eq(Entity(entt::null)));
+}
+
 TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

@@ -5979,9 +5979,12 @@ bool EditorShell::bufferedClickCanStartMarquee(bool selectToolActive,
     return false;
   }
   const auto& pendingClick = *interactionController_.pendingClick();
+  const double pixelsPerDocUnit = pendingClick.modifiers.pixelsPerDocUnit;
   return !pendingClick.modifiers.doubleClick &&
-         !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint) &&
-         !selectTool_.clickHitsImmediatelySelectableElement(app_, pendingClick.documentPoint);
+         !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint,
+                                                pixelsPerDocUnit) &&
+         !selectTool_.clickHitsImmediatelySelectableElement(app_, pendingClick.documentPoint,
+                                                            pixelsPerDocUnit);
 }
 
 EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
@@ -8250,7 +8253,7 @@ void EditorShell::refreshXrayCandidates(const Vector2d& point, bool sameScene) {
     xray_ = {};
     return;
   }
-  const auto hits = app_.xrayHits(point);
+  const auto hits = app_.xrayHits(point, interactionController_.viewport().pixelsPerDocUnit());
   if (!sameScene ||
       !std::ranges::equal(hits, xray_.candidates, {}, std::identity{}, &XrayCandidate::element)) {
     xray_.candidates.clear();
@@ -11030,7 +11033,8 @@ bool EditorShell::tryBeginTextEditingFromSelectDoubleClick(const Vector2d& docum
   if (!isSelectionToolActive() || !modifiers.doubleClick || !app_.hasDocument()) {
     return false;
   }
-  const std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint);
+  const std::optional<svg::SVGGraphicsElement> hit =
+      app_.hitTest(documentPoint, modifiers.pixelsPerDocUnit);
   if (!hit.has_value() || IsLocked(*hit) || selectTool_.selectionTarget(app_, *hit) != *hit) {
     return false;
   }
@@ -11259,7 +11263,8 @@ void EditorShell::openRenderPaneContextMenu(const Vector2d& documentPoint) {
   renderContextMenuHitElement_.reset();
 
   if (app_.hasDocument() && !renderCoordinator_.renderWorker().isBusy()) {
-    if (std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint)) {
+    if (std::optional<svg::SVGGraphicsElement> hit =
+            app_.hitTest(documentPoint, interactionController_.viewport().pixelsPerDocUnit())) {
       renderContextMenuHitElement_ = *hit;
     }
   }

@@ -84,6 +84,14 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
 bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& point);
 
 /**
+ * Returns the stroke style of \p properties without its dash pattern.
+ *
+ * @param properties Computed style supplying the cap, the join and the miter limit.
+ * @param width Resolved stroke width, in the space of the path to stroke.
+ */
+StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width);
+
+/**
  * Returns true if \p point is in or on the outline of the stroke of \p path, built from
  * \p dataHandle's computed stroke properties as the renderer builds it.
  *

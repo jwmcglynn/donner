@@ -484,6 +484,7 @@ donner_perf_sensitive_cc_library(
         "//donner/svg/components/animation:components",
         "//donner/svg/components/filter:filter_system",
         "//donner/svg/components/resources:gif_playback",
+        "//donner/svg/components/shape:stroke_geometry_headers",
         "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/components/text:text_invalidation",
         "//donner/svg/core",
