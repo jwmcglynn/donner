@@ -1017,6 +1017,40 @@ TEST(RendererPublicApiTest, ExternalUseCachedFragmentsInheritIndependently) {
       editor::tests::PixelmatchIdentityParams());
 }
 
+// Two uses of one external symbol resolve `var()` sizes, theirs or the symbol's, on their own.
+TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolUseTheirOwnVariables) {
+  struct Case {
+    std::string_view description;
+    std::string_view useSize;
+    std::string_view symbolSize;
+  };
+  constexpr std::string_view kVariableSize = R"svg(width="var(--w)" height="8")svg";
+  for (const Case& testCase :
+       {Case{"variable on the use", kVariableSize, ""}, Case{"on the symbol", "", kVariableSize}}) {
+    SCOPED_TRACE(testCase.description);
+    const std::string useStart = R"svg(<use href="external.svg#tile" )svg";
+    const ExternalUseRenderResult actual = RenderExternalUse(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">)svg" + useStart +
+            std::string(testCase.useSize) + R"svg( style="--w: 2"/>)svg" + useStart +
+            std::string(testCase.useSize) + R"svg( x="8" style="--w: 6"/></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><symbol id="tile" )svg" +
+            std::string(testCase.symbolSize) +
+            R"svg( viewBox="0 0 1 1" preserveAspectRatio="none">
+              <rect width="1" height="1" fill="blue"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+
+    SVGDocument expectedDocument = ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+          <rect width="2" height="8" fill="blue"/><rect x="8" width="6" height="8" fill="blue"/>
+        </svg>)svg");
+    Renderer expectedRenderer;
+    expectedRenderer.draw(expectedDocument);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, NormalizeSnapshot(expectedRenderer.takeSnapshot()),
+        "external_uses_of_one_symbol_own_variables", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseExplicitAndContextPaintOverrideInheritedFill) {
   const ExternalUseRenderResult actual = RenderExternalUse(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
