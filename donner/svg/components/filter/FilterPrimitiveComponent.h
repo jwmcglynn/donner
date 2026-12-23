@@ -48,7 +48,31 @@ inline void OverlayAnimatedPair(double& x, double& y, const std::optional<Vector
 }
 
 /**
- * Return \p base overlaid with the active \p Animated overrides of \p entity, if any.
+ * Return \p authored, or the active override of that field, by reference. Lets a list be checked
+ * against its limit before it is copied.
+ *
+ * @param authored Authored field.
+ * @param animated Active overrides of the element, or null if there are none.
+ * @param field Override of \p authored within \p animated.
+ */
+template <typename Field, typename Animated>
+const Field& PresentedField(const Field& authored, const Animated* animated,
+                            std::optional<Field> Animated::* field) {
+  return animated && animated->*field ? *(animated->*field) : authored;
+}
+
+/// \overload For a field that is itself optional.
+template <typename Value, typename Animated>
+const std::optional<Value>& PresentedField(const std::optional<Value>& authored,
+                                           const Animated* animated,
+                                           std::optional<Value> Animated::* field) {
+  return animated && animated->*field ? animated->*field : authored;
+}
+
+/**
+ * Return \p base overlaid with the active \p Animated overrides of \p entity, if any. Only for
+ * parameters of a fixed size, since it copies them; a component that holds a list is read with
+ * \ref PresentedField.
  *
  * @tparam Animated Component holding the active overrides, with an `applyTo` for \p Base.
  * @param registry Document storage.
@@ -238,13 +262,6 @@ struct FEColorMatrixComponent {
 struct AnimatedFEColorMatrixComponent {
   std::optional<FEColorMatrixComponent::Type> type;  ///< Animated `type` override, if active.
   std::optional<std::vector<double>> values;         ///< Animated `values` override, if active.
-
-  /// Return \p base overlaid with the active overrides.
-  FEColorMatrixComponent applyTo(FEColorMatrixComponent base) const {
-    OverlayAnimatedValue(base.type, type);
-    OverlayAnimatedValue(base.values, values);
-    return base;
-  }
 };
 
 /**
@@ -366,18 +383,6 @@ struct AnimatedFEFuncComponent {
   std::optional<double> amplitude;                 ///< Animated `amplitude` override, if active.
   std::optional<double> exponent;                  ///< Animated `exponent` override, if active.
   std::optional<double> offset;                    ///< Animated `offset` override, if active.
-
-  /// Return \p base overlaid with the active overrides.
-  FEFuncComponent applyTo(FEFuncComponent base) const {
-    OverlayAnimatedValue(base.type, type);
-    OverlayAnimatedValue(base.tableValues, tableValues);
-    OverlayAnimatedValue(base.slope, slope);
-    OverlayAnimatedValue(base.intercept, intercept);
-    OverlayAnimatedValue(base.amplitude, amplitude);
-    OverlayAnimatedValue(base.exponent, exponent);
-    OverlayAnimatedValue(base.offset, offset);
-    return base;
-  }
 };
 
 /**
@@ -427,23 +432,6 @@ struct AnimatedFEConvolveMatrixComponent {
   std::optional<FEConvolveMatrixComponent::EdgeMode>
       edgeMode;                       ///< Animated `edgeMode` override, if active.
   std::optional<bool> preserveAlpha;  ///< Animated `preserveAlpha` override, if active.
-
-  /// Return \p base overlaid with the active overrides.
-  FEConvolveMatrixComponent applyTo(FEConvolveMatrixComponent base) const {
-    if (order) {
-      base.orderX = order->x;
-      base.orderY = order->y;
-      base.orderExceedsLimit = order->exceedsLimit;
-    }
-    OverlayAnimatedValue(base.kernelMatrix, kernelMatrix);
-    OverlayAnimatedValue(base.divisor, divisor);
-    OverlayAnimatedValue(base.bias, bias);
-    OverlayAnimatedValue(base.targetX, targetX);
-    OverlayAnimatedValue(base.targetY, targetY);
-    OverlayAnimatedValue(base.edgeMode, edgeMode);
-    OverlayAnimatedValue(base.preserveAlpha, preserveAlpha);
-    return base;
-  }
 };
 
 /**

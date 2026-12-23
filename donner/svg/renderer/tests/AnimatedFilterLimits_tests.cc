@@ -310,5 +310,125 @@ TEST(AnimatedFilterLimits, MismatchedLengthsSampleDiscretely) {
               testing::Optional(ElementsAreArray(UnitVector(9, 4))));
 }
 
+/// A primitive attribute that holds a list with a limit.
+struct ListCase {
+  const char* name;            //!< Case label.
+  const char* prefix;          //!< Primitive markup up to the list value of `#p`.
+  const char* suffix;          //!< Primitive markup after the list value.
+  const char* attribute;       //!< The list attribute.
+  const char* otherAttribute;  //!< Another attribute of the same element.
+  const char* otherValue;      //!< An animated value of \c otherAttribute.
+  std::size_t limit;           //!< Longest accepted list.
+  bool rejectsFilter;  //!< Whether a list over the limit refuses the filter, not just itself.
+};
+
+void PrintTo(const ListCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+class FilterListLimit : public testing::TestWithParam<ListCase> {
+protected:
+  /// The filter's list at \p time, or nullopt when the filter is refused. The filter authors
+  /// \p list on `#p` and \p attribute is set to \p to for the first second.
+  static std::optional<std::vector<double>> ListAt(double time, const std::string& list,
+                                                   std::string_view attribute = {},
+                                                   const std::string& to = {}) {
+    SVGDocument document = FilterDocument(GetParam().prefix + list + GetParam().suffix,
+                                          attribute.empty() ? std::string()
+                                                            : "<set href='#p' attributeName='" +
+                                                                  std::string(attribute) +
+                                                                  "' to='" + to + "' dur='1s'/>");
+    const PreparedFrame frame = Prepare(document, time);
+    if (const auto* matrix = OnlyPrimitive<filter_primitive::ColorMatrix>(frame)) {
+      return matrix->values;
+    }
+    if (const auto* convolve = OnlyPrimitive<filter_primitive::ConvolveMatrix>(frame)) {
+      return convolve->kernelMatrix;
+    }
+    if (const auto* transfer = OnlyPrimitive<filter_primitive::ComponentTransfer>(frame)) {
+      return transfer->funcR.tableValues;
+    }
+    EXPECT_THAT(frame.filter, IsNull());
+    return std::nullopt;
+  }
+
+  /// What \ref ListAt returns for a list over the limit.
+  static std::optional<std::vector<double>> Rejected() {
+    return GetParam().rejectsFilter ? std::nullopt : std::make_optional(std::vector<double>());
+  }
+};
+
+TEST_P(FilterListLimit, AuthoredListIsAcceptedUpToTheLimit) {
+  const std::size_t limit = GetParam().limit;
+  EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1")),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_EQ(ListAt(0.5, Numbers(limit + 1)), Rejected());
+}
+
+TEST_P(FilterListLimit, AnimatedListReplacesAnAuthoredListOverTheLimit) {
+  const std::size_t limit = GetParam().limit;
+  const std::string over = Numbers(limit + 1);
+  const std::string valid = Numbers(limit, 0, "1");
+  EXPECT_THAT(ListAt(0.5, over, GetParam().attribute, valid),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_EQ(ListAt(2, over, GetParam().attribute, valid), Rejected());
+}
+
+TEST_P(FilterListLimit, AnimationOfAnotherAttributeKeepsTheAuthoredList) {
+  const std::size_t limit = GetParam().limit;
+  EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1"), GetParam().otherAttribute, GetParam().otherValue),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+  EXPECT_EQ(ListAt(0.5, Numbers(limit + 1), GetParam().otherAttribute, GetParam().otherValue),
+            Rejected());
+}
+
+TEST_P(FilterListLimit, AnimatedListOverTheLimitIsRejectedOverAValidAuthoredList) {
+  const std::size_t limit = GetParam().limit;
+  const std::string valid = Numbers(limit, 0, "1");
+  const std::string over = Numbers(limit + 1);
+  EXPECT_EQ(ListAt(0.5, valid, GetParam().attribute, over), Rejected());
+  EXPECT_THAT(ListAt(2, valid, GetParam().attribute, over),
+              testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Lists, FilterListLimit,
+    testing::Values(ListCase{"ColorMatrix", "<feColorMatrix id='p' values='", "'/>", "values",
+                             "type", "saturate", kMaximumFilterColorMatrixValues, false},
+                    ListCase{"TransferTable",
+                             "<feComponentTransfer><feFuncR id='p' type='table' tableValues='",
+                             "'/></feComponentTransfer>", "tableValues", "slope", "2",
+                             kMaximumFilterTableValues, true},
+                    ListCase{"ConvolveKernel", "<feConvolveMatrix id='p' order='64' kernelMatrix='",
+                             "'/>", "kernelMatrix", "bias", "0.5", kMaximumFilterKernelValues,
+                             true}),
+    [](const testing::TestParamInfo<ListCase>& info) { return std::string(info.param.name); });
+
+// A field without an override is the authored one itself, not a copy.
+TEST(AnimatedFilterLimits, PresentedFieldRefersToTheFieldInUse) {
+  FEConvolveMatrixComponent authored;
+  authored.kernelMatrix = {1, 2};
+  authored.divisor = 3;
+  using Animated = AnimatedFEConvolveMatrixComponent;
+  const auto kernel = [&](const Animated* animated) {
+    return &PresentedField(authored.kernelMatrix, animated, &Animated::kernelMatrix);
+  };
+  const auto divisor = [&](const Animated* animated) {
+    return &PresentedField(authored.divisor, animated, &Animated::divisor);
+  };
+  EXPECT_EQ(kernel(nullptr), &authored.kernelMatrix);
+  EXPECT_EQ(divisor(nullptr), &authored.divisor);
+
+  Animated animated;
+  animated.bias = 1;
+  EXPECT_EQ(kernel(&animated), &authored.kernelMatrix);
+  EXPECT_EQ(divisor(&animated), &authored.divisor);
+
+  animated.kernelMatrix = {4};
+  animated.divisor = 5;
+  EXPECT_EQ(kernel(&animated), &*animated.kernelMatrix);
+  EXPECT_EQ(divisor(&animated), &animated.divisor);
+}
+
 }  // namespace
 }  // namespace donner::svg::components
