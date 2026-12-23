@@ -1864,9 +1864,8 @@ TEST_F(RendererRegressionTests, FontVariationSettingsExplicitOverridesRegistered
                                 font-size="40" )svg") +
             std::string(attributes) + R"svg(>Thin</text>)svg",
         {}, Vector2i(200, 80));
-    RegisterFontsFromDirectoryForTesting(
-        document,
-        ResvgResourceRoot() / "fonts" / "case-scoped" / "text" / "font-variation-settings");
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
+                                                       "text" / "font-variation-settings");
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
 
@@ -1890,9 +1889,8 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
                                 font-size="48" style=")svg") +
             std::string(style) + R"svg(">)svg" + std::string(word) + "</text>",
         {}, Vector2i(240, 96));
-    RegisterFontsFromDirectoryForTesting(
-        document,
-        ResvgResourceRoot() / "fonts" / "case-scoped" / "text" / "font-variation-settings");
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
+                                                       "text" / "font-variation-settings");
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
   const auto horizontalInkSpan = [](const RendererBitmap& bitmap) {
