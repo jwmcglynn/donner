@@ -157,6 +157,10 @@ if (element.isa<SVGCircleElement>()) {
 | DOM Type                                   | XML Tag Name            |
 | ------------------------------------------ | ----------------------- |
 | \ref donner::svg::SVGAElement              | \ref xml_a              |
+| \ref donner::svg::SVGAnimateElement        | \ref xml_animate        |
+| \ref donner::svg::SVGAnimateMotionElement  | \ref xml_animateMotion  |
+| \ref donner::svg::SVGAnimateTransformElement | \ref xml_animateTransform |
+| \ref donner::svg::SVGAnimationElement      | (none, base class)      |
 | \ref donner::svg::SVGCircleElement         | \ref xml_circle         |
 | \ref donner::svg::SVGClipPathElement       | \ref xml_clipPath       |
 | \ref donner::svg::SVGDefsElement           | \ref xml_defs           |
@@ -177,12 +181,14 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGMarkerElement         | \ref xml_marker         |
 | \ref donner::svg::SVGMaskElement           | \ref xml_mask           |
 | \ref donner::svg::SVGMetadataElement       | \ref xml_metadata       |
+| \ref donner::svg::SVGMPathElement          | \ref xml_mpath          |
 | \ref donner::svg::SVGPathElement           | \ref xml_path           |
 | \ref donner::svg::SVGPatternElement        | \ref xml_pattern        |
 | \ref donner::svg::SVGPolygonElement        | \ref xml_polygon        |
 | \ref donner::svg::SVGPolylineElement       | \ref xml_polyline       |
 | \ref donner::svg::SVGRadialGradientElement | \ref xml_radialGradient |
 | \ref donner::svg::SVGRectElement           | \ref xml_rect           |
+| \ref donner::svg::SVGSetElement            | \ref xml_set            |
 | \ref donner::svg::SVGStopElement           | \ref xml_stop           |
 | \ref donner::svg::SVGStyleElement          | \ref xml_style          |
 | \ref donner::svg::SVGSVGElement            | \ref xml_svg            |
@@ -223,6 +229,23 @@ removed subtrees after public handles and in-progress renders no longer need the
 To create an element, use the element-specific `Create` method:
 
 \snippet svg_tree_interaction.cc add_circle
+
+To create an element from a tag name that is known only at run time, use
+\ref donner::svg::SVGElement::CreateElement "SVGElement::CreateElement()". It returns the same
+element type as the parser, or an \ref donner::svg::SVGUnknownElement "SVGUnknownElement" for
+other names.
+
+#### Changing classes
+
+To change individual names in the `class` attribute, use:
+
+- \ref donner::svg::SVGElement::addClass "SVGElement::addClass()"
+- \ref donner::svg::SVGElement::removeClass "SVGElement::removeClass()"
+- \ref donner::svg::SVGElement::toggleClass "SVGElement::toggleClass()"
+
+\ref donner::svg::SVGElement::classList "SVGElement::classList()" returns the names, and
+\ref donner::svg::SVGElement::hasClass "SVGElement::hasClass()" looks for one. Styles and
+selectors see each change.
 
 #### Coordinate systems
 

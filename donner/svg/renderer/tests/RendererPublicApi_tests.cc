@@ -41,6 +41,7 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
@@ -1017,6 +1018,40 @@ TEST(RendererPublicApiTest, ExternalUseCachedFragmentsInheritIndependently) {
       editor::tests::PixelmatchIdentityParams());
 }
 
+// Two uses of one external symbol resolve `var()` sizes, theirs or the symbol's, on their own.
+TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolUseTheirOwnVariables) {
+  struct Case {
+    std::string_view description;
+    std::string_view useSize;
+    std::string_view symbolSize;
+  };
+  constexpr std::string_view kVariableSize = R"svg(width="var(--w)" height="8")svg";
+  for (const Case& testCase :
+       {Case{"variable on the use", kVariableSize, ""}, Case{"on the symbol", "", kVariableSize}}) {
+    SCOPED_TRACE(testCase.description);
+    const std::string useStart = R"svg(<use href="external.svg#tile" )svg";
+    const ExternalUseRenderResult actual = RenderExternalUse(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">)svg" + useStart +
+            std::string(testCase.useSize) + R"svg( style="--w: 2"/>)svg" + useStart +
+            std::string(testCase.useSize) + R"svg( x="8" style="--w: 6"/></svg>)svg",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><symbol id="tile" )svg" +
+            std::string(testCase.symbolSize) +
+            R"svg( viewBox="0 0 1 1" preserveAspectRatio="none">
+              <rect width="1" height="1" fill="blue"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+
+    SVGDocument expectedDocument = ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+          <rect width="2" height="8" fill="blue"/><rect x="8" width="6" height="8" fill="blue"/>
+        </svg>)svg");
+    Renderer expectedRenderer;
+    expectedRenderer.draw(expectedDocument);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, NormalizeSnapshot(expectedRenderer.takeSnapshot()),
+        "external_uses_of_one_symbol_own_variables", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseExplicitAndContextPaintOverrideInheritedFill) {
   const ExternalUseRenderResult actual = RenderExternalUse(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
@@ -1085,6 +1120,50 @@ RendererBitmap RenderPublicDocument(SVGDocument& document) {
 RendererBitmap RenderInlineDocument(std::string_view svgSource) {
   SVGDocument document = ParseDocument(svgSource);
   return RenderPublicDocument(document);
+}
+
+// Entity ids are only unique within a document. The size of an external instance must not come from
+// the element that has the same id in the referencing document.
+TEST(RendererPublicApiTest, ExternalUseVariableSizeIgnoresHostInstanceWithSameEntityId) {
+  constexpr int kHostRects = 100;
+  const auto rects = [](int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+      result += "<rect/>";
+    }
+    return result;
+  };
+  const std::string host =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><defs><g id="g">)svg" +
+      rects(kHostRects) + R"svg(</g></defs><use href="#g"/>)svg" +
+      R"svg(<use href="external.svg#tile" width="var(--w)" height="8" style="--w: 2"/></svg>)svg";
+  const RendererBitmap expected = RenderInlineDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <rect width="2" height="8" fill="blue"/></svg>)svg");
+
+  // The instance of `g` has over 100 consecutive ids. Moving the external symbol by 50 ids at a
+  // time cannot step over them.
+  int collisions = 0;
+  for (int padding = 0; padding <= 400; padding += kHostRects / 2) {
+    SCOPED_TRACE(padding);
+    auto fixture = MakeExternalUseFixture(
+        host, R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)svg" +
+                  rects(padding) +
+                  R"svg(<symbol id="tile" viewBox="0 0 1 1" preserveAspectRatio="none">)svg" +
+                  R"svg(<rect width="1" height="1" fill="blue"/></symbol></svg>)svg");
+    const RendererBitmap actual = RenderPublicDocument(fixture.document);
+    ASSERT_THAT(static_cast<bool>(*fixture.child), testing::IsTrue());
+    SVGDocument child = SVGDocument::CreateFromHandle(*fixture.child);
+    const Entity symbol = child.querySelector("#tile")->entityHandle().entity();
+    const Registry& hostRegistry = fixture.document.registry();
+    if (hostRegistry.valid(symbol) &&
+        hostRegistry.all_of<components::ShadowEntityComponent>(symbol)) {
+      ++collisions;
+    }
+    editor::tests::CompareBitmapToBitmap(actual, expected, "external_use_entity_id_collision",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(collisions, testing::Gt(0)) << "no symbol shared its id with a host instance";
 }
 
 TEST(RendererPublicApiTest, ExternalUseHostGradientOwnsSameIdAndConsumerBoundingBox) {
@@ -1596,6 +1675,20 @@ INSTANTIATE_TEST_SUITE_P(
                               "x='4' y='4'",
                               {5, 5},
                               OpaqueBlue()},
+        ExternalUseTargetCase{"NestedSvgWithVariableSizeFromUse",
+                              "<defs><svg id='t' width='var(--w)' height='var(--w)' "
+                              "viewBox='0 0 2 2'><rect width='2' height='2' fill='blue'/>"
+                              "<rect x='1' y='1' width='1' height='1' fill='lime'/></svg></defs>",
+                              "x='4' y='4' style='--w: 4'",
+                              {7, 7},
+                              test::RgbaEq(0, 255, 0, 255)},
+        ExternalUseTargetCase{"SymbolWithVariableUseSize",
+                              "<symbol id='t' viewBox='0 0 2 2'>"
+                              "<rect width='2' height='2' fill='blue'/>"
+                              "<rect x='1' y='1' width='1' height='1' fill='lime'/></symbol>",
+                              "x='4' y='4' width='var(--w)' height='var(--w)' style='--w: 4'",
+                              {7, 7},
+                              test::RgbaEq(0, 255, 0, 255)},
         ExternalUseTargetCase{"HiddenAncestorOfVisibleDescendant",
                               "<defs><g id='t'><g visibility='hidden'>"
                               "<rect width='4' height='4' fill='red'/>"

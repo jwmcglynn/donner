@@ -182,7 +182,10 @@ the current document time plus any offset in the trigger, such as `click+1s`, an
 
 `SVGDocument::dispatchAnimationEvent()` delivers other named events, and
 `SVGDocument::beginAnimation()` and `SVGDocument::endAnimation()` schedule an animation element's
-begin or end at an offset from the current time. Donner has no "animation finished" callback: the
+begin or end at an offset from the current time. The same controls are on the element itself:
+`SVGAnimationElement::beginElement()` and `SVGAnimationElement::endElement()`, next to
+`SVGAnimationElement::getStartTime()` for the current interval's begin time and
+`SVGAnimationElement::getSimpleDuration()`. Donner has no "animation finished" callback: the
 host chooses how long to play, and `SVGDocument::animationEvents()` lists the begin, repeat and end
 boundaries in a time interval so the host can react to them without sampling every frame:
 

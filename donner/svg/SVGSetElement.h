@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGAnimationElement.h"
 
 namespace donner::svg {
 
@@ -61,12 +61,12 @@ namespace donner::svg {
  * </rect>
  * ```
  */
-class SVGSetElement : public SVGElement {
+class SVGSetElement : public SVGAnimationElement {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGSetElement wrapper from an entity.
-  explicit SVGSetElement(EntityHandle handle) : SVGElement(handle) {}
+  explicit SVGSetElement(EntityHandle handle) : SVGAnimationElement(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.
