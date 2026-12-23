@@ -2014,7 +2014,7 @@ TEST(AttributeParserTest, TextAnchorAndPathAttributes) {
                                                testing::HasSubstr("Invalid lengthAdjust value"))));
   EXPECT_THAT(warningSink.warnings(),
               testing::Contains(
-                  testing::Field(&ParseDiagnostic::reason, testing::HasSubstr("Invalid angle"))));
+                  testing::Field(&ParseDiagnostic::reason, testing::HasSubstr("Invalid rotate"))));
 }
 
 TEST(AttributeParserTest, TextPathInlinePathAttribute) {
@@ -2300,7 +2300,7 @@ TEST(AttributeParserTest, AnimateTransformSkewYHrefAndSetAttributes) {
 
 // --- Text positioning list errors ---
 
-TEST(AttributeParserTest, RotateListTrailingCommaWarnsAndKeepsParsedValues) {
+TEST(AttributeParserTest, InvalidPositioningListsWarnAndAreEmpty) {
   ParseWarningSink warningSink;
   auto maybeDocument = SVGParser::ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
@@ -2321,25 +2321,24 @@ TEST(AttributeParserTest, RotateListTrailingCommaWarnsAndKeepsParsedValues) {
   ASSERT_TRUE(maybeDocument.hasResult());
   auto document = std::move(maybeDocument).result();
 
-  // Values before the trailing comma are kept; the list error is reported as a warning.
-  EXPECT_THAT(QueryElement<SVGTextElement>(document, "#text").rotateList(),
-              testing::ElementsAre(DoubleNear(45.0, 1e-12)));
+  // One error makes the whole list invalid; it is reported as a warning.
+  EXPECT_THAT(QueryElement<SVGTextElement>(document, "#text").rotateList(), testing::IsEmpty());
 
   auto link = QueryElement<SVGAElement>(document, "#link");
-  EXPECT_THAT(link.rotateList(), testing::ElementsAre(DoubleNear(45.0, 1e-12)));
-  // Invalid lengthAdjust on <a> keeps the default; invalid list tokens are skipped.
+  EXPECT_THAT(link.rotateList(), testing::IsEmpty());
+  // Invalid lengthAdjust on <a> keeps the default.
   EXPECT_EQ(link.lengthAdjust(), LengthAdjust::Spacing);
-  EXPECT_THAT(link.xList(), testing::ElementsAre(Lengthd(1)));
-  EXPECT_THAT(link.yList(), testing::ElementsAre(Lengthd(2)));
-  EXPECT_THAT(link.dxList(), testing::ElementsAre(Lengthd(3)));
-  EXPECT_THAT(link.dyList(), testing::ElementsAre(Lengthd(4)));
+  EXPECT_THAT(link.xList(), testing::IsEmpty());
+  EXPECT_THAT(link.yList(), testing::IsEmpty());
+  EXPECT_THAT(link.dxList(), testing::IsEmpty());
+  EXPECT_THAT(link.dyList(), testing::IsEmpty());
 
   auto span = QueryElement<SVGTSpanElement>(document, "#span");
-  EXPECT_THAT(span.rotateList(), testing::ElementsAre(DoubleNear(45.0, 1e-12)));
+  EXPECT_THAT(span.rotateList(), testing::IsEmpty());
   EXPECT_EQ(span.lengthAdjust(), LengthAdjust::Spacing);
 
   EXPECT_THAT(QueryElement<SVGTextPathElement>(document, "#path-text").rotateList(),
-              testing::ElementsAre(DoubleNear(45.0, 1e-12)));
+              testing::IsEmpty());
 
   EXPECT_THAT(warningSink.warnings(),
               testing::Contains(testing::Field(&ParseDiagnostic::reason,

@@ -147,6 +147,46 @@ std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::stri
   return maybeLengthResult.result().length;
 }
 
+/// Parses the `x`, `y`, `dx` and `dy` lists of text elements. One invalid entry makes the whole
+/// attribute invalid, which gives the empty list.
+SmallVector<Lengthd, 1> ParseLengthListAttribute(SVGParserContext& context,
+                                                 std::string_view value) {
+  SmallVector<Lengthd, 1> list;
+  bool valid = true;
+  if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
+        if (auto length = ParseLengthAttribute(context, token)) {
+          list.push_back(*length);
+        } else {
+          valid = false;
+        }
+      })) {
+    context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
+    valid = false;
+  }
+  return valid ? std::move(list) : SmallVector<Lengthd, 1>();
+}
+
+/// Parses the `rotate` list of text elements, numbers in degrees. One invalid entry makes the whole
+/// attribute invalid, which gives the empty list.
+SmallVector<double, 1> ParseRotateListAttribute(SVGParserContext& context, std::string_view value) {
+  SmallVector<double, 1> list;
+  bool valid = true;
+  if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
+        if (auto number = ParseNumberNoSuffix(token)) {
+          list.push_back(*number);
+        } else {
+          ParseDiagnostic err;
+          err.reason = "Invalid rotate value '" + std::string(token) + "'";
+          context.addSubparserWarning(std::move(err), context.parserOriginFrom(token));
+          valid = false;
+        }
+      })) {
+    context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
+    valid = false;
+  }
+  return valid ? std::move(list) : SmallVector<double, 1>();
+}
+
 /**
  * Parses a `<symbol>` `refX`/`refY` attribute, which per SVG2 accepts a `<length>` or one of the
  * axis keywords. Keywords map to a percentage `Lengthd` resolved against the symbol's viewBox at
@@ -2053,55 +2093,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextElement>(SVGParserContext& 
       element.setLengthAdjust(LengthAdjust::Default);
     }
   } else if (name == XMLQualifiedNameRef("x")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(length.value());
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setXList(std::move(list));
+    element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(length.value());
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setYList(std::move(list));
+    element.setYList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dx")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDxList(std::move(list));
+    element.setDxList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dy")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDyList(std::move(list));
+    element.setDyList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("rotate")) {
-    SmallVector<double, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto angleRad = ParseAngleAttribute(context, token)) {
-            list.push_back(*angleRad * MathConstants<double>::kRadToDeg);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setRotateList(std::move(list));
+    element.setRotateList(ParseRotateListAttribute(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -2131,55 +2131,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGAElement>(SVGParserContext& con
       element.setHref(RcString(value));
     }
   } else if (name == XMLQualifiedNameRef("x")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setXList(std::move(list));
+    element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setYList(std::move(list));
+    element.setYList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dx")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDxList(std::move(list));
+    element.setDxList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dy")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDyList(std::move(list));
+    element.setDyList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("rotate")) {
-    SmallVector<double, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto angleRad = ParseAngleAttribute(context, token)) {
-            list.push_back(*angleRad * MathConstants<double>::kRadToDeg);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setRotateList(std::move(list));
+    element.setRotateList(ParseRotateListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("textLength")) {
     element.setTextLength(ParseLengthAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("lengthAdjust")) {
@@ -2212,55 +2172,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTSpanElement>(SVGParserContext&
                                                                const XMLQualifiedNameRef& name,
                                                                std::string_view value) {
   if (name == XMLQualifiedNameRef("x")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setXList(std::move(list));
+    element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setYList(std::move(list));
+    element.setYList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dx")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDxList(std::move(list));
+    element.setDxList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dy")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDyList(std::move(list));
+    element.setDyList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("rotate")) {
-    SmallVector<double, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto angleRad = ParseAngleAttribute(context, token)) {
-            list.push_back(*angleRad * MathConstants<double>::kRadToDeg);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setRotateList(std::move(list));
+    element.setRotateList(ParseRotateListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("textLength")) {
     element.setTextLength(ParseLengthAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("lengthAdjust")) {
@@ -2328,55 +2248,15 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
         components::TextPathComponent::SpacingFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("x")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setXList(std::move(list));
+    element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setYList(std::move(list));
+    element.setYList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dx")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDxList(std::move(list));
+    element.setDxList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("dy")) {
-    SmallVector<Lengthd, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto length = ParseLengthAttribute(context, token)) {
-            list.push_back(*length);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setDyList(std::move(list));
+    element.setDyList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("rotate")) {
-    SmallVector<double, 1> list;
-    if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-          if (auto angleRad = ParseAngleAttribute(context, token)) {
-            list.push_back(*angleRad * MathConstants<double>::kRadToDeg);
-          }
-        })) {
-      context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    }
-    element.setRotateList(std::move(list));
+    element.setRotateList(ParseRotateListAttribute(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }

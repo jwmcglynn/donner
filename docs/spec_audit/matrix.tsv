@@ -372,25 +372,25 @@ shapes_paths	feat:svg2/bbox-display-none-excluded	conformant	-	-	yes
 text_layout	el:text	conformant	-	-	yes
 text_layout	el:tspan	conformant	-	-	yes
 text_layout	el:textPath	partial	low	S	yes
-text_layout	attr:dx@text	partial	low	S	yes
-text_layout	attr:dx@tspan	partial	low	S	yes
-text_layout	attr:dy@text	partial	low	S	yes
-text_layout	attr:dy@tspan	partial	low	S	yes
+text_layout	attr:dx@text	conformant	-	-	yes
+text_layout	attr:dx@tspan	conformant	-	-	yes
+text_layout	attr:dy@text	conformant	-	-	yes
+text_layout	attr:dy@tspan	conformant	-	-	yes
 text_layout	attr:href@textPath	conformant	-	-	yes
 text_layout	attr:lengthAdjust@text, textPath, tspan	conformant	-	-	yes
 text_layout	attr:method@textPath	conformant	-	-	yes
 text_layout	attr:path@textPath	conformant	-	-	yes
-text_layout	attr:rotate@text	partial	low	S	yes
-text_layout	attr:rotate@tspan	partial	low	S	yes
+text_layout	attr:rotate@text	conformant	-	-	yes
+text_layout	attr:rotate@tspan	conformant	-	-	yes
 text_layout	attr:side@textPath	conformant	-	-	yes
 text_layout	attr:spacing@textPath	conformant	-	-	yes
 text_layout	attr:startOffset@textPath	partial	low	S	yes
 text_layout	attr:textLength@text	conformant	-	-	yes
 text_layout	attr:textLength@textPath, tspan	conformant	-	-	yes
-text_layout	attr:x@text	partial	low	S	yes
-text_layout	attr:x@tspan	partial	low	S	yes
-text_layout	attr:y@text	partial	low	S	yes
-text_layout	attr:y@tspan	partial	low	S	yes
+text_layout	attr:x@text	conformant	-	-	yes
+text_layout	attr:x@tspan	conformant	-	-	yes
+text_layout	attr:y@text	conformant	-	-	yes
+text_layout	attr:y@tspan	conformant	-	-	yes
 text_layout	val:lengthAdjust/spacing	conformant	-	-	yes
 text_layout	val:lengthAdjust/spacingAndGlyphs	conformant	-	-	yes
 text_layout	val:method/align	conformant	-	-	yes

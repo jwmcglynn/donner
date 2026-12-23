@@ -139,6 +139,36 @@ TEST(SVGTextElementTests, SetAttributeRejectsInvalidPositioningLists) {
   EXPECT_THAT(text->rotateList(), testing::IsEmpty());
 }
 
+/// @test One invalid entry makes the whole attribute invalid, in parsed markup and after an edit.
+TEST(SVGTextElementTests, InvalidEntryInvalidatesPositioningList) {
+  for (const std::string_view element : {"text", "tspan", "a", "textPath"}) {
+    SCOPED_TRACE(element);
+    const std::string open = "<text><" + std::string(element) + " id=\"target\"";
+    const std::string close = ">ABC</" + std::string(element) + "></text>";
+    SVGDocument document = instantiateSubtree(
+        open + R"( x="1 bogus 9" y="1,2 bogus" dx="bogus 3" dy="4 bogus" rotate="10deg 20")" +
+            close,
+        kExperimentalOptions);
+    SVGDocument edited = instantiateSubtree(
+        open + R"( x="1" y="2" dx="3" dy="4" rotate="5")" + close, kExperimentalOptions);
+    SVGElement target = edited.querySelector("#target").value();
+    target.setAttribute("x", "1 bogus 9");
+    target.setAttribute("y", "1,2 bogus");
+    target.setAttribute("dx", "bogus 3");
+    target.setAttribute("dy", "4 bogus");
+    target.setAttribute("rotate", "10deg 20");
+
+    for (const SVGElement& result : {document.querySelector("#target").value(), target}) {
+      const auto& positioning = result.entityHandle().get<components::TextPositioningComponent>();
+      EXPECT_THAT(positioning.x, testing::IsEmpty());
+      EXPECT_THAT(positioning.y, testing::IsEmpty());
+      EXPECT_THAT(positioning.dx, testing::IsEmpty());
+      EXPECT_THAT(positioning.dy, testing::IsEmpty());
+      EXPECT_THAT(positioning.rotateDegrees, testing::IsEmpty());
+    }
+  }
+}
+
 TEST(SVGTextElementTests, TextLengthAndAdjust) {
   auto text = instantiateSubtreeElementAs<SVGTextElement>(
       R"(<text textLength="100" lengthAdjust="spacingAndGlyphs" />)", kExperimentalOptions);
