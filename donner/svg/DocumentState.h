@@ -150,9 +150,9 @@ public:
   /// Atomically convert the calling thread's write lock to a read lock.
   void downgradeWriteToRead() DONNER_RELEASE()
       DONNER_ACQUIRE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
-    [[maybe_unused]] const std::uint32_t previous =
-        activeReaders_.fetch_add(1, std::memory_order_acq_rel);
-    assert(previous == 0 && "DocumentAccessLock write downgrade with active readers");
+    // The count can already be above zero: a reader counts itself before it sees the writer and
+    // backs off.
+    activeReaders_.fetch_add(1, std::memory_order_acq_rel);
     writerPendingOrActive_.store(false, std::memory_order_release);
     notifyWaiters();
     writerMutex_.unlock();

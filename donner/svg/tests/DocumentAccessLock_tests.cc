@@ -95,5 +95,29 @@ TEST(DocumentAccessLockTests, TryingReaderAndWriterExcludeEachOther) {
   EXPECT_THAT(writerOverlaps, testing::Eq(0));
 }
 
+/// @test A writer can turn its lock into a read lock while a reader is trying to enter.
+TEST(DocumentAccessLockTests, DowngradeWhileReaderEnters) {
+  DocumentAccessLock lock;
+  Occupancy occupancy;
+  int readerOverlaps = 0;
+  int writerOverlaps = 0;
+
+  OnTwoThreads(
+      [&] {
+        lock.lockRead();
+        readerOverlaps += Overlaps(occupancy.reader, occupancy.writer) ? 1 : 0;
+        lock.unlockRead();
+      },
+      [&] {
+        lock.lockWrite();
+        writerOverlaps += Overlaps(occupancy.writer, occupancy.reader) ? 1 : 0;
+        lock.downgradeWriteToRead();
+        lock.unlockRead();
+      });
+
+  EXPECT_THAT(readerOverlaps, testing::Eq(0));
+  EXPECT_THAT(writerOverlaps, testing::Eq(0));
+}
+
 }  // namespace
 }  // namespace donner::svg
