@@ -500,6 +500,77 @@ TEST(RenderWorkerInlineTests, ReferencedAnimatedImageAddsNoPreparation) {
   }
 }
 
+/// A looping GIF of twelve 0.1 s frames, each a different color in the first pixel of a 2048x2048
+/// canvas. The canvas is large enough that one draw cannot decode all frames. A comment pads the
+/// file, because the loader limits decoded bytes per encoded byte.
+std::vector<std::uint8_t> SlowGif() {
+  constexpr int kFrameCount = 12;
+  std::vector<std::uint8_t> bytes = {'G', 'I', 'F', '8', '9', 'a', 0, 8, 0, 8, 0x83, 0, 0};
+  for (int i = 0; i < 16; ++i) {
+    const auto shade = static_cast<std::uint8_t>(i * 16);
+    bytes.insert(bytes.end(), {shade, static_cast<std::uint8_t>(255 - shade), 128});
+  }
+  bytes.insert(bytes.end(), {0x21, 0xFF, 11, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
+                             3, 1, 0, 0, 0, 0x21, 0xFE});
+  for (int block = 0; block < 200; ++block) {
+    bytes.insert(bytes.end(), 256, 0xFF);  // A 255-byte sub-block after its size byte.
+  }
+  bytes.push_back(0);
+  for (int i = 0; i < kFrameCount; ++i) {
+    // The 5-bit codes for clear, the color index and end.
+    const int codes = 16 | (i << 5) | (17 << 10);
+    bytes.insert(bytes.end(), {0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 4, 2,
+                               static_cast<std::uint8_t>(codes & 0xFF),
+                               static_cast<std::uint8_t>(codes >> 8), 0});
+  }
+  bytes.push_back(0x3B);
+  return bytes;
+}
+
+/// The color of the output pixel at \p x, \p y.
+std::vector<int> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
+  const std::size_t offset =
+      static_cast<std::size_t>(y) * bitmap.rowBytes + static_cast<std::size_t>(x) * 4u;
+  if (bitmap.pixels.size() < offset + 4u) {
+    ADD_FAILURE() << "no pixel at " << x << ", " << y;
+    return {};
+  }
+  return {bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(offset),
+          bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(offset + 4u)};
+}
+
+/// While a GIF is behind its time, a `<use>` copy in another layer shows the same frame as the
+/// image, including in the render after an edit to the root.
+TEST(RenderWorkerInlineTests, UseCopyOfALateGifShowsTheFrameOfTheImage) {
+  WorkerPlayback playback(
+      "viewBox=\"0 0 40 40\"",
+      "<set attributeName=\"viewBox\" to=\"0 0 20 20\" begin=\"100s\"/>"
+      "<image id=\"gif\" width=\"20480\" height=\"20480\" href=\"data:image/gif;base64," +
+          EncodeBase64Data(SlowGif()) +
+          "\"/><rect id=\"between\" y=\"30\" width=\"10\" height=\"10\" fill=\"blue\"/>"
+          "<use href=\"#gif\" x=\"20\"/>");
+  const auto between = playback.document().querySelector("#between");
+  ASSERT_THAT(between, Optional(testing::_));
+  const RenderRequest::DragPreview selected{
+      .entity = between->unsafeEntityHandle().entity(),
+      .interactionKind = svg::compositor::InteractionHint::Selection,
+  };
+  const auto renderedImage = [&](std::string_view label) {
+    SCOPED_TRACE(label);
+    const RenderResult result = playback.render(WorkerPlayback::DocumentUnits(), selected);
+    const std::vector<int> image = PixelAt(result.bitmap, 2, 2);
+    EXPECT_THAT(PixelAt(result.bitmap, 22, 2), Eq(image));
+    return image;
+  };
+  renderedImage("first");
+  renderedImage("settled");
+  playback.document().setTime(1.15);
+  const std::vector<int> late = renderedImage("late");
+  playback.document().svgElement().setAttribute("overflow", "visible");
+  EXPECT_THAT(renderedImage("edited"), testing::Ne(late)) << "the GIF was not behind its time";
+  renderedImage("after");
+}
+
 TEST(RenderWorkerInlineTests, HoldFramesBehindKeepsUnpolledResultStaged) {
   svg::SVGDocument document = ParseTestDocument();
   svg::Renderer renderer({.threading = svg::RendererThreading::Serial});

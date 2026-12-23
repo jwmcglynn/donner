@@ -495,6 +495,43 @@ TEST(GifInvalidationTest, PreparationAheadOfDrawMarksHostsOnce) {
   EXPECT_THAT(preparations() - before, Eq(1u));
 }
 
+/// A preparation whose draw is cancelled does not keep a later GIF frame on screen when the time
+/// returns to the prepared one, whether by a seek or by a restart.
+TEST(GifInvalidationTest, ReturningToAPreparedTimeShowsItsFrame) {
+  const std::string image =
+      "<image width=\"8\" height=\"8\" href=\"" +
+      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 0) + "\"/>";
+  const RendererBitmap expectedRed = RenderSolidRect(8, 8, "#ff0000");
+  for (const bool animated : {false, true}) {
+    for (const bool restart : {false, true}) {
+      const std::string label = std::string(animated ? "animated" : "static") +
+                                (restart ? "_document_restart" : "_document_seek");
+      SCOPED_TRACE(label);
+      SVGDocument document = ParseOrDie(
+          "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><g id=\"extra\"/>" +
+          std::string(animated ? "<set attributeName=\"viewBox\" to=\"0 0 4 4\" begin=\"9s\"/>" : "") +
+          image + "</svg>");
+      Renderer renderer;
+      renderer.draw(document);
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      ASSERT_TRUE(RendererUtils::prepareDocumentAheadOfDrawInterruptibly(document, warnings, {}));
+
+      document.setTime(0.15);
+      document.querySelector("#extra")->remove();
+      std::ignore = DonnerController(document).findIntersecting(Vector2d(4, 4));
+
+      if (restart) {
+        document.restartAnimations();
+      } else {
+        document.setTime(0.0);
+      }
+      renderer.draw(document);
+      CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_returned_" + label,
+                            PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST(GifInvalidationTest, NextAnimationFrameTimeDoesNotDrainBudgetOnInlineSvgImage) {
   // Pad an inline SVG sub-document to ~256 KiB; polling nextAnimationFrameTime() 100 times would
   // drain > 25 MiB (past the 16 MiB default budget) if skipped SvgImageContent charged bytes.
