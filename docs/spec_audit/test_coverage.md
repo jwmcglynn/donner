@@ -65,11 +65,9 @@ in the other ledgers in this directory.
   `ResvgUbMarkerOracle_tests.cc` loads or reconstructs those scenes and asserts the specified result
   for id and FuncIRI rules, automatic SVG image sizing, `fr` errors, space-separated `rgb()`,
   baseline alignment and filter paint inputs.
-- Reference conflicts with the CR: `painting/stroke-linejoin/miter-clip.svg` encodes the
-  `miter-clip` join that the CR does not list, and Donner passes it by implementing `miter-clip`
-  (RC1); the two `non-presentational-attribute.svg` cases encode SVG 1.1 (geometry in `style`
-  ignored, RC2). RC6 (backgrounds) keeps an open question. The other conflicts are settled with
-  goldens or oracle tests.
+- Reference conflicts with the CR: the two `non-presentational-attribute.svg` cases encode SVG 1.1
+  (geometry in `style` ignored, RC2). RC6 (backgrounds) keeps an open question. The other conflicts
+  are settled with goldens or oracle tests.
 - The Donner extension corpus is still a seed (24 pairs) concentrated on geometry `auto`/CSS
   lengths and a few painting defaults; its READMEs and most SVG `<desc>` links cite the svgwg.org
   Editor's Draft, not the CR anchors. New cases should cite CR anchors.
@@ -214,7 +212,7 @@ paths are relative to the checkout.
 | TC94  | `orient="auto-start-reverse"`                                                                                          | CR/painting.html#OrientAttribute                                               | 1: painting/marker/orient=auto-start-reverse.svg                                                                                                                                                                    | default                                                                                                                                                                                      | `donner/svg/renderer/testdata/marker.svg` golden                                                                                                                                                               | covered                                                      |
 | TC95  | `orient` angle with units and bare number                                                                              | CR/painting.html#OrientAttribute                                               | 6: painting/marker/orient=0.25turn.svg, orient=1.5rad.svg, orient=40grad.svg                                                                                                                                        | default                                                                                                                                                                                      | none needed                                                                                                                                                                                                    | covered                                                      |
 | TC96  | Marker `refX`/`refY` keywords (`left/center/right`, `top/center/bottom`)                                               | CR/painting.html#MarkerElementRefXAttribute                                    | none                                                                                                                                                                                                                | n-a                                                                                                                                                                                          | rendered: `SVGMarkerElementRenderingTests.RefKeywordResolvesAgainstMarkerViewBox`; parsed: `AttributeParserTest.MarkerRefKeywords`                                                                             | needs-new-suite-case                                         |
-| TC97  | `stroke-linejoin` values limited to `miter`, `round`, `bevel` (`miter-clip`, `arcs` removed)                           | CR/painting.html#LineJoin                                                      | 2: painting/stroke-linejoin/miter-clip.svg, painting/stroke-linejoin/arcs.svg (both encode the removed values, see RC1)                                                                                             | miter-clip default (passes because Donner draws `miter-clip`); arcs render-only (UB)                                                                                                         | `miter-clip` is asserted by `RendererRegressionTests.MiterClipMatchesClippedJoinPolygon`, `PropertyRegistry.AdditionalKeywordProperties`; `arcs` is rejected in `.ReferenceContractInvalidArcsJoinIsIgnored`   | removed-from-CR (reference conflict RC1)                     |
+| TC97  | `stroke-linejoin` values limited to `miter`, `round`, `bevel` (`miter-clip`, `arcs` removed)                           | CR/painting.html#LineJoin                                                      | 2: painting/stroke-linejoin/miter-clip.svg, painting/stroke-linejoin/arcs.svg (both use removed values, see RC1)                                                                                                    | miter-clip against a Donner golden                           ; arcs render-only (UB)                                                                                                         | `PropertyRegistry.InvalidStrokeLinejoinPreservesEarlierDeclaration`, `RendererRegressionTests.ReferenceContractUnlistedJoinsAreIgnored`                                                                        | removed-from-CR (RC1 settled)                                |
 | TC98  | `stroke-miterlimit` any non-negative number, including values below 1                                                  | CR/painting.html#LineJoin                                                      | none below 1 (painting/stroke-miterlimit/invalid-value.svg tests negative)                                                                                                                                          | default                                                                                                                                                                                      | computed value: `StyleSystemTest.NegativeStrokeMiterlimitIsIgnoredWhileSubOneIsAccepted`; no render test found                                                                                                 | needs-new-suite-case                                         |
 | TC99  | `stroke-dasharray` percentages (normalized diagonal), negatives invalid, all-zero solid                                | CR/painting.html#StrokeDashing                                                 | 5: painting/stroke-dasharray/percent-units.svg, negative-values.svg, zero-sum.svg                                                                                                                                   | default                                                                                                                                                                                      | none needed                                                                                                                                                                                                    | covered                                                      |
 | TC100 | Negative `stroke-dashoffset` wraps into the pattern                                                                    | CR/painting.html#StrokeDashing                                                 | 1: painting/stroke-dashoffset/negative-value.svg                                                                                                                                                                    | default                                                                                                                                                                                      | none needed                                                                                                                                                                                                    | covered                                                      |
@@ -398,10 +396,6 @@ the identifier.
   CR/painting.html#ColorInterpolation. Two-stop black-to-white gradient with `linearRGB`; assert
   the midpoint value (about 188/255, from the sRGB transfer function) instead of 128. Expected to
   fail: gradients interpolate in sRGB. Static.
-- P2 `painting/stroke-linejoin/miter-clip-invalid.svg` (TC97, RC1). CR/painting.html#LineJoin.
-  `stroke-linejoin="miter-clip"` must be treated as invalid (computed `miter`): the same geometry
-  as resvg `miter-clip.svg` but asserting no clipped extension. Expected to fail while Donner
-  implements the value. Static.
 - P2 `painting/compositing/blend-in-use-vs-marker.svg` (TC107). CR/render.html#ReusedGraphics.
   `mix-blend-mode: multiply` inside a `use` blends with the page backdrop (non-isolated) while
   the same content in a `marker` blends only within the marker (isolated). Static.
@@ -535,24 +529,15 @@ the identifier.
 Upstream fixtures stay unchanged; each item needs a Donner case or a recorded policy with cited
 rationale. Status is one of open, or settled with the evidence named.
 
-- RC1 (open) `painting/stroke-linejoin/miter-clip.svg`: the reference image shows the clipped miter
-  extension (green past the black miter-limited join). The CR lists only `miter | round | bevel` for
-  `stroke-linejoin` (CR/painting.html#LineJoin), and CR/changes.html#painting records that
-  `miter-clip` and `arcs` are removed. Under the CR the declaration is invalid, the join is `miter`,
-  and the green path is fully covered. Donner ignores `arcs` and parses `miter-clip`
-  (`donner/svg/properties/PropertyRegistry.cc:1173-1175`), draws `miter-clip`
-  (`donner/svg/renderer/RendererTinySkia.cc:498`, `donner/svg/renderer/RendererGeode.cc:465`) and
-  compares this case at the default budget, so the suite rewards the removed value. `arcs.svg` is
-  render-only. Donner tests that assert the removed value:
-  `RendererRegressionTests.MiterClipMatchesClippedJoinPolygon`,
-  `RendererDriverTest.MiterClipRangeBoundsIncludeTheClippedTip`,
-  `RendererDriverTest.MiterClipRangeBoundsIncludeDiagonalReversalCorners`,
-  `PropertyRegistry.AdditionalKeywordProperties`,
-  `EditorAppTest.MiterClipMarqueeIncludesTheClippedTip`,
-  `RenderElementToBitmapTest.MiterClipThumbnailIncludesTheClippedTipExtent` and
-  `SelectionAabbTest.MiterClipSelectionBoundsIncludeTheClippedTip`. Needs
-  `painting/stroke-linejoin/miter-clip-invalid.svg` and a decision on whether to keep `miter-clip`
-  as an extension (SVG Strokes draft).
+- RC1 (settled) `painting/stroke-linejoin/miter-clip.svg`: the reference image shows the clipped
+  miter extension (green past the black miter-limited join). The CR lists only
+  `miter | round | bevel` for `stroke-linejoin` (CR/painting.html#LineJoin), and
+  CR/changes.html#painting records that `miter-clip` and `arcs` are removed, so the declaration is
+  invalid. Donner ignores both values and compares this case with its own golden, where the black
+  path covers the green one. The Donner cases `painting/stroke-linejoin/arcs.svg`,
+  `arcs-does-not-replace-a-valid-declaration.svg` and
+  `miter-clip-does-not-replace-a-valid-declaration.svg` cover the initial value and an earlier
+  valid declaration.
 - RC2 (open) `structure/style-attribute/non-presentational-attribute.svg` and
   `structure/style/non-presentational-attribute.svg`: references show nothing rendered because
   the files carry `version="1.1"` and expect SVG 1.1 to ignore `height` in `style`. The CR has no
