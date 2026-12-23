@@ -78,26 +78,6 @@ std::string FormatNumber(double value) {
   return text;
 }
 
-/// Serialize \p value as the text of a `preserveAspectRatio` attribute.
-std::string PreserveAspectRatioText(const svg::PreserveAspectRatio& value) {
-  using Align = svg::PreserveAspectRatio::Align;
-  std::string text;
-  switch (value.align) {
-    case Align::None: return "none";
-    case Align::XMinYMin: text = "xMinYMin"; break;
-    case Align::XMidYMin: text = "xMidYMin"; break;
-    case Align::XMaxYMin: text = "xMaxYMin"; break;
-    case Align::XMinYMid: text = "xMinYMid"; break;
-    case Align::XMidYMid: text = "xMidYMid"; break;
-    case Align::XMaxYMid: text = "xMaxYMid"; break;
-    case Align::XMinYMax: text = "xMinYMax"; break;
-    case Align::XMidYMax: text = "xMidYMax"; break;
-    case Align::XMaxYMax: text = "xMaxYMax"; break;
-  }
-  return text +
-         (value.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet ? " meet" : " slice");
-}
-
 /// Keep a positive SVG dimension nonzero when six fixed decimals would erase it.
 std::string FormatDimension(double value) {
   const std::string formatted = FormatNumber(value);
@@ -214,6 +194,35 @@ struct RootTag {
   std::size_t bodyEnd = 0;         ///< Byte offset of the root closing tag.
   bool locationsResolved = false;  ///< True once the offsets above resolved from the tree.
 };
+
+/// Serialize \p value as the text of a `preserveAspectRatio` attribute.
+std::string PreserveAspectRatioText(const svg::PreserveAspectRatio& value) {
+  // In the order of svg::PreserveAspectRatio::Align.
+  static constexpr std::array<std::string_view, 10> kAlignNames = {
+      "none",     "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid",
+      "xMidYMid", "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax"};
+  if (value.align == svg::PreserveAspectRatio::Align::None) {
+    return "none";
+  }
+  const std::string_view scaling =
+      value.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet ? " meet" : " slice";
+  return std::string(kAlignNames[static_cast<std::size_t>(value.align)]) + std::string(scaling);
+}
+
+/// When an animation presents another `preserveAspectRatio` than the \p authored one, store the
+/// \p presented value in the exported root \p attributes. Otherwise they stay as authored.
+void ReplaceAnimatedAspectRatio(std::vector<Attribute>& attributes,
+                                const svg::PreserveAspectRatio& authored,
+                                const svg::PreserveAspectRatio& presented) {
+  if (presented == authored) {
+    return;
+  }
+  auto attribute = std::ranges::find(attributes, "preserveAspectRatio", &Attribute::name);
+  if (attribute == attributes.end()) {
+    attribute = attributes.insert(attribute, Attribute{.name = "preserveAspectRatio", .value = {}});
+  }
+  attribute->value = PreserveAspectRatioText(presented);
+}
 
 /// Find the document's root `<svg>` element: the first top-level element with local
 /// name `svg`, matching `SVGParser`'s own root check (which additionally enforces the
@@ -646,7 +655,7 @@ Result<std::string, std::string> ExportViewportAsSvg(
   if (!rootNode.has_value()) {
     return ResultType::Err("Viewport export could not find the root <svg> element in the source.");
   }
-  const RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
+  RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
   if (!rootTag.locationsResolved) {
     return ResultType::Err(
         "Viewport export could not resolve the source locations of the root <svg> element.");
@@ -670,8 +679,6 @@ Result<std::string, std::string> ExportViewportAsSvg(
   std::optional<Vector2d> intrinsicSize;
   std::optional<Box2d> rootViewBox;
   svg::PreserveAspectRatio rootAspectRatio = svg::PreserveAspectRatio::Default();
-  // Set when an animation presents another value than the authored one.
-  std::optional<std::string> animatedAspectRatioText;
   {
     [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
     const svg::SVGSVGElement root = doc.svgElement();
@@ -679,9 +686,7 @@ Result<std::string, std::string> ExportViewportAsSvg(
     // The pane shows the presented viewport, so crop and scale against an animated one.
     rootViewBox = svg::internal::PresentedRootViewBox(doc);
     rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
-    if (!(rootAspectRatio == root.preserveAspectRatio())) {
-      animatedAspectRatioText = PreserveAspectRatioText(rootAspectRatio);
-    }
+    ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
   }
   Box2d originalBounds = documentViewportBox;
   if (rootViewBox && HasUsableBounds(*rootViewBox)) {
@@ -770,8 +775,7 @@ Result<std::string, std::string> ExportViewportAsSvg(
   output += EscapeXmlComment(viewBoxValue);
   output += " -->\n";
 
-  // Root open tag: carry source root attributes, replacing viewBox/width/height and an animated
-  // preserveAspectRatio.
+  // Root open tag: carry source root attributes, replacing viewBox/width/height.
   output += "<" + rootTag.qualifiedName;
   bool wroteViewBox = false;
   bool wroteWidth = false;
@@ -786,8 +790,6 @@ Result<std::string, std::string> ExportViewportAsSvg(
     } else if (attribute.name == "height") {
       output += " height=\"" + outputHeightText + "\"";
       wroteHeight = true;
-    } else if (attribute.name == "preserveAspectRatio" && animatedAspectRatioText) {
-      continue;  // Written once, after the loop.
     } else {
       output += " " + attribute.name + "=\"" + EscapeXmlAttributeValue(attribute.value) + "\"";
     }
@@ -800,9 +802,6 @@ Result<std::string, std::string> ExportViewportAsSvg(
   }
   if (!wroteViewBox) {
     output += " viewBox=\"" + EscapeXmlAttributeValue(viewBoxValue) + "\"";
-  }
-  if (animatedAspectRatioText) {
-    output += " preserveAspectRatio=\"" + *animatedAspectRatioText + "\"";
   }
   output += ">\n";
 
