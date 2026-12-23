@@ -5619,7 +5619,7 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesZeroAdvanceRatherThanSpace) {
   EXPECT_THAT(runs[0].glyphs[1].xAdvance, DoubleEq(87.0));
 }
 
-/// Draws a wider zero at a `wdth` of 151.
+/// Draws a wider zero at a `wdth` of 151, and reports sideways advances on the x axis.
 class VariableZeroTextBackend : public TabStopTextBackend {
 public:
   VariableZeroTextBackend() : TabStopTextBackend(/*leadingAdvance=*/72, /*zeroAdvance=*/10) {}
@@ -5630,11 +5630,12 @@ public:
                                    const VariationRequest& variations) const override {
     auto run = TabStopTextBackend::shapeRunWithVariations(
         font, size, text, offset, length, vertical, orientation, variant, logical, variations);
-    if (variations.settings.value(kWidth) == 151.0) {
-      for (auto& glyph : run.glyphs) {
-        if (text[glyph.cluster] == '0') {
-          glyph.xAdvance = 20.0;
-        }
+    for (auto& glyph : run.glyphs) {
+      if (vertical) {
+        glyph.yAdvance = 0.0;
+      }
+      if (text[glyph.cluster] == '0' && variations.settings.value(kWidth) == 151.0) {
+        glyph.xAdvance = 20.0;
       }
     }
     return run;
@@ -5644,7 +5645,7 @@ public:
 };
 
 TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstance) {
-  const auto tabAdvance = [](double width) {
+  const auto tabAdvance = [](double width, WritingMode mode) {
     Registry registry;
     FontManager fontManager(registry);
     TextEngine engine(fontManager, registry, std::make_unique<VariableZeroTextBackend>());
@@ -5654,13 +5655,24 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstance) {
     EXPECT_THAT(span.fontVariationSettings.set(VariableZeroTextBackend::kWidth, width),
                 testing::IsTrue());
     text.spans.push_back(span);
-    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    auto params = MakeTextParams(20.0);
+    params.writingMode = mode;
+    const auto runs = engine.layout(text, params);
     EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(3))));
-    return runs.size() == 1 && runs[0].glyphs.size() == 3 ? runs[0].glyphs[1].xAdvance : -1.0;
+    if (runs.size() != 1 || runs[0].glyphs.size() != 3) {
+      return -1.0;
+    }
+    const TextGlyph& tab = runs[0].glyphs[1];
+    return isVertical(mode) ? tab.yAdvance : tab.xAdvance;
   };
-  // The next stop is 7 pixels away: more than half of a narrow zero, less than half of a wide one.
-  EXPECT_THAT(tabAdvance(100.0), DoubleEq(7.0));
-  EXPECT_THAT(tabAdvance(151.0), DoubleEq(87.0));
+  // The next stop is more than half of a narrow zero away, but less than half of a wide one. The
+  // scripted kerning after the first letter is 1 pixel in horizontal text and 2 in vertical text.
+  for (const WritingMode mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl}) {
+    SCOPED_TRACE(testing::Message() << mode);
+    const double nextStop = isVertical(mode) ? 6.0 : 7.0;
+    EXPECT_THAT(tabAdvance(100.0, mode), DoubleEq(nextStop));
+    EXPECT_THAT(tabAdvance(151.0, mode), DoubleEq(nextStop + 80.0));
+  }
 }
 
 TEST(TextEngineTest, WrappedNestedSpanOwnsLineAnchors) {

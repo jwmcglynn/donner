@@ -3438,6 +3438,12 @@ struct WrappingGlyph {
   bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
 };
 
+/// Inline advance of a glyph shaped on its own. A backend reports the advance of a sideways glyph
+/// in vertical text on either axis.
+double ShapedInlineAdvance(const TextBackend::ShapedGlyph& glyph, bool vertical) {
+  return vertical && glyph.yAdvance > 0.0 ? glyph.yAdvance : glyph.xAdvance;
+}
+
 double HalfChAdvance(const TextBackend* backend, const TextRun& run, bool vertical,
                      TextBackend::VariationWork& variationWork) {
   if (!backend) {
@@ -3449,8 +3455,7 @@ double HalfChAdvance(const TextBackend* backend, const TextRun& run, bool vertic
   if (shaped.glyphs.empty()) {
     return 0.0;
   }
-  const auto& glyph = shaped.glyphs.front();
-  return (vertical ? glyph.yAdvance : glyph.xAdvance) * 0.5;
+  return ShapedInlineAdvance(shaped.glyphs.front(), vertical) * 0.5;
 }
 
 struct WrappingChunkBoundary {
@@ -7462,7 +7467,7 @@ double TextEngine::measureAdvanceInEm(FontHandle font, float shapeSize, std::str
   if (run.glyphs.size() != 1 || run.glyphs[0].glyphIndex == 0) {
     return fallback;
   }
-  const double advance = vertical ? run.glyphs[0].yAdvance : run.glyphs[0].xAdvance;
+  const double advance = ShapedInlineAdvance(run.glyphs[0], vertical);
   return advance > 0.0 ? advance / static_cast<double>(shapeSize) : fallback;
 }
 

@@ -527,7 +527,9 @@ TEST(TextSpanPositioningTest, FaceUnitCacheStaysBoundedForManyInstances) {
 
   std::size_t largest = 0;
   for (std::size_t index = 0; index < TextEngine::kMaximumCachedFaceUnits + 8; ++index) {
-    (void)measure(26.0 + static_cast<double>(index) * 0.0625);
+    // A size of zero adds an entry without shaping, which keeps the loop short.
+    (void)engine.cachedFaceUnits(font, 0.0f, 0.0, false,
+                                 WidthSettings(26.0 + static_cast<double>(index) * 0.0625));
     largest = std::max(largest, engine.cachedFaceUnitsCountForTesting());
   }
   EXPECT_THAT(largest, testing::Eq(TextEngine::kMaximumCachedFaceUnits));
