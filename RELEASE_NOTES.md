@@ -4,7 +4,8 @@
 
 _Date: <unreleased>_
 
-v0.8.1 is v0.8.0 plus one crash fix. If you render SVG files you do not trust, update to it.
+v0.8.1 is v0.8.0 plus four memory-safety fixes. If you render SVG files you do not trust, or change
+documents in the Donner SVG Editor or through the API, update to it.
 
 ### Fixed
 
@@ -14,10 +15,34 @@ v0.8.1 is v0.8.0 plus one crash fix. If you render SVG files you do not trust, u
   read that missing type. An ordinary render is enough to reach it, including when the file is
   embedded through `<image>` or the pseudo-class is nested, as in `:is(:defined)`. `:defined` now
   matches only elements that Donner knows as SVG elements.
+- **Out-of-bounds read when moving an element that contains text or whitespace.** Moving an element
+  whose source has text or whitespace beside its child elements, such as an indented group, could
+  read memory out of bounds, or lose track of where elements inside it are in the source text. The
+  editor could crash or behave unpredictably. In the editor, reordering, dragging, grouping and
+  ungrouping reached it. In the API, `insertElement`, `insertBefore`, `appendChild` and
+  `replaceChild` did. Donner now keeps detached child nodes alive until the move is finished.
+- **Crash when an `:empty` rule meets a copy of a removed element.** Donner keeps copies of a
+  pattern's content, and of the content a `<use>` shows, until the next frame. If an `:empty` rule
+  matched an element in a pattern, removing the shape and the pattern that fills it and then
+  redrawing could crash. In the editor, deleting another shape, that shape and its pattern in one
+  step could crash the next frame. Asking for a text's bounds before the next frame could also crash
+  if the text contains a `<use>` and a matching element it shows was removed. An `:empty` rule no
+  longer matches a copy of a removed element.
+- **Crash when measuring a shape after a group that its `<use>` shows is removed.** If a shape
+  contains a `<use>` of a group, and a group inside that one is removed, setting a transform on the
+  shape and calling `worldBounds()` before the next frame could crash. With a CSS `transform` rule
+  that matches the removed group, a new element's `transform()` value could be overwritten instead.
+  Donner now measures the copy without the removed group's own `transform` attribute, and changes no
+  other element.
 
-Every earlier release, back to v0.1.0, contains the same code. Only v0.8.0 was run, and it crashed in
-most runs but not all, because an out-of-bounds read does not always crash. Fixes are made only for
-v0.8, so users of older versions should move to v0.8.1.
+Opening or drawing a file reaches only the first of these. The other three also need a change to the
+document.
+
+Every earlier release, back to v0.1.0, contains the `:defined` problem. For it, only v0.8.0 was run,
+and it crashed in most runs but not all, because an out-of-bounds read does not always crash. The
+other three were confirmed on the v0.8.1 branch before their fixes, and v0.8.0 has the same code.
+
+Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
 
 ### Upgrading
 
