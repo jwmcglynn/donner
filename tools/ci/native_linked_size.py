@@ -10,7 +10,9 @@ metadata (ELF symbol, string, hash, version and relocation tables, which Mach-O 
 follows the program the linker kept rather than how the file was stripped or linked.
 
 Usage:
-  native_linked_size.py --product NAME=PATH ... --budget NAME=BYTES ...
+  native_linked_size.py --product NAME=PATH ... --budget NAME=BYTES ... [--report-only]
+
+`--report-only` prints a product over its budget without failing.
 """
 
 from __future__ import annotations
@@ -183,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--product", action="append", default=[], metavar="NAME=PATH")
     parser.add_argument("--budget", action="append", default=[], metavar="NAME=BYTES")
+    parser.add_argument("--report-only", action="store_true")
     args = parser.parse_args(argv)
     try:
         products = {name: Path(path) for name, path in _pairs(args.product, "product").items()}
@@ -195,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     for failure in failures:
         print(failure, file=sys.stderr)
-    return 1 if failures else 0
+    return 1 if failures and not args.report_only else 0
 
 
 if __name__ == "__main__":

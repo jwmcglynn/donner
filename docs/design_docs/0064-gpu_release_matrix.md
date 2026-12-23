@@ -241,6 +241,10 @@ four libraries are `testonly`, so Bazel analysis rejects them in either product.
 
 ### Where it is enforced
 
+The byte limits, native and Wasm, are report-only until
+[#3326](https://github.com/jwmcglynn/donner/issues/3326) is done: the tests print an overage and
+pass. The function-body and data-segment limits still fail.
+
 `//tools/ci:native_linked_size_budget_test` checks every product against the budgets for the
 platform it runs on. It is tagged `perf` and `perf_linux`, so the nightly Perf workflow builds and
 runs it in its macOS arm64 and Linux x86_64 jobs, which already build with `-c opt`. It is also

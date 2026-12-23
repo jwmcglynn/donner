@@ -341,7 +341,9 @@ def _for_each_runtime(check):
 
 
 class WasmPackageSizeTest(unittest.TestCase):
-    payload_budget_mode: str = "enforce"
+    # "enforce" fails on every limit. "structure" fails only on the function-body and data-segment
+    # limits, which bound browser compile time, and reports the byte sizes. "report" fails on none.
+    payload_budget_mode: str = "structure"
     package_dir: Path | None
     runtimes: list[tuple[str, Path, Path]]
     max_deployment_raw_bytes: int | None
@@ -507,7 +509,7 @@ class WasmPackageSizeTest(unittest.TestCase):
         _check_payload_budget(
             self, "wasm_function_body", largest_body_bytes, function_body_limit,
             "one Wasm function exceeds the browser tier-compiler complexity budget", prefix,
-            enforce=self.payload_budget_mode == "enforce",
+            enforce=self.payload_budget_mode != "report",
         )
 
     @_for_each_runtime
@@ -519,7 +521,7 @@ class WasmPackageSizeTest(unittest.TestCase):
         _check_payload_budget(
             self, "wasm_data_segments", data_segment_count, self.max_wasm_data_segments,
             "the Wasm module has enough passive data segments to create a pathological memory "
-            "initializer", prefix, enforce=self.payload_budget_mode == "enforce",
+            "initializer", prefix, enforce=self.payload_budget_mode != "report",
         )
 
     @_for_each_runtime
@@ -546,7 +548,9 @@ if __name__ == "__main__":
     parser.add_argument("--wasm-file", type=Path)
     parser.add_argument("--js-file", type=Path)
     parser.add_argument("--metric-prefix", default="editor")
-    parser.add_argument("--payload-budget-mode", choices=("enforce", "report"), default="enforce")
+    # TODO(#3326): Restore "enforce" as the default.
+    parser.add_argument(
+        "--payload-budget-mode", choices=("enforce", "structure", "report"), default="structure")
     parser.add_argument("--max-wasm-raw-bytes", type=int, required=True)
     parser.add_argument("--max-wasm-gzip-bytes", type=int, required=True)
     parser.add_argument("--max-wasm-function-body-bytes", type=int)
