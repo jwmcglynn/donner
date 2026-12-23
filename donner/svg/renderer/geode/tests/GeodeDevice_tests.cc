@@ -173,49 +173,6 @@ TEST(GeodeDevice, CanExecuteClearAndReadback) {
   EXPECT_THAT(firstPixel, RgbaEq(255, 0, 0, 255));
 }
 
-/// Regression test for issue #575 (pipeline leak through wgpu-native):
-/// `GeodeDevice::pipeline()` / `gradientPipeline()` / `imagePipeline()` /
-/// `filterEngine()` must return the same object on every call - the
-/// expensive wgpu pipelines live on the device, not on per-renderer
-/// state. If someone moves pipeline construction back into
-/// `RendererGeode::Impl::initPipelines`, the ~1.6 MB/renderer leak that
-/// exhausted Mesa lavapipe's allocation budget comes back. Asserting
-/// reference identity is a cheap way to pin the sharing contract.
-TEST(GeodeDevice, SharedPipelinesReturnSameInstance) {
-  auto device = AcquireSharedGeodeTestDevice();
-  ASSERT_NE(device, nullptr);
-
-  // Every accessor must return the same reference each time.
-  EXPECT_EQ(&device->pipeline(), &device->pipeline());
-  EXPECT_EQ(&device->gradientPipeline(), &device->gradientPipeline());
-  EXPECT_EQ(&device->imagePipeline(), &device->imagePipeline());
-  EXPECT_EQ(&device->filterEngine(), &device->filterEngine());
-  // `maskPipeline()` is lazy - two calls must still return the same
-  // instance (first call constructs, second call returns cached).
-  EXPECT_EQ(&device->maskPipeline(), &device->maskPipeline());
-}
-
-/// Building the on-demand pipelines ahead of use builds the instances their accessors hand back,
-/// once. The context here never reads back, so the call returning at all also shows that seeding
-/// the snapshot readback does not go through the readback-only accessor.
-TEST(GeodeDevice, OnDemandPipelinesBuiltAheadOfUseAreTheOnesFirstUseFinds) {
-  auto device = AcquireSharedGeodeTestDevice();
-  ASSERT_NE(device, nullptr);
-
-  device->buildOnDemandPipelinesAheadOfUse();
-  const gpu::RenderPipeline* batched = &device->pipeline().batchedPipeline();
-  GeodeMaskPipeline* mask = &device->maskPipeline();
-  GeodeFilterEngine* filter = &device->filterEngine();
-  GeodeCheckerboardPipeline* checkerboard = &device->checkerboardPipeline();
-  EXPECT_TRUE(batched->isValid());
-
-  device->buildOnDemandPipelinesAheadOfUse();
-  EXPECT_EQ(&device->pipeline().batchedPipeline(), batched);
-  EXPECT_EQ(&device->maskPipeline(), mask);
-  EXPECT_EQ(&device->filterEngine(), filter);
-  EXPECT_EQ(&device->checkerboardPipeline(), checkerboard);
-}
-
 /// The record-reading variant of the fill pipeline is compiled lazily, and
 /// only a cross-entity batch ever asks for it. A build that leaves scene
 /// batching switched off therefore never constructs it, so a renamed shader
@@ -236,6 +193,19 @@ TEST(GeodeDevice, BatchedFillPipelineCompilesWithoutValidationErrors) {
   // Built on first use, then cached: a second call must hand back the same
   // pipeline rather than recompiling it.
   EXPECT_EQ(&device->pipeline().batchedPipeline(), &batched);
+}
+
+/// The other on-demand pipelines that are not filters compile on the real device. The filter
+/// programs are left out: compiling all of them can take most of this target's time budget on a
+/// loaded runner, and `RendererGeode_tests.cc` renders with them on a real device.
+TEST(GeodeDevice, OnDemandNonFilterPipelinesCompileOnTheRealDevice) {
+  auto device = AcquireSharedGeodeTestDevice();
+  ASSERT_THAT(device, NotNull());
+
+  EXPECT_THAT(device->maskPipeline().pipeline().isValid(), IsTrue());
+  EXPECT_THAT(device->checkerboardPipeline().valid(), IsTrue());
+  // Built directly because `snapshotReadbackPipeline()` is only for readback contexts.
+  EXPECT_THAT(GeodeSnapshotReadbackPipeline(device->runtimeDevice()).valid(), IsTrue());
 }
 
 /// Regression test for issue #575: texture / buffer allocation
@@ -1174,6 +1144,47 @@ std::unique_ptr<GeodeDevice> CreateRecordedWarmupContext(
   std::shared_ptr<GeodeGpuRoot> root = AdoptRuntimeDeviceSource(
       source, GeodeGpuRootCapabilities{}, std::make_shared<gpu::DeviceLostState>());
   return GeodeDevice::CreateOverSelectedRoot(std::move(root), format);
+}
+
+/// Regression test for issue #575 (pipeline leak through wgpu-native): the shared pipeline
+/// accessors must return the same object on every call. The expensive pipelines live on the device,
+/// not on per-renderer state. If someone moves pipeline construction back into
+/// `RendererGeode::Impl::initPipelines`, the ~1.6 MB/renderer leak that exhausted Mesa lavapipe's
+/// allocation budget comes back. Which object an accessor returns does not depend on the backend,
+/// so a recording device checks it without compiling shaders.
+TEST(GeodeDevice, SharedPipelinesReturnSameInstance) {
+  auto device = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                            gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+
+  EXPECT_EQ(&device->pipeline(), &device->pipeline());
+  EXPECT_EQ(&device->gradientPipeline(), &device->gradientPipeline());
+  EXPECT_EQ(&device->imagePipeline(), &device->imagePipeline());
+  // The filter engine and the mask pipeline are built by the first call.
+  EXPECT_EQ(&device->filterEngine(), &device->filterEngine());
+  EXPECT_EQ(&device->maskPipeline(), &device->maskPipeline());
+}
+
+/// Building the on-demand pipelines ahead of use builds the instances their accessors hand back,
+/// once. The context here never reads back, so the call returning at all also shows that seeding
+/// the snapshot readback does not go through the readback-only accessor.
+TEST(GeodeDevice, OnDemandPipelinesBuiltAheadOfUseAreTheOnesFirstUseFinds) {
+  auto device = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
+                                            gpu::TextureFormat::RGBA8Unorm);
+  ASSERT_THAT(device, NotNull());
+
+  device->buildOnDemandPipelinesAheadOfUse();
+  const gpu::RenderPipeline* batched = &device->pipeline().batchedPipeline();
+  GeodeMaskPipeline* mask = &device->maskPipeline();
+  GeodeFilterEngine* filter = &device->filterEngine();
+  GeodeCheckerboardPipeline* checkerboard = &device->checkerboardPipeline();
+  EXPECT_TRUE(batched->isValid());
+
+  device->buildOnDemandPipelinesAheadOfUse();
+  EXPECT_EQ(&device->pipeline().batchedPipeline(), batched);
+  EXPECT_EQ(&device->maskPipeline(), mask);
+  EXPECT_EQ(&device->filterEngine(), filter);
+  EXPECT_EQ(&device->checkerboardPipeline(), checkerboard);
 }
 
 TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipelines) {
