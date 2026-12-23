@@ -52,5 +52,12 @@ module.exports = {
       },
     },
   }],
-  reporter: [["list"], [require.resolve("./editor-browser-coverage.cjs")]],
+  reporter: [
+    ["list"],
+    [require.resolve("./editor-browser-coverage.cjs")],
+    // With remote execution, a missing test.xml costs a second action on a GPU worker.
+    ...(process.env.XML_OUTPUT_FILE
+      ? [["junit", { outputFile: process.env.XML_OUTPUT_FILE }]]
+      : []),
+  ],
 };
