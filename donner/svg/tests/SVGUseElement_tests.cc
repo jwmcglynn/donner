@@ -786,4 +786,44 @@ TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
   EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
 }
 
+/// SVG 2 sections 5.5 and 7.6: an instance of a nested `<svg>` is placed by the CSS `x` and `y` of
+/// the `<svg>`. They do not apply to `<symbol>`.
+TEST(SVGUseElementTests, InstanceOfSvgFollowsCssPosition) {
+  constexpr std::string_view kSize = R"svg(width="8" height="6" )svg";
+  constexpr std::string_view kUse = R"svg(<use id="use" href="#target"/>)svg";
+  const std::string sheet = "<style>#target { x: 16px; y: 4px }</style>";
+  const std::string plain = sheet + NestedSvg(kSize);
+  const std::string attributes = sheet + NestedSvg(std::string(kSize) + R"svg(x="40" y="9")svg");
+  const std::string inlineStyle =
+      NestedSvg(std::string(kSize) + R"svg(style="x: 16px; y: 4px")svg");
+  const std::string onlyX = NestedSvg(std::string(kSize) + R"svg(y="9" style="x: 25%")svg");
+  const std::string sized = NestedSvg(std::string(kSize) + R"svg(style="width: 50px; x: 2em")svg");
+  const std::string symbol = sheet + Symbol(std::string(kSize) + R"svg(x="3" y="2")svg");
+  const VariableInstanceCase cases[] = {
+      {"stylesheet", plain, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"stylesheet over attributes", attributes, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"style attribute", inlineStyle, kUse, Box2d::FromXYWH(16, 4, 8, 6)},
+      {"percentage and attribute", onlyX, kUse, Box2d::FromXYWH(50, 9, 8, 6)},
+      {"CSS width is ignored, em follows the instance", sized,
+       R"svg(<use id="use" href="#target" font-size="10"/>)svg", Box2d::FromXYWH(20, 0, 8, 6)},
+      {"inside another instance", inlineStyle,
+       R"svg(<defs><g id="inner"><use href="#target"/></g></defs><use id="use" href="#inner"/>)svg",
+       Box2d::FromXYWH(16, 4, 8, 6)},
+      {"symbol", symbol, kUse, Box2d::FromXYWH(3, 2, 8, 6)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument edited = ParseVariableDocument(inlineStyle + std::string(kUse));
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(16, 4), Vector2d(24, 10)));
+  edited.querySelector("#target")->setAttribute("style", "x: 30px");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(30, 0), Vector2d(38, 6)));
+  edited.querySelector("#target")->removeAttribute("style");
+  EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(0, 0), Vector2d(8, 6)));
+}
+
 }  // namespace donner::svg
