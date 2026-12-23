@@ -839,6 +839,7 @@ donner_cc_test(
         "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/base/tasks:task_scheduler",
+        "//donner/css",
         "//donner/editor:render_worker",
         "//donner/svg",
         "//donner/svg/internal:rendering_diagnostics",
