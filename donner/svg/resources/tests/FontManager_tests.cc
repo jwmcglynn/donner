@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -965,6 +966,27 @@ TEST(FontManagerTest, ReplacementUsesNewTrustAndRejectedReplacementPreservesOldT
   EXPECT_FALSE(
       FontManagerTestAccess::ReplaceFontData(mgr, handle, invalid, FontDataTrust::Untrusted));
   EXPECT_TRUE(mgr.isTrustedFont(handle));
+}
+
+TEST(FontManagerTest, DocumentFontWithTableInTheDirectoryDoesNotLoad) {
+  std::vector<uint8_t> data(embedded::kPublicSansMediumOtf.begin(),
+                            embedded::kPublicSansMediumOtf.end());
+  constexpr std::string_view kTag = "GPOS";
+  size_t record = 12;
+  while (record + 16 < data.size() && !std::equal(kTag.begin(), kTag.end(), &data[record])) {
+    record += 16;
+  }
+  ASSERT_LT(record, 12 + size_t{data[5]} * 16) << "The font has no " << kTag;
+  std::fill_n(&data[record + 8], 4, uint8_t{0});  // The table starts at the font header.
+
+  Registry registry;
+  FontManager manager(registry);
+  EXPECT_FALSE(static_cast<bool>(manager.loadFontData(data, FontDataTrust::Untrusted)));
+  EXPECT_TRUE(static_cast<bool>(manager.loadFontData(data, FontDataTrust::Trusted)));
+
+  std::fill_n(&data[record + 12], 4, uint8_t{0});
+  EXPECT_TRUE(static_cast<bool>(manager.loadFontData(data, FontDataTrust::Untrusted)))
+      << "An empty table has no data";
 }
 
 TEST(FontManagerTest, InvalidDataReturnsInvalidHandle) {

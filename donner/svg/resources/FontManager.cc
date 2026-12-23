@@ -1767,6 +1767,10 @@ bool FontManager::storeLoadedFont(Entity entity, LoadedFontComponent font,
   const size_t rawBytes = font.fontData().size();
   const size_t indexBytes = font.sfnt.retainedBytes();
   if (font.trust == FontDataTrust::Untrusted) {
+    // The variation limits edit the directory, which must not change a table that they checked.
+    if (!font.sfnt.tablesFollowDirectory()) {
+      return false;
+    }
     font.variations = fonts::ProfileFontVariations(font.fontData(), font.sfnt);
   }
   font.actualFamily = ActualFontFamily(font.fontData());

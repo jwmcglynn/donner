@@ -155,6 +155,36 @@ std::vector<uint8_t> MakeVariableSeed(size_t copies) {
   return MakeSfnt(std::move(tables));
 }
 
+/// A variable font with too many named instances, whose `avar` table starts at the directory record
+/// that the limits would edit.
+std::vector<uint8_t> MakeSeedWithTableInDirectory() {
+  std::vector<uint8_t> bytes = MakeVariableSeed(1024);
+  const auto record = [&](std::string_view tag) {
+    size_t offset = 12;
+    while (offset + 16 < bytes.size() && !std::equal(tag.begin(), tag.end(), &bytes[offset])) {
+      offset += 16;
+    }
+    return offset;
+  };
+  WriteBe32(&bytes, record("avar") + 8, static_cast<uint32_t>(record("fvar")));
+  return bytes;
+}
+
+/// Returns the variable face that \p selector names, or null when it names none. 'V' is the plain
+/// face, 'I' has as many named instances as a document font may have, and 'O' has a table in the
+/// directory.
+const std::vector<uint8_t>* FindVariableSeed(uint8_t selector) {
+  static const std::vector<uint8_t> kVariable = MakeVariableSeed(0);
+  static const std::vector<uint8_t> kManyInstances = MakeVariableSeed(1004);
+  static const std::vector<uint8_t> kTableInDirectory = MakeSeedWithTableInDirectory();
+  switch (selector) {
+    case 'V': return &kVariable;
+    case 'I': return &kManyInstances;
+    case 'O': return &kTableInDirectory;
+    default: return nullptr;
+  }
+}
+
 /// The variable \p seed with each four-byte group of \p mutations (a table selector, a big-endian
 /// position modulo the table size, and an XOR mask) applied inside its variation, GDEF and GPOS
 /// tables only, so the face keeps loading and mutations reach those readers.
@@ -499,14 +529,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // 'G' selects the trusted small-caps face with the remaining bytes as GSUB mutations; the
   // unmutated seed must report its smcp feature.
   const bool isTrustedSmallCapsSeed = size >= 1 && data[0] == 'G';
-  // 'V' selects the variable face with the remaining bytes as mutations of its variation tables,
-  // and 'I' the same face with as many named instances as a document font may have.
-  if (size >= 1 && (data[0] == 'V' || data[0] == 'I')) {
-    static const std::vector<uint8_t> kVariable = MakeVariableSeed(0);
-    static const std::vector<uint8_t> kManyInstances = MakeVariableSeed(1004);
+  // A variable face takes the remaining bytes as mutations of its variation tables.
+  if (const std::vector<uint8_t>* seed = size >= 1 ? FindVariableSeed(data[0]) : nullptr) {
     const std::vector<uint8_t> bytes =
-        MutateVariableSeed(data[0] == 'V' ? kVariable : kManyInstances,
-                           std::span<const uint8_t>(data, size).subspan(1));
+        MutateVariableSeed(*seed, std::span<const uint8_t>(data, size).subspan(1));
     // The simple tier reads only trusted faces; the full tier bounds untrusted ones.
     for (const FontDataTrust variableTrust : {FontDataTrust::Trusted, FontDataTrust::Untrusted}) {
       Registry registry;
