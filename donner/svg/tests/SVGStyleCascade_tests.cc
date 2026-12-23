@@ -1419,9 +1419,8 @@ void PrintTo(const InvalidAttributeCase& value, std::ostream* os) {
 
 /// The computed style of `#t`, a rect with \p attributes inside a group with \p parentAttributes.
 std::string ComputedStyleOf(std::string_view parentAttributes, std::string_view attributes) {
-  SVGDocument document =
-      instantiateSubtree("<g " + std::string(parentAttributes) + "><rect id='t' " +
-                         std::string(attributes) + "/></g>");
+  SVGDocument document = instantiateSubtree("<g " + std::string(parentAttributes) +
+                                            "><rect id='t' " + std::string(attributes) + "/></g>");
   std::ostringstream result;
   result << document.querySelector("#t").value().getComputedStyle();
   return result.str();
@@ -1450,9 +1449,9 @@ TEST_P(InvalidPresentationAttributeTest, RuntimeEditMatchesParseAndRemovalRestor
   const std::string parent = AttributeText(name, parentValue);
   for (const std::string_view style : {"", "style=\"opacity: 0.5\""}) {
     SCOPED_TRACE(style);
-    SVGDocument document = instantiateSubtree(
-        "<g " + parent + "><rect id='t' " + AttributeText(name, parentValue) + " " +
-        std::string(style) + "/></g>");
+    SVGDocument document =
+        instantiateSubtree("<g " + parent + "><rect id='t' " + AttributeText(name, parentValue) +
+                           " " + std::string(style) + "/></g>");
     SVGElement target = document.querySelector("#t").value();
     const auto computed = [&]() {
       std::ostringstream result;
@@ -1471,26 +1470,25 @@ TEST_P(InvalidPresentationAttributeTest, RuntimeEditMatchesParseAndRemovalRestor
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    InheritedProperties, InvalidPresentationAttributeTest,
-    testing::Values(InvalidAttributeCase{"fill", "red", "bogus"},
-                    InvalidAttributeCase{"fill", "red", ""},
-                    InvalidAttributeCase{"fill", "red", "lime !important"},
-                    InvalidAttributeCase{"fill", "red", "var(1)"},
-                    InvalidAttributeCase{"color", "red", "bogus"},
-                    InvalidAttributeCase{"stroke", "red", "bogus"},
-                    InvalidAttributeCase{"stroke-width", "5", "-2"},
-                    InvalidAttributeCase{"stroke-dasharray", "10 4", "10 -4"},
-                    InvalidAttributeCase{"stroke-linejoin", "round", "arcs"},
-                    InvalidAttributeCase{"stroke-linecap", "round", "bogus"},
-                    InvalidAttributeCase{"fill-rule", "evenodd", "bogus"},
-                    InvalidAttributeCase{"clip-rule", "evenodd", "bogus"},
-                    InvalidAttributeCase{"fill-opacity", "0.5", "bogus"},
-                    InvalidAttributeCase{"visibility", "hidden", "bogus"},
-                    InvalidAttributeCase{"text-anchor", "end", "bogus"},
-                    InvalidAttributeCase{"font-size", "30", "-4"},
-                    InvalidAttributeCase{"font-weight", "bold", "bogus"},
-                    InvalidAttributeCase{"marker-start", "url(#m)", "bogus"}));
+INSTANTIATE_TEST_SUITE_P(InheritedProperties, InvalidPresentationAttributeTest,
+                         testing::Values(InvalidAttributeCase{"fill", "red", "bogus"},
+                                         InvalidAttributeCase{"fill", "red", ""},
+                                         InvalidAttributeCase{"fill", "red", "lime !important"},
+                                         InvalidAttributeCase{"fill", "red", "var(1)"},
+                                         InvalidAttributeCase{"color", "red", "bogus"},
+                                         InvalidAttributeCase{"stroke", "red", "bogus"},
+                                         InvalidAttributeCase{"stroke-width", "5", "-2"},
+                                         InvalidAttributeCase{"stroke-dasharray", "10 4", "10 -4"},
+                                         InvalidAttributeCase{"stroke-linejoin", "round", "arcs"},
+                                         InvalidAttributeCase{"stroke-linecap", "round", "bogus"},
+                                         InvalidAttributeCase{"fill-rule", "evenodd", "bogus"},
+                                         InvalidAttributeCase{"clip-rule", "evenodd", "bogus"},
+                                         InvalidAttributeCase{"fill-opacity", "0.5", "bogus"},
+                                         InvalidAttributeCase{"visibility", "hidden", "bogus"},
+                                         InvalidAttributeCase{"text-anchor", "end", "bogus"},
+                                         InvalidAttributeCase{"font-size", "30", "-4"},
+                                         InvalidAttributeCase{"font-weight", "bold", "bogus"},
+                                         InvalidAttributeCase{"marker-start", "url(#m)", "bogus"}));
 
 TEST(SVGStyleCascadeTests, InvalidPresentationAttributeCascade) {
   const PaintServer black(PaintServer::Solid(Color(RGBA(0, 0, 0, 0xFF))));
