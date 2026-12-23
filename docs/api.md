@@ -291,12 +291,13 @@ Attribute getters such as \ref donner::svg::SVGRectElement::x return a \ref donn
 written, for example `50%` or `2em`. To get user units, or to convert between units, use the helpers
 in `donner/svg/SVGLength.h`, which resolve relative units for a given element:
 
-- \ref donner::svg::LengthToUserUnits returns the length in user units.
+- \ref donner::svg::LengthToUserUnits returns the length in user units, or `std::nullopt` for a
+  relative length on an element that is not in the document tree.
 - \ref donner::svg::ConvertLengthToUnit returns the same length in another unit.
 
 ```cpp
 const donner::Lengthd x = rect.x();
-const double userUnits = LengthToUserUnits(rect, x, donner::Lengthd::Extent::X);
+const std::optional<double> userUnits = LengthToUserUnits(rect, x, donner::Lengthd::Extent::X);
 ```
 
 ### Rendering

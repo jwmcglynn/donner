@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -60,35 +61,36 @@ TEST(SVGLengthTests, PercentagesReferToTheViewportAroundTheElement) {
   const Lengthd half(50, Unit::Percent);
 
   const SVGElement outside = Query(document, "#outside");
-  EXPECT_THAT(LengthToUserUnits(outside, half, Extent::X), Near(100));
-  EXPECT_THAT(LengthToUserUnits(outside, half, Extent::Y), Near(25));
+  EXPECT_THAT(LengthToUserUnits(outside, half, Extent::X), Optional(Near(100)));
+  EXPECT_THAT(LengthToUserUnits(outside, half, Extent::Y), Optional(Near(25)));
   EXPECT_THAT(LengthToUserUnits(outside, half, Extent::Mixed),
-              Near(0.5 * std::sqrt((200.0 * 200.0 + 50.0 * 50.0) / 2.0)));
+              Optional(Near(0.5 * std::sqrt((200.0 * 200.0 + 50.0 * 50.0) / 2.0))));
 
   const SVGElement inside = Query(document, "#inside");
-  EXPECT_THAT(LengthToUserUnits(inside, half, Extent::X), Near(20));
-  EXPECT_THAT(LengthToUserUnits(inside, half, Extent::Y), Near(15));
+  EXPECT_THAT(LengthToUserUnits(inside, half, Extent::X), Optional(Near(20)));
+  EXPECT_THAT(LengthToUserUnits(inside, half, Extent::Y), Optional(Near(15)));
 
   // A nested svg is placed in the viewport around it, not in the one that it establishes. The
   // outermost svg has none around it, so its own size counts.
-  EXPECT_THAT(LengthToUserUnits(Query(document, "#inner"), half, Extent::X), Near(100));
-  EXPECT_THAT(LengthToUserUnits(document.svgElement(), half, Extent::X), Near(200));
-  EXPECT_THAT(LengthToUserUnits(document.svgElement(), half, Extent::Y), Near(100));
+  EXPECT_THAT(LengthToUserUnits(Query(document, "#inner"), half, Extent::X), Optional(Near(100)));
+  EXPECT_THAT(LengthToUserUnits(document.svgElement(), half, Extent::X), Optional(Near(200)));
+  EXPECT_THAT(LengthToUserUnits(document.svgElement(), half, Extent::Y), Optional(Near(100)));
 }
 
 TEST(SVGLengthTests, FontAndAbsoluteUnits) {
   SVGDocument document = NestedViewports();
   const SVGElement inside = Query(document, "#inside");
 
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(3), Extent::X), Near(3));
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::In), Extent::X), Near(192));
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Em), Extent::X), Near(20));
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Rem), Extent::X), Near(40));
-  EXPECT_THAT(LengthToUserUnits(document.svgElement(), Lengthd(2, Unit::Em), Extent::X), Near(40));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(3), Extent::X), Optional(Near(3)));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::In), Extent::X), Optional(Near(192)));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Em), Extent::X), Optional(Near(20)));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Rem), Extent::X), Optional(Near(40)));
+  EXPECT_THAT(LengthToUserUnits(document.svgElement(), Lengthd(2, Unit::Em), Extent::X),
+              Optional(Near(40)));
 
   // The x-height depends on the font, and is a part of its size.
   EXPECT_THAT(LengthToUserUnits(inside, Lengthd(1, Unit::Ex), Extent::X),
-              testing::AllOf(testing::Gt(0.0), testing::Lt(10.0)));
+              Optional(testing::AllOf(testing::Gt(0.0), testing::Lt(10.0))));
 }
 
 TEST(SVGLengthTests, ViewportUnitsReferToTheDocument) {
@@ -96,8 +98,8 @@ TEST(SVGLengthTests, ViewportUnitsReferToTheDocument) {
   for (const std::string_view selector : {"#outside", "#inside", "#inner"}) {
     SCOPED_TRACE(selector);
     const SVGElement element = Query(document, selector);
-    EXPECT_THAT(LengthToUserUnits(element, Lengthd(10, Unit::Vw), Extent::X), Near(40));
-    EXPECT_THAT(LengthToUserUnits(element, Lengthd(10, Unit::Vh), Extent::X), Near(20));
+    EXPECT_THAT(LengthToUserUnits(element, Lengthd(10, Unit::Vw), Extent::X), Optional(Near(40)));
+    EXPECT_THAT(LengthToUserUnits(element, Lengthd(10, Unit::Vh), Extent::X), Optional(Near(20)));
   }
 }
 
@@ -109,7 +111,7 @@ TEST(SVGLengthTests, CalcMatchesTheRenderedLength) {
 
   // 50% of sqrt((40^2 + 30^2) / 2), and two times the font size of 10.
   const double expected = 0.5 * 50.0 / std::sqrt(2.0) + 20.0;
-  EXPECT_THAT(LengthToUserUnits(inside, strokeWidth, Extent::Mixed), Near(expected));
+  EXPECT_THAT(LengthToUserUnits(inside, strokeWidth, Extent::Mixed), Optional(Near(expected)));
   EXPECT_THAT(inside.computedStrokeWidth(), Near(expected));
   EXPECT_THAT(ConvertLengthToUnit(inside, strokeWidth, Unit::Px, Extent::Mixed),
               Optional(LengthIs(Near(expected), Unit::Px)));
@@ -118,12 +120,12 @@ TEST(SVGLengthTests, CalcMatchesTheRenderedLength) {
 TEST(SVGLengthTests, FollowsEdits) {
   SVGDocument document = NestedViewports();
   SVGElement inside = Query(document, "#inside");
-  ASSERT_THAT(LengthToUserUnits(inside, Lengthd(50, Unit::Percent), Extent::X), Near(20));
+  ASSERT_THAT(LengthToUserUnits(inside, Lengthd(50, Unit::Percent), Extent::X), Optional(Near(20)));
 
   Query(document, "#inner").setAttribute("viewBox", "0 0 80 30");
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(50, Unit::Percent), Extent::X), Near(40));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(50, Unit::Percent), Extent::X), Optional(Near(40)));
   inside.setStyle("font-size: 7px");
-  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Em), Extent::X), Near(14));
+  EXPECT_THAT(LengthToUserUnits(inside, Lengthd(2, Unit::Em), Extent::X), Optional(Near(14)));
 }
 
 TEST(SVGLengthTests, ConvertKeepsTheResolvedLength) {
@@ -143,7 +145,7 @@ TEST(SVGLengthTests, ConvertKeepsTheResolvedLength) {
 
   const auto inEx = convert(Lengthd(12), Unit::Ex);
   ASSERT_THAT(inEx, testing::Ne(std::nullopt));
-  EXPECT_THAT(LengthToUserUnits(inside, *inEx, Extent::X), Near(12));
+  EXPECT_THAT(LengthToUserUnits(inside, *inEx, Extent::X), Optional(Near(12)));
 }
 
 TEST(SVGLengthTests, ConvertNeedsAUnitThatHasASize) {
@@ -156,28 +158,37 @@ TEST(SVGLengthTests, ConvertNeedsAUnitThatHasASize) {
               Optional(LengthIs(Near(50), Unit::Percent)));
 }
 
-TEST(SVGLengthTests, ElementOutsideTheTree) {
+TEST(SVGLengthTests, OnlyAbsoluteUnitsResolveOutsideTheDocumentTree) {
   SVGDocument document = NestedViewports();
-  const SVGRectElement rect = SVGRectElement::Create(document);
-  // The initial font size is 12.
-  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(2, Unit::Em), Extent::X), Near(24));
-  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(1, Unit::In), Extent::X), Near(96));
-
-  // Nothing is around an element without a parent, so percentages refer to the document's size,
-  // even for an element that establishes a viewport.
-  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Near(200));
   SVGSVGElement svg = SVGSVGElement::Create(document);
   svg.setViewBox(Box2d::FromXYWH(0, 0, 10, 10));
-  EXPECT_THAT(LengthToUserUnits(svg, Lengthd(50, Unit::Percent), Extent::X), Near(200));
+  SVGRectElement rect = SVGRectElement::Create(document);
+  svg.appendChild(rect);
+
+  for (const SVGElement& element : {SVGElement(svg), SVGElement(rect)}) {
+    EXPECT_THAT(LengthToUserUnits(element, Lengthd(1, Unit::In), Extent::X), Optional(Near(96)));
+    EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(48), Unit::In, Extent::X),
+                Optional(LengthIs(Near(0.5), Unit::In)));
+    for (const Unit unit : {Unit::Percent, Unit::Em, Unit::Rem, Unit::Vw}) {
+      EXPECT_THAT(LengthToUserUnits(element, Lengthd(50, unit), Extent::X), Eq(std::nullopt));
+      EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(50), unit, Extent::X), Eq(std::nullopt));
+      EXPECT_THAT(ConvertLengthToUnit(element, Lengthd(50, unit), Unit::Px, Extent::X),
+                  Eq(std::nullopt));
+    }
+  }
+
+  // The same element resolves them once it is in the tree.
+  Query(document, "#inner").appendChild(rect);
+  EXPECT_THAT(LengthToUserUnits(rect, Lengthd(50, Unit::Percent), Extent::X), Optional(Near(20)));
 }
 
 TEST(SVGLengthTests, OutermostPercentagesFollowTheCanvasSize) {
   SVGDocument document = NestedViewports();
   document.setCanvasSize(800, 400);
   EXPECT_THAT(LengthToUserUnits(document.svgElement(), Lengthd(50, Unit::Percent), Extent::X),
-              Near(400));
+              Optional(Near(400)));
   EXPECT_THAT(LengthToUserUnits(Query(document, "#outside"), Lengthd(50, Unit::Percent), Extent::X),
-              Near(100));
+              Optional(Near(100)));
 }
 
 /// Lengths that do not use font metrics themselves can refer to a size that does. The first query
@@ -201,9 +212,12 @@ TEST(SVGLengthTests, SizesInFontUnitsUseTheFontInTheFirstQuery) {
     SVGDocument document = std::move(result.result());
 
     // Both lengths are four times the x-height of the root element.
-    const double value = LengthToUserUnits(Query(document, selector), length, Extent::X);
-    const double ex = LengthToUserUnits(document.svgElement(), Lengthd(1, Unit::Ex), Extent::X);
-    EXPECT_THAT(value, Near(4 * ex));
+    const std::optional<double> value =
+        LengthToUserUnits(Query(document, selector), length, Extent::X);
+    const std::optional<double> ex =
+        LengthToUserUnits(document.svgElement(), Lengthd(1, Unit::Ex), Extent::X);
+    ASSERT_THAT(ex, testing::Ne(std::nullopt));
+    EXPECT_THAT(value, Optional(Near(4 * *ex)));
   }
 }
 

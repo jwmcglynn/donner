@@ -21,7 +21,16 @@ struct LengthBasis {
   FontMetrics fontMetrics;
 };
 
-/// The box that a percentage on \p handle refers to.
+/// Whether \p entity is the outermost svg element or one of its descendants.
+bool IsInDocumentTree(const Registry& registry, Entity entity) {
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  while (entity != entt::null && entity != root) {
+    entity = registry.get<donner::components::TreeComponent>(entity).parent();
+  }
+  return entity == root;
+}
+
+/// The box that a percentage on \p handle refers to, for an element in the document tree.
 Box2d PercentageBox(EntityHandle handle, const components::ComputedStyleComponent& style,
                     ParseWarningSink& sink) {
   Registry& registry = *handle.registry();
@@ -35,54 +44,61 @@ Box2d PercentageBox(EntityHandle handle, const components::ComputedStyleComponen
   }
   // An element that establishes a viewport is itself placed in the one around it.
   const Entity parent = handle.get<donner::components::TreeComponent>().parent();
-  if (parent == entt::null) {
-    return Box2d::WithSize(layout.calculateCanvasScaledDocumentSize(
-        registry, components::LayoutSystem::InvalidSizeBehavior::ZeroSize));
-  }
   return layout.getViewBox(EntityHandle(registry, parent));
 }
 
-LengthBasis ResolveLengthBasis(const SVGElement& element, bool needsFontTableMetrics) {
-  return element.withWriteAccess([&](DocumentWriteAccess&, EntityHandle handle) {
-    Registry& registry = *handle.registry();
-    components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
-    // The font size and the viewports around the element can depend on font metrics too, so prepare
-    // the fonts first, whatever the unit of the length.
-    if (!registry.ctx().contains<FontMetricsProvider>()) {
-      TextEngine::ensureDocumentFontsPrepared(registry);
-    }
-    components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
-    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-    const components::ComputedStyleComponent& style =
-        components::StyleSystem().computeStyle(handle, disabledSink);
-    LengthBasis basis;
-    basis.viewBox = PercentageBox(handle, style, disabledSink);
-    basis.fontMetrics = components::LayoutSystem::resolveFontMetrics(
-        registry, handle.entity(), basis.viewBox, needsFontTableMetrics);
-    return basis;
-  });
+/// The basis of the relative units for \p element, or nullopt if it is not in the document tree.
+std::optional<LengthBasis> ResolveLengthBasis(const SVGElement& element,
+                                              bool needsFontTableMetrics) {
+  return element.withWriteAccess(
+      [&](DocumentWriteAccess&, EntityHandle handle) -> std::optional<LengthBasis> {
+        Registry& registry = *handle.registry();
+        if (!IsInDocumentTree(registry, handle.entity())) {
+          return std::nullopt;
+        }
+        components::ExternalUseStyleRetention::RestoreStandaloneForRead(registry);
+        // The font size and the viewports around the element can depend on font metrics too, so
+        // prepare the fonts first, whatever the unit of the length.
+        if (!registry.ctx().contains<FontMetricsProvider>()) {
+          TextEngine::ensureDocumentFontsPrepared(registry);
+        }
+        components::LayoutSystem::preparePendingLayoutForPublicQuery(registry);
+        ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+        const components::ComputedStyleComponent& style =
+            components::StyleSystem().computeStyle(handle, disabledSink);
+        LengthBasis basis;
+        basis.viewBox = PercentageBox(handle, style, disabledSink);
+        basis.fontMetrics = components::LayoutSystem::resolveFontMetrics(
+            registry, handle.entity(), basis.viewBox, needsFontTableMetrics);
+        return basis;
+      });
 }
 
 }  // namespace
 
-double LengthToUserUnits(const SVGElement& element, const Lengthd& length, Lengthd::Extent extent) {
+std::optional<double> LengthToUserUnits(const SVGElement& element, const Lengthd& length,
+                                        Lengthd::Extent extent) {
   if (length.isAbsoluteSize()) {
     return length.toPixels(Box2d(), FontMetrics(), extent);
   }
-  const LengthBasis basis = ResolveLengthBasis(element, length.usesFontMetricUnit());
-  return length.toPixels(basis.viewBox, basis.fontMetrics, extent);
+  const std::optional<LengthBasis> basis = ResolveLengthBasis(element, length.usesFontMetricUnit());
+  return basis ? std::make_optional(length.toPixels(basis->viewBox, basis->fontMetrics, extent))
+               : std::nullopt;
 }
 
 std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element, const Lengthd& length,
                                            Lengthd::Unit unit, Lengthd::Extent extent) {
   const Lengthd one(1.0, unit);
-  LengthBasis basis;
+  std::optional<LengthBasis> basis = LengthBasis();
   if (!length.isAbsoluteSize() || !one.isAbsoluteSize()) {
     basis = ResolveLengthBasis(element, length.usesFontMetricUnit() || one.usesFontMetricUnit());
   }
+  if (!basis) {
+    return std::nullopt;
+  }
   // Every unit is a multiple of a user unit, so the size of one of them is all that is needed.
-  const double value = length.toPixels(basis.viewBox, basis.fontMetrics, extent) /
-                       one.toPixels(basis.viewBox, basis.fontMetrics, extent);
+  const double value = length.toPixels(basis->viewBox, basis->fontMetrics, extent) /
+                       one.toPixels(basis->viewBox, basis->fontMetrics, extent);
   return std::isfinite(value) ? std::make_optional(Lengthd(value, unit)) : std::nullopt;
 }
 

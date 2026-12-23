@@ -15,11 +15,13 @@ class SVGElement;
  *
  * - A percentage refers to the size of the nearest viewport around the element, in the units of its
  *   `viewBox`. The outermost \ref xml_svg element has none around it, so there it refers to the
- *   size at which the element is drawn, see \ref SVGDocument::setCanvasSize. For an element that
- *   is not in the tree and has no parent, it refers to that size too.
+ *   size at which the element is drawn, see \ref SVGDocument::setCanvasSize.
  * - `em`, `ex` and the other font units use the element's computed font, and `rem` and its
  *   relatives the font of the document's root element.
  * - Viewport units such as `vw` refer to the document's viewport.
+ *
+ * An element that is not in the document tree has no viewport and no computed font, so only
+ * absolute units such as `px` and `in` resolve there.
  *
  * A few attributes resolve percentages in their own way, which this does not cover: `refX` and
  * `refY` of \ref xml_symbol and \ref xml_marker, `markerWidth` and `markerHeight`, and lengths in
@@ -27,7 +29,8 @@ class SVGElement;
  *
  * ```
  * // Half the width of the viewport that contains the element.
- * double x = LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X);
+ * std::optional<double> x =
+ *     LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X);
  * ```
  *
  * @param element Element that the length applies to.
@@ -35,10 +38,13 @@ class SVGElement;
  * @param extent Which size of the viewport a percentage refers to: its width for a horizontal
  *   length such as `x`, its height for a vertical one such as `y`, or its normalized diagonal for
  *   others such as `r`.
+ * @return The length in user units, or \c std::nullopt if it is relative and \p element is not in
+ *   the document tree.
  * @see https://www.w3.org/TR/SVG2/types.html#InterfaceSVGLength
  */
-[[nodiscard]] double LengthToUserUnits(const SVGElement& element, const Lengthd& length,
-                                       Lengthd::Extent extent);
+[[nodiscard]] std::optional<double> LengthToUserUnits(const SVGElement& element,
+                                                      const Lengthd& length,
+                                                      Lengthd::Extent extent);
 
 /**
  * Express a length in another unit, so that it still resolves to the same number of user units for
@@ -50,7 +56,8 @@ class SVGElement;
  * @param unit Unit of the result.
  * @param extent Which size of the viewport a percentage refers to, see \ref LengthToUserUnits.
  * @return The converted length, or \c std::nullopt if \p unit has no size for the element, for
- *   example a percentage when the viewport is empty, or `em` when the font size is zero.
+ *   example a percentage when the viewport is empty, or `em` when the font size is zero,
+ *   or if a relative unit is involved and \p element is not in the document tree.
  * @see https://www.w3.org/TR/SVG2/types.html#__svg__SVGLength__convertToSpecifiedUnits
  */
 [[nodiscard]] std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element,
