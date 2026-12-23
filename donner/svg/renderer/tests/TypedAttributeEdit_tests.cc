@@ -638,6 +638,62 @@ std::vector<EditCase> EditCases() {
   };
 }
 
+/// Edits that set a presentation attribute to a value that does not parse. SVG 2 section 4.2 then
+/// uses the initial value, so the previous value must not stay in effect.
+std::vector<EditCase> InvalidValueCases() {
+  const auto edit = [](const char* name, std::string_view before, std::string_view after,
+                       const char* attribute, const char* oldValue, const char* newValue) {
+    const auto body = [&](const char* value) {
+      return std::string(before) + " " + attribute + "='" + value + "'" + std::string(after);
+    };
+    return EditCase{name, body(oldValue), attribute, newValue, body(newValue)};
+  };
+  const std::string_view symbol =
+      "<defs><symbol id='s' viewBox='0 0 8 8'><rect width='8' height='8' fill='red'/></symbol>"
+      "</defs><use id='p' href='#s' height='8'";
+  return {
+      edit("rect-width", "<rect id='p' height='8'", "/>", "width", "8", "abc"),
+      edit("rect-width-variable", "<g style='--w: 8px'><rect id='p' height='8'", "/></g>", "width",
+           "var(--w)", "var(1)"),
+      edit("rect-x", "<rect id='p' width='8' height='8'", "/>", "x", "8", "abc"),
+      edit("circle-r", "<circle id='p' cx='8' cy='8'", "/>", "r", "8", "abc"),
+      edit("ellipse-rx", "<ellipse id='p' cx='8' cy='8' ry='8'", "/>", "rx", "4", "abc"),
+      edit("nested-svg-width", "<svg id='p' height='16'", "><rect width='16' height='16'/></svg>",
+           "width", "8", "abc"),
+      edit("use-width", symbol, "/>", "width", "8", "abc"),
+      edit("use-width-variable", symbol, "/>", "width", "8", "var(1)"),
+      edit("use-x", "<defs><rect id='r' width='8' height='8'/></defs><use id='p' href='#r'", "/>",
+           "x", "8", "abc"),
+      edit("transform", "<rect id='p' width='8' height='8'", "/>", "transform", "translate(8 8)",
+           "abc"),
+      edit("display", "<rect id='p' width='8' height='8'", "/>", "display", "none", "abc"),
+      edit("fill", "<rect id='p' width='8' height='8'", "/>", "fill", "none", "abc def"),
+      edit("opacity", "<rect id='p' width='8' height='8'", "/>", "opacity", "0", "abc"),
+      edit("visibility", "<rect id='p' width='8' height='8'", "/>", "visibility", "hidden", "abc"),
+      edit("inherited-fill", "<g fill='red'><rect id='p' width='8' height='8'", "/></g>", "fill",
+           "blue", "abc def"),
+      edit("inherited-stroke-width",
+           "<g stroke='red' stroke-width='6'><rect id='p' x='4' y='4' width='8' height='8'",
+           "/></g>", "stroke-width", "2", "-2"),
+      edit("inherited-fill-with-style",
+           "<g fill='red'><rect id='p' style='stroke: lime' width='8' height='8'", "/></g>",
+           "fill", "blue", "red !important"),
+      edit("path-d", "<path id='p' fill='blue'", "/>", "d", "M0 0H8V8H0Z", "none 4"),
+      edit("nested-svg-overflow",
+           "<svg id='p' width='8' height='8'", "><rect width='16' height='16'/></svg>",
+           "overflow", "hidden", "abc"),
+      edit("gradient-transform",
+           "<linearGradient id='p'",
+           "><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
+           "<rect width='16' height='16' fill='url(#p)'/>",
+           "gradientTransform", "rotate(90)", "abc"),
+      edit("stop-color",
+           "<linearGradient id='g'><stop stop-color='red'/><stop id='p' offset='1'",
+           "/></linearGradient><rect width='16' height='16' fill='url(#g)'/>", "stop-color",
+           "blue", "abc"),
+  };
+}
+
 std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source>>& info) {
   std::ostringstream name;
   name << std::get<0>(info.param).name << "_" << std::get<1>(info.param);
@@ -655,7 +711,43 @@ INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
                                           testing::Values(Source::Store, Source::NoStore)),
                          CaseName);
 
+INSTANTIATE_TEST_SUITE_P(InvalidValues, TypedAttributeEditTest,
+                         testing::Combine(testing::ValuesIn(InvalidValueCases()),
+                                          testing::Values(Source::Store, Source::NoStore)),
+                         CaseName);
+
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
+
+// An edit to a value that does not parse reports the error, keeps the attribute text and leaves
+// `style` alone. A valid value set afterwards applies.
+TEST_P(TypedAttributeEditScopeTest, InvalidValueIsReportedAndCanBeReplaced) {
+  const auto body = [](std::string_view width, std::string_view fill) {
+    return "<rect id='p' height='8' width='" + std::string(width) +
+           "'/><rect id='q' y='8' width='16' height='2' style='fill: lime' fill='" +
+           std::string(fill) + "'/>";
+  };
+  std::optional<SVGDocument> document = Parse(body("8", "red"), GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  SVGElement rect = document->querySelector("#p").value();
+  SVGElement styled = document->querySelector("#q").value();
+  (void)RenderDocumentWithActiveBackend(*document);
+
+  EXPECT_THAT(document->setElementAttribute(rect, "width", "abc").diagnostic, Optional(testing::_));
+  EXPECT_THAT(rect.getAttribute("width"), Optional(Eq("abc")));
+  EXPECT_THAT(document->setElementAttribute(styled, "fill", "abc def").diagnostic,
+              Optional(testing::_));
+
+  const auto expectMatches = [&](std::string_view width, std::string_view label) {
+    std::optional<SVGDocument> fresh = Parse(body(width, "abc def"), GetParam());
+    ASSERT_THAT(fresh, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                         RenderDocumentWithActiveBackend(*fresh), label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectMatches("abc", "invalid-value");
+  EXPECT_THAT(document->setElementAttribute(rect, "width", "12").diagnostic, Eq(std::nullopt));
+  expectMatches("12", "valid-value-after-invalid");
+}
 
 // An edit re-derives only the edited attribute: values set through the typed setters, most of
 // which do not write attributes, survive, and the element keeps its identity with no subtree or

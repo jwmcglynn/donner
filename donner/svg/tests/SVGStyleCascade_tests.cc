@@ -6,7 +6,9 @@
 #include <cstdint>
 #include <iterator>
 #include <optional>
+#include <ostream>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -18,6 +20,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/css/selectors/AttributeSelector.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGMaskElement.h"
@@ -1403,6 +1406,160 @@ TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
               Eq(expectedSheet.generated));
 }
 
+/// An inherited property, a value for the parent, and an attribute value that is invalid for it.
+struct InvalidAttributeCase {
+  const char* name;
+  const char* parentValue;
+  const char* invalidValue;
+};
+
+void PrintTo(const InvalidAttributeCase& value, std::ostream* os) {
+  *os << value.name << "=\"" << value.invalidValue << "\"";
+}
+
+/// The computed style of `#t`, a rect with \p attributes inside a group with \p parentAttributes.
+std::string ComputedStyleOf(std::string_view parentAttributes, std::string_view attributes) {
+  SVGDocument document =
+      instantiateSubtree("<g " + std::string(parentAttributes) + "><rect id='t' " +
+                         std::string(attributes) + "/></g>");
+  std::ostringstream result;
+  result << document.querySelector("#t").value().getComputedStyle();
+  return result.str();
+}
+
+std::string AttributeText(std::string_view name, std::string_view value) {
+  return std::string(name) + "=\"" + std::string(value) + "\"";
+}
+
+class InvalidPresentationAttributeTest : public testing::TestWithParam<InvalidAttributeCase> {};
+
+// SVG 2 section 4.2: an invalid presentation attribute counts as the property's initial value, so
+// it hides the inherited value.
+TEST_P(InvalidPresentationAttributeTest, ComputesToInitialValue) {
+  const auto& [name, parentValue, invalidValue] = GetParam();
+  const std::string parent = AttributeText(name, parentValue);
+  const std::string initial = ComputedStyleOf(parent, AttributeText(name, "initial"));
+  ASSERT_THAT(ComputedStyleOf(parent, ""), testing::Ne(initial))
+      << "the parent must set a value other than the initial one";
+
+  EXPECT_THAT(ComputedStyleOf(parent, AttributeText(name, invalidValue)), Eq(initial));
+}
+
+TEST_P(InvalidPresentationAttributeTest, RuntimeEditMatchesParseAndRemovalRestoresInheritance) {
+  const auto& [name, parentValue, invalidValue] = GetParam();
+  const std::string parent = AttributeText(name, parentValue);
+  for (const std::string_view style : {"", "style=\"opacity: 0.5\""}) {
+    SCOPED_TRACE(style);
+    SVGDocument document = instantiateSubtree(
+        "<g " + parent + "><rect id='t' " + AttributeText(name, parentValue) + " " +
+        std::string(style) + "/></g>");
+    SVGElement target = document.querySelector("#t").value();
+    const auto computed = [&]() {
+      std::ostringstream result;
+      result << target.getComputedStyle();
+      return result.str();
+    };
+
+    target.setAttribute(name, invalidValue);
+    EXPECT_THAT(target.getAttribute(name), Optional(RcString(invalidValue)));
+    EXPECT_THAT(computed(), Eq(ComputedStyleOf(parent, std::string(style) + " " +
+                                                           AttributeText(name, "initial"))));
+
+    target.removeAttribute(name);
+    EXPECT_THAT(target.getAttribute(name), Eq(std::nullopt));
+    EXPECT_THAT(computed(), Eq(ComputedStyleOf(parent, style)));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    InheritedProperties, InvalidPresentationAttributeTest,
+    testing::Values(InvalidAttributeCase{"fill", "red", "bogus"},
+                    InvalidAttributeCase{"fill", "red", ""},
+                    InvalidAttributeCase{"fill", "red", "lime !important"},
+                    InvalidAttributeCase{"fill", "red", "var(1)"},
+                    InvalidAttributeCase{"color", "red", "bogus"},
+                    InvalidAttributeCase{"stroke", "red", "bogus"},
+                    InvalidAttributeCase{"stroke-width", "5", "-2"},
+                    InvalidAttributeCase{"stroke-dasharray", "10 4", "10 -4"},
+                    InvalidAttributeCase{"stroke-linejoin", "round", "arcs"},
+                    InvalidAttributeCase{"stroke-linecap", "round", "bogus"},
+                    InvalidAttributeCase{"fill-rule", "evenodd", "bogus"},
+                    InvalidAttributeCase{"clip-rule", "evenodd", "bogus"},
+                    InvalidAttributeCase{"fill-opacity", "0.5", "bogus"},
+                    InvalidAttributeCase{"visibility", "hidden", "bogus"},
+                    InvalidAttributeCase{"text-anchor", "end", "bogus"},
+                    InvalidAttributeCase{"font-size", "30", "-4"},
+                    InvalidAttributeCase{"font-weight", "bold", "bogus"},
+                    InvalidAttributeCase{"marker-start", "url(#m)", "bogus"}));
+
+TEST(SVGStyleCascadeTests, InvalidPresentationAttributeCascade) {
+  const PaintServer black(PaintServer::Solid(Color(RGBA(0, 0, 0, 0xFF))));
+  const PaintServer red(PaintServer::Solid(Color(RGBA(0xFF, 0, 0, 0xFF))));
+  const PaintServer lime(PaintServer::Solid(Color(RGBA(0, 0xFF, 0, 0xFF))));
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>.ruled { fill: lime }</style>
+    <g fill="red">
+      <rect id="plain" fill="bogus"/>
+      <rect id="ruled" class="ruled" fill="bogus"/>
+      <rect id="inline" style="fill: lime" fill="bogus"/>
+      <rect id="invalidDeclaration" style="fill: bogus"/>
+      <rect id="failedVariable" fill="var(--missing)"/>
+      <rect id="revert" fill="revert"/>
+      <rect id="revertLayer" fill="Revert-Layer"/>
+      <rect id="commentedInherit" fill="inherit/**/"/>
+      <rect id="escapedInherit" fill="\69nherit"/>
+    </g>
+  )svg");
+  const auto fill = [&](std::string_view selector) {
+    return document.querySelector(selector).value().getComputedStyle().fill.get();
+  };
+
+  EXPECT_THAT(fill("#plain"), Optional(black));
+  EXPECT_THAT(fill("#ruled"), Optional(lime));
+  EXPECT_THAT(fill("#inline"), Optional(lime));
+  // An invalid declaration is ignored, and a failed substitution is `unset`.
+  EXPECT_THAT(fill("#invalidDeclaration"), Optional(red));
+  EXPECT_THAT(fill("#failedVariable"), Optional(red));
+  // The attribute's own declaration is rolled back, which leaves inheritance.
+  EXPECT_THAT(fill("#revert"), Optional(red));
+  EXPECT_THAT(fill("#revertLayer"), Optional(red));
+  EXPECT_THAT(fill("#commentedInherit"), Optional(red));
+  EXPECT_THAT(fill("#escapedInherit"), Optional(red));
+}
+
+// The user agent sheet hides the overflow of a nested `<svg>`; SVG 2 uses this case as its example.
+TEST(SVGStyleCascadeTests, InvalidPresentationAttributeOverridesUserAgentSheet) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <svg id="absent"/>
+    <svg id="invalid" overflow="invalid"/>
+  )svg");
+  SVGElement absent = document.querySelector("#absent").value();
+  const auto overflow = [](const SVGElement& element) {
+    return element.getComputedStyle().overflow.get();
+  };
+  EXPECT_THAT(overflow(absent), Optional(Overflow::Hidden));
+  EXPECT_THAT(overflow(document.querySelector("#invalid").value()), Optional(Overflow::Visible));
+
+  absent.setAttribute("overflow", "invalid");
+  EXPECT_THAT(overflow(absent), Optional(Overflow::Visible));
+  absent.removeAttribute("overflow");
+  EXPECT_THAT(overflow(absent), Optional(Overflow::Hidden));
+}
+
+TEST(SVGStyleCascadeTests, InvalidGeometryAttributeYieldsToAuthorRule) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>.ruled { r: 7px }</style>
+    <circle id="plain" r="5"/>
+    <circle id="ruled" class="ruled" r="5"/>
+  )svg");
+  auto plain = document.querySelector("#plain")->cast<SVGCircleElement>();
+  auto ruled = document.querySelector("#ruled")->cast<SVGCircleElement>();
+  plain.setAttribute("r", "bogus");
+  ruled.setAttribute("r", "bogus");
+  EXPECT_THAT(plain.computedR(), Eq(Lengthd(0)));
+  EXPECT_THAT(ruled.computedR(), Eq(Lengthd(7, Lengthd::Unit::Px)));
+}
+
 TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   auto doc = instantiateSubtree(R"svg(
     <style>
@@ -1434,12 +1591,12 @@ TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
   EXPECT_THAT(use.y(), Eq(Lengthd(9.0, Lengthd::Unit::None)));
   EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
 
-  // Live `setAttribute` with an invalid presentation value keeps the last valid geometry while
-  // storing the raw attribute string; `removeAttribute` clears it back to the default 0.
+  // Live `setAttribute` with an invalid presentation value applies the initial value while storing
+  // the raw attribute string, like parsing it does.
   use.setAttribute("x", "bogus");
   EXPECT_THAT(use.getAttribute("x"), Optional(RcString("bogus")));
-  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
-  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+  EXPECT_THAT(use.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
 
   use.removeAttribute("x");
   use.removeAttribute("y");

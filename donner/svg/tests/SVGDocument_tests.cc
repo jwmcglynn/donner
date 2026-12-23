@@ -2118,6 +2118,32 @@ TEST(SVGDocument, SourceBackedInvalidAttributeSetReportsProjectionDiagnostic) {
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(width="not-a-length")"));
 }
 
+// Typing through an invalid value in the source shows the initial value, and restoring the text
+// restores the value.
+TEST(SVGDocument, SourceEditThroughInvalidPresentationAttribute) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="r" fill="blue" width="4"/></g></svg>)");
+  const std::string original(document.source());
+  SVGRectElement rect = document.querySelector("#r")->cast<SVGRectElement>();
+  const auto fill = [&]() { return rect.getComputedStyle().fill.get(); };
+  const auto solid = [](css::RGBA color) {
+    return Optional(PaintServer(PaintServer::Solid(css::Color(color))));
+  };
+
+  EXPECT_THAT(ReplaceInSource(document, "blue", "blu").diagnostic, Optional(testing::_));
+  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 0, 255)));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blu")));
+  EXPECT_THAT(ReplaceInSource(document, R"(width="4")", R"(width="4zz")").diagnostic,
+              Optional(testing::_));
+  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(0)));
+
+  EXPECT_THAT(ReplaceInSource(document, R"("blu")", R"("blue")").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(ReplaceInSource(document, "4zz", "4").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 255, 255)));
+  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(4)));
+  EXPECT_THAT(document.source(), Eq(original));
+}
+
 TEST(SVGDocument, ProgrammaticElementAttributeHelpersUseDomFallback) {
   SVGDocument document;
   SVGRectElement rect = SVGRectElement::Create(document);

@@ -358,9 +358,9 @@ TEST(SVGImageElementTests, ComputedGeometryCssAutoOverridesAttributeAndStyleshee
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 }
 
-/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<image>` and
-/// preserve the last valid geometry on live `setAttribute` mutations.
-TEST(SVGImageElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<image>`, and
+/// live `setAttribute` mutations apply the initial value for them.
+TEST(SVGImageElementTests, XmlWidthAndHeightAutoRejectedAndApplyInitialValue) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -376,9 +376,9 @@ TEST(SVGImageElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry
               ParseErrorIs("Invalid length or percentage"));
   valid->setAttribute("height", "AUTO");
   EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(valid->height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->height(), Eq(std::nullopt));
   EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(valid->computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedHeight(), Eq(std::nullopt));
 }
 
 }  // namespace donner::svg

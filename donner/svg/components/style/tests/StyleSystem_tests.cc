@@ -3938,8 +3938,8 @@ TEST_F(StyleSystemTest, SelectorListEvaluationRespectsTraversalAndRuleElementBud
 
 TEST_F(StyleSystemTest, NegativeStrokeWidthPresentationAttributeFallsBackToInitialValue) {
   {
-    // Standalone presentation attribute: invalid negative stroke-width is ignored, so the
-    // property resolves to its initial 1px width instead of suppressing the stroke.
+    // Standalone presentation attribute: an invalid negative stroke-width counts as the initial
+    // 1px width instead of suppressing the stroke.
     auto document = ParseAndComputeStyles(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg">
         <rect id="target" stroke="red" stroke-width="-20" width="10" height="10"/>
@@ -3952,8 +3952,7 @@ TEST_F(StyleSystemTest, NegativeStrokeWidthPresentationAttributeFallsBackToIniti
   }
 
   {
-    // Presentation attribute inside an ancestor with stroke-width="5": invalid declaration is
-    // ignored so inheritance supplies 5.
+    // Inside an ancestor with stroke-width="5", the initial value hides the inherited one.
     auto document = ParseAndComputeStyles(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg">
         <g stroke-width="5">
@@ -3964,7 +3963,7 @@ TEST_F(StyleSystemTest, NegativeStrokeWidthPresentationAttributeFallsBackToIniti
     const auto target = document.querySelector("#target");
     ASSERT_THAT(target, testing::Optional(testing::_));
     EXPECT_THAT(target->getComputedStyle().strokeWidth.get(),
-                testing::Optional(Lengthd(5, Lengthd::Unit::None)));
+                testing::Optional(Lengthd(1, Lengthd::Unit::None)));
   }
 
   {
@@ -4535,7 +4534,7 @@ TEST_F(StyleSystemTest, ExternalUseShadowRootStructuralPseudoClasses) {
 
 TEST_F(StyleSystemTest, NegativeStrokeDasharrayIsIgnoredInCascade) {
   {
-    // Standalone negative presentation attribute is ignored, leaving initial `none`.
+    // A standalone negative presentation attribute counts as the initial `none`.
     auto document = ParseAndComputeStyles(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg">
         <rect id="target" stroke="red" stroke-dasharray="10 -4" width="10" height="10"/>
@@ -4543,13 +4542,11 @@ TEST_F(StyleSystemTest, NegativeStrokeDasharrayIsIgnoredInCascade) {
 
     const auto target = document.querySelector("#target");
     ASSERT_THAT(target, testing::Optional(testing::_));
-    EXPECT_FALSE(target->getComputedStyle().strokeDasharray.isSpecified());
-    EXPECT_FALSE(target->getComputedStyle().strokeDasharray.get().has_value());
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(), Eq(std::nullopt));
   }
 
   {
-    // Invalid negative presentation attribute inside an ancestor with a valid dasharray
-    // preserves inheritance.
+    // Inside an ancestor with a valid dasharray, the initial value hides the inherited one.
     auto document = ParseAndComputeStyles(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg">
         <g stroke-dasharray="10 4">
@@ -4559,9 +4556,7 @@ TEST_F(StyleSystemTest, NegativeStrokeDasharrayIsIgnoredInCascade) {
 
     const auto target = document.querySelector("#target");
     ASSERT_THAT(target, testing::Optional(testing::_));
-    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(),
-                testing::Optional(testing::ElementsAre(Lengthd(10, Lengthd::Unit::None),
-                                                       Lengthd(4, Lengthd::Unit::None))));
+    EXPECT_THAT(target->getComputedStyle().strokeDasharray.get(), Eq(std::nullopt));
   }
 
   {

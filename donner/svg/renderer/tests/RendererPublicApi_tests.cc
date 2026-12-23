@@ -10582,8 +10582,8 @@ TEST(RendererPublicApiTest, NegativeStrokeWidthPresentationAttributeRendersAsIni
     return NormalizeSnapshot(renderer.takeSnapshot());
   };
 
-  // Negative presentation attribute without an ancestor stroke-width renders identically to
-  // stroke-width="1" (not suppressed).
+  // A negative presentation attribute renders like stroke-width="1", with or without an ancestor
+  // stroke-width.
   const RendererBitmap negativeAttr = renderSvg(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
         <rect x="20" y="20" width="60" height="60" fill="none" stroke="red" stroke-width="-20"/>
@@ -10622,8 +10622,8 @@ TEST(RendererPublicApiTest, NegativeStrokeWidthPresentationAttributeRendersAsIni
   editor::tests::CompareBitmapToBitmap(negativeAttr, initialOnePx,
                                        "negative_stroke_width_attr_matches_initial_1px",
                                        editor::tests::PixelmatchIdentityParams());
-  editor::tests::CompareBitmapToBitmap(inheritedAttrFivePx, explicitFivePx,
-                                       "negative_stroke_width_attr_inherits_parent_5px",
+  editor::tests::CompareBitmapToBitmap(inheritedAttrFivePx, initialOnePx,
+                                       "negative_stroke_width_attr_overrides_parent_5px",
                                        editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(inheritedCssFivePx, explicitFivePx,
                                        "negative_stroke_width_css_inherits_parent_5px",
@@ -10780,6 +10780,11 @@ TEST(RendererPublicApiTest, NegativeStrokeDasharrayCssDoesNotOverwriteValidDashe
               stroke-dasharray="10 10"/>
       </svg>
     )svg");
+  const RendererBitmap solid = renderSvg(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
+        <line x1="10" y1="20" x2="90" y2="20" stroke="red" stroke-width="6"/>
+      </svg>
+    )svg");
   const RendererBitmap negativeInlineCss = renderSvg(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="100" height="40" viewBox="0 0 100 40">
         <style>line { stroke-dasharray: 10 10; }</style>
@@ -10816,8 +10821,8 @@ TEST(RendererPublicApiTest, NegativeStrokeDasharrayCssDoesNotOverwriteValidDashe
       negativeHigherSpecificityRule, validDashed,
       "negative_stroke_dasharray_higher_specificity_preserves_rule",
       editor::tests::PixelmatchIdentityParams());
-  editor::tests::CompareBitmapToBitmap(negativeInheritedAttr, validDashed,
-                                       "negative_stroke_dasharray_attr_preserves_inherited",
+  editor::tests::CompareBitmapToBitmap(negativeInheritedAttr, solid,
+                                       "negative_stroke_dasharray_attr_applies_initial",
                                        editor::tests::PixelmatchIdentityParams());
 }
 

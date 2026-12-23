@@ -2019,8 +2019,8 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   EXPECT_THAT(cascadeImage.get<ComputedSizedElementComponent>().bounds,
               BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
 
-  // CSS `var()` substitution into `width: auto` resets `width`, whereas XML `width="auto"` emits a
-  // parse warning and live `setAttribute("width", "auto")` preserves the prior `50 x 12` layout.
+  // CSS `var()` substitution into `width: auto` resets `width`. XML `width="auto"` emits a parse
+  // warning and applies the initial value, in markup and through `setAttribute`.
   ParseWarningSink xmlAutoWarnings;
   auto parsedXmlAuto = parser::SVGParser::ParseSVG(
       std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
@@ -2029,7 +2029,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
           R"svg(" width="10" height="12" style="--w: auto; width: var(--w)"/>
         <image id="badXml" href=")svg" +
           std::string(kTinyPngDataUrl) + R"svg(" width="auto" height="12"/>
-        <image id="keep50" href=")svg" +
+        <image id="edited" href=")svg" +
           std::string(kTinyPngDataUrl) + R"svg(" width="50" height="12"/>
       </svg>)svg",
       xmlAutoWarnings);
@@ -2037,7 +2037,7 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   EXPECT_THAT(xmlAutoWarnings.warnings(),
               testing::ElementsAre(ParseErrorIs("Invalid length or percentage")));
   SVGDocument xmlAutoDoc = std::move(parsedXmlAuto).result();
-  xmlAutoDoc.querySelector("#keep50")->setAttribute("width", "auto");
+  xmlAutoDoc.querySelector("#edited")->setAttribute("width", "auto");
   Registry& xmlAutoRegistry = xmlAutoDoc.registry();
   ParseWarningSink layoutWarnings;
   xmlAutoRegistry.ctx().get<ResourceManagerContext>().loadResources(layoutWarnings);
@@ -2045,11 +2045,11 @@ TEST_F(LayoutSystemTest, ImageAndSizedElementsCssAutoMatchesInitial) {
   layoutSystem.instantiateAllComputedComponents(xmlAutoRegistry, layoutWarnings);
   EXPECT_THAT(layoutWarnings.warnings(), testing::IsEmpty());
   const EntityHandle cssVarImage = xmlAutoDoc.querySelector("#cssVar")->entityHandle();
-  const EntityHandle keep50Image = xmlAutoDoc.querySelector("#keep50")->entityHandle();
+  const EntityHandle editedImage = xmlAutoDoc.querySelector("#edited")->entityHandle();
   EXPECT_THAT(cssVarImage.get<ComputedSizedElementComponent>().bounds,
               BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
-  EXPECT_THAT(keep50Image.get<ComputedSizedElementComponent>().bounds,
-              BoxEq(Vector2d(0, 0), Vector2d(50, 12)));
+  EXPECT_THAT(editedImage.get<ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(12, 12)));
 }
 
 TEST_F(LayoutSystemTest, NestedSvgUseAndSymbolIgnoreCssSizing) {

@@ -135,7 +135,7 @@ TEST(SVGTextElementTests, SetAttributeRejectsInvalidPositioningLists) {
   text->setAttribute("x", "20bogus");
   text->setAttribute("rotate", "10deg");
 
-  EXPECT_THAT(text->xList(), testing::ElementsAre(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text->xList(), testing::IsEmpty());
   EXPECT_THAT(text->rotateList(), testing::IsEmpty());
 }
 
