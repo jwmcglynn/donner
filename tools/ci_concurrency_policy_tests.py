@@ -65,6 +65,8 @@ SHARED_GROUPS = {
     ("publish_bcr.yml", "bcr-publication"):
         "Serializes manual BCR submissions, which push to one fork; a queued dispatch that a "
         "third one replaces is re-run by hand.",
+    ("publish_signed_release.yml", "publish-signed-release"):
+        "One signed publication at a time.",
     ("release.yml", "release-${{ github.event.release.tag_name }}"):
         "One publication per release tag.",
     ("rerun_runner_loss.yml",

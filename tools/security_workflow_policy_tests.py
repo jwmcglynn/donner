@@ -40,6 +40,7 @@ WRITE_SCOPES = {
     (".github/workflows/deploy_docs.yaml", "seed"): {"contents"},
     (".github/workflows/deploy_docs.yaml", "auto-assemble"): {"attestations", "id-token"},
     (".github/workflows/deploy_docs.yaml", "auto-deploy"): {"contents", "pages", "id-token"},
+    (".github/workflows/publish_signed_release.yml", "publish"): {"contents"},
     (".github/workflows/release.yml", "publish-release-artifacts"): {"contents"},
     (".github/workflows/release_candidate.yml", "attest-record"): {"attestations", "id-token"},
     (".github/workflows/rerun_runner_loss.yml", "rerun"): {"actions"},
@@ -3239,16 +3240,19 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
     def _assert_signing_workflow_boundary(self, workflow):
         self.assertEqual(_triggers(workflow), {"workflow_dispatch"})
         jobs = _jobs(workflow)
-        self.assertEqual(set(jobs), {"sign", "verify", "attest"})
+        self.assertEqual(set(jobs), {"check-original", "sign", "verify", "attest"})
         self.assertIn("    if: github.ref == 'refs/heads/main' && "
                       "github.event_name == 'workflow_dispatch'\n", jobs["sign"])
         self.assertIn("    environment: donner-notarization\n", jobs["sign"])
         self.assertEqual(_permissions(jobs["sign"], 4),
-                         {"contents": "read", "attestations": "read"})
+                         {"contents": "read", "actions": "read", "attestations": "read"})
+        self.assertIn("    needs: check-original\n", jobs["sign"])
+        # Release commit code never runs beside the signing secrets.
+        self.assertNotIn("ref: ${{ inputs", jobs["sign"] + jobs["verify"] + jobs["attest"])
         self.assertEqual(_permissions(jobs["verify"], 4), {"contents": "read"})
         self.assertIn("    needs: sign\n", jobs["verify"])
         self.assertIn("    needs: verify\n", jobs["attest"])
-        for name in ("verify", "attest"):
+        for name in ("check-original", "verify", "attest"):
             self.assertFalse(_secret_reads(jobs[name]))
             self.assertIsNone(_job_environment(jobs[name]))
         self.assertNotIn("contents: write", workflow)
@@ -3260,6 +3264,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             workflow.replace("  workflow_dispatch:", "  pull_request:"),
             workflow.replace("github.ref == 'refs/heads/main'", "true"),
             workflow.replace("    environment: donner-notarization\n", ""),
+            workflow.replace("    needs: check-original\n", ""),
+            workflow.replace("  sign:\n", "  sign:\n    # ref: ${{ inputs.commit }}\n"),
             workflow.replace("    needs: sign\n", "    needs: []\n"),
             workflow.replace("    needs: verify\n", "    needs: sign\n"),
             workflow.replace("  verify:\n", "  verify:\n    environment: donner-notarization\n"),
@@ -3267,6 +3273,35 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         for mutation in mutations:
             with self.subTest(mutation=mutation), self.assertRaises(AssertionError):
                 self._assert_signing_workflow_boundary(mutation)
+
+    def _assert_signed_publication_boundary(self, workflow):
+        self.assertEqual(_triggers(workflow), {"workflow_dispatch"})
+        jobs = _jobs(workflow)
+        self.assertEqual(set(jobs), {"verify", "publish"})
+        for job in jobs.values():
+            self.assertIn("    if: github.ref == 'refs/heads/main' && "
+                          "github.event_name == 'workflow_dispatch'\n", job)
+            self.assertFalse(_secret_reads(job))
+            self.assertIsNone(_job_environment(job))
+        self.assertEqual(_permissions(jobs["verify"], 4),
+                         {"contents": "read", "actions": "read", "attestations": "read"})
+        self.assertEqual(_permissions(jobs["publish"], 4), {"contents": "write", "actions": "read"})
+        self.assertIn("    needs: verify\n", jobs["publish"])
+        # Only the job without write access may check out and run the release commit's code.
+        self.assertEqual(re.findall(r"(?m)^          ref: (.*)$", jobs["publish"]), ["${{ github.sha }}"])
+
+    def test_signed_publication_keeps_release_code_away_from_write_access(self):
+        workflow = self.supply_chain_files[".github/workflows/publish_signed_release.yml"]
+        self._assert_signed_publication_boundary(workflow)
+        head, publish = workflow.split("\n  publish:\n")
+        for mutation in (
+                workflow.replace("  workflow_dispatch:", "  release:"),
+                workflow.replace("github.ref == 'refs/heads/main'", "true"),
+                workflow.replace("    needs: verify\n", ""),
+                head.replace("contents: read", "contents: write") + "\n  publish:\n" + publish,
+                head + "\n  publish:\n" + publish.replace("${{ github.sha }}", "${{ inputs.commit }}")):
+            with self.subTest(mutation=mutation), self.assertRaises(AssertionError):
+                self._assert_signed_publication_boundary(mutation)
 
     def test_bcr_fork_preparation_requires_manual_approval_and_never_files_a_pr(self):
         workflow = self.supply_chain_files[".github/workflows/publish_bcr.yml"]

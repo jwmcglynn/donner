@@ -1807,7 +1807,8 @@ TEST_LANE_EDITOR_COMMIT = _RELEASE_COMMIT_FLAG + "0" * 40
 # Workflows and scripts that build an artifact which ships or qualifies a release.
 RELEASE_IDENTITY_SOURCES = (
     ".github/workflows/bcr_preflight.yml", ".github/workflows/editor_wasm.yml",
-    ".github/workflows/publish_bcr.yml", ".github/workflows/release.yml",
+    ".github/workflows/publish_bcr.yml", ".github/workflows/publish_signed_release.yml",
+    ".github/workflows/release.yml",
     ".github/workflows/release_candidate.yml", ".github/workflows/sign_macos_release.yml",
     "tools/bcr_preflight.py", "tools/ci/editor_wasm_lane.sh", "tools/ci/editor_wasm_stage.py",
     "tools/release_candidate.py", "tools/run-browser-ci.sh",

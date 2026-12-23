@@ -153,7 +153,9 @@ consumer, CLI build, verification and explain-missing-cli), whose command sequen
 
 ### Publish and observe
 
-1. After release approval, create the intended immutable tag and publish the GitHub release.
+1. After release approval, create the intended immutable tag and publish the GitHub release. A release
+   that is [signed before publication](../release_candidate.md#SignedReleasePublication) is published
+   by its own workflow in place of step 2.
 2. Watch `Release` resolve the named record. It downloads the record and every artifact the record
    binds by artifact ID, checks the record digest, re-runs the candidate verifier with the 30-day
    publication retention window, and verifies the record attestation and the preflight build
