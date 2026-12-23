@@ -30,6 +30,7 @@
 #include "donner/svg/renderer/RendererGeode.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg::compositor {
@@ -819,7 +820,7 @@ void ExpectMaskedDragRepaintsOwner(const char* selector) {
   SVGDocument referenceDocument = std::move(referenceParsed.result());
   referenceDocument.setCanvasSize(1536, 1024);
 
-  std::unique_ptr<geode::GeodeDevice> createdDevice = geode::GeodeDevice::CreateHeadless();
+  std::unique_ptr<geode::GeodeDevice> createdDevice = geode::CreateTestGeodeDevice();
   ASSERT_THAT(createdDevice, testing::NotNull());
   std::shared_ptr<geode::GeodeDevice> device(std::move(createdDevice));
   RendererGeode renderer(device);
@@ -955,7 +956,7 @@ TEST(CompositorGeodeSplashTest, CancelledDamagePatchRetainsOwnerAndRecoversExact
 
   // Readback counters belong to the device. A pooled device can still include
   // snapshots taken by earlier tests, so start this observation on its own device.
-  auto created = geode::GeodeDevice::CreateHeadless();
+  auto created = geode::CreateTestGeodeDevice();
   ASSERT_THAT(created, testing::NotNull());
   std::shared_ptr<geode::GeodeDevice> device(std::move(created));
   RendererGeode renderer(device);

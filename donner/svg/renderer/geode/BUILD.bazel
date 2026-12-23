@@ -691,6 +691,7 @@ donner_cc_library(
     visibility = [
         "//donner/editor/tests:__pkg__",
         "//donner/gpu:__subpackages__",
+        "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer:__subpackages__",
     ],
     deps = [
