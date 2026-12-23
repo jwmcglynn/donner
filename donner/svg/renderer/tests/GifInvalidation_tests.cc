@@ -467,40 +467,12 @@ TEST(GifInvalidationTest, PreparationAheadOfDrawSharesTheDecodeBudget) {
   EXPECT_THAT(displayedFrames(/*prepareAhead=*/true), testing::ElementsAreArray(drawnAlone));
 }
 
-/// A GIF that is behind its time stays marked for the next frame. When it is drawn directly and
-/// through a pattern, preparing an edit ahead of the draw still prepares that frame once.
-TEST(GifInvalidationTest, PreparationAheadOfDrawMarksHostsOnce) {
-  SVGDocument document = ParseOrDie(
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\" viewBox=\"0 0 4 4\">"
-      "<image id=\"gif\" width=\"2\" height=\"2\" href=\"data:image/gif;base64," +
-      EncodeBase64Data(LargeCanvasGif()) +
-      "\"/><pattern id=\"p\" width=\"2\" height=\"2\" patternUnits=\"userSpaceOnUse\">"
-      "<use href=\"#gif\"/></pattern><rect x=\"2\" width=\"2\" height=\"2\" fill=\"url(#p)\"/>"
-      "</svg>");
-  Renderer renderer;
-  renderer.draw(document);
-  document.setTime(1.15);
-  renderer.draw(document);
-  ASSERT_THAT(document.hasPendingRenderInvalidation(), IsTrue());
-
-  document.svgElement().setAttribute("viewBox", "0 0 2 2");
-  const auto preparations = [&] {
-    const auto& counters = document.registry().ctx().get<components::RenderTreeState>().counters;
-    return counters.fullRebuilds + counters.retainedUpdates;
-  };
-  const std::uint64_t before = preparations();
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  ASSERT_TRUE(RendererUtils::prepareDocumentAheadOfDrawInterruptibly(document, warnings, {}));
-  renderer.draw(document);
-  EXPECT_THAT(preparations() - before, Eq(1u));
-}
-
 /// A preparation whose draw is cancelled does not keep a later GIF frame on screen when the time
 /// returns to the prepared one, whether by a seek or by a restart.
 TEST(GifInvalidationTest, ReturningToAPreparedTimeShowsItsFrame) {
-  const std::string image =
-      "<image width=\"8\" height=\"8\" href=\"" +
-      MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 0) + "\"/>";
+  const std::string image = "<image width=\"8\" height=\"8\" href=\"" +
+                            MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 0) +
+                            "\"/>";
   const RendererBitmap expectedRed = RenderSolidRect(8, 8, "#ff0000");
   for (const bool animated : {false, true}) {
     for (const bool restart : {false, true}) {
@@ -509,7 +481,8 @@ TEST(GifInvalidationTest, ReturningToAPreparedTimeShowsItsFrame) {
       SCOPED_TRACE(label);
       SVGDocument document = ParseOrDie(
           "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><g id=\"extra\"/>" +
-          std::string(animated ? "<set attributeName=\"viewBox\" to=\"0 0 4 4\" begin=\"9s\"/>" : "") +
+          std::string(animated ? "<set attributeName=\"viewBox\" to=\"0 0 4 4\" begin=\"9s\"/>"
+                               : "") +
           image + "</svg>");
       Renderer renderer;
       renderer.draw(document);

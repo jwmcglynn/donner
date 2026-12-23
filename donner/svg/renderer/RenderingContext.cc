@@ -2704,8 +2704,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 void RenderingContext::consumeContentFrameMarks() {
   std::ignore = StripContentFrameMarks(registry_);
   if (auto* renderState = registry_.ctx().find<RenderTreeState>()) {
-    renderState->imagesAdvancedAheadOfDraw.reset();
-    renderState->carriedContentFrames.clear();
+    renderState->imagesAdvancedAheadOfDraw = false;
   }
 }
 

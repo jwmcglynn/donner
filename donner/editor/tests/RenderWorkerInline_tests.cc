@@ -452,9 +452,8 @@ TEST(RenderWorkerInlineTests, DraggingInAnAnimatedDocumentDoesNotPrepare) {
   EXPECT_THAT(playback.preparations(), Eq(before));
 }
 
-/// A GIF drawn through a reference marks its host for redraw when its frame changes. That does not
-/// add a preparation to a frame that also moves the viewBox, even when the GIF is drawn directly
-/// as well.
+/// A new time that moves the viewBox and changes a referenced GIF's frame is prepared once, even
+/// when the GIF is drawn directly as well.
 TEST(RenderWorkerInlineTests, ReferencedAnimatedImageAddsNoPreparation) {
   svg::GifEncoder encoder({.width = 2, .height = 2, .loopCount = 0});
   for (const std::uint8_t shade : {std::uint8_t{0}, std::uint8_t{200}}) {
@@ -510,8 +509,8 @@ std::vector<std::uint8_t> SlowGif() {
     const auto shade = static_cast<std::uint8_t>(i * 16);
     bytes.insert(bytes.end(), {shade, static_cast<std::uint8_t>(255 - shade), 128});
   }
-  bytes.insert(bytes.end(), {0x21, 0xFF, 11, 'N', 'E', 'T', 'S', 'C', 'A', 'P', 'E', '2', '.', '0',
-                             3, 1, 0, 0, 0, 0x21, 0xFE});
+  bytes.insert(bytes.end(), {0x21, 0xFF, 11,  'N', 'E', 'T', 'S', 'C', 'A',  'P', 'E',
+                             '2',  '.',  '0', 3,   1,   0,   0,   0,   0x21, 0xFE});
   for (int block = 0; block < 200; ++block) {
     bytes.insert(bytes.end(), 256, 0xFF);  // A 255-byte sub-block after its size byte.
   }
@@ -519,9 +518,10 @@ std::vector<std::uint8_t> SlowGif() {
   for (int i = 0; i < kFrameCount; ++i) {
     // The 5-bit codes for clear, the color index and end.
     const int codes = 16 | (i << 5) | (17 << 10);
-    bytes.insert(bytes.end(), {0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 4, 2,
-                               static_cast<std::uint8_t>(codes & 0xFF),
-                               static_cast<std::uint8_t>(codes >> 8), 0});
+    const auto low = static_cast<std::uint8_t>(codes & 0xFF);
+    const auto high = static_cast<std::uint8_t>(codes >> 8);
+    bytes.insert(bytes.end(), {0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0,    0, 0,
+                               0,    1,    0, 1, 0,  0, 4, 2, low,  high, 0});
   }
   bytes.push_back(0x3B);
   return bytes;

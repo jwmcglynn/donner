@@ -2,7 +2,6 @@
 /// @file
 
 #include <cstdint>
-#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -181,14 +180,10 @@ struct RenderTreeState {
   /// preparation or compositor frame consumed them.
   std::unordered_map<Entity, uint16_t> unrenderedDirtyFlags;
 
-  /// Document time whose animated image frames a preparation ahead of the draw already decoded.
-  /// The drawing preparation at that time reuses them, so both share one decode budget.
-  std::optional<double> imagesAdvancedAheadOfDraw;
-
-  /// Entities whose \ref DirtyFlagsComponent::ContentFrame mark a preparation ahead of the draw
-  /// already carried to the elements that draw them. Those hosts are pending in
-  /// \ref unrenderedDirtyFlags or \ref unrenderedNeedsFullRebuild until the draw.
-  std::unordered_set<Entity> carriedContentFrames;
+  /// True when a preparation ahead of the draw already decoded the animated image frames of the
+  /// current document time. The drawing preparation reuses them, so both share one decode budget.
+  /// Every change of the document time clears it.
+  bool imagesAdvancedAheadOfDraw = false;
 
   /**
    * When false, every dirty frame takes the full rebuild path (shadow-tree teardown and whole
