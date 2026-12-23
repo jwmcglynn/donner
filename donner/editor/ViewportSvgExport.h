@@ -106,7 +106,9 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
  * region. An export that contains the entire document retains its intrinsic dimensions, including
  * any original letterbox space.
  * Source root attributes (`xmlns`, etc.) are carried
- * onto the exported root with `viewBox`/`width`/`height` replaced. The source
+ * onto the exported root with `viewBox`/`width`/`height` replaced. When CSS sizes the source root,
+ * the exported size is also written to the root's `style` attribute, because the export keeps the
+ * source stylesheet. The source
  * SVG children are wrapped verbatim in a `<g>` clipped to the document-space
  * crop rect.
  *

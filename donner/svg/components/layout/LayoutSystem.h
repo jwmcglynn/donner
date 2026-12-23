@@ -333,9 +333,12 @@ public:
    * presentation attribute that uses `var()`), and applies CSS only to `width` and `height`.
    *
    * @param registry ECS registry.
+   * @param allowMutation Whether to compute the root style when it is missing. Without it, a
+   *   missing style leaves out stylesheet rules.
    * @return Resolved properties with authored length units retained.
    */
-  SizedElementProperties resolveRootSizeProperties(Registry& registry) const;
+  SizedElementProperties resolveRootSizeProperties(Registry& registry,
+                                                   bool allowMutation = true) const;
 
   /**
    * Evaluates SizedElementProperties and returns the resulting bounds, using precomputed style

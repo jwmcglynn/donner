@@ -44,6 +44,21 @@ public:
   [[nodiscard]] static bool prepareDocumentForRenderingInterruptibly(
       SVGDocument& document, bool verbose, ParseWarningSink& warningSink,
       const std::function<bool()>& shouldCancel, StylePassScheduler scheduler = {});
+
+  /**
+   * Prepare the document before a draw whose viewport depends on the prepared state, such as an
+   * animated root `viewBox`. The changes stay pending, so the next drawing preparation reuses this
+   * work and still redraws what changed.
+   *
+   * @param document Document to prepare.
+   * @param warningSink Sink to collect warnings.
+   * @param shouldCancel Optional cancellation callback polled during preparation.
+   * @param scheduler Optional scheduler borrowed during document preparation.
+   * @return True when preparation completed, false when cancellation stopped work early.
+   */
+  [[nodiscard]] static bool prepareDocumentAheadOfDrawInterruptibly(
+      SVGDocument& document, ParseWarningSink& warningSink,
+      const std::function<bool()>& shouldCancel, StylePassScheduler scheduler = {});
 };
 
 }  // namespace donner::svg

@@ -954,9 +954,8 @@ TEST(EditorShellInternalTest, ResolveDocumentViewBoxFollowsTheAnimatedRootSize) 
       document.setTime(time);
       renderer.draw(document);
       EXPECT_THAT(renderer.takeSnapshot().dimensions, testing::Eq(size));
-      const auto isFrameSize =
-          BoxEq(Vector2Eq(0.0, 0.0),
-                Vector2Eq(static_cast<double>(size.x), static_cast<double>(size.y)));
+      const auto isFrameSize = BoxEq(
+          Vector2Eq(0.0, 0.0), Vector2Eq(static_cast<double>(size.x), static_cast<double>(size.y)));
       EXPECT_THAT(internal::ResolveDocumentViewBox(document), isFrameSize);
 
       for (const int zoom : {2, 7}) {

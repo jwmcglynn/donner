@@ -1648,9 +1648,10 @@ SizedElementProperties LayoutSystem::resolveSizeProperties(
   return result;
 }
 
-SizedElementProperties LayoutSystem::resolveRootSizeProperties(Registry& registry) const {
+SizedElementProperties LayoutSystem::resolveRootSizeProperties(Registry& registry,
+                                                               bool allowMutation) const {
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
-  return EffectiveRootSizeProperties(registry, EntityHandle(registry, rootEntity));
+  return EffectiveRootSizeProperties(registry, EntityHandle(registry, rootEntity), allowMutation);
 }
 
 // Evaluates SizedElementProperties and returns the resulting bounds.

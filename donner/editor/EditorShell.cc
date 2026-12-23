@@ -1434,29 +1434,17 @@ std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineSt
 }
 
 Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
-  // The stage shows what the frame shows, so an animated viewBox applies.
-  const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
-  std::optional<Lengthd> rootWidth;
-  std::optional<Lengthd> rootHeight;
-  const svg::SVGSVGElement svgElement = document.svgElement();
-  rootWidth = svgElement.width();
-  rootHeight = svgElement.height();
-  if (viewBox.has_value()) {
+  // The stage shows what the frame shows, so an animated viewBox or root size applies.
+  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document)) {
     return *viewBox;
   }
   // SPEC: SVG 2 sections 8.4 and 8.12 establish user units at the viewport origin and derive
   // intrinsic dimensions from absolute root sizes. When available, use those sizes: feeding the
   // committed raster size back as document geometry multiplies it by zoom and DPR on each commit.
-  if (rootWidth.has_value() && rootHeight.has_value() && rootWidth->isAbsoluteSize() &&
-      rootHeight->isAbsoluteSize()) {
-    const Box2d zeroViewBox(Vector2d::Zero(), Vector2d::Zero());
-    const double width = rootWidth->toPixels(zeroViewBox, FontMetrics());
-    const double height = rootHeight->toPixels(zeroViewBox, FontMetrics());
-    if (width > 0.0 && height > 0.0) {
-      return Box2d::FromXYWH(0.0, 0.0, width, height);
-    }
+  if (const std::optional<Vector2d> size = svg::internal::PresentedRootSize(document).sizePx) {
+    return Box2d::FromXYWH(0.0, 0.0, size->x, size->y);
   }
-  // INVARIANT: Fall back to the raster canvas only when authored geometry cannot supply a size.
+  // INVARIANT: Fall back to the raster canvas only when the root cannot supply a size.
   const Vector2i intrinsic = document.canvasSize();
   if (intrinsic.x > 0 && intrinsic.y > 0) {
     return Box2d::FromXYWH(0.0, 0.0, static_cast<double>(intrinsic.x),

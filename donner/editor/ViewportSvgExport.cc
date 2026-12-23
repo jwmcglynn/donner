@@ -98,22 +98,6 @@ bool HasUsableBounds(const Box2d& box) {
          box.height() > 0.0;
 }
 
-/// Intrinsic root size in CSS pixels, when both dimensions are absolute lengths.
-std::optional<Vector2d> IntrinsicRootSize(const svg::SVGSVGElement& root) {
-  const std::optional<Lengthd> width = root.width();
-  const std::optional<Lengthd> height = root.height();
-  if (!width || !height || !width->isAbsoluteSize() || !height->isAbsoluteSize()) {
-    return std::nullopt;
-  }
-  const Box2d reference = Box2d::FromXYWH(0.0, 0.0, 0.0, 0.0);
-  const Vector2d size(width->toPixels(reference, FontMetrics()),
-                      height->toPixels(reference, FontMetrics()));
-  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
-    return std::nullopt;
-  }
-  return size;
-}
-
 /// Append \p ch to \p out, escaped for XML. When \p inAttributeValue, tab, line feed and
 /// carriage return become numeric character references: attribute-value normalization turns a
 /// literal one into a space when the document is re-parsed, so an export carrying one literally
@@ -207,6 +191,27 @@ std::string PreserveAspectRatioText(const svg::PreserveAspectRatio& value) {
   const std::string_view scaling =
       value.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet ? " meet" : " slice";
   return std::string(kAlignNames[static_cast<std::size_t>(value.align)]) + std::string(scaling);
+}
+
+/// When CSS sizes the source root, declare the exported size in the root's `style` attribute. The
+/// export keeps the source stylesheet, which would otherwise override the exported attributes.
+void OverrideStylesheetRootSize(std::vector<Attribute>& attributes,
+                                const svg::internal::PresentedRootSizeResult& rootSize,
+                                std::string_view width, std::string_view height) {
+  if (!rootSize.declaredInCss) {
+    return;
+  }
+  auto attribute = std::ranges::find(attributes, "style", &Attribute::name);
+  if (attribute == attributes.end()) {
+    attribute = attributes.insert(attribute, Attribute{.name = "style", .value = {}});
+  } else if (!attribute->value.empty()) {
+    attribute->value += "; ";
+  }
+  attribute->value += "width: ";
+  attribute->value += width;
+  attribute->value += "px !important; height: ";
+  attribute->value += height;
+  attribute->value += "px !important";
 }
 
 /// When an animation presents another `preserveAspectRatio` than the \p authored one, store the
@@ -676,18 +681,19 @@ Result<std::string, std::string> ExportViewportAsSvg(
                                      static_cast<double>(renderPaneRect.bottomRight.y)));
   const Box2d documentViewportBox = viewport.screenToDocument(paneScreenBox);
 
-  std::optional<Vector2d> intrinsicSize;
+  svg::internal::PresentedRootSizeResult rootSize;
   std::optional<Box2d> rootViewBox;
   svg::PreserveAspectRatio rootAspectRatio = svg::PreserveAspectRatio::Default();
   {
     [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
     const svg::SVGSVGElement root = doc.svgElement();
-    intrinsicSize = IntrinsicRootSize(root);
     // The pane shows the presented viewport, so crop and scale against an animated one.
+    rootSize = svg::internal::PresentedRootSize(doc);
     rootViewBox = svg::internal::PresentedRootViewBox(doc);
     rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
     ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
   }
+  const std::optional<Vector2d>& intrinsicSize = rootSize.sizePx;
   Box2d originalBounds = documentViewportBox;
   if (rootViewBox && HasUsableBounds(*rootViewBox)) {
     originalBounds = *rootViewBox;
@@ -746,6 +752,8 @@ Result<std::string, std::string> ExportViewportAsSvg(
   const std::string outputHeightText = FormatDimension(outputHeight);
   const std::string viewBoxWidthText = FormatDimension(viewBoxWidth);
   const std::string viewBoxHeightText = FormatDimension(viewBoxHeight);
+
+  OverrideStylesheetRootSize(rootTag.attributes, rootSize, outputWidthText, outputHeightText);
 
   const std::string viewBoxValue = FormatNumber(viewBoxMinX) + " " + FormatNumber(viewBoxMinY) +
                                    " " + viewBoxWidthText + " " + viewBoxHeightText;
