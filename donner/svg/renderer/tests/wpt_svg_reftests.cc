@@ -89,21 +89,6 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"embedded/image-embedding-svg-with-viewport-units-inline-style",
-       "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/circle-001", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/circle-002", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/circle-003", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/ellipse-001", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/ellipse-002", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/ellipse-003", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/percentage", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/rect-001", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/rect-002", "Not impl: shapes sized only by CSS (#3370)"},
-      {"geometry/reftests/rect-003", "Not impl: shapes sized only by CSS (#3370)"},
-      {"styling/css-var-on-length-attributes-01", "Not impl: shapes sized only by CSS (#3370)"},
-      {"styling/css-var-on-length-attributes-03", "Not impl: shapes sized only by CSS (#3370)"},
-      {"styling/rect-sizing-viewport-units", "Not impl: shapes sized only by CSS (#3370)"},
       {"coordinate-systems/viewBox-zero-disables-rendering-001",
        "Bug: a zero-size viewBox is still drawn (#3368)"},
       {"coordinate-systems/viewBox-zero-disables-rendering-002",
