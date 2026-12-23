@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/parser/ColorParser.h"
@@ -650,9 +651,25 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEOffsetCompone
       context.attributes, context.colorInterpolation));
 }
 
+/// Converts an `operator` value to the filter graph's compositing operator.
+filter_primitive::Composite::Operator ToGraphCompositeOperator(CompositeOperator op) {
+  using Operator = filter_primitive::Composite::Operator;
+  switch (op) {
+    case CompositeOperator::Over: return Operator::Over;
+    case CompositeOperator::In: return Operator::In;
+    case CompositeOperator::Out: return Operator::Out;
+    case CompositeOperator::Atop: return Operator::Atop;
+    case CompositeOperator::Xor: return Operator::Xor;
+    case CompositeOperator::Lighter: return Operator::Lighter;
+    case CompositeOperator::Arithmetic: return Operator::Arithmetic;
+  }
+
+  UTILS_UNREACHABLE();  // LCOV_EXCL_LINE
+}
+
 void AppendPrimitive(const PrimitiveBuildContext& context, const FECompositeComponent& component) {
   filter_primitive::Composite prim;
-  prim.op = static_cast<filter_primitive::Composite::Operator>(component.op);
+  prim.op = ToGraphCompositeOperator(component.op);
   prim.k1 = component.k1;
   prim.k2 = component.k2;
   prim.k3 = component.k3;
@@ -666,9 +683,40 @@ void AppendPrimitive(const PrimitiveBuildContext& context,
   AppendColorMatrixNode(context.graph, component, context.attributes, context.colorInterpolation);
 }
 
+/// Converts a `mode` value to the filter graph's blend mode, which lists the modes in another
+/// order.
+filter_primitive::Blend::Mode ToGraphBlendMode(MixBlendMode mode) {
+  using Mode = filter_primitive::Blend::Mode;
+  static constexpr std::pair<MixBlendMode, Mode> kModes[] = {
+      {MixBlendMode::Normal, Mode::Normal},
+      {MixBlendMode::Multiply, Mode::Multiply},
+      {MixBlendMode::Screen, Mode::Screen},
+      {MixBlendMode::Overlay, Mode::Overlay},
+      {MixBlendMode::Darken, Mode::Darken},
+      {MixBlendMode::Lighten, Mode::Lighten},
+      {MixBlendMode::ColorDodge, Mode::ColorDodge},
+      {MixBlendMode::ColorBurn, Mode::ColorBurn},
+      {MixBlendMode::HardLight, Mode::HardLight},
+      {MixBlendMode::SoftLight, Mode::SoftLight},
+      {MixBlendMode::Difference, Mode::Difference},
+      {MixBlendMode::Exclusion, Mode::Exclusion},
+      {MixBlendMode::Hue, Mode::Hue},
+      {MixBlendMode::Saturation, Mode::Saturation},
+      {MixBlendMode::Color, Mode::Color},
+      {MixBlendMode::Luminosity, Mode::Luminosity},
+  };
+  for (const auto& [value, graphMode] : kModes) {
+    if (value == mode) {
+      return graphMode;
+    }
+  }
+
+  UTILS_UNREACHABLE();  // LCOV_EXCL_LINE
+}
+
 void AppendPrimitive(const PrimitiveBuildContext& context, const FEBlendComponent& component) {
   filter_primitive::Blend prim;
-  prim.mode = static_cast<filter_primitive::Blend::Mode>(component.mode);
+  prim.mode = ToGraphBlendMode(component.mode);
   context.graph.nodes.push_back(
       makeFilterNode2(std::move(prim), context.attributes, context.colorInterpolation));
 }

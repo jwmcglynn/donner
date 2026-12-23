@@ -652,6 +652,13 @@ Linux compilation uses `//tools/ci:linux_ci`, which carries the worker toolchain
 GPU while its build actions use the ordinary execution platforms. Select hardware tests by
 target. Setting the GPU platform globally makes unrelated tests request GPU capacity.
 
+The WebAssembly packages of Darwin tests are also compiled and linked on `//tools/ci:linux_ci`,
+which leaves the macOS workers to native builds and to the tests themselves. The transitions that
+enter those packages move their build actions there (`build_defs/wasm_execution.bzl`); the browser
+that loads a package still runs on macOS. `//tools/ci:wasm_execution_tests` checks both. The
+**Editor WASM** workflow compiles the editor with the macOS Emscripten toolchain on `main` and
+nightly.
+
 The Geode tests marked `linux_hardware_gpu = True` have a hardware variant alongside their
 ordinary variant. Each hardware variant selects the Vulkan driver environment, requires a
 non-CPU adapter through `DONNER_REQUIRE_HARDWARE_GPU=1`, and runs uncached on a remote executor. The Geode golden tests are included;

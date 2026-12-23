@@ -525,6 +525,7 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/renderer",
         "//donner/svg/renderer:open_type_svg_glyph_renderer",
         "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
@@ -2687,6 +2688,7 @@ donner_cc_fuzzer(
     ],
     corpus = "svg_document_render_corpus",
     data = ["//third_party/public-sans:public-sans_resource_files"],
+    dictionary = "svg_document_render.dict",
     tags = [
         "fuzz_geode",
         "fuzz_text_full",
@@ -2919,6 +2921,7 @@ donner_cc_test(
     deps = [
         ":image_comparison_test_fixture",
         ":rgba_test_matchers",
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],

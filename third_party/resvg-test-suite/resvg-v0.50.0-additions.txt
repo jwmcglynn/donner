@@ -30,6 +30,7 @@ tests/painting/context/with-gradient-in-nested-use.svg
 tests/painting/context/with-viewbox.svg
 tests/painting/image-rendering/high-quality.svg
 tests/painting/marker/with-viewBox-and-preserveAspectRatio=slice.svg
+tests/painting/mix-blend-mode/plus-lighter.svg
 tests/structure/image/embedded-jpeg-luma.svg
 tests/structure/image/embedded-png-luma.svg
 tests/structure/image/nested-embedded-png.svg

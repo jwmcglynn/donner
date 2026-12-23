@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -53,13 +53,12 @@ namespace donner::svg {
 /**
  * DOM object for a \ref xml_feDropShadow element.
  */
-class SVGFEDropShadowElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEDropShadowElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEDropShadowElement wrapper from an entity.
-  explicit SVGFEDropShadowElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEDropShadowElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEDropShadowElement CreateOn(EntityHandle handle);

@@ -28,6 +28,7 @@ TEST(MixBlendModeTest, OstreamOutput) {
   EXPECT_THAT(MixBlendMode::Saturation, ToStringIs("saturation"));
   EXPECT_THAT(MixBlendMode::Color, ToStringIs("color"));
   EXPECT_THAT(MixBlendMode::Luminosity, ToStringIs("luminosity"));
+  EXPECT_THAT(MixBlendMode::PlusLighter, ToStringIs("plus-lighter"));
 }
 
 }  // namespace donner::svg

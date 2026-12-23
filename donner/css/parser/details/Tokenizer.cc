@@ -1,6 +1,8 @@
 #include "donner/css/parser/details/Tokenizer.h"
 
+#include <algorithm>
 #include <iterator>
+#include <limits>
 
 #include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
@@ -478,6 +480,8 @@ Token Tokenizer::consumeNumericToken() {
   assert(numberResult.hasResult());  // Should not hit due to isNumberStart() precondition.
 
   const NumberParser::Result number = numberResult.result();
+  const double clampedValue = std::clamp(number.number, std::numeric_limits<double>::lowest(),
+                                         std::numeric_limits<double>::max());
 
   RcString numberString(remaining_.substr(0, number.consumedChars));
   NumberType type = NumberType::Integer;
@@ -491,13 +495,13 @@ Token Tokenizer::consumeNumericToken() {
   std::string_view remainingAfterNumber = remaining_.substr(number.consumedChars);
   if (isIdentifierStart(remainingAfterNumber)) {
     auto [name, nameConsumedChars] = consumeName(remainingAfterNumber);
-    return token<Token::Dimension>(number.consumedChars + nameConsumedChars, number.number, name,
+    return token<Token::Dimension>(number.consumedChars + nameConsumedChars, clampedValue, name,
                                    LengthParser::ParseUnit(name), std::move(numberString), type);
   } else if (remainingAfterNumber.starts_with("%")) {
-    return token<Token::Percentage>(number.consumedChars + 1, number.number,
-                                    std::move(numberString), type);
+    return token<Token::Percentage>(number.consumedChars + 1, clampedValue, std::move(numberString),
+                                    type);
   } else {
-    return token<Token::Number>(number.consumedChars, number.number, std::move(numberString), type);
+    return token<Token::Number>(number.consumedChars, clampedValue, std::move(numberString), type);
   }
 }
 

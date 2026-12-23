@@ -9,6 +9,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/svg/ElementType.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/shadow/ShadowBranch.h"
@@ -133,6 +134,10 @@ public:
    */
   Transform2d getEntityFromParentTransform(EntityHandle entity);
 
+  /// As \ref getEntityFromParentTransform, but `std::nullopt` instead of zero scale when the
+  /// transform overflowed to a non-finite matrix.
+  std::optional<Transform2d> tryGetEntityFromParentTransform(EntityHandle entity);
+
   /**
    * Get the root `<svg>` element's viewBox-to-viewport transform before applying any `transform`
    * attribute/property on the root `<svg>` itself.
@@ -192,6 +197,10 @@ public:
    */
   Transform2d getEntityContentFromParentTransform(EntityHandle entity);
 
+  /// As \ref getEntityContentFromParentTransform, but `std::nullopt` instead of zero scale when the
+  /// transform overflowed to a non-finite matrix.
+  std::optional<Transform2d> tryGetEntityContentFromParentTransform(EntityHandle entity);
+
   /**
    * Set the parentFromEntity transform for the current entity. This will be transformed with
    * modifiers such as transform-origin before being applied to the entity.
@@ -217,6 +226,36 @@ public:
    * @param entity Current entity.
    */
   Transform2d getEntityFromWorldTransform(EntityHandle entity);
+
+  /**
+   * Get the SVG DOM `getCTM()` matrix for \p entity, walking the document tree rather than the
+   * render tree: the product of the entity's own and each ancestor's \ref
+   * getEntityContentFromParentTransform, up to and including the nearest viewport-establishing
+   * ancestor (see \ref establishesViewport). Reaching the outermost `svg` ends with \ref
+   * getCanvasFromDocumentTransform instead. A `symbol` in the document tree has no viewport size
+   * of its own, so it ends the walk without contributing a transform.
+   *
+   * @param entity Element entity in the document tree.
+   * @return The viewport-from-entity transform, zero scale if the chain overflows to a non-finite
+   * matrix, or std::nullopt if \p entity is not connected to the document root.
+   */
+  std::optional<Transform2d> getNearestViewportFromEntityTransform(EntityHandle entity);
+
+  /// Whether an element of \p type establishes an SVG viewport for its descendants, as SVG DOM
+  /// `viewportElement` and `getCTM()` use it: `svg` and `symbol`. The spec lists only a `symbol`
+  /// instanced by `use`; for a `symbol` in the document tree this follows Chrome and counts it too.
+  static bool establishesViewport(ElementType type);
+
+  /**
+   * Get the SVG DOM `getScreenCTM()` matrix for \p entity: the same document-tree walk as \ref
+   * getNearestViewportFromEntityTransform, continued through every viewport to the outermost
+   * `svg` and its \ref getCanvasFromDocumentTransform.
+   *
+   * @param entity Element entity in the document tree.
+   * @return The canvas-from-entity transform, zero scale if the chain overflows to a non-finite
+   * matrix, or std::nullopt if \p entity is not connected to the document root.
+   */
+  std::optional<Transform2d> getCanvasFromEntityTransform(EntityHandle entity);
 
   /**
    * Invalidate cached state for the current entity, such as the computed viewBox and
@@ -370,8 +409,6 @@ public:
   /// @}
 
 private:
-  std::optional<Transform2d> tryGetEntityFromParentTransform(EntityHandle entity);
-  std::optional<Transform2d> tryGetEntityContentFromParentTransform(EntityHandle entity);
   std::optional<Transform2d> tryCascadeAbsoluteTransform(EntityHandle entity,
                                                          const Transform2d& worldFromParent);
   void cascadeAbsoluteTransforms(Registry& registry, SmallVector<Entity, 8>& parents,

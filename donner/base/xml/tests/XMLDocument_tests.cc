@@ -5,6 +5,7 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -3535,6 +3536,349 @@ TEST_F(XMLDocumentTests, SetAttributeAfterSetSourceCannotUseOldAttributeRange) {
   EXPECT_EQ(doc.source(), kReplacement);
 }
 
+TEST_F(XMLDocumentTests, SetNewAttributeAfterFailedParseKeepsNeighbor) {
+  constexpr std::string_view kRect = R"(<rect fill="red"/>)";
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red"/><circle r="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t start = doc.source().find(kRect);
+  const ApplySourceEditResult broken = doc.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kRect.size())},
+      .replacement = R"(<rect fill="blue">)",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_THAT(broken.sourceDeltas, testing::SizeIs(1));
+  ASSERT_TRUE(doc.sourceDiagnostic().has_value());
+
+  EXPECT_FALSE(doc.setAttribute(rect, "stroke", "lime").applied);
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(R"(<circle r="1"/>)"));
+}
+
+TEST_F(XMLDocumentTests, SetSharedAttributeAfterFailedParseKeepsNeighbor) {
+  constexpr std::string_view kRect = R"(<rect fill="red"/>)";
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red"/><circle fill="tan"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t start = doc.source().find(kRect);
+  const ApplySourceEditResult broken = doc.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kRect.size())},
+      .replacement = R"(<rect fill="blue">)",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_THAT(broken.sourceDeltas, testing::SizeIs(1));
+  ASSERT_TRUE(doc.sourceDiagnostic().has_value());
+
+  EXPECT_FALSE(doc.setAttribute(rect, "fill", "lime").applied);
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(R"(<circle fill="tan"/>)"));
+}
+
+TEST_F(XMLDocumentTests, RemoveSharedAttributeAfterFailedParseKeepsNeighbor) {
+  constexpr std::string_view kRect = R"(<rect fill="red"/>)";
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red"/><circle fill="tan"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t start = doc.source().find(kRect);
+  const ApplySourceEditResult broken = doc.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kRect.size())},
+      .replacement = R"(<rect fill="blue">)",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_THAT(broken.sourceDeltas, testing::SizeIs(1));
+  ASSERT_TRUE(doc.sourceDiagnostic().has_value());
+
+  EXPECT_FALSE(doc.removeAttribute(rect, "fill").applied);
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(R"(<circle fill="tan"/>)"));
+}
+
+TEST_F(XMLDocumentTests, SetNewAttributeOnExpandedParentKeepsNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect/><g/></svg>)");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode rect = svg.firstChild().value();
+  XMLNode group = rect.nextSibling().value();
+  ASSERT_TRUE(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "rect"), rect).applied);
+  ASSERT_TRUE(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")).applied);
+
+  EXPECT_TRUE(doc.setAttribute(group, "id", "target").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect/><rect/><g id="target"><a/></g></svg>)");
+}
+
+/// Replaces the first `rect` of a document with text that does not parse, which leaves the node in
+/// the tree without a tag of its own in the source.
+XMLNode BreakFirstRect(XMLDocument& doc, std::string_view rectSource) {
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t start = doc.source().find(rectSource);
+  const ApplySourceEditResult broken = doc.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + rectSource.size())},
+      .replacement = "<rect>",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  EXPECT_THAT(broken.diagnostic, testing::Ne(std::nullopt));
+  return rect;
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterFailedParseKeepIdenticalNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red"/><rect fill="tan"/></svg>)");
+  XMLNode rect = BreakFirstRect(doc, R"(<rect fill="red"/>)");
+  const std::string source(doc.source());
+
+  EXPECT_THAT(doc.setAttribute(rect, "fill", "lime"),
+              DiagnosticReasonContains("without a source range"));
+  EXPECT_THAT(doc.removeAttribute(rect, "fill"),
+              DiagnosticReasonContains("without a source range"));
+  EXPECT_THAT(doc.setAttribute(rect, "stroke", "lime"),
+              DiagnosticReasonContains("opening tag source range"));
+
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("red")));
+  EXPECT_THAT(rect.getAttribute("stroke"), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterLaterEditsKeepIdenticalNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red"/><rect fill="tan"/></svg>)");
+  XMLNode rect = BreakFirstRect(doc, R"(<rect fill="red"/>)");
+  XMLNode neighbor = rect.nextSibling().value();
+  ASSERT_TRUE(doc.setAttribute(neighbor, "fill", "a longer value").applied);
+  ASSERT_TRUE(doc.setAttribute(neighbor, "stroke", "blue").applied);
+  const std::string source(doc.source());
+
+  EXPECT_FALSE(doc.setAttribute(rect, "fill", "lime").applied);
+  EXPECT_FALSE(doc.removeAttribute(rect, "fill").applied);
+  EXPECT_FALSE(doc.setAttribute(rect, "stroke", "lime").applied);
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsOnExpandedParentKeepIdenticalNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><g id="x"/><g id="y"/></svg>)");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode first = svg.firstChild().value();
+  XMLNode second = first.nextSibling().value();
+  ASSERT_TRUE(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "rect"), first).applied);
+  ASSERT_TRUE(doc.insertNode(second, XMLNode::CreateElementNode(doc, "a")).applied);
+
+  EXPECT_TRUE(doc.setAttribute(second, "id", "z").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect/><g id="x"/><g id="z"><a/></g></svg>)");
+  second.clearAttributeSourceLocation("id");
+  EXPECT_TRUE(doc.removeAttribute(second, "id").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect/><g id="x"/><g><a/></g></svg>)");
+}
+
+/// Replaces \p length bytes at \p start in the source of a document.
+ApplySourceEditResult ReplaceRange(XMLDocument& doc, std::size_t start, std::size_t length,
+                                   std::string_view replacement) {
+  return doc.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + length)},
+      .replacement = std::string(replacement),
+      .sourceVersion = doc.sourceVersion(),
+  });
+}
+
+/// Replaces the only occurrence of \p text in the source of a document.
+ApplySourceEditResult ReplaceText(XMLDocument& doc, std::string_view text,
+                                  std::string_view replacement) {
+  const std::size_t start = doc.source().find(text);
+  EXPECT_NE(start, std::string_view::npos);
+  return ReplaceRange(doc, start, text.size(), replacement);
+}
+
+/// Expects that `x`, `y` and a new attribute cannot be edited on the first `rect`.
+void ExpectAttributeEditsRefused(XMLDocument& doc) {
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::string source(doc.source());
+  EXPECT_FALSE(doc.setAttribute(rect, "y", "9").applied);
+  EXPECT_FALSE(doc.removeAttribute(rect, "y").applied);
+  EXPECT_FALSE(doc.setAttribute(rect, "z", "9").applied);
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(rect.getAttribute("y"), Optional(Eq("2")));
+  EXPECT_THAT(rect.getAttribute("z"), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterValueEditSplitsTagFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect x="1" y="2"/></svg>)");
+  EXPECT_THAT(ReplaceText(doc, "1", R"(1"/><rect x="3)"),
+              DiagnosticReasonContains("ended the opening tag"));
+  ASSERT_EQ(doc.source(), R"(<svg><rect x="1"/><rect x="3" y="2"/></svg>)");
+
+  ExpectAttributeEditsRefused(doc);
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  EXPECT_FALSE(doc.setAttribute(rect, "x", "9").applied);
+  EXPECT_FALSE(doc.removeAttribute(rect, "x").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect x="1"/><rect x="3" y="2"/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterOpeningTagEditSplitsTagFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect x="1" y="2"/></svg>)");
+  EXPECT_THAT(ReplaceText(doc, R"(" )", R"(" bad/><rect )").diagnostic, testing::Ne(std::nullopt));
+  ASSERT_EQ(doc.source(), R"(<svg><rect x="1" bad/><rect y="2"/></svg>)");
+
+  ExpectAttributeEditsRefused(doc);
+}
+
+TEST_F(XMLDocumentTests, SetAttributeAfterMalformedTagEndEdit) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect x="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  EXPECT_THAT(ReplaceText(doc, "/>", " foo/>").diagnostic, testing::Ne(std::nullopt));
+
+  EXPECT_TRUE(doc.setAttribute(rect, "x", "2").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect x="2" foo/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetNewAttributeAfterEditsMoveTheTag) {
+  XMLDocument doc = ParseDocument(R"(<svg><a/><b/><g id="g"><c/></g></svg>)");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode first = svg.firstChild().value();
+  XMLNode group = svg.lastChild().value();
+  ASSERT_TRUE(doc.removeNodes(std::vector{first, first.nextSibling().value()}).applied);
+  EXPECT_TRUE(doc.setAttribute(group, "x", "1").applied);
+  EXPECT_THAT(ReplaceText(doc, "<c/>", "<d/><e/>").diagnostic, Eq(std::nullopt));
+  EXPECT_TRUE(doc.setAttribute(group, "y", "2").applied);
+  EXPECT_THAT(ReplaceText(doc, R"("2"><d)", R"("2" z="3"><d)").diagnostic, Eq(std::nullopt));
+  EXPECT_TRUE(doc.setAttribute(group, "w", "4").applied);
+
+  EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(R"( w="4"><d/><e/></g></svg>)"));
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterExtraTagEndIsRemovedSucceed) {
+  for (std::string_view content : {"/>", "><a/></r>", "></r>", ">text</r>"}) {
+    SCOPED_TRACE(content);
+    const std::string source = "<svg><r x=\"1\" y=\"2\"" + std::string(content) + "</svg>";
+    XMLDocument doc = ParseDocument(source);
+    XMLNode element = doc.root().firstChild()->firstChild().value();
+    const std::size_t offset = source.find(" y");
+    (void)ReplaceRange(doc, offset, 0, ">");
+    EXPECT_THAT(ReplaceRange(doc, offset, 1, "").diagnostic, Eq(std::nullopt));
+    ASSERT_EQ(doc.source(), source);
+
+    EXPECT_THAT(element.getAttribute("y"), Optional(Eq("2")));
+    EXPECT_TRUE(doc.setAttribute(element, "y", "3").applied);
+    EXPECT_EQ(doc.source(), "<svg><r x=\"1\" y=\"3\"" + std::string(content) + "</svg>");
+  }
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterTagEndIsRetypedSucceed) {
+  XMLDocument doc = ParseDocument(R"(<svg><r x="1" y="2">text</r></svg>)");
+  const std::string source(doc.source());
+  XMLNode element = doc.root().firstChild()->firstChild().value();
+  const std::size_t tagEnd = source.find(">text");
+  (void)ReplaceRange(doc, tagEnd, 1, "");
+  (void)ReplaceRange(doc, tagEnd, 0, ">");
+  const std::size_t offset = source.find(" y");
+  (void)ReplaceRange(doc, offset, 0, ">");
+  EXPECT_THAT(ReplaceRange(doc, offset, 1, "").diagnostic, Eq(std::nullopt));
+  ASSERT_EQ(doc.source(), source);
+
+  EXPECT_TRUE(doc.setAttribute(element, "y", "3").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><r x="1" y="3">text</r></svg>)");
+}
+
+TEST_F(XMLDocumentTests, AttributeEditsAfterQuoteIsRestoredSucceed) {
+  struct Case {
+    std::string_view source;
+    std::string_view beforeQuote;
+    std::string_view expected;
+  };
+  for (const Case& test : {
+           Case{R"(<svg><r b="1" a="x>y"/></svg>)", R"(b="1)", R"(<svg><r b="1" a="z"/></svg>)"},
+           Case{R"(<svg><r a="x>"/></svg>)", "x>", R"(<svg><r a="z"/></svg>)"},
+       }) {
+    SCOPED_TRACE(test.source);
+    XMLDocument doc = ParseDocument(test.source);
+    XMLNode element = doc.root().firstChild()->firstChild().value();
+    const std::size_t offset = test.source.find(test.beforeQuote) + test.beforeQuote.size();
+    (void)ReplaceRange(doc, offset, 1, "");
+    EXPECT_THAT(ReplaceRange(doc, offset, 0, R"(")").diagnostic, Eq(std::nullopt));
+    ASSERT_EQ(doc.source(), test.source);
+
+    EXPECT_TRUE(doc.setAttribute(element, "a", "z").applied);
+    EXPECT_EQ(doc.source(), test.expected);
+  }
+}
+
+TEST_F(XMLDocumentTests, RemoveNodeAfterQuoteIsRepairedKeepsNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><r a="1"/><r b="2>"/></svg>)");
+  const std::string source(doc.source());
+  XMLNode first = doc.root().firstChild()->firstChild().value();
+  EXPECT_THAT(ReplaceText(doc, R"(1")", "1"),
+              DiagnosticReasonContains("runs into the source after the tag"));
+  EXPECT_THAT(ReplaceText(doc, R"("1)", R"("1")").diagnostic, Eq(std::nullopt));
+  ASSERT_EQ(doc.source(), source);
+
+  EXPECT_TRUE(doc.removeNode(first).applied);
+  EXPECT_EQ(doc.source(), R"(<svg><r b="2>"/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetNewAttributeOnSplitTagFails) {
+  XMLDocument doc = ParseDocument(R"(<svg><circle/></svg>)");
+  XMLNode circle = doc.root().firstChild()->firstChild().value();
+  const std::size_t nameOffset = doc.source().find("circle");
+  ASSERT_TRUE(doc.sourceStore()->replace(nameOffset, 0, "circle/><").has_value());
+
+  EXPECT_THAT(doc.setAttribute(circle, "r", "1"),
+              DiagnosticReasonContains("opening tag source range"));
+  EXPECT_EQ(doc.source(), R"(<svg><circle/><circle/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetNewAttributeInMalformedTagFails) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect a="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t valueOffset = doc.source().find(R"("1")");
+  ASSERT_TRUE(doc.sourceStore()->replace(valueOffset, 3, R"( fill="red")").has_value());
+
+  EXPECT_THAT(doc.setAttribute(rect, "fill", "blue"),
+              DiagnosticReasonContains("opening tag source range"));
+  EXPECT_EQ(doc.source(), R"(<svg><rect a= fill="red"/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetAttributeWithRecordedRangeIgnoresOtherMalformedAttribute) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red" a="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t valueOffset = doc.source().find(R"("1")");
+  ASSERT_TRUE(doc.sourceStore()->replace(valueOffset, 3, "").has_value());
+
+  EXPECT_TRUE(doc.setAttribute(rect, "fill", "blue").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect fill="blue" a=/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetNewAttributeAfterOpeningTagEnds) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect/><circle/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  const std::size_t start = doc.source().find("<rect");
+  const auto edit = [&doc](std::size_t offset, std::size_t length, std::string_view text) {
+    return doc.applySourceEdit(XMLEditIntent{
+        .range = {FileOffset::Offset(offset), FileOffset::Offset(offset + length)},
+        .replacement = std::string(text),
+        .sourceVersion = doc.sourceVersion(),
+    });
+  };
+  ASSERT_THAT(edit(start + 5, 2, R"( a="1"/>)").diagnostic, Eq(std::nullopt));
+  ASSERT_THAT(edit(start, 5, "<rect ").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(rect.sourceEndOffset(),
+              Optional(testing::Field(&FileOffset::offset, doc.source().find("<circle"))));
+  EXPECT_TRUE(doc.setAttribute(rect, "b", "2").applied);
+  EXPECT_EQ(doc.source(), R"(<svg><rect  a="1" b="2"/><circle/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetAttributeUpdatesInsertedXmlDeclarationAttribute) {
+  XMLDocument doc = ParseDocument(R"(<?xml version="1.0"?><svg/>)");
+  XMLNode declaration = doc.root().firstChild().value();
+  ASSERT_TRUE(doc.setAttribute(declaration, "encoding", "UTF-8").applied);
+
+  EXPECT_TRUE(doc.setAttribute(declaration, "encoding", "utf-8").applied);
+  EXPECT_EQ(doc.source(), R"(<?xml version="1.0" encoding="utf-8"?><svg/>)");
+}
+
+TEST_F(XMLDocumentTests, SetSourceEndOffsetKeepsCurrentStart) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  ASSERT_TRUE(doc.sourceStore()->replace(5, 0, "  ").has_value());
+
+  rect.setSourceEndOffset(FileOffset::Offset(14));
+  EXPECT_THAT(rect.sourceStartOffset(),
+              Optional(testing::Field(&FileOffset::offset, Optional(Eq(7u)))));
+
+  ASSERT_TRUE(doc.sourceStore()->replace(5, 2, "").has_value());
+  rect.setSourceStartOffset(FileOffset::Offset(5));
+  EXPECT_THAT(rect.sourceEndOffset(),
+              Optional(testing::Field(&FileOffset::offset, Optional(Eq(12u)))));
+}
+
 TEST_F(XMLDocumentTests, SetAttributeOnSourcelessNodeInSourceDocumentFails) {
   XMLDocument doc = ParseDocument(R"(<svg></svg>)");
   XMLNode svg = doc.root().firstChild().value();
@@ -4223,6 +4567,171 @@ TEST_F(XMLDocumentTests, InsertNodeRejectsParentWithTooShortSourceRange) {
 
   EXPECT_FALSE(result.applied);
   EXPECT_THAT(result, DiagnosticReasonContains("source insertion point"));
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterFailedParseKeepsNeighbor) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect></rect><rect fill="red"/></svg>)");
+  XMLNode second = doc.root().firstChild()->lastChild().value();
+  ASSERT_THAT(ReplaceText(doc, R"(<rect fill="red"/>)", "<rect>").diagnostic,
+              testing::Ne(std::nullopt));
+  const std::string source(doc.source());
+
+  EXPECT_THAT(doc.insertNode(second, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(second.firstChild(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, SetElementTextAfterFailedParseFails) {
+  XMLDocument doc = ParseDocument(R"(<svg width="10"><rect fill="red"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  ASSERT_THAT(ReplaceText(doc, R"(<rect fill="red"/>)", "<rect>").diagnostic,
+              testing::Ne(std::nullopt));
+  const std::string source(doc.source());
+
+  EXPECT_THAT(doc.setElementText(rect, "t"), DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(rect.value(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, ContentEditsAfterOpeningTagIsSplitFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><text x="1" y="2">hi</text><g x="3" z="4"/></svg>)");
+  XMLNode text = doc.root().firstChild()->firstChild().value();
+  XMLNode group = text.nextSibling().value();
+  (void)ReplaceText(doc, R"(" y)", R"("/><text y)");
+  (void)ReplaceText(doc, R"(" z)", R"("/><g z)");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><text x="1"/><text y="2">hi</text><g x="3"/><g z="4"/></svg>)");
+
+  EXPECT_THAT(doc.setElementText(text, "new"),
+              DiagnosticReasonContains("complete source boundaries"));
+  const XMLTextSpanEdit span{.startOffset = 0, .endOffset = 4, .replacement = "new"};
+  EXPECT_THAT(doc.replaceElementTextSpans(text, std::span(&span, 1)),
+              DiagnosticReasonContains("Invalid text span edit range"));
+  for (XMLNode parent : {text, group}) {
+    EXPECT_THAT(doc.insertNode(parent, XMLNode::CreateElementNode(doc, "a")),
+                DiagnosticReasonContains("source insertion point"));
+  }
+  EXPECT_EQ(doc.source(), source);
+  EXPECT_THAT(text.value(), Optional(Eq("hi")));
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterOpeningTagIsSplitInTwoOpeningTagsFails) {
+  XMLDocument doc = ParseDocument(R"(<svg><g x="1" y="2"></g></svg>)");
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceText(doc, R"(" y)", R"("><g y)");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><g x="1"><g y="2"></g></svg>)");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenIgnoresNewElement) {
+  for (const std::string_view content : {"", "<r/>"}) {
+    XMLDocument doc = ParseDocument("<svg><g>" + std::string(content) + "</g></svg>");
+    XMLNode group = doc.root().firstChild()->firstChild().value();
+    (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+    (void)ReplaceRange(doc, doc.source().rfind("</h>"), 0, "<g></g>");
+    const std::string source(doc.source());
+    ASSERT_EQ(source, "<svg><g>" + std::string(content) + "<g></g></h></svg>");
+
+    EXPECT_FALSE(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")).applied);
+    EXPECT_EQ(doc.source(), source);
+  }
+}
+
+TEST_F(XMLDocumentTests, InsertNodeBeforeReplacedSiblingFails) {
+  XMLDocument doc = ParseDocument("<svg><r/><c/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode sibling = svg.firstChild().value();
+  (void)ReplaceText(doc, "<r/>", "<b>");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><b><c/></svg>");
+
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterSiblingWithoutPositionFails) {
+  XMLDocument doc = ParseDocument("<svg><q/><r/><s/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode sibling = svg.lastChild().value();
+  (void)ReplaceText(doc, "><r/", "><b");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><q/><b><s/></svg>");
+
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeBeforeSiblingReplacedByCommentStartFails) {
+  XMLDocument doc = ParseDocument("<svg><r/><c/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode sibling = svg.firstChild().value();
+  (void)ReplaceText(doc, "<r/>", "<!--");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><!--<c/></svg>");
+
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterUnclosedTagIsTypedFails) {
+  XMLDocument doc = ParseDocument("<svg><g><r/></g><c/></svg>");
+  XMLNode svg = doc.root().firstChild().value();
+  XMLNode group = svg.firstChild().value();
+  XMLNode sibling = group.nextSibling().value();
+  (void)ReplaceRange(doc, doc.source().find("</g>"), 0, "<g>");
+  (void)ReplaceRange(doc, doc.source().find("<c/>"), 0, "<b>");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><g><r/><g></g><b><c/></svg>");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_THAT(doc.insertNode(svg, XMLNode::CreateElementNode(doc, "a"), sibling),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, EditsAfterTagBecomesProcessingInstructionFail) {
+  XMLDocument doc = ParseDocument(R"(<svg><r x="1"/></svg>)");
+  XMLNode element = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().find("r x"), 0, "?");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><?r x="1"/></svg>)");
+
+  EXPECT_FALSE(doc.setAttribute(element, "x", "2").applied);
+  EXPECT_FALSE(doc.insertNode(element, XMLNode::CreateElementNode(doc, "a")).applied);
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenIgnoresComment) {
+  XMLDocument doc = ParseDocument("<svg><g><!-- </g> --></g></svg>");
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, "<svg><g><!-- </g> --></h></svg>");
+
+  EXPECT_THAT(doc.insertNode(group, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
+}
+
+TEST_F(XMLDocumentTests, InsertNodeAfterClosingTagIsBrokenKeepsNestedElement) {
+  XMLDocument doc = ParseDocument(R"(<svg><g><g id="i"></g></g></svg>)");
+  XMLNode outer = doc.root().firstChild()->firstChild().value();
+  (void)ReplaceRange(doc, doc.source().rfind("g></svg>"), 1, "h");
+  const std::string source(doc.source());
+  ASSERT_EQ(source, R"(<svg><g><g id="i"></g></h></svg>)");
+
+  EXPECT_THAT(doc.insertNode(outer, XMLNode::CreateElementNode(doc, "a")),
+              DiagnosticReasonContains("source insertion point"));
+  EXPECT_EQ(doc.source(), source);
 }
 
 //

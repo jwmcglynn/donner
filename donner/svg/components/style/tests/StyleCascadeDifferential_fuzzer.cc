@@ -9,10 +9,16 @@
 /// the tag and how far to step out of the open elements before it; the second picks its id and
 /// class; the third picks up to two attributes and local declarations.
 ///
+/// Up to half of the mutations insert a whole generated rule (see \ref LLVMFuzzerCustomMutator).
+/// Mutating text rarely spells a whole pseudo-class, and an input cascades many documents, so a
+/// short run would otherwise not reach most selectors.
+///
 /// The vocabulary covers how the index reads keys: mixed-case and namespaced tags, unknown and
 /// foreign elements, class lists with repeated tokens and every whitespace separator, and
-/// attribute names that differ only in case. The harness instantiates local `<use>` targets and
-/// compares both cached paths after stylesheet rewrites, type changes and element replacement.
+/// attribute names that differ only in case. Every document also holds a raw XML element, a
+/// comment, a processing instruction and text, none of which has an SVG element type. The harness
+/// instantiates local `<use>` targets and compares both cached paths after stylesheet rewrites,
+/// type changes and element replacement.
 
 #include <algorithm>
 #include <array>
@@ -20,8 +26,10 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <optional>
+#include <random>
 #include <source_location>
 #include <span>
 #include <string>
@@ -32,7 +40,11 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tasks/TaskScheduler.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/css/CSS.h"
+#include "donner/css/selectors/PseudoClassSelector.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/ClassComponent.h"
@@ -73,6 +85,11 @@ constexpr std::array<std::string_view, 8> kAttributes = {"",
 constexpr std::array<std::string_view, 4> kLocalDeclarations = {
     "", " style=\"fill: red\"", " style=\"font-size: 2em; text-decoration-thickness: 1rem\"",
     " style=\"stop-opacity: .25; flood-opacity: .75\""};
+constexpr std::array<std::string_view, 4> kRuleDeclarations = {
+    "{fill:red}", "{stroke:blue!important}", "{--ink:green;opacity:.5}", "{font-size:2em}"};
+/// An input with this many `{` gets no more generated rules. Each rule is matched in every cascade
+/// of an input, so a long stylesheet would make the input take seconds.
+constexpr std::ptrdiff_t kMaximumGeneratedRules = 8;
 /// Bytes of input per element.
 constexpr std::size_t kElementBytes = 3;
 constexpr std::size_t kMaximumElements = 64;
@@ -82,6 +99,59 @@ void Require(bool condition, std::source_location where = std::source_location::
     std::fprintf(stderr, "Cascade differential mismatch at line %u\n", where.line());
     std::abort();
   }
+}
+
+/// Simple selectors of the generated rules: every supported pseudo-class without an argument, and
+/// one of each other kind of selector for elements.
+const std::vector<std::string>& SimpleSelectors() {
+  static const std::vector<std::string> selectors = [] {
+    std::vector<std::string> result = {"*", "*|rect", ".a", "#a", "[id]", "[*|class~=a]"};
+    for (const std::string_view name : css::PseudoClassSelector::kSimpleNames) {
+      result.push_back(":" + std::string(name));
+    }
+    return result;
+  }();
+  return selectors;
+}
+
+/// Selectors of the generated rules, where `S` and `T` stand for simple selectors: every combinator
+/// that can match and every supported pseudo-class with an argument.
+const std::vector<std::string>& SelectorForms() {
+  static const std::vector<std::string> forms = [] {
+    std::vector<std::string> result = {"S",
+                                       "S T",
+                                       "S > T",
+                                       "S + T",
+                                       "S ~ T",
+                                       ":has(> S, + T)",
+                                       ":has(~ S T)",
+                                       ":nth-child(2n+1 of S)",
+                                       ":nth-last-child(n of S)"};
+    for (const std::string_view name : css::PseudoClassSelector::kAnbNames) {
+      result.push_back("S:" + std::string(name) + "(2n+1)");
+    }
+    for (const std::string_view name : css::PseudoClassSelector::kSelectorListNames) {
+      result.push_back(":" + std::string(name) + "(S, T)");
+    }
+    return result;
+  }();
+  return forms;
+}
+
+/// Replace `S` and `T` in \p form by \p first and \p second.
+std::string GeneratedSelector(std::string_view form, std::string_view first,
+                              std::string_view second) {
+  std::string selector;
+  for (const char c : form) {
+    if (c == 'S') {
+      selector += first;
+    } else if (c == 'T') {
+      selector += second;
+    } else {
+      selector.push_back(c);
+    }
+  }
+  return selector;
 }
 
 void AppendUseFixtures(std::string& svg, std::string_view tree) {
@@ -112,7 +182,8 @@ std::string MakeDocument(std::string_view css, std::string_view tree) {
       svg.push_back(css[i]);
     }
   }
-  svg += R"(]]></style><rect id="fuzz-probe" class="cache-probe"/><defs>)";
+  svg += R"(]]></style><g id="fuzz-wrapped" class="a"><rect/></g>)"
+         R"(<rect id="fuzz-probe" class="cache-probe"/><defs>)";
   AppendUseFixtures(svg, tree);
   std::vector<std::string_view> open;
   for (std::size_t i = 0; i + kElementBytes <= tree.size() && i / kElementBytes < kMaximumElements;
@@ -164,6 +235,22 @@ void PopulateUses(SVGDocument& document, ParseWarningSink& warnings) {
   }
 }
 
+/// Wrap an element of \p document in a raw XML element, beside nodes that are not elements. The
+/// parser drops such nodes and types every element, but edits through the XML DOM can add them.
+void AddNodesWithoutElementType(SVGDocument& document) {
+  const std::optional<SVGElement> element = document.querySelector("#fuzz-wrapped");
+  Require(element.has_value());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode wrapped = xml::XMLNode::TryCast(element->entityHandle()).value();
+  xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  wrapper.setAttribute("class", "a");
+  wrapped.parentElement().value().insertBefore(wrapper, wrapped);
+  wrapper.appendChild(xml::XMLNode::CreateCommentNode(xmlDocument, "comment"));
+  wrapper.appendChild(xml::XMLNode::CreateProcessingInstructionNode(xmlDocument, "target", "data"));
+  wrapper.appendChild(wrapped);
+  wrapper.appendChild(xml::XMLNode::CreateDataNode(xmlDocument, "text"));
+}
+
 /// Parse \p svg, writing the form feeds of the class lists, without computing any style.
 std::optional<SVGDocument> Parse(const std::string& svg) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
@@ -178,6 +265,7 @@ std::optional<SVGDocument> Parse(const std::string& svg) {
     std::replace(className.begin(), className.end(), '|', '\f');
     component.className = RcString(className);
   }
+  AddNodesWithoutElementType(document);
   return document;
 }
 
@@ -564,6 +652,49 @@ void FuzzScheduledCascade(const std::string& svg, std::uint8_t choice) {
 }
 
 }  // namespace
+
+extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** /*argv*/) {
+  // The stylesheet parser drops a rule whose selector does not parse, which would hide a generated
+  // selector that is never matched.
+  for (const std::string& form : SelectorForms()) {
+    for (const std::string& first : SimpleSelectors()) {
+      for (const std::string& second : SimpleSelectors()) {
+        const std::string selector = GeneratedSelector(form, first, second);
+        if (!css::CSS::ParseSelector(selector).has_value()) {
+          std::fprintf(stderr, "Generated selector does not parse: %s\n", selector.c_str());
+          std::abort();
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/// The mutations of libFuzzer itself, which it defines.
+extern "C" std::size_t LLVMFuzzerMutate(std::uint8_t* data, std::size_t size, std::size_t maxSize);
+
+/// Insert a generated rule at the start of the stylesheet, or leave the input to libFuzzer's own
+/// mutations.
+extern "C" std::size_t LLVMFuzzerCustomMutator(std::uint8_t* data, std::size_t size,
+                                               std::size_t maxSize, unsigned int seed) {
+  std::mt19937 random(seed);
+  const auto pick = [&random](const auto& choices) -> const auto& {
+    return choices[random() % choices.size()];
+  };
+  if (random() % 2 == 0) {
+    std::string rule =
+        GeneratedSelector(pick(SelectorForms()), pick(SimpleSelectors()), pick(SimpleSelectors()));
+    rule += pick(kRuleDeclarations);
+    const std::span<const std::uint8_t> input(data, size);
+    if (size + rule.size() <= maxSize &&
+        std::ranges::count(input, std::uint8_t{'{'}) < kMaximumGeneratedRules) {
+      std::memmove(data + rule.size(), data, size);
+      std::memcpy(data, rule.data(), rule.size());
+      return size + rule.size();
+    }
+  }
+  return LLVMFuzzerMutate(data, size, maxSize);
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const std::string_view input(reinterpret_cast<const char*>(data), size);  // NOLINT

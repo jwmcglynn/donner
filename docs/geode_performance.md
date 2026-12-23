@@ -536,13 +536,17 @@ image, a composite past the cap) allocates its uniform and bind group for that f
   Halos: a displacement map reads at most half its scale away in device pixels, rounded up,
   because the program clamps the map's channels to [0, 1] and its bilinear read's second pixel
   carries weight only past a fractional position; lighting reads the 3 x 3 neighborhood of its
-  surface normal, one pixel; noise reads nothing. Graphs with noise, displacement or lighting split only when they do not fit
-  untiled, so wherever they fit their pixels are the untiled ones
-  (`FilterThatFitsUntiledStaysUntiled`). On 2048x2048 and 3840x2160 canvases, displacement and
-  lighting graphs past the untiled limits run in tiles and match the canvas rendered as four
-  quadrants (`LargeCanvasTilingTest`); noise matches the untiled raster where it fits
-  (`NoiseOnA2048CanvasMatchesTheUntiledRaster`), because a quadrant would anchor it elsewhere
-  ([#2673](https://github.com/jwmcglynn/donner/issues/2673)).
+  surface normal, one pixel; noise reads nothing. Graphs with noise, displacement or lighting split
+  only when they do not fit untiled, so wherever they fit their pixels are the untiled ones
+  (`FilterThatFitsUntiledStaysUntiled`). A graph whose halo is too large for 512-pixel tiles, such
+  as a blur past a standard deviation of about 90 pixels, is planned in larger tiles, which can
+  repeat much of its work. Once the frame has admitted those tiles, it runs in one pass instead when
+  that needs no more estimated memory than they do (`LargeShadowExecutesInOnePass`). A transformed
+  filter that runs on a local raster and a raster of reduced resolution keep their tiles. On
+  2048x2048 and 3840x2160 canvases, displacement and lighting graphs past the untiled limits run in
+  tiles and match the canvas rendered as four quadrants (`LargeCanvasTilingTest`); noise matches the
+  untiled raster where it fits (`NoiseOnA2048CanvasMatchesTheUntiledRaster`), because a quadrant
+  would anchor it elsewhere ([#2673](https://github.com/jwmcglynn/donner/issues/2673)).
   `resourceStats().filterTiledGraphs` counts the filters that ran in more than one tile.
 - **Filters that cannot tile run on a reduced raster.** A graph past the frame's limits that cannot
   run in tiles (a rotated or skewed filter, `feTile`, `feImage`, wrapping edges, a halo wider than

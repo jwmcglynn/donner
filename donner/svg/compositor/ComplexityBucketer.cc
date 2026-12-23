@@ -112,6 +112,15 @@ std::vector<Entity> SelectWinners(std::vector<Candidate>& candidates,
   return winners;
 }
 
+/// Returns whether \p rootInstance establishes a root-level compositing group
+/// (`isolatedLayer`, `clip-path`, `mask`, or `filter`) that must stay atomic.
+/// Bucketing top-level children under such a root would either double-paint
+/// them over a promoted root layer or split an inline root group.
+bool RootEstablishesCompositingGroup(const components::RenderingInstanceComponent& rootInstance) {
+  return rootInstance.isolatedLayer || rootInstance.hasClipPath() ||
+         rootInstance.mask.has_value() || rootInstance.resolvedFilter.has_value();
+}
+
 /// Removes the candidates that are mask, marker or pattern content drawn for another element.
 /// That content reaches the frame only through the element that draws it, so it is never bucketed
 /// into a layer of its own.
@@ -151,12 +160,17 @@ void ComplexityBucketer::reconcile(Registry& registry) {
   }
 
   // The first entity (in draw order) is the document root. Skip it as a
-  // candidate; the root would never benefit from being its own bucket.
+  // candidate; when the root itself establishes a compositing group, publish no
+  // child buckets so the root group stays atomic.
   ++stats_.entitiesEvaluated;
 
-  std::vector<Candidate> candidates =
-      CollectTopLevelCandidates(registry, drawOrder, config_, stats_);
-  EraseDrawnContentCandidates(registry, candidates);
+  const auto& rootInstance =
+      registry.get<components::RenderingInstanceComponent>(drawOrder.front());
+  std::vector<Candidate> candidates;
+  if (!RootEstablishesCompositingGroup(rootInstance)) {
+    candidates = CollectTopLevelCandidates(registry, drawOrder, config_, stats_);
+    EraseDrawnContentCandidates(registry, candidates);
+  }
   const std::vector<Entity> winners = SelectWinners(candidates, config_);
 
   // Drop hints for entities that are no longer winners or whose entity is

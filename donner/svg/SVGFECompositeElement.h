@@ -1,7 +1,8 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/CompositeOperator.h"
 
 namespace donner::svg {
 
@@ -188,13 +189,12 @@ namespace donner::svg {
  * Composites `in` over `in2` using the specified Porter-Duff operator. The `arithmetic` operator
  * uses the formula: `result = k1*in*in2 + k2*in + k3*in2 + k4`.
  */
-class SVGFECompositeElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFECompositeElement : public SVGFilterTwoInputs {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFECompositeElement wrapper from an entity.
-  explicit SVGFECompositeElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFECompositeElement(EntityHandle handle) : SVGFilterTwoInputs(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFECompositeElement CreateOn(EntityHandle handle);
@@ -204,6 +204,84 @@ public:
   static constexpr ElementType Type = ElementType::FeComposite;
   /// XML tag name, \ref xml_feComposite.
   static constexpr std::string_view Tag{"feComposite"};
+
+  /**
+   * Get the compositing operator, the authored value of the `operator` attribute. Returns the
+   * initial value, \ref CompositeOperator::Over, if the attribute is missing or is not one of the
+   * operator keywords.
+   */
+  CompositeOperator compositeOperator() const;
+
+  /**
+   * Set the compositing operator. This writes the `operator` attribute, and does not edit the
+   * document's source text.
+   *
+   * @param value Compositing operator.
+   */
+  void setCompositeOperator(CompositeOperator value);
+
+  /**
+   * Get the arithmetic coefficient `k1`, the authored value of the attribute. Returns the initial
+   * value 0 if the attribute is missing or is not a number.
+   */
+  double k1() const;
+
+  /**
+   * Get the arithmetic coefficient `k2`, the authored value of the attribute. Returns the initial
+   * value 0 if the attribute is missing or is not a number.
+   */
+  double k2() const;
+
+  /**
+   * Get the arithmetic coefficient `k3`, the authored value of the attribute. Returns the initial
+   * value 0 if the attribute is missing or is not a number.
+   */
+  double k3() const;
+
+  /**
+   * Get the arithmetic coefficient `k4`, the authored value of the attribute. Returns the initial
+   * value 0 if the attribute is missing or is not a number.
+   */
+  double k4() const;
+
+  /**
+   * Set the arithmetic coefficient `k1`, which only affects \ref CompositeOperator::Arithmetic.
+   * This writes the `k1` attribute, and does not edit the document's source text. A NaN or infinite
+   * value is ignored, since an attribute cannot represent it.
+   *
+   * @param value Coefficient, which must be finite.
+   */
+  void setK1(double value);
+
+  /**
+   * Set the arithmetic coefficient `k2`, see \ref setK1.
+   *
+   * @param value Coefficient, which must be finite.
+   */
+  void setK2(double value);
+
+  /**
+   * Set the arithmetic coefficient `k3`, see \ref setK1.
+   *
+   * @param value Coefficient, which must be finite.
+   */
+  void setK3(double value);
+
+  /**
+   * Set the arithmetic coefficient `k4`, see \ref setK1.
+   *
+   * @param value Coefficient, which must be finite.
+   */
+  void setK4(double value);
+
+private:
+  /**
+   * Set one of the arithmetic coefficients.
+   *
+   * @param name Attribute name, `k1` to `k4`.
+   * @param value New value.
+   */
+  void setCoefficient(std::string_view name, double value);
 };
 
 }  // namespace donner::svg

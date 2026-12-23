@@ -47,9 +47,11 @@ std::vector<Vector2d> SVGPolylineElement::computedPoints() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   const auto* component = handle_.try_get<components::PolyComponent>();
-  return component && component->type == components::PolyComponent::Type::Polyline
-             ? component->points
-             : std::vector<Vector2d>();
+  if (!component || component->type != components::PolyComponent::Type::Polyline) {
+    return {};
+  }
+  const auto* animated = handle_.try_get<components::AnimatedPolyComponent>();
+  return animated ? animated->points : component->points;
 }
 
 void SVGPolylineElement::invalidate() const {

@@ -12,6 +12,7 @@
 
 #include "donner/base/CssMathExpr.h"
 #include "donner/base/Length.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/Transform.h"
 
 namespace donner::svg {
@@ -234,7 +235,9 @@ public:
 
   /**
    * Returns true if every component of the stored transform chain is finite. Parsers use this to
-   * reject transforms whose values overflowed, so infinite or NaN values never reach layout.
+   * reject eager constant compositions whose matrix product overflowed (while single out-of-range
+   * CSS numeric literals clamp to finite `double` bounds at tokenization, and deferred steps check
+   * composition overflow in \ref tryCompute and \ref compute).
    *
    * This is tracked as elements are appended, so checking it after every append stays linear in
    * the length of the chain.
@@ -249,6 +252,16 @@ private:
     }
     return std::clamp(value, std::numeric_limits<double>::lowest(),
                       std::numeric_limits<double>::max());
+  }
+
+  /// Clamps non-finite or >= 2^53-turn angles to 0rad (a multiple of 360deg) per CSS Values 4.
+  static double ClampPeriodicAngleRadians(double radians) {
+    constexpr double kMaxPeriodicAngleRadians =
+        9007199254740992.0 * 2.0 * MathConstants<double>::kPi;
+    if (!std::isfinite(radians) || std::abs(radians) >= kMaxPeriodicAngleRadians) {
+      return 0.0;
+    }
+    return radians;
   }
 
   static Transform2d ComputeStep(const Simple& simple, const Box2d&, const FontMetrics&) {
@@ -268,22 +281,20 @@ private:
   }
   static Transform2d ComputeStep(const Rotate& rotate, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    const double angleRadians = rotate.angleRadians.evaluate(viewBox, fontMetrics);
-    if (!std::isfinite(angleRadians)) {
-      return Transform2d();
-    }
+    const double angleRadians =
+        ClampPeriodicAngleRadians(rotate.angleRadians.evaluate(viewBox, fontMetrics));
     const Transform2d parentFromLocal = Transform2d::Rotate(angleRadians);
     return IsFinite(parentFromLocal) ? parentFromLocal : Transform2d();
   }
   static Transform2d ComputeStep(const Skew& skew, const Box2d& viewBox,
                                  const FontMetrics& fontMetrics) {
-    const double alphaRadians = skew.alphaRadians.evaluate(viewBox, fontMetrics);
-    const double betaRadians = skew.betaRadians.evaluate(viewBox, fontMetrics);
+    const double alphaRadians =
+        ClampPeriodicAngleRadians(skew.alphaRadians.evaluate(viewBox, fontMetrics));
+    const double betaRadians =
+        ClampPeriodicAngleRadians(skew.betaRadians.evaluate(viewBox, fontMetrics));
     Transform2d parentFromLocal;
-    parentFromLocal.data[2] =
-        std::isfinite(alphaRadians) ? ClampToFinite(std::tan(alphaRadians)) : 0.0;
-    parentFromLocal.data[1] =
-        std::isfinite(betaRadians) ? ClampToFinite(std::tan(betaRadians)) : 0.0;
+    parentFromLocal.data[2] = ClampToFinite(std::tan(alphaRadians));
+    parentFromLocal.data[1] = ClampToFinite(std::tan(betaRadians));
     return parentFromLocal;
   }
   static Transform2d ComputeStep(const Matrix& matrix, const Box2d& viewBox,

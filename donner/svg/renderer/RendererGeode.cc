@@ -1696,9 +1696,27 @@ GeodeFilterPlan PlanGeodeFilter(const components::FilterGraph& filterGraph,
 }
 
 /// Whether the frame's GPU surface budget can hold \p plan, when its cost is known.
+///
+/// While a filter layer is open the frame cannot split, so refusing a nested filter reduces it or
+/// drops it. Executed filters then count once, by the textures in \p surfaceBudget, and only the
+/// open layers add their estimates. An estimate includes its layer's capture, which already exists
+/// and so still counts twice; that errs toward refusing.
+///
+/// Otherwise the estimates of executed filters are added too, although their textures are already
+/// counted. That errs toward splitting the frame, and the split frees the filter byte limit for
+/// filters nested in the next one.
 bool GeodeFilterSurfacesFit(const GeodeFilterPlan& plan,
                             const components::FilterExecutionBudget& budget,
-                            const RendererSurfaceBudget& surfaceBudget) {
+                            const RendererSurfaceBudget& surfaceBudget,
+                            const geode::GeodeFilterEngine& engine) {
+  if (plan.costKnown && budget.activeGpuReservations() != 0) {
+    const uint64_t persistentBytes =
+        std::max(budget.persistentGpuBytes(), engine.retainedBufferBytes());
+    return budget.activeGpuSurfaces() <= RendererSurfaceBudget::kMaximumSurfaces &&
+           surfaceBudget.canReserveBytes(
+               plan.captureBytes + plan.graphBytes + budget.activeGpuBytes() + persistentBytes,
+               plan.surfaces + budget.activeGpuSurfaces());
+  }
   return !plan.costKnown ||
          (budget.reservedGpuSurfaces() <= RendererSurfaceBudget::kMaximumSurfaces &&
           surfaceBudget.canReserveBytes(
@@ -1711,7 +1729,7 @@ bool GeodeFilterPlanFits(const components::FilterGraph& filterGraph, const Geode
                          const components::FilterExecutionBudget& budget,
                          const RendererSurfaceBudget& surfaceBudget,
                          const geode::GeodeFilterEngine& engine) {
-  return GeodeFilterSurfacesFit(plan, budget, surfaceBudget) &&
+  return GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine) &&
          budget.canReserve(
              filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
              plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
@@ -1726,7 +1744,7 @@ components::FilterExecutionBudget::RejectionReason GeodeFilterPlanRefusal(
     const components::FilterGraph& filterGraph, const GeodeFilterPlan& plan,
     const components::FilterExecutionBudget& budget, const RendererSurfaceBudget& surfaceBudget,
     const geode::GeodeFilterEngine& engine) {
-  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget)) {
+  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine)) {
     return components::FilterExecutionBudget::RejectionReason::MemoryLimit;
   }
   return budget.refusalReason(
@@ -1860,8 +1878,12 @@ bool FitsAfterFilterChunk(const GeodeFilterPlan& plan,
 }
 
 /// Reserves the frame's budgets for \p plan and returns its admission, or nothing when the budget
-/// refuses it.
+/// refuses it. The admission may run one pass in place of large tiles
+/// (\ref geode::GeodeFilterEngine::preferOnePass). The tiles decide the admission, and \p budget
+/// keeps their estimate as its charge. \ref RendererSurfaceBudget charges the textures that one
+/// pass creates.
 std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterGraph& filterGraph,
+                                                       const Transform2d& deviceFromFilter,
                                                        const GeodeFilterPlan& plan,
                                                        components::FilterExecutionBudget& budget,
                                                        const geode::GeodeFilterEngine& engine) {
@@ -1872,11 +1894,16 @@ std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterG
   if (!reservation.has_value()) {
     return std::nullopt;
   }
-  return GeodeFilterAdmission{
-      plan.buffer.region,      plan.buffer.width,   plan.buffer.height,
-      plan.buffer.offsetX,     plan.buffer.offsetY, plan.localPlan.has_value(),
-      !plan.fullExecutionFits, *reservation,        plan.plan,
-      plan.localPlan};
+  return GeodeFilterAdmission{plan.buffer.region,
+                              plan.buffer.width,
+                              plan.buffer.height,
+                              plan.buffer.offsetX,
+                              plan.buffer.offsetY,
+                              plan.localPlan.has_value(),
+                              !plan.fullExecutionFits,
+                              *reservation,
+                              engine.preferOnePass(filterGraph, plan.plan, deviceFromFilter),
+                              plan.localPlan};
 }
 
 /// Admits \p filterGraph after its full-resolution plan over \p buffer was refused: split into
@@ -1895,7 +1922,7 @@ std::optional<GeodeFilterAdmission> AdmitPastTheFullPlan(const components::Filte
   if (tiled.plan.tiles > 1 && tiled.costKnown &&
       GeodeFilterPlanRefusal(filterGraph, tiled, budget, surfaceBudget, engine) ==
           components::FilterExecutionBudget::RejectionReason::None) {
-    return ReserveGeodeFilter(filterGraph, tiled, budget, engine);
+    return ReserveGeodeFilter(filterGraph, deviceFromFilter, tiled, budget, engine);
   }
   return AdmitReducedGeodeFilter(filterGraph, filterRegion, deviceFromFilter, buffer, budget,
                                  surfaceBudget, engine);
@@ -1968,11 +1995,11 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
       }
     }
   }
-  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget)) {
+  if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine)) {
     budget.requireMemoryChunk();
     return std::nullopt;
   }
-  return ReserveGeodeFilter(filterGraph, plan, budget, engine);
+  return ReserveGeodeFilter(filterGraph, deviceFromFilter, plan, budget, engine);
 }
 
 /// Views of pooled render-target textures that outlive the frame that made them, so a cached bind
@@ -10648,10 +10675,10 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
   impl_->pushLayerBackdropRecord();
 
-  // All 16 `mix-blend-mode` values are implemented: the pushed
+  // All 17 supported `mix-blend-mode` values are implemented: the pushed
   // layer renders normally, and `popIsolatedLayer` switches to a
   // blend-blit compositor that reads a frozen snapshot of the parent
-  // target and runs the matching W3C Compositing 1 formula per
+  // target and runs the matching W3C Compositing formula per
   // pixel. `MixBlendMode::Normal` keeps the existing plain
   // source-over composite path.
   if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||

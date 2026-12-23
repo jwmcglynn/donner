@@ -100,8 +100,8 @@ one lane is not counted among that lane's comparisons.
 
 | Registered SVG fixtures | Count |
 | --- | ---: |
-| Total | 1,740 |
-| Pixel comparisons | 1,652 |
+| Total | 1,741 |
+| Pixel comparisons | 1,653 |
 | Comparisons with a numeric setting or custom golden | 91 |
 | Render-only, undefined-behavior registration | 54 |
 | Render-only, legacy feature | 33 |
@@ -110,9 +110,9 @@ one lane is not counted among that lane's comparisons.
 
 | Configured lane | Pixel comparisons | Render-only | Capability-gated | Explicit skips |
 | --- | ---: | ---: | ---: | ---: |
-| `default_text` | 1,621 | 87 | 31 | 1 |
-| `max` | 1,652 | 87 | 0 | 1 |
-| `geode` | 1,617 | 87 | 26 | 1 |
+| `default_text` | 1,622 | 87 | 31 | 1 |
+| `max` | 1,653 | 87 | 0 | 1 |
+| `geode` | 1,618 | 87 | 26 | 1 |
 | `geode_max_text` | 377 | 29 | 0 | 1 |
 
 <!-- END RESVG INVENTORY -->

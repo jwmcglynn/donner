@@ -1473,6 +1473,10 @@ public:
     std::uint64_t captureBytes = 0;
     FilterMemoryModel memoryModel = FilterMemoryModel::CpuFloatNamedResults;
     bool active = false;
+    /// Estimated capture and intermediate bytes of a GPU reservation.
+    std::uint64_t gpuBytes = 0;
+    /// Forecast surface count of a GPU reservation.
+    std::size_t gpuSurfaces = 0;
   };
 
   /// Reset all per-frame accounting.
@@ -1488,6 +1492,8 @@ public:
     persistentGpuBytes_ = 0;
     liveCpuCaptureBytes_ = 0;
     activeGpuReservations_ = 0;
+    activeGpuBytes_ = 0;
+    activeGpuSurfaces_ = 0;
     captureBytesReserved_ = 0;
     rejectionReason_ = RejectionReason::None;
     rejected_ = false;
@@ -1555,11 +1561,14 @@ public:
     if (memoryModel == FilterMemoryModel::GpuAllNodes) {
       persistentGpuBytes_ = admission.persistentBytes;
       reservedGpuSurfaces_ += gpuSurfaces;
-      intermediateBytes_ += captureBytes + admission.intermediateBytes;
+      const std::uint64_t gpuBytes = captureBytes + admission.intermediateBytes;
+      intermediateBytes_ += gpuBytes;
       ++activeGpuReservations_;
-    } else {
-      liveCpuCaptureBytes_ += captureBytes;
+      activeGpuBytes_ += gpuBytes;
+      activeGpuSurfaces_ += gpuSurfaces;
+      return Reservation{captureBytes, memoryModel, true, gpuBytes, gpuSurfaces};
     }
+    liveCpuCaptureBytes_ += captureBytes;
     return Reservation{captureBytes, memoryModel, true};
   }
 
@@ -1604,6 +1613,8 @@ public:
       liveCpuCaptureBytes_ -= reservation.captureBytes;
     } else if (activeGpuReservations_ != 0) {
       --activeGpuReservations_;
+      activeGpuBytes_ -= reservation.gpuBytes;
+      activeGpuSurfaces_ -= reservation.gpuSurfaces;
     }
     reservation.active = false;
   }
@@ -1660,6 +1671,11 @@ public:
   [[nodiscard]] std::uint64_t captureBytesReserved() const { return captureBytesReserved_; }
   /// GPU capture reservations still active in the current frame.
   [[nodiscard]] std::uint64_t activeGpuReservations() const { return activeGpuReservations_; }
+  /// Estimated bytes of the active GPU reservations: filter layers that are open and have not
+  /// executed.
+  [[nodiscard]] std::uint64_t activeGpuBytes() const { return activeGpuBytes_; }
+  /// Forecast surface count of the active GPU reservations.
+  [[nodiscard]] std::size_t activeGpuSurfaces() const { return activeGpuSurfaces_; }
   /// Intermediate and persistent GPU bytes retained for filter execution.
   [[nodiscard]] std::uint64_t retainedGpuBytes() const {
     return intermediateBytes_ + persistentGpuBytes_;
@@ -1772,6 +1788,8 @@ private:
   std::size_t reservedGpuSurfaces_ = 0;
   std::uint64_t liveCpuCaptureBytes_ = 0;
   std::uint64_t activeGpuReservations_ = 0;
+  std::uint64_t activeGpuBytes_ = 0;
+  std::size_t activeGpuSurfaces_ = 0;
   std::uint64_t captureBytesReserved_ = 0;
   std::uint64_t chunks_ = 0;
   RejectionReason rejectionReason_ = RejectionReason::None;

@@ -65,15 +65,8 @@ struct CachedGlyphDocument {
   std::uint64_t lastUse = 0;
 };
 
-/// What the renderer needs from a resolution beyond the part text geometry sees.
-struct ResolvedGlyph {
-  OpenTypeSvgGlyphResolution resolution;
-  /// Ink bounds when the host also supplies a stroke, which `context-stroke` can then paint.
-  std::optional<Box2d> strokedInkBounds;
-};
-
 struct OpenTypeSvgGlyphDocumentCache {
-  std::unordered_map<std::uint64_t, ResolvedGlyph> resolutions;
+  std::unordered_map<std::uint64_t, OpenTypeSvgGlyphResolution> resolutions;
   std::vector<CachedGlyphDocument> documents;
   std::uint64_t tick = 0;
 };
@@ -489,10 +482,11 @@ MeasuredGlyphInk MeasureGlyphInk(const LoadedGlyphDocument& loaded, bool hostStr
 
 /// Resolve without consulting the remembered resolutions. On success the parsed document is
 /// returned too, so a first draw need not parse it again.
-ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle font, int glyphIndex,
-                                   const OpenTypeSvgGlyphMetrics* known,
-                                   std::optional<LoadedGlyphDocument>& outLoaded) {
-  ResolvedGlyph resolved;
+OpenTypeSvgGlyphResolution ResolveGlyphDocument(const FontManager& fontManager, FontHandle font,
+                                                int glyphIndex,
+                                                const OpenTypeSvgGlyphMetrics* known,
+                                                std::optional<LoadedGlyphDocument>& outLoaded) {
+  OpenTypeSvgGlyphResolution resolved;
   const ScopedGlyphDocumentWork work;
   if (!work.entered()) {
     return resolved;
@@ -504,7 +498,7 @@ ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle fo
     return resolved;
   }
   DecodedGlyphDocument decoded = DecodeAndParseGlyphDocument(fontManager, *metrics);
-  resolved.resolution.workBytes = decoded.workBytes;
+  resolved.workBytes = decoded.workBytes;
   if (!decoded.loaded) {
     return resolved;
   }
@@ -516,9 +510,9 @@ ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle fo
   if (stroked.unknown) {
     return resolved;
   }
-  resolved.resolution.eligible = true;
-  resolved.resolution.unitsPerEm = decoded.loaded->unitsPerEm;
-  resolved.resolution.inkBounds = filled.bounds;
+  resolved.eligible = true;
+  resolved.unitsPerEm = decoded.loaded->unitsPerEm;
+  resolved.inkBounds = filled.bounds;
   resolved.strokedInkBounds = stroked.bounds;
   outLoaded = std::move(decoded.loaded);
   return resolved;
@@ -526,9 +520,10 @@ ResolvedGlyph ResolveGlyphDocument(const FontManager& fontManager, FontHandle fo
 
 /// The remembered resolution of a glyph, resolving it first if needed. \p known, when given, is
 /// the glyph's located document and saves locating it again.
-const ResolvedGlyph& ResolvedGlyphFor(Registry& hostRegistry, const FontManager& fontManager,
-                                      FontHandle font, int glyphIndex,
-                                      const OpenTypeSvgGlyphMetrics* known = nullptr) {
+const OpenTypeSvgGlyphResolution& ResolvedGlyphFor(Registry& hostRegistry,
+                                                   const FontManager& fontManager, FontHandle font,
+                                                   int glyphIndex,
+                                                   const OpenTypeSvgGlyphMetrics* known = nullptr) {
   OpenTypeSvgGlyphDocumentCache& cache = GlyphDocumentCache(hostRegistry);
   const std::uint64_t key = GlyphKey(font, glyphIndex);
   if (const auto found = cache.resolutions.find(key); found != cache.resolutions.end()) {
@@ -536,11 +531,12 @@ const ResolvedGlyph& ResolvedGlyphFor(Registry& hostRegistry, const FontManager&
   }
   if (gInsideGlyphDocument) {
     // Refused for this nested call only, so the glyph still resolves from ordinary text.
-    static const ResolvedGlyph kRefused;
+    static const OpenTypeSvgGlyphResolution kRefused;
     return kRefused;
   }
   std::optional<LoadedGlyphDocument> loaded;
-  ResolvedGlyph resolved = ResolveGlyphDocument(fontManager, font, glyphIndex, known, loaded);
+  OpenTypeSvgGlyphResolution resolved =
+      ResolveGlyphDocument(fontManager, font, glyphIndex, known, loaded);
   if (cache.resolutions.size() >= OpenTypeSvgGlyphLimits::kMaximumCachedResolutions) {
     cache.resolutions.clear();
   }
@@ -696,7 +692,7 @@ OpenTypeSvgGlyphResolution ResolveOpenTypeSvgGlyphDocument(Registry& hostRegistr
   if (!font || glyphIndex < 0) {
     return {};
   }
-  return ResolvedGlyphFor(hostRegistry, fontManager, font, glyphIndex).resolution;
+  return ResolvedGlyphFor(hostRegistry, fontManager, font, glyphIndex);
 }
 
 OpenTypeSvgGlyphCacheUsage OpenTypeSvgGlyphCacheUsageForTesting(Registry& hostRegistry) {
@@ -719,8 +715,7 @@ namespace {
 OpenTypeSvgGlyphResolution ResolveLocatedGlyphDocument(Registry& hostRegistry,
                                                        const FontManager& fontManager,
                                                        const OpenTypeSvgGlyphMetrics& metrics) {
-  return ResolvedGlyphFor(hostRegistry, fontManager, metrics.font, metrics.glyphIndex, &metrics)
-      .resolution;
+  return ResolvedGlyphFor(hostRegistry, fontManager, metrics.font, metrics.glyphIndex, &metrics);
 }
 
 // Linking a renderer is what makes SVG glyphs drawable, so that is what makes them eligible.
@@ -779,20 +774,21 @@ std::optional<PreparedOpenTypeSvgGlyph> PrepareOpenTypeSvgGlyph(
     return std::nullopt;
   }
   // Copied: loading the document below can replace the remembered resolutions.
-  const ResolvedGlyph resolved = ResolvedGlyphFor(hostRegistry, fontManager, font, glyphIndex);
-  if (!resolved.resolution.eligible) {
+  const OpenTypeSvgGlyphResolution resolved =
+      ResolvedGlyphFor(hostRegistry, fontManager, font, glyphIndex);
+  if (!resolved.eligible) {
     return std::nullopt;
   }
   const OpenTypeSvgGlyphContextPaint supportedContext = SupportedGlyphContextPaint(contextPaint);
   const std::optional<Box2d>& inkBounds = components::HasPaint(supportedContext.stroke)
                                               ? resolved.strokedInkBounds
-                                              : resolved.resolution.inkBounds;
+                                              : resolved.inkBounds;
   if (!inkBounds) {
     return PreparedOpenTypeSvgGlyph{
         .image = RendererImage(), .targetRect = Box2d(), .hasInk = false};
   }
   const std::optional<GlyphRasterPlan> plan =
-      PlanGlyphRaster(*inkBounds, resolved.resolution.unitsPerEm, pixelEmSize, deviceFromGlyph);
+      PlanGlyphRaster(*inkBounds, resolved.unitsPerEm, pixelEmSize, deviceFromGlyph);
   if (!plan || !textBudget.reserve({.bytes = plan->bytes})) {
     return std::nullopt;
   }

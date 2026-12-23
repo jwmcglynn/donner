@@ -10714,5 +10714,486 @@ TEST(RendererPublicApiTest, CustomEntityNearStartOfLargeSvgRendersGreen) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+RendererBitmap MakeTransparentStrip(Vector2i size) {
+  RendererBitmap strip;
+  strip.dimensions = size;
+  strip.rowBytes = static_cast<std::size_t>(size.x) * 4u;
+  strip.alphaType = AlphaType::Unpremultiplied;
+  strip.pixels.resize(strip.rowBytes * static_cast<std::size_t>(size.y), 0u);
+  return strip;
+}
+
+void ExpectAllCropEdgesUnclipped(const RendererBitmap& bitmap, std::string_view labelPrefix) {
+  ASSERT_THAT(bitmap.dimensions.x, Gt(2));
+  ASSERT_THAT(bitmap.dimensions.y, Gt(2));
+  const int width = bitmap.dimensions.x;
+  const int height = bitmap.dimensions.y;
+  const RendererBitmap verticalTransparent = MakeTransparentStrip(Vector2i(1, height));
+  const RendererBitmap horizontalTransparent = MakeTransparentStrip(Vector2i(width, 1));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(0, 0), Vector2i(1, height)), verticalTransparent,
+      std::string(labelPrefix) + "_left_edge", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(width - 1, 0), Vector2i(1, height)),
+      verticalTransparent, std::string(labelPrefix) + "_right_edge",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(0, 0), Vector2i(width, 1)), horizontalTransparent,
+      std::string(labelPrefix) + "_top_edge", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(bitmap, Vector2i(0, height - 1), Vector2i(width, 1)),
+      horizontalTransparent, std::string(labelPrefix) + "_bottom_edge",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+void ExpectNoFullDocumentInkOutsideCrop(std::string_view svgSource, const Box2d& cropBounds,
+                                        std::string_view labelPrefix) {
+  SVGDocument document = ParseDocument(svgSource);
+  Renderer renderer;
+  renderer.draw(document);
+  RendererBitmap outsideOnly = NormalizeSnapshot(renderer.takeSnapshot());
+  ASSERT_THAT(outsideOnly.empty(), testing::IsFalse());
+
+  const int width = outsideOnly.dimensions.x;
+  const int height = outsideOnly.dimensions.y;
+  const int minX = std::clamp(static_cast<int>(std::floor(cropBounds.topLeft.x)) - 1, 0, width);
+  const int maxX = std::clamp(static_cast<int>(std::ceil(cropBounds.bottomRight.x)) + 1, 0, width);
+  const int minY = std::clamp(static_cast<int>(std::floor(cropBounds.topLeft.y)) - 1, 0, height);
+  const int maxY = std::clamp(static_cast<int>(std::ceil(cropBounds.bottomRight.y)) + 1, 0, height);
+  for (int y = minY; y < maxY; ++y) {
+    const std::size_t rowOffset = static_cast<std::size_t>(y) * outsideOnly.rowBytes;
+    for (int x = minX; x < maxX; ++x) {
+      const std::size_t offset = rowOffset + static_cast<std::size_t>(x) * 4u;
+      outsideOnly.pixels[offset + 0] = 0;
+      outsideOnly.pixels[offset + 1] = 0;
+      outsideOnly.pixels[offset + 2] = 0;
+      outsideOnly.pixels[offset + 3] = 0;
+    }
+  }
+  editor::tests::CompareBitmapToBitmap(outsideOnly, MakeTransparentStrip(outsideOnly.dimensions),
+                                       std::string(labelPrefix) + "_outside_crop_unclipped",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+Vector2i ComputeExpectedElementImageSize(const Box2d& cropBounds, Vector2i maxSizePx) {
+  const double scale = std::min(static_cast<double>(maxSizePx.x) / cropBounds.width(),
+                                static_cast<double>(maxSizePx.y) / cropBounds.height());
+  const int width =
+      std::clamp(static_cast<int>(std::ceil(cropBounds.width() * scale)), 1, maxSizePx.x);
+  const int height =
+      std::clamp(static_cast<int>(std::ceil(cropBounds.height() * scale)), 1, maxSizePx.y);
+  return Vector2i(width, height);
+}
+
+RendererBitmap RenderFullDocumentRegion(std::string_view svgSource, const Box2d& region,
+                                        Vector2i sizePx) {
+  SVGDocument document = ParseDocument(svgSource);
+  SVGSVGElement root = document.svgElement();
+  root.setViewBox(region.topLeft.x, region.topLeft.y, region.width(), region.height());
+  root.setWidth(Lengthd(sizePx.x));
+  root.setHeight(Lengthd(sizePx.y));
+  document.setCanvasSize(sizePx.x, sizePx.y);
+  Renderer renderer;
+  renderer.draw(document);
+  return NormalizeSnapshot(renderer.takeSnapshot());
+}
+
+TEST(RendererPublicApiTest, RenderElementPadsStrokedScalableTextAcrossJoinsAndCaps) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const Vector2i kMaxSize(160, 160);
+  const auto renderTarget = [&](std::string_view svg, Box2d* outInkBox = nullptr) {
+    SVGDocument document = ParseDocument(svg);
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    EXPECT_THAT(target.has_value(), testing::IsTrue());
+    if (!target.has_value()) {
+      return RendererBitmap{};
+    }
+    if (outInkBox != nullptr) {
+      *outInkBox = target->cast<SVGTextElement>().inkBoundingBox();
+    }
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  };
+
+  Box2d unstrokedIInk;
+  const RendererBitmap unstrokedI = renderTarget(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <text id="target" x="60" y="70" font-family="sans-serif" font-size="48">I</text>
+      </svg>
+    )svg",
+                                                 &unstrokedIInk);
+  ASSERT_THAT(unstrokedI.empty(), testing::IsFalse());
+  ASSERT_THAT(unstrokedIInk.isEmpty(), testing::IsFalse());
+
+  constexpr std::string_view kMiterISvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <text id="target" x="60" y="70" font-family="sans-serif" font-size="48"
+              fill="rgb(240, 210, 30)" stroke="black" stroke-width="16"
+              stroke-linejoin="miter" stroke-miterlimit="4">I</text>
+      </svg>
+    )svg";
+  Box2d miterIInk;
+  const RendererBitmap miterI = renderTarget(kMiterISvg, &miterIInk);
+  ASSERT_THAT(miterI.empty(), testing::IsFalse());
+  EXPECT_THAT(miterIInk, testing::Eq(unstrokedIInk));
+  EXPECT_THAT(miterI.dimensions.x, Gt(unstrokedI.dimensions.x));
+  ExpectAllCropEdgesUnclipped(miterI, "stroked_text_miter_i");
+  const Box2d expectedMiterICrop = unstrokedIInk.inflatedBy(32.0);
+  const Vector2i expectedMiterISize = ComputeExpectedElementImageSize(expectedMiterICrop, kMaxSize);
+  EXPECT_THAT(miterI.dimensions, testing::Eq(expectedMiterISize));
+  ExpectNoFullDocumentInkOutsideCrop(kMiterISvg, expectedMiterICrop, "stroked_text_miter_i");
+  editor::tests::CompareBitmapToBitmap(
+      miterI, RenderFullDocumentRegion(kMiterISvg, expectedMiterICrop, expectedMiterISize),
+      "render_element_stroked_text_miter_i", editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kRoundISvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <text id="target" x="60" y="70" font-family="sans-serif" font-size="48"
+              fill="rgb(240, 210, 30)" stroke="rgb(20, 80, 210)" stroke-width="16"
+              stroke-linejoin="round">I</text>
+      </svg>
+    )svg";
+  const RendererBitmap roundI = renderTarget(kRoundISvg);
+  ASSERT_THAT(roundI.empty(), testing::IsFalse());
+  EXPECT_THAT(roundI.dimensions.x, Gt(unstrokedI.dimensions.x));
+  EXPECT_THAT(miterI.dimensions.x, Gt(roundI.dimensions.x));
+  const Box2d expectedRoundICrop = unstrokedIInk.inflatedBy(8.0);
+  const Vector2i expectedRoundISize = ComputeExpectedElementImageSize(expectedRoundICrop, kMaxSize);
+  EXPECT_THAT(roundI.dimensions, testing::Eq(expectedRoundISize));
+  ExpectNoFullDocumentInkOutsideCrop(kRoundISvg, expectedRoundICrop, "stroked_text_round_i");
+  editor::tests::CompareBitmapToBitmap(
+      roundI, RenderFullDocumentRegion(kRoundISvg, expectedRoundICrop, expectedRoundISize),
+      "render_element_stroked_text_round_i", editor::tests::PixelmatchIdentityParams());
+
+  Box2d unstrokedVInk;
+  const RendererBitmap unstrokedV = renderTarget(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <text id="target" x="60" y="70" font-family="sans-serif" font-size="48">V</text>
+      </svg>
+    )svg",
+                                                 &unstrokedVInk);
+  ASSERT_THAT(unstrokedV.empty(), testing::IsFalse());
+  ASSERT_THAT(unstrokedVInk.isEmpty(), testing::IsFalse());
+
+  constexpr std::string_view kSquareCapVSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="120">
+        <text id="target" x="60" y="70" font-family="sans-serif" font-size="48"
+              fill="none" stroke="rgb(200, 30, 60)" stroke-width="16"
+              stroke-linejoin="bevel" stroke-linecap="square" stroke-dasharray="6 6">V</text>
+      </svg>
+    )svg";
+  const RendererBitmap squareV = renderTarget(kSquareCapVSvg);
+  ASSERT_THAT(squareV.empty(), testing::IsFalse());
+  const Box2d expectedSquareVCrop = unstrokedVInk.inflatedBy(8.0 * std::numbers::sqrt2);
+  const Vector2i expectedSquareVSize =
+      ComputeExpectedElementImageSize(expectedSquareVCrop, kMaxSize);
+  EXPECT_THAT(squareV.dimensions, testing::Eq(expectedSquareVSize));
+  ExpectNoFullDocumentInkOutsideCrop(kSquareCapVSvg, expectedSquareVCrop,
+                                     "stroked_text_square_cap_v");
+  editor::tests::CompareBitmapToBitmap(
+      squareV, RenderFullDocumentRegion(kSquareCapVSvg, expectedSquareVCrop, expectedSquareVSize),
+      "render_element_stroked_text_square_cap_v", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementPadsGroupAndTspanWithStrokedText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const Vector2i kMaxSize(160, 160);
+  constexpr std::string_view kUnstrokedGroupSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <g id="target">
+          <rect x="60" y="15" width="40" height="80" fill="rgb(30, 90, 200)"/>
+          <text id="label" x="40" y="68" font-family="sans-serif" font-size="48"
+                fill="rgb(250, 220, 40)">I</text>
+        </g>
+      </svg>
+    )svg";
+  constexpr std::string_view kStrokedGroupSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <g id="target">
+          <rect x="60" y="15" width="40" height="80" fill="rgb(30, 90, 200)"/>
+          <text id="label" x="40" y="68" font-family="sans-serif" font-size="48"
+                fill="rgb(250, 220, 40)" stroke="rgb(220, 30, 30)" stroke-width="16"
+                stroke-linejoin="round">I</text>
+        </g>
+      </svg>
+    )svg";
+
+  SVGDocument unstrokedDoc = ParseDocument(kUnstrokedGroupSvg);
+  const std::optional<SVGElement> unstrokedGroupEl = unstrokedDoc.querySelector("#target");
+  const std::optional<SVGElement> unstrokedLabelEl = unstrokedDoc.querySelector("#label");
+  ASSERT_THAT(unstrokedGroupEl.has_value(), testing::IsTrue());
+  ASSERT_THAT(unstrokedLabelEl.has_value(), testing::IsTrue());
+  const Box2d labelInk = unstrokedLabelEl->cast<SVGTextElement>().inkBoundingBox();
+  Renderer unstrokedRenderer;
+  const RendererBitmap unstrokedGroup =
+      NormalizeSnapshot(unstrokedRenderer.renderElement(*unstrokedGroupEl, kMaxSize).bitmap());
+  ASSERT_THAT(unstrokedGroup.empty(), testing::IsFalse());
+
+  SVGDocument strokedDoc = ParseDocument(kStrokedGroupSvg);
+  const std::optional<SVGElement> strokedGroupEl = strokedDoc.querySelector("#target");
+  ASSERT_THAT(strokedGroupEl.has_value(), testing::IsTrue());
+  Renderer strokedRenderer;
+  const RendererBitmap strokedGroup =
+      NormalizeSnapshot(strokedRenderer.renderElement(*strokedGroupEl, kMaxSize).bitmap());
+  ASSERT_THAT(strokedGroup.empty(), testing::IsFalse());
+
+  EXPECT_THAT(strokedGroup.dimensions.x, Gt(unstrokedGroup.dimensions.x));
+  const Box2d expectedGroupCrop =
+      Box2d::Union(Box2d::FromXYWH(60, 15, 40, 80), labelInk.inflatedBy(8.0));
+  const Vector2i expectedGroupSize = ComputeExpectedElementImageSize(expectedGroupCrop, kMaxSize);
+  EXPECT_THAT(strokedGroup.dimensions, testing::Eq(expectedGroupSize));
+  ExpectNoFullDocumentInkOutsideCrop(kStrokedGroupSvg, expectedGroupCrop, "stroked_group");
+  editor::tests::CompareBitmapToBitmap(
+      strokedGroup,
+      RenderFullDocumentRegion(kStrokedGroupSvg, expectedGroupCrop, expectedGroupSize),
+      "render_element_group_wrapping_stroked_text", editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kStrokedTspanSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <text id="target" x="40" y="68" font-family="sans-serif" font-size="48"
+              fill="rgb(30, 90, 200)" stroke="none"><tspan stroke="rgb(220, 30, 30)"
+              stroke-width="16" stroke-linejoin="round">I</tspan></text>
+      </svg>
+    )svg";
+  SVGDocument tspanDoc = ParseDocument(kStrokedTspanSvg);
+  const std::optional<SVGElement> tspanTextEl = tspanDoc.querySelector("#target");
+  ASSERT_THAT(tspanTextEl.has_value(), testing::IsTrue());
+  Renderer tspanRenderer;
+  const RendererBitmap strokedTspan =
+      NormalizeSnapshot(tspanRenderer.renderElement(*tspanTextEl, kMaxSize).bitmap());
+  ASSERT_THAT(strokedTspan.empty(), testing::IsFalse());
+  const Box2d expectedTspanCrop = labelInk.inflatedBy(8.0);
+  const Vector2i expectedTspanSize = ComputeExpectedElementImageSize(expectedTspanCrop, kMaxSize);
+  EXPECT_THAT(strokedTspan.dimensions, testing::Eq(expectedTspanSize));
+  ExpectNoFullDocumentInkOutsideCrop(kStrokedTspanSvg, expectedTspanCrop, "stroked_tspan");
+  editor::tests::CompareBitmapToBitmap(
+      strokedTspan,
+      RenderFullDocumentRegion(kStrokedTspanSvg, expectedTspanCrop, expectedTspanSize),
+      "render_element_text_with_stroked_tspan", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementPadsUseShadowTextAndNonScalingStroke) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const Vector2i kMaxSize(160, 160);
+  const auto renderTarget = [&](std::string_view svg, Box2d* outTextInk = nullptr) {
+    SVGDocument document = ParseDocument(svg);
+    const std::optional<SVGElement> target = document.querySelector("#target");
+    EXPECT_THAT(target.has_value(), testing::IsTrue());
+    if (!target.has_value()) {
+      return RendererBitmap{};
+    }
+    if (outTextInk != nullptr) {
+      *outTextInk = target->cast<SVGTextElement>().inkBoundingBox();
+    }
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  };
+
+  Box2d labelInk;
+  const RendererBitmap unstrokedLabel = renderTarget(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <text id="target" x="40" y="68" font-family="sans-serif" font-size="48"
+              fill="rgb(20, 80, 210)">I</text>
+      </svg>
+    )svg",
+                                                     &labelInk);
+  ASSERT_THAT(unstrokedLabel.empty(), testing::IsFalse());
+  ASSERT_THAT(labelInk.isEmpty(), testing::IsFalse());
+
+  constexpr std::string_view kUseStrokedTextSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <defs>
+          <text id="glyph" x="40" y="68" font-family="sans-serif" font-size="48"
+                fill="rgb(250, 220, 40)" stroke="rgb(20, 80, 210)" stroke-width="16"
+                stroke-linejoin="round">I</text>
+        </defs>
+        <use id="target" href="#glyph" x="15" y="10"/>
+      </svg>
+    )svg";
+  const Transform2d worldFromUse = Transform2d::Translate(15.0, 10.0);
+  const Box2d expectedUseCrop = worldFromUse.transformBox(labelInk.inflatedBy(8.0));
+  const Vector2i expectedUseSize = ComputeExpectedElementImageSize(expectedUseCrop, kMaxSize);
+  const RendererBitmap useStroked = renderTarget(kUseStrokedTextSvg);
+  ASSERT_THAT(useStroked.empty(), testing::IsFalse());
+  EXPECT_THAT(useStroked.dimensions, testing::Eq(expectedUseSize));
+  ExpectNoFullDocumentInkOutsideCrop(kUseStrokedTextSvg, expectedUseCrop, "use_stroked_text");
+  editor::tests::CompareBitmapToBitmap(
+      useStroked, RenderFullDocumentRegion(kUseStrokedTextSvg, expectedUseCrop, expectedUseSize),
+      "render_element_use_stroked_text", editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kUseContextStrokeSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <defs>
+          <text id="ctxGlyph" x="40" y="68" font-family="sans-serif" font-size="48"
+                fill="rgb(250, 220, 40)" stroke="none"><tspan stroke="context-stroke"
+                stroke-width="16" stroke-linejoin="round">I</tspan></text>
+        </defs>
+        <use id="target" href="#ctxGlyph" x="15" y="10" stroke="rgb(220, 30, 30)"/>
+      </svg>
+    )svg";
+  const RendererBitmap useContextStroked = renderTarget(kUseContextStrokeSvg);
+  ASSERT_THAT(useContextStroked.empty(), testing::IsFalse());
+  EXPECT_THAT(useContextStroked.dimensions, testing::Eq(expectedUseSize));
+  ExpectNoFullDocumentInkOutsideCrop(kUseContextStrokeSvg, expectedUseCrop,
+                                     "use_context_stroke_tspan");
+  editor::tests::CompareBitmapToBitmap(
+      useContextStroked,
+      RenderFullDocumentRegion(kUseContextStrokeSvg, expectedUseCrop, expectedUseSize),
+      "render_element_use_context_stroke_tspan", editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kOutsideContextFillSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="140">
+        <text id="target" x="40" y="68" font-family="sans-serif" font-size="48"
+              fill="rgb(20, 80, 210)" stroke="context-fill" stroke-width="16"
+              stroke-linejoin="round">I</text>
+      </svg>
+    )svg";
+  const RendererBitmap outsideContextFill = renderTarget(kOutsideContextFillSvg);
+  ASSERT_THAT(outsideContextFill.empty(), testing::IsFalse());
+  EXPECT_THAT(outsideContextFill.dimensions, testing::Eq(unstrokedLabel.dimensions));
+  editor::tests::CompareBitmapToBitmap(outsideContextFill, unstrokedLabel,
+                                       "render_element_outside_context_fill_unpadded",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kNonScalingStrokeSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="160">
+        <text id="target" x="30" y="45" transform="scale(2)" vector-effect="non-scaling-stroke"
+              font-family="sans-serif" font-size="24" fill="rgb(240, 210, 30)"
+              stroke="rgb(20, 80, 210)" stroke-width="16" stroke-linejoin="round">I</text>
+      </svg>
+    )svg";
+  constexpr std::string_view kEquivalentScaledStrokeSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="160">
+        <text id="target" x="30" y="45" transform="scale(2)"
+              font-family="sans-serif" font-size="24" fill="rgb(240, 210, 30)"
+              stroke="rgb(20, 80, 210)" stroke-width="8" stroke-linejoin="round">I</text>
+      </svg>
+    )svg";
+  Box2d smallInk;
+  const RendererBitmap nonScaling = renderTarget(kNonScalingStrokeSvg, &smallInk);
+  ASSERT_THAT(nonScaling.empty(), testing::IsFalse());
+  ASSERT_THAT(smallInk.isEmpty(), testing::IsFalse());
+  const Transform2d worldFromScaledText = Transform2d::Scale(2.0);
+  const Box2d expectedNonScalingCrop = worldFromScaledText.transformBox(smallInk).inflatedBy(8.0);
+  const Vector2i expectedNonScalingSize =
+      ComputeExpectedElementImageSize(expectedNonScalingCrop, kMaxSize);
+  EXPECT_THAT(nonScaling.dimensions, testing::Eq(expectedNonScalingSize));
+  ExpectNoFullDocumentInkOutsideCrop(kNonScalingStrokeSvg, expectedNonScalingCrop,
+                                     "non_scaling_stroke_text");
+  editor::tests::CompareBitmapToBitmap(
+      nonScaling,
+      RenderFullDocumentRegion(kEquivalentScaledStrokeSvg, expectedNonScalingCrop,
+                               expectedNonScalingSize),
+      "render_element_non_scaling_stroke_text", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(RendererPublicApiTest, RenderElementPartitionsSiblingEffectOwningTextSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const Vector2i kMaxSize(160, 160);
+  constexpr std::string_view kMultiEffectTspansSvg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="240" height="140">
+        <defs>
+          <clipPath id="fullClip">
+            <rect x="0" y="0" width="240" height="140"/>
+          </clipPath>
+          <mask id="fullMask">
+            <rect x="0" y="0" width="240" height="140" fill="white"/>
+          </mask>
+        </defs>
+        <g id="group">
+          <text id="target" x="40" y="72" font-family="sans-serif" font-size="48"
+                fill="rgb(30, 90, 200)" stroke="none"><tspan id="spanA"
+                clip-path="url(#fullClip)" fill="rgb(250, 220, 40)"
+                stroke="rgb(220, 30, 30)" stroke-width="16"
+                stroke-linejoin="round">I</tspan><tspan id="spanB"
+                mask="url(#fullMask)" dx="24" fill="rgb(40, 170, 90)"
+                opacity="0.75">I</tspan><tspan id="spanC"
+                clip-path="url(#fullClip)" dx="24" fill="rgb(20, 80, 210)"
+                stroke="rgb(20, 20, 20)" stroke-width="12"
+                stroke-linejoin="round">I</tspan></text>
+        </g>
+      </svg>
+    )svg";
+
+  SVGDocument document = ParseDocument(kMultiEffectTspansSvg);
+  const std::optional<SVGElement> groupEl = document.querySelector("#group");
+  const std::optional<SVGElement> textEl = document.querySelector("#target");
+  const std::optional<SVGElement> spanAEl = document.querySelector("#spanA");
+  ASSERT_THAT(groupEl.has_value(), testing::IsTrue());
+  ASSERT_THAT(textEl.has_value(), testing::IsTrue());
+  ASSERT_THAT(spanAEl.has_value(), testing::IsTrue());
+
+  SVGTextElement typedText = textEl->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(3));
+  const Box2d char0Extent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const Box2d char1Extent = ValueOrTestFailure(typedText.getExtentOfChar(1));
+  const Box2d char2Extent = ValueOrTestFailure(typedText.getExtentOfChar(2));
+  const Box2d expectedSpanACrop = char0Extent.inflatedBy(8.0);
+  const Box2d expectedAllCrop =
+      Box2d::Union(Box2d::Union(expectedSpanACrop, char1Extent), char2Extent.inflatedBy(6.0));
+  const Vector2i expectedAllSize = ComputeExpectedElementImageSize(expectedAllCrop, kMaxSize);
+  const Vector2i expectedSpanASize = ComputeExpectedElementImageSize(expectedSpanACrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap textCrop =
+      NormalizeSnapshot(renderer.renderElement(*textEl, kMaxSize).bitmap());
+  ASSERT_THAT(textCrop.empty(), testing::IsFalse());
+  EXPECT_THAT(textCrop.dimensions, testing::Eq(expectedAllSize));
+  ExpectNoFullDocumentInkOutsideCrop(kMultiEffectTspansSvg, expectedAllCrop,
+                                     "multi_effect_tspans_text");
+  editor::tests::CompareBitmapToBitmap(
+      textCrop, RenderFullDocumentRegion(kMultiEffectTspansSvg, expectedAllCrop, expectedAllSize),
+      "render_element_multi_effect_tspans_text", editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap groupCrop =
+      NormalizeSnapshot(renderer.renderElement(*groupEl, kMaxSize).bitmap());
+  ASSERT_THAT(groupCrop.empty(), testing::IsFalse());
+  EXPECT_THAT(groupCrop.dimensions, testing::Eq(expectedAllSize));
+  editor::tests::CompareBitmapToBitmap(groupCrop, textCrop,
+                                       "render_element_multi_effect_tspans_group",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap spanACrop =
+      NormalizeSnapshot(renderer.renderElement(*spanAEl, kMaxSize).bitmap());
+  ASSERT_THAT(spanACrop.empty(), testing::IsFalse());
+  EXPECT_THAT(spanACrop.dimensions, testing::Eq(expectedSpanASize));
+}
+
+/// Characters and glyphs that `renderElement` examines to bound a group holding one text element
+/// with \p spanCount sibling spans that each own a clip.
+std::size_t ElementBoundsVisitsForClippedSpans(int spanCount) {
+  std::string svg = R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="800" height="80">
+        <defs><clipPath id="c"><rect width="800" height="80"/></clipPath></defs>
+        <g id="group"><text x="8" y="48" font-family="sans-serif" font-size="16">)svg";
+  for (int i = 0; i < spanCount; ++i) {
+    svg += R"svg(<tspan clip-path="url(#c)" stroke="black" stroke-width="2">I</tspan>)svg";
+  }
+  svg += "</text></g></svg>";
+
+  SVGDocument document = ParseDocument(svg);
+  const std::optional<SVGElement> group = document.querySelector("#group");
+  if (!group.has_value()) {
+    ADD_FAILURE() << "Missing #group";
+    return 0;
+  }
+  Renderer renderer;
+  EXPECT_THAT(renderer.renderElement(*group, Vector2i(160, 64)).bitmap().empty(),
+              testing::IsFalse());
+  return document.registry().ctx().get<TextEngine>().elementBoundsVisitsForTesting();
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  const std::size_t visitsFor32 = ElementBoundsVisitsForClippedSpans(32);
+  EXPECT_THAT(visitsFor32, testing::Ge(std::size_t{32}));
+  EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
+}
+
 }  // namespace
 }  // namespace donner::svg

@@ -49,6 +49,19 @@ SVGBoundingBoxOptions StrokeOnly() {
   return SVGBoundingBoxOptions{.fill = false, .stroke = true};
 }
 
+MATCHER(IsNonEmptyBox, "is a non-empty box") {
+  if (arg.isEmpty()) {
+    *result_listener << "which is empty {" << arg.topLeft.x << ", " << arg.topLeft.y << ", "
+                     << arg.width() << ", " << arg.height() << "}";
+    return false;
+  }
+  return true;
+}
+
+auto MatchesBox(const Box2d& expected) {
+  return IsBox(expected.topLeft.x, expected.topLeft.y, expected.width(), expected.height());
+}
+
 // The example in SVG 2 section 8.10 (coords.html#BoundingBoxes), with its result table.
 TEST(SVGBoundingBoxTests, SpecExampleTable) {
   SVGDocument document = ParseDocument(R"svg(
@@ -700,6 +713,170 @@ TEST(SVGBoundingBoxTests, ClipPathElementChainsAreBounded) {
   // The chain is cut where it exceeds the limit, which clips everything away.
   EXPECT_THAT(Graphics(document, "#shape").getBBox(SVGBoundingBoxOptions{.clipped = true}),
               IsBox(0, 0, 0, 0));
+}
+
+TEST(SVGBoundingBoxTests, UseTextInheritsStylesFromUseAndAncestors) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs><text id="definition" x="10" y="100">Hi</text></defs>
+      <g id="group"><use id="use" href="#definition" font-size="40" /></g>
+      <text id="direct" x="10" y="100" font-size="40">Hi</text>
+
+      <g id="ancestorStyled" font-size="36" letter-spacing="4">
+        <use id="inheritedFromGroup" href="#definition" x="25" y="15" />
+      </g>
+      <text id="directStyled" x="10" y="100" font-size="36" letter-spacing="4">Hi</text>
+
+      <use id="strokeUse" href="#definition" font-size="40" stroke="black" stroke-width="4" />
+      <text id="strokeDirect" x="10" y="100" font-size="40" stroke="black"
+            stroke-width="4">Hi</text>
+    </svg>
+  )svg");
+
+  const Box2d definitionBox = Graphics(document, "#definition").getBBox();
+  const Box2d directBox = Graphics(document, "#direct").getBBox();
+  ASSERT_THAT(definitionBox, IsNonEmptyBox());
+  ASSERT_THAT(directBox, IsNonEmptyBox());
+  EXPECT_THAT(directBox.width(), testing::Gt(definitionBox.width()));
+
+  EXPECT_THAT(Graphics(document, "#use").getBBox(), MatchesBox(directBox));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(), MatchesBox(directBox));
+
+  const Box2d directStyledBox = Graphics(document, "#directStyled").getBBox();
+  ASSERT_THAT(directStyledBox, IsNonEmptyBox());
+  const Box2d expectedMovedStyled =
+      Box2d::FromXYWH(directStyledBox.topLeft.x + 25, directStyledBox.topLeft.y + 15,
+                      directStyledBox.width(), directStyledBox.height());
+  EXPECT_THAT(Graphics(document, "#inheritedFromGroup").getBBox(), MatchesBox(expectedMovedStyled));
+  EXPECT_THAT(Graphics(document, "#ancestorStyled").getBBox(), MatchesBox(expectedMovedStyled));
+
+  const Box2d directStrokeOnly = Graphics(document, "#strokeDirect").getBBox(StrokeOnly());
+  const Box2d directFillAndStroke =
+      Graphics(document, "#strokeDirect").getBBox(SVGBoundingBoxOptions{.stroke = true});
+  ASSERT_THAT(directStrokeOnly, IsNonEmptyBox());
+  ASSERT_THAT(directFillAndStroke, IsNonEmptyBox());
+
+  EXPECT_THAT(Graphics(document, "#definition").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#strokeUse").getBBox(StrokeOnly()), MatchesBox(directStrokeOnly));
+  EXPECT_THAT(Graphics(document, "#strokeUse").getBBox(SVGBoundingBoxOptions{.stroke = true}),
+              MatchesBox(directFillAndStroke));
+}
+
+TEST(SVGBoundingBoxTests, MultipleUseTextInstancesKeepIndependentCachedGeometry) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs><text id="definition" x="10" y="100">Hi</text></defs>
+      <use id="smallUse" href="#definition" font-size="24" stroke="black" stroke-width="2" />
+      <use id="largeUse" href="#definition" font-size="56" stroke="black" stroke-width="10" />
+      <text id="smallDirect" x="10" y="100" font-size="24" stroke="black" stroke-width="2">Hi</text>
+      <text id="largeDirect" x="10" y="100" font-size="56" stroke="black"
+            stroke-width="10">Hi</text>
+      <text id="defaultDirect" x="10" y="100">Hi</text>
+    </svg>
+  )svg");
+
+  const Box2d defaultBox = Graphics(document, "#defaultDirect").getBBox();
+  const Box2d smallFill = Graphics(document, "#smallDirect").getBBox();
+  const Box2d largeFill = Graphics(document, "#largeDirect").getBBox();
+  const Box2d smallStroke = Graphics(document, "#smallDirect").getBBox(StrokeOnly());
+  const Box2d largeStroke = Graphics(document, "#largeDirect").getBBox(StrokeOnly());
+  ASSERT_THAT(defaultBox, IsNonEmptyBox());
+  ASSERT_THAT(smallFill, IsNonEmptyBox());
+  ASSERT_THAT(largeFill, IsNonEmptyBox());
+  ASSERT_THAT(smallStroke, IsNonEmptyBox());
+  ASSERT_THAT(largeStroke, IsNonEmptyBox());
+  EXPECT_THAT(smallFill.width(), testing::Gt(defaultBox.width()));
+  EXPECT_THAT(largeFill.width(), testing::Gt(smallFill.width()));
+  EXPECT_THAT(largeStroke.width(), testing::Gt(smallStroke.width()));
+
+  EXPECT_THAT(Graphics(document, "#largeUse").getBBox(), MatchesBox(largeFill));
+  EXPECT_THAT(Graphics(document, "#largeUse").getBBox(StrokeOnly()), MatchesBox(largeStroke));
+  EXPECT_THAT(Graphics(document, "#smallUse").getBBox(), MatchesBox(smallFill));
+  EXPECT_THAT(Graphics(document, "#smallUse").getBBox(StrokeOnly()), MatchesBox(smallStroke));
+  EXPECT_THAT(Graphics(document, "#definition").getBBox(), MatchesBox(defaultBox));
+  EXPECT_THAT(Graphics(document, "#definition").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#largeUse").getBBox(), MatchesBox(largeFill));
+
+  SVGGraphicsElement smallUse = Graphics(document, "#smallUse");
+  smallUse.setAttribute("font-size", "56");
+  smallUse.setAttribute("stroke-width", "10");
+  EXPECT_THAT(smallUse.getBBox(), MatchesBox(largeFill));
+  EXPECT_THAT(smallUse.getBBox(StrokeOnly()), MatchesBox(largeStroke));
+  EXPECT_THAT(Graphics(document, "#definition").getBBox(), MatchesBox(defaultBox));
+}
+
+TEST(SVGBoundingBoxTests, UseTextWithTSpanInheritsAndOverridesPerSpanStyles) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">
+      <defs>
+        <text id="definition" x="10" y="120">Hi<tspan font-size="60" stroke="red"
+              stroke-width="8">There</tspan><tspan stroke="none">!</tspan></text>
+      </defs>
+      <use id="use" href="#definition" font-size="32" stroke="black" stroke-width="3" />
+      <text id="direct" x="10" y="120" font-size="32" stroke="black" stroke-width="3">Hi<tspan
+            font-size="60" stroke="red" stroke-width="8">There</tspan><tspan
+            stroke="none">!</tspan></text>
+    </svg>
+  )svg");
+
+  const Box2d directFill = Graphics(document, "#direct").getBBox();
+  const Box2d directStrokeOnly = Graphics(document, "#direct").getBBox(StrokeOnly());
+  const Box2d directFillAndStroke =
+      Graphics(document, "#direct").getBBox(SVGBoundingBoxOptions{.stroke = true});
+  ASSERT_THAT(directFill, IsNonEmptyBox());
+  ASSERT_THAT(directStrokeOnly, IsNonEmptyBox());
+  ASSERT_THAT(directFillAndStroke, IsNonEmptyBox());
+
+  EXPECT_THAT(Graphics(document, "#use").getBBox(), MatchesBox(directFill));
+  EXPECT_THAT(Graphics(document, "#use").getBBox(StrokeOnly()), MatchesBox(directStrokeOnly));
+  EXPECT_THAT(Graphics(document, "#use").getBBox(SVGBoundingBoxOptions{.stroke = true}),
+              MatchesBox(directFillAndStroke));
+}
+
+TEST(SVGBoundingBoxTests, NestedUseAndClipPathUseInheritTextStyles) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs>
+        <text id="definition" x="10" y="100">Hi</text>
+        <use id="innerUse" href="#definition" x="5" y="6" stroke-width="4" />
+        <clipPath id="useClip">
+          <use href="#definition" font-size="40" />
+        </clipPath>
+        <clipPath id="directClip">
+          <text x="10" y="100" font-size="40">Hi</text>
+        </clipPath>
+      </defs>
+      <use id="outerUse" href="#innerUse" x="20" y="30" font-size="40" stroke="black" />
+      <text id="direct" x="10" y="100" font-size="40" stroke="black" stroke-width="4">Hi</text>
+      <rect id="clippedByUse" width="300" height="300" clip-path="url(#useClip)" />
+      <rect id="clippedByDirect" width="300" height="300" clip-path="url(#directClip)" />
+    </svg>
+  )svg");
+
+  const Box2d definitionBox = Graphics(document, "#definition").getBBox();
+  const Box2d directFill = Graphics(document, "#direct").getBBox();
+  const Box2d directStrokeOnly = Graphics(document, "#direct").getBBox(StrokeOnly());
+  const Box2d directFillAndStroke =
+      Graphics(document, "#direct").getBBox(SVGBoundingBoxOptions{.stroke = true});
+  ASSERT_THAT(directFill, IsNonEmptyBox());
+  ASSERT_THAT(directStrokeOnly, IsNonEmptyBox());
+  ASSERT_THAT(directFillAndStroke, IsNonEmptyBox());
+
+  const auto translateBox = [](const Box2d& box, double dx, double dy) {
+    return Box2d::FromXYWH(box.topLeft.x + dx, box.topLeft.y + dy, box.width(), box.height());
+  };
+  EXPECT_THAT(Graphics(document, "#outerUse").getBBox(),
+              MatchesBox(translateBox(directFill, 25, 36)));
+  EXPECT_THAT(Graphics(document, "#outerUse").getBBox(StrokeOnly()),
+              MatchesBox(translateBox(directStrokeOnly, 25, 36)));
+  EXPECT_THAT(Graphics(document, "#outerUse").getBBox(SVGBoundingBoxOptions{.stroke = true}),
+              MatchesBox(translateBox(directFillAndStroke, 25, 36)));
+
+  const SVGBoundingBoxOptions clipped{.clipped = true};
+  const Box2d expectedClipped = Graphics(document, "#clippedByDirect").getBBox(clipped);
+  ASSERT_THAT(expectedClipped, IsNonEmptyBox());
+  EXPECT_THAT(expectedClipped.width(), testing::Gt(definitionBox.width()));
+  EXPECT_THAT(Graphics(document, "#clippedByUse").getBBox(clipped), MatchesBox(expectedClipped));
 }
 
 }  // namespace

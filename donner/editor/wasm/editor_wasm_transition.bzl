@@ -1,7 +1,7 @@
 """Build transition for the Geode editor WebAssembly package."""
 
 load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
-
+load("//build_defs:wasm_execution.bzl", "WASM_EXECUTION_OPTIONS", "wasm_execution_options")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 
 _BROWSER_MANAGED_SUSPENSION = "//donner/editor/wasm:browser_managed_suspension"
@@ -11,12 +11,13 @@ def _editor_wasm_geode_transition_impl(settings, attr):
     options[_BROWSER_MANAGED_SUSPENSION] = (
         attr.browser_managed_suspension or settings[_BROWSER_MANAGED_SUSPENSION]
     )
+    options.update(wasm_execution_options(settings))
     return options
 
 _editor_wasm_geode_transition = transition(
     implementation = _editor_wasm_geode_transition_impl,
-    inputs = WASM_OPTION_INPUTS + [_BROWSER_MANAGED_SUSPENSION],
-    outputs = WASM_OPTION_OUTPUTS + [_BROWSER_MANAGED_SUSPENSION],
+    inputs = WASM_OPTION_INPUTS + WASM_EXECUTION_OPTIONS + [_BROWSER_MANAGED_SUSPENSION],
+    outputs = WASM_OPTION_OUTPUTS + WASM_EXECUTION_OPTIONS + [_BROWSER_MANAGED_SUSPENSION],
 )
 
 def _editor_wasm_geode_transitioned_target_impl(ctx):
@@ -68,6 +69,7 @@ _WASM_PLATFORM_OPTIONS = {
 def _editor_wasm_package_transition_impl(settings, _attr):
     options = wasm_profile_options(settings, "editor-wasm")
     options.update(_WASM_PLATFORM_OPTIONS)
+    options.update(wasm_execution_options(settings))
     return options
 
 # The package's profile on the Emscripten platform, which `wasm_cc_binary` otherwise selects only
@@ -75,8 +77,8 @@ def _editor_wasm_package_transition_impl(settings, _attr):
 # build_defs/check_variant_transitions.py lists it as reviewed.
 _editor_wasm_package_transition = transition(
     implementation = _editor_wasm_package_transition_impl,
-    inputs = WASM_OPTION_INPUTS,
-    outputs = WASM_OPTION_OUTPUTS + _WASM_PLATFORM_OPTIONS.keys(),
+    inputs = WASM_OPTION_INPUTS + WASM_EXECUTION_OPTIONS,
+    outputs = WASM_OPTION_OUTPUTS + WASM_EXECUTION_OPTIONS + _WASM_PLATFORM_OPTIONS.keys(),
 )
 
 _editor_wasm_package_files = rule(
@@ -97,13 +99,15 @@ def editor_wasm_package_files(name, **kwargs):
     )
     _editor_wasm_package_files(name = name, **kwargs)
 
-def _select_editor_suspension(_settings, attr):
-    return {_BROWSER_MANAGED_SUSPENSION: attr.browser_managed_suspension}
+def _select_editor_suspension(settings, attr):
+    options = wasm_execution_options(settings)
+    options[_BROWSER_MANAGED_SUSPENSION] = attr.browser_managed_suspension
+    return options
 
 _editor_suspension_transition = transition(
     implementation = _select_editor_suspension,
-    inputs = [],
-    outputs = [_BROWSER_MANAGED_SUSPENSION],
+    inputs = WASM_EXECUTION_OPTIONS,
+    outputs = WASM_EXECUTION_OPTIONS + [_BROWSER_MANAGED_SUSPENSION],
 )
 
 _editor_suspension_wasm = rule(

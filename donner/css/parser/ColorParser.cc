@@ -1,7 +1,10 @@
 #include "donner/css/parser/ColorParser.h"
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <numeric>
+#include <utility>
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/StringUtils.h"
@@ -390,10 +393,13 @@ public:
       return std::move(lightnessResult.error());
     }
 
-    HSLA hsl =
-        HSLA::HSL(static_cast<float>(normalizeAngleDegrees(hueResult.result())),
-                  static_cast<float>(Clamp(saturationResult.result().value / 100.0, 0.0, 1.0)),
-                  static_cast<float>(Clamp(lightnessResult.result().value / 100.0, 0.0, 1.0)));
+    float hueDegrees = static_cast<float>(normalizeAngleDegrees(hueResult.result()));
+    if (hueDegrees >= 360.0f) {
+      hueDegrees = 0.0f;
+    }
+    HSLA hsl = HSLA::HSL(
+        hueDegrees, static_cast<float>(clampUnitInterval(saturationResult.result().value / 100.0)),
+        static_cast<float>(clampUnitInterval(lightnessResult.result().value / 100.0)));
     auto alphaResult = tryParseOptionalAlpha(hslParams, requiresCommas);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
@@ -454,8 +460,8 @@ public:
     }
 
     const RGBA rgb = hwbToRgb(normalizeAngleDegrees(hueResult.result()),
-                              Clamp(whitenessResult.result().value / 100.0, 0.0, 1.0),
-                              Clamp(blacknessResult.result().value / 100.0, 0.0, 1.0));
+                              clampUnitInterval(whitenessResult.result().value / 100.0),
+                              clampUnitInterval(blacknessResult.result().value / 100.0));
     auto alphaResult = tryParseOptionalAlpha(hwbParams, requiresCommas);
     if (alphaResult.hasError()) {
       return std::move(alphaResult.error());
@@ -464,143 +470,129 @@ public:
     return Color(RGBA(rgb.r, rgb.g, rgb.b, alphaResult.result()));
   }
 
-  ParseResult<Color> parseLab(const RcString& functionName,
-                              std::span<const css::ComponentValue> components) {
-    FunctionParameterParser labParams(functionName, components);
-
-    // Parse L component
-    auto LResult = labParams.next();
-    if (LResult.hasError()) {
-      return std::move(LResult.error());
+  ParseResult<double> parseLabLightness(const RcString& functionName,
+                                        FunctionParameterParser& params) {
+    auto lightnessResult = params.next();
+    if (lightnessResult.hasError()) {
+      return std::move(lightnessResult.error());
     }
-
-    double L;
-    if (LResult.result().is<Token::Percentage>()) {
-      L = Clamp(LResult.result().get<Token::Percentage>().value, 0.0, 100.0);
-    } else if (LResult.result().is<Token::Number>()) {
-      L = Clamp(LResult.result().get<Token::Number>().value, 0.0, 100.0);
-    } else {
-      return unexpectedTokenError(functionName, LResult.result());
+    if (lightnessResult.result().is<Token::Percentage>()) {
+      return clampRange(lightnessResult.result().get<Token::Percentage>().value, 0.0, 100.0);
     }
-
-    // Parse A component
-    auto aResult = labParams.next();
-    if (aResult.hasError()) {
-      return std::move(aResult.error());
+    if (lightnessResult.result().is<Token::Number>()) {
+      return clampRange(lightnessResult.result().get<Token::Number>().value, 0.0, 100.0);
     }
+    return unexpectedTokenError(functionName, lightnessResult.result());
+  }
 
-    double a;
-    if (aResult.result().is<Token::Percentage>()) {
-      a = aResult.result().get<Token::Percentage>().value / 100.0 * 125.0;
-      a = Clamp(a, -125.0, 125.0);
-    } else if (aResult.result().is<Token::Number>()) {
-      a = aResult.result().get<Token::Number>().value;
-    } else {
-      return unexpectedTokenError(functionName, aResult.result());
+  ParseResult<double> parseLabAxis(const RcString& functionName, FunctionParameterParser& params) {
+    auto axisResult = params.next();
+    if (axisResult.hasError()) {
+      return std::move(axisResult.error());
     }
-
-    // Parse B component
-    auto bResult = labParams.next();
-    if (bResult.hasError()) {
-      return std::move(bResult.error());
+    if (axisResult.result().is<Token::Percentage>()) {
+      return clampRange(axisResult.result().get<Token::Percentage>().value / 100.0 * 125.0, -125.0,
+                        125.0);
     }
-
-    double b;
-    if (bResult.result().is<Token::Percentage>()) {
-      b = bResult.result().get<Token::Percentage>().value / 100.0 * 125.0;
-      b = Clamp(b, -125.0, 125.0);
-    } else if (bResult.result().is<Token::Number>()) {
-      b = bResult.result().get<Token::Number>().value;
-    } else {
-      return unexpectedTokenError(functionName, bResult.result());
+    if (axisResult.result().is<Token::Number>()) {
+      return clampRange(axisResult.result().get<Token::Number>().value,
+                        std::numeric_limits<double>::lowest(), std::numeric_limits<double>::max());
     }
+    return unexpectedTokenError(functionName, axisResult.result());
+  }
 
-    // Parse optional alpha
+  ParseResult<double> parseLchChroma(const RcString& functionName,
+                                     FunctionParameterParser& params) {
+    auto chromaResult = params.next();
+    if (chromaResult.hasError()) {
+      return std::move(chromaResult.error());
+    }
+    if (chromaResult.result().is<Token::Percentage>()) {
+      return clampRange(chromaResult.result().get<Token::Percentage>().value / 100.0 * 150.0, 0.0,
+                        150.0);
+    }
+    if (chromaResult.result().is<Token::Number>()) {
+      return clampRange(chromaResult.result().get<Token::Number>().value, 0.0,
+                        std::numeric_limits<double>::max());
+    }
+    return unexpectedTokenError(functionName, chromaResult.result());
+  }
+
+  ParseResult<double> parseOptionalSlashAlphaUnit(FunctionParameterParser& params) {
     double alpha = 1.0;
-    if (!labParams.isEOF()) {
-      if (auto error = labParams.requireSlash()) {
+    if (!params.isEOF()) {
+      if (auto error = params.requireSlash()) {
         return std::move(error.value());
       }
-      auto alphaResult = parseAlpha(labParams);
+      auto alphaResult = parseAlpha(params);
       if (alphaResult.hasError()) {
         return std::move(alphaResult.error());
       }
       alpha = alphaResult.result() / 255.0;
     }
-
-    if (auto error = labParams.requireEOF()) {
+    if (auto error = params.requireEOF()) {
       return std::move(error.value());
     }
+    return alpha;
+  }
 
-    // Convert Lab to RGB
-    const RGBA rgb = labToSRGB(L, a, b, alpha);
-    return Color(rgb);
+  ParseResult<Color> parseLab(const RcString& functionName,
+                              std::span<const css::ComponentValue> components) {
+    FunctionParameterParser labParams(functionName, components);
+
+    auto lightnessResult = parseLabLightness(functionName, labParams);
+    if (lightnessResult.hasError()) {
+      return std::move(lightnessResult.error());
+    }
+
+    auto aResult = parseLabAxis(functionName, labParams);
+    if (aResult.hasError()) {
+      return std::move(aResult.error());
+    }
+
+    auto bResult = parseLabAxis(functionName, labParams);
+    if (bResult.hasError()) {
+      return std::move(bResult.error());
+    }
+
+    auto alphaResult = parseOptionalSlashAlphaUnit(labParams);
+    if (alphaResult.hasError()) {
+      return std::move(alphaResult.error());
+    }
+
+    return Color(labToSRGB(lightnessResult.result(), aResult.result(), bResult.result(),
+                           alphaResult.result()));
   }
 
   ParseResult<Color> parseLch(const RcString& functionName,
                               std::span<const css::ComponentValue> components) {
     FunctionParameterParser lchParams(functionName, components);
 
-    // Parse L component
-    auto LResult = lchParams.next();
-    if (LResult.hasError()) {
-      return std::move(LResult.error());
+    auto lightnessResult = parseLabLightness(functionName, lchParams);
+    if (lightnessResult.hasError()) {
+      return std::move(lightnessResult.error());
     }
 
-    double L;
-    if (LResult.result().is<Token::Percentage>()) {
-      L = Clamp(LResult.result().get<Token::Percentage>().value, 0.0, 100.0);
-    } else if (LResult.result().is<Token::Number>()) {
-      L = Clamp(LResult.result().get<Token::Number>().value, 0.0, 100.0);
-    } else {
-      return unexpectedTokenError(functionName, LResult.result());
+    auto chromaResult = parseLchChroma(functionName, lchParams);
+    if (chromaResult.hasError()) {
+      return std::move(chromaResult.error());
     }
 
-    // Parse C component
-    auto CResult = lchParams.next();
-    if (CResult.hasError()) {
-      return std::move(CResult.error());
-    }
-
-    double C;
-    if (CResult.result().is<Token::Percentage>()) {
-      C = Clamp(CResult.result().get<Token::Percentage>().value / 100.0 * 150.0, 0.0, 150.0);
-    } else if (CResult.result().is<Token::Number>()) {
-      C = std::max(0.0, CResult.result().get<Token::Number>().value);
-    } else {
-      return unexpectedTokenError(functionName, CResult.result());
-    }
-
-    // Parse H component
     auto hueResult = parseHue(lchParams);
     if (hueResult.hasError()) {
       return std::move(hueResult.error());
     }
-    const double H = normalizeAngleDegrees(hueResult.result());
 
-    // Parse optional alpha
-    double alpha = 1.0;
-    if (!lchParams.isEOF()) {
-      if (auto error = lchParams.requireSlash()) {
-        return std::move(error.value());
-      }
-      auto alphaResult = parseAlpha(lchParams);
-      if (alphaResult.hasError()) {
-        return std::move(alphaResult.error());
-      }
-      alpha = alphaResult.result() / 255.0;
+    auto alphaResult = parseOptionalSlashAlphaUnit(lchParams);
+    if (alphaResult.hasError()) {
+      return std::move(alphaResult.error());
     }
 
-    if (auto error = lchParams.requireEOF()) {
-      return std::move(error.value());
-    }
-
-    // Convert LCH to Lab
-    double a, b;
-    lchToLab(L, C, H, a, b);
-    // Convert Lab to RGB
-    const RGBA rgb = labToSRGB(L, a, b, alpha);
-    return Color(rgb);
+    double a = 0.0;
+    double b = 0.0;
+    lchToLab(lightnessResult.result(), chromaResult.result(),
+             normalizeAngleDegrees(hueResult.result()), a, b);
+    return Color(labToSRGB(lightnessResult.result(), a, b, alphaResult.result()));
   }
 
   void lchToLab(double L, double C, double H_deg, double& a, double& b) {
@@ -662,12 +654,35 @@ private:
                      numberToChannel(b * 255.0));
   }
 
+  static double clampRange(double value, double low, double high) {
+    if (std::isnan(value)) {
+      return std::clamp(0.0, low, high);
+    }
+    return std::clamp(value, low, high);
+  }
+
+  static double clampUnitInterval(double value) { return clampRange(value, 0.0, 1.0); }
+
   static double normalizeAngleDegrees(double angleDegrees) {
-    return angleDegrees - std::floor(angleDegrees / 360.0) * 360.0;
+    // Beyond 2^53 turns, IEEE-754 double spacing exceeds 360deg; clamp out-of-range angles to a
+    // multiple of 360deg per CSS Values 4 section 5.
+    constexpr double kMaxPeriodicAngleDegrees = 360.0 * 9007199254740992.0;
+    if (!std::isfinite(angleDegrees) || std::abs(angleDegrees) >= kMaxPeriodicAngleDegrees) {
+      return 0.0;
+    }
+
+    double normalized = std::fmod(angleDegrees, 360.0);
+    if (normalized < 0.0) {
+      normalized += 360.0;
+    }
+    if (normalized >= 360.0 || normalized == 0.0) {
+      return 0.0;
+    }
+    return normalized;
   }
 
   static uint8_t numberToChannel(double number) {
-    return static_cast<uint8_t>(Clamp(Round(number), 0.0, 255.0));
+    return static_cast<uint8_t>(clampRange(Round(number), 0.0, 255.0));
   }
 
   static uint8_t percentageToChannel(double number) {
@@ -677,7 +692,7 @@ private:
 
   static uint8_t numberToAlpha(double number) {
     // Like numberToChannel, except in the range of [0, 1].
-    return static_cast<uint8_t>(Clamp(Round(number * 255.0), 0.0, 255.0));
+    return static_cast<uint8_t>(clampRange(Round(number * 255.0), 0.0, 255.0));
   }
 
   static unsigned int fromHex(unsigned char ch) {
@@ -717,27 +732,66 @@ private:
   // Convert Lab to XYZ
   void labToXYZ(double L, double a, double b, double& X, double& Y, double& Z) {
     // Normalize L*, a*, b*
-    const double κ = 24389.0 / 27.0;   // 29^3 / 3^3
-    const double ε = 216.0 / 24389.0;  // 6^3 / 29^3
+    constexpr double kKappa = 24389.0 / 27.0;     // 29^3 / 3^3
+    constexpr double kEpsilon = 216.0 / 24389.0;  // 6^3 / 29^3
+    constexpr double kCbrtEpsilon = 6.0 / 29.0;
 
     const double fy = (L + 16.0) / 116.0;
     const double fx = fy + (a / 500.0);
     const double fz = fy - (b / 200.0);
 
-    const double fx3 = fx * fx * fx;
-    const double fz3 = fz * fz * fz;
+    const double yr = L > (kKappa * kEpsilon) ? pow(fy, 3) : L / kKappa;
 
-    const double xr = fx3 > ε ? fx3 : (116.0 * fx - 16.0) / κ;
-    const double yr = L > (κ * ε) ? pow((L + 16.0) / 116.0, 3) : L / κ;
-    const double zr = fz3 > ε ? fz3 : (116.0 * fz - 16.0) / κ;
+    // When both nonlinear branch outputs fit within IEEE-754 double range with headroom for the
+    // D50->D65 and XYZ->sRGB matrix multiplications, evaluate directly with zero rescaling.
+    constexpr double kMaxUnscaledCubicInput = 1e100;
+    constexpr double kMinUnscaledLinearInput = -1e300;
+    double xr = 0.0;
+    double yrScaled = yr;
+    double zr = 0.0;
+    if (fx >= kMinUnscaledLinearInput && fx <= kMaxUnscaledCubicInput &&
+        fz >= kMinUnscaledLinearInput && fz <= kMaxUnscaledCubicInput) {
+      xr = fx > kCbrtEpsilon ? (fx * fx * fx) : (116.0 * fx - 16.0) / kKappa;
+      zr = fz > kCbrtEpsilon ? (fz * fz * fz) : (116.0 * fz - 16.0) / kKappa;
+    } else {
+      // Downstream D50->D65 and XYZ->linear-sRGB stages are linear in (X, Y, Z) before clamping to
+      // [0, 1]. Evaluate the nonlinear Lab branches in (mantissa, exponent) form and rescale
+      // (xr, yr, zr) together by a shared power of two so their relative nonlinear contributions
+      // are preserved without overflowing double.
+      const auto evalBranchMantissaExp = [](double f) -> std::pair<double, int> {
+        if (f > kCbrtEpsilon) {
+          int exp = 0;
+          const double mantissa = std::frexp(f, &exp);
+          int cubedExp = 0;
+          const double cubedMantissa = std::frexp(mantissa * mantissa * mantissa, &cubedExp);
+          return {cubedMantissa, 3 * exp + cubedExp};
+        }
+        const double linear = (116.0 / kKappa) * f - (16.0 / kKappa);
+        int exp = 0;
+        const double mantissa = std::frexp(linear, &exp);
+        return {mantissa, exp};
+      };
+
+      const auto [xMantissa, xExp] = evalBranchMantissaExp(fx);
+      int yExp = 0;
+      const double yMantissa = std::frexp(yr, &yExp);
+      const auto [zMantissa, zExp] = evalBranchMantissaExp(fz);
+
+      constexpr int kTargetMaxExponent = 900;
+      const int maxExp = std::max({xExp, yExp, zExp});
+      const int shift = std::max(0, maxExp - kTargetMaxExponent);
+      xr = std::ldexp(xMantissa, xExp - shift);
+      yrScaled = std::ldexp(yMantissa, yExp - shift);
+      zr = std::ldexp(zMantissa, zExp - shift);
+    }
 
     // Reference white D50
-    const double Xn = 0.96422;  // Xn, Yn, Zn for D50
-    const double Yn = 1.0;
-    const double Zn = 0.82521;
+    constexpr double Xn = 0.96422;  // Xn, Yn, Zn for D50
+    constexpr double Yn = 1.0;
+    constexpr double Zn = 0.82521;
 
     X = xr * Xn;
-    Y = yr * Yn;
+    Y = yrScaled * Yn;
     Z = zr * Zn;
   }
 

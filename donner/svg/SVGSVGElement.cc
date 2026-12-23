@@ -1,6 +1,7 @@
 #include "donner/svg/SVGSVGElement.h"
 
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -104,6 +105,11 @@ void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
       [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
   details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
                                  value);
+}
+
+std::optional<SVGElement> SVGSVGElement::getElementById(std::string_view id) const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  return details::FindDescendantById(id, handle_.resolve());
 }
 
 }  // namespace donner::svg

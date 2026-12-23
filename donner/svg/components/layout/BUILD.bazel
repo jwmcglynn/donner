@@ -25,6 +25,7 @@ donner_cc_library(
     deps = [
         ":components",
         "//donner/base",
+        "//donner/svg:element_type",
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/style:components",
         "//donner/svg/properties:property_parsing",
