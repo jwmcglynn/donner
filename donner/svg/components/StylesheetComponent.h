@@ -210,7 +210,7 @@ struct StylesheetComponent {
 
   /**
    * Reevaluate the media conditions of the stylesheet and its imports, without parsing it again. If
-   * the rules that apply may have changed, its imports are resolved again before the next render.
+   * other `@import` rules apply than before, its imports are resolved again before the next render.
    *
    * @param environment Environment to evaluate against.
    * @return True if the rules that apply may have changed.
@@ -290,6 +290,9 @@ private:
   /// Recompute the dependency summary and the rule indexes from \ref stylesheet and
   /// \ref importedStylesheets.
   void rebuildSelectorCaches();
+
+  /// Update \ref combinedFontFaces from \ref importedStylesheets and \ref stylesheet.
+  void combineFontFaces();
 
   /// Discard the resolved imports, so that they are resolved again before the next render.
   void resetImports();

@@ -43,9 +43,11 @@ std::size_t ConditionalContentBytes(const css::Stylesheet& sheet) {
     return 0;
   }
   const auto& stats = sheet.securityStats();
+  // Any rule can come to apply, so count the index of all of them.
   return ParsedPayloadResourceBudget::estimateStylesheetBytes(
              content->conditions.capacity() * sizeof(content->conditions.front()),
-             stats.componentValues, stats.declarations, stats.rules, LayerSyntaxBytes(sheet))
+             stats.componentValues, stats.declarations, stats.rules,
+             LayerSyntaxBytes(sheet) + RuleIndex(content->rules).retainedBytes())
       .value_or(std::numeric_limits<std::uint32_t>::max());
 }
 
@@ -202,14 +204,24 @@ bool StylesheetComponent::applyMediaEnvironment(const css::MediaEnvironment& env
   const bool matches =
       media.empty() || css::parser::EvaluateMediaQueryList(media, environment).matches;
   bool changed = mediaMatches_ != matches;
+  bool importsChanged = changed;
   mediaMatches_ = matches;
-  changed |= StylesheetParser::ApplyMediaEnvironment(stylesheet, environment);
-  for (css::Stylesheet& imported : importedStylesheets) {
-    changed |= StylesheetParser::ApplyMediaEnvironment(imported, environment);
-  }
+  const auto apply = [&](css::Stylesheet& sheet) {
+    const std::vector<css::ImportRule> imports(sheet.imports().begin(), sheet.imports().end());
+    if (StylesheetParser::ApplyMediaEnvironment(sheet, environment)) {
+      changed = true;
+      importsChanged |= !std::ranges::equal(imports, sheet.imports());
+    }
+  };
+  apply(stylesheet);
+  std::ranges::for_each(importedStylesheets, apply);
   if (changed) {
     mediaHasChanged_ = true;
-    resetImports();
+    if (importsChanged) {
+      resetImports();
+    } else {
+      combineFontFaces();
+    }
     rebuildSelectorCaches();
   }
   return changed;
@@ -233,8 +245,12 @@ void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& 
   importedStylesheets = std::move(imported);
   importOrigins = std::move(origins);
   importGeneration = generation;
-  ++fontFaceRevision;
+  combineFontFaces();
+  rebuildSelectorCaches();
+}
 
+void StylesheetComponent::combineFontFaces() {
+  ++fontFaceRevision;
   combinedFontFaces.clear();
   for (const css::Stylesheet& sheet : importedStylesheets) {
     combinedFontFaces.insert(combinedFontFaces.end(), sheet.fontFaces().begin(),
@@ -244,7 +260,6 @@ void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& 
     combinedFontFaces.insert(combinedFontFaces.end(), stylesheet.fontFaces().begin(),
                              stylesheet.fontFaces().end());
   }
-  rebuildSelectorCaches();
 }
 
 void StylesheetComponent::rebuildSelectorCaches() {

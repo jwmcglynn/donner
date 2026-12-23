@@ -117,6 +117,9 @@ struct ImportRule {
 
   LayerId layer = kUnlayered;              //!< Optional named or anonymous import layer.
   ConditionId condition = kUnconditional;  //!< Media query list of the import, if any.
+
+  /// Equality operator.
+  bool operator==(const ImportRule& other) const = default;
 };
 
 /**

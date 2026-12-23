@@ -735,6 +735,29 @@ TEST_F(CssImportTest, ImportConditionsFollowTheCanvasSize) {
   EXPECT_THAT(state_->requests, ElementsAre("both.css", "narrow.css"));
 }
 
+TEST_F(CssImportTest, SwitchingOtherRulesKeepsTheImportsThatStillApply) {
+  respond("theme.css",
+          "rect { fill: green; } @media (max-width: 50px) { rect { stroke: green; } }");
+  SVGDocument document =
+      parse("<style>@import 'theme.css'; @media (max-width: 50px) { rect { opacity: 0.5 } }"
+            "</style>" +
+            std::string(kRect));
+  document.setCanvasSize(100, 100);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(PaintServer(PaintServer::None())));
+
+  // Styles read before the document is prepared again already use both switched rules.
+  document.setCanvasSize(40, 40);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(kGreen));
+  EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(0.5));
+
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
+}
+
 TEST_F(CssImportTest, StyleMediaAttributeKeepsImportsFromLoading) {
   respond("theme.css", "rect { fill: green; }");
   SVGDocument document =
