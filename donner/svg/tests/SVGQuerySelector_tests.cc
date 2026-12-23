@@ -63,12 +63,12 @@ constexpr std::string_view kTree = R"(
   </svg>
 )";
 
-/// Creates a `<wrapper>` through the raw XML API, so it has no SVG element type, and inserts it
-/// before \p element.
+/// Creates a `<wrapper>` through the raw XML API and inserts it before \p element.
 xml::XMLNode InsertWrapperBefore(SVGDocument& document, const SVGElement& element) {
   xml::XMLDocument xmlDocument = document.xmlDocument();
   xml::XMLNode node = xml::XMLNode::TryCast(element.unsafeEntityHandle()).value();
   xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "wrapper");
+  wrapper.setAttribute("id", "w");
   node.parentElement().value().insertBefore(wrapper, node);
   return wrapper;
 }
@@ -101,7 +101,6 @@ WrapperTree InsertedWrapper() {
   )");
   const SVGElement rect = document.querySelector("#r").value();
   xml::XMLNode wrapper = InsertWrapperBefore(document, rect);
-  wrapper.setAttribute("id", "w");
   wrapper.appendChild(xml::XMLNode::TryCast(rect.unsafeEntityHandle()).value());
   return {document, rect};
 }
@@ -524,22 +523,16 @@ TEST(SVGQuerySelector, InsertedXmlElementsCountAsSiblings) {
   }
 }
 
-// TODO(#3422): An element inserted through the XML API cannot be an SVGElement yet, so queries do
-// not return it, `#w` does not match it, and parentElement() is empty for its children. When that
-// is fixed, both trees should give the parsed results.
-TEST(SVGQuerySelector, InsertedXmlElementsAreNotReturned) {
-  WrapperTree parsed = ParsedWrapper();
-  EXPECT_THAT(QueriedId(parsed.document.querySelector("wrapper")), Optional(Eq("w")));
-  EXPECT_THAT(QueriedId(parsed.rect.closest(":not(rect)")), Optional(Eq("w")));
-  EXPECT_THAT(QueriedId(parsed.rect.parentElement()), Optional(Eq("w")));
-  EXPECT_TRUE(parsed.rect.matches("#w > rect"));
-
-  WrapperTree inserted = InsertedWrapper();
-  EXPECT_THAT(QueriedId(inserted.document.querySelector("wrapper")), Eq(std::nullopt));
-  EXPECT_THAT(Ids(inserted.document.querySelectorAll("*")), ElementsAre("r", "c"));
-  EXPECT_THAT(QueriedId(inserted.rect.closest(":not(rect)")), Optional(Eq("root")));
-  EXPECT_THAT(QueriedId(inserted.rect.parentElement()), Eq(std::nullopt));
-  EXPECT_FALSE(inserted.rect.matches("#w > rect"));
+TEST(SVGQuerySelector, InsertedXmlElementsAreReturned) {
+  for (const bool inserted : {false, true}) {
+    SCOPED_TRACE(inserted ? "inserted" : "parsed");
+    WrapperTree tree = inserted ? InsertedWrapper() : ParsedWrapper();
+    EXPECT_THAT(QueriedId(tree.document.querySelector("wrapper")), Optional(Eq("w")));
+    EXPECT_THAT(Ids(tree.document.querySelectorAll("*")), ElementsAre("w", "r", "c"));
+    EXPECT_THAT(QueriedId(tree.rect.closest(":not(rect)")), Optional(Eq("w")));
+    EXPECT_THAT(QueriedId(tree.rect.parentElement()), Optional(Eq("w")));
+    EXPECT_TRUE(tree.rect.matches("#w > rect"));
+  }
 }
 
 }  // namespace donner::svg

@@ -352,6 +352,19 @@ public:
    * source-backed documents. When \ref donner::xml::XMLDocument::sourceDiagnostic reports a pending
    * diagnostic, the tree reflects the last valid parse and is stale relative to \ref source;
    * consumers that slice current source bytes must refuse rather than use stale ranges.
+   *
+   * An element that is inserted directly through \ref donner::xml::XMLNode becomes an
+   * \ref SVGElement, like a parsed one, but is not added to \ref source. Edits to it change only
+   * the tree. Inserting it with \ref SVGElement::insertBefore, \ref SVGElement::appendChild or
+   * \ref SVGElement::replaceChild below an element that is in the source writes it to the source.
+   * Until then, a source edit that reads its parent's contents again removes it. Text that is set
+   * through the SVG setters, such as \ref SVGTextContentElement::setTextContent, is not written.
+   *
+   * Moving an element directly does not change \ref source either. If it is moved into an inserted
+   * element that is written later, its text is in the source twice.
+   *
+   * An element that is inserted deeper than \ref parser::SVGParser::Options::maximumTreeDepth stays
+   * in the XML tree only: it has no \ref SVGElement and is not drawn.
    */
   xml::XMLDocument xmlDocument() const;
 
@@ -417,7 +430,8 @@ public:
    * Remove an element from the document tree and return any XML-owned source edit result.
    *
    * The root \ref svgElement cannot be removed: the result is unapplied and carries a diagnostic,
-   * and the document and its source are unchanged.
+   * and the document and its source are unchanged. For an element that is not in the source, the
+   * result is unapplied without a diagnostic, but the element is removed.
    *
    * @param element Element to remove.
    */
@@ -845,7 +859,7 @@ private:
    * @param name Attribute name.
    * @param value New attribute value.
    * @param reportTypedDiagnostic Whether to return a diagnostic that only the element-specific
-   *   attribute parser gives. A projection leaves it out, since it stops at the first diagnostic.
+   *   attribute parser gives. A projection leaves it out, since a diagnostic stops the projection.
    * @return The attribute's parse error or warning, if any.
    */
   std::optional<ParseDiagnostic> setAttributeLikeParse(SVGElement& element,
@@ -864,11 +878,13 @@ private:
                                                            EntityHandle handle);
 
   /**
-   * Apply \p node's attributes to its projected SVG element.
+   * Apply \p node's attributes to its projected SVG element. An attribute that cannot be parsed
+   * does not affect the others.
    *
    * @param node XML element whose attributes to apply.
    * @param builtTypedElement Whether the projection just built the element's type, so it also needs
    *   the parser's type-specific attribute and content parsing.
+   * @return The first error.
    */
   std::optional<ParseDiagnostic> projectXMLAttributes(const xml::XMLNode& node,
                                                       bool builtTypedElement);
@@ -885,6 +901,67 @@ private:
    *   existing `<title>`, `<desc>` or `<metadata>` element in it parses its text again.
    */
   std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed);
+
+  /**
+   * Whether an element has a location in the source text. An element that was inserted directly
+   * through \ref donner::xml::XMLNode does not, and edits to it change only the tree.
+   *
+   * @param handle Entity of the element.
+   */
+  static bool IsInSource(EntityHandle handle);
+
+  /**
+   * Insert \p node into \p parent and write it to the source, if \p parent is in the source.
+   *
+   * @param parent Node that receives \p node as a child.
+   * @param node Node to insert. If it is only in the tree, it is written as a new element.
+   * @param reference Child of \p parent to insert before, or nullopt to append. It does not need to
+   *   be in the source.
+   */
+  xml::ApplySourceEditResult insertNodeIntoSource(const xml::XMLNode& parent,
+                                                  const xml::XMLNode& node,
+                                                  const std::optional<xml::XMLNode>& reference);
+
+  /**
+   * Prepare to insert \p element, in the tree only, below a parent that is not in the source:
+   * remove it from the source, and create the XML nodes that it needs to be written to the source
+   * together with the parent later.
+   *
+   * @param parent Element that will receive \p element as a child.
+   * @param element Element to insert.
+   * @param referenceElement Child of \p parent to insert before or to replace, or nullopt to
+   * append.
+   * @return False if \p element cannot be inserted. The tree is then unchanged.
+   */
+  bool prepareInsertionOutsideSource(const SVGElement& parent, const SVGElement& element,
+                                     const std::optional<SVGElement>& referenceElement);
+
+  /**
+   * Make a change directly on the XML tree, and build the SVG elements that it adds.
+   *
+   * @param change Makes the change.
+   * @param mutation The change. Its node can have been destroyed when \p change returns.
+   */
+  void applyDirectXMLChange(const std::function<void()>& change, const xml::XMLMutation& mutation);
+
+  /**
+   * Build the SVG elements for the XML elements at and below \p handle that have none, as the
+   * parser builds them. Elements that have one are not changed. Does nothing for a node outside the
+   * root `<svg>`, since the namespace of an element can depend on its ancestors, or for elements
+   * deeper than the document's limit for source edits, since drawing recurses into each level.
+   *
+   * @param handle Entity of the inserted node.
+   */
+  void buildInsertedXMLElements(EntityHandle handle);
+
+  /**
+   * Build the SVG element for one XML element, without its child elements. An attribute or text
+   * that cannot be parsed, or that a resource limit refuses, is left out. This does not use the
+   * functions that apply source edits, because programs that never edit a document also link it.
+   *
+   * @param node XML element without an SVG element.
+   */
+  void buildXMLElement(const xml::XMLNode& node);
 
   /// Project the subtree while the caller handles selector authority on a rejected projection.
   /// @param node XML element subtree root.

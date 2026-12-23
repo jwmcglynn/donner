@@ -103,9 +103,12 @@ void TreeComponent::replaceChild(Registry& registry, Entity newChild, Entity old
   auto& oldChildTree = registry.get<TreeComponent>(oldChild);
   UTILS_RELEASE_ASSERT(oldChildTree.parent_ == self);
 
-  const Entity oldChildNext = oldChildTree.nextSibling_;
+  Entity reference = oldChildTree.nextSibling_;
+  if (reference == newChild) {
+    reference = registry.get<TreeComponent>(newChild).nextSibling_;
+  }
   oldChildTree.remove(registry);
-  insertBefore(registry, newChild, oldChildNext);
+  insertBefore(registry, newChild, reference);
 }
 
 void TreeComponent::removeChild(Registry& registry, Entity child) {

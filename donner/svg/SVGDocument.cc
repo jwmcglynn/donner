@@ -620,7 +620,14 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
 struct ProjectedStyleContents {
   std::string text;
   components::StylesheetSourceMap map;
+  /// Estimated size of the text and its chunks in memory.
+  std::size_t sourceBytes = 0;
 };
+
+ParseDiagnostic StylesheetBudgetError(const xml::XMLNode& node) {
+  return ParseDiagnostic::Error("Stylesheet exceeds the document parsed-payload budget",
+                                node.getNodeLocation().value_or(FallbackRange()));
+}
 
 void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
                                const std::optional<SourceRange>& location, std::size_t cssStart,
@@ -761,52 +768,30 @@ bool TryNarrowStylesheetEdit(Registry& registry, const components::StylesheetCom
                                                             components::ApplyLiveStyleUpdate);
 }
 
-std::optional<ParseDiagnostic> CommitStylesheetProjection(
-    EntityHandle handle, const xml::XMLNode& node, std::size_t projectedSourceBytes,
-    components::ParsedPayloadResourceBudget& budget, components::StylesheetComponent& stylesheet,
-    components::StylesheetComponent projected, std::optional<css::EditedRuleWindow> edit,
-    bool* narrowed) {
-  const std::optional<std::size_t> retainedBytes = StylesheetPayloadBytes(
-      projectedSourceBytes, projected.stylesheet.securityStats(), projected.selectorCacheBytes());
-  if (!retainedBytes.has_value() ||
-      !budget.reserve(handle.entity(), *retainedBytes,
-                      components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    if (!retainedBytes.has_value()) {
-      budget.recordRejection();
-    }
-    return ParseDiagnostic::Error("Stylesheet exceeds the document parsed-payload budget",
-                                  node.getNodeLocation().value_or(FallbackRange()));
-  }
-  if (narrowed && edit) {
-    *narrowed = TryNarrowStylesheetEdit(*handle.registry(), stylesheet, projected, *edit);
-  }
-  stylesheet = std::move(projected);
-  return std::nullopt;
-}
-
-std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const xml::XMLNode& node,
-                                                    std::span<const xml::XMLSourceDelta> deltas,
-                                                    bool* narrowed) {
+/// The stylesheet of \p handle if its contents are CSS. The stylesheet of a `<style>` with another
+/// type holds no contents, so its bytes are released.
+components::StylesheetComponent* FindCssStylesheet(EntityHandle handle) {
   if (!handle.all_of<components::ElementTypeComponent>() ||
       handle.get<components::ElementTypeComponent>().type() != ElementType::Style) {
-    return std::nullopt;
+    return nullptr;
   }
 
   auto* stylesheet = handle.try_get<components::StylesheetComponent>();
-  if (stylesheet == nullptr) {
-    return std::nullopt;
+  if (stylesheet != nullptr && !stylesheet->isCssType()) {
+    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    return nullptr;
   }
-  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  if (!stylesheet->isCssType()) {
-    (void)budget.reserve(handle.entity(), 0,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    return std::nullopt;
-  }
+  return stylesheet;
+}
 
-  const auto counts = CountStyleProjection(node, handle.registry()
-                                                     ->ctx()
-                                                     .get<components::SVGDocumentContext>()
-                                                     .maximumContentProjectionChunks);
+/// Read the CSS text of \p node, if parsing it fits the limits of the document.
+ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
+                                                          const xml::XMLNode& node) {
+  auto& context = handle.registry()->ctx();
+  auto& budget = context.get<components::ParsedPayloadResourceBudget>();
+  const auto counts = CountStyleProjection(
+      node, context.get<components::SVGDocumentContext>().maximumContentProjectionChunks);
   if (counts.hasError()) {
     return counts.error();
   }
@@ -822,20 +807,85 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
       !budget.canReserve(handle.entity(), *preflightBytes,
                          components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
     budget.recordRejection();
-    return ParseDiagnostic::Error("Stylesheet exceeds the document parsed-payload budget",
-                                  node.getNodeLocation().value_or(FallbackRange()));
+    return StylesheetBudgetError(node);
   }
 
   auto contents = ReadStyleProjection(node, contentBytes);
+  if (contents.hasResult()) {
+    contents.result().sourceBytes = *projectedSourceBytes;
+  }
+  return contents;
+}
+
+/// Reserve the bytes that \p projected, parsed from \p sourceBytes of \p node, keeps in memory.
+/// They replace the bytes that \p handle had reserved for its stylesheet.
+std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml::XMLNode& node,
+                                                 std::size_t sourceBytes,
+                                                 const components::StylesheetComponent& projected) {
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  const std::optional<std::size_t> retainedBytes = StylesheetPayloadBytes(
+      sourceBytes, projected.stylesheet.securityStats(), projected.selectorCacheBytes());
+  if (!retainedBytes.has_value()) {
+    budget.recordRejection();
+    return StylesheetBudgetError(node);
+  }
+  if (!budget.reserve(handle.entity(), *retainedBytes,
+                      components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    return StylesheetBudgetError(node);
+  }
+  return std::nullopt;
+}
+
+/// Apply a source edit to the stylesheet of \p handle. Only the edited rules are parsed again if
+/// \p deltas allow it.
+std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const xml::XMLNode& node,
+                                                    std::span<const xml::XMLSourceDelta> deltas,
+                                                    bool* narrowed) {
+  components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+  if (stylesheet == nullptr) {
+    return std::nullopt;
+  }
+  auto contents = ReadStyleWithinLimits(handle, node);
+  if (contents.hasError()) {
+    return contents.error();
+  }
+
+  const std::size_t sourceBytes = contents.result().sourceBytes;
+  components::StylesheetComponent projected = stylesheet->withoutContents();
+  const auto changed =
+      ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
+  if (auto diagnostic = ReserveStylesheet(handle, node, sourceBytes, projected)) {
+    return diagnostic;
+  }
+  if (narrowed && changed) {
+    *narrowed = TryNarrowStylesheetEdit(*handle.registry(), *stylesheet, projected, *changed);
+  }
+  *stylesheet = std::move(projected);
+  return std::nullopt;
+}
+
+/// Parse the whole stylesheet of \p handle, an element that was just built. Programs that never
+/// edit the source also link this function, so it must not use the code that updates a stylesheet
+/// after an edit.
+std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
+                                                     const xml::XMLNode& node) {
+  components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+  if (stylesheet == nullptr) {
+    return std::nullopt;
+  }
+  auto contents = ReadStyleWithinLimits(handle, node);
   if (contents.hasError()) {
     return contents.error();
   }
 
   components::StylesheetComponent projected = stylesheet->withoutContents();
-  const auto changed =
-      ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
-  return CommitStylesheetProjection(handle, node, *projectedSourceBytes, budget, *stylesheet,
-                                    std::move(projected), changed, narrowed);
+  projected.parseStylesheet(std::string_view(contents.result().text),
+                            std::move(contents.result().map));
+  if (auto diagnostic = ReserveStylesheet(handle, node, contents.result().sourceBytes, projected)) {
+    return diagnostic;
+  }
+  *stylesheet = std::move(projected);
+  return std::nullopt;
 }
 
 bool IsAttributeMutation(xml::XMLMutation::Kind kind) {
@@ -916,6 +966,16 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.remove = components::TreeMutation::Remove;
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
+  // The registry owns this callback, so it must not keep the document alive.
+  treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](
+                                   const std::function<void()>& change,
+                                   const xml::XMLMutation& mutation) {
+    if (SVGDocumentHandle state = weakState.lock()) {
+      SVGDocument(std::move(state)).applyDirectXMLChange(change, mutation);
+    } else {
+      change();
+    }
+  };
 
   auto& ctx = registry.ctx().emplace<components::SVGDocumentContext>(
       components::SVGDocumentContext::InternalCtorTag{}, documentState_);
@@ -2212,6 +2272,112 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
   return result;
 }
 
+namespace {
+
+/// The number of ancestors of \p handle up to and including \p ancestor, or `std::nullopt` if
+/// \p handle is not below it.
+std::optional<int> AncestorCount(EntityHandle handle, EntityHandle ancestor) {
+  const Registry& registry = *handle.registry();
+  int count = 0;
+  for (Entity parent = handle.get<donner::components::TreeComponent>().parent();
+       parent != entt::null;
+       parent = registry.get<donner::components::TreeComponent>(parent).parent()) {
+    ++count;
+    if (parent == ancestor.entity()) {
+      return count;
+    }
+  }
+  return std::nullopt;
+}
+
+bool HasSourceLocation(EntityHandle handle) {
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+  return node && node->getNodeLocation().has_value();
+}
+
+/// Whether \p element is \p ancestor or inside it.
+bool IsSameOrInside(const SVGElement& element, const SVGElement& ancestor) {
+  return element == ancestor || AncestorCount(element.entityHandle(), ancestor.entityHandle());
+}
+
+/// Why \p element cannot become a child of \p parent before \p reference, or null if it can.
+const char* InsertionError(const SVGElement& parent, const SVGElement& element,
+                           const std::optional<SVGElement>& reference) {
+  const Registry* registry = parent.unsafeEntityHandle().registry();
+  if (!element.belongsToRegistry(registry)) {
+    return "Cannot insert an element from another document";
+  }
+  if (IsSameOrInside(parent, element)) {
+    return "Cannot move a node into its descendant";
+  }
+  if (reference &&
+      (!reference->belongsToRegistry(registry) || reference->parentElement() != parent)) {
+    return "Cannot insert before an element that is not a child of the parent";
+  }
+  return nullptr;
+}
+
+/// \p node, or the first sibling after it that is in the source.
+std::optional<xml::XMLNode> FirstInSource(std::optional<xml::XMLNode> node) {
+  while (node && !HasSourceLocation(node->entityHandle())) {
+    node = node->nextSibling();
+  }
+  return node;
+}
+
+/// The elements of the subtree of \p root, which is at \p rootDepth, that have no SVG type, in
+/// document order. Elements deeper than \p maximumDepth are left out.
+std::vector<xml::XMLNode> CollectUntypedElements(EntityHandle root, int rootDepth,
+                                                 int maximumDepth) {
+  Registry& registry = *root.registry();
+  const Registry& constRegistry = registry;
+  std::vector<xml::XMLNode> untypedElements;
+  std::vector<std::pair<Entity, int>> pending{{root.entity(), rootDepth}};
+  while (!pending.empty()) {
+    const auto [entity, depth] = pending.back();
+    pending.pop_back();
+    if (depth > maximumDepth) {
+      continue;
+    }
+
+    const auto& tree = constRegistry.get<donner::components::TreeComponent>(entity);
+    for (Entity child = tree.lastChild(); child != entt::null;
+         child = constRegistry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      pending.emplace_back(child, depth + 1);
+    }
+
+    if (!constRegistry.all_of<components::ElementTypeComponent>(entity)) {
+      if (std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+          node && node->type() == xml::XMLNode::Type::Element) {
+        untypedElements.push_back(*node);
+      }
+    }
+  }
+  return untypedElements;
+}
+
+}  // namespace
+
+bool SVGDocument::IsInSource(EntityHandle handle) {
+  return HasSourceLocation(handle);
+}
+
+bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const SVGElement& element,
+                                                const std::optional<SVGElement>& referenceElement) {
+  if (!hasSourceStore() || !xml::XMLNode::TryCast(parent.handle_)) {
+    return true;
+  }
+  if (InsertionError(parent, element, referenceElement) != nullptr) {
+    return false;
+  }
+  if (IsInSource(element.handle_) && removeElement(element).diagnostic) {
+    return false;
+  }
+  xml::XMLDocument document = xmlDocument();
+  (void)EnsureXMLSubtreeForSVGElement(document, element);
+  return true;
+}
+
 xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& element,
                                                             const xml::XMLQualifiedNameRef& name,
                                                             std::string_view value) {
@@ -2221,7 +2387,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& el
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
-    if (xmlNode.has_value()) {
+    if (IsInSource(element.handle_)) {
       xml::ApplySourceEditResult result = xmlDocument().setAttribute(*xmlNode, name, value);
       applyXMLMutations(result);
       return result;
@@ -2242,7 +2408,7 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
-    if (xmlNode.has_value()) {
+    if (IsInSource(element.handle_)) {
       xml::ApplySourceEditResult result = xmlDocument().removeAttribute(*xmlNode, name);
       applyXMLMutations(result);
       return result;
@@ -2264,46 +2430,84 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
   // `referenceElement->handle_` below don't fire the scoped-access assert under
   // ThreadingMode::ConcurrentDom.
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();
-  if (hasSourceStore()) {
-    std::optional<xml::XMLNode> parentNode = xml::XMLNode::TryCast(parent.handle_);
-    if (parentNode.has_value()) {
-      xml::ApplySourceEditResult result;
-      std::optional<xml::XMLNode> referenceNode;
-      if (referenceElement.has_value()) {
-        referenceNode = xml::XMLNode::TryCast(referenceElement->handle_);
-        if (!referenceNode.has_value()) {
-          result.scope = xml::ReparseScope::ElementSubtree;
-          result.diagnostic =
-              ParseDiagnostic::Error("Cannot insert before an element without XML source identity",
-                                     parentNode->getNodeLocation().value_or(FallbackRange()));
-          return result;
-        }
-      }
+  xml::ApplySourceEditResult result;
+  if (!hasSourceStore()) {
+    return result;
+  }
+  const std::optional<xml::XMLNode> parentNode = xml::XMLNode::TryCast(parent.handle_);
+  if (!parentNode.has_value() || referenceElement == element) {
+    return result;
+  }
 
-      xml::XMLDocument document = xmlDocument();
-      xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
-      const std::optional<SVGElement> oldParent = element.parentElement();
-      {
-        // The insertion reads the element's children after it detaches them.
-        DetachedNodeCollectionDeferral collectionDeferral =
-            documentState_->deferDetachedNodeCollection();
-        result = document.insertNode(*parentNode, insertedNode, referenceNode);
-        applyXMLMutations(result);
-      }
-      components::NodeLifetimeCollector::Collect(documentState_->registry());
-
-      if (result.applied) {
-        if (oldParent.has_value() && *oldParent != parent) {
-          MarkChildRemoved(oldParent->entityHandle());
-        }
-        MarkChildInserted(parent.entityHandle(), element.entityHandle());
-      }
-
+  std::optional<xml::XMLNode> referenceNode;
+  if (referenceElement && referenceElement->belongsToRegistry(&documentState_->registry())) {
+    referenceNode = xml::XMLNode::TryCast(referenceElement->handle_);
+    if (!referenceNode.has_value()) {
+      result.scope = xml::ReparseScope::ElementSubtree;
+      result.diagnostic =
+          ParseDiagnostic::Error("Cannot insert before an element without XML source identity",
+                                 parentNode->getNodeLocation().value_or(FallbackRange()));
       return result;
     }
   }
+  if (const char* error = InsertionError(parent, element, referenceElement)) {
+    result.scope = xml::ReparseScope::ElementSubtree;
+    result.diagnostic =
+        ParseDiagnostic::Error(error, parentNode->getNodeLocation().value_or(FallbackRange()));
+    return result;
+  }
 
-  return xml::ApplySourceEditResult();
+  xml::XMLDocument document = xmlDocument();
+  const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
+  const std::optional<SVGElement> oldParent = element.parentElement();
+  result = insertNodeIntoSource(*parentNode, insertedNode, referenceNode);
+
+  if (result.applied) {
+    if (oldParent.has_value() && *oldParent != parent) {
+      MarkChildRemoved(oldParent->entityHandle());
+    }
+    MarkChildInserted(parent.entityHandle(), element.entityHandle());
+  }
+  return result;
+}
+
+xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
+    const xml::XMLNode& parent, const xml::XMLNode& node,
+    const std::optional<xml::XMLNode>& reference) {
+  // The source has no position for a reference that is not in it, so insert before the next
+  // element that is, and then correct the order in the tree.
+  const std::optional<xml::XMLNode> sourceReference = FirstInSource(reference);
+
+  // An element that is only in the tree is written to the source as a new element.
+  const EntityHandle parentHandle = parent.entityHandle();
+  const EntityHandle handle = node.entityHandle();
+  const auto& tree = handle.get<donner::components::TreeComponent>();
+  const Entity oldNextSibling = tree.nextSibling();
+  const Entity treeOnlyParent =
+      IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
+
+  xml::ApplySourceEditResult result;
+  {
+    // The insertion reads the element's children after it detaches them.
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    if (treeOnlyParent != entt::null) {
+      components::TreeMutation::Remove(handle);
+    }
+    xml::XMLDocument document = xmlDocument();
+    result = document.insertNode(parent, node, sourceReference);
+    applyXMLMutations(result);
+    // An applied insertion can still have a diagnostic, such as for an invalid attribute.
+    const bool inserted = result.applied || !result.diagnostic;
+    if (!inserted && treeOnlyParent != entt::null) {
+      components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
+                                           EntityHandle(*handle.registry(), oldNextSibling));
+    } else if (inserted && reference != sourceReference) {
+      components::TreeMutation::InsertBefore(parentHandle, handle, reference->entityHandle());
+    }
+  }
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
+  return result;
 }
 
 xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element) {
@@ -2328,7 +2532,7 @@ xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element)
 
   if (hasSourceStore()) {
     std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.handle_);
-    if (xmlNode.has_value()) {
+    if (IsInSource(element.handle_)) {
       xml::ApplySourceEditResult result = xmlDocument().removeNode(*xmlNode);
       applyXMLMutations(result);
       if (result.applied && parent.has_value()) {
@@ -2414,20 +2618,6 @@ void MarkAffectedParentsRemoved(std::span<const EntityHandle> parents) {
   }
 }
 
-void PartitionXmlAndNonXmlElements(std::span<const SVGElement> elements,
-                                   std::vector<xml::XMLNode>& xmlNodes,
-                                   std::vector<SVGElement>& nonXmlElements) {
-  xmlNodes.reserve(elements.size());
-  for (const SVGElement& element : elements) {
-    if (std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(element.entityHandle());
-        xmlNode.has_value()) {
-      xmlNodes.push_back(*xmlNode);
-    } else {
-      nonXmlElements.push_back(element);
-    }
-  }
-}
-
 /**
  * Project the direct contents of \p node.
  *
@@ -2466,17 +2656,23 @@ xml::ApplySourceEditResult SVGDocument::removeElements(std::span<const SVGElemen
   const std::vector<EntityHandle> affectedParents = CollectUniqueParents(surviving);
   if (hasSourceStore()) {
     std::vector<xml::XMLNode> xmlNodes;
-    std::vector<SVGElement> nonXmlElements;
-    PartitionXmlAndNonXmlElements(surviving, xmlNodes, nonXmlElements);
+    std::vector<SVGElement> treeOnlyElements;
+    for (const SVGElement& element : surviving) {
+      if (IsInSource(element.handle_)) {
+        xmlNodes.push_back(xml::XMLNode::TryCast(element.handle_).value());
+      } else {
+        treeOnlyElements.push_back(element);
+      }
+    }
 
     if (!xmlNodes.empty()) {
       result = xmlDocument().removeNodes(xmlNodes);
       applyXMLMutations(result);
     }
-    for (const SVGElement& element : nonXmlElements) {
+    for (const SVGElement& element : treeOnlyElements) {
       components::TreeMutation::Remove(element.handle_);
     }
-    if (result.applied || !nonXmlElements.empty()) {
+    if (result.applied || !treeOnlyElements.empty()) {
       MarkAffectedParentsRemoved(affectedParents);
     }
     return result;
@@ -2810,10 +3006,9 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
   // title's text; the generic pass below reports attribute diagnostics.
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
+  std::optional<ParseDiagnostic> firstDiagnostic;
   if (builtTypedElement && parseBuiltElement) {
-    if (std::optional<ParseDiagnostic> diagnostic = parseBuiltElement(source(), element, node)) {
-      return diagnostic;
-    }
+    firstDiagnostic = parseBuiltElement(source(), element, node);
   }
 
   for (const xml::XMLQualifiedNameRef& attributeName : node.attributes()) {
@@ -2826,10 +3021,68 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
             setAttributeLikeParse(element, attributeName, *value,
                                   /*reportTypedDiagnostic=*/false)) {
       diagnostic->range = AttributeRange(source(), node, attributeName);
-      return diagnostic;
+      if (!firstDiagnostic) {
+        firstDiagnostic = std::move(diagnostic);
+      }
     }
   }
-  return std::nullopt;
+  return firstDiagnostic;
+}
+
+void SVGDocument::applyDirectXMLChange(const std::function<void()>& change,
+                                       const xml::XMLMutation& mutation) {
+  // Hold the access until the elements are built, so that no reader sees them without a type.
+  [[maybe_unused]] DocumentWriteAccess access = documentState_->write();
+  change();
+  if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
+    buildInsertedXMLElements(mutation.node.entityHandle());
+  }
+}
+
+void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
+  const auto* xmlContext = registry().ctx().find<xml::components::XMLDocumentContext>();
+  if (xmlContext == nullptr || !handle.valid()) {
+    return;
+  }
+  const std::optional<int> insertedDepth = AncestorCount(handle, rootEntityHandle());
+  if (!insertedDepth) {
+    return;
+  }
+
+  const std::vector<xml::XMLNode> untypedElements =
+      CollectUntypedElements(handle, *insertedDepth + 1, xmlContext->maximumSourceEditTreeDepth);
+  if (untypedElements.empty()) {
+    return;
+  }
+  for (const xml::XMLNode& node : untypedElements) {
+    buildXMLElement(node);
+  }
+  MarkSubtreeReplaced(handle);
+}
+
+void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
+  const EntityHandle handle = node.entityHandle();
+  const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
+  const bool attributesFit = !ReserveProjectedAttributes(handle, node).has_value();
+  if (attributesFit) {
+    SVGElement element(handle);
+    for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
+      if (const std::optional<RcString> value = node.getAttribute(name)) {
+        (void)element.setAttributeWithRouter(name, *value, nullptr, nullptr);
+      }
+    }
+    // The parser also sets what depends on the element type. It stops at an error, so it is last.
+    const auto& parseBuiltElement =
+        handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
+    if (projected.builtTypedElement && parseBuiltElement) {
+      (void)parseBuiltElement(source(), element, node);
+    }
+  }
+  if (!attributesFit || ProjectTextContents(handle, node) || ParseNewStyleContents(handle, node)) {
+    components::RejectSelectorContentProjection(handle);
+  } else {
+    components::CompleteSelectorContentProjection(handle, /*contentsReparsed=*/true);
+  }
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(const xml::XMLNode& node,

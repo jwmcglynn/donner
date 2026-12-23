@@ -28,7 +28,7 @@ bool IsTraversableElement(const Registry& registry, Entity entity) {
 }
 
 /// Whether \p entity, which must be a traversable element, can be returned as an \ref SVGElement.
-/// Elements inserted through the raw XML API have no SVG element type and cannot.
+/// XML elements without an SVG element type cannot, such as those below the depth limit.
 bool HasElementType(const Registry& registry, Entity entity) {
   return registry.all_of<components::ElementTypeComponent>(entity);
 }

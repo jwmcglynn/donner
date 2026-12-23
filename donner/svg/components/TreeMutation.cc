@@ -227,6 +227,15 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   MarkDirty(parent, components::DirtyFlagsComponent::All);
 }
 
+/// Invalidate \p parent and \p child after \p child was inserted, and update the lifetime state.
+void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
+  MarkNeedsFullRebuild(parent);
+  MarkDirty(parent, components::DirtyFlagsComponent::All);
+  MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
+  AdoptParentLifetime(parent, child);
+  BumpMutationRevision(parent);
+}
+
 void CheckReferenceChild(EntityHandle parent, EntityHandle referenceNode) {
   if (!referenceNode) {
     return;
@@ -277,12 +286,18 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), newNode.entity(), referenceNode ? referenceNode.entity() : entt::null);
   SplitDirectTextAtInsertedChild(newNode);
+  UpdateAfterInsertion(parent, newNode);
+}
 
-  MarkNeedsFullRebuild(parent);
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
-  MarkDirtySubtree(newNode, components::DirtyFlagsComponent::All);
-  AdoptParentLifetime(parent, newNode);
-  BumpMutationRevision(parent);
+void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling) {
+  CheckCanInsert(parent, node);
+  CheckReferenceChild(parent, nextSibling);
+  UTILS_RELEASE_ASSERT_MSG(ParentOf(node) == entt::null, "node must not have a parent");
+  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
+
+  parent.get<donner::components::TreeComponent>().insertBefore(
+      *parent.registry(), node.entity(), nextSibling ? nextSibling.entity() : entt::null);
+  UpdateAfterInsertion(parent, node);
 }
 
 void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
@@ -293,12 +308,7 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
 
   parent.get<donner::components::TreeComponent>().appendChild(*parent.registry(), child.entity());
   SplitDirectTextAtInsertedChild(child);
-
-  MarkNeedsFullRebuild(parent);
-  MarkDirty(parent, components::DirtyFlagsComponent::All);
-  MarkDirtySubtree(child, components::DirtyFlagsComponent::All);
-  AdoptParentLifetime(parent, child);
-  BumpMutationRevision(parent);
+  UpdateAfterInsertion(parent, child);
 }
 
 void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, EntityHandle oldChild) {

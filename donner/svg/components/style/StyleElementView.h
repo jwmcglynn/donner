@@ -26,11 +26,11 @@ inline Entity StyleDataEntity(const Registry& registry, Entity treeEntity) {
 }
 
 /// Whether \p dataEntity is an element to selectors: one they can match, and one they count as a
-/// parent or sibling. Elements inserted through the raw XML API are elements without an
-/// \ref ElementTypeComponent, and elements created through the SVG DOM may have no XML node type
-/// yet. The document, text, comments and other nodes are not elements: they have computed styles
-/// too, but only from inheritance and initial values. Neither is a destroyed entity, which a shadow
-/// entity can still refer to between the removal of its light element and the next frame.
+/// parent or sibling. An XML element can be without an \ref ElementTypeComponent, for example below
+/// the depth limit of the document, and elements created through the SVG DOM may have no XML node
+/// type yet. The document, text, comments and other nodes are not elements: they have computed
+/// styles too, but only from inheritance and initial values. Neither is a destroyed entity, which a
+/// shadow entity can still refer to between the removal of its light element and the next frame.
 inline bool IsSelectorElement(const Registry& registry, Entity dataEntity) {
   const auto* node = registry.try_get<xml::components::XMLNodeTypeComponent>(dataEntity);
   return node != nullptr ? node->type() == xml::XMLNode::Type::Element : registry.valid(dataEntity);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <memory>
@@ -1397,10 +1398,11 @@ std::optional<XMLNode> XMLNode::nextSibling() const {
 }
 
 // `TreeMutationContext` is an invariant of any registry created through the document facades
-// (XMLDocument's ctor installs the basic XML defaults; SVGDocument overrides them with the
-// SVG-specific callbacks). We can therefore call through the context unconditionally instead of
+// (XMLDocument's ctor installs the basic XML defaults; a document model built on top may override
+// them). We can therefore call through the context unconditionally instead of
 // gating on `find<TreeMutationContext>()` + falling back to a direct TreeComponent path.
-void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
+                                        std::optional<XMLNode> referenceNode) {
   ClearTextProjectionProvenance(newNode.handle_);
   ClearOverlappingTextProjection(newNode.handle_, handle_.entity());
   auto& mutations = handle_.registry()->ctx().get<donner::components::TreeMutationContext>();
@@ -1408,20 +1410,53 @@ void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> refere
                          referenceNode ? referenceNode->handle_ : EntityHandle());
 }
 
-void XMLNode::appendChild(const XMLNode& child) {
+void XMLNode::appendChildWithoutReport(const XMLNode& child) {
   ClearTextProjectionProvenance(child.handle_);
   ClearOverlappingTextProjection(child.handle_, handle_.entity());
   auto& mutations = handle_.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.appendChild(handle_, child.handle_);
 }
 
-void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild) {
   ClearTextProjectionProvenance(newChild.handle_);
   ClearTextProjectionProvenance(oldChild.handle_);
   ClearOverlappingTextProjection(newChild.handle_, handle_.entity());
   ClearOverlappingTextProjection(oldChild.handle_, handle_.entity());
   auto& mutations = handle_.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.replaceChild(handle_, newChild.handle_, oldChild.handle_);
+}
+
+namespace {
+
+/// Make an insertion of \p inserted, and report it through
+/// \ref donner::components::TreeMutationContext::directChange.
+void ReportInsertion(const XMLNode& inserted, const std::function<void()>& change) {
+  const auto& directChange = inserted.entityHandle()
+                                 .registry()
+                                 ->ctx()
+                                 .get<donner::components::TreeMutationContext>()
+                                 .directChange;
+  if (directChange) {
+    directChange(change, XMLMutation{.kind = XMLMutation::Kind::NodeInserted,
+                                     .node = inserted,
+                                     .attributeName = XMLQualifiedName("")});
+  } else {
+    change();
+  }
+}
+
+}  // namespace
+
+void XMLNode::insertBefore(const XMLNode& newNode, std::optional<XMLNode> referenceNode) {
+  ReportInsertion(newNode, [&] { insertBeforeWithoutReport(newNode, referenceNode); });
+}
+
+void XMLNode::appendChild(const XMLNode& child) {
+  ReportInsertion(child, [&] { appendChildWithoutReport(child); });
+}
+
+void XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
+  ReportInsertion(newChild, [&] { replaceChildWithoutReport(newChild, oldChild); });
 }
 
 void XMLNode::removeChild(const XMLNode& child) {

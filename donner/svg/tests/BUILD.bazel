@@ -98,6 +98,7 @@ donner_cc_test(
         "SVGGraphicsElement_tests.cc",
         "SVGHeader_tests.cc",
         "SVGImageElement_tests.cc",
+        "SVGInsertedXmlElement_tests.cc",
         "SVGInvalidation_tests.cc",
         "SVGLineElement_tests.cc",
         "SVGLinearGradientElement_tests.cc",

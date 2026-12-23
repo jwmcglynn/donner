@@ -4,9 +4,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <functional>
 #include <map>
 #include <optional>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -7188,6 +7190,70 @@ TEST(XMLDocument, NodeInsertedInsideMultiLineTextCanBeEdited) {
   EXPECT_THAT(node.getAttribute("x"), Optional(RcString("2")));
   EXPECT_THAT(document.setElementText(parent, "new"), HasNoDiagnostic());
   EXPECT_THAT(document.source(), testing::HasSubstr("<n x=\"2\"/>"));
+}
+
+/// Install a callback that records the insertions made directly on nodes of \p document.
+void RecordDirectChanges(XMLDocument& document, std::vector<std::string>& changes) {
+  auto& context = document.registry().ctx().get<donner::components::TreeMutationContext>();
+  context.directChange = [&changes](const std::function<void()>& change,
+                                    const XMLMutation& mutation) {
+    std::ostringstream entry;
+    entry << mutation.kind << " " << mutation.node.tagName().toString();
+    const bool wasInTree = mutation.node.parentElement().has_value();
+    change();
+    entry << (wasInTree ? " moved" : "")
+          << (mutation.node.parentElement().has_value() ? "" : " but not inserted");
+    changes.push_back(entry.str());
+  };
+}
+
+TEST_F(XMLDocumentTests, DirectInsertionsAreReportedOnce) {
+  XMLDocument document = ParseDocument("<root><a/><b/></root>");
+  std::vector<std::string> changes;
+  RecordDirectChanges(document, changes);
+  XMLNode root = document.root().firstChild().value();
+  XMLNode a = root.firstChild().value();
+
+  XMLNode group = XMLNode::CreateElementNode(document, "group");
+  group.appendChild(XMLNode::CreateElementNode(document, "child"));
+  root.insertBefore(group, a);
+  root.replaceChild(XMLNode::CreateElementNode(document, "c"), a);
+  root.appendChild(group);
+  EXPECT_THAT(changes, testing::ElementsAre("NodeInserted child", "NodeInserted group",
+                                            "NodeInserted c", "NodeInserted group moved"));
+  EXPECT_EQ(root.serializeToString(0, false), "<root><c/><b/><group><child/></group></root>");
+
+  changes.clear();
+  root.removeChild(group);
+  root.setAttribute("x", "1");
+  EXPECT_THAT(changes, IsEmpty());
+}
+
+TEST_F(XMLDocumentTests, DocumentEditsAreNotReportedAsDirectChanges) {
+  XMLDocument document = ParseDocument("<root><a><b/>text</a><c/></root>");
+  std::vector<std::string> changes;
+  RecordDirectChanges(document, changes);
+  XMLNode root = document.root().firstChild().value();
+  XMLNode a = root.firstChild().value();
+  const auto replace = [&document](std::string_view from, std::string_view to) {
+    const std::size_t start = document.source().find(from);
+    return document.applySourceEdit(XMLEditIntent{
+        .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + from.size())},
+        .replacement = to,
+        .sourceVersion = document.sourceVersion(),
+    });
+  };
+
+  EXPECT_THAT(document.insertNode(root, XMLNode::CreateElementNode(document, "d"), a),
+              WasApplied());
+  EXPECT_THAT(document.insertNode(root, a, std::nullopt), WasApplied());
+  EXPECT_THAT(document.setAttribute(root, "x", "1"), WasApplied());
+  EXPECT_THAT(document.setElementText(a, "other"), WasApplied());
+  EXPECT_THAT(replace("<c/>", "<c><e/>new</c>"), WasApplied());
+  EXPECT_THAT(replace("<c><e/>new</c>", "<f><e/>new</f>"), WasApplied());
+  EXPECT_THAT(document.removeNode(a), WasApplied());
+  EXPECT_FALSE(document.insertNode(a, root, std::nullopt).applied);
+  EXPECT_THAT(changes, IsEmpty());
 }
 
 }  // namespace donner::xml

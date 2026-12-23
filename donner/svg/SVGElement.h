@@ -575,7 +575,7 @@ public:
    * @param value New value to set.
    * @return `InvalidCharacterError` if \p name cannot be written as an attribute name in XML, such
    *   as `""`, `"a b"` or `"1a"`; the element and the source are then unchanged. The DOM accepts
-   *   some of these names, such as `"1a"`. If the document has source text that cannot hold
+   *   some of these names, such as `"1a"`. If the element is in source text that cannot hold
    *   \p value, the call has no effect and reports no error.
    */
   Expected<void, DomError> setAttribute(const xml::XMLQualifiedNameRef& name,
@@ -841,11 +841,6 @@ public:
    * auto rectInElement = element.querySelector(":scope > rect");
    * ```
    *
-   * An element inserted through \ref donner::xml::XMLNode has no SVG element type. The search
-   * includes its descendants and counts it as their parent or sibling, but never returns the
-   * inserted element itself, and matches its `id` and `class` only as attribute selectors, such as
-   * `[id="a"]` (#3422). The same applies to \ref querySelectorAll.
-   *
    * @param selector CSS selector to match. If the selector string is invalid, returns
    * \c std::nullopt; use \ref tryQuerySelector to get the error.
    * @return The first matching element, or `std::nullopt` if no element matches.
@@ -922,9 +917,6 @@ public:
    * ```
    * std::optional<SVGElement> layer = element.closest("g.layer");
    * ```
-   *
-   * An ancestor inserted through \ref donner::xml::XMLNode has no SVG element type and is never
-   * returned: the search continues with its parent (#3422).
    *
    * @param selector CSS selector to match. An invalid selector string returns `std::nullopt`; use
    * \ref tryClosest to get the error.

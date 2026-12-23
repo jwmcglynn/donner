@@ -1574,40 +1574,58 @@ std::optional<SVGElement> SVGElement::viewportElement() const {
 }
 
 void SVGElement::insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
+  if (referenceNode == newNode) {
+    return;
+  }
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && xml::XMLNode::TryCast(handle_).has_value()) {
+  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     (void)document.insertElement(*this, newNode, referenceNode);
+    return;
+  }
+  if (!document.prepareInsertionOutsideSource(*this, newNode, referenceNode)) {
     return;
   }
 
   components::TreeMutation::InsertBefore(handle_, newNode.handle_,
                                          referenceNode ? referenceNode->handle_ : EntityHandle());
+  document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
 }
 
 void SVGElement::appendChild(const SVGElement& child) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && xml::XMLNode::TryCast(handle_).has_value()) {
+  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     (void)document.insertElement(*this, child, std::nullopt);
+    return;
+  }
+  if (!document.prepareInsertionOutsideSource(*this, child, std::nullopt)) {
     return;
   }
 
   components::TreeMutation::AppendChild(handle_, child.handle_);
+  document.buildInsertedXMLElements(child.unsafeEntityHandle());
 }
 
 void SVGElement::replaceChild(const SVGElement& newChild, const SVGElement& oldChild) {
+  if (newChild == oldChild) {
+    return;
+  }
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();
-  if (document.hasSourceStore() && xml::XMLNode::TryCast(handle_).has_value()) {
+  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     xml::ApplySourceEditResult insertResult = document.insertElement(*this, newChild, oldChild);
-    if (!insertResult.diagnostic.has_value()) {
+    if (insertResult.applied || !insertResult.diagnostic.has_value()) {
       (void)document.removeElement(oldChild);
     }
     return;
   }
+  if (!document.prepareInsertionOutsideSource(*this, newChild, oldChild)) {
+    return;
+  }
 
   components::TreeMutation::ReplaceChild(handle_, newChild.handle_, oldChild.handle_);
+  document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
 }
 
 void SVGElement::removeChild(const SVGElement& child) {
@@ -1632,7 +1650,7 @@ void SVGElement::remove() {
   if (*this == document.svgElement()) {
     return;
   }
-  if (document.hasSourceStore() && xml::XMLNode::TryCast(handle_).has_value()) {
+  if (document.hasSourceStore() && SVGDocument::IsInSource(handle_)) {
     (void)document.removeElement(*this);
     return;
   }

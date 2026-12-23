@@ -9,6 +9,13 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
 
+namespace donner::xml {
+
+// Forward declaration
+struct XMLMutation;
+
+}  // namespace donner::xml
+
 namespace donner::components {
 
 /**
@@ -16,16 +23,16 @@ namespace donner::components {
  *
  * Always installed in `Registry::ctx()` by the owning document model:
  * \ref donner::xml::XMLDocument installs the `Default*` callbacks below (which operate on
- * \ref TreeComponent directly), and higher-level models such as SVGDocument overwrite the
- * individual callbacks after construction to layer invalidation and lifetime tracking on top.
+ * \ref TreeComponent directly), and a document model built on top may overwrite the individual
+ * callbacks after construction, for example to add invalidation and lifetime tracking.
  * \ref donner::xml::XMLNode mutation methods always go through the context, so the lookup never
  * needs to fall back to a direct \ref TreeComponent path -
  * `Registry::ctx().contains<TreeMutationContext>()` is an invariant of any registry exposed
  * through one of the document facades.
  */
 struct TreeMutationContext {
-  /// Default ctor installs the basic XML callbacks. Higher-level models (SVGDocument) overwrite
-  /// the individual function fields after construction.
+  /// Default ctor installs the basic XML callbacks. A document model built on top may overwrite the
+  /// individual function fields after construction.
   TreeMutationContext()
       : insertBefore(DefaultInsertBefore),
         appendChild(DefaultAppendChild),
@@ -64,6 +71,20 @@ struct TreeMutationContext {
 
   /// Called when an edit no longer needs the nodes that it or an earlier edit removed.
   std::function<void()> freeRemovedNodes;
+
+  /**
+   * Called for each insertion made directly on a node, through
+   * \ref donner::xml::XMLNode::insertBefore, \ref donner::xml::XMLNode::appendChild or
+   * \ref donner::xml::XMLNode::replaceChild. Empty by default.
+   *
+   * The callback must call `change` once, which makes the change. It can then update what it
+   * derives from the tree, in the same lock if it uses one. `mutation` has the kind `NodeInserted`
+   * and the root of the inserted subtree. The change can destroy nodes that it removes.
+   *
+   * Edits through \ref donner::xml::XMLDocument return their mutations and do not call this.
+   */
+  std::function<void(const std::function<void()>& change, const donner::xml::XMLMutation& mutation)>
+      directChange;
 
   /// The basic XML model never frees removed nodes, so there is nothing to retain.
   static std::shared_ptr<void> DefaultRetainRemovedNodes() { return nullptr; }

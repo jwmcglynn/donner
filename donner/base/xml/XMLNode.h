@@ -536,6 +536,9 @@ public:
    * If \p newNode is already in the tree, it is first removed from its parent. However, if
    * inserting the child will create a cycle, the behavior is undefined.
    *
+   * If a document model is built on this document, it also reads the inserted node and its
+   * descendants once they are part of the document.
+   *
    * @param newNode New node to insert.
    * @param referenceNode A child of this node to insert \p newNode before, or \c std::nullopt. Must
    * be a child of the current node.
@@ -548,6 +551,9 @@ public:
    * If child is already in the tree, it is first removed from its parent. However, if inserting
    * the child will create a cycle, the behavior is undefined.
    *
+   * If a document model is built on this document, it also reads the appended node and its
+   * descendants once they are part of the document.
+   *
    * @param child Node to append.
    */
   void appendChild(const XMLNode& child);
@@ -558,6 +564,9 @@ public:
    *
    * If \p newChild is already in the tree, it is first removed from its parent. However, if
    * inserting the child will create a cycle, the behavior is undefined.
+   *
+   * If a document model is built on this document, it also reads the new child and its descendants
+   * once they are part of the document.
    *
    * @param newChild New child to insert.
    * @param oldChild Old child to remove, must be a child of the current node.
@@ -579,6 +588,18 @@ public:
   /// Internal projection removal after a consumer captures a non-element child. Text nodes retain
   /// source provenance for incremental reconciliation; ordinary tree edits use remove().
   void removeForProjection();
+
+  /// Internal version of \ref insertBefore for \ref XMLDocument, which returns the mutation to its
+  /// caller instead of reporting it through
+  /// \ref donner::components::TreeMutationContext::directChange. A document model does not see the
+  /// change unless the caller applies that mutation.
+  void insertBeforeWithoutReport(const XMLNode& newNode, std::optional<XMLNode> referenceNode);
+
+  /// \ref appendChild without a report, see \ref insertBeforeWithoutReport.
+  void appendChildWithoutReport(const XMLNode& child);
+
+  /// \ref replaceChild without a report, see \ref insertBeforeWithoutReport.
+  void replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& oldChild);
 
   /// Owning value and current source span for one deliberately projected-out text child.
   struct ProjectedTextChild {

@@ -76,6 +76,18 @@ public:
    * @param entity Entity to detach from its parent.
    */
   static void Remove(EntityHandle entity);
+
+  /**
+   * Put \p node back where \ref Remove took it from. Unlike after \ref InsertBefore, \p node splits
+   * the text of \p parent at the same place as before. The children and the text of \p parent must
+   * not have changed since the removal.
+   *
+   * @param parent Former parent of \p node.
+   * @param node Removed entity.
+   * @param nextSibling Former next sibling of \p node, or an invalid handle if it was the last
+   *   child.
+   */
+  static void UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling);
 };
 
 }  // namespace donner::svg::components

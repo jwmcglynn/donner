@@ -27,6 +27,10 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/Color.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/SVGAnimationElement.h"
@@ -1496,6 +1500,38 @@ INSTANTIATE_TEST_SUITE_P(
         FontQueryCase{"font_size_in_ex", R"(<rect id="a" font-size="1ex" width="5em" height="1"/>)",
                       &RectWidth}),
     [](const testing::TestParamInfo<FontQueryCase>& info) { return std::string(info.param.name); });
+
+// Starts a reader when the element is in the tree but not built yet. The reader has to wait.
+TEST(SVGDocumentConcurrencyTests, ReaderNeverSeesAnInsertedXmlElementBeforeItIsBuilt) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  SVGDocument document =
+      parser::SVGParser::ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", sink).result();
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode root = xml::XMLNode::TryCast(document.svgElement().unsafeEntityHandle()).value();
+  const xml::XMLNode rect = xml::XMLNode::CreateElementNode(xmlDocument, "rect");
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+
+  std::thread reader;
+  std::promise<bool> isBuilt;
+  std::future<bool> isBuiltFuture = isBuilt.get_future();
+  auto& context = document.unsafeRegistry().ctx().get<donner::components::TreeMutationContext>();
+  context.directChange = [&, next = context.directChange](const std::function<void()>& change,
+                                                          const xml::XMLMutation& mutation) {
+    next(
+        [&] {
+          change();
+          reader = std::thread(
+              [&] { isBuilt.set_value(document.svgElement().firstChild().has_value()); });
+          // Without the lock, the reader finishes here. With it, this wait always times out.
+          (void)isBuiltFuture.wait_for(std::chrono::milliseconds(100));
+        },
+        mutation);
+  };
+  root.appendChild(rect);
+  ASSERT_TRUE(reader.joinable());
+  reader.join();
+  EXPECT_TRUE(isBuiltFuture.get());
+}
 
 }  // namespace
 }  // namespace donner::svg
