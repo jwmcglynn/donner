@@ -4451,10 +4451,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         expected = {
             "hosted-asan-cache": ["--experimental_circuit_breaker_strategy=failure",
                                   "--experimental_remote_failure_window_interval=5m"],
-            "asan-lane": ["--config=asan", "--test_output=errors", *filters],
-            "asan-lane-no-leaks": ["--config=asan", "--test_output=errors",
+            "asan-lane": ["--config=asan", "--test_output=errors", "--jobs=64", *filters],
+            "asan-lane-no-leaks": ["--config=asan", "--test_output=errors", "--jobs=64",
                                    "--test_env=ASAN_OPTIONS=detect_leaks=0", *filters],
-            "ubsan-lane": ["--config=ubsan", "--test_output=errors", *filters],
+            "ubsan-lane": ["--config=ubsan", "--test_output=errors", "--jobs=64", *filters],
             "asan-geode-pr": ["--config=asan", "--config=geode", "--test_output=errors"],
         }
         for lane, flags in expected.items():
