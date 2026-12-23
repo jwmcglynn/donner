@@ -197,7 +197,7 @@ TEST(GeodeDevice, BatchedFillPipelineCompilesWithoutValidationErrors) {
 
 /// The other on-demand pipelines that are not filters compile on the real device. The filter
 /// programs are left out: compiling all of them can take most of this target's time budget on a
-/// loaded runner, and `GeodeFilterEngine_tests.cc` builds and executes them on a real device.
+/// loaded runner, and `RendererGeode_tests.cc` renders with them on a real device.
 TEST(GeodeDevice, OnDemandNonFilterPipelinesCompileOnTheRealDevice) {
   auto device = AcquireSharedGeodeTestDevice();
   ASSERT_THAT(device, NotNull());
