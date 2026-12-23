@@ -5,11 +5,13 @@ load(
     "donner_transitioned_cc_test",
 )
 
+# Also runs under ThreadSanitizer, as ci_tsan_svg_document_concurrency_tests.
 donner_cc_test(
     name = "svg_document_concurrency_tests",
     srcs = [
         "DocumentAccessLock_tests.cc",
         "SVGDocumentConcurrency_tests.cc",
+        "XMLNamespaceConcurrency_tests.cc",
     ],
     data = ["//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf"],
     target_compatible_with = select({
