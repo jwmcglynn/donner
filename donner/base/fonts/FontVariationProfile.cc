@@ -364,6 +364,7 @@ public:
       return false;
     }
     records_ = *count;
+    recordsEnd_ = 8 + records_ * 8;
     for (std::size_t record = 0; record < records_ && within(); ++record) {
       const auto conditions = table_.u32(offset_ + 8 + record * 8);
       const auto substitutions = table_.u32(offset_ + 12 + record * 8);
@@ -381,7 +382,13 @@ public:
 private:
   bool within() const { return steps_ <= kMaximumFeatureVariationSteps; }
 
+  /// Whether \p offset is inside the header or the records, whose version may be cleared.
+  bool overlapsRecords(std::size_t offset) const { return offset != 0 && offset < recordsEnd_; }
+
   bool readSubstitutions(std::size_t offset) {
+    if (overlapsRecords(offset)) {
+      return false;
+    }
     const auto count = offset == 0 ? 0u : table_.u16(offset_ + offset + 4);
     steps_ += 1 + count.value_or(0);
     return count.has_value();
@@ -393,7 +400,7 @@ private:
     }
     const std::size_t set = offset_ + offset;
     const auto count = table_.u16(set);
-    if (!count) {
+    if (!count || overlapsRecords(offset)) {
       return false;
     }
     steps_ += *count;
@@ -460,6 +467,7 @@ private:
   std::size_t offset_;
   std::uint64_t conditionValueSteps_;
   std::uint64_t records_ = 0;
+  std::uint64_t recordsEnd_ = 0;
   std::uint64_t steps_ = 0;
 };
 
@@ -490,6 +498,7 @@ private:
 
   static constexpr std::array<std::string_view, 2> kFeatureTables = {"GSUB", "GPOS"};
   static constexpr std::size_t kFeatureVariationsField = 10;
+  static constexpr std::size_t kLayoutHeaderSize = 14;  ///< Header of `GSUB` and `GPOS`.
   static constexpr std::size_t kStoreField = 14;
 
   std::uint64_t maximumStoreBytes() const {
@@ -571,13 +580,24 @@ private:
     }
     const TableReader table(*data);
     FeatureVariationReader variations(table, offset, conditionValueSteps);
-    // Later minor versions add lookup conditions, which the limits do not cover.
-    if (table.u16(offset + 2) != 0u || !variations.read()) {
+    if (offset < kLayoutHeaderSize || !variations.read() ||
+        !clearLookupConditions(tag, table, offset)) {
       clearField(tag, kFeatureVariationsField);
       return 0;
     }
     plans *= variations.records() + 1;
     return variations.steps();
+  }
+
+  /// Hides the conditions on single lookups that later minor versions add, which the limits do not
+  /// cover, and keeps the substitutions. Returns false when another table shares the version.
+  bool clearLookupConditions(std::string_view tag, const TableReader& table, std::size_t offset) {
+    constexpr std::size_t kMinorVersionSize = 2;
+    const std::size_t minorVersion = offset + 2;
+    if (table.u16(minorVersion) == 0u) {
+      return true;
+    }
+    return clearUnshared(tag, minorVersion, kMinorVersionSize);
   }
 
   /// Returns the offset at \p field of a layout table, or zero when its version has no such field.
@@ -627,20 +647,27 @@ private:
   /// Clears the offset at \p field of a layout table. Removes the table when another table shares
   /// those bytes, since clearing them would change data that is already checked.
   void clearField(std::string_view tag, std::size_t field) {
-    constexpr std::size_t kLength = 4;
+    if (!clearUnshared(tag, field, 4)) {
+      clearTable(tag);
+    }
+  }
+
+  /// Clears \p length bytes at \p position of a table. Returns false, and clears nothing, when
+  /// another table shares them.
+  bool clearUnshared(std::string_view tag, std::size_t position, std::size_t length) {
     const auto table = font_.findTable(data_, tag);
-    const std::size_t offset = static_cast<std::size_t>(table->data() - data_.data()) + field;
+    const std::size_t offset = static_cast<std::size_t>(table->data() - data_.data()) + position;
     std::size_t users = 0;
     forEachRecord([&](std::size_t record) {
       const std::size_t start = TableReader(data_).u32(record + 8).value_or(0);
-      const std::size_t length = TableReader(data_).u32(record + kLengthField).value_or(0);
-      users += start < offset + kLength && offset < start + length ? 1 : 0;
+      const std::size_t size = TableReader(data_).u32(record + kLengthField).value_or(0);
+      users += start < offset + length && offset < start + size ? 1 : 0;
     });
     if (users > 1) {
-      clearTable(tag);
-    } else {
-      profile_.cleared.push_back({offset, kLength});
+      return false;
     }
+    profile_.cleared.push_back({offset, length});
+    return true;
   }
 
   /// Makes a table empty in the table directory, which the text libraries treat as missing.

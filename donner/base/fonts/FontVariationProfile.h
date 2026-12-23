@@ -73,9 +73,11 @@ struct FontVariationProfile {
  *
  * A font over a limit loses its `fvar` table and the variation data in `GSUB`, `GPOS` and `GDEF`,
  * so that it is static. A font within the limits loses `cvar`, which only adjusts hinting, `COLR`
- * variations, which Donner does not draw, and each optional part that is empty or malformed.
+ * variations, which Donner does not draw, the conditions on single lookups in `FeatureVariations`,
+ * and each optional part that is empty or malformed.
  *
- * @param data Decoded sfnt bytes that the text libraries read.
+ * @param data Decoded sfnt bytes that the text libraries read. No table may overlap the table
+ *   directory; see \ref SfntFont::tablesFollowDirectory.
  * @param font Index of \p data.
  */
 FontVariationProfile ProfileFontVariations(std::span<const uint8_t> data, const SfntFont& font);

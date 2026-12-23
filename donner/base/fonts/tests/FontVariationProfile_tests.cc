@@ -173,6 +173,7 @@ Table Hvar(const Bytes& store, const Bytes& map = {}) {
 }
 
 constexpr std::size_t kFeatureVariationsField = 10;
+constexpr std::size_t kFeatureVariationsStart = 14;  ///< Where \ref Features puts them.
 constexpr std::size_t kStoreField = 14;
 
 /// Condition on an axis range.
@@ -198,7 +199,7 @@ Table Features(std::string tag, std::size_t records, std::size_t conditions,
   Bytes data;
   Append32(data, 0x00010001);
   data.resize(kFeatureVariationsField, 0);
-  Append32(data, 14);
+  Append32(data, kFeatureVariationsStart);
   Append16(data, 1);
   Append16(data, minorVersion);
   Append32(data, records);
@@ -412,14 +413,45 @@ TEST(FontVariationProfile, StaticFontWithinTheLimitsIsNotChanged) {
 TEST(FontVariationProfile, ClearsMalformedLayoutVariationsOnly) {
   Table truncated = Features("GSUB", 2, 2);
   truncated.data.resize(40);
-  const auto profile =
-      Profile({Fvar(1), truncated, Features("GPOS", 1, 1, AxisCondition(), 1), Gdef({0, 1})});
+  const auto profile = Profile({Fvar(1), truncated, Gdef({0, 1})});
   EXPECT_THAT(profile.canVary, testing::IsTrue());
   EXPECT_THAT(profile.hides("fvar"), testing::IsFalse());
   EXPECT_THAT(profile.field("GSUB", kFeatureVariationsField), testing::Eq(0u));
-  EXPECT_THAT(profile.field("GPOS", kFeatureVariationsField), testing::Eq(0u))
-      << "Conditions of single lookups have no limit";
   EXPECT_THAT(profile.field("GDEF", kStoreField), testing::Eq(0u));
+}
+
+TEST(FontVariationProfile, ClearsFeatureVariationsThatOverlapAHeader) {
+  Table header = Features("GSUB", 1, 1);
+  header.data[kFeatureVariationsField + 3] = 2;  // Bytes 2 to 9 are a list without records.
+  EXPECT_THAT(Profile({header}).field("GSUB", kFeatureVariationsField), testing::Eq(0u));
+  constexpr std::size_t kFirstRecord = kFeatureVariationsStart + 8;
+  for (const std::size_t field : {kFirstRecord, kFirstRecord + 4}) {
+    Table records = Features("GSUB", 1, 1);
+    records.data[field + 3] = 2;
+    EXPECT_THAT(Profile({records}).field("GSUB", kFeatureVariationsField), testing::Eq(0u))
+        << "Offset at " << field;
+  }
+}
+
+TEST(FontVariationProfile, IgnoresConditionsOfSingleLookups) {
+  const auto profile = Profile({Fvar(1), Features("GSUB", 1, 1, AxisCondition(), 1)});
+  EXPECT_THAT(profile.canVary, testing::IsTrue());
+  EXPECT_THAT(profile.shapingSteps, testing::Eq(2 * 3 + 2u));
+  EXPECT_THAT(profile.field("GSUB", kFeatureVariationsField), testing::Eq(kFeatureVariationsStart));
+  EXPECT_THAT(profile.field("GSUB", kFeatureVariationsStart), testing::Eq(0x00010000u));
+}
+
+TEST(FontVariationProfile, ClearsFeatureVariationsWhoseVersionIsShared) {
+  Bytes font = MakeFont({Fvar(1), Features("GPOS", 1, 1, AxisCondition(), 1), {"name", Bytes(4)}});
+  // Point `name`, the last record, at the version, which is in the first table.
+  constexpr std::size_t kFirstOffset = 12 + 8;
+  constexpr std::size_t kLastOffset = 12 + 2 * 16 + 8;
+  std::copy_n(font.begin() + kFirstOffset, 4, font.begin() + kLastOffset);
+  font[kLastOffset + 3] += static_cast<uint8_t>(kFeatureVariationsStart);
+  const auto profile = ProfileFont(std::move(font));
+  EXPECT_THAT(profile.hides("GPOS"), testing::IsFalse());
+  EXPECT_THAT(profile.field("GPOS", kFeatureVariationsField), testing::Eq(0u));
+  EXPECT_THAT(profile.field("name", 0), testing::Eq(0x00010001u));
 }
 
 TEST(FontVariationProfile, RemovesLayoutTableThatSharesTheClearedBytes) {

@@ -455,6 +455,8 @@ struct LayoutOptions {
   std::size_t regions = 1;
   /// Conditions of the weight substitution.
   std::size_t conditions = 1;
+  /// Minor version of the `GSUB` feature variations.
+  int minorVersion = 0;
 };
 
 void AppendAllBE16(std::vector<uint8_t>* bytes, std::initializer_list<int> values) {
@@ -513,7 +515,7 @@ std::vector<uint8_t> LayoutGpos(const LayoutGlyphs& glyphs) {
 
 /// `GSUB` that joins the first and second glyphs when the mark between them is ignored, and that
 /// replaces the varied glyph at positive weights.
-std::vector<uint8_t> LayoutGsub(const LayoutGlyphs& glyphs, std::size_t conditions) {
+std::vector<uint8_t> LayoutGsub(const LayoutGlyphs& glyphs, const LayoutOptions& options) {
   constexpr int kUseMarkFilteringSet = 0x10;
   std::vector<uint8_t> table;
   AppendAllBE16(&table, {1, 1, 14, 36, 60, 0, 122});
@@ -529,11 +531,11 @@ std::vector<uint8_t> LayoutGsub(const LayoutGlyphs& glyphs, std::size_t conditio
   AppendAllBE16(&table, {1, 0, 1, 8});
   AppendAllBE16(&table, {2, 8, 1, glyphs.substitute, 1, 1, glyphs.varied});
   // One feature variation record, whose substitution gives `rvrn` lookup 1.
-  AppendAllBE16(&table, {1, 0, 0, 1, 0, 34, 0, 16});
+  AppendAllBE16(&table, {1, options.minorVersion, 0, 1, 0, 34, 0, 16});
   AppendAllBE16(&table, {1, 0, 1, 1, 0, 12, 0, 1, 1});
-  AppendBE16(&table, static_cast<uint32_t>(conditions));
-  for (std::size_t index = 0; index < conditions; ++index) {
-    AppendBE32(&table, static_cast<uint32_t>(2 + conditions * 4));
+  AppendBE16(&table, static_cast<uint32_t>(options.conditions));
+  for (std::size_t index = 0; index < options.conditions; ++index) {
+    AppendBE32(&table, static_cast<uint32_t>(2 + options.conditions * 4));
   }
   AppendAllBE16(&table, {1, static_cast<int>(kWeightAxis), 1, 0x4000});
   return table;
@@ -592,7 +594,7 @@ protected:
     const FontHandle font =
         manager_.loadFontData(FixtureWithTables({{"GDEF", LayoutGdef(glyphs, options.regions)},
                                                  {"GPOS", LayoutGpos(glyphs)},
-                                                 {"GSUB", LayoutGsub(glyphs, options.conditions)}}),
+                                                 {"GSUB", LayoutGsub(glyphs, options)}}),
                               FontDataTrust::Untrusted);
     EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
     return font;
@@ -916,8 +918,17 @@ TEST_F(UntrustedVariationWork, LayoutTablesOverALimitKeepTheirOtherData) {
   }
 }
 
+TEST_F(UntrustedVariationWork, SubstitutionsStayWithoutConditionsOfSingleLookups) {
+  const LayoutGlyphs glyphs = layoutGlyphs();
+  const FontHandle font = loadWithLayout(glyphs, {.minorVersion = 1});
+  EXPECT_THAT(glyphIndices(shape(font, "e", regular_, nullptr)),
+              testing::ElementsAre(glyphs.varied));
+  EXPECT_THAT(glyphIndices(shape(font, "e", bold_, nullptr)),
+              testing::ElementsAre(glyphs.substitute));
+}
+
 TEST_F(UntrustedVariationWork, VariedPositionsCountTowardsTheLimits) {
-  constexpr std::size_t kRegions = 100;
+  constexpr std::size_t kRegions = 50;
   const FontHandle font = loadWithLayout(layoutGlyphs(), {.regions = kRegions});
   const std::string text(1000, 'V');
   TextBackend::VariationWork layout;
