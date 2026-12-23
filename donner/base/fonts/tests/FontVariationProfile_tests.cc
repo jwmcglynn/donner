@@ -229,14 +229,20 @@ Table Gdef(const Bytes& store) {
   return {"GDEF", std::move(data)};
 }
 
-/// `CFF2` whose top dictionary points at \p store.
-Table Cff2(const Bytes& store) {
-  Bytes data = {2, 0, 5, 0, 6, 29};
-  Append32(data, 11);
-  data.push_back(24);
+/// `CFF2` with a top dictionary and a store at \p offset.
+Table Cff2(const Bytes& dictionary, std::size_t offset, const Bytes& store) {
+  Bytes data = {2, 0, 5};
+  Append16(data, dictionary.size());
+  Append(data, dictionary);
+  data.resize(offset, 0);
   Append16(data, store.size());
   Append(data, store);
   return {"CFF2", std::move(data)};
+}
+
+/// `CFF2` whose top dictionary points at \p store.
+Table Cff2(const Bytes& store) {
+  return Cff2({29, 0, 0, 0, 11, 24}, 11, store);
 }
 
 TEST(FontVariationProfile, StaticFontHasNoVariationWork) {
@@ -441,6 +447,80 @@ TEST(FontVariationProfile, LimitsOutlineStoreSize) {
   std::vector<Subtable> shared = {{.rowRegions = 500}};
   shared.resize(100, {.shared = true});
   EXPECT_THAT(Profile({Cff2(Store(1, 500, shared))}).hides("CFF2"), testing::IsTrue());
+}
+
+TEST(FontVariationProfile, FindsOutlineStoreOffsetInEachIntegerForm) {
+  // A store that is over the limit shows that the offset was found.
+  std::vector<Subtable> shared = {{.rowRegions = 500}};
+  shared.resize(100, {.shared = true});
+  const Bytes within = Store(1, 500, {{.rowRegions = 500}});
+  const Bytes over = Store(1, 500, shared);
+  struct Form {
+    Bytes dictionary;
+    std::size_t offset;
+  };
+  for (const Form& form : {
+           Form{{139 + 64, 24}, 64},
+           Form{{247, 92, 24}, 200},
+           Form{{28, 0, 64, 24}, 64},
+           Form{{29, 0, 0, 0, 64, 24}, 64},
+           Form{{30, 0x0a, 0x1f, 140, 12, 7, 150, 17, 139 + 64, 24, 150, 12, 36}, 64},
+       }) {
+    SCOPED_TRACE(testing::PrintToString(form.dictionary));
+    EXPECT_THAT(Profile({Cff2(form.dictionary, form.offset, within)}).hides("CFF2"),
+                testing::IsFalse());
+    EXPECT_THAT(Profile({Cff2(form.dictionary, form.offset, over)}).hides("CFF2"),
+                testing::IsTrue());
+  }
+}
+
+TEST(FontVariationProfile, HidesOutlinesWithUnusualDictionary) {
+  const Bytes store = Store(1, 1, {{}});
+  constexpr uint8_t kOffset = 64;
+  constexpr uint8_t kShort = 139 + kOffset;
+  // The first is the number 5000, which is the offset of its store.
+  EXPECT_THAT(Profile({Cff2({30, 0x50, 0x00, 0xff, 24}, 5000, store)}).hides("CFF2"),
+              testing::IsTrue());
+  for (const Bytes& dictionary : {
+           Bytes{29, 0, 0, 0, kOffset, 139, 24},   // Two operands.
+           Bytes{139, kShort, 24},                 // Two operands.
+           Bytes{24},                              // No operand.
+           Bytes{139, 24},                         // Zero.
+           Bytes{251, 0, 24},                      // Negative.
+           Bytes{28, 0xff, 0xff, 24},              // Negative.
+           Bytes{29, 0xff, 0xff, 0xff, 0xff, 24},  // Negative.
+           Bytes{27, kShort, 24},                  // Reserved.
+           Bytes{31, kShort, 24},                  // Reserved.
+           Bytes{255, kShort, 24},                 // Reserved.
+           Bytes{140, 22, kShort, 24},             // Operator of another dictionary.
+           Bytes{140, 12, 8, kShort, 24},          // Operator of another dictionary.
+           Bytes{kShort, 24, kShort, 24},          // Two stores.
+           Bytes{kShort, 24, 140},                 // Operand without an operator.
+           Bytes{kShort, 24, 29, 0},               // Operand that passes the end.
+           Bytes{kShort, 24, 140, 12},             // Operator that passes the end.
+       }) {
+    EXPECT_THAT(Profile({Cff2(dictionary, kOffset, store)}).hides("CFF2"), testing::IsTrue())
+        << testing::PrintToString(dictionary);
+  }
+}
+
+TEST(FontVariationProfile, HidesOutlinesWithUnusualHeader) {
+  const Table valid = Cff2(Store(1, 1, {{}}));
+  EXPECT_THAT(Profile({valid}).hides("CFF2"), testing::IsFalse());
+  Table version = valid;
+  version.data[0] = 1;
+  EXPECT_THAT(Profile({version}).hides("CFF2"), testing::IsTrue());
+  Table headerSize = valid;
+  headerSize.data[2] = 4;
+  EXPECT_THAT(Profile({headerSize}).hides("CFF2"), testing::IsTrue());
+}
+
+TEST(FontVariationProfile, HidesOutlinesWithMalformedStore) {
+  EXPECT_THAT(Profile({Cff2(Store(1, 2, {{.rowRegions = 2}}))}).hides("CFF2"), testing::IsFalse());
+  EXPECT_THAT(Profile({Cff2(Store(1, 2, {{.rowRegions = 3}}))}).hides("CFF2"), testing::IsTrue())
+      << "A row has more regions than the list";
+  EXPECT_THAT(Profile({Cff2(Store(0, 2, {{}}))}).hides("CFF2"), testing::IsTrue())
+      << "The regions have no axes";
 }
 
 TEST(FontVariationProfile, HidesMalformedTablesOnly) {

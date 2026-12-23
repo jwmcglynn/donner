@@ -76,7 +76,7 @@ bool AddSubtable(const TableReader& table, std::size_t offset, std::uint32_t reg
 std::optional<std::uint32_t> ReadRegionCount(const TableReader& table, std::size_t offset,
                                              std::uint32_t axisCount) {
   const auto count = table.u16(offset + 2);
-  if (table.u16(offset) != axisCount || !count ||
+  if (axisCount == 0 || table.u16(offset) != axisCount || !count ||
       !table.contains(offset + 4, std::uint64_t{*count} * axisCount * 6)) {
     return std::nullopt;
   }
@@ -216,80 +216,128 @@ std::optional<TableCost> ReadGlyphMetrics(const TableReader& table, std::uint32_
   return TableCost{.steps = store->largestRow() * (axisCount + 1), .bytes = store->bytes + *map};
 }
 
-/// Operand of a CFF dictionary. Only integers have a value.
-struct DictNumber {
-  std::size_t value = 0;
-  std::size_t length = 1;
+/// Reads the top dictionary of a `CFF2` table. Accepts only the operators that the table defines
+/// and operands with one meaning, so that the text library finds the same variation store.
+class Cff2TopDictReader {
+public:
+  explicit Cff2TopDictReader(const TableReader& table) : table_(table) {}
+
+  /// Returns the offset of the variation store, zero when there is none, or nullopt when the
+  /// dictionary is malformed.
+  std::optional<std::size_t> readStoreOffset() {
+    constexpr std::uint32_t kHeaderSize = 5;
+    const std::uint32_t headerSize = table_.u8(2).value_or(0);
+    const std::uint32_t length = table_.u16(3).value_or(0);
+    if (table_.u8(0) != 2u || headerSize < kHeaderSize || !table_.contains(headerSize, length)) {
+      return std::nullopt;
+    }
+    cursor_ = headerSize;
+    const std::size_t end = cursor_ + length;
+    while (cursor_ < end) {
+      const std::uint32_t first = table_.u8(cursor_).value_or(0);
+      if (!(IsOperand(first) ? readOperand(first) : readOperator(first))) {
+        return std::nullopt;
+      }
+    }
+    return cursor_ == end && operands_ == 0 ? std::optional(store_) : std::nullopt;
+  }
+
+private:
+  static constexpr std::uint32_t kInteger16 = 28;
+  static constexpr std::uint32_t kInteger32 = 29;
+  static constexpr std::uint32_t kReal = 30;
+
+  static bool IsOperand(std::uint32_t first) {
+    return first == kInteger16 || first == kInteger32 || first == kReal ||
+           (first >= 32 && first <= 254);
+  }
+
+  bool readOperand(std::uint32_t first) {
+    constexpr std::size_t kMaximumOperands = 513;
+    ++operands_;
+    return operands_ <= kMaximumOperands && (first == kReal ? readReal() : readInteger(first));
+  }
+
+  /// Skips a real number, which ends with a nibble of 15 and is never an offset.
+  bool readReal() {
+    operand_ = 0;
+    ++cursor_;
+    for (auto byte = table_.u8(cursor_); byte; byte = table_.u8(cursor_)) {
+      ++cursor_;
+      if ((*byte & 0xfu) == 0xfu || *byte >= 0xf0u) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool readInteger(std::uint32_t first) {
+    if (first == kInteger16) {
+      return setInteger(table_.u16(cursor_ + 1), 0x7fff, 3);
+    }
+    if (first == kInteger32) {
+      return setInteger(table_.u32(cursor_ + 1), 0x7fffffff, 5);
+    }
+    if (first < 247) {
+      return setInteger(first < 139 ? 0 : first - 139, 107, 1);
+    }
+    const auto low = table_.u8(cursor_ + 1);
+    const std::uint32_t value = (first - 247) * 256 + low.value_or(0) + 108;
+    return low && setInteger(value, 1131, 2);
+  }
+
+  /// Stores an operand of \p length bytes. A value over \p maximum is negative, which is never an
+  /// offset.
+  bool setInteger(std::optional<std::uint32_t> value, std::uint32_t maximum, std::size_t length) {
+    operand_ = value && *value <= maximum ? *value : 0;
+    cursor_ += length;
+    return value.has_value();
+  }
+
+  bool readOperator(std::uint32_t first) {
+    const std::size_t length = operatorLength(first);
+    if (length == 0 || operands_ == 0 || (first == kVariationStore && !setStore())) {
+      return false;
+    }
+    operands_ = 0;
+    cursor_ += length;
+    return true;
+  }
+
+  /// Uses the only operand as the offset of the variation store.
+  bool setStore() {
+    if (store_ != 0 || operands_ != 1 || operand_ == 0) {
+      return false;
+    }
+    store_ = operand_;
+    return true;
+  }
+
+  /// Returns zero for an operator that does not belong in this dictionary.
+  std::size_t operatorLength(std::uint32_t first) const {
+    constexpr std::uint32_t kCharStrings = 17;
+    constexpr std::uint32_t kEscape = 12;
+    // Font matrix, font dictionaries, and the selection of font dictionaries.
+    constexpr std::array<std::uint32_t, 3> kEscaped = {7, 36, 37};
+    if (first == kCharStrings || first == kVariationStore) {
+      return 1;
+    }
+    const std::uint32_t second = table_.u8(cursor_ + 1).value_or(0);
+    return first == kEscape && std::ranges::find(kEscaped, second) != kEscaped.end() ? 2 : 0;
+  }
+
+  static constexpr std::uint32_t kVariationStore = 24;
+
+  const TableReader& table_;
+  std::size_t cursor_ = 0;
+  std::size_t operands_ = 0;  ///< Operands since the last operator.
+  std::size_t operand_ = 0;   ///< Last operand, or zero when it cannot be an offset.
+  std::size_t store_ = 0;
 };
-
-/// Reads a real number, which ends with a nibble of 15.
-std::optional<DictNumber> ReadDictReal(const TableReader& table, std::size_t offset) {
-  std::size_t length = 1;
-  for (auto byte = table.u8(offset + length); byte; byte = table.u8(offset + length)) {
-    ++length;
-    if ((*byte & 0xfu) == 0xfu || *byte >= 0xf0u) {
-      return DictNumber{0, length};
-    }
-  }
-  return std::nullopt;
-}
-
-/// Reads the operand at \p offset, or returns nullopt when it is truncated. A negative number,
-/// which is never an offset, has the value zero.
-std::optional<DictNumber> ReadDictNumber(const TableReader& table, std::size_t offset) {
-  const std::uint32_t first = table.u8(offset).value_or(0);
-  if (first == 30) {
-    return ReadDictReal(table, offset);
-  }
-  if (first == 28 || first == 29) {
-    const auto value = first == 28 ? table.u16(offset + 1) : table.u32(offset + 1);
-    return value ? std::optional(DictNumber{*value, first == 28 ? 3u : 5u}) : std::nullopt;
-  }
-  if (first < 247) {
-    return DictNumber{std::max(first, 139u) - 139, 1};
-  }
-  const std::uint32_t low = table.u8(offset + 1).value_or(0);
-  return DictNumber{first < 251 ? (first - 247) * 256 + low + 108 : 0, 2};
-}
-
-/// Returns the offset of the variation store in a `CFF2` table, zero when it has none, or nullopt
-/// when the top dictionary is malformed.
-std::optional<std::size_t> Cff2StoreOffset(const TableReader& cff2) {
-  constexpr std::uint8_t kVariationStoreOperator = 24;
-  constexpr std::uint8_t kEscape = 12;
-  constexpr std::uint8_t kFirstOperand = 28;
-  const auto header = cff2.u16(2);
-  const auto length = cff2.u16(3);
-  if (!header || !length) {
-    return std::nullopt;
-  }
-  std::size_t cursor = *header >> 8;
-  const std::size_t end = cursor + *length;
-  std::size_t operand = 0;
-  std::size_t store = 0;
-  while (cursor < end) {
-    const auto first = cff2.u8(cursor);
-    if (!first) {
-      return std::nullopt;
-    }
-    if (*first < kFirstOperand) {
-      store = *first == kVariationStoreOperator ? operand : store;
-      cursor += *first == kEscape ? 2 : 1;
-      continue;
-    }
-    const auto number = ReadDictNumber(cff2, cursor);
-    if (!number) {
-      return std::nullopt;
-    }
-    operand = number->value;
-    cursor += number->length;
-  }
-  return store;
-}
 
 /// Cost of the variation store that opening a `CFF2` table loads.
 std::optional<TableCost> ReadCff2(const TableReader& cff2, std::uint32_t /*axisCount*/) {
-  const auto offset = Cff2StoreOffset(cff2);
+  const auto offset = Cff2TopDictReader(cff2).readStoreOffset();
   if (!offset || *offset == 0) {
     return offset ? std::optional(TableCost()) : std::nullopt;
   }
