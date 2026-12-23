@@ -719,33 +719,44 @@ bool IsNamedComponent(const ComponentValue& value, std::string_view name) {
   return function != nullptr && function->name.equalsLowercase(name);
 }
 
-/// Parse the import conditions following the URL, per the CSS Cascade 5 `@import` grammar:
-/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`. An invalid `layer()` is
+/// Take a leading `layer` or `layer(<name>)` from the import conditions. An invalid `layer()` is
 /// left in the media query list, which it keeps from matching.
+void TakeImportLayer(ParsedImportPrelude& parsed) {
+  if (parsed.media.empty() || !IsNamedComponent(parsed.media.front(), "layer")) {
+    return;
+  }
+  const auto* function = std::get_if<Function>(&parsed.media.front().value);
+  parsed.layer = function ? ParseLayerPath(function->values) : LayerPath();
+  if (parsed.layer) {
+    parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
+  }
+}
+
+/// Take a leading `supports(...)` from the import conditions, returning how it affects the import.
+ImportPreludeKind TakeImportSupports(SupportsDeclarationFn supportsDeclaration,
+                                     ParsedImportPrelude& parsed) {
+  const auto* function =
+      parsed.media.empty() ? nullptr : std::get_if<Function>(&parsed.media.front().value);
+  if (!function || !function->name.equalsLowercase("supports")) {
+    return ImportPreludeKind::Retained;
+  }
+  const auto supported = EvaluateImportSupports(function->values, supportsDeclaration);
+  if (!supported) {
+    return ImportPreludeKind::InvalidSupports;
+  }
+  parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
+  return *supported ? ImportPreludeKind::Retained : ImportPreludeKind::NotSupported;
+}
+
+/// Parse the import conditions following the URL, per the CSS Cascade 5 `@import` grammar:
+/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`.
 void ParseImportConditions(std::span<const ComponentValue> conditions,
                            SupportsDeclarationFn supportsDeclaration, ParsedImportPrelude& parsed) {
-  parsed.kind = ImportPreludeKind::Retained;
   parsed.media = TrimLayerWhitespace(conditions);
-  if (!parsed.media.empty() && IsNamedComponent(parsed.media.front(), "layer")) {
-    const auto* function = std::get_if<Function>(&parsed.media.front().value);
-    parsed.layer = function ? ParseLayerPath(function->values) : LayerPath();
-    if (parsed.layer) {
-      parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
-    }
-  }
-  if (!parsed.media.empty()) {
-    const auto* function = std::get_if<Function>(&parsed.media.front().value);
-    if (function && function->name.equalsLowercase("supports")) {
-      const auto supported = EvaluateImportSupports(function->values, supportsDeclaration);
-      if (!supported.value_or(false)) {
-        parsed.kind =
-            supported ? ImportPreludeKind::NotSupported : ImportPreludeKind::InvalidSupports;
-        return;
-      }
-      parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
-    }
-  }
-  if (std::ranges::any_of(parsed.media, [](const ComponentValue& value) {
+  TakeImportLayer(parsed);
+  parsed.kind = TakeImportSupports(supportsDeclaration, parsed);
+  if (parsed.kind == ImportPreludeKind::Retained &&
+      std::ranges::any_of(parsed.media, [](const ComponentValue& value) {
         return value.isToken<Token::String>() || value.isToken<Token::Url>();
       })) {
     parsed.kind = ImportPreludeKind::Invalid;

@@ -6,6 +6,18 @@ namespace donner::css {
 
 namespace {
 
+/// Copy the entries of \p all whose index satisfies \p applies.
+template <typename T>
+std::vector<T> SelectIf(const std::vector<T>& all, const auto& applies) {
+  std::vector<T> result;
+  for (std::size_t i = 0; i < all.size(); ++i) {
+    if (applies(i)) {
+      result.push_back(all[i]);
+    }
+  }
+  return result;
+}
+
 /// Copy the layer syntax, leaving out events and font faces of conditions that do not hold.
 std::shared_ptr<const StylesheetLayers> SelectLayers(const ConditionalStylesheetContent& content,
                                                      const auto& applies) {
@@ -55,24 +67,12 @@ bool Stylesheet::selectConditions(
     return false;
   }
 
-  rules_.clear();
-  for (const SelectorRule& rule : content.rules) {
-    if (applies(rule.condition)) {
-      rules_.push_back(rule);
-    }
-  }
-  fontFaces_.clear();
-  for (std::size_t i = 0; i < content.fontFaces.size(); ++i) {
-    if (applies(content.fontFaceConditions[i])) {
-      fontFaces_.push_back(content.fontFaces[i]);
-    }
-  }
-  imports_.clear();
-  for (const ImportRule& import : content.imports) {
-    if (applies(import.condition)) {
-      imports_.push_back(import);
-    }
-  }
+  rules_ =
+      SelectIf(content.rules, [&](std::size_t i) { return applies(content.rules[i].condition); });
+  fontFaces_ = SelectIf(content.fontFaces,
+                        [&](std::size_t i) { return applies(content.fontFaceConditions[i]); });
+  imports_ = SelectIf(content.imports,
+                      [&](std::size_t i) { return applies(content.imports[i].condition); });
   layers_ = SelectLayers(content, applies);
   activeConditions_ = std::move(active);
   return true;

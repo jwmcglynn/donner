@@ -102,6 +102,22 @@ private:
   Values values_;
 };
 
+/// Evaluate the rest of `X [and X]*` or `X [or X]*` after its first operand, which has the value
+/// \p first. Returns std::nullopt if the components do not follow the grammar.
+template <typename Operand>
+std::optional<Truth> EvaluateOperators(ConditionReader& reader, Truth first, bool allowOr,
+                                       const Operand& operand) {
+  const bool isOr = allowOr && reader.peekKeyword("or");
+  while (reader.takeKeyword(isOr ? "or" : "and")) {
+    const std::optional<Truth> next = operand();
+    if (!next) {
+      return std::nullopt;
+    }
+    first = isOr ? std::max(first, *next) : std::min(first, *next);
+  }
+  return reader.empty() ? std::optional(first) : std::nullopt;
+}
+
 /**
  * Evaluate `not X`, `X [and X]*` or `X [or X]*`, the shape that media and supports conditions
  * share.
@@ -119,19 +135,14 @@ std::optional<Truth> EvaluateCondition(ConditionReader reader, bool allowOr,
     return value ? evaluateInParens(*value) : std::nullopt;
   };
   const bool negated = reader.takeKeyword("not");
-  std::optional<Truth> result = operand();
+  const std::optional<Truth> first = operand();
+  if (!first) {
+    return std::nullopt;
+  }
   if (negated) {
-    return result && reader.empty() ? std::optional(Not(*result)) : std::nullopt;
+    return reader.empty() ? std::optional(Not(*first)) : std::nullopt;
   }
-  const bool isOr = allowOr && reader.peekKeyword("or");
-  while (result && reader.takeKeyword(isOr ? "or" : "and")) {
-    const std::optional<Truth> next = operand();
-    if (!next) {
-      return std::nullopt;
-    }
-    result = isOr ? std::max(*result, *next) : std::min(*result, *next);
-  }
-  return reader.empty() ? result : std::nullopt;
+  return EvaluateOperators(reader, *first, allowOr, operand);
 }
 
 /// Comparison in a media feature, oriented as `feature <op> value`.
@@ -153,6 +164,56 @@ bool Compare(double feature, Comparison comparison, double value) {
     case Comparison::Greater: return !equal && feature > value;
   }
   UTILS_UNREACHABLE();
+}
+
+/// Operands of a media feature in range syntax, with the comparisons between them.
+struct RangeSyntax {
+  std::vector<Values> operands;
+  std::vector<Comparison> comparisons;
+};
+
+/// Read the comparison operator at the start of \p values, returning its number of components, or
+/// zero if there is none.
+std::size_t ReadComparison(Values values, Comparison& comparison) {
+  if (IsDelim(values.front(), '=')) {
+    comparison = Comparison::Equal;
+    return 1;
+  }
+  const bool less = IsDelim(values.front(), '<');
+  if (!less && !IsDelim(values.front(), '>')) {
+    return 0;
+  }
+  if (values.size() > 1 && IsDelim(values[1], '=')) {
+    comparison = less ? Comparison::LessOrEqual : Comparison::GreaterOrEqual;
+    return 2;
+  }
+  comparison = less ? Comparison::Less : Comparison::Greater;
+  return 1;
+}
+
+RangeSyntax SplitRange(Values values) {
+  RangeSyntax result;
+  std::size_t start = 0;
+  for (std::size_t i = 0; i < values.size();) {
+    Comparison comparison = Comparison::Equal;
+    const std::size_t length = ReadComparison(values.subspan(i), comparison);
+    if (length == 0) {
+      ++i;
+      continue;
+    }
+    result.operands.push_back(Trim(values.subspan(start, i - start)));
+    result.comparisons.push_back(comparison);
+    i += length;
+    start = i;
+  }
+  result.operands.push_back(Trim(values.subspan(start)));
+  return result;
+}
+
+/// Whether both comparisons of `a < feature < b` point the same way, as the grammar requires.
+bool HaveSameDirection(Comparison first, Comparison second) {
+  return (first < Comparison::Equal && second < Comparison::Equal) ||
+         (first > Comparison::Equal && second > Comparison::Equal);
 }
 
 /// A supported media feature with its value in the environment.
@@ -332,48 +393,32 @@ private:
 
   /// Evaluate `<mf-range>`, which has one or two comparison operators.
   std::optional<Truth> evaluateRange(Values values) const {
-    std::vector<Values> operands;
-    std::vector<Comparison> comparisons;
-    std::size_t start = 0;
-    for (std::size_t i = 0; i < values.size(); ++i) {
-      const bool less = IsDelim(values[i], '<');
-      if (!less && !IsDelim(values[i], '>') && !IsDelim(values[i], '=')) {
-        continue;
-      }
-      operands.push_back(Trim(values.subspan(start, i - start)));
-      if (IsDelim(values[i], '=')) {
-        comparisons.push_back(Comparison::Equal);
-      } else if (i + 1 < values.size() && IsDelim(values[i + 1], '=')) {
-        comparisons.push_back(less ? Comparison::LessOrEqual : Comparison::GreaterOrEqual);
-        ++i;
-      } else {
-        comparisons.push_back(less ? Comparison::Less : Comparison::Greater);
-      }
-      start = i + 1;
+    const RangeSyntax range = SplitRange(values);
+    switch (range.comparisons.size()) {
+      case 1: return evaluateComparison(range);
+      case 2: return evaluateInterval(range);
+      default: return std::nullopt;
     }
-    operands.push_back(Trim(values.subspan(start)));
+  }
 
-    if (comparisons.size() == 1) {
-      if (const auto feature = findFeature(operands[0])) {
-        return compareRange(*feature, comparisons[0], operands[1]);
-      }
-      const auto feature = findFeature(operands[1]);
-      return feature ? compareRange(*feature, Flip(comparisons[0]), operands[0]) : std::nullopt;
+  /// Evaluate `feature < value` or `value < feature`.
+  std::optional<Truth> evaluateComparison(const RangeSyntax& range) const {
+    if (const auto feature = findFeature(range.operands[0])) {
+      return compareRange(*feature, range.comparisons[0], range.operands[1]);
     }
-    if (comparisons.size() != 2) {
+    const auto feature = findFeature(range.operands[1]);
+    return feature ? compareRange(*feature, Flip(range.comparisons[0]), range.operands[0])
+                   : std::nullopt;
+  }
+
+  /// Evaluate `value < feature < value`.
+  std::optional<Truth> evaluateInterval(const RangeSyntax& range) const {
+    const auto feature = findFeature(range.operands[1]);
+    if (!feature || !HaveSameDirection(range.comparisons[0], range.comparisons[1])) {
       return std::nullopt;
     }
-    const auto isLess = [](Comparison comparison) { return comparison < Comparison::Equal; };
-    const auto isGreater = [](Comparison comparison) { return comparison > Comparison::Equal; };
-    if (!std::ranges::all_of(comparisons, isLess) && !std::ranges::all_of(comparisons, isGreater)) {
-      return std::nullopt;
-    }
-    const auto feature = findFeature(operands[1]);
-    if (!feature) {
-      return std::nullopt;
-    }
-    const auto first = compareRange(*feature, Flip(comparisons[0]), operands[0]);
-    const auto second = compareRange(*feature, comparisons[1], operands[2]);
+    const auto first = compareRange(*feature, Flip(range.comparisons[0]), range.operands[0]);
+    const auto second = compareRange(*feature, range.comparisons[1], range.operands[2]);
     return first && second ? std::optional(std::min(*first, *second)) : std::nullopt;
   }
 
