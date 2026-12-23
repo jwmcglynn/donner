@@ -653,20 +653,15 @@ void AccumulateTextIntrinsicStrokeBounds(Registry& registry,
   }
 }
 
-/// Includes clipped-corner reach without changing ordinary stroke padding.
+/// Padding for the stroke of \p path: half the width, times the miter limit for a miter join.
 double SubtreeStrokePadding(const Path& path, const PropertyRegistry& properties,
                             double strokeWidth) {
   const double halfWidth = strokeWidth * 0.5;
   if (!PathCanHaveStrokeJoin(path)) {
     return halfWidth;
   }
-  const StrokeLinejoin join = properties.strokeLinejoin.get().value();
-  if (join == StrokeLinejoin::Miter) {
+  if (properties.strokeLinejoin.get().value() == StrokeLinejoin::Miter) {
     return halfWidth * properties.strokeMiterlimit.get().value();
-  }
-  if (join == StrokeLinejoin::MiterClip) {
-    return StrokeCullHalfExtent(strokeWidth, properties.strokeLinecap.get().value(), join,
-                                properties.strokeMiterlimit.get().value());
   }
   return halfWidth;
 }

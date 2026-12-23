@@ -1747,7 +1747,7 @@ painting_properties	val:stroke-linecap/square	conformant	-	-	yes
 painting_properties	val:stroke-linejoin/miter	conformant	-	-	yes
 painting_properties	val:stroke-linejoin/round	conformant	-	-	yes
 painting_properties	val:stroke-linejoin/bevel	conformant	-	-	yes
-painting_properties	val:stroke-linejoin/miter-clip	legacy	low	S	yes
+painting_properties	val:stroke-linejoin/miter-clip	conformant	-	-	yes
 painting_properties	val:stroke-linejoin/arcs	conformant	-	-	yes
 painting_properties	val:stroke-miterlimit/<number>	conformant	-	-	yes
 painting_properties	val:stroke-miterlimit/below-1	conformant	-	-	yes

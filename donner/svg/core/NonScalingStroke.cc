@@ -91,11 +91,6 @@ double StrokeCullHalfExtent(double strokeWidth, StrokeLinecap linecap, StrokeLin
       joinReach = std::isfinite(miterLimit) ? halfStroke * std::max(1.0, miterLimit)
                                             : std::numeric_limits<double>::infinity();
       break;
-    case StrokeLinejoin::MiterClip:
-      joinReach = std::isfinite(miterLimit)
-                      ? halfStroke * std::hypot(std::max(1.0, miterLimit), 1.0)
-                      : std::numeric_limits<double>::infinity();
-      break;
     case StrokeLinejoin::Round:
     case StrokeLinejoin::Bevel: joinReach = halfStroke; break;
   }

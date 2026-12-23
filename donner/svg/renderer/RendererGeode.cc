@@ -462,7 +462,6 @@ LineCap toLineCap(StrokeLinecap cap) {
 LineJoin toLineJoin(StrokeLinejoin join) {
   switch (join) {
     case StrokeLinejoin::Miter: return LineJoin::Miter;
-    case StrokeLinejoin::MiterClip: return LineJoin::MiterClip;
     case StrokeLinejoin::Round: return LineJoin::Round;
     case StrokeLinejoin::Bevel: return LineJoin::Bevel;
   }

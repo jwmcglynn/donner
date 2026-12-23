@@ -102,7 +102,7 @@ one lane is not counted among that lane's comparisons.
 | --- | ---: |
 | Total | 1,741 |
 | Pixel comparisons | 1,653 |
-| Comparisons with a numeric setting or custom golden | 91 |
+| Comparisons with a numeric setting or custom golden | 92 |
 | Render-only, undefined-behavior registration | 54 |
 | Render-only, legacy feature | 33 |
 | Explicit skips | 1 |
@@ -341,19 +341,15 @@ differs at raster edges, so this is a background qualification, not a bit-identi
 PNGs and tolerances remain unchanged; these two fixtures render normally without comparing their
 opaque references, and authored geometry comparisons continue to use strict identity.
 
-## Miter-clip stroke joins
+## Unsupported stroke joins
 
-Both renderers distinguish `miter-clip` from the bevel fallback of ordinary `miter`. The shared
-outline stroker clips the exterior join at the configured bisector distance, including exact and
-near reversals, without constructing an unbounded tip. Selection, marquee, culling, range and
-thumbnail bounds include the clipped-corner extent. The original `miter-clip.svg` corpus case uses
-its ordinary comparison settings; analytic geometry tests and sanitizer corpus seeds cover the
-bounded construction.
-
-This is support for the existing parsed join value and the geometry described in the
-[SVG Strokes draft](https://www.w3.org/TR/svg-strokes/#StrokeLinejoinProperty), not a claim that all
-experimental stroke joins are implemented. The draft's `arcs` value is not supported: SVG 2 does not
-list it, so a declaration that uses it is invalid and is ignored.
+Donner supports the three `stroke-linejoin` values that SVG 2 lists: `miter`, `round` and `bevel`.
+The `miter-clip` and `arcs` values of the
+[SVG Strokes draft](https://www.w3.org/TR/svg-strokes/#StrokeLinejoinProperty) are not among them,
+so a declaration that uses one is invalid and is ignored. An earlier declaration, the inherited
+value or the initial `miter` applies instead, and a miter that exceeds `stroke-miterlimit` falls
+back to a bevel. The reference image of `miter-clip.svg` shows the clipped tip, so that row compares
+against a Donner golden.
 
 ## Masked bugs behind inflated CPU thresholds
 
@@ -754,8 +750,8 @@ copies of `third_party/resvg-test-suite/resources/ub.png`, whose SVG source draw
 They remain `Params::UndefinedBehavior` corpus cases, with independent `ReferenceContract*`
 comparisons in `RendererRegression_tests.cc`. The other assigned fixtures do not use the UB
 marker. `radialGradient/fr=0.7` compares against its vendored reference at default settings,
-and `svg/no-size` and `font/simple-case` compare against Donner goldens; no comparison tolerance is
-widened.
+and `stroke-linejoin/miter-clip`, `svg/no-size` and `font/simple-case` compare against Donner
+goldens; no comparison tolerance is widened.
 
 | Assigned fixture                               | Supported behavior and reference disposition                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -768,7 +764,7 @@ widened.
 | `fill/rgb-int-int-int`                         | Space-separated RGB is supported CSS Color 4 syntax and matches the equivalent hex color. UB marker reference.                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `fill/valid-FuncIRI-with-a-fallback-ICC-color` | The obsolete SVG 1.1 `icc-color()` paint grammar is unsupported. Invalid CSS declarations are rejected, preserving inherited paint; the historical reference expects a gradient. `Params::DeprecatedInSVG2` (removed in SVG 2): rendered, not compared.                                                                                                                                                                                                                                                                   |
 | `stroke-linejoin/arcs`                         | SVG 2 does not list the `arcs` join, so the declaration is invalid and the initial miter join applies. The reference is the UB marker, not an arcs rendering.                                                                                                                                                                                                                                                                                                                                                             |
-| `stroke-linejoin/miter-clip`                   | Separate Geode/editor parity repair and ordinary reference restoration: [#2057](https://github.com/jwmcglynn/donner/pull/2057).                                                                                                                                                                                                                                                                                                                                                                                           |
+| `stroke-linejoin/miter-clip`                   | SVG 2 does not list the `miter-clip` join, so the declaration is invalid and the initial miter join applies, which falls back to a bevel at the authored limit of 2. The reference shows the clipped tip. Reference disagreement: compares against a Donner golden.                                                                                                                                                                                                                                                       |
 | `svg/no-size`                                  | An unsized root has no intrinsic size, and SVG 2 leaves its initial viewport to the host; Donner's API gives it the caller canvas (512x512 by default) at one user unit per px. The reference shows the 200-unit artwork in a 200-unit viewport at 2.5x. API policy: compares against a Donner golden; the caller-canvas contract has an independent assertion.                                                                                                                                                                                                                                                                                          |
 | `font/simple-case`                             | The PNG and its golden are 400x400, the canvas the harness takes from the golden. SVG 2 lists no `font` presentation attribute, so the `font` attribute is ignored and the case draws the initial 12px serif text. The vendored PNG applies the attribute as SVG 1.1 did and synthesizes bold over Noto Sans Italic. Compares against a Donner golden (#1167).                                                                                                                                                                                |
 

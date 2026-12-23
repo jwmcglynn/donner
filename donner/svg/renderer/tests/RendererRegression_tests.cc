@@ -1924,22 +1924,33 @@ TEST_F(RendererRegressionTests, ReferenceContractUnsizedRootUsesCallerCanvasWith
   EXPECT_EQ(PixelAt(actual, 32, 32)[3], 0);
 }
 
-TEST_F(RendererRegressionTests, ReferenceContractInvalidArcsJoinIsIgnored) {
-  const auto render = [](std::string_view groupJoin, std::string_view pathAttributes) {
-    return RenderReferenceContract(std::string("<g stroke-linejoin=\"") + std::string(groupJoin) +
-                                   R"svg("><path d="M12 52 Q12 8 48 12 Q24 32 36 52"
-      fill="none" stroke="green" stroke-width="5" )svg" +
+TEST_F(RendererRegressionTests, ReferenceContractUnlistedJoinsAreIgnored) {
+  // The corner's miter ratio is about 2.6, so the initial miter join falls back to a bevel.
+  const auto render = [](std::string_view groupAttributes, std::string_view pathAttributes) {
+    return RenderReferenceContract(std::string("<g ") + std::string(groupAttributes) +
+                                   R"svg(><path d="M12 52 Q12 8 48 12 Q24 32 36 52"
+      fill="none" stroke="green" stroke-width="5" stroke-miterlimit="2" )svg" +
                                    std::string(pathAttributes) + "/></g>");
   };
-  const RendererBitmap round = render("round", "");
-  ExpectVisibleBitmap(round, "invalid_arcs_round_visible");
+  const RendererBitmap round = render(R"(stroke-linejoin="round")", "");
+  const RendererBitmap initial = render("", "");
+  ExpectVisibleBitmap(round, "unlisted_join_round_visible");
+  ExpectVisibleBitmap(initial, "unlisted_join_initial_visible");
 
-  editor::tests::CompareBitmapToBitmap(
-      render("miter", R"(style="stroke-linejoin: round; stroke-linejoin: arcs")"), round,
-      "invalid_arcs_keeps_earlier_declaration", editor::tests::PixelmatchIdentityParams());
-  editor::tests::CompareBitmapToBitmap(render("round", R"(style="stroke-linejoin: arcs")"), round,
-                                       "invalid_arcs_declaration_inherits",
-                                       editor::tests::PixelmatchIdentityParams());
+  for (const std::string join : {"arcs", "miter-clip"}) {
+    SCOPED_TRACE(join);
+    const std::string declaration = "stroke-linejoin: " + join;
+    editor::tests::CompareBitmapToBitmap(
+        render("", "style=\"stroke-linejoin: round; " + declaration + "\""), round,
+        "unlisted_join_keeps_earlier_declaration_" + join,
+        editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        render(R"(stroke-linejoin="round")", "style=\"" + declaration + "\""), round,
+        "unlisted_join_inherits_" + join, editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(render("", "style=\"" + declaration + "\""), initial,
+                                         "unlisted_join_uses_initial_miter_" + join,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 RendererBitmap RenderCssFilterContract(std::string_view filter, bool style = false) {
@@ -4610,26 +4621,35 @@ TEST_F(RendererRegressionTests, TinySkiaBitmapGlyphRotationMatchesGroupRotation)
   }
 }
 
-TEST_F(RendererRegressionTests, MiterClipMatchesClippedJoinPolygon) {
-  SVGDocument expectedDocument = ParseSvg(R"svg(
-    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-      <path fill="green" d="M16 33 L30.25 14 L33.75 14 L48 33
-                            L40 39 L32 28.333333333333333 L24 39 Z"/>
-    </svg>)svg");
-  // Geometry identity excludes edge AA; the corpus comparison retains normal antialiasing.
-  const RendererBitmap expected =
-      RenderDocumentWithBackendForAscii(expectedDocument, ActiveRendererBackend());
-  for (const std::string_view path : {"M20 36 L32 20 L44 36", "M44 36 L32 20 L20 36"}) {
-    SCOPED_TRACE(path);
-    SVGDocument document =
+TEST_F(RendererRegressionTests, MiterJoinMatchesTipOrBevelPolygon) {
+  struct Case {
+    std::string_view miterLimit;
+    std::string_view outerCorner;
+  };
+  // The corner's miter ratio is 5/3: the first limit keeps the tip, the second gives a bevel.
+  for (const Case& test : {Case{"1.7", "L32 11.666666666666667"}, Case{"1.6", "L28 17 L36 17"}}) {
+    SCOPED_TRACE(test.miterLimit);
+    SVGDocument expectedDocument =
         ParseSvg(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-          <path fill="none" stroke="green" stroke-width="10" stroke-linejoin="miter-clip"
-                stroke-miterlimit="1.2" d=")svg") +
-                 std::string(path) + R"svg("/></svg>)svg");
-    const RendererBitmap actual =
-        RenderDocumentWithBackendForAscii(document, ActiveRendererBackend());
-    editor::tests::CompareBitmapToBitmap(actual, expected, "miter_clip_analytic_join",
-                                         editor::tests::PixelmatchIdentityParams());
+          <path fill="green" d="M16 33 )svg") +
+                 std::string(test.outerCorner) +
+                 R"svg( L48 33 L40 39 L32 28.333333333333333 L24 39 Z"/></svg>)svg");
+    // Geometry identity excludes edge AA; the corpus comparison retains normal antialiasing.
+    const RendererBitmap expected =
+        RenderDocumentWithBackendForAscii(expectedDocument, ActiveRendererBackend());
+    for (const std::string_view path : {"M20 36 L32 20 L44 36", "M44 36 L32 20 L20 36"}) {
+      SCOPED_TRACE(path);
+      SVGDocument document =
+          ParseSvg(std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+            <path fill="none" stroke="green" stroke-width="10" stroke-linejoin="miter"
+                  stroke-miterlimit=")svg") +
+                   std::string(test.miterLimit) + R"svg(" d=")svg" + std::string(path) +
+                   R"svg("/></svg>)svg");
+      const RendererBitmap actual =
+          RenderDocumentWithBackendForAscii(document, ActiveRendererBackend());
+      editor::tests::CompareBitmapToBitmap(actual, expected, "miter_analytic_join",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
