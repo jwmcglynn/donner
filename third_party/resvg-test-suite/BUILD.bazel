@@ -598,6 +598,13 @@ filegroup(
     ]),
 )
 
+# Documents without their reference images, for tests that read every document but compare no
+# rendering against them.
+filegroup(
+    name = "svgs",
+    srcs = glob(["tests/**/*.svg"]),
+)
+
 # Fixtures outside tests/text/ that exercise text directly or through an embedded or linked SVG.
 _TEXT_CASES_OUTSIDE_TEXT_DIRECTORY = [
     "tests/filters/filter-functions/color-adjust-functions-0percent.svg",

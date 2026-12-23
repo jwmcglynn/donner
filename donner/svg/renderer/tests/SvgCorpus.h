@@ -24,7 +24,7 @@ struct CorpusDocument {
 };
 
 /// Every SVG of the resvg suite and the renderer test data, plus the splash and the icon sprite,
-/// sorted by name. Reads the runfiles named in the test's `data`.
+/// sorted by name. Reads the runfiles that this library brings.
 std::vector<CorpusDocument> CorpusDocuments();
 
 /**
