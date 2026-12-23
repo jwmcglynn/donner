@@ -4,6 +4,7 @@
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::svg::components {
 namespace {
@@ -60,6 +61,17 @@ Entity FindAnimationReference(Registry& registry, std::string_view id,
     return mapped;
   }
   return FindInDocument(registry, context.rootEntity, id, budget);
+}
+
+Entity FindAnimationReferenceByUrl(Registry& registry, std::string_view href,
+                                   AnimationResourceBudget& budget) {
+  if (!budget.reserveReferenceWork(href.size())) {
+    return entt::null;
+  }
+  const Reference reference{RcString(href)};
+  const RcString id = reference.decodedFragment();
+  return reference.isExternal() || id.empty() ? Entity(entt::null)
+                                              : FindAnimationReference(registry, id, budget);
 }
 
 }  // namespace donner::svg::components

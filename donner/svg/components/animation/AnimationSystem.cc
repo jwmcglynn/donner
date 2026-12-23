@@ -45,11 +45,10 @@ Entity resolveTargetByHrefOrParent(Registry& registry, Entity animationEntity,
                                    const std::optional<std::string>& href,
                                    AnimationResourceBudget& budget) {
   if (href.has_value()) {
-    std::string_view id = href.value();
-    if (!id.empty() && id[0] == '#') {
-      id.remove_prefix(1);
-    }
-    return FindAnimationReference(registry, id, budget);
+    // A value without a '#' is taken as a bare id.
+    return href->find('#') == std::string::npos
+               ? FindAnimationReference(registry, *href, budget)
+               : FindAnimationReferenceByUrl(registry, *href, budget);
   }
 
   if (auto* tree = registry.try_get<donner::components::TreeComponent>(animationEntity)) {

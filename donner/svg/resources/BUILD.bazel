@@ -51,6 +51,7 @@ donner_cc_library(
     deps = [
         ":resource_loader_interface",
         "//donner/base",
+        "//donner/base/encoding:url_decode",
         "//donner/base/parser",
         "@stb//:image",
     ],

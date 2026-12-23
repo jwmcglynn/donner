@@ -1,12 +1,12 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <ostream>
 #include <string_view>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
-#include "donner/base/Utils.h"
 
 namespace donner::svg {
 
@@ -47,12 +47,15 @@ struct ResolvedReference {
  * loading the external document first; use \ref isExternal(), \ref documentUrl(), and
  * \ref fragment() to inspect the reference components, then resolve the fragment against
  * the external document's registry.
+ *
+ * \ref href keeps the authored text, so that it can be written back unchanged. Every member
+ * function reads \ref url() instead, which has no surrounding white space.
  */
 struct Reference {
   /// Maximum bytes accepted for an SVG href identifier before lookup, hashing, or diagnostics.
   static constexpr size_t kMaximumHrefBytes = 4096;
 
-  RcString href;  //!< The href string identifying the referenced entity, e.g. `#id`
+  RcString href;  //!< The authored href string identifying the referenced entity, e.g. `#id`
 
   /**
    * Constructs a Reference from an RcString
@@ -65,6 +68,10 @@ struct Reference {
    * @param href The href string
    */
   /* implicit */ Reference(const char* href) : href(href) {}
+
+  /// Returns \ref href without the white space that the URL parser drops, see
+  /// \ref StripUrlWhitespace.
+  RcString url() const;
 
   /**
    * Returns true if this reference points to an external document (i.e., has a document URL
@@ -85,18 +92,18 @@ struct Reference {
    * - `file.svg#elementId` → `"file.svg"`
    * - `path/to/file.svg#id` → `"path/to/file.svg"`
    */
-  std::string_view documentUrl() const UTILS_LIFETIME_BOUND;
+  RcString documentUrl() const;
 
   /**
    * Returns the fragment component of the reference (without the `#` prefix), or an empty
-   * string if there is no fragment.
+   * string if there is no fragment. Percent-encoded bytes are not decoded.
    *
    * Examples:
    * - `#id` → `"id"`
    * - `file.svg` → `""`
    * - `file.svg#elementId` → `"elementId"`
    */
-  std::string_view fragment() const UTILS_LIFETIME_BOUND;
+  RcString fragment() const;
 
   /**
    * Returns the \ref fragment component with its percent-encoded bytes decoded, for comparing with
@@ -109,6 +116,8 @@ struct Reference {
 
   /**
    * Attempts to resolve the reference as a same-document reference using the provided registry.
+   * Looks for the element whose id is \ref decodedFragment.
+   *
    * Only handles fragment-only references (`#id`). For external references, use \ref isExternal()
    * and load the external document separately.
    *

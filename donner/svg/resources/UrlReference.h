@@ -27,7 +27,7 @@ namespace donner::svg {
  * sandbox root of \ref SandboxedFileResourceLoader).
  *
  * @param base URL of the resource containing the reference, or empty for the document.
- * @param reference The reference to resolve.
+ * @param reference The reference to resolve. Surrounding white space is dropped.
  * @return The resolved URL, or `std::nullopt` when \p reference is relative and \p base is a
  *   non-hierarchical URL such as a `data:` URL.
  */

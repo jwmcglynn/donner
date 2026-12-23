@@ -470,8 +470,8 @@ private:
     const Entity target = resolveSameDocumentHref(element, href);
     if (target != entt::null) {
       pending_.push_back({element, kind, property, target});
-    } else if (href.size() > 1) {
-      index_.missingIds_.emplace(href.substr(1));
+    } else {
+      recordMissingId(svg::Reference(RcString(href)));
     }
   }
 
@@ -556,10 +556,11 @@ private:
 
   /// Remember the id named by an unresolved same-document \p reference.
   void recordMissingId(const svg::Reference& reference) {
-    const std::string_view id = reference.fragment();
-    if (!reference.isExternal() && !id.empty()) {
-      index_.missingIds_.emplace(id);
+    const RcString id = reference.decodedFragment();
+    if (reference.isExternal() || id.empty()) {
+      return;
     }
+    index_.missingIds_.emplace(id.str());
   }
 
   void resolveReferences() {

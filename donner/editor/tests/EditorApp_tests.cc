@@ -3391,6 +3391,25 @@ TEST(EditorAppRenameTest, RenameRepointsHrefReference) {
   EXPECT_EQ(AttrOf(app, "u", "href"), "#rect2");
 }
 
+TEST(EditorAppRenameTest, RenameRepointsPercentEncodedReferences) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="a b"/>
+      <linearGradient id="derived" href=" #a%20b "/>
+      <rect id="r" fill="url(#a%20b)" stroke="url(' #a%20b ')" width="10" height="10"/>
+      <rect id="other" fill="url(#a%2520b)" width="10" height="10"/></svg>)svg"));
+  const auto gradient = app.document().document().querySelector("linearGradient");
+  ASSERT_TRUE(gradient.has_value());
+  app.setSelection(*gradient);
+  EXPECT_TRUE(app.renameSelectedElement("g2"));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(AttrOf(app, "derived", "href"), " #g2 ");
+  EXPECT_EQ(AttrOf(app, "r", "fill"), "url(#g2)");
+  EXPECT_EQ(AttrOf(app, "r", "stroke"), "url('#g2')");
+  EXPECT_EQ(AttrOf(app, "other", "fill"), "url(#a%2520b)");
+}
+
 TEST(EditorAppRenameTest, RenameRepointsXlinkHrefAndKeepsItsPrefix) {
   constexpr std::string_view kXlinkDoc =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"

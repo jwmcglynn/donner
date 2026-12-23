@@ -64,4 +64,23 @@ TEST(UrlDecode, PlusSignRemainsUnchanged) {
               ElementsAre('H', 'e', 'l', 'l', 'o', '+', 'W', 'o', 'r', 'l', 'd'));
 }
 
+TEST(StripUrlWhitespace, RemovesControlsAndSpacesAtTheEnds) {
+  EXPECT_EQ(StripUrlWhitespace("#a"), "#a");
+  EXPECT_EQ(StripUrlWhitespace(" \t\r\n\f\x01#a \x1F"), "#a");
+  EXPECT_EQ(StripUrlWhitespace("# a b"), "# a b");
+  EXPECT_EQ(StripUrlWhitespace(""), "");
+  EXPECT_EQ(StripUrlWhitespace(" \n "), "");
+}
+
+TEST(StripUrlWhitespace, RemovesTabsAndNewlinesInside) {
+  EXPECT_EQ(StripUrlWhitespace(" fi\tle\r\n.svg#a b "), "file.svg#a b");
+  EXPECT_EQ(StripUrlWhitespace("da\nta:,a"), "data:,a");
+}
+
+TEST(StripUrlWhitespace, KeepsNulAndDataPayload) {
+  const RcString withNul(std::string_view(" a\0 ", 4));
+  EXPECT_EQ(StripUrlWhitespace(withNul), RcString(std::string_view("a\0", 2)));
+  EXPECT_EQ(StripUrlWhitespace(" data:,a\n\tb "), "data:,a\n\tb");
+}
+
 }  // namespace donner

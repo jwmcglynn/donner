@@ -853,8 +853,8 @@ bool ReferencesChangedId(const Reference& reference,
   if (reference.isExternal()) {
     return false;
   }
-  const std::string_view fragment = reference.fragment();
-  return !fragment.empty() && changedIds.contains(RcString(fragment));
+  const RcString id = reference.decodedFragment();
+  return !id.empty() && changedIds.contains(id);
 }
 
 bool OptionalReferencesChangedId(const std::optional<Reference>& reference,

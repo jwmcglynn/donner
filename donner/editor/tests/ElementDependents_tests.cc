@@ -50,6 +50,17 @@ TEST(ElementDependentsTest, UseTargetsCountEachReferencingElement) {
       << "both same-document uses count; a reference into another file does not";
 }
 
+TEST(ElementDependentsTest, PercentEncodedReferencesCount) {
+  constexpr std::string_view kSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <linearGradient id="a b"/>
+      <rect fill="url(#a%20b)" width="10" height="10"/>
+      <use href="#a%20b"/>
+      <use href="#a%2520b"/>
+    </svg>)svg";
+  EXPECT_EQ(DependentsOf(kSvg, {"linearGradient"}), Complete(2u));
+}
+
 TEST(ElementDependentsTest, PaintAttributesAndStyleAttributeCount) {
   constexpr std::string_view kSvg = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg">

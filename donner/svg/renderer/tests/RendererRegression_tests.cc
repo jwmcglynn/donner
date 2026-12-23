@@ -33,6 +33,7 @@
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -11611,6 +11612,255 @@ TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
   const Bytes withUse = measure("#group");
   EXPECT_THAT(textOnly.after, testing::Gt(textOnly.before));
   EXPECT_THAT(withUse.after, testing::Eq(textOnly.after));
+}
+
+/// A way to reference an element by URL.
+struct UrlReferenceHost {
+  const char* name;
+  /// 64x64 document in which `$` stands for the URL and `@` for the id of the referenced element.
+  std::string_view svg;
+};
+
+constexpr UrlReferenceHost kUrlReferenceHosts[] = {
+    {"use_href", R"svg(<defs><rect id="@" width="30" height="30" fill="blue"/></defs>
+                       <use href="$"/>)svg"},
+    {"use_xlink_href", R"svg(<defs><rect id="@" width="30" height="30" fill="blue"/></defs>
+                             <use xlink:href="$"/>)svg"},
+    {"fill", R"svg(<linearGradient id="@"><stop stop-color="blue"/></linearGradient>
+                   <rect width="30" height="30" fill="url('$')"/>)svg"},
+    {"fill_style", R"svg(<linearGradient id="@"><stop stop-color="blue"/></linearGradient>
+                         <rect width="30" height="30" style="fill: url('$') red"/>)svg"},
+    {"stroke", R"svg(<linearGradient id="@" gradientUnits="userSpaceOnUse">
+                       <stop stop-color="blue"/></linearGradient>
+                     <path d="M0 20H60" stroke-width="10" stroke="url('$')"/>)svg"},
+    {"marker", R"svg(<marker id="@" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20">
+                       <rect width="20" height="20" fill="blue"/></marker>
+                     <path d="M10 10H40" marker-end="url('$')"/>)svg"},
+    {"clip_path", R"svg(<clipPath id="@"><rect width="10" height="10"/></clipPath>
+                        <rect width="30" height="30" fill="blue" clip-path="url('$')"/>)svg"},
+    {"mask", R"svg(<mask id="@"><rect width="10" height="10" fill="white"/></mask>
+                   <rect width="30" height="30" fill="blue" mask="url('$')"/>)svg"},
+    {"filter", R"svg(<filter id="@"><feFlood flood-color="green"/></filter>
+                     <rect width="30" height="30" fill="blue" filter="url('$')"/>)svg"},
+    {"gradient_template",
+     R"svg(<linearGradient id="@"><stop stop-color="blue"/></linearGradient>
+           <linearGradient id="derived" href="$"/>
+           <rect width="30" height="30" fill="url(#derived)"/>)svg"},
+    {"pattern_template",
+     R"svg(<pattern id="@" patternUnits="userSpaceOnUse" width="20" height="20">
+             <rect width="10" height="20" fill="blue"/></pattern>
+           <pattern id="derived" xlink:href="$"/>
+           <rect width="30" height="30" fill="url(#derived)"/>)svg"},
+    {"filter_image", R"svg(<defs><rect id="@" width="20" height="20" fill="blue"/></defs>
+                           <filter id="f" filterUnits="userSpaceOnUse" width="40" height="40">
+                             <feImage href="$"/></filter>
+                           <rect width="30" height="30" fill="red" filter="url(#f)"/>)svg"},
+    {"animation_target", R"svg(<rect id="@" width="20" height="20" fill="blue"/>
+                               <set href="$" attributeName="x" to="30"/>)svg"},
+    {"motion_path", R"svg(<defs><path id="@" d="M30 30H40"/></defs>
+                          <rect width="20" height="20" fill="blue">
+                            <animateMotion dur="1s"><mpath href="$"/></animateMotion></rect>)svg"},
+};
+
+/// The document of \p host with \p id and \p url as attribute text.
+std::string WithUrlReference(const UrlReferenceHost& host, std::string_view id,
+                             std::string_view url) {
+  std::string body(host.svg);
+  body.replace(body.find('@'), 1, id);
+  body.replace(body.find('$'), 1, url);
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+                    width="64" height="64">)svg" +
+         body + "</svg>";
+}
+
+RendererBitmap RenderAtTimeZero(std::string_view svg, RendererBackend backend) {
+  SVGDocument document = ParseSvg(svg);
+  document.setTime(0.0);
+  return RenderDocumentWithBackend(document, backend);
+}
+
+// The URL standard removes white space around a URL. The fragment names the element whose id is the
+// percent-decoded fragment, and not one whose id is the undecoded text.
+TEST_F(RendererRegressionTests, UrlReferencesIgnoreSurroundingSpaceAndDecodeTheFragment) {
+  struct UrlCase {
+    const char* name;
+    std::string id;
+    std::string url;
+    bool resolves;
+  };
+  const UrlCase kCases[] = {
+      {"spaces", "t", "  #t ", true},
+      {"tabs", "t", "&#9;#t&#9;", true},
+      {"encoded_space", "a b", "#a%20b", true},
+      {"spaces_and_encoded_space", "a b", " #a%20b ", true},
+      {"encoded_utf8", "\xC3\xA9", "#%C3%a9", true},
+      {"id_with_encoded_percent", "a%20b", "#a%2520b", true},
+      {"id_equal_to_the_undecoded_fragment", "a%20b", "#a%20b", false},
+      {"invalid_percent_in_id", "t%2", "#t%2", true},
+      {"space_after_hash", "t", "# t", false},
+      {"decoded_twice", "a b", "#a%2520b", false},
+      {"invalid_percent", "t", "#t%zz", false},
+      {"encoded_nul", "t", "#t%00", false},
+      {"invalid_utf8", "t", "#t%FF", false},
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const UrlReferenceHost& host : kUrlReferenceHosts) {
+      const RendererBitmap resolved = RenderAtTimeZero(WithUrlReference(host, "t", "#t"), backend);
+      const RendererBitmap unresolved =
+          RenderAtTimeZero(WithUrlReference(host, "t", "#missing"), backend);
+      ExpectBitmapsDiffer(resolved, unresolved, host.name);
+      for (const UrlCase& testCase : kCases) {
+        const std::string label = std::string(host.name) + "_" + testCase.name;
+        SCOPED_TRACE(label);
+        editor::tests::CompareBitmapToBitmap(
+            RenderAtTimeZero(WithUrlReference(host, testCase.id, testCase.url), backend),
+            testCase.resolves ? resolved : unresolved, label,
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, UrlReferencePrefersTheIdThatEqualsTheDecodedFragment) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const RendererBitmap actual = RenderAtTimeZero(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                <defs><rect id="a%20b" width="30" height="30" fill="red"/>
+                      <rect id="a b" width="30" height="30" fill="green"/></defs>
+                <use href="#a%20b"/></svg>)svg",
+        backend);
+    editor::tests::CompareBitmapToBitmap(
+        actual,
+        RenderAtTimeZero(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                                 <rect width="30" height="30" fill="green"/></svg>)svg",
+                         backend),
+        "decoded_fragment", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, UrlReferenceWithEncodedFragmentFollowsIdChanges) {
+  constexpr std::string_view kUrl = " #a%20b ";
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const UrlReferenceHost& host : kUrlReferenceHosts) {
+      SCOPED_TRACE(host.name);
+      const RendererBitmap resolved = RenderAtTimeZero(WithUrlReference(host, "t", "#t"), backend);
+      const RendererBitmap unresolved =
+          RenderAtTimeZero(WithUrlReference(host, "t", "#missing"), backend);
+
+      SVGDocument document = ParseSvg(WithUrlReference(host, "other", kUrl));
+      document.setTime(0.0);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), unresolved,
+                                           std::string(host.name) + "_before_id_change",
+                                           editor::tests::PixelmatchIdentityParams());
+      SVGElement target = document.querySelector("#other").value();
+      target.setId("a b");
+      document.setTime(0.0);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), resolved,
+                                           std::string(host.name) + "_after_id_change",
+                                           editor::tests::PixelmatchIdentityParams());
+      target.setId("other");
+      document.setTime(0.0);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), unresolved,
+                                           std::string(host.name) + "_after_id_change_back",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, UrlReferencesKeepTheirAuthoredText) {
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <linearGradient id="a b"><stop stop-color="blue"/></linearGradient>
+              <rect id="shape" width="30" height="30" fill="url(' #a%20b ')"/>
+              <use id="copy" href=" #shape "/></svg>)svg";
+  SVGDocument document = ParseSvg(kSource);
+  std::ignore = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(document.querySelector("#shape")->getAttribute("fill"),
+              testing::Optional(RcString("url(' #a%20b ')")));
+  EXPECT_THAT(document.querySelector("#copy")->getAttribute("href"),
+              testing::Optional(RcString(" #shape ")));
+  EXPECT_EQ(document.querySelector("#copy")->cast<SVGUseElement>().href(), RcString(" #shape "));
+}
+
+/// Serves `inner.svg` and records every requested URL.
+class RecordingSvgResourceLoader final : public ResourceLoaderInterface {
+public:
+  RecordingSvgResourceLoader(std::string_view svg, std::vector<std::string>& requests)
+      : loader_(svg), requests_(requests) {}
+
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    requests_.emplace_back(url);
+    return loader_.fetchExternalResource(url);
+  }
+
+private:
+  SingleSvgResourceLoader loader_;
+  std::vector<std::string>& requests_;
+};
+
+// The loader, the resource policy and the renderer all use the URL without surrounding white space.
+TEST_F(RendererRegressionTests, ExternalUrlsAreLoadedWithoutSurroundingWhiteSpace) {
+  constexpr std::string_view kInner =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30">
+              <rect id="a b" width="30" height="30" fill="blue"/></svg>)svg";
+  const auto render = [&](std::string_view body, ProcessingMode mode,
+                          std::vector<std::string>& requests) {
+    SVGDocument::Settings settings;
+    settings.processingMode = mode;
+    settings.resourceLoader = std::make_unique<RecordingSvgResourceLoader>(kInner, requests);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+            std::string(body) + "</svg>",
+        warnings, parser::SVGParser::Options(), std::move(settings));
+    EXPECT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  std::vector<std::string> unused;
+  const RendererBitmap expected = render(R"svg(<rect width="30" height="30" fill="blue"/>)svg",
+                                         ProcessingMode::DynamicInteractive, unused);
+  const RendererBitmap blank = render("", ProcessingMode::DynamicInteractive, unused);
+
+  struct ExternalCase {
+    const char* name;
+    std::string_view body;
+  };
+  constexpr ExternalCase kExternal[] = {
+      {"use", R"svg(<use href=" inner.svg#a%20b "/>)svg"},
+      {"use_newline_inside", R"svg(<use href="inner&#10;.svg#a%20b"/>)svg"},
+      {"image", R"svg(<image width="30" height="30" href="&#9;inner.svg &#10;"/>)svg"},
+      {"filter_image", R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="30"
+                                     height="30" color-interpolation-filters="sRGB">
+                               <feImage href=" inner.svg "/></filter>
+                             <rect width="30" height="30" fill="red" filter="url(#f)"/>)svg"},
+  };
+  for (const ExternalCase& testCase : kExternal) {
+    SCOPED_TRACE(testCase.name);
+    std::vector<std::string> requests;
+    editor::tests::CompareBitmapToBitmap(
+        render(testCase.body, ProcessingMode::DynamicInteractive, requests), expected,
+        std::string("external_url_") + testCase.name, editor::tests::PixelmatchIdentityParams());
+    EXPECT_THAT(requests, testing::ElementsAre("inner.svg"));
+
+    for (const ProcessingMode mode :
+         {ProcessingMode::SecureStatic, ProcessingMode::SecureAnimated}) {
+      std::vector<std::string> secureRequests;
+      editor::tests::CompareBitmapToBitmap(render(testCase.body, mode, secureRequests), blank,
+                                           std::string("external_url_secure_") + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+      EXPECT_THAT(secureRequests, testing::IsEmpty());
+    }
+  }
+
+  std::vector<std::string> requests;
+  const std::string dataImage =
+      R"svg(<image width="30" height="30" href=" )svg" + EncodePercentSvgDataUrl(kInner) + " \"/>";
+  editor::tests::CompareBitmapToBitmap(render(dataImage, ProcessingMode::SecureStatic, requests),
+                                       expected, "data_url_with_surrounding_space",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(requests, testing::IsEmpty());
 }
 
 }  // namespace

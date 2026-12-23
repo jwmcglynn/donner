@@ -23,6 +23,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/graph/RecursionGuard.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
@@ -491,9 +492,9 @@ void AppendImageNode(Registry& registry, Entity current, FilterGraph& graph,
   } else if (const auto* svgLoaded = registry.try_get<LoadedSVGImageComponent>(current);
              svgLoaded && svgLoaded->subDocument) {
     primitive.svgSubDocument = svgLoaded->subDocument;
-  } else if (const std::string_view hrefView(component.href);
-             !hrefView.empty() && hrefView[0] == '#') {
-    primitive.fragmentId = RcString(hrefView.substr(1));
+  } else if (const RcString url = Reference(component.href).url();
+             std::string_view(url).starts_with('#')) {
+    primitive.fragmentId = url.substr(1);
     primitive.isFragmentReference = true;
   }
   FilterNode node;

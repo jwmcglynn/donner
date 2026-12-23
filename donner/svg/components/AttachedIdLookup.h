@@ -1,6 +1,8 @@
 #pragma once
 /// @file
 
+#include <string_view>
+
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 
@@ -27,5 +29,27 @@ Entity FindAttachedEntityById(Registry& registry, const RcString& id);
  * @return The attached entity with \p id, or `entt::null` when none exists.
  */
 Entity FindFirstAttachedEntityById(Registry& registry, const RcString& id);
+
+/**
+ * Percent-decodes a URL fragment into the ID it names. This is the only place that decodes a
+ * fragment.
+ *
+ * @param fragment Fragment without its leading `#`.
+ * @return The decoded ID, or an empty string if it is not valid, NUL-free UTF-8.
+ */
+RcString DecodeFragmentId(std::string_view fragment);
+
+/**
+ * Finds the attached element that a URL fragment names, which is the one whose ID is the
+ * percent-decoded fragment. SVG 2 does not say if an ID that equals the undecoded fragment also
+ * matches. It does not here, as in Chrome.
+ *
+ * @see https://www.w3.org/TR/SVG2/linking.html#processingURL
+ *
+ * @param registry Document registry.
+ * @param fragment Fragment without its leading `#`.
+ * @return The attached entity, or `entt::null` when the fragment names none.
+ */
+Entity FindAttachedEntityByFragment(Registry& registry, const RcString& fragment);
 
 }  // namespace donner::svg::components

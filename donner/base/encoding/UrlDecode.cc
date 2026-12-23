@@ -1,5 +1,8 @@
 #include "donner/base/encoding/UrlDecode.h"
 
+#include <algorithm>
+#include <string>
+
 namespace donner {
 
 namespace {
@@ -52,6 +55,28 @@ std::vector<uint8_t> UrlDecode(std::string_view urlEncodedString) {
   }
 
   return decodedData;
+}
+
+RcString StripUrlWhitespace(const RcString& url) {
+  const auto isKept = [](char c) { return c == '\0' || static_cast<unsigned char>(c) > 0x20; };
+  const std::string_view authored(url);
+  const auto first = std::find_if(authored.begin(), authored.end(), isKept);
+  const auto last = std::find_if(authored.rbegin(), authored.rend(), isKept).base();
+  if (first == authored.end()) {
+    return RcString();
+  }
+
+  const RcString trimmed =
+      url.substr(static_cast<size_t>(first - authored.begin()), static_cast<size_t>(last - first));
+  constexpr std::string_view kTabOrNewline = "\t\n\r";
+  const std::string_view view(trimmed);
+  if (view.starts_with("data:") || view.find_first_of(kTabOrNewline) == std::string_view::npos) {
+    return trimmed;
+  }
+
+  std::string result(view);
+  std::erase_if(result, [&](char c) { return kTabOrNewline.find(c) != std::string_view::npos; });
+  return RcString(result);
 }
 
 }  // namespace donner

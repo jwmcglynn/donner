@@ -41,6 +41,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/core/Stroke.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -779,6 +780,13 @@ struct RenameReferenceBudget {
   }
 };
 
+/// Whether the URL \p url names \p id in the same document.
+bool UrlNamesId(std::string_view url, std::string_view id) {
+  const svg::Reference reference{RcString(url)};
+  const RcString decoded = reference.decodedFragment();
+  return !reference.isExternal() && !decoded.empty() && decoded == id;
+}
+
 /// Rewrites `#oldId` in an `href` value while preserving surrounding ASCII whitespace.
 std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_view oldId,
                                             std::string_view newId,
@@ -789,7 +797,7 @@ std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_
   }
   const std::size_t end = value.find_last_not_of(" \t\n\r\f") + 1u;
   const std::string_view trimmed = value.substr(start, end - start);
-  if (trimmed.size() != oldId.size() + 1u || trimmed.front() != '#' || trimmed.substr(1) != oldId) {
+  if (!UrlNamesId(trimmed, oldId)) {
     return std::nullopt;
   }
   const std::size_t outBytes = start + 1u + newId.size() + (value.size() - end);
@@ -971,7 +979,6 @@ public:
   CssIdReferenceRewriter(std::string_view text, std::string_view oldId, std::string_view newId,
                          CssTextKind kind, RenameReferenceBudget* budget = nullptr)
       : text_(text),
-        oldUrl_("#" + std::string(oldId)),
         oldId_(oldId),
         newId_(newId),
         kind_(kind),
@@ -1190,7 +1197,7 @@ private:
       recordReplacement(pendingSelectorReplacements_, start + 1u, end,
                         css::SerializeIdentifier(newId_));
     }
-    if (token.is<css::Token::Url>() && token.get<css::Token::Url>().value == oldUrl_) {
+    if (token.is<css::Token::Url>() && UrlNamesId(token.get<css::Token::Url>().value, oldId_)) {
       recordReplacement(pendingValueReplacements_, urlValueRange_.first, urlValueRange_.second,
                         css::SerializeUrlTokenValue("#" + std::string(newId_)));
     } else if (token.is<css::Token::Function>() &&
@@ -1203,7 +1210,7 @@ private:
   bool continuesUrlFunction(const css::Token& token, std::size_t start, std::size_t end) {
     const UrlFunctionState state = std::exchange(urlFunction_, UrlFunctionState::None);
     if (state == UrlFunctionState::ExpectString && token.is<css::Token::String>()) {
-      if (token.get<css::Token::String>().value == oldUrl_) {
+      if (UrlNamesId(token.get<css::Token::String>().value, oldId_)) {
         urlString_ = std::make_pair(start, end);
         urlFunction_ = UrlFunctionState::ExpectClose;
       }
@@ -1289,7 +1296,6 @@ private:
   enum class AttrTarget : std::uint8_t { None, Id, Href };
 
   std::string_view text_;
-  std::string oldUrl_;
   std::string_view oldId_;
   std::string_view newId_;
   CssTextKind kind_;

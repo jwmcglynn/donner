@@ -21,6 +21,11 @@ TEST(UrlReference, EmptyBaseKeepsReferenceRelativeToTheDocument) {
   EXPECT_EQ(Resolve("", "https://example.test/a/./b/../c.css"), "https://example.test/a/c.css");
 }
 
+TEST(UrlReference, SurroundingWhiteSpaceIsDropped) {
+  EXPECT_EQ(Resolve("styles/main.css", " theme.css\n"), "styles/theme.css");
+  EXPECT_EQ(Resolve("styles/main.css", " data:text/css,a "), "data:text/css,a");
+}
+
 TEST(UrlReference, RelativePathMergesWithRelativeBaseDirectory) {
   EXPECT_EQ(Resolve("styles/main.css", "theme.css"), "styles/theme.css");
   EXPECT_EQ(Resolve("styles/main.css", "./nested/theme.css"), "styles/nested/theme.css");
