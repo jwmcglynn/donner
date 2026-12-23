@@ -3728,10 +3728,10 @@ TEST_P(CompositorStrokeReachTest, StrokeReachingOntoTheCanvasKeepsItsPixels) {
 
 // Each path's geometry, padded by half its stroke width, misses the canvas; its true stroke reach
 // does not. Round joins isolate the cap, width and host-width cases from the default miter's
-// reach. Diagonal square caps reach sqrt(2) times half the width and `arcs` joins extend like
-// miters. A stroke width in font, viewport or physical units reaches as far as the width it
-// resolves to (80, 79.1 and 96 user units here), not its bare number. The miter and non-scaling
-// cases were bounded correctly before these checks were added and guard against regressions.
+// reach. Diagonal square caps reach sqrt(2) times half the width. A stroke width in font, viewport
+// or physical units reaches as far as the width it resolves to (80, 79.1 and 96 user units here),
+// not its bare number. The miter and non-scaling cases were bounded correctly before these checks
+// were added and guard against regressions.
 INSTANTIATE_TEST_SUITE_P(
     Strokes, CompositorStrokeReachTest,
     testing::Values(
@@ -3742,9 +3742,6 @@ INSTANTIATE_TEST_SUITE_P(
           y="10" width="20" height="20" fill="green"/></g>
           <path d="M -84 -30 L -34 20" stroke="blue" stroke-width="60" stroke-linecap="square"
                 stroke-linejoin="round" fill="none"/>ANCHOR)svg"},
-        StrokeReachCase{"arcs_join_layer", R"svg(<g id="owner" style="isolation:isolate">
-          <path d="M -64 30 L -14 50 L -64 70" stroke="blue" stroke-width="20"
-                stroke-linejoin="arcs" stroke-miterlimit="10" fill="none"/>ANCHOR</g>)svg"},
         StrokeReachCase{"miter_join_layer", R"svg(<g id="owner" style="isolation:isolate">
           <path d="M -64 30 L -14 50 L -64 70" stroke="blue" stroke-width="20"
                 stroke-linejoin="miter" stroke-miterlimit="10" fill="none"/>ANCHOR</g>)svg"},

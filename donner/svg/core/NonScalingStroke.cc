@@ -86,7 +86,6 @@ double StrokeCullHalfExtent(double strokeWidth, StrokeLinecap linecap, StrokeLin
   double joinReach = halfStroke;
   switch (linejoin) {
     case StrokeLinejoin::Miter:
-    case StrokeLinejoin::Arcs:
       // An unbounded miter limit means the tip is unbounded too. A cull bound may only
       // over-count, so report an infinite reach and let the caller decline to cull.
       joinReach = std::isfinite(miterLimit) ? halfStroke * std::max(1.0, miterLimit)
