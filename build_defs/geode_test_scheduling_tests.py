@@ -39,6 +39,12 @@ DIRECT_GPU_TAGS = {
 # must run no GPU-opening test. The browser GPU comparison runs browser tests only: it compares
 # their results at 1 and at 4 concurrent tests.
 PARALLEL_LOCAL_TEST_JOBS_TARGETS = {"//tools/ci:browser_gpu_comparison"}
+# The nightly sanitizer lanes run GPU-opening and CPU-only tests in one command on a small runner.
+SANITIZER_LANE_CONFIGS = ("asan-lane", "asan-lane-no-leaks", "ubsan-lane")
+SANITIZER_WORKFLOW = ".github/workflows/sanitizers.yml"
+# In a replay of the UBSan lane's test phase on four CPUs, 64 slots finished as early as 256 and
+# 16% earlier than 4: by then the GPU tests, one at a time, set the length.
+MIN_SANITIZER_LANE_JOBS = 64
 
 
 def _logical_lines(text):
@@ -131,6 +137,24 @@ def _macos_config_problems(path, text, configs=(MACOS_CI_CONFIG,)):
     return problems
 
 
+def sanitizer_lane_job_problems(bazelrc, workflows):
+    """Ways GPU tests that wait for the local GPU could hold back a sanitizer lane's CPU tests."""
+    problems = []
+    for config in SANITIZER_LANE_CONFIGS:
+        jobs = re.findall(r"(?m)^test:%s\s+--jobs=(\S+)\s*$" % re.escape(config), bazelrc)
+        if len(jobs) != 1 or not jobs[0].isdigit() or int(jobs[0]) < MIN_SANITIZER_LANE_JOBS:
+            problems.append("%s must set --jobs once, to at least %d, found %r" % (
+                config, MIN_SANITIZER_LANE_JOBS, jobs))
+        users = sorted(path for path, text in workflows.items() if re.search(
+            r"--config=%s(?![\w.+-])" % re.escape(config), text))
+        if users != [SANITIZER_WORKFLOW]:
+            problems.append("%s must be passed by %s only, found %r" % (
+                config, SANITIZER_WORKFLOW, users))
+    if re.search(r"--(?:jobs|local_test_jobs)\b", workflows.get(SANITIZER_WORKFLOW, "")):
+        problems.append("%s overrides the job count of its lane configs" % SANITIZER_WORKFLOW)
+    return problems
+
+
 def local_gpu_problems(bazelrc, workflows):
     """Ways a command could run more GPU-opening tests at once than its machine allows."""
     problems = _rc_problems(bazelrc)
@@ -218,6 +242,36 @@ class GeodeTestSchedulingTest(unittest.TestCase):
         self.assertIn(".github/workflows/main.yml", self.workflows)
         self.assertIn("--local_test_jobs=1", self.workflows[".github/workflows/main.yml"])
         self.assertEqual([], local_gpu_problems(self.bazelrc, self.workflows))
+
+    def test_waiting_gpu_tests_leave_job_slots_in_the_sanitizer_lanes(self):
+        """A test waiting for the `local_gpu` unit keeps its --jobs slot.
+
+        With one slot per CPU, waiting GPU tests take every slot and CPU-only tests cannot
+        start. The high count is for the hosted sanitizer jobs only, which have no remote
+        executor, so no other workflow may pass these configs.
+        """
+        self.assertEqual([], sanitizer_lane_job_problems(self.bazelrc, self.workflows))
+        line = "test:ubsan-lane --jobs=%d\n" % MIN_SANITIZER_LANE_JOBS
+        workflow = self.workflows[SANITIZER_WORKFLOW]
+        cases = {
+            "the count is removed": (self.bazelrc.replace(line, ""), {}, "must set --jobs once"),
+            "the count is the CPU count": (
+                self.bazelrc.replace(line, "test:ubsan-lane --jobs=4\n"), {},
+                "must set --jobs once"),
+            "a later line lowers the count": (
+                self.bazelrc + "test:ubsan-lane --jobs=4\n", {}, "must set --jobs once"),
+            "another workflow passes the config": (self.bazelrc, {
+                ".github/workflows/main.yml": "bazelisk test --config=ubsan-lane //...\n"},
+                "must be passed by"),
+            "the workflow overrides the count": (self.bazelrc, {
+                SANITIZER_WORKFLOW: workflow + "bazelisk test --jobs=4 //...\n"},
+                "overrides the job count"),
+        }
+        for name, (bazelrc, workflows, expected) in cases.items():
+            with self.subTest(case=name):
+                problems = sanitizer_lane_job_problems(bazelrc, {**self.workflows, **workflows})
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(expected, problems[0])
 
     def test_macos_ci_config_policy_reads_lane_configs(self):
         # A lane config that composes the macOS CI config carries its GPU units too.
