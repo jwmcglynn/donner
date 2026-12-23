@@ -4382,34 +4382,49 @@ private:
   bool failed_ = false;
 };
 
-std::optional<Box2d> ComputeInstanceClipPathBounds(
+/// Bound an instance's `clip-path`, charging its flattened records to \p remainingClipPaths before
+/// expanding them. The result is unknown when they do not fit, and has no bounds when the clip
+/// hides everything.
+ScannedRangeBounds ComputeInstanceClipPathBounds(
     Registry& registry, const components::RenderingInstanceComponent& instance,
-    const Transform2d& surfaceFromEntity) {
+    const Transform2d& surfaceFromEntity, std::size_t& remainingClipPaths,
+    RendererDriver::SecurityStats* securityStats) {
   const auto* computed =
       instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
   if (computed == nullptr || computed->empty()) {
-    return std::nullopt;
+    return {};
   }
+  const std::size_t clipPathCount = computed->flattenedCount();
+  if (clipPathCount > remainingClipPaths) {
+    return {.bounds = std::nullopt, .unknown = true};
+  }
+  remainingClipPaths -= clipPathCount;
   Transform2d clipUnitsFromShape;
   if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
     const std::optional<Box2d> objectBounds =
         RenderingObjectBoundingBox(registry, instance.styleHandle(registry));
     if (!objectBounds.has_value() || objectBounds->isEmpty()) {
-      return std::nullopt;
+      return {};
     }
     clipUnitsFromShape =
         Transform2d::Scale(objectBounds->size()) * Transform2d::Translate(objectBounds->topLeft);
   }
   const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
       computed->flattenedClipPaths();
-  return ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
-      .evaluate();
+  if (securityStats != nullptr) {
+    securityStats->clipBoundsPathsExpanded += flattenedClipPaths.size();
+  }
+  return {
+      .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
+                    .evaluate(),
+      .unknown = false};
 }
 
 class ScaleInvariantBoundsScanner {
 public:
-  ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities)
-      : registry_(registry), entities_(entities) {
+  ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities,
+                              RendererDriver::SecurityStats* securityStats)
+      : registry_(registry), entities_(entities), securityStats_(securityStats) {
     indexByEntity_.reserve(entities.size());
     for (std::size_t i = 0; i < entities.size(); ++i) {
       indexByEntity_.emplace(entities[i], i);
@@ -4529,8 +4544,12 @@ private:
           subtreeBounds, TransformPositiveBox(surfaceFromEntity, *instance.clipRect));
     }
     if (instance.hasClipPath()) {
-      subtreeBounds = IntersectRangeBoxes(
-          subtreeBounds, ComputeInstanceClipPathBounds(registry_, instance, surfaceFromEntity));
+      const ScannedRangeBounds clipBounds = ComputeInstanceClipPathBounds(
+          registry_, instance, surfaceFromEntity, remainingClipPaths_, securityStats_);
+      if (clipBounds.unknown) {
+        return {.bounds = std::nullopt, .unknown = true};
+      }
+      subtreeBounds = IntersectRangeBoxes(subtreeBounds, clipBounds.bounds);
     }
     if (instance.mask.has_value() && instance.mask->valid()) {
       const ScannedRangeBounds maskBounds = evaluateMaskBounds(instance, surfaceFromEntity, depth);
@@ -4645,7 +4664,10 @@ private:
 
   Registry& registry_;
   std::span<const Entity> entities_;
+  RendererDriver::SecurityStats* securityStats_;
   std::unordered_map<Entity, std::size_t> indexByEntity_;
+  /// Shared by the whole scan: drawing the range is refused past the same total.
+  std::size_t remainingClipPaths_ = RendererDriver::kMaximumClipGeometryPaths;
 };
 
 }  // namespace
@@ -4711,14 +4733,13 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
   return bounds;
 }
 
-std::optional<Box2d> RendererDriver::ComputeScaleInvariantRangeBounds(Registry& registry,
-                                                                      Entity firstEntity,
-                                                                      Entity lastEntity,
-                                                                      bool& outUnknown) {
+std::optional<Box2d> RendererDriver::ComputeScaleInvariantRangeBounds(
+    Registry& registry, Entity firstEntity, Entity lastEntity, bool& outUnknown,
+    SecurityStats* securityStats) {
   outUnknown = false;
   const std::vector<Entity> entities = CollectMainEntities(registry);
   const ScannedRangeBounds scanned =
-      ScaleInvariantBoundsScanner(registry, entities).scan(firstEntity, lastEntity);
+      ScaleInvariantBoundsScanner(registry, entities, securityStats).scan(firstEntity, lastEntity);
   outUnknown = scanned.unknown;
   return scanned.bounds;
 }

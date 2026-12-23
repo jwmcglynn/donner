@@ -77,6 +77,8 @@ public:
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
     bool clipGeometryCopyRejected = false;
+    /// Clip records expanded while measuring scale-invariant range bounds.
+    std::size_t clipBoundsPathsExpanded = 0;
     std::size_t filterPreparationAttempts = 0;
     std::size_t preparedFilterGraphs = 0;
     std::size_t preparedFilterNodes = 0;
@@ -411,19 +413,20 @@ public:
    * Subtree bounds are intersected with enclosing viewport clip rectangles, `clip-path` geometry,
    * and `<mask>` regions and content bounds. The result is unknown, and no bounds are returned,
    * when the range or a referenced mask holds text, an image, marker geometry, external `<use>`
-   * content, a filtered element, or a painted stroke whose width does not scale with its geometry.
+   * content, a filtered element, or a painted stroke whose width does not scale with its geometry,
+   * or when its `clip-path` geometry expands to more than \ref kMaximumClipGeometryPaths records.
    * Bounds are exact unions of path boxes and stroke reach: nothing is padded.
    *
    * @param registry Registry containing the prepared render tree.
    * @param firstEntity First entity in the traversal range.
    * @param lastEntity Last entity in the traversal range.
    * @param outUnknown Set when some content in the range could not be bounded.
+   * @param securityStats Optional diagnostics destination for the clip records expanded.
    * @return The bounds, or no value when the range draws nothing or is unknown.
    */
-  [[nodiscard]] static std::optional<Box2d> ComputeScaleInvariantRangeBounds(Registry& registry,
-                                                                             Entity firstEntity,
-                                                                             Entity lastEntity,
-                                                                             bool& outUnknown);
+  [[nodiscard]] static std::optional<Box2d> ComputeScaleInvariantRangeBounds(
+      Registry& registry, Entity firstEntity, Entity lastEntity, bool& outUnknown,
+      SecurityStats* securityStats = nullptr);
 
   /// Compute conservative range bounds with explicit clipping and mask policy; no value requires
   /// full-canvas fallback.
