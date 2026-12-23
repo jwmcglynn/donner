@@ -1637,6 +1637,8 @@ TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequire
     SCOPED_TRACE(keyword);
     EXPECT_THAT(hitsAt(keyword, stroke), testing::IsTrue());
     EXPECT_THAT(hitsAt(keyword, outside), testing::IsFalse());
+    EXPECT_THAT(hitsAt(keyword, Vector2d(50, 50)),
+                Eq(keyword == std::string_view("visible") || keyword == std::string_view("all")));
   }
   for (const std::string_view keyword : {"auto", "visiblePainted", "painted"}) {
     SCOPED_TRACE(keyword);
