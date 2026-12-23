@@ -550,6 +550,15 @@ bool NeedsSyntheticOblique(const FontManager& manager, const StbFontComponent& c
          (manager.isImmutableCatalogFont(font) || manager.isGenericSansProviderFont(font));
 }
 
+/// Whether the face's own `slnt` or `ital` axis applies the requested style.
+bool HasRequestedStyleAxis(const FontManager& manager, FontHandle font,
+                           const FontVariationSettings& variations) {
+  constexpr uint32_t kSlantTag = 0x736c6e74u;
+  constexpr uint32_t kItalicTag = 0x6974616cu;
+  const FontVariationSettings applied = AppliedFontVariations(manager, font, variations);
+  return applied.value(kSlantTag).has_value() || applied.value(kItalicTag).has_value();
+}
+
 }  // namespace
 
 TextBackendSimple::TextBackendSimple(FontManager& fontManager, Registry& registry)
@@ -755,7 +764,8 @@ Path TextBackendSimple::glyphOutlineWithVariations(FontHandle font, int glyphInd
   }
   Path outline = *varied;
   const auto* cached = registry_.try_get<StbFontComponent>(font.entity());
-  if (allowSyntheticOblique && cached && NeedsSyntheticOblique(fontManager_, *cached, font)) {
+  if (allowSyntheticOblique && cached && NeedsSyntheticOblique(fontManager_, *cached, font) &&
+      !HasRequestedStyleAxis(fontManager_, font, variations)) {
     outline = SyntheticOblique(outline);
   }
   return outline;

@@ -1306,7 +1306,10 @@ donner_cc_test(
 donner_cc_test(
     name = "font_synthesis_style_tests",
     srcs = ["FontSynthesisStyle_tests.cc"],
-    data = ["//third_party/resvg-test-suite:fonts"],
+    data = [
+        "//third_party/resvg-test-suite:fonts",
+        "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
+    ],
     variants = ["text_full"],
     deps = [
         "//donner/base:base_test_utils",
