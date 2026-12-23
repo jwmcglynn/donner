@@ -36,6 +36,7 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
@@ -43,6 +44,7 @@
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/geode/GeodeNearestSampling.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
@@ -11009,7 +11011,8 @@ TEST_F(RendererRegressionTests, NestedSvgUseAndSymbolIgnoreCssSizingDuringRender
                                        editor::tests::PixelmatchIdentityParams());
 }
 
-// Measuring a `use` in `defs` expands it, which must not change what later frames draw.
+// Measuring a `use` in `defs` expands it for the query, which must not change what later frames
+// draw.
 TEST_F(RendererRegressionTests, MeasuringUseInsideDefsDoesNotAffectRendering) {
   constexpr std::string_view kSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
@@ -11034,9 +11037,9 @@ TEST_F(RendererRegressionTests, MeasuringUseInsideDefsDoesNotAffectRendering) {
                                          editor::tests::PixelmatchIdentityParams());
   };
 
-  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 16, 16));
+  EXPECT_THAT(measure(), BoxEq(Vector2d(12, 8), Vector2d(28, 24)));
   expectSameFrame("measured_defs_use_first_frame");
-  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 16, 16));
+  EXPECT_THAT(measure(), BoxEq(Vector2d(12, 8), Vector2d(28, 24)));
   expectSameFrame("measured_defs_use_clean_frame");
   for (SVGDocument* document : {&measured, &untouched}) {
     document->querySelector("#visible")->setAttribute("fill", "#16a34a");
@@ -11044,7 +11047,44 @@ TEST_F(RendererRegressionTests, MeasuringUseInsideDefsDoesNotAffectRendering) {
     document->querySelector("#r")->setAttribute("width", "24");
   }
   expectSameFrame("measured_defs_use_edited_frame");
-  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 24, 16));
+  EXPECT_THAT(measure(), BoxEq(Vector2d(12, 8), Vector2d(36, 24)));
+}
+
+// An `feImage` fragment is expanded while drawing, after any number of box queries.
+TEST_F(RendererRegressionTests, FeImageFragmentDrawsAfterManyUseMeasurements) {
+  // Together the uses expand to more elements than the limit allows one frame.
+  constexpr std::size_t kUses = 20;
+  constexpr std::size_t kTargetRects =
+      components::ShadowTreeResourceBudget::kMaximumGeneratedEntities / kUses + 1;
+  std::string source = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+      <rect id="piece" width="16" height="16" fill="#dc2626" />
+      <filter id="f" filterUnits="userSpaceOnUse" width="64" height="64">
+        <feImage href="#piece" /></filter><g id="target">)svg";
+  for (std::size_t i = 0; i < kTargetRects; ++i) {
+    source += R"svg(<rect width="16" height="16" />)svg";
+  }
+  source += "</g>";
+  for (std::size_t i = 0; i < kUses; ++i) {
+    source += "<use id=\"u" + std::to_string(i) + "\" href=\"#target\" />";
+  }
+  source += R"svg(</defs><rect id="filtered" width="64" height="64" filter="url(#f)" /></svg>)svg";
+  SVGDocument measured = ParseSvg(source);
+  SVGDocument untouched = ParseSvg(source);
+  for (SVGDocument* document : {&measured, &untouched}) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(*document, /*verbose=*/false, warnings);
+  }
+  for (std::size_t i = 0; i < kUses; ++i) {
+    EXPECT_THAT(
+        measured.querySelector("#u" + std::to_string(i))->cast<SVGGraphicsElement>().getBBox(),
+        BoxEq(Vector2d(0, 0), Vector2d(16, 16)));
+  }
+  const RendererBitmap actual = RenderDocumentWithBackend(measured, ActiveRendererBackend());
+  const RendererBitmap expected = RenderDocumentWithBackend(untouched, ActiveRendererBackend());
+  ExpectVisibleBitmap(expected, "fe_image_after_measurements_expected");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "fe_image_after_measurements",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

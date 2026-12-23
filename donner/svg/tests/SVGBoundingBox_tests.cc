@@ -13,7 +13,10 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/RendererUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -590,6 +593,112 @@ TEST(SVGBoundingBoxTests, UseInsideDefsFollowsEdits) {
   Graphics(document, "#p").remove();
   // An unresolved reference keeps the position.
   EXPECT_THAT(use.getBBox(), IsBox(0, 0, 0, 0));
+}
+
+// Paint servers, masks and markers on a `use` in `defs`, its own or inherited, do not replace its
+// content.
+TEST(SVGBoundingBoxTests, UseInsideDefsWithOffscreenResources) {
+  constexpr std::string_view kAttributes[] = {
+      R"svg(fill="url(#pattern)")svg", R"svg(stroke="url(#pattern)")svg",
+      R"svg(mask="url(#mask)")svg", R"svg(marker-start="url(#marker)")svg"};
+  for (const std::string_view attribute : kAttributes) {
+    for (const bool inherited : {false, true}) {
+      SCOPED_TRACE(std::string(attribute) + (inherited ? " on the group" : " on the use"));
+      const std::string groupAttribute(inherited ? attribute : "");
+      const std::string useAttribute(inherited ? "" : attribute);
+      SVGDocument document = ParseDocument(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+            <pattern id="pattern" width="4" height="4" patternUnits="userSpaceOnUse">
+              <rect width="2" height="2" /></pattern>
+            <mask id="mask"><rect width="9" height="9" fill="white" /></mask>
+            <marker id="marker"><rect width="2" height="2" /></marker>
+            <path id="p" d="M 10 10 h 20 v 20 h -20 z" /><g )svg" +
+          groupAttribute + R"svg(><use id="u" href="#p" stroke-width="4" )svg" + useAttribute +
+          "/></g></defs></svg>");
+      EXPECT_THAT(Graphics(document, "#u").getBBox(), IsBox(10, 10, 20, 20));
+      EXPECT_THAT(Graphics(document, "#u").getBBox(), IsBox(10, 10, 20, 20));
+    }
+  }
+}
+
+// A query leaves the document as it was, so other queries do not depend on it.
+TEST(SVGBoundingBoxTests, UseInsideDefsQueryLeavesNoInstance) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <use id="u" href="#r" fill="url(#pattern)" />
+        <pattern id="pattern" width="4" height="4"><rect width="2" height="2" /></pattern>
+      </defs>
+      <use href="#r" />
+    </svg>
+  )svg");
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  SVGUseElement use = document.querySelector("#u")->cast<SVGUseElement>();
+  const auto copies = [&document] {
+    return document.registry().view<components::ShadowEntityComponent>().size();
+  };
+  const std::size_t copiesBefore = copies();
+  EXPECT_THAT(use.worldBounds(), testing::Eq(std::nullopt));
+  EXPECT_THAT(use.instanceReference(), testing::Eq(std::nullopt));
+
+  EXPECT_THAT(use.getBBox(), IsBox(10, 10, 20, 20));
+
+  EXPECT_THAT(use.worldBounds(), testing::Eq(std::nullopt));
+  EXPECT_THAT(use.instanceReference(), testing::Eq(std::nullopt));
+  EXPECT_THAT(copies(), testing::Eq(copiesBefore));
+}
+
+/// Groups `g0` to `g<depth>`, each with two uses of the one before: `g<n>` expands to over 2^n
+/// elements.
+std::string DoublingGroups(int depth) {
+  std::string groups = R"svg(<g id="g0"><rect width="10" height="10" /></g>)svg";
+  for (int i = 1; i <= depth; ++i) {
+    const std::string use = "<use href=\"#g" + std::to_string(i - 1) + "\" />";
+    groups += "<g id=\"g" + std::to_string(i) + "\">" + use + use + "</g>";
+  }
+  return groups;
+}
+
+// The expansion limit applies to each query on its own, whatever the frame or other queries used.
+TEST(SVGBoundingBoxTests, UseInsideDefsLimitsApplyPerQuery) {
+  constexpr std::size_t kUses = 3;
+  std::string uses;
+  for (std::size_t i = 0; i < kUses; ++i) {
+    uses += "<use id=\"u" + std::to_string(i) + "\" href=\"#target\" x=\"" + std::to_string(i) +
+            "\" stroke=\"black\" stroke-width=\"4\" />";
+  }
+  for (const bool frameExceedsLimit : {false, true}) {
+    SCOPED_TRACE(frameExceedsLimit);
+    SVGDocument document = ParseDocument(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs>" + DoublingGroups(15) +
+        "<use id=\"overLimit\" href=\"#g15\" /><rect id=\"target\" width=\"10\" height=\"10\" />" +
+        uses + "</defs>" + (frameExceedsLimit ? "<use href=\"#g15\" />" : "") + "</svg>");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+    EXPECT_THAT(Graphics(document, "#overLimit").getBBox(), IsBox(0, 0, 0, 0));
+    for (std::size_t i = 0; i < kUses; ++i) {
+      SVGGraphicsElement use = Graphics(document, "#u" + std::to_string(i));
+      ASSERT_THAT(use.getBBox(StrokeOnly()), IsBox(static_cast<double>(i) - 2, -2, 14, 14)) << i;
+    }
+  }
+}
+
+// A percentage in the content resolves as it does in a rendered instance.
+TEST(SVGBoundingBoxTests, UseInsideDefsResolvesPercentagesLikeRenderedUse) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <defs>
+        <rect id="r" width="50%" height="50%" />
+        <use id="defsUse" href="#r" width="20" height="10" />
+      </defs>
+      <use id="liveUse" href="#r" width="20" height="10" />
+    </svg>
+  )svg");
+  EXPECT_THAT(Graphics(document, "#liveUse").getBBox(), IsBox(0, 0, 100, 50));
+  EXPECT_THAT(Graphics(document, "#defsUse").getBBox(), IsBox(0, 0, 100, 50));
 }
 
 // `clip-path` on a `use` or a nested `svg` is in the coordinates their content is placed in.

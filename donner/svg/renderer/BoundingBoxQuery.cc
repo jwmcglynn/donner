@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -16,11 +19,14 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/GeometryPreparationResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
@@ -115,6 +121,101 @@ struct ClipRegion {
   OptionalBox bounds;
 };
 
+/// Replaces a resource budget in the registry context, and puts the previous one back at the end of
+/// the scope.
+template <typename Budget>
+class ScopedBudget {
+public:
+  ScopedBudget(Registry& registry, Budget budget) : registry_(registry) {
+    if (auto* existing = registry_.ctx().find<Budget>()) {
+      previous_.emplace(std::move(*existing));
+      registry_.ctx().erase<Budget>();
+    }
+    registry_.ctx().emplace<Budget>(std::move(budget));
+  }
+
+  ~ScopedBudget() {
+    registry_.ctx().erase<Budget>();
+    if (previous_) {
+      registry_.ctx().emplace<Budget>(std::move(*previous_));
+    }
+  }
+
+  ScopedBudget(const ScopedBudget&) = delete;
+  ScopedBudget& operator=(const ScopedBudget&) = delete;
+
+private:
+  Registry& registry_;
+  std::optional<Budget> previous_;
+};
+
+/**
+ * The `use` instances one query creates. They are removed when the query ends, and they draw on
+ * budgets of their own: a query is bounded like one frame, does not depend on earlier frames or
+ * queries, and leaves nothing charged to the next frame.
+ */
+struct UseExpansions {
+  explicit UseExpansions(Registry& registry)
+      : registry(registry),
+        shadowBudget(registry, ShadowTreeResourceBudget()),
+        styleBudget(registry, StyleResourceBudget(StyleLimits(registry), Family(registry))),
+        geometryBudget(registry, GeometryPreparationResourceBudget(Family(registry),
+                                                                   GeometryLimits(registry))) {
+    if (const auto* animation = registry.ctx().find<AnimationResourceBudget>()) {
+      AnimationResourceBudget budget = *animation;
+      budget.resetContextualWork();
+      animationBudget.emplace(registry, std::move(budget));
+    }
+  }
+
+  ~UseExpansions() {
+    for (auto& [use, instance] : instances) {
+      ShadowTreeSystem().teardown(registry, instance);
+    }
+  }
+
+  UseExpansions(const UseExpansions&) = delete;
+  UseExpansions& operator=(const UseExpansions&) = delete;
+
+  static std::shared_ptr<DocumentResourceFamilyBudget> Family(const Registry& registry) {
+    const auto* family = registry.ctx().find<DocumentResourceFamilyContext>();
+    return family ? family->budget : nullptr;
+  }
+
+  /// The bytes of \p kind the document family can still admit, at most \p limit. Staying below the
+  /// family's limit keeps a refused query from latching the refusal for the whole document.
+  static std::size_t Available(const Registry& registry, DocumentResourceFamilyBudget::Kind kind,
+                               std::size_t limit) {
+    const std::shared_ptr<DocumentResourceFamilyBudget> family = Family(registry);
+    return family ? std::min(limit, family->availableBytes(kind)) : limit;
+  }
+
+  static StyleResourceBudget::Limits StyleLimits(const Registry& registry) {
+    const auto* budget = registry.ctx().find<StyleResourceBudget>();
+    StyleResourceBudget::Limits limits = budget ? budget->limits() : StyleResourceBudget::Limits();
+    limits.complexPropertyBytes = Available(
+        registry, DocumentResourceFamilyBudget::Kind::ComputedStyle, limits.complexPropertyBytes);
+    return limits;
+  }
+
+  static GeometryPreparationResourceBudget::Limits GeometryLimits(const Registry& registry) {
+    const auto* budget = registry.ctx().find<GeometryPreparationResourceBudget>();
+    GeometryPreparationResourceBudget::Limits limits =
+        budget ? budget->limits() : GeometryPreparationResourceBudget::Limits();
+    limits.maximumBytes =
+        Available(registry, DocumentResourceFamilyBudget::Kind::Geometry, limits.maximumBytes);
+    return limits;
+  }
+
+  Registry& registry;
+  ScopedBudget<ShadowTreeResourceBudget> shadowBudget;
+  ScopedBudget<StyleResourceBudget> styleBudget;
+  ScopedBudget<GeometryPreparationResourceBudget> geometryBudget;
+  std::optional<ScopedBudget<AnimationResourceBudget>> animationBudget;
+  /// Instances by `use`; one without a main branch was refused.
+  std::map<Entity, ComputedShadowTreeComponent> instances;
+};
+
 /**
  * One evaluation of the SVG 2 bounding box algorithm. Each element is measured with the transform
  * from its content coordinates (the space its children are placed in) to the target space, built
@@ -124,13 +225,13 @@ struct ClipRegion {
  */
 class BoundingBoxQuery {
 public:
-  /// Nesting limit for markers and clip paths, matching the renderer's
-  /// offscreen reference depth limit, so deep reference chains fail closed.
+  /// Nesting limit for markers and clip paths, matching the renderer's offscreen reference depth
+  /// limit, so deep reference chains fail closed.
   static constexpr std::size_t kMaximumReferenceDepth = 64;
-  /// Elements measured inside nested references (a marker or clip path inside
-  /// another) before the query gives up. This bounds the fan-out of marker content that itself
-  /// carries markers, which grows exponentially with depth, while leaving any number of markers on
-  /// ordinary shapes unbounded.
+  /// Elements measured inside nested references (a marker or clip path inside another) before the
+  /// query gives up. This bounds the fan-out of marker content that itself carries markers, which
+  /// grows exponentially with depth, while leaving any number of markers on ordinary shapes
+  /// unbounded.
   static constexpr std::size_t kMaximumNestedReferenceWork = 1 << 14;
 
   explicit BoundingBoxQuery(Registry& registry) : registry_(registry) {
@@ -368,7 +469,7 @@ private:
     if (!resolved || !resolved->handle.all_of<TreeComponent>()) {
       return position;
     }
-    if (use.any_of<ShadowEntityComponent, ComputedShadowTreeComponent>()) {
+    if (!IsDormantDefinitionUse(registry_, use.entity(), *shadowTree)) {
       return std::nullopt;
     }
     const ElementType targetType = TypeOf(resolved->handle);
@@ -381,11 +482,18 @@ private:
 
   /**
    * Expand a `use` that the render tree leaves unexpanded because it is not presented, such as one
-   * inside `defs`, so that its content inherits from it. The instance is like the one a presented
-   * `use` has: later queries reuse it and the next render tree rebuild removes it.
+   * inside `defs`, so that its content inherits from it. The instance exists only for this query.
+   * A `use` that exceeds the renderer's expansion limits stays without content.
    */
   void instantiateUse(EntityHandle use, Entity target, const RcString& href) {
-    auto& shadowTree = use.emplace<ComputedShadowTreeComponent>();
+    if (!expansions_) {
+      expansions_.emplace(registry_);
+    }
+    const auto [it, inserted] = expansions_->instances.try_emplace(use.entity());
+    if (!inserted) {
+      return;
+    }
+    ComputedShadowTreeComponent& shadowTree = it->second;
     ShadowTreeSystem().populateInstance(use, shadowTree, ShadowBranchType::Main, target, href,
                                         warningSink_);
     if (!shadowTree.mainBranch) {
@@ -415,8 +523,8 @@ private:
     }
   }
 
-  /// Enter a marker or clip path; false when it is already being measured (a
-  /// reference cycle) or the nesting limit is reached.
+  /// Enter a marker or clip path; false when it is already being measured (a reference cycle) or
+  /// the nesting limit is reached.
   bool beginReference(Entity entity) {
     if (activeResources_.size() >= kMaximumReferenceDepth || activeResources_.contains(entity)) {
       return false;
@@ -963,10 +1071,12 @@ private:
   std::vector<RcString> userLanguages_ = {RcString("en")};
   std::vector<RcString> supportedExtensions_;
   Entity rootEntity_ = entt::null;
-  /// Markers and clip paths being measured, so that a reference cycle ends the
-  /// recursion and the nesting depth is bounded.
+  /// Markers and clip paths being measured, so that a reference cycle ends the recursion and the
+  /// nesting depth is bounded.
   std::set<Entity> activeResources_;
   std::size_t nestedReferenceWork_ = 0;
+  /// Created by the first `use` this query expands.
+  std::optional<UseExpansions> expansions_;
 };
 
 }  // namespace
