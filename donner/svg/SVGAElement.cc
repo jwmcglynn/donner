@@ -33,4 +33,17 @@ std::optional<RcString> SVGAElement::href() const {
   return std::nullopt;
 }
 
+void SVGAElement::setTarget(const std::optional<RcStringOrRef>& value) {
+  if (value) {
+    (void)setAttributeFromXMLMutation("target", *value);
+  } else {
+    removeAttributeFromXMLMutation("target");
+  }
+}
+
+std::optional<RcString> SVGAElement::target() const {
+  std::optional<RcString> value = getAttribute("target");
+  return value && !value->empty() ? value : std::nullopt;
+}
+
 }  // namespace donner::svg

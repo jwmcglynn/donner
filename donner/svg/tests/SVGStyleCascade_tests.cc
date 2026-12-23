@@ -2091,4 +2091,161 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceChargesEncodedInlineOwnerOnlyOnce
   EXPECT_EQ(query(extra, all) - query("", all), 2 * extra.size());
 }
 
+/// Matches an element whose computed fill is the opaque color \p rgba.
+MATCHER_P(FillIs, rgba, "has the fill " + testing::PrintToString(rgba)) {
+  return testing::ExplainMatchResult(Optional(PaintServer::Solid(Color(rgba))),
+                                     arg.getComputedStyle().fill.get(), result_listener);
+}
+
+constexpr RGBA kBlue(0, 0, 255, 255);
+constexpr RGBA kLime(0, 255, 0, 255);
+
+TEST(SVGStyleCascadeTests, DisabledStylesheetLeavesTheCascadeAndReturns) {
+  auto doc = instantiateSubtree(R"(
+    <style id="low">rect { fill: red; } g { fill: lime; }</style>
+    <style id="high">rect { fill: blue; }</style>
+    <rect id="r" width="10" height="10" />
+    <g><circle id="inherits" r="4" /></g>
+  )");
+  const SVGElement rect = doc.querySelector("#r").value();
+  const SVGElement circle = doc.querySelector("#inherits").value();
+  SVGStyleElement low = doc.querySelector("#low")->cast<SVGStyleElement>();
+  SVGStyleElement high = doc.querySelector("#high")->cast<SVGStyleElement>();
+  ASSERT_THAT(rect, FillIs(kBlue));
+  ASSERT_THAT(circle, FillIs(kLime));
+
+  high.setDisabled(true);
+  EXPECT_THAT(rect, FillIs(kRed));
+  low.setDisabled(true);
+  EXPECT_THAT(rect, FillIs(RGBA(0, 0, 0, 255)));
+  EXPECT_THAT(circle, FillIs(RGBA(0, 0, 0, 255)));
+
+  // The order of the sheets is kept, whichever order they are enabled in.
+  high.setDisabled(false);
+  low.setDisabled(false);
+  EXPECT_THAT(rect, FillIs(kBlue));
+  EXPECT_THAT(circle, FillIs(kLime));
+}
+
+TEST(SVGStyleCascadeTests, DisabledStylesheetDoesNotOrderLayers) {
+  auto doc = instantiateSubtree(R"(
+    <style id="order">@layer strong, weak;</style>
+    <style>
+      @layer weak { rect { fill: red; } }
+      @layer strong { rect { fill: blue; } }
+    </style>
+    <rect id="r" width="10" height="10" />
+  )");
+  const SVGElement rect = doc.querySelector("#r").value();
+  SVGStyleElement order = doc.querySelector("#order")->cast<SVGStyleElement>();
+  ASSERT_THAT(rect, FillIs(kRed));
+
+  order.setDisabled(true);
+  EXPECT_THAT(rect, FillIs(kBlue));
+  order.setDisabled(false);
+  EXPECT_THAT(rect, FillIs(kRed));
+}
+
+TEST(SVGStyleCascadeTests, InactiveStylesheetHasNoMatchedRules) {
+  auto doc = instantiateSubtree(R"(
+    <style id="s">rect { fill: red; }</style>
+    <rect id="r" width="10" height="10" />
+  )");
+  const SVGElement rect = doc.querySelector("#r").value();
+  const auto authorRules = [&rect] {
+    auto rules = CollectMatchedStyleRules(rect);
+    std::erase_if(rules, [](const auto& rule) { return rule.isUserAgentStylesheet; });
+    return rules;
+  };
+  ASSERT_THAT(authorRules(), testing::SizeIs(1));
+
+  SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
+  style.setDisabled(true);
+  EXPECT_THAT(authorRules(), testing::IsEmpty());
+
+  // The rule still exists, so an editor can show the one at a source position.
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, doc.source().find("red")),
+              testing::Ne(std::nullopt));
+
+  // The same applies to a stylesheet whose media do not match.
+  style.setDisabled(false);
+  style.setMedia("print");
+  EXPECT_THAT(authorRules(), testing::IsEmpty());
+  EXPECT_THAT(FindStyleRuleAtSourceOffset(doc, doc.source().find("red")),
+              testing::Ne(std::nullopt));
+}
+
+TEST(SVGStyleCascadeTests, NewContentsEnableAStylesheet) {
+  auto doc = instantiateSubtree(R"(
+    <style id="s">rect { fill: red; }</style>
+    <rect id="r" width="10" height="10" />
+  )");
+  const SVGElement rect = doc.querySelector("#r").value();
+  SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
+  style.setDisabled(true);
+  ASSERT_THAT(rect, FillIs(RGBA(0, 0, 0, 255)));
+
+  style.setContents("rect { fill: blue; }");
+  EXPECT_FALSE(style.disabled());
+  EXPECT_THAT(rect, FillIs(kBlue));
+
+  style.setDisabled(true);
+  style.setContents("");
+  EXPECT_FALSE(style.disabled());
+}
+
+/// A source edit inside one rule restyles only what that rule can match. It also enables the sheet,
+/// so the rules it did not touch apply again too.
+TEST(SVGStyleCascadeTests, SourceEditOfADisabledStylesheetBringsBackEveryRule) {
+  auto doc = instantiateSubtree(R"(
+    <style id="s">.a { fill: red; } .b { fill: blue; }</style>
+    <rect id="a" class="a" width="10" height="10" />
+    <rect id="b" class="b" width="10" height="10" />
+  )");
+  const SVGElement a = doc.querySelector("#a").value();
+  const SVGElement b = doc.querySelector("#b").value();
+  SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
+  style.setDisabled(true);
+  // Only a document that has been rendered restyles edits narrowly.
+  Renderer renderer;
+  renderer.draw(doc);
+  ASSERT_THAT(a, FillIs(RGBA(0, 0, 0, 255)));
+  ASSERT_THAT(b, FillIs(RGBA(0, 0, 0, 255)));
+
+  const std::size_t start = doc.source().find("red");
+  ASSERT_NE(start, std::string_view::npos);
+  const auto edited = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + 3)},
+      .replacement = "lime",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_TRUE(edited.applied);
+
+  EXPECT_FALSE(style.disabled());
+  EXPECT_THAT(a, FillIs(kLime));
+  EXPECT_THAT(b, FillIs(kBlue));
+}
+
+TEST(SVGStyleCascadeTests, SourceEditElsewhereKeepsAStylesheetDisabled) {
+  auto doc = instantiateSubtree(R"(
+    <g id="g"><style id="s">rect { fill: red; }</style></g>
+    <rect id="r" width="10" height="10" />
+  )");
+  const SVGElement rect = doc.querySelector("#r").value();
+  const SVGStyleElement style = doc.querySelector("#s")->cast<SVGStyleElement>();
+  doc.querySelector("#s")->cast<SVGStyleElement>().setDisabled(true);
+
+  // A namespace declaration reads the contents of the elements in its scope again.
+  const std::size_t offset = doc.source().find(" id=\"g\"");
+  ASSERT_NE(offset, std::string_view::npos);
+  const auto edited = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(offset), FileOffset::Offset(offset)},
+      .replacement = " xmlns:x=\"http://example.test/x\"",
+      .sourceVersion = doc.sourceVersion(),
+  });
+  ASSERT_TRUE(edited.applied);
+  EXPECT_TRUE(style.disabled());
+  EXPECT_THAT(rect, FillIs(RGBA(0, 0, 0, 255)));
+}
+
 }  // namespace donner::svg

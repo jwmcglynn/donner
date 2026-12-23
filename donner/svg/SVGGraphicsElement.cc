@@ -2,11 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -70,6 +74,17 @@ std::optional<Transform2d> ClipUnitsTransform(
     return std::nullopt;
   }
   return Transform2d::Scale(bounds.size()) * Transform2d::Translate(bounds.topLeft);
+}
+
+std::string JoinStrings(std::span<const RcString> values, std::string_view separator) {
+  std::string result;
+  for (const RcString& value : values) {
+    if (!result.empty()) {
+      result += separator;
+    }
+    result += std::string_view(value);
+  }
+  return result;
 }
 
 struct SimpleClipSource {
@@ -184,6 +199,32 @@ Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
                                                      .markers = options.markers,
                                                      .clipped = options.clipped,
                                                  });
+}
+
+std::optional<std::vector<RcString>> SVGGraphicsElement::requiredExtensions() const {
+  const std::optional<RcString> value = getAttribute("requiredExtensions");
+  return value ? std::make_optional(components::SplitRequiredExtensions(*value)) : std::nullopt;
+}
+
+void SVGGraphicsElement::setRequiredExtensions(const std::optional<std::vector<RcString>>& value) {
+  if (value) {
+    (void)setAttributeFromXMLMutation("requiredExtensions", JoinStrings(*value, " "));
+  } else {
+    removeAttributeFromXMLMutation("requiredExtensions");
+  }
+}
+
+std::optional<std::vector<RcString>> SVGGraphicsElement::systemLanguage() const {
+  const std::optional<RcString> value = getAttribute("systemLanguage");
+  return value ? std::make_optional(components::SplitSystemLanguage(*value)) : std::nullopt;
+}
+
+void SVGGraphicsElement::setSystemLanguage(const std::optional<std::vector<RcString>>& value) {
+  if (value) {
+    (void)setAttributeFromXMLMutation("systemLanguage", JoinStrings(*value, ", "));
+  } else {
+    removeAttributeFromXMLMutation("systemLanguage");
+  }
 }
 
 double SVGGraphicsElement::computedStrokeWidth() const {

@@ -26,6 +26,55 @@ ConditionalProcessingField FieldForConditionalProcessingAttribute(
   return nullptr;
 }
 
+/**
+ * Visit each whitespace-separated entry of a `requiredExtensions` value.
+ *
+ * @param requiredExtensions Raw attribute value.
+ * @param visit Called with each entry; returns false to stop.
+ * @return false if \p visit stopped the walk.
+ */
+template <typename Visitor>
+bool VisitRequiredExtensions(std::string_view requiredExtensions, const Visitor& visit) {
+  size_t position = 0;
+  while (position < requiredExtensions.size()) {
+    if (StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
+      ++position;
+      continue;
+    }
+    const size_t start = position;
+    while (position < requiredExtensions.size() &&
+           !StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
+      ++position;
+    }
+    if (!visit(requiredExtensions.substr(start, position - start))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Visit each non-empty comma-separated entry of a `systemLanguage` value, as above.
+template <typename Visitor>
+bool VisitSystemLanguages(std::string_view systemLanguage, const Visitor& visit) {
+  for (const std::string_view rawTag : StringUtils::Split(systemLanguage, ',')) {
+    const std::string_view tag = StringUtils::TrimWhitespace(rawTag);
+    if (!tag.empty() && !visit(tag)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Whether \p tag equals \p userLanguage, or \p userLanguage is a prefix of it followed by a
+/// subtag separator (e.g. tag "en-GB" matches user language "en"). Language tags are
+/// case-insensitive per BCP 47.
+bool LanguageTagMatches(std::string_view tag, std::string_view userLanguage) {
+  if (tag.size() > userLanguage.size() && tag[userLanguage.size()] == '-') {
+    tag = tag.substr(0, userLanguage.size());
+  }
+  return StringUtils::Equals<StringComparison::IgnoreCase>(tag, userLanguage);
+}
+
 }  // namespace
 
 bool IsConditionalProcessingAttribute(const xml::XMLQualifiedNameRef& name) {
@@ -61,28 +110,27 @@ bool HasConditionalProcessingAttributes(const ConditionalProcessingComponent& co
 }
 
 bool SystemLanguageMatches(std::string_view systemLanguage, std::string_view userLanguage) {
-  for (const std::string_view rawTag : StringUtils::Split(systemLanguage, ',')) {
-    const std::string_view tag = StringUtils::TrimWhitespace(rawTag);
-    if (tag.empty()) {
-      continue;
-    }
+  return !VisitSystemLanguages(systemLanguage, [userLanguage](std::string_view tag) {
+    return !LanguageTagMatches(tag, userLanguage);
+  });
+}
 
-    // A tag matches if it equals the user language, or if the user language is a prefix followed
-    // by a subtag separator (e.g. tag "en-GB" matches user language "en"). Language tags are
-    // case-insensitive per BCP 47.
-    if (tag.size() == userLanguage.size()) {
-      if (StringUtils::Equals<StringComparison::IgnoreCase>(tag, userLanguage)) {
-        return true;
-      }
-    } else if (tag.size() > userLanguage.size() && tag[userLanguage.size()] == '-') {
-      if (StringUtils::Equals<StringComparison::IgnoreCase>(tag.substr(0, userLanguage.size()),
-                                                            userLanguage)) {
-        return true;
-      }
-    }
-  }
+std::vector<RcString> SplitRequiredExtensions(std::string_view requiredExtensions) {
+  std::vector<RcString> result;
+  VisitRequiredExtensions(requiredExtensions, [&result](std::string_view extension) {
+    result.emplace_back(extension);
+    return true;
+  });
+  return result;
+}
 
-  return false;
+std::vector<RcString> SplitSystemLanguage(std::string_view systemLanguage) {
+  std::vector<RcString> result;
+  VisitSystemLanguages(systemLanguage, [&result](std::string_view tag) {
+    result.emplace_back(tag);
+    return true;
+  });
+  return result;
 }
 
 std::optional<size_t> SystemLanguageMatchRank(std::string_view systemLanguage,
@@ -115,26 +163,15 @@ bool RequiredExtensionsSupported(std::string_view requiredExtensions,
   // Per SVG 2 section 5.6.4, a present `requiredExtensions` attribute with an empty (or
   // whitespace-only) list evaluates to false.
   bool hasTokens = false;
-  size_t position = 0;
-  while (position < requiredExtensions.size()) {
-    if (StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
-      ++position;
-      continue;
-    }
-    hasTokens = true;
-    const size_t start = position;
-    while (position < requiredExtensions.size() &&
-           !StringUtils::IsAsciiWhitespace(requiredExtensions[position])) {
-      ++position;
-    }
-    const std::string_view token = requiredExtensions.substr(start, position - start);
-    if (!std::ranges::binary_search(
-            supportedExtensions, token, std::less<std::string_view>(),
-            [](const RcString& extension) { return std::string_view(extension); })) {
-      return false;
-    }
-  }
-  return hasTokens;
+  return VisitRequiredExtensions(
+             requiredExtensions,
+             [&](std::string_view extension) {
+               hasTokens = true;
+               return std::ranges::binary_search(
+                   supportedExtensions, extension, std::less<std::string_view>(),
+                   [](const RcString& supported) { return std::string_view(supported); });
+             }) &&
+         hasTokens;
 }
 
 bool NonLanguageConditionalProcessingPasses(const ConditionalProcessingComponent& conditional,

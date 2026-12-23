@@ -53,6 +53,12 @@ SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
   return SVGStyleElement(handle);
 }
 
+RcString SVGStyleElement::stylesheetType() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const auto* stylesheetComponent = handle_.try_get<components::StylesheetComponent>();
+  return stylesheetComponent != nullptr ? stylesheetComponent->type : RcString();
+}
+
 void SVGStyleElement::setType(const RcStringOrRef& type) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
@@ -73,6 +79,7 @@ void SVGStyleElement::setContents(std::string_view style) {
   if (style.empty()) {
     components::ResetSelectorTextContent(unsafeEntityHandle());
     stylesheetComponent.parseStylesheet(style);
+    stylesheetComponent.disabled = false;
     if (budget != nullptr) {
       (void)budget->reserve(handle_.entity(), 0,
                             components::ParsedPayloadResourceBudget::Category::Stylesheet);
@@ -148,6 +155,40 @@ bool SVGStyleElement::isCssType() const {
     // CSS.
     return true;
   }
+}
+
+RcString SVGStyleElement::media() const {
+  return getAttribute("media").value_or(RcString());
+}
+
+void SVGStyleElement::setMedia(const RcStringOrRef& value) {
+  (void)setAttributeFromXMLMutation("media", value);
+}
+
+RcString SVGStyleElement::title() const {
+  return getAttribute("title").value_or(RcString());
+}
+
+void SVGStyleElement::setTitle(const RcStringOrRef& value) {
+  (void)setAttributeFromXMLMutation("title", value);
+}
+
+bool SVGStyleElement::disabled() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const auto* stylesheetComponent = handle_.try_get<components::StylesheetComponent>();
+  return stylesheetComponent != nullptr && stylesheetComponent->isCssType() &&
+         stylesheetComponent->disabled;
+}
+
+void SVGStyleElement::setDisabled(bool disabled) {
+  DocumentWriteAccess disabledAccess = handle_.writeAccess();
+  if (!isCssType() || disabled == this->disabled()) {
+    return;
+  }
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  handle_.get_or_emplace<components::StylesheetComponent>(access).disabled = disabled;
+  components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }
 
 }  // namespace donner::svg

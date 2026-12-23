@@ -256,6 +256,16 @@ TEST(EvaluateConditionalProcessingTest, AllPresentAttributesMustEvaluateToTrue) 
   EXPECT_THAT(conditional, EvaluatesToTrue());
 }
 
+TEST(SplitConditionalProcessingTest, SplitsLikeTheEvaluation) {
+  EXPECT_THAT(SplitRequiredExtensions(""), testing::IsEmpty());
+  EXPECT_THAT(SplitRequiredExtensions(" \t\n"), testing::IsEmpty());
+  EXPECT_THAT(SplitRequiredExtensions("a,b  c\n"), testing::ElementsAre("a,b", "c"));
+
+  EXPECT_THAT(SplitSystemLanguage(""), testing::IsEmpty());
+  EXPECT_THAT(SplitSystemLanguage(" , ,"), testing::IsEmpty());
+  EXPECT_THAT(SplitSystemLanguage("en , de-AT,,fr"), testing::ElementsAre("en", "de-AT", "fr"));
+}
+
 }  // namespace
 
 }  // namespace donner::svg::components

@@ -368,7 +368,8 @@ before checking the ancestors of the authored `<use>`. The returned `hitElement`
 authored `<use>` in that case.
 
 The library returns the raw `href` so the embedding application can resolve it against the
-document's base URL and decide how to navigate. The same query serves click activation and
+document's base URL and decide how to navigate, and the `target` of the link, such as `_blank`, so it
+can decide where to open it. The same query serves click activation and
 hover affordances such as a pointer cursor or tooltip.
 
 ```cpp
@@ -385,7 +386,8 @@ if (auto link = controller.hitTestLink(cursorPosition)) {
 
 // On a click, to activate:
 if (auto link = controller.hitTestLink(clickPosition)) {
-  app.openUrl(link->href);  // the application resolves and navigates
+  // The application resolves the URL and navigates.
+  app.openUrl(link->href, /*newTab=*/link->target == "_blank");
 }
 ```
 

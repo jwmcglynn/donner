@@ -9,6 +9,7 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/Path.h"
+#include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/core/TransformFunction.h"
@@ -194,6 +195,49 @@ public:
    *   empty group or a shape whose geometry is invalid.
    */
   Box2d getBBox(const SVGBoundingBoxOptions& options = {}) const;
+
+  /**
+   * Get the extensions that this element requires, the `requiredExtensions` attribute split at
+   * whitespace, matching the SVG DOM `SVGTests` interface.
+   *
+   * The element is not rendered unless every extension is supported, see \ref
+   * SVGDocument::setSupportedExtensions. An attribute with no entries is not the same as a missing
+   * one: the element is then not rendered.
+   *
+   * @return The extension names, or \c std::nullopt if the attribute is not set.
+   */
+  [[nodiscard]] std::optional<std::vector<RcString>> requiredExtensions() const;
+
+  /**
+   * Set the extensions that this element requires. This writes the `requiredExtensions` attribute,
+   * and does not edit the document's source text.
+   *
+   * @param value Extension names, joined with spaces, so one that contains whitespace reads back as
+   *   several. Pass \c std::nullopt to remove the attribute.
+   */
+  void setRequiredExtensions(const std::optional<std::vector<RcString>>& value);
+
+  /**
+   * Get the languages that this element is meant for, the `systemLanguage` attribute split at
+   * commas, matching the SVG DOM `SVGTests` interface. Whitespace around an entry and empty
+   * entries are left out.
+   *
+   * The element is not rendered unless one of the languages matches a user language, see \ref
+   * SVGDocument::setUserLanguages. An attribute with no entries is not the same as a missing one:
+   * the element is then not rendered.
+   *
+   * @return The BCP 47 language tags, or \c std::nullopt if the attribute is not set.
+   */
+  [[nodiscard]] std::optional<std::vector<RcString>> systemLanguage() const;
+
+  /**
+   * Set the languages that this element is meant for. This writes the `systemLanguage` attribute,
+   * and does not edit the document's source text.
+   *
+   * @param value BCP 47 language tags, joined with commas, so one that contains a comma reads back
+   *   as several. Pass \c std::nullopt to remove the attribute.
+   */
+  void setSystemLanguage(const std::optional<std::vector<RcString>>& value);
 
   /// Return this element's computed `stroke-width` resolved to user units (including font-relative,
   /// percentage, viewport, physical, and `calc()` lengths), before any `non-scaling-stroke`

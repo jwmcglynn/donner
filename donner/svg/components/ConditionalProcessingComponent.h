@@ -81,6 +81,22 @@ bool RequiredExtensionsSupported(std::string_view requiredExtensions,
                                  std::span<const RcString> supportedExtensions);
 
 /**
+ * Split a `requiredExtensions` attribute value into its entries, separated by ASCII whitespace as
+ * for \ref RequiredExtensionsSupported.
+ *
+ * @param requiredExtensions Raw attribute value.
+ */
+std::vector<RcString> SplitRequiredExtensions(std::string_view requiredExtensions);
+
+/**
+ * Split a `systemLanguage` attribute value into its comma-separated entries, without the whitespace
+ * around them and without empty entries, which \ref SystemLanguageMatches ignores.
+ *
+ * @param systemLanguage Raw attribute value.
+ */
+std::vector<RcString> SplitSystemLanguage(std::string_view systemLanguage);
+
+/**
  * Return true if \p name is one of the SVG conditional-processing attributes.
  *
  * @param name Attribute name to inspect.

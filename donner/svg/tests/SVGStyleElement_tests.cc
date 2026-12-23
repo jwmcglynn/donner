@@ -213,5 +213,51 @@ TEST(SVGStyleElementTests, SetContentsRefusesStylesheetExceedingBudget) {
   EXPECT_THAT(component.stylesheet.rules(), testing::SizeIs(1));
 }
 
+TEST(SVGStyleElementTests, StylesheetTypeReadsTheAttribute) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  EXPECT_THAT(style.stylesheetType(), testing::Eq(""));
+
+  style.setAttribute("type", "Text/CSS");
+  EXPECT_THAT(style.stylesheetType(), testing::Eq("Text/CSS"));
+  EXPECT_TRUE(style.isCssType());
+
+  style.setType("text/plain");
+  EXPECT_THAT(style.stylesheetType(), testing::Eq("text/plain"));
+}
+
+TEST(SVGStyleElementTests, MediaAndTitleReflectTheAttributes) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  EXPECT_THAT(style.media(), testing::Eq(""));
+  EXPECT_THAT(style.title(), testing::Eq(""));
+
+  style.setMedia("print");
+  style.setTitle("Night");
+  EXPECT_THAT(style.media(), testing::Eq("print"));
+  EXPECT_THAT(style.title(), testing::Eq("Night"));
+  EXPECT_THAT(style.getAttribute("media"), testing::Optional(RcString("print")));
+  EXPECT_THAT(style.getAttribute("title"), testing::Optional(RcString("Night")));
+
+  style.setAttribute("media", "screen");
+  EXPECT_THAT(style.media(), testing::Eq("screen"));
+}
+
+TEST(SVGStyleElementTests, DisabledNeedsACssStylesheet) {
+  SVGDocument document;
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("rect { fill: red; }");
+  EXPECT_FALSE(style.disabled());
+
+  style.setDisabled(true);
+  EXPECT_TRUE(style.disabled());
+  style.setDisabled(false);
+  EXPECT_FALSE(style.disabled());
+
+  style.setType("text/plain");
+  style.setDisabled(true);
+  EXPECT_FALSE(style.disabled());
+}
+
 }  // namespace
 }  // namespace donner::svg

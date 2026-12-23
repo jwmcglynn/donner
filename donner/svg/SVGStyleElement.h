@@ -128,7 +128,7 @@ namespace donner::svg {
  * | --------: | :--------: | :----------- |
  * | `type`    | `text/css` | Type of the stylesheets contents, currently only `text/css` is supported. Use \ref SVGStyleElement::isCssType() to check. |
  * | `media`   | (empty)    | Media query list that must match for the style sheet to apply, evaluated against \ref SVGDocument::setMediaSettings and the canvas size. |
- * | `title`   | (empty)    | [unsupported] Specifies a title for the style sheet, which is used when selecting between alternate style sheets. |
+ * | `title`   | (empty)    | [not evaluated] Specifies a title for the style sheet, which is used when selecting between alternate style sheets. Read it with \ref SVGStyleElement::title(). |
  *
  * Note that `type` is defined to be a media type [[rfc2046](https://www.ietf.org/rfc/rfc2046.txt)].
  *
@@ -169,6 +169,12 @@ public:
   }
 
   /**
+   * Get the type of the stylesheet, the `type` attribute. An empty string, the default, means
+   * `text/css`; use \ref isCssType to test for that.
+   */
+  RcString stylesheetType() const;
+
+  /**
    * Set the type of the stylesheet, currently only `text/css` is supported.
    *
    * @param type Stylesheet type.
@@ -203,6 +209,58 @@ public:
 
   /// Return true if the stylesheet is of type `text/css`.
   bool isCssType() const;
+
+  /**
+   * Get the media query list of the stylesheet, the `media` attribute, or an empty string if it is
+   * not set. The stylesheet applies only while the list matches, see \ref
+   * SVGDocument::setMediaSettings.
+   */
+  RcString media() const;
+
+  /**
+   * Set the media query list of the stylesheet. This writes the `media` attribute, and does not
+   * edit the document's source text.
+   *
+   * @param value Media query list, such as `print`.
+   */
+  void setMedia(const RcStringOrRef& value);
+
+  /**
+   * Get the title of the stylesheet, the `title` attribute, or an empty string if it is not set.
+   * Donner does not support alternate stylesheets: the stylesheet applies whatever its title.
+   */
+  RcString title() const;
+
+  /**
+   * Set the title of the stylesheet. This writes the `title` attribute, and does not edit the
+   * document's source text.
+   *
+   * @param value Stylesheet title.
+   */
+  void setTitle(const RcStringOrRef& value);
+
+  /**
+   * Return true if the stylesheet was turned off with \ref setDisabled. Always false if the
+   * stylesheet is not of type `text/css` (see \ref isCssType).
+   */
+  bool disabled() const;
+
+  /**
+   * Turn the stylesheet off or on again. A disabled stylesheet takes no part in the cascade: its
+   * rules, `@font-face` rules, cascade layers and imports stop applying until it is enabled again.
+   *
+   * This is runtime state with no content attribute, so it is not saved with the document. It
+   * belongs to the current contents: replacing or editing the stylesheet text enables the
+   * stylesheet again, as HTML specifies for the `<style>` element. Unlike in HTML, it can be set
+   * while the element is outside the tree, and it stays as long as the document keeps the element.
+   * Moving a parent of a `<style>` that has text and no `id` replaces the `<style>` with a new
+   * element, so its stylesheet is enabled again.
+   *
+   * Ignored if the stylesheet is not of type `text/css`.
+   *
+   * @param disabled True to turn the stylesheet off.
+   */
+  void setDisabled(bool disabled);
 
   /// An element id that a selector names.
   struct SelectorId {

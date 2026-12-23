@@ -158,6 +158,26 @@ TEST(CssConditionalRulesTests, EditingTheMediaAttributeRestyles) {
   }
 }
 
+/// Each condition keeps the sheet out of the cascade while the other one changes.
+TEST(CssConditionalRulesTests, DisabledAndMediaBothKeepASheetFromApplying) {
+  SVGDocument document = Parse(
+      RectFile("<style>rect { fill: green }</style><style id='s'>rect { fill: red }</style>"));
+  auto style = document.querySelector("#s")->cast<SVGStyleElement>();
+  EXPECT_THAT(Fill(document), FillIs(kRed));
+
+  style.setMedia("screen");
+  style.setDisabled(true);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media matches";
+  style.setMedia("print");
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media does not match";
+  style.setDisabled(false);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "enabled, media does not match";
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  EXPECT_THAT(Fill(document), FillIs(kRed)) << "enabled, media matches";
+  style.setDisabled(true);
+  EXPECT_THAT(Fill(document), FillIs(kGreen)) << "disabled, media matches the settings";
+}
+
 TEST(CssConditionalRulesTests, CreatedStyleElementUsesItsMediaAttribute) {
   SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
   SVGStyleElement style = SVGStyleElement::Create(document);

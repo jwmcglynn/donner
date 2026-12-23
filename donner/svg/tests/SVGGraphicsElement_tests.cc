@@ -8,11 +8,13 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGMarkerElement.h"
@@ -499,6 +501,63 @@ INSTANTIATE_TEST_SUITE_P(
       }
       return name;
     });
+
+TEST(SVGGraphicsElementTests, ConditionalProcessingListsReadTheAttributes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <rect id="unset"/>
+      <rect id="empty" requiredExtensions="" systemLanguage=" , "/>
+      <rect id="set" requiredExtensions=" http://a.test/x&#9;http://b.test/y "
+            systemLanguage="en-GB , de,,fr"/>
+    </svg>
+  )svg");
+
+  // A missing attribute and an empty list differ: only the first one lets the element render.
+  EXPECT_THAT(Graphics(document, "#unset").requiredExtensions(), Eq(std::nullopt));
+  EXPECT_THAT(Graphics(document, "#unset").systemLanguage(), Eq(std::nullopt));
+  EXPECT_THAT(Graphics(document, "#empty").requiredExtensions(), Optional(testing::IsEmpty()));
+  EXPECT_THAT(Graphics(document, "#empty").systemLanguage(), Optional(testing::IsEmpty()));
+  EXPECT_THAT(Graphics(document, "#set").requiredExtensions(),
+              Optional(testing::ElementsAre("http://a.test/x", "http://b.test/y")));
+  EXPECT_THAT(Graphics(document, "#set").systemLanguage(),
+              Optional(testing::ElementsAre("en-GB", "de", "fr")));
+}
+
+TEST(SVGGraphicsElementTests, ConditionalProcessingSettersChangeWhatRenders) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+      <rect id="rect" width="20" height="20"/>
+    </svg>
+  )svg");
+  document.setUserLanguages({"en"});
+  document.setSupportedExtensions({"http://a.test/x"});
+  SVGGraphicsElement rect = Graphics(document, "#rect");
+  DonnerController controller(document);
+  const auto hitElement = [&controller] { return controller.findIntersecting(Vector2d(10, 10)); };
+  ASSERT_THAT(hitElement(), testing::Ne(std::nullopt));
+
+  rect.setSystemLanguage(std::vector<RcString>{"de", "fr"});
+  EXPECT_THAT(rect.getAttribute("systemLanguage"), Optional(RcString("de, fr")));
+  EXPECT_THAT(hitElement(), testing::Eq(std::nullopt));
+  rect.setSystemLanguage(std::vector<RcString>{"de", "en"});
+  EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
+  rect.setSystemLanguage(std::vector<RcString>());
+  EXPECT_THAT(rect.systemLanguage(), Optional(testing::IsEmpty()));
+  EXPECT_THAT(hitElement(), testing::Eq(std::nullopt));
+  rect.setSystemLanguage(std::nullopt);
+  EXPECT_THAT(rect.systemLanguage(), Eq(std::nullopt));
+  EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
+
+  rect.setRequiredExtensions(std::vector<RcString>{"http://a.test/x", "http://b.test/y"});
+  EXPECT_THAT(rect.getAttribute("requiredExtensions"),
+              Optional(RcString("http://a.test/x http://b.test/y")));
+  EXPECT_THAT(hitElement(), testing::Eq(std::nullopt));
+  rect.setRequiredExtensions(std::vector<RcString>{"http://a.test/x"});
+  EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
+  rect.setRequiredExtensions(std::nullopt);
+  EXPECT_THAT(rect.requiredExtensions(), Eq(std::nullopt));
+  EXPECT_THAT(hitElement(), testing::Ne(std::nullopt));
+}
 
 }  // namespace
 }  // namespace donner::svg

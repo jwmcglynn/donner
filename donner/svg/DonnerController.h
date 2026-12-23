@@ -136,6 +136,10 @@ public:
     /// The painted graphics element or the authored `<use>` whose instance was hit.
     /// An anchor within the instance is returned through \ref linkElement.
     SVGGraphicsElement hitElement;
+
+    /// Where the link asks to be opened, the `target` attribute of \ref linkElement, for example
+    /// `"_blank"`. \c std::nullopt if it is missing or empty, which means the same as `"_self"`.
+    std::optional<RcString> target;
   };
 
   /**
