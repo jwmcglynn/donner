@@ -19,15 +19,16 @@ namespace {
 
 TEST(GeodeDriverCacheTest, TheDriverKeepsItsCacheInThePrivateDirectory) {
   const char* directory = std::getenv("MESA_SHADER_CACHE_DIR");
-  if (directory == nullptr && access("/dev/shm", W_OK | X_OK) != 0) {
-    GTEST_SKIP() << "No writable /dev/shm, so the test keeps the driver's default cache";
+  std::error_code error;
+  if (directory == nullptr && (access("/dev/shm", W_OK | X_OK) != 0 ||
+                               std::filesystem::space("/dev/shm", error).available < 32u << 20)) {
+    GTEST_SKIP() << "No room in /dev/shm, so the test keeps the driver's default cache";
   }
   ASSERT_THAT(directory, testing::NotNull()) << "The test launcher did not set a private cache";
 
   ASSERT_THAT(GeodeDevice::CreateHeadless(), testing::NotNull());
 
   std::vector<std::string> names;
-  std::error_code error;
   for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end;
        it.increment(error)) {
     names.push_back(it->path().filename().string());
