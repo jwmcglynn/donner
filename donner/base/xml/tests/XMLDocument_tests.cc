@@ -3503,16 +3503,68 @@ TEST_F(XMLDocumentTests, SetAttributeInsertsXmlDeclarationAttribute) {
   EXPECT_EQ(doc.source(), R"(<?xml version="1.0" encoding="UTF-8"?><svg/>)");
 }
 
-TEST_F(XMLDocumentTests, SetAttributeExistingDomOnlyAttributeFailsWithoutSourceRange) {
-  XMLDocument doc = ParseDocument(R"(<svg><rect/></svg>)");
+TEST_F(XMLDocumentTests, SetAttributeInsertsDomOnlyAttributeIntoSource) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect x="1"/></svg>)");
   XMLNode rect = doc.root().firstChild()->firstChild().value();
   rect.setAttribute("fill", "red");
 
   ApplySourceEditResult result = doc.setAttribute(rect, "fill", "blue");
 
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result, DiagnosticReasonContains("without a source range"));
-  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("red")));
+  EXPECT_THAT(result, WasApplied());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_EQ(result.scope, ReparseScope::OpeningTag);
+  EXPECT_THAT(result.sourceDeltas, testing::SizeIs(1));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blue")));
+  EXPECT_EQ(doc.source(), R"(<svg><rect x="1" fill="blue"/></svg>)");
+
+  EXPECT_THAT(doc.setAttribute(rect, "fill", "lime"), WasApplied());
+  EXPECT_EQ(doc.source(), R"(<svg><rect x="1" fill="lime"/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, SetAttributeMissingFromDomReplacesSourceValue) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red" x="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  rect.removeAttribute("fill");
+
+  EXPECT_THAT(doc.setAttribute(rect, "fill", "blue"), WasApplied());
+
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blue")));
+  EXPECT_EQ(doc.source(), R"(<svg><rect fill="blue" x="1"/></svg>)");
+}
+
+// The source of `fill` may be in the malformed text, so an insertion could duplicate it.
+TEST_F(XMLDocumentTests, DomOnlyAttributeWithMalformedOpeningTagIsRefused) {
+  for (const std::string_view tag :
+       {R"(<rect x= fill="red"/>)", R"(<rect x="1/>)", R"(<rect x="1" fill/>)"}) {
+    SCOPED_TRACE(tag);
+    XMLDocument doc = ParseDocument(R"(<svg><rect x="1"/></svg>)");
+    XMLNode rect = doc.root().firstChild()->firstChild().value();
+    rect.setAttribute("fill", "red");
+    // The final `>` is kept, so the recorded end of the tag stays after it.
+    ASSERT_THAT(doc.sourceStore()->replace(6, std::string_view(R"(rect x="1"/)").size(),
+                                           tag.substr(1, tag.size() - 2)),
+                testing::Ne(std::nullopt));
+    ASSERT_THAT(doc.source(), testing::HasSubstr(tag));
+    const std::string source(doc.source());
+
+    EXPECT_THAT(doc.setAttribute(rect, "fill", "blue"),
+                DiagnosticReasonContains("without a source range"));
+    EXPECT_THAT(doc.removeAttribute(rect, "fill"),
+                DiagnosticReasonContains("without a source range"));
+    EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("red")));
+    EXPECT_EQ(doc.source(), source);
+  }
+}
+
+TEST_F(XMLDocumentTests, DomOnlyAttributeNamesIncludeTheNamespacePrefix) {
+  XMLDocument doc = ParseDocument(R"(<svg><use href="#a"/></svg>)");
+  XMLNode use = doc.root().firstChild()->firstChild().value();
+  const XMLQualifiedNameRef xlinkHref("xlink", "href");
+  use.setAttribute(xlinkHref, "#b");
+
+  EXPECT_THAT(doc.setAttribute(use, xlinkHref, "#c"), WasApplied());
+  EXPECT_EQ(doc.source(), R"(<svg><use href="#a" xlink:href="#c"/></svg>)");
+  EXPECT_THAT(use.getAttribute("href"), Optional(Eq("#a")));
 }
 
 TEST_F(XMLDocumentTests, SetAttributeExistingAttributeWithMalformedFallbackRangeFails) {
@@ -3965,16 +4017,32 @@ TEST_F(XMLDocumentTests, RemoveAttributeWithoutSourceStoreFails) {
   EXPECT_THAT(result, DiagnosticReasonContains("without source text"));
 }
 
-TEST_F(XMLDocumentTests, RemoveDomOnlyAttributeFailsWithoutSourceRange) {
+TEST_F(XMLDocumentTests, RemoveDomOnlyAttributeLeavesSourceUnchanged) {
   XMLDocument doc = ParseDocument(R"(<svg><rect/></svg>)");
   XMLNode rect = doc.root().firstChild()->firstChild().value();
   rect.setAttribute("fill", "red");
 
   ApplySourceEditResult result = doc.removeAttribute(rect, "fill");
 
-  EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result, DiagnosticReasonContains("without a source range"));
-  EXPECT_TRUE(rect.hasAttribute("fill"));
+  EXPECT_THAT(result, WasApplied());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(result.sourceDeltas, testing::IsEmpty());
+  EXPECT_THAT(MutationKinds(result), testing::ElementsAre(XMLMutation::Kind::AttributeRemoved));
+  EXPECT_THAT(rect.getAttribute("fill"), Eq(std::nullopt));
+  EXPECT_EQ(doc.source(), R"(<svg><rect/></svg>)");
+}
+
+TEST_F(XMLDocumentTests, RemoveAttributeMissingFromDomRemovesItFromSource) {
+  XMLDocument doc = ParseDocument(R"(<svg><rect fill="red" x="1"/></svg>)");
+  XMLNode rect = doc.root().firstChild()->firstChild().value();
+  rect.removeAttribute("fill");
+
+  ApplySourceEditResult result = doc.removeAttribute(rect, "fill");
+
+  EXPECT_THAT(result, WasApplied());
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(rect.getAttribute("fill"), Eq(std::nullopt));
+  EXPECT_EQ(doc.source(), R"(<svg><rect x="1"/></svg>)");
 }
 
 TEST_F(XMLDocumentTests, RemoveAttributeFromXmlDeclaration) {

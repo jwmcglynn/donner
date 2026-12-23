@@ -221,6 +221,42 @@ TEST(SVGUseElementTests, SetHrefLeavesSourceTextUnchanged) {
   EXPECT_EQ(document.source(), source);
 }
 
+/// An attribute that `setHref` added to the DOM can then be edited through the attribute API, which
+/// brings the source text back in step.
+TEST(SVGUseElementTests, SetAttributeReplacesHrefFromSetHref) {
+  SVGDocument document;
+  SVGUseElement use = ParseUse(document, "");
+  use.setHref(RcString("#a"));
+  use.setAttribute("href", "#b");
+  EXPECT_THAT(use, HrefEq(RcString("#b")));
+  EXPECT_THAT(use.getAttribute("href"), Optional(RcString("#b")));
+  EXPECT_THAT(document.source(), testing::HasSubstr("href=\"#b\""));
+}
+
+TEST(SVGUseElementTests, RemoveAttributeRemovesHrefFromSetHref) {
+  SVGDocument document;
+  SVGUseElement use = ParseUse(document, R"(xlink:href="#b")");
+  const std::string source(document.source());
+  use.setHref(RcString("#a"));
+  use.removeAttribute("href");
+  EXPECT_THAT(use, HrefEq(RcString("#b")));
+  EXPECT_THAT(use.getAttribute("href"), Eq(std::nullopt));
+  EXPECT_EQ(document.source(), source);
+}
+
+/// `xlink:href` is a different attribute from the `href` that `setHref` writes.
+TEST(SVGUseElementTests, SetXlinkHrefAfterSetHref) {
+  SVGDocument document;
+  SVGUseElement use = ParseUse(document, "");
+  use.setHref(RcString("#a"));
+  const xml::XMLQualifiedNameRef xlinkHref("xlink", "href");
+  use.setAttribute(xlinkHref, "#b");
+  EXPECT_THAT(use, HrefEq(RcString("#a")));
+  EXPECT_THAT(document.source(), testing::HasSubstr("xlink:href=\"#b\""));
+  use.removeAttribute("href");
+  EXPECT_THAT(use, HrefEq(RcString("#b")));
+}
+
 /// An empty `href` still takes precedence over `xlink:href`, leaving no reference.
 TEST(SVGUseElementTests, EmptyHrefOverridesXlinkHref) {
   SVGDocument document;

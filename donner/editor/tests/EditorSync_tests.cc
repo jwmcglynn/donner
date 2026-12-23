@@ -24,6 +24,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -352,6 +353,36 @@ TEST(EditorSyncTest, UndoToIdentityRemovesTransformAttributeFromSource) {
   EXPECT_EQ(circle->getAttribute("cx"), std::optional<RcString>(RcString("40")));
   EXPECT_EQ(circle->getAttribute("cy"), std::optional<RcString>(RcString("40")));
   EXPECT_EQ(circle->getAttribute("r"), std::optional<RcString>(RcString("10")));
+}
+
+/// Undo replays attribute edits as these commands. They work on an attribute that a typed setter
+/// added to the DOM only, and report the source deltas that the source pane mirrors.
+TEST(EditorSyncTest, AttributeCommandsEditAttributeFromTypedSetter) {
+  constexpr std::string_view kUseSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="a"/><rect id="b"/><use/></svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kUseSvg));
+  svg::SVGDocument& document = app.document().document();
+  svg::SVGUseElement use = document.querySelector("use")->cast<svg::SVGUseElement>();
+  use.setHref(RcString("#a"));
+
+  app.applyMutation(EditorCommand::SetAttributeCommand(use, "href", "#b"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
+  EXPECT_EQ(use.href(), "#b");
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<use href="#b"/>)"));
+
+  app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::SizeIs(1));
+  EXPECT_EQ(document.source(), kUseSvg);
+
+  use.setHref(RcString("#a"));
+  app.applyMutation(EditorCommand::RemoveAttributeCommand(use, "href"));
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().lastFlushResult().sourceDeltas, testing::IsEmpty());
+  EXPECT_THAT(use.getAttribute("href"), testing::Eq(std::nullopt));
+  EXPECT_EQ(document.source(), kUseSvg);
 }
 
 TEST(EditorSyncTest, DragWritebackReparsePreservesUndoAndReplaysAgainstLiveDocument) {

@@ -956,6 +956,17 @@ std::optional<AttributeValueEdit> GetAttributeValueEditForNode(const XMLDocument
                            : std::nullopt;
 }
 
+/// Whether a node's own opening tag is well-formed and does not have the attribute, as after a
+/// change that was only made to the DOM. False if the position of the tag is not known.
+bool SourceLacksAttribute(const XMLDocument& document, const XMLNode& node,
+                          const XMLQualifiedName& name) {
+  const std::optional<XMLOpeningTagLocation> tag = GetOwnOpeningTag(document, node);
+  return tag.has_value() && IsCompleteOpeningTag(document, node, *tag) &&
+         !XMLParser::GetAttributeLocation(document.source().substr(0, tag->end),
+                                          FileOffset::Offset(tag->start), name)
+              .has_value();
+}
+
 void RefreshAttributeSourceLocation(const XMLDocument& document, XMLNode& node,
                                     const XMLQualifiedName& name) {
   std::optional<SourceRange> attributeLocation = node.getAttributeLocation(document.source(), name);
@@ -3555,6 +3566,63 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
   return result;
 }
 
+namespace {
+
+/// Inserts an attribute that the source does not have into the opening tag of \p node.
+ApplySourceEditResult InsertAttribute(XMLDocument& document, XMLSourceStore& store, XMLNode node,
+                                      const XMLQualifiedName& name, std::string_view value) {
+  ApplySourceEditResult result;
+  result.scope = ReparseScope::OpeningTag;
+  const SourceRange diagnosticRange = MakeNodeDiagnosticRange(node);
+
+  if (node.hasAttribute(name) && !SourceLacksAttribute(document, node, name)) {
+    result.diagnostic =
+        MakeEditDiagnostic("Cannot update attribute without a source range", diagnosticRange);
+    return result;
+  }
+
+  std::optional<std::size_t> insertionOffset = GetAttributeInsertionOffset(document, node);
+  if (!insertionOffset.has_value()) {
+    result.diagnostic = MakeEditDiagnostic(
+        "Cannot insert attribute without an opening tag source range", diagnosticRange);
+    return result;
+  }
+
+  std::optional<RcString> escapedValue = EscapeAttributeValue(value, '"');
+  if (!escapedValue.has_value()) {
+    result.diagnostic =
+        MakeEditDiagnostic("Attribute value cannot be represented in XML source", diagnosticRange);
+    return result;
+  }
+
+  const std::string insertion =
+      SerializeAttributeInsertion(document.source(), *insertionOffset, name, *escapedValue);
+  std::optional<XMLSourceDelta> delta = store.replace(*insertionOffset, 0, insertion);
+  if (!delta.has_value()) {
+    result.diagnostic =
+        MakeEditDiagnostic("Invalid source replacement for attribute insertion", diagnosticRange);
+    return result;
+  }
+
+  result.applied = true;
+  result.sourceDeltas.push_back(*delta);
+
+  const RcString ownedValue(value);
+  node.setAttribute(name, ownedValue);
+  RefreshAttributeSourceLocation(document, node, name);
+  result.mutations.push_back(XMLMutation{
+      .kind = XMLMutation::Kind::AttributeSet,
+      .node = node,
+      .attributeName = name,
+      .value = ownedValue,
+      .scope = ReparseScope::OpeningTag,
+  });
+  NoteConstructedSourceChange(document, result, node);
+  return result;
+}
+
+}  // namespace
+
 ApplySourceEditResult XMLDocument::setAttribute(XMLNode node, const XMLQualifiedNameRef& name,
                                                 std::string_view value) {
   ApplySourceEditResult result;
@@ -3583,52 +3651,7 @@ ApplySourceEditResult XMLDocument::setAttribute(XMLNode node, const XMLQualified
 
   std::optional<AttributeValueEdit> edit = GetAttributeValueEditForNode(*this, node, ownedName);
   if (!edit.has_value()) {
-    result.scope = ReparseScope::OpeningTag;
-
-    if (node.hasAttribute(ownedName)) {
-      result.diagnostic =
-          MakeEditDiagnostic("Cannot update attribute without a source range", diagnosticRange);
-      return result;
-    }
-
-    std::optional<std::size_t> insertionOffset = GetAttributeInsertionOffset(*this, node);
-    if (!insertionOffset.has_value()) {
-      result.diagnostic = MakeEditDiagnostic(
-          "Cannot insert attribute without an opening tag source range", diagnosticRange);
-      return result;
-    }
-
-    std::optional<RcString> escapedValue = EscapeAttributeValue(value, '"');
-    if (!escapedValue.has_value()) {
-      result.diagnostic = MakeEditDiagnostic("Attribute value cannot be represented in XML source",
-                                             diagnosticRange);
-      return result;
-    }
-
-    const std::string insertion =
-        SerializeAttributeInsertion(source(), *insertionOffset, ownedName, *escapedValue);
-    std::optional<XMLSourceDelta> delta = store->replace(*insertionOffset, 0, insertion);
-    if (!delta.has_value()) {
-      result.diagnostic =
-          MakeEditDiagnostic("Invalid source replacement for attribute insertion", diagnosticRange);
-      return result;
-    }
-
-    result.applied = true;
-    result.sourceDeltas.push_back(*delta);
-
-    const RcString ownedValue(value);
-    node.setAttribute(ownedName, ownedValue);
-    RefreshAttributeSourceLocation(*this, node, ownedName);
-    result.mutations.push_back(XMLMutation{
-        .kind = XMLMutation::Kind::AttributeSet,
-        .node = node,
-        .attributeName = ownedName,
-        .value = ownedValue,
-        .scope = ReparseScope::OpeningTag,
-    });
-    NoteConstructedSourceChange(*this, result, node);
-    return result;
+    return InsertAttribute(*this, *store, node, ownedName, value);
   }
 
   std::optional<RcString> escapedValue = EscapeAttributeValue(value, edit->quote);
@@ -3682,27 +3705,27 @@ ApplySourceEditResult XMLDocument::removeAttribute(XMLNode node, const XMLQualif
     return result;
   }
 
-  if (!node.hasAttribute(ownedName)) {
+  std::optional<SourceEditRange> removalRange = GetAttributeRemovalRange(*this, node, ownedName);
+  if (!removalRange.has_value() && !node.hasAttribute(ownedName)) {
     return result;
   }
 
-  std::optional<SourceEditRange> removalRange = GetAttributeRemovalRange(*this, node, ownedName);
-  if (!removalRange.has_value()) {
+  if (removalRange.has_value()) {
+    std::optional<XMLSourceDelta> delta = store->replace(
+        removalRange->start, removalRange->end - removalRange->start, std::string_view());
+    if (!delta.has_value()) {
+      result.diagnostic =
+          MakeEditDiagnostic("Invalid source replacement for attribute removal", diagnosticRange);
+      return result;
+    }
+    result.sourceDeltas.push_back(*delta);
+  } else if (!SourceLacksAttribute(*this, node, ownedName)) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot remove attribute without a source range", diagnosticRange);
     return result;
   }
 
-  std::optional<XMLSourceDelta> delta = store->replace(
-      removalRange->start, removalRange->end - removalRange->start, std::string_view());
-  if (!delta.has_value()) {
-    result.diagnostic =
-        MakeEditDiagnostic("Invalid source replacement for attribute removal", diagnosticRange);
-    return result;
-  }
-
   result.applied = true;
-  result.sourceDeltas.push_back(*delta);
 
   node.removeAttribute(ownedName);
   result.mutations.push_back(XMLMutation{

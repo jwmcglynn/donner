@@ -1183,6 +1183,16 @@ TEST_F(SVGElementTests, PresentationProbeRetainsGeometryFallbackAndDirtyFlags) {
   EXPECT_TRUE(dirty->test(components::DirtyFlagsComponent::StyleCascade));
 }
 
+TEST_F(SVGElementTests, PresentationAttributeOnlyInTheDomIsWrittenToSource) {
+  auto document = parseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)");
+  SVGElement rect = document.querySelector("rect").value();
+  xml::XMLNode::TryCast(rect.entityHandle())->setAttribute("fill", "red");
+  EXPECT_THAT(rect.trySetPresentationAttribute("fill", "blue"), ParseResultIs(true));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(RcString("blue")));
+  EXPECT_EQ(document.source(),
+            R"(<svg xmlns="http://www.w3.org/2000/svg"><rect fill="blue"/></svg>)");
+}
+
 TEST_F(SVGElementTests, PresentationProbeTransformRetainsSelectorInvalidation) {
   auto document = parseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
     <style>rect { fill: blue; } [transform] { fill: red; }</style><rect id="target"/>
