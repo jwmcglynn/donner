@@ -23,21 +23,28 @@ class RootModuleTest(unittest.TestCase):
         self.assertNotIn("compatibility_level", source.module_values(module.read_text()))
 
 
+def excluded_paths(attributes):
+    """Returns the root-relative paths that `attributes` marks `export-ignore`."""
+    rules = [line.split() for line in attributes.splitlines() if line.startswith("/")]
+    return [path[1:] for path, *values in rules if "export-ignore" in values]
+
+
+def required_glob_patterns(build):
+    """Returns the include patterns of every glob in `build` that does not allow an empty match."""
+    patterns = []
+    for call in ast.walk(ast.parse(build)):
+        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "glob":
+            arguments = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
+            if not arguments.get("allow_empty"):
+                patterns += ast.literal_eval(call.args[0]) if call.args else arguments["include"]
+    return patterns
+
+
 def globs_requiring_excluded_files(build, attributes):
     """Returns required glob patterns in `build` that can only match `export-ignore` paths."""
-    excluded = [line.split()[0][1:] for line in attributes.splitlines()
-                if line.startswith("/") and "export-ignore" in line.split()[1:]]
-    failing = []
-    for call in ast.walk(ast.parse(build)):
-        if not (isinstance(call, ast.Call) and getattr(call.func, "id", None) == "glob"):
-            continue
-        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
-        if "allow_empty" in keywords and ast.literal_eval(keywords["allow_empty"]):
-            continue
-        patterns = ast.literal_eval(call.args[0] if call.args else keywords["include"])
-        failing += [pattern for pattern in patterns
-                    if any(pattern == path or pattern.startswith(path + "/") for path in excluded)]
-    return failing
+    excluded = excluded_paths(attributes)
+    return [pattern for pattern in required_glob_patterns(build)
+            if any(pattern == path or pattern.startswith(path + "/") for path in excluded)]
 
 
 class RootPackageTest(unittest.TestCase):
