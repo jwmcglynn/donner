@@ -15,19 +15,23 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "donner/base/Transform.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -1654,6 +1658,39 @@ TEST(OpenTypeSvgGlyphRendererTest,
       editor::tests::PixelmatchIdentityParams());
 }
 
+/// A 128 by 128 host whose `#probe` text, inside `#group`, draws glyph 5 of \p fontBytes at
+/// (32, 96) and 64 px, filled lime and with \p strokeAttr on the text.
+SVGDocument MakeContextStrokeScene(const std::vector<std::uint8_t>& fontBytes,
+                                   std::string_view strokeAttr) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+          <defs>
+            <linearGradient id="grad">
+              <stop offset="0" stop-color="red"/>
+              <stop offset="1" stop-color="yellow"/>
+            </linearGradient>
+          </defs>
+          <g id="group">
+            <text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
+                  fill="lime" )svg" +
+      std::string(strokeAttr) + R"svg(>😀</text>
+          </g>
+        </svg>)svg";
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  css::FontFaceSource fontSource;
+  fontSource.kind = css::FontFaceSource::Kind::Data;
+  fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(fontBytes);
+  fontSource.trusted = true;
+  css::FontFace face;
+  face.familyName = "ColorTest";
+  face.sources.push_back(std::move(fontSource));
+  HostFontManager(document.registry()).addFontFace(face);
+  return document;
+}
+
 TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) {
   // Unstroked rect is 1024x512 design units (32x16 px at 64 px / 2048 upem -> 48x24 aspect).
   // With host stroke (stroke-width 512, round joins -> +256 design units per side), the inked box
@@ -1666,33 +1703,7 @@ TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) 
   const std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, kContextStrokedGlyph);
 
   const auto makeScene = [&](std::string_view strokeAttr) {
-    ParseWarningSink warnings = ParseWarningSink::Disabled();
-    const std::string source =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
-          <defs>
-            <linearGradient id="grad">
-              <stop offset="0" stop-color="red"/>
-              <stop offset="1" stop-color="yellow"/>
-            </linearGradient>
-          </defs>
-          <g id="group">
-            <text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
-                  fill="lime" )svg" +
-        std::string(strokeAttr) + R"svg(>😀</text>
-          </g>
-        </svg>)svg";
-    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
-    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
-    SVGDocument document = std::move(parsed.result());
-    css::FontFaceSource fontSource;
-    fontSource.kind = css::FontFaceSource::Kind::Data;
-    fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(fontBytes);
-    fontSource.trusted = true;
-    css::FontFace face;
-    face.familyName = "ColorTest";
-    face.sources.push_back(std::move(fontSource));
-    HostFontManager(document.registry()).addFontFace(face);
-    return document;
+    return MakeContextStrokeScene(fontBytes, strokeAttr);
   };
 
   SVGDocument unstrokedDoc = makeScene(R"(stroke="none")");
@@ -1754,6 +1765,196 @@ TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) 
   editor::tests::CompareBitmapToBitmap(gradFallbackCrop, expectedRegion,
                                        "svg_glyph_render_element_gradient_solid_fallback",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// Glyphs 5 and 6 under one group clipped by a clip path that is itself clipped. Glyph 5 strokes
+/// with the host's stroke, and the stroke reaches past the clip on the right.
+constexpr std::string_view kContextStrokedGlyphUnderNestedClip = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <clipPath id="inner"><rect x="0" y="-1536" width="1024" height="1024"/></clipPath>
+      <clipPath id="window" clip-path="url(#inner)">
+        <rect x="0" y="-2048" width="2048" height="2048"/>
+      </clipPath>
+    </defs>
+    <g clip-path="url(#window)">
+      <rect id="glyph5" x="256" y="-1280" width="1024" height="512" fill="context-fill"
+            stroke="context-stroke" stroke-width="512" stroke-linejoin="round"/>
+      <rect id="glyph6" x="0" y="-2048" width="2048" height="2048" fill="red"/>
+    </g>
+  </svg>)svg";
+
+TEST(OpenTypeSvgGlyphRendererTest, NestedAncestorClipBoundsContextStrokeInk) {
+  const std::vector<std::uint8_t> fontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kContextStrokedGlyphUnderNestedClip);
+  {
+    SVGDocument host = MakeHostDocument();
+    Registry& registry = host.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const FontHandle font = fontManager.loadFontData(fontBytes, FontDataTrust::Trusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    // The clip is x 0..1024, y -1536..-512. The fill spans x 256..1280, y -1280..-768, and the
+    // stroke adds 256 units on every side.
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5),
+        testing::AllOf(
+            testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsTrue()),
+            testing::Field("inkBounds", &OpenTypeSvgGlyphResolution::inkBounds,
+                           testing::Optional(Box2d::FromXYWH(256, -1280, 768, 512))),
+            testing::Field("strokedInkBounds", &OpenTypeSvgGlyphResolution::strokedInkBounds,
+                           testing::Optional(Box2d::FromXYWH(0, -1536, 1024, 1024)))));
+  }
+
+  // 32 design units per host pixel, from the baseline origin (32, 96).
+  SVGDocument document = MakeContextStrokeScene(fontBytes, R"(stroke="blue")");
+  const std::optional<SVGElement> probe = document.querySelector("#probe");
+  ASSERT_THAT(probe, testing::Optional(testing::_));
+  EXPECT_THAT(probe->cast<SVGTextElement>().inkBoundingBox(),
+              testing::Eq(Box2d::FromXYWH(40, 56, 24, 16)));
+
+  Renderer fullRenderer;
+  fullRenderer.draw(document);
+  const RendererBitmap fullSnapshot = fullRenderer.takeSnapshot();
+  ASSERT_THAT(fullSnapshot.dimensions, testing::Eq(Vector2i(128, 128)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(fullSnapshot, Vector2i(34, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "nested_clip_context_stroke_inside",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(fullSnapshot, Vector2i(66, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "nested_clip_context_stroke_clipped",
+      editor::tests::PixelmatchIdentityParams());
+
+  Renderer elementRenderer;
+  const RendererBitmap probeCrop = elementRenderer.renderElement(*probe, Vector2i(32, 32)).bitmap();
+  EXPECT_THAT(probeCrop.dimensions, testing::Eq(Vector2i(32, 32)));
+  editor::tests::CompareBitmapToBitmap(
+      probeCrop, editor::tests::CropBitmap(fullSnapshot, Vector2i(32, 48), Vector2i(32, 32)),
+      "nested_clip_context_stroke_render_element", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, HostStrokeChangeDoesNotLeakIntoLaterDraws) {
+  const std::vector<std::uint8_t> fontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kContextStrokedGlyphUnderNestedClip);
+  SVGDocument document = MakeContextStrokeScene(fontBytes, R"(stroke="none")");
+  std::optional<SVGElement> probe = document.querySelector("#probe");
+  ASSERT_THAT(probe, testing::Optional(testing::_));
+  const auto drawWithStroke = [&](std::string_view stroke) {
+    probe->setAttribute("stroke", stroke);
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap first = drawWithStroke("none");
+  const RendererBitmap stroked = drawWithStroke("blue");
+  const RendererBitmap third = drawWithStroke("none");
+
+  SVGDocument freshStrokedDocument = MakeContextStrokeScene(fontBytes, R"(stroke="blue")");
+  Renderer freshRenderer;
+  freshRenderer.draw(freshStrokedDocument);
+  editor::tests::CompareBitmapToBitmap(stroked, freshRenderer.takeSnapshot(),
+                                       "host_stroke_change_matches_fresh_host",
+                                       editor::tests::PixelmatchIdentityParams());
+  // Between the fill and the clip's left edge, only the stroke paints.
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(first, Vector2i(34, 62), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "host_stroke_none_leaves_stroke_area_empty", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(stroked, Vector2i(34, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "host_stroke_blue_paints_stroke_area",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(third, first, "host_stroke_none_after_blue",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A glyph 5 document whose clip path has \p outerCount rects, each clipped by a clip path of
+/// \p innerCount rects, so its clip expands to `outerCount * (innerCount + 1)` records.
+std::string ClipFanOutGlyph(std::size_t outerCount, std::size_t innerCount,
+                            std::string_view groupAttributes = "") {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <clipPath id="single"><rect x="0" y="-2048" width="2048" height="2048"/></clipPath>
+      <clipPath id="inner">)svg";
+  for (std::size_t i = 0; i < innerCount; ++i) {
+    source += R"svg(<rect x="0" y="-1024" width="1024" height="1024"/>)svg";
+  }
+  source += R"svg(</clipPath><clipPath id="outer">)svg";
+  for (std::size_t i = 0; i < outerCount; ++i) {
+    source += R"svg(<rect y="-2048" width="2048" height="2048" clip-path="url(#inner)"/>)svg";
+  }
+  source += "</clipPath></defs><g " + std::string(groupAttributes) + R"svg(>
+      <rect id="glyph5" x="0" y="-2048" width="2048" height="2048" clip-path="url(#outer)"/>
+    </g></svg>)svg";
+  return source;
+}
+
+struct ClipFanOutMeasurement {
+  std::size_t flattenedCount = 0;  ///< Records the glyph's clip expands to.
+  std::size_t expandedCount = 0;   ///< Records expanded while measuring.
+  bool unknown = false;
+};
+
+/// Measure the element `#glyph5` of \p source as glyph resolution does.
+ClipFanOutMeasurement MeasureClipFanOut(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  const std::optional<SVGElement> glyph = document.querySelector("#glyph5");
+  if (!glyph) {
+    ADD_FAILURE() << "Clip fan-out document has no #glyph5";
+    return {};
+  }
+  const EntityHandle handle = glyph->entityHandle();
+  const auto* clip = handle.try_get<components::ComputedClipPathsComponent>();
+  if (clip == nullptr) {
+    ADD_FAILURE() << "Clip fan-out glyph has no computed clip";
+    return {};
+  }
+  RendererDriver::SecurityStats stats;
+  ClipFanOutMeasurement measured{.flattenedCount = clip->flattenedCount()};
+  std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
+      document.registry(), handle.entity(), handle.entity(), measured.unknown, &stats);
+  measured.expandedCount = stats.clipBoundsPathsExpanded;
+  return measured;
+}
+
+auto ClipFanOutMeasurementIs(std::size_t flattenedCount, std::size_t expandedCount, bool unknown) {
+  return testing::AllOf(
+      testing::Field("flattenedCount", &ClipFanOutMeasurement::flattenedCount, flattenedCount),
+      testing::Field("expandedCount", &ClipFanOutMeasurement::expandedCount, expandedCount),
+      testing::Field("unknown", &ClipFanOutMeasurement::unknown, unknown));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipFanOutIsIneligiblePastTheDrawLimit) {
+  static_assert(RendererDriver::kMaximumClipGeometryPaths == 32 * 32);
+  const std::string atLimit = ClipFanOutGlyph(32, 31);
+  EXPECT_THAT(MeasureClipFanOut(atLimit), ClipFanOutMeasurementIs(1024, 1024, false));
+  EXPECT_THAT(
+      ResolveGlyphSource(atLimit),
+      testing::AllOf(
+          testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsTrue()),
+          testing::Field("inkBounds", &OpenTypeSvgGlyphResolution::inkBounds,
+                         testing::Optional(Box2d::FromXYWH(0, -1024, 1024, 1024)))));
+
+  const std::string overLimit = ClipFanOutGlyph(32, 32);
+  EXPECT_THAT(MeasureClipFanOut(overLimit), ClipFanOutMeasurementIs(1056, 0, true));
+  EXPECT_THAT(
+      ResolveGlyphSource(overLimit),
+      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+
+  // The limit is on the whole glyph, as it is when drawing: one more record on an ancestor.
+  EXPECT_THAT(
+      ResolveGlyphSource(ClipFanOutGlyph(32, 31, R"svg(clip-path="url(#single)")svg")),
+      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, MillionsOfClipRecordsAreRefusedWithoutExpansion) {
+  const std::string source = ClipFanOutGlyph(2000, 2000);
+  EXPECT_THAT(MeasureClipFanOut(source), ClipFanOutMeasurementIs(2000u * 2001u, 0, true));
+  EXPECT_THAT(
+      ResolveGlyphSource(source),
+      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
 }
 
 }  // namespace
