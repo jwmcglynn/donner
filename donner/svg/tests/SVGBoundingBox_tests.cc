@@ -511,6 +511,87 @@ TEST(SVGBoundingBoxTests, UseInsideDefs) {
   EXPECT_THAT(Graphics(document, "#symbolUse").getBBox(), IsBox(7, 8, 0, 0));
 }
 
+// A `use` in `defs` is not rendered, but its content still inherits from it.
+TEST(SVGBoundingBoxTests, UseInsideDefsInheritsStylesFromUse) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <defs>
+        <text id="t" x="10" y="100">Hi</text>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <rect id="emRect" width="2em" height="1em" />
+        <g id="content"><use href="#r" x="100" /><use href="#emRect" /></g>
+        <symbol id="sym"><rect width="100%" height="100%" /></symbol>
+        <g id="symbolContent"><use href="#sym" width="2em" height="1em" /></g>
+        <image id="emImage" width="2em" height="1em" />
+
+        <use id="defsFont" href="#t" font-size="40" />
+        <use id="defsTextStroke" href="#t" stroke="black" stroke-width="4" />
+        <use id="defsRectStroke" href="#r" stroke="black" stroke-width="4" />
+        <g stroke="black" stroke-width="4">
+          <g id="group"><use id="fromAncestor" href="#r" x="5" /></g>
+        </g>
+        <use id="nested" href="#content" font-size="10" stroke="black" stroke-width="4" />
+        <use id="nestedSymbol" href="#symbolContent" font-size="10" />
+        <use id="image" href="#emImage" font-size="10" />
+      </defs>
+      <text id="directFont" x="10" y="100" font-size="40">Hi</text>
+      <text id="directTextStroke" x="10" y="100" stroke="black" stroke-width="4">Hi</text>
+      <use id="liveRectStroke" href="#r" stroke="black" stroke-width="4" />
+    </svg>
+  )svg");
+
+  const Box2d directFont = Graphics(document, "#directFont").getBBox();
+  const Box2d directTextStroke = Graphics(document, "#directTextStroke").getBBox(StrokeOnly());
+  ASSERT_THAT(directFont, IsNonEmptyBox());
+  ASSERT_THAT(directTextStroke, IsNonEmptyBox());
+  EXPECT_THAT(Graphics(document, "#defsFont").getBBox(), MatchesBox(directFont));
+  EXPECT_THAT(Graphics(document, "#defsTextStroke").getBBox(StrokeOnly()),
+              MatchesBox(directTextStroke));
+
+  EXPECT_THAT(Graphics(document, "#liveRectStroke").getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#defsRectStroke").getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#defsRectStroke").getBBox(), IsBox(10, 10, 20, 20));
+  EXPECT_THAT(Graphics(document, "#fromAncestor").getBBox(StrokeOnly()), IsBox(13, 8, 24, 24));
+  EXPECT_THAT(Graphics(document, "#group").getBBox(StrokeOnly()), IsBox(13, 8, 24, 24));
+
+  EXPECT_THAT(Graphics(document, "#nested").getBBox(), IsBox(0, 0, 130, 30));
+  EXPECT_THAT(Graphics(document, "#nested").getBBox(StrokeOnly()), IsBox(-2, -2, 134, 34));
+  EXPECT_THAT(Graphics(document, "#nestedSymbol").getBBox(), IsBox(0, 0, 20, 10));
+  EXPECT_THAT(Graphics(document, "#image").getBBox(), IsBox(0, 0, 20, 10));
+
+  // The referenced elements keep their own styles.
+  EXPECT_THAT(Graphics(document, "#r").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#t").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+}
+
+TEST(SVGBoundingBoxTests, UseInsideDefsFollowsEdits) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <rect id="r" x="10" y="10" width="20" height="20" />
+        <path id="p" d="M 40 40 h 20 v 20 h -20 z" />
+        <g id="group"><use id="u" href="#r" stroke="black" stroke-width="4" /></g>
+      </defs>
+    </svg>
+  )svg");
+  SVGGraphicsElement use = Graphics(document, "#u");
+
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(8, 8, 24, 24));
+  use.setAttribute("stroke-width", "10");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(5, 5, 30, 30));
+  use.removeAttribute("stroke-width");
+  Graphics(document, "#group").setAttribute("stroke-width", "6");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(7, 7, 26, 26));
+  Graphics(document, "#r").setAttribute("width", "40");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(7, 7, 46, 26));
+  use.setAttribute("href", "#p");
+  EXPECT_THAT(use.getBBox(StrokeOnly()), IsBox(37, 37, 26, 26));
+  Graphics(document, "#p").remove();
+  // An unresolved reference keeps the position.
+  EXPECT_THAT(use.getBBox(), IsBox(0, 0, 0, 0));
+}
+
 // `clip-path` on a `use` or a nested `svg` is in the coordinates their content is placed in.
 TEST(SVGBoundingBoxTests, ClippedUseAndNestedSvg) {
   SVGDocument document = ParseDocument(R"svg(

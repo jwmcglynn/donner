@@ -11009,5 +11009,43 @@ TEST_F(RendererRegressionTests, NestedSvgUseAndSymbolIgnoreCssSizingDuringRender
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// Measuring a `use` in `defs` expands it, which must not change what later frames draw.
+TEST_F(RendererRegressionTests, MeasuringUseInsideDefsDoesNotAffectRendering) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs>
+        <rect id="r" x="8" y="8" width="16" height="16" />
+        <use id="definition" href="#r" x="4" fill="#dc2626" />
+      </defs>
+      <use href="#definition" y="24" />
+      <rect id="visible" x="40" y="8" width="16" height="16" fill="#2563eb" />
+    </svg>
+  )svg";
+  SVGDocument measured = ParseSvg(kSource);
+  SVGDocument untouched = ParseSvg(kSource);
+  const auto measure = [&measured] {
+    return measured.querySelector("#definition")->cast<SVGGraphicsElement>().getBBox();
+  };
+  const auto expectSameFrame = [&](std::string_view label) {
+    const RendererBitmap actual = RenderDocumentWithBackend(measured, ActiveRendererBackend());
+    const RendererBitmap expected = RenderDocumentWithBackend(untouched, ActiveRendererBackend());
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+
+  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 16, 16));
+  expectSameFrame("measured_defs_use_first_frame");
+  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 16, 16));
+  expectSameFrame("measured_defs_use_clean_frame");
+  for (SVGDocument* document : {&measured, &untouched}) {
+    document->querySelector("#visible")->setAttribute("fill", "#16a34a");
+    document->querySelector("#definition")->setAttribute("fill", "#9333ea");
+    document->querySelector("#r")->setAttribute("width", "24");
+  }
+  expectSameFrame("measured_defs_use_edited_frame");
+  EXPECT_EQ(measure(), Box2d::FromXYWH(12, 8, 24, 16));
+}
+
 }  // namespace
 }  // namespace donner::svg
