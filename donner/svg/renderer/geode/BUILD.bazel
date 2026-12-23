@@ -1219,6 +1219,34 @@ donner_multi_transitioned_test(
     renderer_backend = "geode",
 )
 
+# Fails if a Geode test target stops getting the private driver cache of
+# //build_defs:private_driver_cache.sh, or if the Mesa driver stops using it.
+donner_cc_test(
+    name = "geode_driver_cache_tests_impl",
+    srcs = ["tests/GeodeDriverCache_tests.cc"],
+    env = {
+        "DONNER_GPU_BACKEND": "vulkan",
+        "DONNER_REQUIRE_VULKAN": "1",
+        "VK_ICD_FILENAMES": "/usr/share/vulkan/icd.d/lvp_icd.json",
+        "XDG_RUNTIME_DIR": "/tmp",
+    },
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"] + _GEODE_ONLY,
+    deps = [
+        ":geode_device",
+        "//donner/base:gtest_timeout_main",
+    ] + wgsl_alternate_projections_for_tests(),
+)
+
+donner_multi_transitioned_test(
+    name = "geode_driver_cache_tests",
+    size = "small",
+    testonly = 1,
+    dep = ":geode_driver_cache_tests_impl",
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+)
+
 # Geode geometry debug overlay (RendererGeode::setDebugGeometryOverlay):
 # byte-identical default-off/null-sink behavior, exact dynamically-dilated
 # post-vertex quad triangles (including text and instances), one frame-final

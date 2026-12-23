@@ -1,0 +1,40 @@
+/// @file
+/// Checks that a Geode test target gets the private driver cache of
+/// build_defs/private_driver_cache.sh, and that the Vulkan driver uses it.
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <unistd.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "donner/svg/renderer/geode/GeodeDevice.h"
+
+namespace donner::geode {
+namespace {
+
+TEST(GeodeDriverCacheTest, TheDriverKeepsItsCacheInThePrivateDirectory) {
+  const char* directory = std::getenv("MESA_SHADER_CACHE_DIR");
+  if (directory == nullptr && access("/dev/shm", W_OK | X_OK) != 0) {
+    GTEST_SKIP() << "No writable /dev/shm, so the test keeps the driver's default cache";
+  }
+  ASSERT_THAT(directory, testing::NotNull()) << "The test launcher did not set a private cache";
+
+  ASSERT_THAT(GeodeDevice::CreateHeadless(), testing::NotNull());
+
+  std::vector<std::string> names;
+  std::error_code error;
+  for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end;
+       it.increment(error)) {
+    names.push_back(it->path().filename().string());
+  }
+  EXPECT_THAT(names, testing::Contains(testing::StartsWith("mesa_shader_cache")))
+      << "The driver did not open its cache in " << directory << ": " << error.message();
+}
+
+}  // namespace
+}  // namespace donner::geode
