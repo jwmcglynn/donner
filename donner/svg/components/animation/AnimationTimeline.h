@@ -10,6 +10,7 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 
 namespace donner::svg::components {
 
@@ -38,6 +39,12 @@ struct AnimationTimeSourceReference {
  */
 std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(
     std::string_view value, std::vector<AnimationTimeSourceReference>* references = nullptr);
+
+/** Compute the simple duration from the `dur` attribute.
+ * @param timing Timing attributes of the animation.
+ * @return Seconds, not negative; infinity when `dur` is missing or `indefinite`.
+ */
+double SimpleDuration(const AnimationTimingComponent& timing);
 
 /** Resolve animation intervals and select their state at an arbitrary document time.
  * @param registry Document storage.

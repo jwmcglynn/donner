@@ -1445,7 +1445,7 @@ animation	feat:svg-animations/timing-events	partial	low	M	yes
 animation	feat:svg-animations/timeline-document-begin	conformant	-	-	yes
 animation	feat:svg-animations/timeline-seek	conformant	-	-	yes
 animation	feat:svg-animations/timeline-pause	not-applicable	-	-	no
-animation	feat:svg-animations/host-begin-end-control	conformant	-	-	yes
+animation	feat:svg-animations/host-begin-end-control	partial	low	S	yes
 animation	feat:svg-animations/use-shadow-trees	conformant	-	-	yes
 animation	feat:svg-animations/static-rendering-mode	conformant	-	-	yes
 animation	feat:svg-animations/conditional-processing	missing	low	S	no

@@ -34,6 +34,7 @@
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/parser/AnimationAttributeParser.h"
 
 namespace donner::svg::components {
 
@@ -982,6 +983,46 @@ bool AnimationSystem::isAnimationTarget(Registry& registry, Entity targetEntity)
   }
 
   return false;
+}
+
+Entity AnimationSystem::animationTarget(Registry& registry, Entity animation) const {
+  if (!IsEntityAttachedToDocument(registry, animation) ||
+      !IsAnimationInSvgNamespace(registry, animation)) {
+    return entt::null;
+  }
+  AnimationResourceBudget budget;
+  const Entity target = ResolveAuthoredAnimationTarget(registry, animation, budget);
+  return !budget.rejected() && registry.valid(target) && IsAnimationInSvgNamespace(registry, target)
+             ? target
+             : entt::null;
+}
+
+std::optional<double> AnimationSystem::currentIntervalBegin(Registry& registry,
+                                                            Entity animation) const {
+  if (registry.ctx().get<ResourceManagerContext>().processingMode() ==
+      ProcessingMode::SecureStatic) {
+    return std::nullopt;
+  }
+  const auto animations = CollectAnimationEntities(registry);
+  const double time = registry.ctx().get<SVGDocumentContext>().documentTime;
+  if (std::find(animations.begin(), animations.end(), animation) == animations.end() ||
+      !ResolveAnimationTimeline(registry, animations, time)) {
+    return std::nullopt;
+  }
+  // Intervals are sorted and do not overlap, so the first one still to end is active or next.
+  const auto& intervals = registry.get<AnimationStateComponent>(animation).intervals;
+  const auto current = std::find_if(intervals.begin(), intervals.end(),
+                                    [&](const auto& interval) { return time < interval.end; });
+  return current != intervals.end() ? std::optional(current->begin) : std::nullopt;
+}
+
+std::optional<double> AnimationSystem::definedSimpleDuration(Registry& registry,
+                                                             Entity animation) const {
+  if (!parser::RefreshAnimationAttributes(registry, std::span(&animation, 1))) {
+    return std::nullopt;
+  }
+  const double duration = SimpleDuration(registry.get<AnimationTimingComponent>(animation));
+  return duration > 0 && std::isfinite(duration) ? std::optional(duration) : std::nullopt;
 }
 
 bool AnimationSystem::dispatchMouseEvent(Registry& registry, Entity targetEntity, EventType type,

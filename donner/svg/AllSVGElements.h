@@ -14,6 +14,7 @@
 #include "donner/svg/SVGAnimateElement.h"              // IWYU pragma: export
 #include "donner/svg/SVGAnimateMotionElement.h"        // IWYU pragma: export
 #include "donner/svg/SVGAnimateTransformElement.h"     // IWYU pragma: export
+#include "donner/svg/SVGAnimationElement.h"            // IWYU pragma: export
 #include "donner/svg/SVGCircleElement.h"               // IWYU pragma: export
 #include "donner/svg/SVGClipPathElement.h"             // IWYU pragma: export
 #include "donner/svg/SVGDefsElement.h"                 // IWYU pragma: export

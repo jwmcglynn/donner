@@ -13,6 +13,10 @@ spline interpolation. Host applications can schedule begin/end instances and que
 without executing script. CSS Animations, JavaScript, wall-clock/access-key bindings and destructive
 `<discard>` behavior are outside this profile.
 
+All elements here except \ref xml_mpath derive from `SVGAnimationElement`, which reports the target
+element, the begin time of the current interval and the simple duration, and can begin or end the
+animation.
+
 See [the animation support matrix](design_docs/animation.md) for rendered attribute coverage.
 
 - \subpage xml_animate
