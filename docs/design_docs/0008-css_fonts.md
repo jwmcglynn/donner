@@ -110,14 +110,17 @@ The matched `@font-face` rule limits the automatic `wght` and `wdth` coordinates
 
 In the full tier Donner bounds the variation work of document fonts itself. When a font is loaded,
 Donner checks its number of axes and named instances, the work to select an instance (`avar`, with
-its variation store, and `MVAR`), and the size of its variation stores. The limits were set well
-above the values measured on common variable fonts. A font over any of them is drawn at its default
-instance and otherwise works normally. Selecting an instance and loading varied glyphs count
-towards the limits for a layout and for a frame, so neither can do more than a fixed amount of work.
+its variation store, and `MVAR`), the size of its variation stores, and the variation data that
+shaping reads (`FeatureVariations` in GSUB and GPOS, and the GDEF variation store). The limits were
+set well above the values measured on common variable fonts. A font over any of them is drawn at its
+default instance and otherwise works normally: its kerning, ligatures and glyph classes stay.
+Selecting an instance, shaping, and loading varied glyphs count towards the limits for a layout, and
+varied outlines also count towards the limit for a frame.
 
-FreeType does not see tables that are empty or malformed, nor `cvar`, which only adjusts hinting;
-Donner loads glyphs without hinting. When HVAR alone could supply an advance, the glyph's outline
-data still counts.
+The text libraries do not see variation tables that are empty or malformed, `cvar`, which only
+adjusts hinting, or COLR variations; Donner loads glyphs without hinting and does not draw COLR
+variations. Conditions on single lookups, from later versions of `FeatureVariations`, are not
+supported. When HVAR alone could supply an advance, the glyph's outline data still counts.
 
 Variable CFF2, `@font-face` variation defaults, named-instance descriptors, and variable vertical
 or font-wide metrics remain unsupported.
