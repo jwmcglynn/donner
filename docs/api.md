@@ -285,6 +285,20 @@ the type and arguments of each function, so `rotate(30 10 10)` can be read, edit
 with `setTransformList()`. Gradients, patterns and clip paths have the same accessors for
 `gradientTransform`, `patternTransform` and `transform`.
 
+#### Lengths
+
+Attribute getters such as \ref donner::svg::SVGRectElement::x return a \ref donner::Lengthd as
+written, for example `50%` or `2em`. To get user units, or to convert between units, use the helpers
+in `donner/svg/SVGLength.h`, which resolve relative units for a given element:
+
+- \ref donner::svg::LengthToUserUnits returns the length in user units.
+- \ref donner::svg::ConvertLengthToUnit returns the same length in another unit.
+
+```cpp
+const donner::Lengthd x = rect.x();
+const double userUnits = LengthToUserUnits(rect, x, donner::Lengthd::Extent::X);
+```
+
 ### Rendering
 
 To render an SVG document, use the \ref donner::svg::Renderer class.

@@ -744,6 +744,29 @@ Path::PointOnPath Path::pointAtArcLength(double distance) const {
   return measure().pointAtArcLength(distance);
 }
 
+std::optional<std::size_t> Path::commandIndexAtArcLength(double distance) const {
+  if (commands_.empty() || !std::isfinite(distance)) {
+    return std::nullopt;
+  }
+  const MeasuredPath measured = measure();
+  if (!measured.valid()) {
+    return std::nullopt;
+  }
+  const double target = std::clamp(distance, 0.0, measured.pathLength());
+  // Every command except MoveTo has one measured segment.
+  double end = 0.0;
+  std::size_t segmentIndex = 0;
+  for (std::size_t i = 0; i < commands_.size(); ++i) {
+    if (commands_[i].verb != Verb::MoveTo) {
+      end = measured.segments_[segmentIndex++].endLength;
+    }
+    if (end >= target) {
+      return i;
+    }
+  }
+  UTILS_UNREACHABLE();
+}
+
 std::vector<double> Path::MeasuredPath::segmentEndDistances() const {
   std::vector<double> result;
   result.reserve(segments_.size());

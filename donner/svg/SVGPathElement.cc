@@ -40,4 +40,9 @@ void SVGPathElement::setSpline(const Path& spline) {
   path.splineOverride = spline;
 }
 
+std::optional<std::size_t> SVGPathElement::getPathSegmentAtLength(double distance) const {
+  const std::optional<Path> spline = computedSpline();
+  return spline ? spline->commandIndexAtArcLength(distance) : std::nullopt;
+}
+
 }  // namespace donner::svg

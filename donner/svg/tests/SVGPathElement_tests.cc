@@ -249,4 +249,22 @@ TEST(SVGPathElementTests, CssPathDataCascadeOrderAndInvalidFallback) {
               ComputedSplineIsEmpty());
 }
 
+TEST(SVGPathElementTests, PathSegmentAtLength) {
+  auto path = instantiateSubtreeElementAs<SVGPathElement>(
+      R"(<path d="M 0 0 h 100 v 100 Q 50 50 0 100" pathLength="1"/>)");
+
+  EXPECT_THAT(path->getPathSegmentAtLength(-10), Optional(0u));
+  EXPECT_THAT(path->getPathSegmentAtLength(0), Optional(0u));
+  EXPECT_THAT(path->getPathSegmentAtLength(50), Optional(1u));
+  EXPECT_THAT(path->getPathSegmentAtLength(100), Optional(1u));
+  EXPECT_THAT(path->getPathSegmentAtLength(150), Optional(2u));
+  EXPECT_THAT(path->getPathSegmentAtLength(1000), Optional(3u));
+
+  path->setD("M 0 0 L 10 0");
+  EXPECT_THAT(path->getPathSegmentAtLength(150), Optional(1u));
+
+  EXPECT_EQ(instantiateSubtreeElementAs<SVGPathElement>("<path/>")->getPathSegmentAtLength(0),
+            std::nullopt);
+}
+
 }  // namespace donner::svg

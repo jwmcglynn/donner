@@ -1,0 +1,60 @@
+#pragma once
+/// @file
+
+#include <optional>
+
+#include "donner/base/Length.h"
+
+namespace donner::svg {
+
+class SVGElement;
+
+/**
+ * Resolve a length to user units, as if it were the value of an attribute of \p element. This is
+ * the `value` of the SVG DOM `SVGLength` interface.
+ *
+ * - A percentage refers to the size of the nearest viewport around the element, in the units of its
+ *   `viewBox`. The outermost \ref xml_svg element has none around it, so there it refers to the
+ *   size at which the element is drawn, see \ref SVGDocument::setCanvasSize. For an element that
+ *   is not in the tree and has no parent, it refers to that size too.
+ * - `em`, `ex` and the other font units use the element's computed font, and `rem` and its
+ *   relatives the font of the document's root element.
+ * - Viewport units such as `vw` refer to the document's viewport.
+ *
+ * A few attributes resolve percentages in their own way, which this does not cover: `refX` and
+ * `refY` of \ref xml_symbol and \ref xml_marker, `markerWidth` and `markerHeight`, and lengths in
+ * `objectBoundingBox` units.
+ *
+ * ```
+ * // Half the width of the viewport that contains the element.
+ * double x = LengthToUserUnits(element, Lengthd(50, Lengthd::Unit::Percent), Lengthd::Extent::X);
+ * ```
+ *
+ * @param element Element that the length applies to.
+ * @param length Length to resolve, which may be a `calc()` expression.
+ * @param extent Which size of the viewport a percentage refers to: its width for a horizontal
+ *   length such as `x`, its height for a vertical one such as `y`, or its normalized diagonal for
+ *   others such as `r`.
+ * @see https://www.w3.org/TR/SVG2/types.html#InterfaceSVGLength
+ */
+[[nodiscard]] double LengthToUserUnits(const SVGElement& element, const Lengthd& length,
+                                       Lengthd::Extent extent);
+
+/**
+ * Express a length in another unit, so that it still resolves to the same number of user units for
+ * \p element. This is `convertToSpecifiedUnits` of the SVG DOM `SVGLength` interface; to convert a
+ * number of user units, pass a length with \c Lengthd::Unit::None.
+ *
+ * @param element Element that the length applies to.
+ * @param length Length to convert, which may be a `calc()` expression.
+ * @param unit Unit of the result.
+ * @param extent Which size of the viewport a percentage refers to, see \ref LengthToUserUnits.
+ * @return The converted length, or \c std::nullopt if \p unit has no size for the element, for
+ *   example a percentage when the viewport is empty, or `em` when the font size is zero.
+ * @see https://www.w3.org/TR/SVG2/types.html#__svg__SVGLength__convertToSpecifiedUnits
+ */
+[[nodiscard]] std::optional<Lengthd> ConvertLengthToUnit(const SVGElement& element,
+                                                         const Lengthd& length, Lengthd::Unit unit,
+                                                         Lengthd::Extent extent);
+
+}  // namespace donner::svg

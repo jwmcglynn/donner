@@ -147,6 +147,30 @@ public:
    * @param spline Path spline.
    */
   void setSpline(const Path& spline);
+
+  /**
+   * Find the path command that is \p distance along the path, as `getPathSegmentAtLength` of the
+   * SVG Paths draft defines it.
+   *
+   * A distance on the boundary of two commands gives the earlier one, and zero gives the leading
+   * MoveTo. Like \ref getPointAtLength, the `pathLength` attribute is not taken into account.
+   *
+   * The result is a command of \ref computedSpline, not of the path data as written: relative
+   * commands are absolute there, and an arc is several curves.
+   *
+   * ```
+   * const std::optional<Path> spline = path.computedSpline();
+   * if (const auto index = path.getPathSegmentAtLength(10.0)) {
+   *   const Path::Command& command = spline->commands()[*index];
+   * }
+   * ```
+   *
+   * @param distance Distance along the path in user units, clamped to `[0, total length]`.
+   * @return Index into the commands of \ref computedSpline, or \c std::nullopt when the element has
+   *   no geometry, when its length cannot be measured, or when \p distance is NaN or infinite.
+   * @see https://svgwg.org/specs/paths/#InterfaceSVGPathElement
+   */
+  std::optional<std::size_t> getPathSegmentAtLength(double distance) const;
 };
 
 }  // namespace donner::svg
