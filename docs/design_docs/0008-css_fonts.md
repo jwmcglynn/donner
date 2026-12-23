@@ -115,12 +115,19 @@ shaping reads (`FeatureVariations` in GSUB and GPOS, and the GDEF variation stor
 set well above the values measured on common variable fonts. A font over any of them is drawn at its
 default instance and otherwise works normally: its kerning, ligatures and glyph classes stay.
 Selecting an instance, shaping, and loading varied glyphs count towards the limits for a layout, and
-varied outlines also count towards the limit for a frame.
+varied outlines also count towards the limit for a frame. A varied GPOS value reads at most 64
+regions, so it multiplies the positioning work that a static font already has by at most that
+number; a layout counts one such value for each glyph.
+
+Donner does not load a document font whose tables overlap its table directory, which the format does
+not allow; the next family is used. A static document font whose GSUB or GPOS has `FeatureVariations`
+is shaped with them at the default position, as OpenType specifies.
 
 The text libraries do not see variation tables that are empty or malformed, `cvar`, which only
 adjusts hinting, or COLR variations; Donner loads glyphs without hinting and does not draw COLR
-variations. Conditions on single lookups, from later versions of `FeatureVariations`, are not
-supported. When HVAR alone could supply an advance, the glyph's outline data still counts.
+variations. Conditions on single lookups, from later versions of `FeatureVariations`, are ignored,
+and the feature substitutions in the same table still apply. When HVAR alone could supply an
+advance, the glyph's outline data still counts.
 
 Variable CFF2, `@font-face` variation defaults, named-instance descriptors, and variable vertical
 or font-wide metrics remain unsupported.
