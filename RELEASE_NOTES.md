@@ -4,8 +4,9 @@
 
 _Date: <unreleased>_
 
-v0.8.1 is v0.8.0 plus four memory-safety fixes. If you render SVG files you do not trust, or change
-documents in the Donner SVG Editor or through the API, update to it.
+v0.8.1 is v0.8.0 plus four memory-safety fixes and a fix for the lock that lets several threads
+share a document. If you render SVG files you do not trust, use the Donner SVG Editor, change
+documents through the API, or use `ThreadingMode::ConcurrentDom`, update to it.
 
 ### Fixed
 
@@ -34,13 +35,27 @@ documents in the Donner SVG Editor or through the API, update to it.
   that matches the removed group, a new element's `transform()` value could be overwritten instead.
   Donner now measures the copy without the removed group's own `transform` attribute, and changes no
   other element.
+- **Document lock that could let a reader and a writer in together, or never let a writer in.** In
+  `ThreadingMode::ConcurrentDom`, `DocumentAccessLock` keeps one thread from reading a document
+  while another changes it. A reader and a writer that arrived at the same moment could miss each
+  other and both enter, and a writer could wait forever for a reader that had already left. The lock
+  now orders these steps so that at least one side sees the other. In builds with assertions,
+  turning a write lock into a read lock could also stop the program while another reader was backing
+  off, although the lock was in a valid state. That assertion is gone.
 
-Opening or drawing a file reaches only the first of these. The other three also need a change to the
-document.
+Opening or drawing a file reaches only the first of these. The next three also need a change to the
+document. The last needs a document in `ThreadingMode::ConcurrentDom` that several threads use at
+once. The Donner SVG Editor turns that mode on, and code that uses the library can. The default,
+`ThreadingMode::SingleThreaded`, does not use the lock.
 
 Every earlier release, back to v0.1.0, contains the `:defined` problem. For it, only v0.8.0 was run,
 and it crashed in most runs but not all, because an out-of-bounds read does not always crash. The
-other three were confirmed on the v0.8.1 branch before their fixes, and v0.8.0 has the same code.
+next three were confirmed on the v0.8.1 branch before their fixes, and v0.8.0 has the same code.
+
+The lock problem was seen in tests that use the lock directly. A reader and a writer were in
+together on x86-64 Linux, and a writer never got in on arm64 Linux when built for `armv8.3-a`.
+Neither was seen on macOS, but macOS may still be affected. No security impact has been shown.
+v0.8.0 has the same lock code, and earlier releases do not have the lock.
 
 Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
 
@@ -54,8 +69,7 @@ default, so dependency resolution is unchanged.
 - `donner-0.8.1.tar.gz`, the source archive for Bazel and CMake builds.
 - `donner-svg_linux_x86_64` and `donner-svg_darwin_arm64`, the command-line tool.
 - `donner-editor_darwin_arm64.zip`, the Donner SVG Editor for Apple silicon Macs. The application is
-  ad-hoc signed, not Developer ID signed or notarized like the current v0.8.0 download, so macOS may
-  refuse to open it.
+  Developer ID signed and notarized, like the current v0.8.0 download.
 
 Each download has a `.sha256` checksum file.
 
