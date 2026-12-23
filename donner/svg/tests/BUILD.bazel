@@ -75,6 +75,8 @@ donner_cc_test(
         "SVGDefsElement_tests.cc",
         "SVGDescElement_tests.cc",
         "SVGDocument_tests.cc",
+        "SVGElementClassList_tests.cc",
+        "SVGElementCreate_tests.cc",
         "SVGElementHeader_tests.cc",
         "SVGElementPublicApi_tests.cc",
         "SVGElementStyleHeader_tests.cc",

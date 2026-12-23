@@ -4,18 +4,23 @@
 #include <array>
 #include <atomic>
 #include <span>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/UseReference.h"
@@ -763,6 +768,46 @@ SVGElement::~SVGElement() noexcept = default;
 SVGElement& SVGElement::operator=(const SVGElement& other) = default;
 SVGElement& SVGElement::operator=(SVGElement&& other) noexcept = default;
 
+namespace {
+
+/// Whether an element in the SVG namespace can have this name, following "validate and extract" in
+/// https://dom.spec.whatwg.org/#validate-and-extract.
+bool IsValidElementName(const xml::XMLQualifiedNameRef& tagName) {
+  if (tagName.namespacePrefix == "xml" || tagName.namespacePrefix == "xmlns" ||
+      tagName == xml::XMLQualifiedNameRef("xmlns")) {
+    return false;
+  }
+  // The tag parser does not check the encoding of the name.
+  const std::string name = tagName.toString();
+  return xml::EscapeTextContent(name).has_value() &&
+         xml::XMLParser::IsCompleteOpeningTag("<" + name + "/>", tagName);
+}
+
+}  // namespace
+
+std::optional<SVGElement> SVGElement::CreateElement(SVGDocument& document,
+                                                    const xml::XMLQualifiedNameRef& tagName) {
+  if (!IsValidElementName(tagName)) {
+    return std::nullopt;
+  }
+
+  DocumentMutationBatch mutation = CreateElementMutationBatch(document);
+  const EntityHandle handle = CreateEmptyEntity(mutation.access());
+  // The factory keeps an existing tag name, which can have a prefix.
+  handle.emplace<donner::components::TreeComponent>(tagName);
+
+  std::optional<SVGElement> result;
+  const bool experimentalElementsEnabled =
+      handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
+  if (!details::ElementFactory::VisitType(
+          std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
+            result = details::ElementFactory::CreateOn<ElementT>(handle);
+          })) {
+    result = details::ElementFactory::CreateUnknownOn(handle, tagName);
+  }
+  return result;
+}
+
 ElementType SVGElement::type() const {
   DocumentReadAccess access = handle_.readAccess();
   return access.registry().get<components::ElementTypeComponent>(handle_.entity()).type();
@@ -876,6 +921,91 @@ void SVGElement::setClassNameWithRouter(std::string_view name, StyleEditRouter r
   if (!routed) {
     MarkFullClassOrStyleEdit(handle_);
   }
+}
+
+namespace {
+
+/// Whether \p name can be a single class name.
+bool IsClassName(std::string_view name) {
+  const std::vector<std::string_view> names = StringUtils::SplitAsciiWhitespace(name);
+  return names.size() == 1 && names.front().size() == name.size();
+}
+
+/// Write \p names to the "class" attribute, following the update steps of
+/// https://dom.spec.whatwg.org/#concept-dtl-update.
+void WriteClassNames(SVGElement& element, const std::vector<RcString>& names) {
+  const std::optional<RcString> previous = element.getAttribute("class");
+  if (names.empty() && !previous.has_value()) {
+    return;
+  }
+
+  std::string value;
+  for (const RcString& name : names) {
+    if (!value.empty()) {
+      value += ' ';
+    }
+    value += name;
+  }
+  if (previous != std::string_view(value)) {
+    element.setAttribute("class", value);
+  }
+}
+
+}  // namespace
+
+std::vector<RcString> SVGElement::classList() const {
+  const RcString value = getAttribute("class").value_or(RcString());
+  std::vector<RcString> result;
+  std::unordered_set<std::string_view> seen;
+  for (const std::string_view name : StringUtils::SplitAsciiWhitespace(value)) {
+    if (seen.insert(name).second) {
+      result.emplace_back(name);
+    }
+  }
+  return result;
+}
+
+bool SVGElement::hasClass(std::string_view name) const {
+  const std::vector<RcString> names = classList();
+  return std::ranges::find(names, name) != names.end();
+}
+
+bool SVGElement::addClass(std::string_view name) {
+  if (!IsClassName(name)) {
+    return false;
+  }
+
+  DocumentMutationBatch mutation = handle_.mutationBatch(false);
+  std::vector<RcString> names = classList();
+  if (std::ranges::find(names, name) == names.end()) {
+    names.emplace_back(name);
+  }
+  WriteClassNames(*this, names);
+  return hasClass(name);
+}
+
+void SVGElement::removeClass(std::string_view name) {
+  if (!IsClassName(name)) {
+    return;
+  }
+
+  DocumentMutationBatch mutation = handle_.mutationBatch(false);
+  std::vector<RcString> names = classList();
+  std::erase(names, name);
+  WriteClassNames(*this, names);
+}
+
+bool SVGElement::toggleClass(std::string_view name, std::optional<bool> force) {
+  DocumentMutationBatch mutation = handle_.mutationBatch(false);
+  const bool present = hasClass(name);
+  if (force.value_or(!present) == present) {
+    return present;
+  }
+  if (!present) {
+    return addClass(name);
+  }
+  removeClass(name);
+  return hasClass(name);
 }
 
 void SVGElement::setStyle(std::string_view style) {
