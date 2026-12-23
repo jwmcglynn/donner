@@ -19,6 +19,7 @@
 #include "donner/base/parser/NumberParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/css/VariableSubstitution.h"
+#include "donner/css/parser/ConditionParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/AllSVGElements.h"  // IWYU pragma: keep
 #include "donner/svg/SVGAnimateElement.h"
@@ -1854,6 +1855,16 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(SVGParserContext&
     }
 
     element.setType(RcString(value));
+  } else if (name == XMLQualifiedNameRef("media")) {
+    if (css::parser::EvaluateMediaQueryList(value, css::MediaEnvironment{}).hasUnknownPart) {
+      ParseDiagnostic err;
+      err.reason = "CSS media query has an invalid or unsupported part, which never matches";
+      context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
+    }
+    // Storing the attribute also applies it.
+    if (!context.typedAttributesOnly()) {
+      return AttributeParser::ApplyParsedAttribute(element, name, value);
+    }
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }

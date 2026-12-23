@@ -14,6 +14,7 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/parser/DataUrlParser.h"
 #include "donner/css/FontFace.h"
+#include "donner/css/parser/ConditionParser.h"
 #include "donner/css/parser/DeclarationListParser.h"
 #include "donner/css/parser/RuleParser.h"
 #include "donner/css/parser/SelectorParser.h"
@@ -593,25 +594,16 @@ std::optional<FontFace> ParseFontFaceRule(AtRule& atRule,
 #pragma clang attribute pop
 #endif
 
-bool WarnUnsupportedAtRule(const AtRule& atRule, ParseWarningSink& warningSink) {
-  const char* reason;
-  if (atRule.name.equalsLowercase("media")) {
-    reason = "CSS @media is unsupported; conditional rules are ignored";
-  } else if (atRule.name.equalsLowercase("supports")) {
-    reason = "CSS @supports is unsupported; conditional rules are ignored";
-  } else {
-    return false;
-  }
+void WarnAt(const AtRule& atRule, ParseWarningSink& warningSink, const char* reason) {
   warningSink.add([&] { return ParseDiagnostic::Warning(reason, atRule.sourceOffset); });
-  return true;
 }
 
 /// How an `@import` prelude is interpreted; see \ref ParseImportPrelude.
 enum class ImportPreludeKind : std::uint8_t {
-  Unconditional,  ///< Applies unconditionally and is retained.
-  Invalid,        ///< Malformed; dropped.
-  Supports,       ///< Valid but conditional on `supports()`, which is unsupported.
-  Media,          ///< Valid but conditional on a media query list other than `all`.
+  Retained,         ///< Retained, subject to its media query list.
+  Invalid,          ///< Malformed; dropped.
+  InvalidSupports,  ///< The `supports()` condition is malformed; dropped.
+  NotSupported,     ///< The `supports()` condition is false; dropped.
 };
 
 using LayerPath = std::vector<RcString>;
@@ -619,7 +611,8 @@ using LayerPath = std::vector<RcString>;
 struct ParsedImportPrelude {
   ImportPreludeKind kind = ImportPreludeKind::Invalid;
   RcString url;
-  std::optional<LayerPath> layer;  //!< An empty path denotes a fresh anonymous layer.
+  std::optional<LayerPath> layer;        //!< An empty path denotes a fresh anonymous layer.
+  std::span<const ComponentValue> media;  //!< Media query list, viewing the rule's prelude.
 };
 
 bool IsWhitespaceComponent(const ComponentValue& value) {
@@ -726,60 +719,41 @@ bool IsNamedComponent(const ComponentValue& value, std::string_view name) {
   return function != nullptr && function->name.equalsLowercase(name);
 }
 
-bool IsFunctionNamed(const ComponentValue& value, std::string_view name) {
-  const auto* function = std::get_if<Function>(&value.value);
-  return function != nullptr && function->name.equalsLowercase(name);
-}
-
-/// Classify an `@import` media query list: `all` is unconditional, and a second URL is invalid.
-ImportPreludeKind ClassifyImportMediaList(std::span<const ComponentValue* const> mediaList) {
-  for (const ComponentValue* value : mediaList) {
-    if (value->isToken<Token::String>() || value->isToken<Token::Url>()) {
-      return ImportPreludeKind::Invalid;
-    }
-  }
-  if (mediaList.size() == 1 && mediaList.front()->isToken<Token::Ident>() &&
-      IsNamedComponent(*mediaList.front(), "all")) {
-    return ImportPreludeKind::Unconditional;
-  }
-  return ImportPreludeKind::Media;
-}
-
-/// Classify the import conditions following the URL, per the CSS Cascade 5 `@import` grammar:
-/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`.
+/// Parse the import conditions following the URL, per the CSS Cascade 5 `@import` grammar:
+/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`. An invalid `layer()` is left
+/// in the media query list, which it keeps from matching.
 void ParseImportConditions(std::span<const ComponentValue> conditions,
-                           ParsedImportPrelude& parsed) {
-  std::vector<const ComponentValue*> significant;
-  for (const ComponentValue& value : conditions) {
-    if (!IsWhitespaceComponent(value)) {
-      significant.push_back(&value);
+                           SupportsDeclarationFn supportsDeclaration, ParsedImportPrelude& parsed) {
+  parsed.kind = ImportPreludeKind::Retained;
+  parsed.media = TrimLayerWhitespace(conditions);
+  if (!parsed.media.empty() && IsNamedComponent(parsed.media.front(), "layer")) {
+    const auto* function = std::get_if<Function>(&parsed.media.front().value);
+    parsed.layer = function ? ParseLayerPath(function->values) : LayerPath();
+    if (parsed.layer) {
+      parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
     }
   }
-  std::span<const ComponentValue* const> remainder(significant);
-  if (!remainder.empty() && IsNamedComponent(*remainder.front(), "layer")) {
-    const auto& layer = *remainder.front();
-    if (const auto* function = std::get_if<Function>(&layer.value)) {
-      parsed.layer = ParseLayerPath(function->values);
-      if (!parsed.layer) {
-        // An invalid layer() stays in the media query list, which this parser does not apply.
-        parsed.kind = ImportPreludeKind::Media;
+  if (!parsed.media.empty()) {
+    const auto* function = std::get_if<Function>(&parsed.media.front().value);
+    if (function && function->name.equalsLowercase("supports")) {
+      const auto supported = EvaluateImportSupports(function->values, supportsDeclaration);
+      if (!supported.value_or(false)) {
+        parsed.kind =
+            supported ? ImportPreludeKind::NotSupported : ImportPreludeKind::InvalidSupports;
         return;
       }
-    } else {
-      parsed.layer.emplace();
+      parsed.media = TrimLayerWhitespace(parsed.media.subspan(1));
     }
-    remainder = remainder.subspan(1);
   }
-  if (remainder.empty()) {
-    parsed.kind = ImportPreludeKind::Unconditional;
-  } else if (IsFunctionNamed(*remainder.front(), "supports")) {
-    parsed.kind = ImportPreludeKind::Supports;
-  } else {
-    parsed.kind = ClassifyImportMediaList(remainder);
+  if (std::ranges::any_of(parsed.media, [](const ComponentValue& value) {
+        return value.isToken<Token::String>() || value.isToken<Token::Url>();
+      })) {
+    parsed.kind = ImportPreludeKind::Invalid;
   }
 }
 
-ParsedImportPrelude ParseImportPrelude(const AtRule& atRule) {
+ParsedImportPrelude ParseImportPrelude(const AtRule& atRule,
+                                       SupportsDeclarationFn supportsDeclaration) {
   if (atRule.block.has_value()) {
     return {};
   }
@@ -797,42 +771,37 @@ ParsedImportPrelude ParseImportPrelude(const AtRule& atRule) {
   }
   ParsedImportPrelude result;
   result.url = std::move(*url);
-  ParseImportConditions(prelude.subspan(index + 1), result);
+  ParseImportConditions(prelude.subspan(index + 1), supportsDeclaration, result);
   return result;
 }
 
-const char* IgnoredImportReason(ImportPreludeKind kind) {
+/// The warning for an import that is dropped, or null for one that needs no warning.
+const char* InvalidImportReason(ImportPreludeKind kind) {
   switch (kind) {
-    case ImportPreludeKind::Unconditional: return nullptr;
+    case ImportPreludeKind::Retained:
+    case ImportPreludeKind::NotSupported: return nullptr;
     case ImportPreludeKind::Invalid:
       return "CSS @import requires a single non-empty URL or string; this import is ignored";
-    case ImportPreludeKind::Supports:
-      return "CSS @import supports() conditions are unsupported; this import is ignored";
-    case ImportPreludeKind::Media:
-      return "CSS @import media conditions other than 'all' are unsupported; this import is "
-             "ignored";
+    case ImportPreludeKind::InvalidSupports:
+      return "Invalid CSS @import supports() condition; this import is ignored";
   }
   UTILS_UNREACHABLE();
 }
 
 /**
  * Whether an at-rule ends the leading section in which `@import` is valid. `@charset` is consumed
- * before rule parsing, `@layer` statements (without a block) may precede imports, and unknown or
- * malformed at-rules are invalid and therefore dropped without effect.
+ * before rule parsing, and unknown or malformed at-rules are invalid and therefore dropped without
+ * effect. Layer and conditional rules have their own handling.
  */
 bool AtRuleEndsImportSection(const AtRule& atRule) {
   if (atRule.name.equalsLowercase("namespace")) {
     return !atRule.block.has_value();
   }
-  // The remaining known at-rules are valid only with a block; `@layer` without one is a
-  // statement that may precede imports.
+  // The remaining known at-rules are valid only with a block.
   if (!atRule.block.has_value()) {
     return false;
   }
-  constexpr std::array<std::string_view, 14> kBlockAtRules = {"media",
-                                                              "supports",
-                                                              "font-face",
-                                                              "layer",
+  constexpr std::array<std::string_view, 11> kBlockAtRules = {"font-face",
                                                               "keyframes",
                                                               "page",
                                                               "counter-style",
@@ -847,10 +816,21 @@ bool AtRuleEndsImportSection(const AtRule& atRule) {
                      [&](std::string_view name) { return atRule.name.equalsLowercase(name); });
 }
 
-/// Mutable state threaded through top-level rules and layer bodies.
+/// Where a rule is nested.
+struct RuleContext {
+  LayerId layer = kUnlayered;              //!< Enclosing cascade layer.
+  ConditionId condition = kUnconditional;  //!< Innermost enclosing media condition.
+};
+
+/// Mutable state threaded through top-level rules and the bodies of layer and conditional rules.
 struct StylesheetParseState {
+  explicit StylesheetParseState(const StylesheetParserOptions& options) : options(options) {}
+
+  const StylesheetParserOptions& options;
+  std::vector<ConditionalStylesheetContent::Condition> conditions;
   std::vector<SelectorRule> selectorRules;
   std::vector<FontFace> fontFaces;
+  std::vector<ConditionId> fontFaceConditions;
   std::vector<ImportRule> imports;
   StylesheetLayers layers;
   VectorMap<std::pair<LayerId, RcString>, LayerId> namedLayers;
@@ -929,10 +909,26 @@ void UndoNewLayers(StylesheetParseState& state, std::size_t checkpoint) {
 }
 
 void WarnLayerLimit(const AtRule& atRule, ParseWarningSink& warningSink) {
-  warningSink.add([&] {
-    return ParseDiagnostic::Warning("CSS cascade layer limit exceeded; this rule is ignored",
-                                    atRule.sourceOffset);
-  });
+  WarnAt(atRule, warningSink, "CSS cascade layer limit exceeded; this rule is ignored");
+}
+
+/// Record the media query list of \p atRule, returning its identity. The list is dropped and \p
+/// parent returned if it always matches. The limits on rules bound the number of conditions.
+ConditionId AddCondition(const AtRule& atRule, std::span<const ComponentValue> query,
+                         ConditionId parent, StylesheetParseState& state,
+                         ParseWarningSink& warningSink) {
+  query = TrimLayerWhitespace(query);
+  if (query.empty() || (query.size() == 1 && IsNamedComponent(query.front(), "all") &&
+                        query.front().isToken<Token::Ident>())) {
+    return parent;
+  }
+  if (EvaluateMediaQueryList(query, state.options.media).hasUnknownPart) {
+    WarnAt(atRule, warningSink,
+           "CSS media query has an invalid or unsupported part, which never matches");
+  }
+  UTILS_RELEASE_ASSERT(state.conditions.size() < kUnconditional);
+  state.conditions.push_back({.parent = parent, .query = {query.begin(), query.end()}});
+  return static_cast<ConditionId>(state.conditions.size() - 1);
 }
 
 #if defined(DONNER_APPLE_LAYER_PARSER_MINSIZE)
@@ -943,16 +939,15 @@ void HandleImportRule(const AtRule& atRule, StylesheetParseState& state,
                       ParseWarningSink& warningSink) {
   state.securityStats.hasImportRule = true;
   if (!state.importsAllowed) {
-    warningSink.add([&] {
-      return ParseDiagnostic::Warning(
-          "CSS @import must precede all other rules; this import is ignored", atRule.sourceOffset);
-    });
+    WarnAt(atRule, warningSink, "CSS @import must precede all other rules; this import is ignored");
     return;
   }
-  ParsedImportPrelude parsed = ParseImportPrelude(atRule);
+  ParsedImportPrelude parsed = ParseImportPrelude(atRule, state.options.supportsDeclaration);
   state.sawImport |= parsed.kind != ImportPreludeKind::Invalid;
-  if (const char* reason = IgnoredImportReason(parsed.kind)) {
-    warningSink.add([&] { return ParseDiagnostic::Warning(reason, atRule.sourceOffset); });
+  if (parsed.kind != ImportPreludeKind::Retained) {
+    if (const char* reason = InvalidImportReason(parsed.kind)) {
+      WarnAt(atRule, warningSink, reason);
+    }
     return;
   }
   LayerId layer = kUnlayered;
@@ -971,7 +966,10 @@ void HandleImportRule(const AtRule& atRule, StylesheetParseState& state,
                      {LayerEvent::Kind::Import, static_cast<std::uint32_t>(state.imports.size())});
   }
   state.imports.push_back(ImportRule{
-      .url = std::move(parsed.url), .sourceOffset = atRule.sourceOffset, .layer = layer});
+      .url = std::move(parsed.url),
+      .sourceOffset = atRule.sourceOffset,
+      .layer = layer,
+      .condition = AddCondition(atRule, parsed.media, kUnconditional, state, warningSink)});
 }
 
 #if defined(DONNER_APPLE_LAYER_PARSER_MINSIZE)
@@ -1019,14 +1017,14 @@ std::optional<QualifiedRule> TakeNestedQualifiedRule(std::span<ComponentValue> v
 #endif
 
 void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state,
-                ParseWarningSink& warningSink, LayerId parent);
+                ParseWarningSink& warningSink, RuleContext context);
 
 #if defined(DONNER_APPLE_LAYER_PARSER_MINSIZE)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 #endif
 
-void HandleLayerBody(std::string_view source, SimpleBlock& block, StylesheetParseState& state,
-                     ParseWarningSink& warningSink, LayerId parent) {
+void HandleNestedRules(std::string_view source, SimpleBlock& block, StylesheetParseState& state,
+                       ParseWarningSink& warningSink, RuleContext context) {
   std::span<ComponentValue> values(block.values);
   for (std::size_t i = 0; i < values.size() && !state.securityStats.rejected;) {
     if (IsWhitespaceComponent(values[i])) {
@@ -1040,10 +1038,10 @@ void HandleLayerBody(std::string_view source, SimpleBlock& block, StylesheetPars
     --state.nestedRulesRemaining;
     if (const auto* keyword = values[i].tryGetToken<Token::AtKeyword>()) {
       Rule rule(TakeNestedAtRule(values, i, *keyword));
-      HandleRule(source, rule, state, warningSink, parent);
+      HandleRule(source, rule, state, warningSink, context);
     } else if (auto qualified = TakeNestedQualifiedRule(values, i)) {
       Rule rule(std::move(*qualified));
-      HandleRule(source, rule, state, warningSink, parent);
+      HandleRule(source, rule, state, warningSink, context);
     }
   }
 }
@@ -1080,70 +1078,104 @@ std::optional<std::vector<LayerId>> AddLayerDeclaration(StylesheetParseState& st
 }
 
 void HandleLayerRule(std::string_view source, AtRule& rule, StylesheetParseState& state,
-                     ParseWarningSink& warningSink, LayerId parent) {
+                     ParseWarningSink& warningSink, RuleContext context) {
   const auto names = ParseLayerRuleNames(rule);
   if (!names) {
-    warningSink.add([&] {
-      return ParseDiagnostic::Warning("Invalid CSS cascade layer name", rule.sourceOffset);
-    });
+    WarnAt(rule, warningSink, "Invalid CSS cascade layer name");
     return;
   }
   if (rule.block || state.sawImport) {
     state.importsAllowed = false;
   }
-  const auto ids = AddLayerDeclaration(state, parent, *names);
+  const auto ids = AddLayerDeclaration(state, context.layer, *names);
   if (!ids) {
     WarnLayerLimit(rule, warningSink);
     return;
   }
   const auto kind = rule.block ? LayerEvent::Kind::Block : LayerEvent::Kind::Statement;
   for (LayerId layer : *ids) {
-    RecordLayerEvent(state, {kind, layer});
+    RecordLayerEvent(state, {kind, layer, context.condition});
   }
   if (rule.block) {
-    HandleLayerBody(source, *rule.block, state, warningSink, ids->front());
+    HandleNestedRules(source, *rule.block, state, warningSink, {ids->front(), context.condition});
   }
 }
 
+void HandleMediaRule(std::string_view source, AtRule& rule, StylesheetParseState& state,
+                     ParseWarningSink& warningSink, RuleContext context) {
+  state.securityStats.hasConditionalRule = true;
+  if (!rule.block) {
+    return;
+  }
+  state.importsAllowed = false;
+  context.condition = AddCondition(rule, rule.prelude, context.condition, state, warningSink);
+  HandleNestedRules(source, *rule.block, state, warningSink, context);
+}
+
+void HandleSupportsRule(std::string_view source, AtRule& rule, StylesheetParseState& state,
+                        ParseWarningSink& warningSink, RuleContext context) {
+  state.securityStats.hasConditionalRule = true;
+  if (!rule.block) {
+    return;
+  }
+  const auto supported =
+      EvaluateSupportsCondition(rule.prelude, state.options.supportsDeclaration);
+  if (!supported) {
+    WarnAt(rule, warningSink, "Invalid CSS @supports condition; this rule is ignored");
+    return;
+  }
+  state.importsAllowed = false;
+  if (*supported) {
+    HandleNestedRules(source, *rule.block, state, warningSink, context);
+  }
+}
+
+void HandleFontFaceRule(AtRule& rule, StylesheetParseState& state, RuleContext context) {
+  auto fontFace = ParseFontFaceRule(rule, state.securityStats);
+  if (!fontFace) {
+    return;
+  }
+  auto& faceLayers = state.layers.fontFaceLayers;
+  if (!faceLayers.empty() || context.layer != kUnlayered) {
+    faceLayers.resize(state.fontFaces.size(), kUnlayered);
+    faceLayers.push_back(context.layer);
+  }
+  state.fontFaces.push_back(std::move(*fontFace));
+  state.fontFaceConditions.push_back(context.condition);
+  ++state.securityStats.rules;
+}
+
 void HandleAtRule(std::string_view source, AtRule& atRule, StylesheetParseState& state,
-                  ParseWarningSink& warningSink, LayerId parent) {
+                  ParseWarningSink& warningSink, RuleContext context) {
   if (atRule.name.equalsLowercase("import")) {
     HandleImportRule(atRule, state, warningSink);
-    return;
-  }
-  if (atRule.name.equalsLowercase("layer")) {
-    HandleLayerRule(source, atRule, state, warningSink, parent);
-    return;
-  }
-  if (AtRuleEndsImportSection(atRule)) {
-    state.importsAllowed = false;
-  }
-  if (WarnUnsupportedAtRule(atRule, warningSink)) {
-    return;
-  }
-  if (auto fontFace = ParseFontFaceRule(atRule, state.securityStats)) {
-    auto& faceLayers = state.layers.fontFaceLayers;
-    if (!faceLayers.empty() || parent != kUnlayered) {
-      faceLayers.resize(state.fontFaces.size(), kUnlayered);
-      faceLayers.push_back(parent);
+  } else if (atRule.name.equalsLowercase("layer")) {
+    HandleLayerRule(source, atRule, state, warningSink, context);
+  } else if (atRule.name.equalsLowercase("media")) {
+    HandleMediaRule(source, atRule, state, warningSink, context);
+  } else if (atRule.name.equalsLowercase("supports")) {
+    HandleSupportsRule(source, atRule, state, warningSink, context);
+  } else {
+    if (AtRuleEndsImportSection(atRule)) {
+      state.importsAllowed = false;
     }
-    state.fontFaces.push_back(std::move(*fontFace));
-    ++state.securityStats.rules;
+    HandleFontFaceRule(atRule, state, context);
   }
 }
 
 void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state,
-                ParseWarningSink& warningSink, LayerId parent) {
+                ParseWarningSink& warningSink, RuleContext context) {
   if (auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
     if (auto parsed =
             ParseQualifiedSelectorRule(source, *qualified, warningSink, state.securityStats)) {
-      parsed->layer = parent;
+      parsed->layer = context.layer;
+      parsed->condition = context.condition;
       state.selectorRules.push_back(std::move(*parsed));
       ++state.securityStats.rules;
       state.importsAllowed = false;
     }
   } else if (auto* atRule = std::get_if<AtRule>(&rule.value)) {
-    HandleAtRule(source, *atRule, state, warningSink, parent);
+    HandleAtRule(source, *atRule, state, warningSink, context);
   }
 }
 
@@ -1158,15 +1190,16 @@ namespace {
 
 Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
                                 const RuleParser::SecurityStats& ruleStats,
-                                ParseWarningSink& warningSink) {
-  StylesheetParseState state;
+                                ParseWarningSink& warningSink,
+                                const StylesheetParserOptions& options) {
+  StylesheetParseState state(options);
   state.securityStats.rejected = ruleStats.rejected;
   state.securityStats.componentValues = ruleStats.componentValues;
   state.securityStats.rawRules = ruleStats.rules;
 
   state.nestedRulesRemaining = RuleParser::kMaximumRules - rules.size();
   for (Rule& rule : rules) {
-    HandleRule(str, rule, state, warningSink, kUnlayered);
+    HandleRule(str, rule, state, warningSink, RuleContext{});
     if (state.securityStats.rejected) {
       break;
     }
@@ -1174,16 +1207,36 @@ Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
   auto layers = state.layers.nodes.empty()
                     ? nullptr
                     : std::make_shared<const StylesheetLayers>(std::move(state.layers));
-  return Stylesheet(std::move(state.selectorRules), std::move(state.fontFaces),
-                    std::move(state.imports), state.securityStats, std::move(layers));
+  if (state.conditions.empty()) {
+    return Stylesheet(std::move(state.selectorRules), std::move(state.fontFaces),
+                      std::move(state.imports), state.securityStats, std::move(layers));
+  }
+  auto content = std::make_shared<ConditionalStylesheetContent>();
+  content->conditions = std::move(state.conditions);
+  content->rules = std::move(state.selectorRules);
+  content->fontFaces = std::move(state.fontFaces);
+  content->fontFaceConditions = std::move(state.fontFaceConditions);
+  content->imports = std::move(state.imports);
+  content->layers = std::move(layers);
+  Stylesheet result(std::move(content), state.securityStats);
+  StylesheetParser::ApplyMediaEnvironment(result, options.media);
+  return result;
 }
 
 }  // namespace
 
-Stylesheet StylesheetParser::Parse(std::string_view str, ParseWarningSink& warningSink) {
+Stylesheet StylesheetParser::Parse(std::string_view str, ParseWarningSink& warningSink,
+                                   const StylesheetParserOptions& options) {
   RuleParser::SecurityStats ruleStats;
   auto rules = RuleParser::ParseStylesheet(str, &ruleStats);
-  return ParseStylesheetRules(str, rules, ruleStats, warningSink);
+  return ParseStylesheetRules(str, rules, ruleStats, warningSink, options);
+}
+
+bool StylesheetParser::ApplyMediaEnvironment(Stylesheet& stylesheet,
+                                             const MediaEnvironment& environment) {
+  return stylesheet.selectConditions([&](std::span<const ComponentValue> query) {
+    return EvaluateMediaQueryList(query, environment).matches;
+  });
 }
 
 namespace {
@@ -1344,7 +1397,8 @@ std::optional<ParsedEditWindow> ParseEditWindow(std::string_view source, std::si
   }
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   // Compute typed source ranges with the same complete source view as the full parser.
-  Stylesheet parsed = ParseStylesheetRules(source, raw, stats, warnings);
+  // The window holds only qualified rules, which no option affects.
+  Stylesheet parsed = ParseStylesheetRules(source, raw, stats, warnings, {});
   if (parsed.securityStats().rejected || parsed.rules().size() != count) {
     return std::nullopt;
   }
@@ -1468,8 +1522,9 @@ bool IsWholeTextEdit(std::string_view before, std::string_view after,
 
 bool CanReparseQualifiedEdit(const Stylesheet& old, std::string_view before, std::string_view after,
                              StylesheetParser::TextEdit edit) {
-  return !old.securityStats().rejected && !old.securityStats().hasImportRule && !old.layers() &&
-         old.imports().empty() && old.fontFaces().empty() && !before.starts_with("@charset") &&
+  return !old.securityStats().rejected && !old.securityStats().hasImportRule &&
+         !old.securityStats().hasConditionalRule && !old.layers() && old.imports().empty() &&
+         old.fontFaces().empty() && !before.starts_with("@charset") &&
          !after.starts_with("@charset") && IsWholeTextEdit(before, after, edit);
 }
 

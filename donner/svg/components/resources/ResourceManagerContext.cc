@@ -734,7 +734,8 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
         warningSink.isEnabled() ? ParseWarningSink() : ParseWarningSink::Disabled();
     std::vector<StylesheetImportOrigin> origins;
     std::vector<css::Stylesheet> imported =
-        LoadStylesheetImports(stylesheet.stylesheet, fetch, budget, warnings, &origins);
+        LoadStylesheetImports(stylesheet.stylesheet, stylesheet.mediaEnvironment(), fetch, budget,
+                              warnings, &origins);
     MapImportWarnings(warnings, stylesheet.sourceMap);
     warningSink.merge(std::move(warnings));
     stylesheet.setImportedStylesheets(std::move(imported), cacheGeneration_, std::move(origins));

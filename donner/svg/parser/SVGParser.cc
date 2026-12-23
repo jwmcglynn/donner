@@ -19,6 +19,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -280,7 +281,7 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
     sourceMap.setCssLength(combined.size());
     if (!combined.empty()) {
       auto& stylesheetComponent =
-          element.entityHandle().get_or_emplace<components::StylesheetComponent>();
+          components::GetOrCreateStylesheet(element.entityHandle());
       ParseStylesheetWithWarnings(context, stylesheetComponent, std::string_view(combined),
                                   std::move(sourceMap));
 
@@ -295,7 +296,7 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
         if (!retainedBytes.has_value()) {
           payloadBudget.recordRejection();
         }
-        stylesheetComponent = components::StylesheetComponent{};
+        stylesheetComponent = stylesheetComponent.withoutContents();
         ParseDiagnostic warning;
         warning.reason = "Stylesheet exceeds the document parsed-payload budget";
         context.addWarning(std::move(warning));

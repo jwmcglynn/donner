@@ -13,6 +13,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StylePassScheduler.h"
@@ -253,6 +254,17 @@ public:
    * Invalidate the rendering tree, forcing it to be recreated on the next render.
    */
   void invalidateRenderTree();
+
+  /**
+   * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
+   * tree if that changes which stylesheet rules apply.
+   *
+   * @param settings Host settings.
+   * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
+   *   canvas size.
+   * @return True if the rendering tree was invalidated.
+   */
+  bool setMedia(const css::MediaSettings& settings, std::optional<Vector2d> viewport);
 
   /// Result from createFeImageShadowTree.
   struct FeImageSubtreeResult {

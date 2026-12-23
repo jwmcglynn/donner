@@ -146,7 +146,7 @@ std::optional<SVGStylesheetRule> FindProjectedRuleAtOffset(Registry& registry, s
   const auto& styleSystem = components::StyleSystem();
   for (auto sheets = registry.view<StylesheetComponent>(); const Entity entity : sheets) {
     const auto& sheet = sheets.get<StylesheetComponent>(entity);
-    if (sheet.isUserAgentStylesheet || !sheet.isCssType()) {
+    if (sheet.isUserAgentStylesheet || !sheet.isActive()) {
       continue;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
@@ -174,7 +174,7 @@ bool VisitAuthoredStylesheetDeclarations(
     const std::function<void(std::string_view, std::span<const css::Declaration>)>& visit) {
   return stylesheet.withReadAccess([&](DocumentReadAccess&, EntityHandle handle) {
     const auto* sheet = handle.try_get<StylesheetComponent>();
-    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isCssType() ||
+    if (!sheet || sheet->isUserAgentStylesheet || !sheet->isActive() ||
         ruleIndex >= sheet->stylesheet.rules().size()) {
       return false;
     }
@@ -276,7 +276,7 @@ std::vector<SVGStylesheetRule> CollectStylesheetRules(const SVGDocument& documen
     Registry& registry = access.registry();
     for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
       const StylesheetComponent& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
-      if (!stylesheet.isCssType()) {
+      if (!stylesheet.isActive()) {
         continue;
       }
       if (stylesheet.isUserAgentStylesheet && !includeUserAgent) {
@@ -309,6 +309,10 @@ bool HasAuthorStyleRulesOutsideQueries(const SVGDocument& document) {
         return true;
       }
       const std::span<const css::SelectorRule> rules = stylesheet.stylesheet.rules();
+      const std::size_t allRules = stylesheet.stylesheet.rulesInAnyMedia().size();
+      if (allRules != (stylesheet.isActive() ? rules.size() : 0)) {
+        return true;
+      }
       for (std::size_t ruleIndex = 0; ruleIndex < rules.size(); ++ruleIndex) {
         if (!ToPublicStylesheetRule(registry, stylesheetEntity, ruleIndex, stylesheet,
                                     rules[ruleIndex], /*includeDeclarations=*/false)
@@ -348,7 +352,7 @@ bool AuthorStyleDependsOnTreePosition(const SVGDocument& document) {
         continue;
       }
 
-      for (const css::SelectorRule& rule : stylesheet.stylesheet.rules()) {
+      for (const css::SelectorRule& rule : stylesheet.stylesheet.rulesInAnyMedia()) {
         if (rule.selector.dependsOnTreePosition()) {
           return true;
         }

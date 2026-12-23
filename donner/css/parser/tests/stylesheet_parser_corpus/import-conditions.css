@@ -1,0 +1,4 @@
+@import "a" layer(x) supports(fill: red) screen and (width);
+@import "b" supports(not (x: y)) print;
+@import "c" supports(!);
+@import "d" layer() (color);

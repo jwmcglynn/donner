@@ -4499,6 +4499,17 @@ std::optional<ParseDiagnostic> PropertyRegistry::parseProperty(const css::Declar
   return std::nullopt;
 }
 
+bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
+  const std::string_view name(declaration.name);
+  const std::span<const std::string_view> names = propertyNames();
+  if (!name.starts_with("--") && std::ranges::find(names, name) == names.end() &&
+      kDeferredValidators.find(name) == nullptr) {
+    return false;
+  }
+  PropertyRegistry scratch;
+  return !scratch.parseProperty(declaration, css::Specificity()).has_value();
+}
+
 bool PropertyRegistry::parseInlineResourceColor(
     const css::Declaration& declaration,
     std::array<Property<css::Color>, kResourceColorCount>& selectedColors) {

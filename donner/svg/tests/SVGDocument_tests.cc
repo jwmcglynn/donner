@@ -233,6 +233,59 @@ TEST(SVGDocument, SetCanvasSizeNoOpDoesNotInvalidateBuiltRenderTree) {
   EXPECT_EQ(document.canvasSize(), Vector2i(100, 201));
 }
 
+TEST(SVGDocument, MediaSettingsChooseStylesheetRules) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+      <style>
+        @media (prefers-color-scheme: dark) { rect { stroke-width: 2 } }
+        @media print { rect { stroke-width: 3 } }
+        @media (min-resolution: 2dppx) { rect { stroke-width: 4 } }
+      </style>
+      <rect id="r" width="10" height="10"/>
+    </svg>)svg");
+  const auto strokeWidth = [&] {
+    return document.querySelector("#r")->getComputedStyle().strokeWidth.get();
+  };
+  const auto isPx = [](double value) {
+    return testing::Optional(Lengthd(value, Lengthd::Unit::None));
+  };
+  EXPECT_EQ(document.mediaSettings(), css::MediaSettings{});
+  EXPECT_THAT(strokeWidth(), isPx(1));
+
+  const css::MediaSettings dark{.colorScheme = css::ColorScheme::Dark};
+  document.setMediaSettings(dark);
+  EXPECT_EQ(document.mediaSettings(), dark);
+  EXPECT_THAT(strokeWidth(), isPx(2));
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  EXPECT_THAT(strokeWidth(), isPx(3));
+  document.setMediaSettings({.resolution = 2.0});
+  EXPECT_THAT(strokeWidth(), isPx(4));
+  document.setMediaSettings({});
+  EXPECT_THAT(strokeWidth(), isPx(1));
+}
+
+TEST(SVGDocument, MediaSettingsOnlyInvalidateWhenARuleSwitches) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+      <style>rect { fill: red } @media print { rect { fill: green } }</style>
+      <rect width="10" height="10"/>
+    </svg>)svg");
+  auto& renderState = EnsureRenderTreeState(document.registry());
+  renderState.hasBeenBuilt = true;
+  renderState.needsFullRebuild = false;
+  renderState.needsFullStyleRecompute = false;
+  document.registry().clear<components::DirtyFlagsComponent>();
+  const std::uint64_t revision = document.handle()->revision();
+
+  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark, .resolution = 3.0});
+  EXPECT_FALSE(document.hasPendingRenderInvalidation());
+  EXPECT_EQ(document.handle()->revision(), revision);
+
+  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  EXPECT_TRUE(document.hasPendingRenderInvalidation());
+  EXPECT_GT(document.handle()->revision(), revision);
+}
+
 TEST(SVGDocument, SetTimeNoOpDoesNotInvalidateBuiltRenderTree) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">

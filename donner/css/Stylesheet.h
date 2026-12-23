@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <ostream>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/Utils.h"
+#include "donner/css/ComponentValue.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/FontFace.h"
 #include "donner/css/Selector.h"
@@ -20,6 +22,11 @@ namespace donner::css {
 using LayerId = std::uint16_t;
 /// The implicit sheet root and layer identity of unlayered rules.
 inline constexpr LayerId kUnlayered = std::numeric_limits<LayerId>::max();
+
+/// One `@media` rule or `@import` media query list in the sheet.
+using ConditionId = std::uint16_t;
+/// Condition identity of content that always applies.
+inline constexpr ConditionId kUnconditional = std::numeric_limits<ConditionId>::max();
 
 /// A layer name segment, scoped to its parent in the same sheet.
 struct LayerNode {
@@ -33,6 +40,7 @@ struct LayerEvent {
   enum class Kind { Statement, Block, Import };
   Kind kind;
   std::uint32_t index;  //!< LayerId for a declaration, or index in Stylesheet::imports().
+  ConditionId condition = kUnconditional;  //!< Media condition the event depends on.
 };
 
 /// Immutable sheet-local layer syntax, allocated only for a sheet that uses layers.
@@ -75,6 +83,7 @@ struct SelectorRule {
   std::vector<SourceRange>
       selectorEntrySourceRanges;  ///< Per-entry selector ranges in local CSS source.
   LayerId layer = kUnlayered;     //!< Sheet-local cascade layer.
+  ConditionId condition = kUnconditional;  //!< Innermost media condition around the rule.
   bool blockClosedAtEof = false;  //!< No closing brace was authored for the rule block.
 
   /**
@@ -93,13 +102,11 @@ struct SelectorRule {
 };
 
 /**
- * An unconditional `@import` rule retained by the stylesheet parser, such as
- * `@import url("theme.css");`.
+ * An `@import` rule retained by the stylesheet parser, such as `@import url("theme.css");`.
  *
- * Only imports that apply unconditionally are retained. Imports with
- * `supports()` or media conditions other than `all`, and imports that appear after another rule,
- * are diagnosed and dropped by the parser. The parser never resolves or fetches the URL; loading is
- * the responsibility of the document that owns the stylesheet.
+ * Imports whose `supports()` condition is false are dropped by the parser, and so are imports that
+ * appear after another rule, with a diagnostic. The parser never resolves or fetches the URL;
+ * loading is the responsibility of the document that owns the stylesheet.
  */
 struct ImportRule {
   /// URL of the imported stylesheet, exactly as authored (unresolved).
@@ -109,6 +116,28 @@ struct ImportRule {
   FileOffset sourceOffset = FileOffset::EndOfString();
 
   LayerId layer = kUnlayered;  //!< Optional named or anonymous import layer.
+  ConditionId condition = kUnconditional;  //!< Media query list of the import, if any.
+};
+
+/**
+ * Everything a stylesheet with media conditions contains, whether or not it currently applies.
+ *
+ * Allocated only for a sheet that has media conditions. \ref Stylesheet exposes the subset whose
+ * conditions hold, so consumers of a stylesheet never look at conditions themselves.
+ */
+struct ConditionalStylesheetContent {
+  /// A media query list, which applies only where its enclosing condition also holds.
+  struct Condition {
+    ConditionId parent = kUnconditional;  //!< Enclosing condition, which has a smaller index.
+    std::vector<ComponentValue> query;    //!< Media query list.
+  };
+
+  std::vector<Condition> conditions;     //!< Conditions, indexed by \ref ConditionId.
+  std::vector<SelectorRule> rules;       //!< Every rule in source order.
+  std::vector<FontFace> fontFaces;       //!< Every font face in source order.
+  std::vector<ConditionId> fontFaceConditions;  //!< Condition of each entry in \ref fontFaces.
+  std::vector<ImportRule> imports;       //!< Every retained import in source order.
+  std::shared_ptr<const StylesheetLayers> layers;  //!< Layer syntax of the whole sheet.
 };
 
 /**
@@ -125,6 +154,8 @@ public:
     bool rejected = false;
     /// An import directive appeared, including one rejected by its position or conditions.
     bool hasImportRule = false;
+    /// An `@media` or `@supports` rule appeared, including one whose condition is false.
+    bool hasConditionalRule = false;
     /// Raw top-level entries charged by RuleParser, including ignored rules.
     std::size_t rawRules = 0;
   };
@@ -162,6 +193,14 @@ public:
         layers_(std::move(layers)),
         securityStats_(securityStats) {}
 
+  /**
+   * Construct a stylesheet with media conditions. Nothing in it applies until
+   * \ref selectConditions decides which conditions hold.
+   */
+  Stylesheet(std::shared_ptr<const ConditionalStylesheetContent> content,
+             SecurityStats securityStats)
+      : conditional_(std::move(content)), securityStats_(securityStats) {}
+
   // Copyable and moveable.
   /// Copy constructor.
   Stylesheet(const Stylesheet&) = default;
@@ -176,24 +215,50 @@ public:
   ~Stylesheet() = default;
 
   /**
-   * Get the list of rules in this stylesheet.
+   * Get the list of rules in this stylesheet that apply, leaving out those in `@media` rules whose
+   * condition does not hold.
    */
   std::span<const SelectorRule> rules() const UTILS_LIFETIME_BOUND { return rules_; }
 
   /**
-   * Get the list of `@font-face` rules in this stylesheet.
+   * Get the rules in this stylesheet including those in `@media` rules whose condition does not
+   * hold, in source order.
+   */
+  std::span<const SelectorRule> rulesInAnyMedia() const UTILS_LIFETIME_BOUND {
+    return conditional_ ? std::span<const SelectorRule>(conditional_->rules) : rules();
+  }
+
+  /// Media conditions and the content they govern, or null for a sheet without media conditions.
+  const ConditionalStylesheetContent* conditionalContent() const UTILS_LIFETIME_BOUND {
+    return conditional_.get();
+  }
+
+  /**
+   * Choose which media conditions hold, updating \ref rules, \ref fontFaces, \ref imports and
+   * \ref layers. Does nothing for a sheet without media conditions.
+   *
+   * @param matches Evaluates one media query list.
+   * @return True if the content that applies may have changed.
+   */
+  bool selectConditions(
+      const std::function<bool(std::span<const ComponentValue> query)>& matches);
+
+  /**
+   * Get the list of `@font-face` rules in this stylesheet that apply.
    */
   std::span<const FontFace> fontFaces() const UTILS_LIFETIME_BOUND { return fontFaces_; }
 
   /**
-   * Get mutable access to the `@font-face` rules, for example to resolve their relative source
-   * URLs against the URL a stylesheet was loaded from.
+   * Edit every `@font-face` rule, including those that do not currently apply, for example to
+   * resolve relative source URLs against the URL a stylesheet was loaded from.
+   *
+   * @param edit Called with each font face to edit. Must have the same effect on equal font faces.
    */
-  std::span<FontFace> mutableFontFaces() UTILS_LIFETIME_BOUND { return fontFaces_; }
+  void editFontFaces(const std::function<void(FontFace&)>& edit);
 
   /**
-   * Get the unconditional `@import` rules of this stylesheet, in source order. Imported rules
-   * precede this stylesheet's own \ref rules in the cascade.
+   * Get the `@import` rules of this stylesheet that apply, in source order. Imported rules precede
+   * this stylesheet's own \ref rules in the cascade.
    */
   std::span<const ImportRule> imports() const UTILS_LIFETIME_BOUND { return imports_; }
 
@@ -227,6 +292,10 @@ private:
   std::vector<FontFace> fontFaces_;
   std::vector<ImportRule> imports_;
   std::shared_ptr<const StylesheetLayers> layers_;
+  /// Source of the fields above in a sheet with media conditions, otherwise null.
+  std::shared_ptr<const ConditionalStylesheetContent> conditional_;
+  /// Conditions that hold, as last chosen by \ref selectConditions.
+  std::vector<bool> activeConditions_;
   SecurityStats securityStats_;
 };
 

@@ -24,6 +24,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -374,7 +375,7 @@ ProjectedElement EnsureProjectedElementComponents(EntityHandle handle, const xml
   const ProjectedElement projected = BuildProjectedElement(handle, node);
   if (projected.type == ElementType::Style) {
     // The parser creates the stylesheet when it parses the contents; style projection updates it.
-    [[maybe_unused]] auto& stylesheet = handle.get_or_emplace<components::StylesheetComponent>();
+    [[maybe_unused]] auto& stylesheet = components::GetOrCreateStylesheet(handle);
   }
   return projected;
 }
@@ -829,9 +830,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
     return contents.error();
   }
 
-  components::StylesheetComponent projected;
-  projected.type = stylesheet->type;
-  projected.isUserAgentStylesheet = stylesheet->isUserAgentStylesheet;
+  components::StylesheetComponent projected = stylesheet->withoutContents();
   const auto changed =
       ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
   return CommitStylesheetProjection(handle, node, *projectedSourceBytes, budget, *stylesheet,
@@ -1023,7 +1022,8 @@ void SVGDocument::setCanvasSize(int width, int height) {
        !registry.view<const components::ComputedStyleComponent>().empty());
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.canvasSize = Vector2i(width, height);
-  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle);
+  const bool stylesheetsChanged = components::UpdateStylesheetMedia(registry);
+  PrepareRootSizingForCanvas(registry, hadPendingFullRestyle || stylesheetsChanged);
 }
 
 namespace {
@@ -1592,6 +1592,21 @@ void SVGDocument::useAutomaticCanvasSize() {
   Registry& registry = access.registry();
   components::RenderingContext(registry).invalidateRenderTree();
   registry.ctx().get<components::SVGDocumentContext>().canvasSize = std::nullopt;
+  std::ignore = components::UpdateStylesheetMedia(registry);
+}
+
+void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
+  DocumentMutationBatch mutation(*documentState_, true);
+  Registry& registry = mutation.access().registry();
+  const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  if (!components::RenderingContext(registry).setMedia(settings, documentContext.mediaViewport)) {
+    mutation.cancel();
+  }
+}
+
+css::MediaSettings SVGDocument::mediaSettings() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().mediaSettings;
 }
 
 namespace {

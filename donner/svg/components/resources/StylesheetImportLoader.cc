@@ -10,6 +10,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/resources/UrlReference.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
@@ -35,7 +36,7 @@ constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
  * against the document by mistake.
  */
 void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
-  for (css::FontFace& fontFace : sheet.mutableFontFaces()) {
+  sheet.editFontFaces([&](css::FontFace& fontFace) {
     std::erase_if(fontFace.sources, [&](css::FontFaceSource& source) {
       if (source.kind != css::FontFaceSource::Kind::Url) {
         return false;
@@ -48,15 +49,16 @@ void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
       source.payload = RcString(*resolved);
       return false;
     });
-  }
+  });
 }
 
 /// Depth-first loader for one root stylesheet; see \ref LoadStylesheetImports.
 class ImportLoader {
 public:
-  ImportLoader(const StylesheetImportFetch& fetch, StylesheetImportBudget& budget,
-               ParseWarningSink& warnings, std::vector<StylesheetImportOrigin>* origins)
-      : fetch_(fetch), budget_(budget), warnings_(warnings), origins_(origins) {}
+  ImportLoader(const css::MediaEnvironment& media, const StylesheetImportFetch& fetch,
+               StylesheetImportBudget& budget, ParseWarningSink& warnings,
+               std::vector<StylesheetImportOrigin>* origins)
+      : media_(media), fetch_(fetch), budget_(budget), warnings_(warnings), origins_(origins) {}
 
   void loadRoot(const css::Stylesheet& stylesheet) {
     for (std::size_t i = 0; i < stylesheet.imports().size(); ++i) {
@@ -160,7 +162,9 @@ private:
     }
 
     ParseWarningSink importedSheetWarnings = ParseWarningSink::Disabled();
-    css::Stylesheet sheet = css::parser::StylesheetParser::Parse(*text, importedSheetWarnings);
+    css::Stylesheet sheet = css::parser::StylesheetParser::Parse(
+        *text, importedSheetWarnings,
+        {.media = media_, .supportsDeclaration = &PropertyRegistry::supportsDeclaration});
     if (!admitParsed(sheet, offset)) {
       return;
     }
@@ -184,6 +188,7 @@ private:
     result_.push_back(std::move(sheet));
   }
 
+  const css::MediaEnvironment& media_;
   const StylesheetImportFetch& fetch_;
   StylesheetImportBudget& budget_;
   ParseWarningSink& warnings_;
@@ -196,6 +201,7 @@ private:
 }  // namespace
 
 std::vector<css::Stylesheet> LoadStylesheetImports(const css::Stylesheet& stylesheet,
+                                                   const css::MediaEnvironment& media,
                                                    const StylesheetImportFetch& fetch,
                                                    StylesheetImportBudget& budget,
                                                    ParseWarningSink& warnings,
@@ -203,7 +209,7 @@ std::vector<css::Stylesheet> LoadStylesheetImports(const css::Stylesheet& styles
   if (origins) {
     origins->clear();
   }
-  ImportLoader loader(fetch, budget, warnings, origins);
+  ImportLoader loader(media, fetch, budget, warnings, origins);
   loader.loadRoot(stylesheet);
   return loader.takeResult();
 }

@@ -1,0 +1,4 @@
+@media screen and (min-width: 1px), not print { a { fill: red } }
+@media not ((width >= 1em) or (unknown: 1)) { @media (1px <= width < 10px) { b { fill: red } } }
+@media (aspect-ratio: 4/0) and (orientation: portrait) and (resolution < infinite) { c { fill: red } }
+@media only screen and (width: calc(1px + 2em)) { @font-face { font-family: a; src: url(a) } }

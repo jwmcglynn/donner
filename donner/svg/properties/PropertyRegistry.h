@@ -903,6 +903,14 @@ public:
   static std::span<const std::string_view> propertyNames();
 
   /**
+   * Returns true if a declaration has a known property and a value that parses, which is what the
+   * CSS `@supports` rule tests. Properties that are accepted without any effect are not supported.
+   *
+   * @param declaration Declaration to test.
+   */
+  static bool supportsDeclaration(const css::Declaration& declaration);
+
+  /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.
    *
    * The caller supplies the canonical lowercase property name. The result omits CSS-wide keywords

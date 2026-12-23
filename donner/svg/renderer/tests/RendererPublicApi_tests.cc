@@ -703,6 +703,24 @@ RendererBitmap AnalyticRedImage(int width = 8) {
   return expected;
 }
 
+TEST(RendererPublicApiTest, ExternalUseMediaQueriesUseTheHostViewport) {
+  // The external file's own size, 1x1, is not its viewport.
+  constexpr std::string_view kExternal =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><style>"
+      "rect { fill: red } @media (width: 512px) { rect { fill: green } }</style>"
+      "<rect id='r' width='8' height='8'/></svg>";
+  const ExternalUseRenderResult result =
+      RenderExternalUse("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+                        "<use href='external.svg#r'/></svg>",
+                        kExternal);
+  const ExternalUseRenderResult expected = RenderExternalUse(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<rect width='8' height='8' fill='green'/></svg>",
+      kExternal);
+  editor::tests::CompareBitmapToBitmap(result.bitmap, expected.bitmap, "external-use-media-query",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SecureDataImagesRenderThroughNestedSvgDocuments) {
   const RendererBitmap expected = AnalyticRedImage();
   for (const ProcessingMode mode : {ProcessingMode::DynamicInteractive,

@@ -91,66 +91,193 @@ TEST(StylesheetParser, Empty) {
   EXPECT_THAT(StylesheetParser::Parse("", disabled).rules(), ElementsAre());
 }
 
-TEST(StylesheetParser, ConditionalRulesWarnAndPreserveFollowingRules) {
-  for (const std::string_view keyword : {"media", "supports"}) {
-    SCOPED_TRACE(keyword);
-    const std::string source = "  @" + std::string(keyword) +
-                               " (width: 100px) { circle { fill: red; } } rect { fill: green; }";
-    ParseWarningSink warnings;
-    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
-    ASSERT_THAT(sheet.rules(), testing::SizeIs(1));
-    EXPECT_EQ(SourceText(source, sheet.rules()[0].selectorSourceRange), "rect");
-    EXPECT_THAT(sheet.fontFaces(), IsEmpty());
-    EXPECT_THAT(warnings.warnings(), ElementsAre(ParseDiagnostic::Warning(
-                                         RcString("CSS @" + std::string(keyword) +
-                                                  " is unsupported; conditional rules are ignored"),
-                                         FileOffset::Offset(2))));
-  }
+constexpr std::string_view kMediaUnknown =
+    "CSS media query has an invalid or unsupported part, which never matches";
+constexpr std::string_view kSupportsInvalid =
+    "Invalid CSS @supports condition; this rule is ignored";
+
+/// Supports only the `fill` property.
+bool SupportsFill(const Declaration& declaration) {
+  return declaration.name == "fill";
 }
 
-TEST(StylesheetParser, ConditionalKeywordsAreDecodedAndCaseInsensitive) {
-  const std::array<std::pair<std::string_view, std::string_view>, 4> cases = {{
-      {R"(@MeDiA all {})", "media"},
-      {R"(@m\65 dia all {})", "media"},
-      {R"(@SuPpOrTs (fill: red) {})", "supports"},
-      {R"(@supp\6f rts (fill: red) {})", "supports"},
-  }};
-  for (const auto& [source, keyword] : cases) {
-    SCOPED_TRACE(source);
-    ParseWarningSink warnings;
-    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
-    EXPECT_THAT(sheet.rules(), IsEmpty());
-    EXPECT_THAT(warnings.warnings(), ElementsAre(ParseDiagnostic::Warning(
-                                         RcString("CSS @" + std::string(keyword) +
-                                                  " is unsupported; conditional rules are ignored"),
-                                         FileOffset::Offset(0))));
+/// The selector text of each rule that applies in \p sheet, which was parsed from \p source.
+std::vector<std::string> SelectorTexts(std::string_view source, const Stylesheet& sheet) {
+  std::vector<std::string> result;
+  for (const SelectorRule& rule : sheet.rules()) {
+    result.push_back(SourceText(source, rule.selectorSourceRange));
   }
+  return result;
 }
 
-TEST(StylesheetParser, ConditionalBlocksDoNotRegisterNestedFontFaces) {
+TEST(StylesheetParser, MediaRulesApplyInSourceOrder) {
+  constexpr std::string_view source = R"(
+    a { fill: red; }
+    @media screen { b { fill: red; } c { fill: red; } }
+    @media print { d { fill: red; } }
+    @MeDiA all { e { fill: red; } }
+    @m\65 dia { f { fill: red; } }
+    g { fill: red; }
+  )";
   ParseWarningSink warnings;
-  const Stylesheet sheet = StylesheetParser::Parse(R"(
-    @supports (fill: red) {
-      @media all { circle { fill: red; } }
-      @font-face { font-family: Hidden; src: url(hidden.woff); }
-    }
-    @font-face { font-family: Visible; src: url(visible.woff); }
-  )",
-                                                   warnings);
-  EXPECT_THAT(sheet.rules(), IsEmpty());
-  EXPECT_THAT(sheet.fontFaces(),
-              ElementsAre(FontFaceIs("Visible", ElementsAre(UrlFontSourceIs("visible.woff")))));
-  ASSERT_THAT(warnings.warnings(), testing::SizeIs(1));
-  EXPECT_EQ(warnings.warnings()[0].reason,
-            "CSS @supports is unsupported; conditional rules are ignored");
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c", "e", "f", "g"));
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
 
-TEST(StylesheetParser, ConditionalRulesCanUseDisabledWarningSink) {
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  const Stylesheet sheet = StylesheetParser::Parse(
-      "@media all { circle { fill: red; } } rect { fill: green; }", warnings);
-  EXPECT_THAT(sheet.rules(), testing::SizeIs(1));
+TEST(StylesheetParser, NestedMediaRulesNeedEveryCondition) {
+  constexpr std::string_view source = R"(
+    @media screen { @media (min-width: 1px) { a { fill: red; } } b { fill: red; } }
+    @media print { @media screen { c { fill: red; } } }
+    @media screen { @media print { d { fill: red; } } }
+  )";
+  ParseWarningSink warnings;
+  EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(source, warnings)),
+              ElementsAre("a", "b"));
   EXPECT_THAT(warnings.warnings(), IsEmpty());
+}
+
+TEST(StylesheetParser, UnknownMediaQueryWarnsAndDoesNotMatch) {
+  constexpr std::string_view source = "  @media not (unknown) { a { fill: red; } } b { fill: red; }";
+  ParseWarningSink warnings;
+  EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(source, warnings)), ElementsAre("b"));
+  EXPECT_THAT(warnings.warnings(), ElementsAre(ParseDiagnostic::Warning(RcString(kMediaUnknown),
+                                                                        FileOffset::Offset(2))));
+}
+
+TEST(StylesheetParser, SupportsRulesTestDeclarations) {
+  constexpr std::string_view source = R"(
+    @supports (fill: red) { a { fill: red; } @supports not (fill: red) { b { fill: red; } } }
+    @SuPpOrTs (unknown: red) { c { fill: red; } }
+    @supp\6f rts not (unknown: red) { @media print { d { fill: red; } } e { fill: red; } }
+    f { fill: red; }
+  )";
+  ParseWarningSink warnings;
+  EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(source, warnings,
+                                                            {.supportsDeclaration = &SupportsFill})),
+              ElementsAre("a", "e", "f"));
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+}
+
+TEST(StylesheetParser, InvalidSupportsConditionDropsTheRule) {
+  // An invalid rule does not end the section where imports are valid.
+  constexpr std::string_view source =
+      "@supports fill: red { a { fill: red; } } @import 'a.css'; b { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("b"));
+  EXPECT_THAT(sheet.imports(), testing::SizeIs(1));
+  EXPECT_THAT(warnings.warnings(), ElementsAre(ParseDiagnostic::Warning(RcString(kSupportsInvalid),
+                                                                        FileOffset::Offset(0))));
+}
+
+TEST(StylesheetParser, ConditionalRulesGovernFontFaces) {
+  constexpr std::string_view source = R"(
+    @supports (fill: red) { @font-face { font-family: A; src: url(a.woff); } }
+    @media print { @font-face { font-family: B; src: url(b.woff); } }
+    @font-face { font-family: C; src: url(c.woff); }
+  )";
+  ParseWarningSink warnings;
+  Stylesheet sheet =
+      StylesheetParser::Parse(source, warnings, {.supportsDeclaration = &SupportsFill});
+  EXPECT_THAT(sheet.fontFaces(), ElementsAre(FontFaceIs("A", testing::SizeIs(1)),
+                                             FontFaceIs("C", testing::SizeIs(1))));
+
+  // An edit also reaches the font face that does not apply yet.
+  sheet.editFontFaces([](FontFace& face) { face.familyName = RcString(face.familyName + "2"); });
+  EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(
+      sheet, {.settings = {.mediaType = MediaType::Print}}));
+  EXPECT_THAT(sheet.fontFaces(),
+              ElementsAre(FontFaceIs("A2", testing::SizeIs(1)), FontFaceIs("B2", testing::SizeIs(1)),
+                          FontFaceIs("C2", testing::SizeIs(1))));
+}
+
+TEST(StylesheetParser, ApplyMediaEnvironmentSwitchesRules) {
+  constexpr std::string_view source = R"(
+    a { fill: red; }
+    @media (max-width: 100px) { b { fill: red; } @media print { c { fill: red; } } }
+    @media (min-width: 101px) { d { fill: red; } }
+  )";
+  const MediaEnvironment narrow{.viewportSize = Vector2d(100, 100)};
+  ParseWarningSink warnings;
+  Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "d"));
+  EXPECT_THAT(sheet.rulesInAnyMedia(), testing::SizeIs(4));
+
+  EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(sheet, narrow));
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b"));
+  // No condition changes, so there is nothing to restyle.
+  EXPECT_FALSE(StylesheetParser::ApplyMediaEnvironment(
+      sheet, {.viewportSize = Vector2d(50, 100)}));
+
+  EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(
+      sheet, {.settings = {.mediaType = MediaType::Print}, .viewportSize = Vector2d(50, 100)}));
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c"));
+
+  Stylesheet unconditional = StylesheetParser::Parse("a { fill: red; }", warnings);
+  EXPECT_FALSE(StylesheetParser::ApplyMediaEnvironment(unconditional, narrow));
+  EXPECT_THAT(unconditional.conditionalContent(), testing::IsNull());
+}
+
+TEST(StylesheetParser, MediaConditionsGovernLayerOrder) {
+  // CSS Cascade 5: a layer declared where a condition is false does not join the layer order.
+  constexpr std::string_view source = R"(
+    @import "a.css" layer(imported) print;
+    @media print { @layer one { a { fill: red; } } }
+    @layer two, one;
+  )";
+  ParseWarningSink warnings;
+  Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  const auto events = [&] {
+    std::vector<std::pair<LayerEvent::Kind, std::string>> result;
+    for (const LayerEvent& event : sheet.layers()->events) {
+      const LayerId layer = event.kind == LayerEvent::Kind::Import
+                                ? sheet.imports()[event.index].layer
+                                : static_cast<LayerId>(event.index);
+      result.emplace_back(event.kind, std::string(sheet.layers()->nodes[layer].name));
+    }
+    return result;
+  };
+  using enum LayerEvent::Kind;
+  EXPECT_THAT(events(),
+              ElementsAre(testing::Pair(Statement, "two"), testing::Pair(Statement, "one")));
+
+  ASSERT_TRUE(StylesheetParser::ApplyMediaEnvironment(
+      sheet, {.settings = {.mediaType = MediaType::Print}}));
+  EXPECT_THAT(events(),
+              ElementsAre(testing::Pair(Import, "imported"), testing::Pair(Block, "one"),
+                          testing::Pair(Statement, "two"), testing::Pair(Statement, "one")));
+}
+
+TEST(StylesheetParser, ConditionalRulesShareTheRuleLimit) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  std::string source;
+  for (std::size_t i = 0; i < RuleParser::kMaximumRules; ++i) {
+    source += "@media print{}";
+  }
+  EXPECT_FALSE(StylesheetParser::Parse(source, warnings).securityStats().rejected);
+
+  std::string nested = "@media print{";
+  for (std::size_t i = 0; i < RuleParser::kMaximumRules; ++i) {
+    nested += "@media print{}";
+  }
+  nested += "}";
+  EXPECT_TRUE(StylesheetParser::Parse(nested, warnings).securityStats().rejected);
+}
+
+TEST(StylesheetParser, DeeplyNestedConditionsAreBounded) {
+  constexpr std::size_t kDepth = 20'000;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  std::string rules;
+  for (std::size_t i = 0; i < kDepth; ++i) {
+    rules += "@media screen{";
+  }
+  rules += "a{fill:red}";
+  EXPECT_THAT(StylesheetParser::Parse(rules, warnings).rules(), IsEmpty());
+
+  const std::string condition =
+      "@media " + std::string(kDepth, '(') + std::string(kDepth, ')') + "{a{fill:red}}";
+  EXPECT_THAT(StylesheetParser::Parse(condition, warnings).rules(), IsEmpty());
 }
 
 auto ImportIs(std::string_view url, std::size_t offset) {
@@ -170,10 +297,8 @@ constexpr std::string_view kImportNotFirst =
     "CSS @import must precede all other rules; this import is ignored";
 constexpr std::string_view kImportInvalid =
     "CSS @import requires a single non-empty URL or string; this import is ignored";
-constexpr std::string_view kImportMedia =
-    "CSS @import media conditions other than 'all' are unsupported; this import is ignored";
-constexpr std::string_view kImportSupports =
-    "CSS @import supports() conditions are unsupported; this import is ignored";
+constexpr std::string_view kImportSupportsInvalid =
+    "Invalid CSS @import supports() condition; this import is ignored";
 
 TEST(StylesheetParser, ImportFormsAreRetainedBeforeFollowingRules) {
   const std::array<std::string_view, 6> imports = {
@@ -261,26 +386,44 @@ TEST(StylesheetParser, ImportMediaAllIsUnconditional) {
   }
 }
 
-TEST(StylesheetParser, ConditionalImportsAreDiagnosedAndIgnored) {
-  const std::array<std::pair<std::string_view, std::string_view>, 7> cases = {{
-      {"@import 'a.css' screen;", kImportMedia},
-      {"@import 'a.css' all, print;", kImportMedia},
-      {"@import 'a.css' (min-width: 10px);", kImportMedia},
-      {"@import 'a.css' supports(display: grid);", kImportSupports},
-      {"@import 'a.css' layer();", kImportMedia},
-      {"@import 'a.css' layer(base . theme);", kImportMedia},
-      {"@import 'a.css' LAYER(base) supports(display: grid) screen;", kImportSupports},
-  }};
-  for (const auto& [source, reason] : cases) {
-    SCOPED_TRACE(source);
-    const std::string css = std::string(source) + " @import 'b.css'; rect { fill: green; }";
+TEST(StylesheetParser, ImportConditions) {
+  struct Case {
+    std::string_view import;
+    bool applies;
+    std::vector<std::string> warnings;
+  };
+  const std::string unknown(kMediaUnknown);
+  const std::string invalidSupports(kImportSupportsInvalid);
+  for (const Case& testCase : std::initializer_list<Case>{
+           {"@import 'a.css' screen;", true, {}},
+           {"@import 'a.css' print, all;", true, {}},
+           {"@import 'a.css' print;", false, {}},
+           {"@import 'a.css' (min-width: 10px);", true, {}},
+           {"@import 'a.css' (max-width: 10px);", false, {}},
+           {"@import 'a.css' supports(fill: red);", true, {}},
+           {"@import 'a.css' supports(not (fill: red)) screen;", false, {}},
+           {"@import 'a.css' LAYER(base) supports((fill: red)) screen;", true, {}},
+           {"@import 'a.css' supports(fill: red) print;", false, {}},
+           {"@import 'a.css' supports(!);", false, {invalidSupports}},
+           {"@import 'a.css' (unknown);", false, {unknown}},
+           // An invalid layer() is an unknown part of the media query.
+           {"@import 'a.css' layer();", false, {unknown}},
+           {"@import 'a.css' layer(base . theme);", false, {unknown}},
+       }) {
+    SCOPED_TRACE(testCase.import);
+    const std::string css = std::string(testCase.import) + " @import 'b.css'; rect { fill: green; }";
     ParseWarningSink warnings;
-    const Stylesheet sheet = StylesheetParser::Parse(css, warnings);
-    // A conditional import is still an import: a later unconditional import stays valid.
-    EXPECT_THAT(sheet.imports(), ElementsAre(ImportIs("b.css", source.size() + 1)));
+    const Stylesheet sheet =
+        StylesheetParser::Parse(css, warnings, {.supportsDeclaration = &SupportsFill});
+    // An import that does not apply is still an import: a later one stays valid.
+    const auto last = ImportIs("b.css", testCase.import.size() + 1);
+    if (testCase.applies) {
+      EXPECT_THAT(sheet.imports(), ElementsAre(ImportIs("a.css", 0), last));
+    } else {
+      EXPECT_THAT(sheet.imports(), ElementsAre(last));
+    }
     EXPECT_THAT(sheet.rules(), testing::SizeIs(1));
-    EXPECT_THAT(warnings.warnings(),
-                ElementsAre(ParseDiagnostic::Warning(RcString(reason), FileOffset::Offset(0))));
+    EXPECT_THAT(warnings.warnings(), WarningReasonsAre(testCase.warnings));
   }
 }
 
