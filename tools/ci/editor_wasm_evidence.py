@@ -19,8 +19,11 @@ from verify_unified_tests import (
 PACKAGE = "//donner/editor/wasm/tests:"
 HOSTED = {PACKAGE + "hosted_" + name for name in HOSTED_EDITOR_BROWSER_NAMES}
 RESIDENCY = {PACKAGE + "hosted_chromium_editor_startup_test", PACKAGE + "hosted_firefox_editor_compatibility_test"}
-BUDGETS = {"//donner/svg/renderer/wasm:hosted_wasm_size_tests_report",
-           "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"}
+# Both variants of each size test. Main pushes run the `_report` ones and other events the plain ones.
+BUDGETS = {target + suffix
+           for target in ("//donner/svg/renderer/wasm:hosted_wasm_size_tests",
+                          "//donner/editor/wasm:hosted_wasm_geode_package_size_tests")
+           for suffix in ("", "_report")}
 SUMMARY_LINE_RE = re.compile(r"^(renderer|editor(?:-asyncify)?)-payload-budget ")
 _SHARD_RUN_COUNTS_RE = re.compile(
     r"(?:shard_(?P<shard>[1-9]\d*)_of_(?P<shards>[1-9]\d*)"
@@ -191,12 +194,25 @@ def selected_browsers(value):
     return selected
 
 
-def _record_result(event, root, selected, subset, seen_attempts, by_label):
+def _output_uris(event):
+    return {item["name"]: item["uri"]
+            for item in event["testResult"].get("testActionOutput", []) if "uri" in item}
+
+
+def _report_budget_result(outputs, root, label, complete):
+    try:
+        report_budget(outputs, root, label)
+    except (KeyError, OSError, ValueError) as error:
+        # A failed run may lack this log. It must not cost the run its browser evidence.
+        if complete:
+            raise
+        print(f"{label}: no size report: {error!r}")
+
+
+def _record_result(event, selected, subset, seen_attempts, by_label):
     result_id = event["id"]["testResult"]
     label = result_id["label"]
-    outputs = {item["name"]: item["uri"] for item in event["testResult"].get("testActionOutput", []) if "uri" in item}
-    if label in BUDGETS:
-        report_budget(outputs, root, label)
+    outputs = _output_uris(event)
     if subset is not None and label in HOSTED - selected:
         raise ValueError(f"Unexpected hosted browser result: {label}")
     if label not in selected:
@@ -212,7 +228,7 @@ def _record_result(event, root, selected, subset, seen_attempts, by_label):
         by_label[label][run_shard] = (attempt, event["testResult"].get("status"), outputs)
 
 
-def _collect_selected_results(stream, root, selected, subset):
+def _collect_selected_results(stream, root, selected, subset, complete):
     seen_attempts = set()
     by_label = defaultdict(dict)
     summaries = {}
@@ -223,13 +239,16 @@ def _collect_selected_results(stream, root, selected, subset):
             if label in selected:
                 summaries[label] = event["testSummary"]
         if event.get("testResult") is not None:
-            _record_result(event, root, selected, subset, seen_attempts, by_label)
+            label = event["id"]["testResult"]["label"]
+            if label in BUDGETS:
+                _report_budget_result(_output_uris(event), root, label, complete)
+            _record_result(event, selected, subset, seen_attempts, by_label)
     return by_label, summaries
 
 
 def stage(stream, root, destination, *, complete=True, subset=None):
     selected = subset or HOSTED
-    by_label, summaries = _collect_selected_results(stream, root, selected, subset)
+    by_label, summaries = _collect_selected_results(stream, root, selected, subset, complete)
     for label in sorted(by_label):
         stage_browser_shards(label, by_label[label], root, destination, complete, summaries.get(label))
     if complete and set(by_label) != selected:

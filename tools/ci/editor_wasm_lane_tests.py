@@ -207,6 +207,19 @@ class EditorWasmLaneTest(unittest.TestCase):
                 self.assertIn("metric=total_raw", result.stdout)
                 self.assertIn("metric=wasm_function_body actual=2 limit=1 delta=1", result.stdout)
                 self.assertIn("metric=wasm_data_segments actual=1 limit=0 delta=1", result.stdout)
+        # Without a mode, byte sizes are reported and each structure limit still fails.
+        structure_flags = ("--max-wasm-function-body-bytes=1", "--max-wasm-data-segments=0")
+        sizes_only = [word for word in command if word not in structure_flags]
+        for name, words, expected in (
+            ("sizes", sizes_only, 0),
+            ("function body", [*sizes_only, structure_flags[0]], 1),
+            ("data segments", [*sizes_only, structure_flags[1]], 1),
+        ):
+            with self.subTest(default_mode=name):
+                result = subprocess.run(words, capture_output=True, text=True, check=False,
+                                        timeout=test_timing.STALL_GUARD_SECONDS)
+                self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+                self.assertIn("metric=wasm_raw actual=19 limit=1", result.stdout)
         for extra in ("--expected-js-property=missingBridge", "--forbidden-js-token=requiredBridge"):
             with self.subTest(contract=extra):
                 result = subprocess.run([*command, "--payload-budget-mode=report", extra],
@@ -260,6 +273,7 @@ class EditorWasmLaneTest(unittest.TestCase):
 
         base = [
             sys.executable, script, "--package-dir", str(package),
+            "--payload-budget-mode=enforce",
             "--max-wasm-raw-bytes=30", "--max-wasm-gzip-bytes=100",
             "--max-wasm-function-body-bytes=8",
             "--max-js-raw-bytes=100", "--max-js-gzip-bytes=100",

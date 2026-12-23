@@ -141,8 +141,10 @@ preserve imports, inheritance, cache identity, mutation invalidation and every r
 
 The checked-in editor package gate carries separate raw, gzip and largest-function limits for the
 primary JSPI and Asyncify runtimes, plus shared JavaScript, data-segment, single-runtime and full
-deployment limits. `//donner/editor/wasm:wasm_geode_package_size_tests` enforces the values in its
+deployment limits. `//donner/editor/wasm:wasm_geode_package_size_tests` checks the values in its
 BUILD target, and `//tools:ci_runtime_workflow_tests` keeps the workflow policy mirror synchronized.
+The byte limits are report-only until [#3326](https://github.com/jwmcglynn/donner/issues/3326) is
+done; the function-body and data-segment limits still fail the test.
 
 ## Testing and Validation
 

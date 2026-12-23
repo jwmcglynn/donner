@@ -31,6 +31,7 @@ fi
 
 graph_roots=(//tools/ci:hosted_editor_wasm_graph //tools/ci:hosted_editor_wasm_package)
 budget_suite=//tools/ci:hosted_wasm_budgets
+# TODO(#3326): `enforce` runs the size tests in their default mode, which only reports byte sizes.
 case "${PAYLOAD_BUDGET_MODE:-enforce}" in
   enforce) ;;
   report) budget_suite+=_report ;;

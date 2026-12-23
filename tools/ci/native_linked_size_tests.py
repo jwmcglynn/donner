@@ -349,6 +349,21 @@ class MainTest(unittest.TestCase):
         self.assertIn("tool: 121 bytes exceeds its 120-byte budget by 1 bytes (budgets: "
                       "//tools/ci:native_linked_size_budget_test", err)
 
+    def test_report_only_prints_an_overage_without_failing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            product = Path(directory) / "tool"
+            product.write_bytes(elf([(SHT_PROGBITS, SHF_ALLOC, 121)]))
+            status, _, err = self.run_main(
+                [f"--product=tool={product}", "--budget=tool=120", "--report-only"])
+        self.assertEqual(status, 0)
+        self.assertIn("tool: 121 bytes exceeds its 120-byte budget by 1 bytes", err)
+
+    def test_report_only_still_fails_when_a_product_cannot_be_measured(self):
+        status, _, err = self.run_main(
+            ["--product=tool=/nonexistent/tool", "--budget=tool=120", "--report-only"])
+        self.assertEqual(status, 2)
+        self.assertIn("native linked-size check failed", err)
+
     def test_requires_exactly_one_budget_per_product(self):
         with tempfile.TemporaryDirectory() as directory:
             product = Path(directory) / "tool"

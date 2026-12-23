@@ -379,7 +379,8 @@ scheduled and manual candidate runs and for PRs routed to hosted execution. One 
 invocation builds the source-stamped package and checks it. The hosted producer re-resolves the
 release target in lockfile error mode, compares the proved package with the browser-tested package,
 then stages the release artifacts. A main push reports numeric payload budgets. Other events enforce
-them. A trusted PR using the mixed
+the function-body and data-segment limits, and only report the byte sizes until
+[#3326](https://github.com/jwmcglynn/donner/issues/3326) is done. A trusted PR using the mixed
 graph skips the hosted build job.
 
 Lint runs on GitHub-hosted Ubuntu. The depth-two PR checkout contains the tested merge and
