@@ -8,7 +8,9 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -488,6 +490,269 @@ TEST(SVGUseElementTests, UseIgnoredCssSizingKeepsXmlVariableAttributes) {
   element.removeAttribute("height");
   EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
   EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
+}
+
+namespace {
+
+struct VariableInstanceCase {
+  std::string_view description;
+  std::string_view target;  ///< Markup containing the element with `id="target"`.
+  std::string_view use;     ///< Markup containing the queried element with `id="use"`.
+  Box2d expected;
+};
+
+constexpr std::string_view kFullSizeRect = R"svg(<rect width="100%" height="100%"/>)svg";
+
+/// Parses a 200 x 100 document, expecting no warnings.
+SVGDocument ParseVariableDocument(const std::string& content) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">)svg" + content +
+          "</svg>",
+      warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  return std::move(parsed).result();
+}
+
+Box2d UseBox(SVGDocument& document) {
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+  return document.querySelector("#use")->cast<SVGGraphicsElement>().getBBox();
+}
+
+std::string Symbol(std::string_view attributes) {
+  return "<symbol id=\"target\" " + std::string(attributes) + ">" + std::string(kFullSizeRect) +
+         "</symbol>";
+}
+
+std::string NestedSvg(std::string_view attributes) {
+  return "<defs><svg id=\"target\" " + std::string(attributes) + ">" + std::string(kFullSizeRect) +
+         "</svg></defs>";
+}
+
+}  // namespace
+
+/// The viewport a `<use>` establishes honors `var()` in the size attributes of both elements.
+TEST(SVGUseElementTests, InstanceViewportUsesXmlVariableAttributes) {
+  const std::string svgSized =
+      NestedSvg(R"svg(width="var(--w)" height="var(--h)" style="--w: 20; --h: 10")svg");
+  const std::string svgSizedByUse = NestedSvg(R"svg(width="var(--w)" height="var(--h)")svg");
+  const std::string symbolPlaced = Symbol(
+      R"svg(x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"
+         style="--x: 3; --y: 4; --w: 20; --h: 10")svg");
+  const std::string plainSymbol = Symbol("");
+  const std::string sizedSymbol = Symbol(R"svg(width="30" height="15")svg");
+  const std::string calcSymbol = Symbol(R"svg(width="calc(var(--w) * 2)" height="10")svg");
+  const std::string fontSymbol = Symbol(R"svg(width="var(--w)" height="10" style="--w: 2em")svg");
+  const VariableInstanceCase cases[] = {
+      {"svg target", svgSized, R"svg(<use id="use" href="#target"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"concrete use size overrides the target", svgSized,
+       R"svg(<use id="use" href="#target" width="40"/>)svg", Box2d::FromXYWH(0, 0, 40, 10)},
+      {"target inherits the variable from the use", svgSizedByUse,
+       R"svg(<use id="use" href="#target" style="--w: 20; --h: 10"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"target inherits the variable from an ancestor of the use", svgSizedByUse,
+       R"svg(<g style="--w: 20; --h: 10"><use id="use" href="#target"/></g>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"symbol target", symbolPlaced, R"svg(<use id="use" href="#target"/>)svg",
+       Box2d::FromXYWH(3, 4, 20, 10)},
+      {"calc()", calcSymbol, R"svg(<use id="use" href="#target" style="--w: 10"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"font-relative length", fontSymbol, R"svg(<use id="use" href="#target" font-size="10"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"use", plainSymbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" height="10" style="--w: 20"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+      {"use overrides the target", sizedSymbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" height="var(--h, 5)" style="--w: 20"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 5)},
+      {"use ignores CSS sizing", sizedSymbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" style="--w: 20; width: 60px"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 15)},
+      {"undefined variable on the use keeps the target size", sizedSymbol,
+       R"svg(<use id="use" href="#target" width="var(--missing)"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 15)},
+      {"nested use takes the variable from its own occurrence", plainSymbol,
+       R"svg(<defs><g id="inner"><use href="#target" width="var(--w)" height="10"/></g></defs>
+          <use id="use" href="#inner" style="--w: 20"/>)svg",
+       Box2d::FromXYWH(0, 0, 20, 10)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+}
+
+TEST(SVGUseElementTests, InstanceViewportFollowsVariableEdits) {
+  SVGDocument document = ParseVariableDocument(
+      Symbol(R"svg(width="var(--tw)" height="10")svg") +
+      R"svg(<g id="group" style="--w: 20; --tw: 30"><use id="use" href="#target" width="8"/></g>)svg");
+  SVGElement group = *document.querySelector("#group");
+  SVGElement use = *document.querySelector("#use");
+  SVGElement target = *document.querySelector("#target");
+  const auto expectWidth = [&document](std::string_view step, double width) {
+    EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(width, 10))) << step;
+  };
+
+  expectWidth("concrete use width", 8);
+  use.setAttribute("width", "var(--w)");
+  expectWidth("use width becomes var()", 20);
+  group.setAttribute("style", "--w: 25; --tw: 30");
+  expectWidth("variable changes on an ancestor", 25);
+  use.setAttribute("style", "--w: 12; --tw: 35");
+  expectWidth("variable changes on the use", 12);
+  use.setAttribute("width", "9");
+  expectWidth("use width becomes concrete", 9);
+  use.setAttribute("width", "var(--w)");
+  use.removeAttribute("width");
+  expectWidth("use width removed", 35);
+  target.setAttribute("width", "14");
+  expectWidth("target width becomes concrete", 14);
+  target.setAttribute("width", "var(--w)");
+  expectWidth("target width becomes var()", 12);
+  target.removeAttribute("width");
+  expectWidth("target width removed", 200);
+}
+
+/// Each instance of one symbol takes the variable from its own `<use>`.
+TEST(SVGUseElementTests, InstancesOfOneSymbolUseTheirOwnVariables) {
+  for (const std::string_view symbolWidth : {"", R"svg(width="var(--w)")svg"}) {
+    SCOPED_TRACE(symbolWidth);
+    const std::string useWidth = symbolWidth.empty() ? R"svg(width="var(--w)")svg" : "";
+    SVGDocument document = ParseVariableDocument(
+        Symbol(std::string(symbolWidth) + R"svg( height="10")svg") + R"svg(<use id="use" )svg" +
+        useWidth + R"svg( href="#target" style="--w: 20"/><use id="other" )svg" + useWidth +
+        R"svg( href="#target" style="--w: 35"/>)svg");
+    EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+    EXPECT_THAT(document.querySelector("#other")->cast<SVGGraphicsElement>().getBBox(),
+                BoxEq(Vector2d(0, 0), Vector2d(35, 10)));
+
+    document.querySelector("#other")->setAttribute("style", "--w: 50");
+    EXPECT_THAT(UseBox(document), BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+    EXPECT_THAT(document.querySelector("#other")->cast<SVGGraphicsElement>().getBBox(),
+                BoxEq(Vector2d(0, 0), Vector2d(50, 10)));
+  }
+}
+
+/// A runtime edit gives the viewport, content scale and clip that parsing the edited source gives.
+TEST(SVGUseElementTests, InstanceViewportVariableEditMatchesFreshParse) {
+  struct Source {
+    std::string css = ".small { --v: 10 } .large { --v: 20 }";
+    std::string useClass = "small";
+    std::string symbolX = "1";
+    std::string symbolY = "2";
+
+    std::string str() const {
+      return "<style id=\"css\">" + css +
+             R"svg(</style><symbol id="target" viewBox="0 0 2 2" preserveAspectRatio="none" x=")svg" +
+             symbolX + R"svg(" y=")svg" + symbolY +
+             R"svg("><rect id="content" x="1" width="9" height="1"/></symbol>
+               <use id="use" href="#target" width="var(--v)" height="var(--v)" class=")svg" +
+             useClass + R"svg("/>)svg";
+    }
+  };
+  struct Case {
+    std::string_view description;
+    Source source;
+    void (*edit)(SVGDocument& document);
+    Box2d content;  ///< The content's box, whose origin and size follow the viewBox scale.
+    Box2d clipped;  ///< The content's box clipped to the instance viewport.
+  };
+  const Case cases[] = {
+      {"class",
+       {.useClass = "large"},
+       [](SVGDocument& document) {
+         document.querySelector("#use")->setAttribute("class", "large");
+       },
+       Box2d::FromXYWH(11, 2, 90, 10),
+       Box2d::FromXYWH(11, 2, 10, 10)},
+      {"stylesheet",
+       {.css = ".small { --v: 40 }"},
+       [](SVGDocument& document) {
+         document.querySelector("#css")->cast<SVGStyleElement>().setContents(".small { --v: 40 }");
+       },
+       Box2d::FromXYWH(21, 2, 180, 20),
+       Box2d::FromXYWH(21, 2, 20, 20)},
+      {"symbol x",
+       {.symbolX = "var(--v)"},
+       [](SVGDocument& document) {
+         document.querySelector("#target")->setAttribute("x", "var(--v)");
+       },
+       Box2d::FromXYWH(15, 2, 45, 5),
+       Box2d::FromXYWH(15, 2, 5, 5)},
+      {"symbol y",
+       {.symbolY = "var(--v)"},
+       [](SVGDocument& document) {
+         document.querySelector("#target")->setAttribute("y", "var(--v)");
+       },
+       Box2d::FromXYWH(6, 10, 45, 5),
+       Box2d::FromXYWH(6, 10, 5, 5)},
+  };
+  const auto clippedBox = [](SVGDocument& document) {
+    return document.querySelector("#use")->cast<SVGGraphicsElement>().getBBox({.clipped = true});
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument edited = ParseVariableDocument(Source().str());
+    EXPECT_THAT(UseBox(edited), BoxEq(Vector2d(6, 2), Vector2d(51, 7)));
+    EXPECT_THAT(clippedBox(edited), BoxEq(Vector2d(6, 2), Vector2d(11, 7)));
+    testCase.edit(edited);
+
+    SVGDocument fresh = ParseVariableDocument(testCase.source.str());
+    for (SVGDocument* document : {&edited, &fresh}) {
+      SCOPED_TRACE(document == &edited ? "edited" : "fresh");
+      EXPECT_THAT(UseBox(*document), BoxEq(testCase.content.topLeft, testCase.content.bottomRight));
+      EXPECT_THAT(clippedBox(*document),
+                  BoxEq(testCase.clipped.topLeft, testCase.clipped.bottomRight));
+    }
+  }
+}
+
+/// A variable that resolves to something other than a valid length leaves the size `auto`.
+TEST(SVGUseElementTests, InstanceViewportVariableValueKinds) {
+  struct Case {
+    std::string_view value;
+    double width;  ///< The symbol's own width is 30 and its containing viewport is 200 wide.
+  };
+  constexpr Case kCases[] = {{"auto", 30}, {"25%", 50}, {"red", 30}, {"0", 0}};
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.value);
+    const std::string style = "--w: " + std::string(testCase.value);
+    const std::string symbol = Symbol(R"svg(width="30" height="10")svg");
+    SVGDocument fresh = ParseVariableDocument(
+        symbol + R"svg(<use id="use" href="#target" width="var(--w)" style=")svg" + style +
+        R"svg("/>)svg");
+    SVGDocument edited = ParseVariableDocument(
+        symbol + R"svg(<use id="use" href="#target" width="var(--w)" style="--w: 12"/>)svg");
+    EXPECT_THAT(UseBox(edited).width(), testing::DoubleNear(12, 1e-9));
+    edited.querySelector("#use")->setAttribute("style", style);
+
+    EXPECT_THAT(UseBox(fresh).width(), testing::DoubleNear(testCase.width, 1e-9));
+    EXPECT_THAT(UseBox(edited).width(), testing::DoubleNear(testCase.width, 1e-9));
+  }
+}
+
+/// The later of a typed setter and a `var()` attribute decides the size.
+TEST(SVGUseElementTests, InstanceViewportTypedSetterAndVariableAttribute) {
+  SVGDocument document =
+      ParseVariableDocument(Symbol(R"svg(height="10")svg") +
+                            R"svg(<use id="use" href="#target" width="8" style="--w: 20"/>)svg");
+  SVGUseElement use = document.querySelector("#use")->cast<SVGUseElement>();
+  const auto width = [&document] { return UseBox(document).width(); };
+
+  use.setWidth(Lengthd(30));
+  EXPECT_THAT(width(), testing::DoubleNear(30, 1e-9));
+  use.setAttribute("width", "var(--w)");
+  EXPECT_THAT(width(), testing::DoubleNear(20, 1e-9));
+  use.setWidth(Lengthd(40));
+  EXPECT_THAT(width(), testing::DoubleNear(40, 1e-9));
+  use.setAttribute("style", "--w: 25");
+  EXPECT_THAT(width(), testing::DoubleNear(40, 1e-9));
 }
 
 }  // namespace donner::svg

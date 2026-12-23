@@ -209,6 +209,54 @@ void ApplyUnparsedProperties(std::optional<EntityHandle> entity, SizedElementPro
   }
 }
 
+/// Whether an XML size attribute of \p entity contains `var()`.
+bool HasVariableSizeAttribute(EntityHandle entity) {
+  const auto* style = entity.try_get<StyleComponent>();
+  return style && std::ranges::any_of(kPropertyEntries, [&](const auto& entry) {
+           return style->properties().hasPendingPresentationVariable(entry.first);
+         });
+}
+
+/**
+ * The presented size attributes of \p lightEntity, with `var()` substituted from the computed style
+ * of \p occurrence, the shadow entity that instantiates it or the element itself.
+ *
+ * A shadow entity has no computed style while its tree is being built, so `var()` attributes are
+ * left out until \ref ResizeVariableInstances.
+ */
+SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHandle occurrence) {
+  SizedElementProperties properties =
+      PresentedSizedElementProperties(*lightEntity.registry(), lightEntity.entity());
+  if (!HasVariableSizeAttribute(lightEntity)) {
+    return properties;
+  }
+  const auto* existing = occurrence.try_get<ComputedStyleComponent>();
+  if (occurrence.all_of<ShadowEntityComponent>() && !(existing && existing->properties())) {
+    return properties;
+  }
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(occurrence, disabledSink);
+  if (!style.properties()) {
+    return properties;
+  }
+  for (const auto& [name, property] : style.properties()->unparsedProperties) {
+    if (property.variableFromPresentation) {
+      std::ignore = ParseSizedCssProperty(properties, name, property,
+                                          parser::PropertyParseBehavior::AllowUserUnits);
+    }
+  }
+  return properties;
+}
+
+/// The occurrence of \p useEntity that \p instance belongs to. In a same-document instance, that is
+/// the tree parent. An external instance is the referenced element, in another registry.
+EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
+  return instance.all_of<ShadowEntityComponent>()
+             ? EntityHandle(*instance.registry(),
+                            instance.get<donner::components::TreeComponent>().parent())
+             : useEntity;
+}
+
 void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
                                      SizedElementProperties& effective) {
   for (const auto& [name, property] : props.unparsedProperties) {
@@ -1548,6 +1596,23 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
   }
 }
 
+/// Size the `<use>` instances whose size attributes contain `var()`, now that they have styles.
+void ResizeVariableInstances(LayoutSystem& layoutSystem, Registry& registry,
+                             ParseWarningSink& warningSink) {
+  for (const auto& [entity, root, shadow, sized] :
+       registry
+           .view<ShadowTreeRootComponent, ShadowEntityComponent,
+                 ComputedShadowSizedElementComponent>()
+           .each()) {
+    const EntityHandle use(registry, root.sourceEntity);
+    if (HasVariableSizeAttribute(use) ||
+        HasVariableSizeAttribute(EntityHandle(registry, shadow.lightEntity))) {
+      layoutSystem.createShadowSizedElementComponent(registry, entity, use, shadow.lightEntity,
+                                                     ShadowBranchType::Main, warningSink);
+    }
+  }
+}
+
 }  // namespace
 
 void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
@@ -1579,6 +1644,7 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
+  ResizeVariableInstances(*this, registry, warningSink);
   InstantiateShadowSizedElements(*this, registry, warningSink);
 
   for (auto view = registry.view<TransformComponent, ComputedStyleComponent>();
@@ -1923,9 +1989,11 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const Box2d parentViewBox = getViewBox(useEntity);
 
   // Override the width/height only when the use element resolves a concrete size.
-  SizedElementProperties properties = PresentedSizedElementProperties(registry, symbolEntity);
+  const EntityHandle instance(registry, shadowEntity);
+  SizedElementProperties properties =
+      InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
   const SizedElementProperties parentProperties =
-      PresentedSizedElementProperties(*useEntity.registry(), useEntity.entity());
+      InstanceSizeProperties(useEntity, UseOccurrence(useEntity, instance));
 
   if (parentProperties.width.get()) {
     properties.width = parentProperties.width;

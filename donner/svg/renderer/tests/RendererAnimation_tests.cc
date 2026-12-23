@@ -1621,4 +1621,22 @@ TEST(RendererAnimation, SizedElementAnimationBaseKeepsXmlVariableUnderIgnoredCss
               testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
 }
 
+/// An animated size replaces the `var()` value it starts from in the `<use>` instance's viewport.
+TEST(RendererAnimation, UseInstanceViewportAnimatesFromXmlVariable) {
+  auto doc = parseAnimated(R"svg(
+    <symbol id="symbol"><rect width="100%" height="100%"/></symbol>
+    <use id="use" href="#symbol" width="var(--w)" height="4" style="--w: 4">
+      <animate attributeName="width" to="12" dur="2s"/>
+    </use>)svg");
+  const auto width = [&doc](double time) {
+    doc.setTime(time);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(doc, /*verbose=*/false, warnings);
+    return doc.querySelector("#use")->cast<SVGUseElement>().getBBox().width();
+  };
+  EXPECT_THAT(width(0.0), testing::DoubleNear(4.0, 1e-9));
+  EXPECT_THAT(width(1.0), testing::DoubleNear(8.0, 1e-9));
+  EXPECT_THAT(width(3.0), testing::DoubleNear(4.0, 1e-9));
+}
+
 }  // namespace donner::svg

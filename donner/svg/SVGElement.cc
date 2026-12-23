@@ -36,6 +36,7 @@
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -1080,6 +1081,23 @@ void MarkPresentationVariableReplacement(const ElementAnchor& handle, DocumentWr
   }
 }
 
+/// Clear the typed size that \p name set on a `<use>` or `<symbol>` before its value contained
+/// `var()`. Typed sizes have override precedence there, so an old one would hide the variable.
+void ClearSizeReplacedByVariable(EntityHandle handle, ElementType elementType,
+                                 std::string_view name) {
+  if ((elementType != ElementType::Use && elementType != ElementType::Symbol) ||
+      !handle.all_of<components::SizedElementComponent>()) {
+    return;
+  }
+  const auto* style = handle.try_get<components::StyleComponent>();
+  if (style && style->properties().hasPendingPresentationVariable(name)) {
+    parser::PropertyParseFnParams params;
+    params.explicitState = PropertyState::ExplicitInitial;
+    params.specificity = css::Specificity::Override();
+    std::ignore = components::ParseSizedElementPresentationAttribute(handle, name, params);
+  }
+}
+
 using PresentationAttributeStoreFn = void (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
 
@@ -1143,6 +1161,7 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
 
     MarkPresentationVariableReplacement(handle_, access, actualName, commonProperty,
                                         previouslyVariableTransform);
+    ClearSizeReplacedByVariable(handle_, elementType, actualName);
     MarkPresentationAttributeDirty(handle_, elementType, name, actualName, commonProperty, route);
     return true;
   }
