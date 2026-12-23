@@ -738,10 +738,10 @@ TEST_F(CssImportTest, ImportConditionsFollowTheCanvasSize) {
 TEST_F(CssImportTest, SwitchingOtherRulesKeepsTheImportsThatStillApply) {
   respond("theme.css",
           "rect { fill: green; } @media (max-width: 50px) { rect { stroke: green; } }");
-  SVGDocument document =
-      parse("<style>@import 'theme.css'; @media (max-width: 50px) { rect { opacity: 0.5 } }"
-            "</style>" +
-            std::string(kRect));
+  SVGDocument document = parse(
+      "<style>@import 'theme.css'; @media (max-width: 50px) { rect { opacity: 0.5 } }"
+      "</style>" +
+      std::string(kRect));
   document.setCanvasSize(100, 100);
   prepare(document);
   EXPECT_THAT(fill(document), Optional(kGreen));
