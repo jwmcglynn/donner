@@ -7,11 +7,12 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ClassComponent.h"
-#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
@@ -24,21 +25,30 @@ inline Entity StyleDataEntity(const Registry& registry, Entity treeEntity) {
   return shadow != nullptr ? shadow->lightEntity : treeEntity;
 }
 
+/// Whether \p dataEntity is an element to selectors: one they can match, and one they count as a
+/// parent or sibling. Elements inserted through the raw XML API are elements without an
+/// \ref ElementTypeComponent, and elements created through the SVG DOM may have no XML node type
+/// yet. The document, text, comments and other nodes are not elements: they have computed styles
+/// too, but only from inheritance and initial values. Neither is a destroyed entity, which a shadow
+/// entity can still refer to between the removal of its light element and the next frame.
+inline bool IsSelectorElement(const Registry& registry, Entity dataEntity) {
+  const auto* node = registry.try_get<xml::components::XMLNodeTypeComponent>(dataEntity);
+  return node != nullptr ? node->type() == xml::XMLNode::Type::Element : registry.valid(dataEntity);
+}
+
 /**
  * The parent of \p treeEntity as selector matching walks to it, or `entt::null` where the walk
- * stops: at a shadow tree root or at a parent that is not an SVG element. Shadow entities carry no
- * \ref ElementTypeComponent themselves, so a parent is checked through its data entity; otherwise
- * a shadow entity whose parent is also a shadow entity would appear parentless. Stopping at a
- * \ref ShadowTreeRootComponent keeps document selectors from crossing from a `<use>` host or its
- * ancestors into cloned shadow content.
+ * stops: at a shadow tree root or at a parent that is not an element, such as the document. Shadow
+ * entities carry no node type themselves, so a parent is checked through its data entity. Stopping
+ * at a \ref ShadowTreeRootComponent keeps document selectors from crossing from a `<use>` host or
+ * its ancestors into cloned shadow content.
  */
 inline Entity StyleParentElement(const Registry& registry, Entity treeEntity) {
   if (registry.all_of<ShadowTreeRootComponent>(treeEntity)) {
     return entt::null;
   }
   const Entity parent = registry.get<donner::components::TreeComponent>(treeEntity).parent();
-  if (parent == entt::null ||
-      !registry.all_of<ElementTypeComponent>(StyleDataEntity(registry, parent))) {
+  if (parent == entt::null || !IsSelectorElement(registry, StyleDataEntity(registry, parent))) {
     return entt::null;
   }
   return parent;

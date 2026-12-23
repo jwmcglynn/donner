@@ -920,12 +920,16 @@ TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
     }
   }
   ASSERT_THAT(instance, testing::Ne(Entity(entt::null)));
-
-  document.querySelector("#inner")->remove();
-  ASSERT_FALSE(registry.valid(inner));
   EXPECT_THAT(
       components::LayoutSystem().getEntityFromParentTransform(EntityHandle(registry, instance)),
       TransformEq(Transform2d::Translate(1, 2)));
+
+  document.querySelector("#inner")->remove();
+  ASSERT_FALSE(registry.valid(inner));
+  // Rules no longer match the instance, so it does not have the transform either.
+  EXPECT_THAT(
+      components::LayoutSystem().getEntityFromParentTransform(EntityHandle(registry, instance)),
+      TransformIsIdentity());
 }
 
 /// A document with a group that \p user refers to. The group has a `<wrapper>` element with
