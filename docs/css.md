@@ -210,9 +210,12 @@ refers to has the viewport of the document that refers to it. Both use the media
 document that draws them.
 
 A query with an unknown part does not match, even inside `not`, and is reported with a warning.
-Changing the canvas size or the media settings evaluates the queries again without parsing the
-document or its stylesheets again, and restyles the document only if a rule starts or stops
-applying.
+Math functions such as `calc()` are understood in lengths, integers and ratios, but not in
+resolutions.
+
+Setting a different canvas size or different media settings evaluates the queries again, and
+restyles and redraws the document on the next render. The document and its stylesheets are not
+parsed again. Setting the same values again does nothing.
 
 ```cpp
 document.setMediaSettings({.colorScheme = donner::css::ColorScheme::Dark, .resolution = 2.0});

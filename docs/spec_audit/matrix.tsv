@@ -2970,10 +2970,10 @@ css_syntax_values	feat:css-values-4/unit-s	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/unit-ms	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/unit-Hz	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/unit-kHz	not-applicable	-	-	no
-css_syntax_values	feat:css-values-4/unit-dpi	missing	low	S	no
-css_syntax_values	feat:css-values-4/unit-dpcm	missing	low	S	no
-css_syntax_values	feat:css-values-4/unit-dppx	missing	low	S	no
-css_syntax_values	feat:css-values-4/unit-x	missing	low	S	no
+css_syntax_values	feat:css-values-4/unit-dpi	conformant	-	-	yes
+css_syntax_values	feat:css-values-4/unit-dpcm	conformant	-	-	yes
+css_syntax_values	feat:css-values-4/unit-dppx	conformant	-	-	yes
+css_syntax_values	feat:css-values-4/unit-x	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/value-definition-syntax	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/combining-values	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/css-wide-keyword-initial	conformant	-	-	yes
@@ -2999,7 +2999,7 @@ css_syntax_values	feat:css-values-4/angle-percentage	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/time-percentage	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/frequency-percentage	not-applicable	-	-	no
 css_syntax_values	feat:css-values-4/number-or-percentage-mixes	conformant	-	-	yes
-css_syntax_values	feat:css-values-4/ratio	missing	low	S	no
+css_syntax_values	feat:css-values-4/ratio	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/dimension-unknown-unit	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unitless-zero-length	conformant	-	-	yes
 css_syntax_values	feat:css-values-4/unitless-nonzero-length-in-css	divergent	low	S	yes
@@ -3105,7 +3105,7 @@ css_syntax_values	feat:mediaqueries-4/feature-width	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/feature-height	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/feature-aspect-ratio	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/feature-orientation	conformant	-	-	yes
-css_syntax_values	feat:mediaqueries-4/feature-resolution	conformant	-	-	yes
+css_syntax_values	feat:mediaqueries-4/feature-resolution	partial	low	S	yes
 css_syntax_values	feat:mediaqueries-4/feature-scan	missing	low	S	no
 css_syntax_values	feat:mediaqueries-4/feature-grid	conformant	-	-	yes
 css_syntax_values	feat:mediaqueries-4/feature-update	missing	low	S	no
