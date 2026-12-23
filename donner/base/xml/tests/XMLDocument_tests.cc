@@ -6339,6 +6339,38 @@ ApplySourceEditResult InsertBefore(XMLDocument& doc, std::string_view needle,
   });
 }
 
+/// Kind, tag, value and entity of \p node, for test failure messages.
+std::string DescribeNode(const XMLNode& node) {
+  std::string description = testing::PrintToString(node.type());
+  if (node.type() == XMLNode::Type::Element) {
+    description += " <" + node.tagName().toString() + ">";
+    if (const std::optional<RcString> name = node.getAttribute("n")) {
+      description += " n=" + name->str();
+    }
+  }
+  if (const std::optional<RcString> value = node.value()) {
+    description += " \"" + value->str() + "\"";
+  }
+  return description + " (entity " +
+         std::to_string(entt::to_integral(node.entityHandle().entity())) + ")";
+}
+
+/// Matches the same document node as \p expected, not one that only looks like it.
+MATCHER_P(IsNode, expected,
+          std::string(negation ? "is not" : "is") + " the node " + DescribeNode(expected)) {
+  *result_listener << "which is " << DescribeNode(arg);
+  return arg == expected;
+}
+
+/// The `n` attributes of \p named, in order.
+std::vector<std::string> Names(const std::map<std::string, XMLNode>& named) {
+  std::vector<std::string> names;
+  for (const auto& [name, node] : named) {
+    names.push_back(name);
+  }
+  return names;
+}
+
 /// Every attached element with an `n` attribute, keyed by that attribute's value.
 std::map<std::string, XMLNode> NamedElements(const XMLDocument& doc) {
   std::map<std::string, XMLNode> named;
@@ -6428,21 +6460,21 @@ TEST_F(XMLDocumentTests, ApplySourceEditKeepsUntouchedNodes) {
 
     ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
     const std::map<std::string, XMLNode> after = NamedElements(doc);
-    ASSERT_EQ(after.size(), testCase.kept.size() + testCase.created.size());
+    std::vector<std::string> expectedNames = testCase.kept;
+    expectedNames.insert(expectedNames.end(), testCase.created.begin(), testCase.created.end());
+    ASSERT_THAT(Names(after), testing::UnorderedElementsAreArray(expectedNames));
     for (const std::string& name : testCase.kept) {
       SCOPED_TRACE(name);
-      ASSERT_TRUE(after.contains(name));
-      EXPECT_EQ(after.at(name), before.at(name));
+      EXPECT_THAT(after.at(name), IsNode(before.at(name)));
       const std::optional<SourceRange> location = after.at(name).getNodeLocation();
-      ASSERT_TRUE(location.has_value());
+      ASSERT_THAT(location, testing::Ne(std::nullopt));
       EXPECT_THAT(doc.source().substr(*location->start.offset),
                   testing::StartsWith("<" + after.at(name).tagName().toString()));
     }
     for (const std::string& name : testCase.created) {
       SCOPED_TRACE(name);
-      ASSERT_TRUE(after.contains(name));
       for (const auto& [oldName, oldNode] : before) {
-        EXPECT_NE(after.at(name), oldNode) << oldName;
+        EXPECT_THAT(after.at(name), testing::Not(IsNode(oldNode)));
       }
     }
   }
@@ -6459,10 +6491,15 @@ TEST_F(XMLDocumentTests, ApplySourceEditInsertionKeepsEveryExistingChild) {
     XMLDocument doc = ParseDocument(kSource, options);
     const XMLNode svg = doc.root().firstChild().value();
     std::vector<XMLNode> oldChildren;
+    std::vector<XMLNode::Type> oldTypes;
+    std::vector<testing::Matcher<const XMLNode&>> areOldChildren;
     for (std::optional<XMLNode> child = svg.firstChild(); child; child = child->nextSibling()) {
       oldChildren.push_back(*child);
+      oldTypes.push_back(child->type());
+      areOldChildren.push_back(IsNode(*child));
     }
-    ASSERT_EQ(oldChildren.size(), 4u);
+    ASSERT_THAT(oldTypes, testing::ElementsAre(XMLNode::Type::Element, XMLNode::Type::Data,
+                                               XMLNode::Type::Comment, XMLNode::Type::Element));
 
     const ApplySourceEditResult result = InsertBefore(doc, before, R"(<r n="new"/>)");
 
@@ -6475,7 +6512,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditInsertionKeepsEveryExistingChild) {
         remaining.push_back(*child);
       }
     }
-    EXPECT_EQ(remaining, oldChildren);
+    EXPECT_THAT(remaining, testing::ElementsAreArray(areOldChildren));
     EXPECT_THAT(oldChildren[1].value(), Optional(Eq("text")));
     EXPECT_THAT(oldChildren[2].value(), Optional(Eq("c")));
   }
@@ -6491,9 +6528,10 @@ TEST_F(XMLDocumentTests, ApplySourceEditDuplicateIdInsertedFirstKeepsOriginalNod
 
   ASSERT_THAT(inserted.diagnostic, Eq(std::nullopt));
   const std::map<std::string, XMLNode> after = NamedElements(doc);
-  EXPECT_EQ(after.at("old"), original);
-  EXPECT_NE(after.at("new"), original);
-  EXPECT_THAT(original.previousSibling(), Optional(Eq(after.at("new"))));
+  ASSERT_THAT(Names(after), testing::ElementsAre("new", "old"));
+  EXPECT_THAT(after.at("old"), IsNode(original));
+  EXPECT_THAT(after.at("new"), testing::Not(IsNode(original)));
+  EXPECT_THAT(original.previousSibling(), Optional(IsNode(after.at("new"))));
 }
 
 // An element typed one byte at a time leaves the source malformed until its last byte. Siblings
@@ -6508,9 +6546,9 @@ TEST_F(XMLDocumentTests, ApplySourceEditTypedElementKeepsSiblings) {
 
   EXPECT_THAT(diagnostic, Eq(std::nullopt));
   const std::map<std::string, XMLNode> after = NamedElements(doc);
-  ASSERT_EQ(after.size(), 3u);
-  EXPECT_EQ(after.at("a"), before.at("a"));
-  EXPECT_EQ(after.at("b"), before.at("b"));
+  ASSERT_THAT(Names(after), testing::ElementsAre("a", "b", "new"));
+  EXPECT_THAT(after.at("a"), IsNode(before.at("a")));
+  EXPECT_THAT(after.at("b"), IsNode(before.at("b")));
 }
 
 // A sibling deleted while the parent does not parse leaves its node behind with an empty range.
@@ -6524,7 +6562,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditKeepsSiblingOfElementDeletedInMalformedP
   ASSERT_THAT(ReplaceFirst(doc, "<%", "").diagnostic, Eq(std::nullopt));
 
   const std::map<std::string, XMLNode> after = NamedElements(doc);
-  EXPECT_THAT(after, testing::ElementsAre(testing::Pair("b", kept)));
+  EXPECT_THAT(after, testing::ElementsAre(testing::Pair("b", IsNode(kept))));
 }
 
 // Kept children need no new nodes or attributes, so the limits count only what the edit adds.

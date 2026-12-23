@@ -74,6 +74,19 @@ std::optional<RcString> QueriedId(const std::optional<SVGElement>& element) {
   return element ? std::optional<RcString>(element->id()) : std::nullopt;
 }
 
+/// Tag, id and entity of \p element, for test failure messages.
+std::string DescribeElement(const SVGElement& element) {
+  return "<" + element.tagName().toString() + "> id=\"" + element.id().str() + "\" (entity " +
+         std::to_string(entt::to_integral(element.entityHandle().entity())) + ")";
+}
+
+/// Matches the same element as \p expected, not one that only looks like it.
+MATCHER_P(IsElement, expected,
+          std::string(negation ? "is not" : "is") + " the element " + DescribeElement(expected)) {
+  *result_listener << "which is " << DescribeElement(arg);
+  return arg == expected;
+}
+
 /// Matcher to check for an element with the given id.
 MATCHER_P(ElementIdEq, id, "") {
   return arg.id() == id;
@@ -3878,8 +3891,8 @@ TEST(SVGDocument, SourceInsertionKeepsSiblingElementsAndRestylesThem) {
   });
   ASSERT_THAT(inserted.diagnostic, Eq(std::nullopt));
 
-  EXPECT_THAT(document.querySelector("rect"), Optional(Eq(rect)));
-  EXPECT_THAT(document.querySelector("ellipse"), Optional(Eq(ellipse)));
+  EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
+  EXPECT_THAT(document.querySelector("ellipse"), Optional(IsElement(ellipse)));
   EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.6));
   EXPECT_EQ(rect.cast<SVGRectElement>().width(), Lengthd(4));
   EXPECT_EQ(rect.cast<SVGGraphicsElement>().transform(), Transform2d::Translate(Vector2d(3, 0)));
@@ -3887,11 +3900,11 @@ TEST(SVGDocument, SourceInsertionKeepsSiblingElementsAndRestylesThem) {
   ASSERT_THAT(ReplaceInSource(document, "<circle/>", "<rect/>").diagnostic, Eq(std::nullopt));
 
   EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(1.0));
-  EXPECT_THAT(document.querySelector("rect"), Optional(testing::Ne(rect)));
+  EXPECT_THAT(document.querySelector("rect"), Optional(testing::Not(IsElement(rect))));
 
   ASSERT_THAT(ReplaceInSource(document, "<rect/>", "").diagnostic, Eq(std::nullopt));
 
-  EXPECT_THAT(document.querySelector("rect"), Optional(Eq(rect)));
+  EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
   EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
 }
 
@@ -3908,7 +3921,7 @@ TEST(SVGDocument, SourceInsertionBeforeStylesheetKeepsCascadeOrder) {
           .diagnostic,
       Eq(std::nullopt));
 
-  EXPECT_THAT(document.svgElement().firstChild()->nextSibling(), Optional(Eq(style)));
+  EXPECT_THAT(document.svgElement().firstChild()->nextSibling(), Optional(IsElement(style)));
   EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
 }
@@ -3928,7 +3941,7 @@ TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
   ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
   EXPECT_EQ(result.scope, xml::ReparseScope::ElementSubtree);
   const SVGElement child = document.querySelector("#g")->firstChild().value();
-  EXPECT_EQ(child, rect);
+  EXPECT_THAT(child, IsElement(rect));
   EXPECT_EQ(child.type(), ElementType::Unknown);
 }
 
