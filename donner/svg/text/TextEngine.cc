@@ -3940,9 +3940,10 @@ void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<Wrappi
 
 bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
                          const TextLayoutParams& params, double measurePx, double lineHeightPx,
-                         const TextBackend* backend, std::span<const ChunkBoundary> chunks,
+                         TextBackend::VariationWork& variationWork, const TextBackend* backend,
+                         std::span<const ChunkBoundary> chunks,
                          std::span<const InlineDisplacement> displacements,
-                         AnchorExclusions* exclusions, TextBackend::VariationWork& variationWork) {
+                         AnchorExclusions* exclusions) {
   auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
                                     variationWork);
   if (flat.empty()) {
@@ -8997,9 +8998,9 @@ private:
       }
     }
     const auto before = flatGlyphExtents();
-    wrapped_ = applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight,
-                                   &backend_, chunkBoundaries_, inlineDisplacements_,
-                                   &anchorExclusions_, variationWork_);
+    wrapped_ =
+        applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_,
+                            &backend_, chunkBoundaries_, inlineDisplacements_, &anchorExclusions_);
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }
