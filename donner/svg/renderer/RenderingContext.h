@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -68,6 +69,28 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
 Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
                          const ConditionalProcessingContext& context);
 
+/// Limits the stroke outlines that one hit test builds. Once it is spent, the strokes left are
+/// tested by their distance to the path, which ignores caps and joins.
+class StrokeHitBudget {
+public:
+  /// Outline points that one hit test may build. The outline that crosses the limit is completed.
+  static constexpr std::size_t kMaximumPoints = 1024 * 1024;
+
+  /// Constructor.
+  /// @param maximumPoints Lowerable point budget, capped at \ref kMaximumPoints.
+  explicit StrokeHitBudget(std::size_t maximumPoints = kMaximumPoints)
+      : remaining_(std::min(maximumPoints, kMaximumPoints)) {}
+
+  /// Charges the points of one outline.
+  void spend(std::size_t points) { remaining_ -= std::min(points, remaining_); }
+
+  /// Whether no more outlines may be built.
+  [[nodiscard]] bool spent() const { return remaining_ == 0; }
+
+private:
+  std::size_t remaining_;
+};
+
 /**
  * Rendering controller, which instantiates and and manages the rendering tree.
  *
@@ -89,8 +112,11 @@ public:
 
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.
-    /// @param strokeTolerance Document-space distance outside the stroke that still hits it.
-    bool contains(const Vector2d& point, const Path* path, double strokeTolerance = 0.0) const;
+    /// @param strokeTolerance Document-space distance outside the stroke that still hits it. Must be
+    /// finite and non-negative; any other value counts as zero.
+    /// @param budget Outline work left for the hit test this call belongs to.
+    bool contains(const Vector2d& point, const Path* path, double strokeTolerance,
+                  StrokeHitBudget& budget) const;
   };
   /// Owned geometry and internal target identity in front-to-back paint order.
   struct HitRecord {
@@ -163,7 +189,8 @@ public:
    *
    * @param point Point to find the intersecting entity for
    * @param mode Hit eligibility policy.
-   * @param strokeTolerance Document-space distance outside a stroke that still hits it.
+   * @param strokeTolerance Document-space distance outside a stroke that still hits it. Must be
+   *   finite and non-negative; any other value counts as zero.
    */
   Entity findIntersecting(const Vector2d& point, HitTestMode mode = HitTestMode::SvgPointerEvents,
                           double strokeTolerance = 0.0);
@@ -173,7 +200,8 @@ public:
    *
    * @param point Point to find intersecting entities for
    * @param mode Hit eligibility policy.
-   * @param strokeTolerance Document-space distance outside a stroke that still hits it.
+   * @param strokeTolerance Document-space distance outside a stroke that still hits it. Must be
+   *   finite and non-negative; any other value counts as zero.
    */
   std::vector<Entity> findAllIntersecting(const Vector2d& point,
                                           HitTestMode mode = HitTestMode::SvgPointerEvents,
@@ -294,11 +322,13 @@ private:
    * @param entity Entity to test
    * @param point Point in world coordinates
    * @param mode Hit eligibility policy.
-   * @param strokeTolerance Document-space distance outside the stroke that still hits it.
+   * @param strokeTolerance Document-space distance outside the stroke that still hits it. Must be
+   *   finite and non-negative; any other value counts as zero.
+   * @param budget Outline work left for the hit test this call belongs to.
    * @return true if the entity is hit
    */
   bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
-                     double strokeTolerance);
+                     double strokeTolerance, StrokeHitBudget& budget);
   /// Prepare metadata and a path borrowed only until the next document mutation.
   bool prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
                           HitTestMode mode = HitTestMode::SvgPointerEvents);

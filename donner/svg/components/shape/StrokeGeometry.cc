@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <span>
 
 #include "donner/base/MathUtils.h"
 #include "donner/svg/components/PathLengthComponent.h"
@@ -197,6 +198,26 @@ StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {
                      .cap = ToLineCap(properties.strokeLinecap.get().value()),
                      .join = ToLineJoin(properties.strokeLinejoin.get().value()),
                      .miterLimit = properties.strokeMiterlimit.get().value()};
+}
+
+double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width) {
+  const std::span<const Vector2d> points = centerline.points();
+  double smallestFeature = width;
+  for (const Path::Command& command : centerline.commands()) {
+    const bool isCubic = command.verb == Path::Verb::CurveTo;
+    if ((!isCubic && command.verb != Path::Verb::QuadTo) || command.pointIndex == 0) {
+      continue;
+    }
+    Box2d hull = Box2d::CreateEmpty(points[command.pointIndex - 1]);
+    for (const Vector2d& point : points.subspan(command.pointIndex, isCubic ? 3 : 2)) {
+      hull.addPoint(point);
+    }
+    if (const double extent = Extent(hull); extent > 0.0) {
+      smallestFeature = std::min(smallestFeature, extent);
+    }
+  }
+  return std::max(kStrokeWidthFlattenFraction * smallestFeature,
+                  kRelativeFlattenFloor * (Extent(bounds) + width));
 }
 
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,

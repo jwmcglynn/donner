@@ -347,6 +347,47 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+/// Every fully painted pixel of a stroke is hit at its center, and no unpainted one is.
+TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
+  for (const std::string_view shape : {
+           R"svg(<circle cx="32" cy="32" r="1" stroke-width="40" stroke-linejoin="round"/>)svg",
+           R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
+           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
+           R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
+           R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
+           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",
+           R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="round"/>)svg",
+           R"svg(<path d="M 32 32 L 32 32" stroke-width="30"/>)svg",
+           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="round"/>)svg",
+           R"svg(<path d="M 32 32 L 32 32" stroke-width="30" stroke-linecap="square"/>)svg",
+           R"svg(<path d="M 32 32 Z" stroke-width="30"/>)svg",
+           R"svg(<path d="M 32 32 Z" stroke-width="30" stroke-linecap="round"/>)svg",
+           R"svg(<path d="M 32 32 Z" stroke-width="30" stroke-linecap="square"/>)svg",
+       }) {
+    SCOPED_TRACE(shape);
+    SVGDocument document =
+        instantiateSubtree(R"svg(<g fill="none" stroke="black">)svg" + std::string(shape) + "</g>",
+                           {}, Vector2i(64, 64));
+    const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+    components::RenderingContext context(document.registry());
+    std::vector<Vector2i> paintedMisses;
+    std::vector<Vector2i> unpaintedHits;
+    for (int y = 0; y < 64; ++y) {
+      for (int x = 0; x < 64; ++x) {
+        const int alpha = PixelAt(bitmap, x, y)[3];
+        const bool hit = context.findIntersecting(Vector2d(x + 0.5, y + 0.5)) != entt::null;
+        if (alpha == 255 && !hit) {
+          paintedMisses.emplace_back(x, y);
+        } else if (alpha == 0 && hit) {
+          unpaintedHits.emplace_back(x, y);
+        }
+      }
+    }
+    EXPECT_THAT(paintedMisses, testing::IsEmpty());
+    EXPECT_THAT(unpaintedHits, testing::IsEmpty());
+  }
+}
+
 TEST_F(RendererRegressionTests, PlusLighterClampsPremultipliedColorAndAlpha) {
   const RendererBitmap actual = RenderReferenceContract(R"svg(
       <rect width="64" height="64" fill="#c8140a"/>

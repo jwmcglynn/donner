@@ -92,6 +92,20 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
 StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width);
 
 /**
+ * Returns the tolerance to flatten \p centerline with before testing a point against the outline of
+ * its stroke.
+ *
+ * The tolerance is relative to the smaller of the stroke width and the smallest curve, because a
+ * chord that is close to a tight curve can still turn far enough to misplace the edge of a wide
+ * stroke. One millionth of the path's extent bounds it from below.
+ *
+ * @param centerline Path to stroke.
+ * @param bounds Bounds of \p centerline.
+ * @param width Stroke width, in the space of \p centerline.
+ */
+double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width);
+
+/**
  * Returns true if \p point is in or on the outline of the stroke of \p path, built from
  * \p dataHandle's computed stroke properties as the renderer builds it.
  *

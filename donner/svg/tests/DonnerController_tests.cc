@@ -587,6 +587,22 @@ TEST_F(DonnerControllerTest, FindIntersectingHitsImageInDefaultAndEditorModes) {
               Optional(broken));
 }
 
+/// @test A captured snapshot applies the caller's stroke tolerance as the live query does.
+TEST_F(DonnerControllerTest, CapturedHitAppliesTheStrokeTolerance) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <line id="hairline" x1="10" y1="50" x2="90" y2="50" stroke="black" stroke-width="1"/>
+    </svg>
+  )svg");
+  DonnerController controller(document);
+  const auto snapshot = controller.captureHitTest();
+  ASSERT_TRUE(snapshot->complete());
+  const SVGElement hairline = *document.querySelector("#hairline");
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(50, 52)), Eq(std::nullopt));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(50, 52), 2.0), Optional(hairline));
+  EXPECT_THAT(snapshot->findIntersecting(Vector2d(50, 53), 2.0), Eq(std::nullopt));
+}
+
 /// @test Hit testing resolves unit-bearing `stroke-width` values (such as `em`) rather than
 /// using the raw numeric value.
 TEST_F(DonnerControllerTest, HitTestResolvesUnitBearingStrokeWidth) {

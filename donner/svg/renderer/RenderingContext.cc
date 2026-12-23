@@ -2836,21 +2836,36 @@ namespace {
 
 /// Whether \p point is in the area of a stroke, or at most \p tolerance outside it.
 bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
-                    double tolerance) {
-  // No cap or join reaches past this distance, so most points need no stroke outline.
-  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + tolerance;
-  if (!(stroke.width > 0.0) || !path.isOnPath(point, reach)) {
+                    double tolerance, StrokeHitBudget& budget) {
+  if (!(stroke.width > 0.0)) {
     return false;
   }
-  const double flattenTolerance = 0.01 * (stroke.width + tolerance);
-  const Path outline = path.strokeToFill(stroke, flattenTolerance);
-  return !outline.empty() && outline.isInside(point, FillRule::NonZero, tolerance);
+  // No cap or join reaches past this distance, so most points need no stroke outline.
+  const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + tolerance;
+  const Box2d bounds = path.bounds();
+  if (!bounds.inflatedBy(reach).contains(point)) {
+    return false;
+  }
+  if (!budget.spent()) {
+    const Path outline =
+        path.strokeToFill(stroke, StrokeHitFlattenTolerance(path, bounds, stroke.width));
+    if (!outline.empty()) {
+      budget.spend(outline.points().size());
+      return outline.isInside(point, FillRule::NonZero, tolerance);
+    }
+    if (path.pathLength() <= 0.0) {
+      return false;  // A path without length paints only its caps, and this one has none.
+    }
+    budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
+  }
+  return path.isOnPath(point, stroke.width * 0.5 + tolerance);
 }
 
 }  // namespace
 
 bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path,
-                                             double strokeTolerance) const {
+                                             double strokeTolerance,
+                                             StrokeHitBudget& budget) const {
   const Vector2d localPoint = entityFromDocumentTransform.transformPosition(point);
   if (textBounds) {
     return textBounds->contains(localPoint);
@@ -2858,15 +2873,20 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   if (boundsOnly) {
     return documentBounds.contains(point);
   }
-  if (path == nullptr || !documentBounds.inflatedBy(strokeTolerance).contains(point)) {
+  if (path == nullptr) {
     return false;
   }
-  if (testFill && path->isInside(localPoint, fillRule)) {
+  if (testFill && documentBounds.contains(point) && path->isInside(localPoint, fillRule)) {
     return true;
   }
+  if (!testStroke) {
+    return false;
+  }
+  const double documentTolerance =
+      std::isfinite(strokeTolerance) ? std::max(strokeTolerance, 0.0) : 0.0;
   const double localTolerance =
-      strokeTolerance * std::sqrt(std::abs(entityFromDocumentTransform.determinant()));
-  return testStroke && StrokeContains(*path, stroke, localPoint, localTolerance);
+      documentTolerance * std::sqrt(std::abs(entityFromDocumentTransform.determinant()));
+  return StrokeContains(*path, stroke, localPoint, localTolerance, budget);
 }
 
 namespace {
@@ -3302,11 +3322,11 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
 }
 
 bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
-                                     double strokeTolerance) {
+                                     double strokeTolerance, StrokeHitBudget& budget) {
   HitGeometry geometry;
   const Path* path = nullptr;
   return prepareHitGeometry(entity, geometry, path, mode) &&
-         geometry.contains(point, path, strokeTolerance);
+         geometry.contains(point, path, strokeTolerance, budget);
 }
 
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
@@ -3343,10 +3363,11 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
+  StrokeHitBudget budget;
   // Brute-force reverse scan.
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode, strokeTolerance)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
       return *it;
     }
   }
@@ -3359,11 +3380,12 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
+  StrokeHitBudget budget;
   std::vector<Entity> results;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode, strokeTolerance)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
       results.push_back(*it);
     }
   }

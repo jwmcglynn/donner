@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <set>
 #include <span>
@@ -1557,6 +1558,141 @@ TEST_F(RenderingContextTest, StrokeHitAreaFollowsCapsAndJoins) {
   EXPECT_THAT(ctx.findIntersecting(Vector2d(61, 50)), Eq(Entity(entt::null)));
   EXPECT_THAT(ctx.findIntersecting(Vector2d(164.5, 54.5)), Eq(entity("#square")));
   EXPECT_THAT(ctx.findIntersecting(Vector2d(165.5, 50)), Eq(Entity(entt::null)));
+}
+
+TEST_F(RenderingContextTest, StrokeHitAreaOfWideStrokeOnSmallCircle) {
+  for (const double strokeWidth : {20.0, 40.0}) {
+    SCOPED_TRACE(strokeWidth);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+        <circle id="c" cx="32" cy="32" r="1" fill="none" stroke="black" stroke-width=")svg" +
+                             std::to_string(strokeWidth) + R"svg("/>
+      </svg>
+    )svg");
+    RenderingContext ctx(document.registry());
+    const Entity circle = document.querySelector("#c")->unsafeEntityHandle().entity();
+    const double radius = 1.0 + strokeWidth / 2.0;
+    for (const Vector2d& diagonal :
+         {Vector2d(1, 1), Vector2d(1, -1), Vector2d(-1, 1), Vector2d(-1, -1)}) {
+      SCOPED_TRACE(testing::PrintToString(diagonal));
+      const Vector2d center(32, 32);
+      const Vector2d direction = diagonal.normalize();
+      EXPECT_THAT(ctx.findIntersecting(center + direction * (radius - 0.2)), Eq(circle));
+      EXPECT_THAT(ctx.findIntersecting(center + direction * (radius + 0.2)),
+                  Eq(Entity(entt::null)));
+      EXPECT_THAT(ctx.findIntersecting(center + diagonal * 10.0),
+                  Eq(strokeWidth == 40.0 ? circle : Entity(entt::null)));
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitAreaOfGentleCurveReachesThePaintedEdge) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <path id="p" d="M 0 0 C 25 30 75 30 100 0" fill="none" stroke="black" stroke-width="20"
+            stroke-miterlimit="2"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity curve = document.querySelector("#p")->unsafeEntityHandle().entity();
+  // The curve's lowest point is (50, 22.5).
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 32.4)), Eq(curve));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 32.6)), Eq(Entity(entt::null)));
+}
+
+TEST_F(RenderingContextTest, StrokeHitAreaIsNotCutByTheShapeBounds) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <line id="scaled" x1="30" y1="20" x2="60" y2="20" stroke="black" stroke-width="10"
+            transform="scale(4)"/>
+      <path id="miter" d="M 20 80 L 36 20 L 52 80" fill="none" stroke="black" stroke-width="10"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(180, 99.5)), Eq(entity("#scaled")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(180, 100.5)), Eq(Entity(entt::null)));
+
+  // The miter tip is at y = 0.59.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(36, 5)), Eq(entity("#miter")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(36, 0.4)), Eq(Entity(entt::null)));
+}
+
+TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequired) {
+  const auto hitsAt = [this](std::string_view pointerEvents, const Vector2d& point) {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <rect x="20" y="20" width="60" height="60" fill="none" stroke="none" stroke-width="20"
+              pointer-events=")svg" +
+                             std::string(pointerEvents) + R"svg("/>
+      </svg>
+    )svg");
+    return RenderingContext(document.registry()).findIntersecting(point) != entt::null;
+  };
+  const Vector2d stroke(11, 50);
+  const Vector2d outside(9, 50);
+  for (const std::string_view keyword : {"visibleStroke", "visible", "stroke", "all"}) {
+    SCOPED_TRACE(keyword);
+    EXPECT_THAT(hitsAt(keyword, stroke), testing::IsTrue());
+    EXPECT_THAT(hitsAt(keyword, outside), testing::IsFalse());
+  }
+  for (const std::string_view keyword : {"auto", "visiblePainted", "painted"}) {
+    SCOPED_TRACE(keyword);
+    EXPECT_THAT(hitsAt(keyword, stroke), testing::IsFalse());
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeToleranceDoesNotExtendTheFill) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <rect id="r" x="1" y="1" width="1" height="1" transform="scale(100)"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity rect = document.querySelector("#r")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(101, 150), HitTestMode::EditorSelection, 8.0),
+              Eq(rect));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(95, 150), HitTestMode::EditorSelection, 8.0),
+              Eq(Entity(entt::null)));
+}
+
+TEST_F(RenderingContextTest, InvalidStrokeToleranceCountsAsZero) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <line id="l" x1="10" y1="50" x2="90" y2="50" stroke="black" stroke-width="10"/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity line = document.querySelector("#l")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 56), HitTestMode::EditorSelection, 2.0), Eq(line));
+  for (const double tolerance :
+       {-2.0, std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+    SCOPED_TRACE(tolerance);
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 54), HitTestMode::EditorSelection, tolerance),
+                Eq(line));
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(50, 56), HitTestMode::EditorSelection, tolerance),
+                Eq(Entity(entt::null)));
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
+  const Path path = PathBuilder().moveTo({20, 80}).lineTo({20, 20}).lineTo({80, 20}).build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke.width = 10.0;
+  const Vector2d edge(50, 15.5);
+  const Vector2d outside(50, 14.5);
+  const Vector2d miterCorner(15.5, 15.5);
+
+  StrokeHitBudget budget(1);
+  EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(budget.spent(), testing::IsTrue());
+
+  EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsFalse());
+  EXPECT_THAT(geometry.contains(edge, &path, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(outside, &path, 0.0, budget), testing::IsFalse());
 }
 
 TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {

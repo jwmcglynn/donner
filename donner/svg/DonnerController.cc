@@ -168,21 +168,22 @@ void DonnerController::HitTestSnapshot::visitTargetBounds(
 }
 
 std::optional<SVGGraphicsElement> DonnerController::HitTestSnapshot::findIntersecting(
-    const Vector2d& point) const {
-  if (const auto target = pointerTargetAt(point)) {
+    const Vector2d& point, double strokeTolerance) const {
+  if (const auto target = pointerTargetAt(point, strokeTolerance)) {
     return target->element;
   }
   return std::nullopt;
 }
 
 std::optional<DonnerController::PointerTarget> DonnerController::HitTestSnapshot::pointerTargetAt(
-    const Vector2d& point) const {
+    const Vector2d& point, double strokeTolerance) const {
   if (!impl_->records) {
     return std::nullopt;
   }
+  components::StrokeHitBudget budget;
   for (std::size_t i = 0; i < impl_->records->size(); ++i) {
     const auto& record = (*impl_->records)[i];
-    if (record.geometry.contains(point, &record.path)) {
+    if (record.geometry.contains(point, &record.path, strokeTolerance, budget)) {
       return impl_->targets[i];
     }
   }
