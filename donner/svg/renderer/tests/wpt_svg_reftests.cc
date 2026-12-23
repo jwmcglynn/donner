@@ -367,12 +367,24 @@ TEST_P(WptSvgReftest, MatchesReference) {
 
   const RendererBitmap actual = renderPage(path);
   const RendererBitmap expected = renderPage(reference);
-  EXPECT_EQ(std::ranges::all_of(expected.pixels, [](uint8_t value) { return value == 0; }),
-            BlankReferences().contains(testPath))
-      << "Whether the reference is blank does not match BlankReferences(): " << testPath;
 
   std::string label = testing::UnitTest::GetInstance()->current_test_info()->name();
   std::ranges::replace(label, '/', '_');
+
+  RendererBitmap emptyPage = expected;
+  std::ranges::fill(emptyPage.pixels, uint8_t{0});
+  editor::tests::BitmapGoldenCompareParams blankParams = editor::tests::PixelmatchIdentityParams();
+  const bool expectBlank = BlankReferences().contains(testPath);
+  if (!expectBlank) {
+    blankParams.maxMismatchedPixels = kViewportSize.x * kViewportSize.y;
+  }
+  int paintedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(expected, emptyPage, label + "_reference", blankParams,
+                                       &paintedPixels);
+  if (!expectBlank) {
+    EXPECT_NE(paintedPixels, 0) << "The reference is blank: " << testPath;
+  }
+
   editor::tests::BitmapGoldenCompareParams params = editor::tests::PixelmatchIdentityParams();
   if (RoundingDifferences().contains(testPath)) {
     params = editor::tests::ApprovedPixelToleranceParams(0.02f, 0);
