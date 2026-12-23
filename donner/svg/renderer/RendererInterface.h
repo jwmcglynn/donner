@@ -307,7 +307,8 @@ struct RendererFilterImageCacheKey {
   Vector2d userToPixelScale = Vector2d::Zero();  //!< Filter graph scale.
   PreserveAspectRatio preserveAspectRatio =
       PreserveAspectRatio::Default();  //!< SVG-document viewport placement.
-  css::MediaSettings media;            //!< Media settings the raster was drawn with.
+  /// Media settings of the host document, which the source is drawn with.
+  css::MediaSettings media;
   std::vector<RendererFilterImageDocumentRevision> activeDocuments;  //!< Recursion context.
   std::vector<std::uint64_t> activeFragments;                        //!< Fragment recursion chain.
 
