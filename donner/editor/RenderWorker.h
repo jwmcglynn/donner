@@ -262,6 +262,17 @@ struct PresentationSnapshotPlan {
     bool hasCompositedPreview, bool fullCanvasPresentationAllowed,
     bool requiresTextureSnapshotPresentation, bool captureCpuSnapshot);
 
+/**
+ * Whether the tiles of a complete tile set paint nothing on the current raster: there are none, or
+ * each one stands for a layer without pixels on the canvas. Such a layer keeps its tile, with zero
+ * dimensions. A tile that lost its payload keeps the dimensions of its raster, so it does not
+ * count as painting nothing.
+ *
+ * @param tiles Snapshot of a compositor whose tile set is complete.
+ */
+[[nodiscard]] bool CompositorTilesPaintNothing(
+    std::span<const svg::compositor::CompositorTile> tiles);
+
 /** Combine the frame statistics of one worker iteration's compositor renders, so they cover the
  * same renders as \ref RenderResult::compositorFastPathDelta. Per-render costs and tile counts are
  * summed; the controller-lifetime totals and the pixel-identity outcome come from the last render.
@@ -549,8 +560,8 @@ struct RenderResult {
     /// Drag preview state represented by the tile transforms in this result.
     std::optional<RenderRequest::DragPreview> representedDragPreview;
     /// True when the render completed and nothing in the document paints on this raster, so the
-    /// complete tile set has no tiles. Presenting it clears the previous artwork. A render that
-    /// failed or was not ready publishes no preview instead.
+    /// complete tile set has no tiles to draw. Presenting it clears the previous artwork. A render
+    /// that failed or was not ready publishes no preview instead.
     bool completeWithoutTiles = false;
 
     /// True when the preview can replace the presented frame: it has tiles, whose payloads

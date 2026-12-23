@@ -583,6 +583,18 @@ TEST_P(RenderWorkerModeTest, SelectedGroupWithoutChildrenIsACompleteFrameWithout
   EXPECT_THAT(worker.render(group.entity()), PresentsEmptyFrame());
 }
 
+TEST(RenderWorkerPresentationPolicyTest, OnlyTilesWithoutSizePaintNothing) {
+  using svg::compositor::CompositorTile;
+  const CompositorTile offCanvasLayer{.tileId = 1};
+  // A tile whose payload was not handed over keeps the dimensions of its raster.
+  const CompositorTile lostPayload{.tileId = 2, .bitmapDims = Vector2i(40, 24)};
+
+  EXPECT_TRUE(CompositorTilesPaintNothing({}));
+  EXPECT_TRUE(CompositorTilesPaintNothing(std::vector{offCanvasLayer, offCanvasLayer}));
+  EXPECT_FALSE(CompositorTilesPaintNothing(std::vector{lostPayload}));
+  EXPECT_FALSE(CompositorTilesPaintNothing(std::vector{offCanvasLayer, lostPayload}));
+}
+
 TEST(RenderWorkerPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanvasIsForbidden) {
   for (const bool requiresTexture : {false, true}) {
     for (const bool captureCpuSnapshot : {false, true}) {

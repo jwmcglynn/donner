@@ -466,6 +466,11 @@ svg::compositor::InteractionHint InteractionKindForRequest(const RenderRequest& 
                                          : svg::compositor::InteractionHint::Selection;
 }
 
+/// False for the tile of a layer with nothing to draw on the current raster, which has no size.
+bool HasPixelsOnRaster(const svg::compositor::CompositorTile& tile) {
+  return tile.bitmapDims.x > 0 && tile.bitmapDims.y > 0;
+}
+
 bool CanPublishCompositorTiles(const svg::compositor::CompositorController* compositor) {
   // An earlier tile can succeed before a later allocation fails. Keep the prior presentation
   // until every nonempty paint-order slot has a tile payload from the current raster.
@@ -694,6 +699,10 @@ bool CaptureFullCanvasTextureSnapshot(
   ZoneScopedN("Renderer::takeTextureSnapshot");
   texture = renderer.takeTextureSnapshot();
   return texture == nullptr;
+}
+
+bool CompositorTilesPaintNothing(std::span<const svg::compositor::CompositorTile> tiles) {
+  return std::ranges::none_of(tiles, HasPixelsOnRaster);
 }
 
 PresentationSnapshotPlan ChoosePresentationSnapshotPlan(bool hasCompositedPreview,
@@ -2312,7 +2321,7 @@ svg::compositor::CompositorTileBitmapPayload RenderWorker::chooseCompositedPrevi
       compositorInteractionKind_ == svg::compositor::InteractionHint::ActiveDrag;
   TileReuseScanState state{.canReuseNonDragTextures = !publishedCompositedTiles_.empty()};
   for (const auto& ct : compositorTiles) {
-    if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
+    if (!HasPixelsOnRaster(ct)) {
       continue;
     }
     const bool matches = publishedTextureMatches(OutputTileId(ct), OutputTileKind(ct),
@@ -2335,7 +2344,7 @@ std::optional<RenderResult::CompositedTile> RenderWorker::buildCompositedPreview
     svg::compositor::CompositorTile& ct, const EditorRasterViewport& rasterViewport,
     const Transform2d& documentFromOutput, const Box2d& documentViewBox,
     const Vector2i& outputCanvasSize, svg::Renderer& requestRenderer, bool& cancelled) {
-  if (ct.bitmapDims.x <= 0 || ct.bitmapDims.y <= 0) {
+  if (!HasPixelsOnRaster(ct)) {
     return std::nullopt;
   }
   const std::string tileId = OutputTileId(ct);
@@ -2411,9 +2420,9 @@ std::optional<RenderResult::CompositedPreview> RenderWorker::buildCompositedPrev
       previewTiles.push_back(std::move(*tile));
     }
   }
-  // The set is complete here, so a compositor without tiles means that nothing paints on this
-  // raster. Tiles that all lost their payload are a failed frame.
-  const bool completeWithoutTiles = compositorTiles.empty();
+  // The set is complete here, so a set that paints nothing is a correct empty frame. Tiles that all
+  // lost their payload are a failed one.
+  const bool completeWithoutTiles = CompositorTilesPaintNothing(compositorTiles);
   if (previewTiles.empty() && !completeWithoutTiles) {
     return std::nullopt;
   }
