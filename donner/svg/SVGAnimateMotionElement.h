@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGAnimationElement.h"
 
 namespace donner::svg {
 
@@ -26,12 +26,12 @@ namespace donner::svg {
  */
 
 /// DOM wrapper for the \ref xml_animateMotion element.
-class SVGAnimateMotionElement : public SVGElement {
+class SVGAnimateMotionElement : public SVGAnimationElement {
   friend class details::ElementFactory;
 
 protected:
   /// Wrap an existing element.
-  explicit SVGAnimateMotionElement(EntityHandle handle) : SVGElement(handle) {}
+  explicit SVGAnimateMotionElement(EntityHandle handle) : SVGAnimationElement(handle) {}
   /**
    * Initialize the element on the supplied internal handle.
    *

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <future>
 #include <optional>
 #include <string>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
+#include "donner/svg/SVGAnimationElement.h"
 #include "donner/svg/SVGClipPathElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGFEGaussianBlurElement.h"
@@ -1194,6 +1196,87 @@ TEST(SVGDocumentConcurrencyTests, PreparedCanvasSizeSupportsConcurrentDoubleRead
 
   EXPECT_EQ(first, Vector2i(200, 100));
   EXPECT_EQ(second, Vector2i(200, 100));
+}
+
+/// Document in concurrent mode with an animation of `#r` that begins at 2s and lasts 3s.
+SVGDocument ParseConcurrentAnimation() {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <g><rect id="r"><set id="a" attributeName="x" to="1" begin="2s" dur="3s"/></rect></g>
+      </svg>)svg",
+      sink);
+  EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+  SVGDocument document = std::move(parsed).result();
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  return document;
+}
+
+/// Run \p callback in a read scope on this thread while a second thread also holds read access.
+template <typename Callback>
+void WithTwoReaders(SVGDocument document, Callback&& callback) {
+  std::promise<void> otherIsReading;
+  std::promise<void> release;
+  std::thread other([&] {
+    DocumentReadAccess access = document.readAccess();
+    otherIsReading.set_value();
+    release.get_future().wait();
+  });
+  otherIsReading.get_future().wait();
+  document.withReadAccess([&](auto&) { callback(); });
+  release.set_value();
+  other.join();
+}
+
+TEST(SVGDocumentConcurrencyTests, AnimationClockAndDurationAllowOtherReaders) {
+  SVGDocument document = ParseConcurrentAnimation();
+  auto animation = document.querySelector("#a")->cast<SVGAnimationElement>();
+  document.setTime(1);
+
+  WithTwoReaders(document, [&] {
+    EXPECT_THAT(animation.getCurrentTime(), testing::Eq(1.0));
+    EXPECT_THAT(animation.getSimpleDuration(), testing::Optional(3.0));
+  });
+
+  animation.setAttribute("dur", "4s");
+  WithTwoReaders(document,
+                 [&] { EXPECT_THAT(animation.getSimpleDuration(), testing::Optional(4.0)); });
+}
+
+TEST(SVGDocumentConcurrencyDeathTest, AnimationTargetAndStartTimeRejectOtherReaders) {
+  GTEST_FLAG_SET(death_test_style, "threadsafe");
+  SVGDocument document = ParseConcurrentAnimation();
+  const auto animation = document.querySelector("#a")->cast<SVGAnimationElement>();
+
+  EXPECT_DEATH(WithTwoReaders(document, [&] { (void)animation.targetElement(); }),
+               "Cannot implicitly upgrade document read access");
+  EXPECT_DEATH(WithTwoReaders(document, [&] { (void)animation.getStartTime(); }),
+               "Cannot implicitly upgrade document read access");
+}
+
+TEST(SVGDocumentConcurrencyTests, AnimationQueriesFromSeveralThreads) {
+  SVGDocument document = ParseConcurrentAnimation();
+  const auto animation = document.querySelector("#a")->cast<SVGAnimationElement>();
+
+  std::promise<void> start;
+  const std::shared_future<void> started = start.get_future().share();
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 4; ++i) {
+    threads.emplace_back([&animation, started] {
+      started.wait();
+      for (int iteration = 0; iteration < 50; ++iteration) {
+        const std::optional<SVGElement> target = animation.targetElement();
+        ASSERT_THAT(target, testing::Ne(std::nullopt));
+        EXPECT_THAT(target->id(), testing::Eq("r"));
+        EXPECT_THAT(animation.getStartTime(), testing::Optional(2.0));
+        EXPECT_THAT(animation.getSimpleDuration(), testing::Optional(3.0));
+      }
+    });
+  }
+  start.set_value();
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
 }
 
 }  // namespace
