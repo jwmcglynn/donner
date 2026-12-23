@@ -1758,14 +1758,9 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
   return entity.emplace_or_replace<ComputedSizedElementComponent>(bounds, viewBox);
 }
 
-const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransformComponentWithStyle(
-    EntityHandle handle, const ComputedStyleComponent& style, const FontMetrics& fontMetrics,
-    ParseWarningSink& warningSink) {
-  EntityHandle lightEntity = handle;
-  if (const auto* shadowComponent = lightEntity.try_get<ShadowEntityComponent>()) {
-    lightEntity = EntityHandle(*handle.registry(), shadowComponent->lightEntity);
-  }
-
+Property<CssTransform> LayoutSystem::resolveCssTransform(EntityHandle lightEntity,
+                                                         const ComputedStyleComponent& style,
+                                                         ParseWarningSink& warningSink) {
   // Work on a local copy so CSS `transform` rules never mutate the authored TransformComponent
   // on the light-tree element or contaminate sibling `<use>` shadow instances.
   TransformComponent effectiveTransform;
@@ -1799,8 +1794,22 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
     }
   }
 
+  return effectiveTransform.transform;
+}
+
+const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransformComponentWithStyle(
+    EntityHandle handle, const ComputedStyleComponent& style, const FontMetrics& fontMetrics,
+    ParseWarningSink& warningSink) {
+  EntityHandle lightEntity = handle;
+  if (const auto* shadowComponent = lightEntity.try_get<ShadowEntityComponent>()) {
+    lightEntity = EntityHandle(*handle.registry(), shadowComponent->lightEntity);
+  }
+
+  const Property<CssTransform> effectiveTransform =
+      resolveCssTransform(lightEntity, style, warningSink);
+
   auto& computedTransform = handle.get_or_emplace<ComputedLocalTransformComponent>();
-  if (const auto* raw = effectiveTransform.transform.getStoredValue()) {
+  if (const auto* raw = effectiveTransform.getStoredValue()) {
     computedTransform.rawCssTransform = *raw;
     const TransformOrigin originValue = style.properties()->transformOrigin.get().value();
 

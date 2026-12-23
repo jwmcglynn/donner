@@ -359,8 +359,9 @@ public:
 
   /**
    * Set the `patternTransform` attribute from a list of functions. An empty list sets an empty
-   * attribute, which is the identity. A CSS `transform` declaration still overrides it.
-   * An empty list also stops the element from using the transform of an `href` template.
+   * attribute, so the transform of an `href` template applies, as it does without the attribute.
+   * To override the template with the identity, set a function such as `translate(0)`. A CSS
+   * `transform` declaration still overrides the attribute.
    *
    * Like the other typed setters, this does not edit \ref SVGDocument::source.
    *

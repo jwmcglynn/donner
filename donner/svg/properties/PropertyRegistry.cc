@@ -4713,8 +4713,7 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
         [](const parser::PropertyParseFnParams& params) {
           if (const std::string_view* str =
                   std::get_if<std::string_view>(&params.valueOrComponents)) {
-            return parser::TransformParser::Parse(*str).map<CssTransform>(
-                [](const Transform2d& transform) { return CssTransform(transform); });
+            return parser::TransformParser::ParseCssTransform(*str);
           } else {
             return parser::CssTransformParser::Parse(params.components());
           }

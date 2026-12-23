@@ -234,6 +234,12 @@ public:
   }
 
   /**
+   * Returns true if there are no transform functions, which is the CSS value `none`. An identity
+   * function such as `translate(0)` is not empty.
+   */
+  bool isEmpty() const { return elements_.empty(); }
+
+  /**
    * Returns true if every component of the stored transform chain is finite. Parsers use this to
    * reject eager constant compositions whose matrix product overflowed (while single out-of-range
    * CSS numeric literals clamp to finite `double` bounds at tokenization, and deferred steps check

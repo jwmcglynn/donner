@@ -13,6 +13,18 @@ TEST(TransformParser, Empty) {
   EXPECT_THAT(TransformParser::Parse(" \t\r\n "), ParseResultIs(TransformIsIdentity()));
 }
 
+TEST(TransformParser, ParseCssTransformKeepsEmptyListApartFromIdentity) {
+  const auto isEmpty = testing::Property("isEmpty", &CssTransform::isEmpty, testing::IsTrue());
+  EXPECT_THAT(TransformParser::ParseCssTransform(""), ParseResultIs(isEmpty));
+  EXPECT_THAT(TransformParser::ParseCssTransform(" \t\r\n "), ParseResultIs(isEmpty));
+  EXPECT_THAT(TransformParser::ParseCssTransform("translate(0)"),
+              ParseResultIs(testing::Not(isEmpty)));
+  EXPECT_THAT(TransformParser::ParseCssTransform("matrix(1 0 0 1 0 0) "),
+              ParseResultIs(testing::Not(isEmpty)));
+  EXPECT_THAT(TransformParser::ParseCssTransform("translate"),
+              ParseErrorIs("Unexpected end of string instead of transform function"));
+}
+
 TEST(TransformParser, ParseErrors) {
   EXPECT_THAT(TransformParser::Parse("("), ParseErrorIs("Unexpected function ''"));
   EXPECT_THAT(TransformParser::Parse(")"),

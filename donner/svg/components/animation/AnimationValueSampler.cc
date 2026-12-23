@@ -534,9 +534,12 @@ std::optional<std::pair<std::string, std::string>> SampleAnimationValue(
     return std::pair<std::string, std::string>{valueComp->attributeName, std::move(sampled)};
   }
   std::string sampled = interpolateTransformValue(progress, *transformComp, iteration);
+  if (sampled.empty()) {
+    return std::nullopt;
+  }
   const bool byOnly = transformComp->values.empty() && !transformComp->from && !transformComp->to &&
                       transformComp->by;
-  if (!sampled.empty() && !underlying.empty() && (transformComp->additive || byOnly)) {
+  if (!underlying.empty() && (transformComp->additive || byOnly)) {
     sampled = underlying + " " + sampled;
   }
   return std::pair<std::string, std::string>{transformComp->attributeName, std::move(sampled)};

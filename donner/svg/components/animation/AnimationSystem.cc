@@ -291,6 +291,12 @@ Entity ResolveAuthoredAnimationTarget(Registry& registry, Entity entity,
                                      budget);
 }
 
+/// Whether an empty string is a value of \p attribute, rather than the absence of a value.
+bool AcceptsEmptyValue(std::string_view attribute) {
+  return attribute == "href" || attribute == "xlink:href" || attribute == "result" ||
+         attribute == "d" || attribute == "gradientTransform" || attribute == "patternTransform";
+}
+
 bool ValidTransformAttribute(Registry& registry, Entity target, std::string_view name) {
   const auto* type = registry.try_get<ElementTypeComponent>(target);
   if (!type) {
@@ -538,9 +544,7 @@ std::optional<std::string> RebuildFrozenUnderlyingValue(
     if (!sampled) {
       continue;
     }
-    const bool acceptsEmpty = sampled->first == "href" || sampled->first == "xlink:href" ||
-                              sampled->first == "result" || sampled->first == "d";
-    if (sampled->second.empty() && !acceptsEmpty) {
+    if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
       continue;
     }
     if (!budget.reserveOutput(sampled->second.size())) {
@@ -636,9 +640,7 @@ bool StoreAnimationOverride(Registry& registry, Entity target,
   if (!sampled) {
     return true;
   }
-  const bool acceptsEmpty = sampled->first == "href" || sampled->first == "xlink:href" ||
-                            sampled->first == "result" || sampled->first == "d";
-  if (sampled->second.empty() && !acceptsEmpty) {
+  if (sampled->second.empty() && !AcceptsEmptyValue(sampled->first)) {
     return true;
   }
   if (!budget.reserveOutput(sampled->second.size())) {

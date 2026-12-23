@@ -94,9 +94,9 @@ void RestoreAnimatedTransform(Registry& registry, Entity entity, AnimationBaseBa
   if (source != AuthoredAttributeOrEmpty(backup.authored, backup.transformAttribute)) {
     transform->transform.clear();
     if (source) {
-      const auto parsed = parser::TransformParser::Parse(*source);
+      const auto parsed = parser::TransformParser::ParseCssTransform(*source);
       if (parsed.hasResult()) {
-        transform->transform.set(CssTransform(parsed.result()), css::Specificity());
+        transform->transform.set(parsed.result(), css::Specificity());
       }
     }
   } else if (backup.transformExisted) {
@@ -220,7 +220,7 @@ bool IsTransformAnimationAttribute(std::string_view name) {
 
 void ApplyAnimatedTransform(Registry& registry, Entity entity, std::string_view name,
                             std::string_view value) {
-  auto parsed = parser::TransformParser::Parse(value);
+  auto parsed = parser::TransformParser::ParseCssTransform(value);
   if (!parsed.hasResult()) {
     return;
   }
@@ -234,7 +234,7 @@ void ApplyAnimatedTransform(Registry& registry, Entity entity, std::string_view 
     }
   }
   auto& transform = registry.get_or_emplace<TransformComponent>(entity);
-  SetAnimatedProperty(transform.transform, CssTransform(parsed.result()));
+  SetAnimatedProperty(transform.transform, std::move(parsed.result()));
   LayoutSystem().invalidate(EntityHandle(registry, entity));
 }
 

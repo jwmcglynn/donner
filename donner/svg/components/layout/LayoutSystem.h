@@ -390,6 +390,18 @@ public:
       ParseWarningSink& warningSink);
 
   /**
+   * Resolves the `transform` that applies to \p lightEntity from its attribute, an animation of it
+   * and the CSS cascade. No value is stored if none of them sets one.
+   *
+   * @param lightEntity Entity in the light tree.
+   * @param style Precomputed style information for the element or one of its instances.
+   * @param warningSink Output vector of parse errors, if any.
+   */
+  static Property<CssTransform> resolveCssTransform(EntityHandle lightEntity,
+                                                    const ComputedStyleComponent& style,
+                                                    ParseWarningSink& warningSink);
+
+  /**
    * Creates a \ref ComputedLocalTransformComponent for the linked entity, using precomputed style
    * information.
    *
