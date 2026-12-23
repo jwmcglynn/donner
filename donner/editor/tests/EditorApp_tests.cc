@@ -2369,6 +2369,57 @@ TEST(EditorAppReorderTest, ReflectsTheMoveIntoTheSourceText) {
   EXPECT_LT(r3, r1) << source;
 }
 
+constexpr std::string_view kIndentedGroups =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">\n"
+    "  <g id=\"a\">\n"
+    "    <rect width=\"10\" height=\"10\"/>\n"
+    "  </g>\n"
+    "  <g id=\"b\">\n"
+    "    <circle r=\"5\"/>\n"
+    "  </g>\n"
+    "  <rect id=\"c\" width=\"10\" height=\"10\"/>\n"
+    "</svg>";
+
+/// Tag name of the first element that matches \p selector.
+std::optional<RcString> TagOf(EditorApp& app, std::string_view selector) {
+  const std::optional<svg::SVGElement> element = app.document().document().querySelector(selector);
+  return element.has_value() ? std::optional<RcString>(element->tagName().name) : std::nullopt;
+}
+
+/// Expect one undo step that restores \p before.
+void ExpectUndoRestores(EditorApp& app, std::string_view before) {
+  ASSERT_TRUE(app.canUndo());
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_EQ(app.document().document().source(), before);
+}
+
+TEST(EditorAppReorderTest, MovesIndentedGroupWithItsChildren) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kIndentedGroups)));
+  SelectById(app, "a");
+
+  ASSERT_TRUE(app.reorderSelectedElement(EditorApp::ZOrder::BringToFront));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(ChildIds(app), ::testing::ElementsAre("b", "c", "a"));
+  EXPECT_THAT(TagOf(app, "#a > rect"), ::testing::Optional(::testing::Eq("rect")));
+  ExpectUndoRestores(app, kIndentedGroups);
+}
+
+TEST(EditorAppReorderTest, DragsIndentedGroupBeforeSibling) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kIndentedGroups)));
+
+  ASSERT_TRUE(app.reorderElementBeforeSibling(*app.document().document().querySelector("#b"),
+                                              app.document().document().querySelector("#a")));
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_THAT(ChildIds(app), ::testing::ElementsAre("b", "a", "c"));
+  EXPECT_THAT(TagOf(app, "#b > circle"), ::testing::Optional(::testing::Eq("circle")));
+  ExpectUndoRestores(app, kIndentedGroups);
+}
+
 std::optional<std::string> AttributeOf(EditorApp& app, std::string_view id,
                                        std::string_view attributeName) {
   const std::optional<svg::SVGElement> element =
@@ -2624,6 +2675,24 @@ TEST(EditorAppGroupTest, UngroupsAttributeFreeGroupAndSelectsChildren) {
   EXPECT_EQ(app.selectedElements()[0].id(), "a");
   EXPECT_EQ(app.selectedElements()[1].id(), "b");
   EXPECT_TRUE(app.canUndo());
+}
+
+TEST(EditorAppGroupTest, GroupsAndUngroupsIndentedGroups) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(std::string(kIndentedGroups)));
+  app.setSelection(std::vector<svg::SVGElement>{*app.document().document().querySelector("#a"),
+                                                *app.document().document().querySelector("#b")});
+
+  ASSERT_TRUE(app.groupSelection());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(TagOf(app, "svg > g > #a > rect"), ::testing::Optional(::testing::Eq("rect")));
+  EXPECT_THAT(TagOf(app, "svg > g > #b > circle"), ::testing::Optional(::testing::Eq("circle")));
+
+  ASSERT_TRUE(app.ungroupSelection());
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(ChildIds(app), ::testing::ElementsAre("a", "b", "c"));
+  EXPECT_THAT(TagOf(app, "svg > #a > rect"), ::testing::Optional(::testing::Eq("rect")));
+  EXPECT_THAT(TagOf(app, "svg > #b > circle"), ::testing::Optional(::testing::Eq("circle")));
 }
 
 TEST(EditorAppGroupTest, RefusesNonAdjacentSelectionAndAttributedUngroup) {
