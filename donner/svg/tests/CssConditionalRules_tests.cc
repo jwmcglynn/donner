@@ -198,17 +198,17 @@ TEST(CssConditionalRulesTests, ResizingTheCanvasRestylesWithoutReparsing) {
 
 TEST(CssConditionalRulesTests, MediaRuleCanSizeTheRootElement) {
   // The rule applies because of the canvas size, so changing the root size does not switch it off.
-  // The rect covers half of the 8x8 root, but only a quarter of the 16x16 root without the rule.
-  constexpr std::string_view kRect = "<rect width='4' height='8' fill='green'/></svg>";
+  // The canvas keeps the proportions of the root element, so it shows the size that is used.
   SVGDocument document = Parse(
-      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
-      "<style>@media (min-width: 40px) { svg { width: 8px; height: 8px } }</style>" +
-      std::string(kRect));
+      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'>"
+      "<style>@media (min-width: 40px) { svg { height: 8px } }</style>"
+      "<rect width='16' height='16' fill='green'/></svg>");
   document.setCanvasSize(40, 40);
-  EXPECT_THAT(document.canvasSize(), testing::Eq(Vector2i(40, 40)));
+  EXPECT_THAT(document.canvasSize(), testing::Eq(Vector2i(40, 20)));
   ExpectRendersLike(
       document,
-      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>" + std::string(kRect),
+      "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='8' viewBox='0 0 16 16'>"
+      "<rect width='16' height='16' fill='green'/></svg>",
       "root_sized_by_media");
 }
 
