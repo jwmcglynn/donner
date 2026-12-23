@@ -15,6 +15,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/svg/core/FontVariationSettings.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/TextBackendFull.h"
 #include "donner/svg/text/tests/VariableFontTestUtils.h"
 
@@ -206,6 +207,21 @@ void NarrowWeightAxis(std::vector<uint8_t>* font) {
       std::copy(range.begin(), range.end(), font->begin() + axis + 4);
     }
   }
+}
+
+/// `fvar` of the fixture with \p count copies of its first named instance.
+std::vector<uint8_t> FvarWithInstances(std::size_t count) {
+  std::vector<uint8_t> table = FixtureTable("fvar");
+  const std::size_t start = 16 + kAxisCount * 20;
+  const std::size_t size = ReadBE(table, 14, 2);
+  const std::vector<uint8_t> instance(table.begin() + start, table.begin() + start + size);
+  table.resize(start);
+  table[12] = static_cast<uint8_t>(count >> 8);
+  table[13] = static_cast<uint8_t>(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    table.insert(table.end(), instance.begin(), instance.end());
+  }
+  return table;
 }
 
 /// `MVAR` with \p valueCount values that each read \p regionCount regions of every axis.
@@ -643,40 +659,96 @@ TEST_F(UntrustedVariationWork, DocumentFontSkipsHintingControlValues) {
   }
 }
 
-TEST_F(UntrustedVariationWork, CoordinateChangesShareTheAllowance) {
-  // Each change reads 60 values of 1,000 regions, about a twentieth of the allowance.
-  const FontHandle font = manager_.loadFontData(
-      FixtureWithTables({{"MVAR", MvarWithWork(60, 1000)}}), FontDataTrust::Untrusted);
+TEST_F(UntrustedVariationWork, SelectingAnInstanceCountsTowardsTheLimits) {
+  constexpr std::size_t kSteps = 15 * (1 + 10 * kAxisCount);
+  const FontHandle plain =
+      manager_.loadFontData(FixtureWithTables({{"MVAR", {}}}), FontDataTrust::Untrusted);
+  const FontHandle font = manager_.loadFontData(FixtureWithTables({{"MVAR", MvarWithWork(15, 10)}}),
+                                                FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(plain), testing::IsTrue());
   ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
-  constexpr std::size_t kChange = 60u * 1000u * kAxisCount;
+  const std::size_t steps = manager_.variationProfile(font).instanceSteps;
+  ASSERT_THAT(steps, testing::Eq(manager_.variationProfile(plain).instanceSteps + kSteps));
   const int glyph = shape(font, "a", regular_, nullptr).glyphs.at(0).glyphIndex;
-  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, glyph, bold_)->work,
-              testing::Gt(4 * kChange));
+  // An outline may select the instance twice, and restore the previous one each time.
+  EXPECT_THAT(
+      backend_.variableGlyphOutlineComplexity(font, glyph, bold_)->work,
+      testing::Eq(backend_.variableGlyphOutlineComplexity(plain, glyph, bold_)->work + 4 * kSteps));
 
-  const std::size_t before = backend_.coordinateChangeWorkForTesting(font);
+  const std::size_t before = backend_.coordinateChangesForTesting(font);
   TextBackend::VariationWork layout;
-  EXPECT_THAT(shape(font, "a", bold_, &layout).glyphs, testing::SizeIs(1));
-  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Ge(before + 4 * kChange));
-  for (int call = 0; call < 50; ++call) {
+  constexpr std::size_t kMaximumCalls = fonts::kMaximumGlyphOutlineWork / (2 * kSteps) + 2;
+  for (std::size_t call = 0; call < kMaximumCalls && !layout.budget.rejected; ++call) {
     (void)shape(font, "a", bold_, &layout);
     (void)backend_.crossSpanKernWithVariations(font, 40.0f, font, 40.0f, 'a', 'b', false,
                                                TextOrientation::Mixed, nullptr, {bold_, &layout});
   }
   EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
-  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font),
-              testing::Le(before + fonts::kMaximumGlyphOutlineWork));
+  EXPECT_THAT((backend_.coordinateChangesForTesting(font) - before) * steps,
+              testing::Le(fonts::kMaximumGlyphOutlineWork));
 }
 
-TEST_F(UntrustedVariationWork, FaceOverTheChangeLimitKeepsItsDefaultInstance) {
-  const FontHandle font = manager_.loadFontData(
-      FixtureWithTables({{"MVAR", MvarWithWork(2000, 1000)}}), FontDataTrust::Untrusted);
+TEST_F(UntrustedVariationWork, SmallCapsRangesSelectTheInstanceOnce) {
+  const FontHandle font = load(/*tupleCount=*/1);
   ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
-  const auto regular = shape(font, "Variable", regular_, nullptr);
-  const auto bold = shape(font, "Variable", bold_, nullptr);
+  std::string text;
+  for (int pair = 0; pair < 100; ++pair) {
+    text += "aB";
+  }
+  const auto smallCaps = [&](const FontVariationSettings& settings) {
+    return backend_.shapeRunWithVariations(font, 40.0f, text, 0, text.size(), false,
+                                           TextOrientation::Mixed, FontVariant::SmallCaps, false,
+                                           settings);
+  };
+  const std::size_t before = backend_.coordinateChangesForTesting(font);
+  const auto run = smallCaps(bold_);
+  ASSERT_THAT(run.glyphs, testing::SizeIs(text.size()));
+  ASSERT_THAT(run.glyphs[0].fontSizeScale, testing::Lt(1.0f));
+  ASSERT_THAT(run.glyphs[1].fontSizeScale, testing::Eq(1.0f));
+  EXPECT_THAT(backend_.coordinateChangesForTesting(font), testing::Eq(before + 2));
+  EXPECT_THAT(run.glyphs[2].xAdvance, testing::Eq(run.glyphs[0].xAdvance));
+  EXPECT_THAT(run.glyphs[3].xAdvance, testing::Eq(run.glyphs[1].xAdvance));
+}
+
+TEST_F(UntrustedVariationWork, FontOverALimitDrawsItsDefaultInstance) {
+  const auto loadWithInstances = [&](std::size_t count) {
+    return manager_.loadFontData(FixtureWithTables({{"fvar", FvarWithInstances(count)}}),
+                                 FontDataTrust::Untrusted);
+  };
+  const FontHandle within = loadWithInstances(1024);
+  const FontHandle over = loadWithInstances(1025);
+  ASSERT_THAT(static_cast<bool>(within), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(over), testing::IsTrue());
+  const auto regular = shape(within, "Variable", regular_, nullptr);
+  const auto bold = shape(within, "Variable", bold_, nullptr);
   ASSERT_THAT(bold.glyphs, testing::SizeIs(8));
-  EXPECT_THAT(RunAdvance(bold), testing::DoubleEq(RunAdvance(regular)));
-  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Eq(0u));
-  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(0u));
+  EXPECT_THAT(RunAdvance(bold), testing::Not(testing::DoubleEq(RunAdvance(regular))));
+  EXPECT_THAT(AppliedFontVariations(manager_, within, bold_), testing::Eq(bold_));
+
+  EXPECT_THAT(RunAdvance(shape(over, "Variable", bold_, nullptr)),
+              testing::DoubleEq(RunAdvance(regular)));
+  EXPECT_THAT(AppliedFontVariations(manager_, over, bold_).empty(), testing::IsTrue());
+  EXPECT_THAT(backend_.coordinateChangesForTesting(over), testing::Eq(0u));
+  const float scale = backend_.scaleForEmToPixels(over, 40.0f);
+  const int glyph = regular.glyphs[0].glyphIndex;
+  EXPECT_THAT(
+      backend_.glyphOutlineWithVariations(over, glyph, scale, true, bold_).points(),
+      testing::ElementsAreArray(
+          backend_.glyphOutlineWithVariations(within, glyph, scale, true, regular_).points()));
+}
+
+TEST_F(UntrustedVariationWork, EmptyMetricsVariationsLeaveTheFontVariable) {
+  const std::vector<uint8_t> empty = {0, 1, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0};
+  const FontHandle font =
+      manager_.loadFontData(FixtureWithTables({{"MVAR", empty}}), FontDataTrust::Untrusted);
+  const FontHandle without =
+      manager_.loadFontData(FixtureWithTables({{"MVAR", {}}}), FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(without), testing::IsTrue());
+  const double bold = RunAdvance(shape(font, "Variable", bold_, nullptr));
+  EXPECT_THAT(bold, testing::DoubleEq(RunAdvance(shape(without, "Variable", bold_, nullptr))));
+  EXPECT_THAT(bold, testing::Not(
+                        testing::DoubleEq(RunAdvance(shape(font, "Variable", regular_, nullptr)))));
 }
 
 TEST_F(UntrustedVariationWork, OrdinaryVariableFontMatchesItsTrustedCopy) {

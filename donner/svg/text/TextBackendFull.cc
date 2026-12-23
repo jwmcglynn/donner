@@ -294,6 +294,12 @@ double pixelScaleForFaceSize(hb_font_t* hbFont, FT_Face ftFace, float fontSizePx
 /// FT_Face. We also hold our own reference (from FT_Open_Face). Destruction order: destroy
 /// hb_font first (decrefs FT_Face from 2->1), then FT_Done_Face (decrefs 1->0, frees).
 struct TextBackendFull::HbFontEntry {
+  struct AxisRange {
+    FT_ULong tag = 0;
+    double minimum = 0.0;
+    double maximum = 0.0;
+  };
+
   HbFontEntry() = default;
   HbFontEntry(const HbFontEntry&) = delete;
   HbFontEntry& operator=(const HbFontEntry&) = delete;
@@ -304,9 +310,9 @@ struct TextBackendFull::HbFontEntry {
         syntheticBold(other.syntheticBold),
         syntheticOblique(other.syntheticOblique),
         blended(other.blended),
-        canVary(other.canVary),
-        variationWork(other.variationWork),
-        changeWorkDone(other.changeWorkDone),
+        variations(other.variations),
+        axes(std::move(other.axes)),
+        coordinateChanges(other.coordinateChanges),
         fontData(std::move(other.fontData)),
         declaredRanges(other.declaredRanges),
         loadComplexities(std::move(other.loadComplexities)),
@@ -328,9 +334,9 @@ struct TextBackendFull::HbFontEntry {
     syntheticBold = other.syntheticBold;
     syntheticOblique = other.syntheticOblique;
     blended = other.blended;
-    canVary = other.canVary;
-    variationWork = other.variationWork;
-    changeWorkDone = other.changeWorkDone;
+    variations = other.variations;
+    axes = std::move(other.axes);
+    coordinateChanges = other.coordinateChanges;
     fontData = std::move(other.fontData);
     declaredRanges = other.declaredRanges;
     loadComplexities = std::move(other.loadComplexities);
@@ -366,13 +372,12 @@ struct TextBackendFull::HbFontEntry {
   /// Whether FreeType has coordinates for this face. It then applies variation data to every glyph
   /// it loads, also after the coordinates return to their defaults.
   bool blended = false;
-  /// Whether the font-wide variation work is within the limit. Other faces keep their initial
-  /// instance.
-  bool canVary = true;
-  /// Font-wide variation work of an untrusted face; zero for a trusted one.
-  FontVariationWork variationWork;
-  /// Work of all coordinate changes so far.
-  std::size_t changeWorkDone = 0;
+  /// Font-wide variation work of a document font; zero for a trusted one.
+  fonts::FontVariationProfile variations;
+  /// Tags and ranges of the face's axes, read when an instance is first selected.
+  std::vector<AxisRange> axes;
+  /// Number of times that coordinates were set.
+  std::size_t coordinateChanges = 0;
   /// Bytes that FreeType reads when they are not the font manager's own.
   std::vector<std::uint8_t> fontData;
   /// Ranges of the face's `@font-face` rule, which limit automatic coordinates.
@@ -383,15 +388,6 @@ struct TextBackendFull::HbFontEntry {
   std::vector<std::int32_t> loadComplexityCoordinates;
   /// Last request that selected \ref loadComplexityCoordinates.
   FontVariationSettings loadComplexityVariations;
-
-  /// Measures the font-wide variation work of an untrusted face.
-  void measureVariations(const FontManager& manager, FontHandle handle) {
-    if (!manager.isTrustedFont(handle)) {
-      const auto work = MeasureFontVariationWork(manager, handle);
-      canVary = work.has_value();
-      variationWork = work.value_or(FontVariationWork());
-    }
-  }
 
   /// Selects the measurements for \p coordinates and discards those for any other instance.
   void selectComplexities(std::vector<std::int32_t> coordinates,
@@ -413,21 +409,20 @@ struct TextBackendFull::VariationGuard {
   VariationGuard& operator=(const VariationGuard&) = delete;
 
   static bool eligible(const HbFontEntry* entry, const FontVariationSettings* settings) {
-    return entry && entry->font && entry->ftFace && entry->canVary && settings &&
-           !settings->empty() && FT_HAS_MULTIPLE_MASTERS(entry->ftFace);
+    return entry && entry->font && entry->ftFace && settings && !settings->empty() &&
+           FT_HAS_MULTIPLE_MASTERS(entry->ftFace);
   }
 
-  /// Work to select an instance and to restore the previous one. FreeType and HarfBuzz can each
-  /// set the coordinates, which differ when HarfBuzz rounds them, so a selection counts twice.
+  /// Steps to select an instance and to restore the previous one.
   static std::size_t work(const HbFontEntry& entry, const FontVariationSettings& settings) {
-    return eligible(&entry, &settings) ? 4 * entry.variationWork.coordinateChange : 0;
+    return eligible(&entry, &settings) ? 2 * entry.variations.instanceSteps : 0;
   }
 
   /// Charges \ref work before a guard is made.
   static bool admit(const HbFontEntry& entry, const FontVariationSettings& settings,
                     ShapingContext::WorkBudget& budget) {
-    const std::size_t change = work(entry, settings);
-    return change == 0 || budget.consumeGlyphOutline(0, change);
+    const std::size_t steps = work(entry, settings);
+    return steps == 0 || budget.consumeGlyphOutline(0, steps);
   }
 
   bool apply(const FontVariationSettings* settings) {
@@ -435,33 +430,42 @@ struct TextBackendFull::VariationGuard {
       return false;
     }
     std::lock_guard<Mutex> lock(FreeTypeLibraryMutex());
-    FT_MM_Var* axes = nullptr;
-    if (FT_Get_MM_Var(entry->ftFace, &axes) != 0 || !axes) {
+    if (entry->axes.empty() && !readAxes(entry)) {
       return false;
     }
-    const bool applied = applyAxes(*settings, *axes);
-    FT_Done_MM_Var(getFtLibrary(), axes);
-    return applied;
+    return applyAxes(*settings);
   }
 
-  bool applyAxes(const FontVariationSettings& settings, const FT_MM_Var& axes) {
-    constexpr FT_UInt kMaximumAxes = FontVariationSettings::kMaximumAxes;
-    if (axes.num_axis == 0 || axes.num_axis > kMaximumAxes) {
+  /// Reads the axis ranges once, because FreeType copies every named instance with them.
+  static bool readAxes(HbFontEntry* entry) {
+    FT_MM_Var* variation = nullptr;
+    if (FT_Get_MM_Var(entry->ftFace, &variation) != 0 || !variation) {
       return false;
     }
-    previous.resize(axes.num_axis);
-    if (FT_Get_Var_Design_Coordinates(entry->ftFace, axes.num_axis, previous.data()) != 0) {
+    if (variation->num_axis <= FontVariationSettings::kMaximumAxes) {
+      for (FT_UInt index = 0; index < variation->num_axis; ++index) {
+        const FT_Var_Axis& axis = variation->axis[index];
+        entry->axes.push_back({axis.tag, static_cast<double>(axis.minimum) / 65536.0,
+                               static_cast<double>(axis.maximum) / 65536.0});
+      }
+    }
+    FT_Done_MM_Var(getFtLibrary(), variation);
+    return !entry->axes.empty();
+  }
+
+  bool applyAxes(const FontVariationSettings& settings) {
+    previous.resize(entry->axes.size());
+    if (FT_Get_Var_Design_Coordinates(entry->ftFace, static_cast<FT_UInt>(previous.size()),
+                                      previous.data()) != 0) {
       previous.clear();
       return false;
     }
     current = previous;
-    for (FT_UInt index = 0; index < axes.num_axis; ++index) {
-      const FT_Var_Axis& axis = axes.axis[index];
+    for (std::size_t index = 0; index < entry->axes.size(); ++index) {
+      const HbFontEntry::AxisRange& axis = entry->axes[index];
       if (const FontVariationAxis* requested = settings.find(axis.tag)) {
-        const double minimum = static_cast<double>(axis.minimum) / 65536.0;
-        const double maximum = static_cast<double>(axis.maximum) / 65536.0;
         const double clamped =
-            std::clamp(entry->declaredRanges.resolve(*requested), minimum, maximum);
+            std::clamp(entry->declaredRanges.resolve(*requested), axis.minimum, axis.maximum);
         current[index] = static_cast<FT_Fixed>(std::llround(clamped * 65536.0));
       }
     }
@@ -495,24 +499,29 @@ struct TextBackendFull::VariationGuard {
                                       coordinates.data()) != 0) {
       return false;
     }
-    entry->changeWorkDone += 2 * entry->variationWork.coordinateChange;
-    hb_ft_font_changed(entry->font);
     settle(entry, coordinates);
     return true;
   }
 
-  /// Sets HarfBuzz's coordinates and applies its pending update of the FreeType face now.
+  /// Applies HarfBuzz's pending update of the FreeType face now, and sets HarfBuzz's coordinates
+  /// unless it already has them.
   ///
   /// HarfBuzz otherwise makes that update in its next metric callback, after the first glyph is
   /// measured. The update sets the size and clears the transform, which holds a synthetic slant. A
-  /// HarfBuzz built with `HAVE_FT_GET_VAR_BLEND_COORDINATES` also sets the coordinates.
+  /// HarfBuzz built with `HAVE_FT_GET_VAR_BLEND_COORDINATES` also sets the face's coordinates, and
+  /// replaces its own when the size changes.
   static void settle(HbFontEntry* entry, const std::vector<FT_Fixed>& coordinates) {
-    std::array<float, FontVariationSettings::kMaximumAxes> designCoordinates{};
-    for (std::size_t index = 0; index < coordinates.size(); ++index) {
-      designCoordinates[index] = static_cast<float>(coordinates[index]) / 65536.0f;
+    std::array<float, FontVariationSettings::kMaximumAxes> requested{};
+    std::transform(coordinates.begin(), coordinates.end(), requested.begin(),
+                   [](FT_Fixed value) { return static_cast<float>(value) / 65536.0f; });
+    unsigned int count = 0;
+    const float* selected = hb_font_get_var_coords_design(entry->font, &count);
+    if (!selected || !std::equal(selected, selected + count, requested.begin(),
+                                 requested.begin() + coordinates.size())) {
+      hb_font_set_var_coords_design(entry->font, requested.data(),
+                                    static_cast<unsigned int>(coordinates.size()));
+      ++entry->coordinateChanges;
     }
-    hb_font_set_var_coords_design(entry->font, designCoordinates.data(),
-                                  static_cast<unsigned int>(coordinates.size()));
     FT_Matrix matrix;
     FT_Vector offset;
     FT_Get_Transform(entry->ftFace, &matrix, &offset);
@@ -551,19 +560,13 @@ FT_Error OpenShapingFace(std::span<const uint8_t> data, bool useOutlineMetrics, 
   return FT_Open_Face(getFtLibrary(), &args, 0, face);
 }
 
-/// Copies an untrusted variable font whose `cvar` table is not empty, with that table made empty.
-/// Returns an empty list for any other font.
-///
-/// FreeType applies `cvar` to the hinting control values on every change of coordinates. Donner
-/// loads glyphs without hinting, which never reads those values, and FreeType treats an empty table
-/// as missing.
-std::vector<std::uint8_t> CopyWithoutControlValueVariations(const FontManager& manager,
-                                                            FontHandle font) {
-  const auto cvar = manager.sfntTable(font, "cvar");
-  if (manager.isTrustedFont(font) || !cvar || cvar->empty() || !manager.sfntTable(font, "fvar")) {
+/// Copies a font with the tables that \p profile hides made empty, which FreeType and HarfBuzz
+/// treat as missing. Returns an empty list when it hides none.
+std::vector<std::uint8_t> CopyWithoutTables(std::span<const std::uint8_t> source,
+                                            const fonts::FontVariationProfile& profile) {
+  if (profile.hiddenTables == 0) {
     return {};
   }
-  const auto source = manager.fontData(font);
   std::vector<std::uint8_t> data(source.begin(), source.end());
   constexpr std::size_t kHeaderSize = 12;
   constexpr std::size_t kRecordSize = 16;
@@ -572,8 +575,7 @@ std::vector<std::uint8_t> CopyWithoutControlValueVariations(const FontManager& m
   for (std::size_t index = 0; index < tables; ++index) {
     const auto record =
         data.begin() + static_cast<std::ptrdiff_t>(kHeaderSize + index * kRecordSize);
-    constexpr std::string_view kTag = "cvar";
-    if (std::equal(kTag.begin(), kTag.end(), record)) {
+    if (profile.hides(std::string(record, record + 4))) {
       std::fill_n(record + kLengthOffset, 4, std::uint8_t{0});
     }
   }
@@ -707,7 +709,8 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
   // whole-font span is also the safe CFF boundary; unlike stb_truetype, FreeType does not invent a
   // larger CFF table span past the caller-owned allocation.
   HbFontEntry entry;
-  entry.fontData = CopyWithoutControlValueVariations(fontManager_, handle);
+  entry.variations = fontManager_.variationProfile(handle);
+  entry.fontData = CopyWithoutTables(fontManager_.fontData(handle), entry.variations);
   const auto data = entry.fontData.empty() ? fontManager_.fontData(handle)
                                            : std::span<const uint8_t>(entry.fontData);
   if (data.empty() || data.size() > static_cast<size_t>(std::numeric_limits<FT_Long>::max())) {
@@ -724,7 +727,6 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
   ConfigureProviderFace(fontManager_, handle, entry.ftFace, &entry.syntheticBold,
                         &entry.syntheticOblique);
   entry.declaredRanges = fontManager_.declaredAxisRanges(handle);
-  entry.measureVariations(fontManager_, handle);
   entry.blended =
       FT_HAS_MULTIPLE_MASTERS(entry.ftFace) && fontManager_.providerFaceRequest(handle).has_value();
 
@@ -962,7 +964,7 @@ std::optional<FontManager::GlyphOutlineComplexity> TextBackendFull::glyphLoadCom
   }
   const auto work =
       VariableGlyphLoadWork(fontManager_, font, glyphIndex, entry.loadComplexityCoordinates,
-                            entry.variationWork.glyphMetrics);
+                            entry.variations.glyphMetricSteps);
   if (work && base->work <= fonts::kMaximumGlyphOutlineWork &&
       *work <= fonts::kMaximumGlyphOutlineWork - base->work) {
     base->work += *work;
@@ -1009,8 +1011,8 @@ std::optional<FontManager::GlyphOutlineComplexity> TextBackendFull::variableGlyp
     complexity = glyphLoadComplexity(font, *entry, glyphIndex, variations);
   }
   if (complexity) {
-    // The outline load changes the coordinates again.
-    complexity->work += static_cast<std::uint32_t>(VariationGuard::work(*entry, variations));
+    // Both this measurement and the outline load may select the instance.
+    complexity->work += 2 * VariationGuard::work(*entry, variations);
   }
   return complexity;
 }
@@ -1022,9 +1024,9 @@ bool TextBackendFull::appliesControlValueVariationsForTesting(FontHandle font) c
                                      &length) == 0;
 }
 
-std::size_t TextBackendFull::coordinateChangeWorkForTesting(FontHandle font) const {
+std::size_t TextBackendFull::coordinateChangesForTesting(FontHandle font) const {
   const auto* entry = registry_.try_get<HbFontEntry>(font.entity());
-  return entry ? entry->changeWorkDone : 0;
+  return entry ? entry->coordinateChanges : 0;
 }
 
 int TextBackendFull::outlineLoadFlags(FontHandle font, bool allowSyntheticOblique) const {

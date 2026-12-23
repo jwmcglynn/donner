@@ -121,8 +121,8 @@ public:
   /// Whether FreeType sees hinting control value variations (`cvar`) in this face.
   [[nodiscard]] bool appliesControlValueVariationsForTesting(FontHandle font) const;
 
-  /// Total font-wide work of this untrusted face's coordinate changes.
-  [[nodiscard]] std::size_t coordinateChangeWorkForTesting(FontHandle font) const;
+  /// Number of times that this face's coordinates were set.
+  [[nodiscard]] std::size_t coordinateChangesForTesting(FontHandle font) const;
 
   /// Number of admitted glyph loads that apply variation data from an untrusted font.
   [[nodiscard]] std::size_t variableGlyphLoadsForTesting() const { return variableGlyphLoads_; }

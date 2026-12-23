@@ -488,6 +488,7 @@ donner_cc_test(
     }),
     deps = [
         ":bitmap_glyph_utils",
+        ":open_type_variations",
         ":text_backend",
         ":text_backend_full",
         "//donner/base:base_test_utils",
