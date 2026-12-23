@@ -6,6 +6,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -648,6 +649,16 @@ std::vector<EditCase> InvalidValueCases() {
     };
     return EditCase{name, body(oldValue), attribute, newValue, body(newValue)};
   };
+  const auto filter = [&](const char* name, const std::string& primitive, const char* attribute,
+                          const char* oldValue, const char* newValue) {
+    EditCase result =
+        edit(name, "<filter id='f' color-interpolation-filters='sRGB'><" + primitive,
+             "/></filter><rect x='4' y='4' width='8' height='8' fill='red' filter='url(#f)'/>",
+             attribute, oldValue, newValue);
+    result.feature = RendererBackendFeature::FilterEffects;
+    result.needsFeature = true;
+    return result;
+  };
   const std::string_view symbol =
       "<defs><symbol id='s' viewBox='0 0 8 8'><rect width='8' height='8' fill='red'/></symbol>"
       "</defs><use id='p' href='#s' height='8'";
@@ -688,6 +699,9 @@ std::vector<EditCase> InvalidValueCases() {
       edit("stop-color", "<linearGradient id='g'><stop stop-color='red'/><stop id='p' offset='1'",
            "/></linearGradient><rect width='16' height='16' fill='url(#g)'/>", "stop-color", "blue",
            "abc"),
+      filter("blur-std-deviation", "feGaussianBlur id='p'", "stdDeviation", "2", "abc"),
+      filter("color-matrix-type", "feColorMatrix id='p'", "type", "luminanceToAlpha", "abc"),
+      filter("color-matrix-values", "feColorMatrix id='p' type='saturate'", "values", "0", "abc"),
   };
 }
 
@@ -712,6 +726,47 @@ INSTANTIATE_TEST_SUITE_P(InvalidValues, TypedAttributeEditTest,
                          testing::Combine(testing::ValuesIn(InvalidValueCases()),
                                           testing::Values(Source::Store, Source::NoStore)),
                          CaseName);
+
+class InvalidValuesSourceEditTest : public testing::TestWithParam<EditCase> {};
+
+// The same edits made in the source text, after a first frame.
+TEST_P(InvalidValuesSourceEditTest, EditMatchesAFreshParse) {
+  const EditCase& item = GetParam();
+  if (item.needsFeature && !ActiveRendererSupportsFeature(item.feature)) {
+    GTEST_SKIP() << "Feature disabled in this configuration";
+  }
+  std::optional<SVGDocument> document = Parse(item.body, Source::Store);
+  std::optional<SVGDocument> fresh = Parse(item.expected, Source::Store);
+  ASSERT_THAT(document, Optional(testing::_));
+  ASSERT_THAT(fresh, Optional(testing::_));
+  (void)RenderDocumentWithActiveBackend(*document);
+
+  // Replace the whole value of the edited attribute, which follows the marker id.
+  const std::string source(document->source());
+  const std::string attribute = std::string(" ") + item.attribute + "='";
+  const std::size_t start = source.find(attribute, source.find("id='p'")) + attribute.size();
+  const std::size_t end = source.find('\'', start);
+  ASSERT_THAT(end, Ne(std::string::npos));
+  EXPECT_TRUE(document
+                  ->applySourceEdit(xml::XMLEditIntent{
+                      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
+                      .replacement = item.value,
+                      .sourceVersion = document->sourceVersion(),
+                  })
+                  .applied);
+  ASSERT_THAT(document->source(), Eq(Document(item.expected)));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderDocumentWithActiveBackend(*fresh),
+      std::string(item.name) + "-source-edit", editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(InvalidValues, InvalidValuesSourceEditTest,
+                         testing::ValuesIn(InvalidValueCases()),
+                         [](const testing::TestParamInfo<EditCase>& info) {
+                           std::string name = info.param.name;
+                           std::ranges::replace(name, '-', '_');
+                           return name;
+                         });
 
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
 
