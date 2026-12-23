@@ -473,6 +473,8 @@ llvm.toolchain(
 llvm.toolchain_root(name = "llvm_worker_linux_aarch64", path = worker_root + "/llvm")
 llvm.sysroot(name = "llvm_worker_linux_aarch64", path = worker_root + "/sysroot", targets = ["linux-aarch64"])
 llvm.extra_exec_compatible_with(name = "llvm_worker_linux_aarch64", constraints = ["//tools/ci:worker_llvm"])
+llvm.extra_exec_compatible_with(name = "llvm_toolchain", constraints = ["//tools/ci:downloaded_llvm"])
+llvm.extra_exec_compatible_with(name = "llvm_toolchain_linux_aarch64", constraints = ["//tools/ci:downloaded_llvm"])
 
 # Keep the Linux x86_64 variant ready for future workers and local parity.
 llvm.toolchain(
@@ -481,6 +483,7 @@ llvm.toolchain(
     exec_os = "linux",
     llvm_version = "23.1.5",
 )
+llvm.extra_exec_compatible_with(name = "llvm_toolchain_linux_x86_64", constraints = ["//tools/ci:downloaded_llvm"])
 
 # Hermetic Linux sysroots for each toolchain above, which keep the toolchain
 # self-contained on remote-execution workers without system glibc headers.
