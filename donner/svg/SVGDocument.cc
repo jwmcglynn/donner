@@ -66,6 +66,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -507,41 +508,15 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
                                   node.getNodeLocation().value_or(FallbackRange()));
   }
 
-  std::string combined;
-  combined.reserve(contentBytes);
-  SmallVector<RcString, 1> textChunks;
-
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString(""));
-      combined.append(value.data(), value.size());
-
-      if (textChunks.empty()) {
-        textChunks.emplace_back(value);
-      } else if (textChunks.back().empty()) {
-        textChunks.back() = value;
-      } else {
-        textChunks.emplace_back(value);
-      }
-    } else if (child->type() == xml::XMLNode::Type::Element) {
-      if (textChunks.empty()) {
-        textChunks.emplace_back(RcString(""));
-      }
-      textChunks.emplace_back(RcString(""));
-    }
-  }
+  auto& text = handle.get<components::TextComponent>();
+  components::ProjectDirectText(text, node, contentBytes);
   if (!foundContentChild) {
     const RcString value = node.value().value_or(RcString(""));
-    combined.append(value.data(), value.size());
+    text.text = value;
     if (!value.empty()) {
-      textChunks.emplace_back(value);
+      text.appendToLastChunk(value);
     }
   }
-
-  auto& text = handle.get<components::TextComponent>();
-  text.text = RcString(combined);
-  text.textChunks = std::move(textChunks);
   return std::nullopt;
 }
 

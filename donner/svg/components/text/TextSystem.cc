@@ -22,6 +22,7 @@
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/core/Display.h"
@@ -817,7 +818,7 @@ private:
     const bool legacyPreserve =
         (!property || !property->isSpecified()) && hasXmlSpacePreserve(registry_, handle.entity());
     const bool preserveSpaces = legacyPreserve || PreservesSpaces(mode);
-    size_t chunkIndex = 0;
+    size_t chunkBegin = 0;
     bool emittedFirstChunk = false;
 
     auto emitChunk = [&](const RcString& chunk) {
@@ -829,14 +830,16 @@ private:
       }
     };
 
-    emitChunk(text.textChunks.empty() ? text.text : text.textChunks[0]);
-    donner::components::ForAllChildren(handle, [&](EntityHandle child) {
+    if (text.textChunks.empty()) {
+      emitChunk(text.text);
+    }
+    ForAllChildrenSplittingText(handle, [&](EntityHandle child) {
+      const size_t chunkEnd = FirstChunkAfterChild(text, child, chunkBegin);
+      emitChunk(JoinTextChunks(text, chunkBegin, chunkEnd));
       collectSpans(child, depth + 1, isHidden, language);
-      ++chunkIndex;
-      if (chunkIndex < text.textChunks.size()) {
-        emitChunk(text.textChunks[chunkIndex]);
-      }
+      chunkBegin = chunkEnd;
     });
+    emitChunk(JoinTextChunks(text, chunkBegin, text.textChunks.size()));
   }
 
   /// One element on the path from the text root to the span being materialized.

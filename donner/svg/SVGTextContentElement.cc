@@ -9,6 +9,7 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -180,12 +181,9 @@ void SVGTextContentElement::appendText(std::string_view text) {
   }
 
   if (textComponent.textChunks.empty()) {
-    textComponent.textChunks.emplace_back(text);
-  } else if (textComponent.textChunks.back().empty()) {
-    textComponent.textChunks.back() = RcString(text);
-  } else {
-    textComponent.textChunks.emplace_back(text);
+    components::PlaceTextBeforeChildren(selectorHandle);
   }
+  textComponent.appendToLastChunk(text);
 
   invalidateTextGeometry();
   if (wasEmpty !=
@@ -197,11 +195,9 @@ void SVGTextContentElement::appendText(std::string_view text) {
 void SVGTextContentElement::advanceTextChunk() {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
-  auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
-  if (textComponent.textChunks.empty()) {
-    textComponent.textChunks.push_back(RcString(""));
+  if (handle_.get_or_emplace<components::TextComponent>(access).textChunks.empty()) {
+    components::PlaceTextBeforeChildren(unsafeEntityHandle());
   }
-  textComponent.textChunks.push_back(RcString(""));
   invalidateTextGeometry();
 }
 
@@ -216,6 +212,7 @@ void SVGTextContentElement::setTextContent(std::string_view text) {
   textComponent.text = text;
   textComponent.textChunks.clear();
   textComponent.textChunks.emplace_back(text);
+  components::PlaceTextBeforeChildren(selectorHandle);
   invalidateTextGeometry();
   if (wasEmpty !=
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr)) {

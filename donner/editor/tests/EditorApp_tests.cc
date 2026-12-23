@@ -25,6 +25,7 @@
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/text/TextTier.h"
 #include "gmock/gmock.h"
@@ -788,6 +789,49 @@ TEST(EditorAppTest, UndoOfDeleteRestoresDeletedElementsAndSelection) {
   ASSERT_TRUE(app.flushFrame());
   EXPECT_THAT(RootChildIds(app), ::testing::IsEmpty());
   EXPECT_THAT(ElementIds(app.selectedElements()), ::testing::IsEmpty());
+}
+
+/// Start position of every character of the element with id "t".
+std::vector<Vector2d> TextCharacterStarts(svg::SVGDocument& document) {
+  const auto text = document.querySelector("#t").value().cast<svg::SVGTextElement>();
+  std::vector<Vector2d> starts;
+  for (long i = 0; i < text.getNumberOfChars(); ++i) {
+    starts.push_back(text.getStartPositionOfChar(i).value());
+  }
+  return starts;
+}
+
+TEST(EditorAppTest, UndoOfDeletedTspanKeepsTextOrder) {
+  const auto source = [](std::string_view content) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"60\">"
+           "<text id=\"t\" y=\"40\">" +
+           std::string(content) + "</text></svg>";
+  };
+  const std::string original = source("Hel<tspan id=\"s\">lo</tspan> you");
+  const auto expectedStarts = [](const std::string& expected) {
+    EditorApp reference;
+    EXPECT_TRUE(reference.loadFromString(expected));
+    return TextCharacterStarts(reference.document().document());
+  };
+
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(original));
+  app.setSelection(app.document().document().querySelector("#s"));
+  ASSERT_TRUE(app.deleteSelectionWithUndo());
+  ASSERT_TRUE(app.flushFrame());
+  const std::vector<Vector2d> deleted = expectedStarts(source("Hel you"));
+  ASSERT_THAT(deleted, ::testing::SizeIs(7));
+  EXPECT_THAT(TextCharacterStarts(app.document().document()), ::testing::ElementsAreArray(deleted));
+
+  app.undo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(app.document().document().source(), ::testing::Eq(original));
+  EXPECT_THAT(TextCharacterStarts(app.document().document()),
+              ::testing::ElementsAreArray(expectedStarts(original)));
+
+  app.redo();
+  ASSERT_TRUE(app.flushFrame());
+  EXPECT_THAT(TextCharacterStarts(app.document().document()), ::testing::ElementsAreArray(deleted));
 }
 
 TEST(EditorAppTest, DeleteSelectionWithUndoKeepsDocumentRootAndDeletesTheRest) {

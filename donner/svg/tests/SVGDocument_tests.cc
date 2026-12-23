@@ -1228,8 +1228,7 @@ TEST(SVGDocument, TextProjectionPreservesChunkBoundariesAroundChildElements) {
   SVGElement label = document.querySelector("#label").value();
   const auto& labelText = label.entityHandle().get<components::TextComponent>();
   EXPECT_EQ(labelText.text, "onethreefour");
-  EXPECT_THAT(labelText.textChunks,
-              testing::ElementsAre(RcString("one"), RcString("three"), RcString("four")));
+  EXPECT_THAT(labelText.textChunks, testing::ElementsAre(RcString("one"), RcString("threefour")));
 
   SVGElement leadingChild = document.querySelector("#leading-child").value();
   const auto& leadingText = leadingChild.entityHandle().get<components::TextComponent>();
@@ -2306,9 +2305,9 @@ TEST(SVGDocument, StandaloneAnchorTextEditProjectsWithoutTextRoot) {
   EXPECT_EQ(anchor.entityHandle().get<components::TextComponent>().text, "bye");
 }
 
-TEST(SVGDocument, CDataMixedContentEditReprojectsTextChunks) {
+TEST(SVGDocument, CDataMixedContentEditReprojectsJoinedText) {
   // Editing CDATA contents adjacent to a plain text sibling reprojects the parent text element,
-  // concatenating the data and CDATA chunks.
+  // joining the text and CDATA into one chunk.
   auto document = ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><text id="m">one<![CDATA[two]]></text></svg>)");
   SVGElement text = document.querySelector("#m").value();
@@ -2326,7 +2325,7 @@ TEST(SVGDocument, CDataMixedContentEditReprojectsTextChunks) {
   EXPECT_THAT(document.source(), testing::HasSubstr("<![CDATA[TWO]]>"));
   const auto& textComponent = text.entityHandle().get<components::TextComponent>();
   EXPECT_EQ(textComponent.text, "oneTWO");
-  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("one"), RcString("TWO")));
+  EXPECT_THAT(textComponent.textChunks, testing::ElementsAre(RcString("oneTWO")));
 }
 
 TEST(SVGDocument, ProcessingInstructionValueEditAppliesWithoutProjectionDiagnostic) {
@@ -2447,8 +2446,8 @@ TEST(SVGDocument, SubtreeEditProjectsMixedTextChunks) {
   SVGElement mixed = document.querySelector("#t2").value();
   const auto& mixedText = mixed.entityHandle().get<components::TextComponent>();
   EXPECT_EQ(mixedText.text, "midtailcd");
-  EXPECT_THAT(mixedText.textChunks, testing::ElementsAre(RcString(""), RcString("mid"),
-                                                         RcString("tail"), RcString("cd")));
+  EXPECT_THAT(mixedText.textChunks,
+              testing::ElementsAre(RcString(""), RcString("mid"), RcString("tailcd")));
 
   SVGElement solo = document.querySelector("#t3").value();
   const auto& soloText = solo.entityHandle().get<components::TextComponent>();

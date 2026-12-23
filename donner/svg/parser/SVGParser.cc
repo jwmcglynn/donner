@@ -27,6 +27,7 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/parser/AttributeParser.h"
 #include "donner/svg/parser/details/SVGParserContext.h"
 
@@ -163,29 +164,8 @@ void ParseTextContents(SVGParserContext& context, SVGElement element, const XMLN
     return;
   }
 
-  std::string combined;
-  combined.reserve(size->contentBytes);
-  auto& textComponent = element.entityHandle().get_or_emplace<components::TextComponent>();
-  textComponent.textChunks.clear();
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString(""));
-      combined.append(value.data(), value.size());
-      if (textComponent.textChunks.empty()) {
-        textComponent.textChunks.emplace_back(value);
-      } else if (textComponent.textChunks.back().empty()) {
-        textComponent.textChunks.back() = value;
-      } else {
-        textComponent.textChunks.emplace_back(value);
-      }
-    } else if (child->type() == XMLNode::Type::Element) {
-      if (textComponent.textChunks.empty()) {
-        textComponent.textChunks.emplace_back(RcString(""));
-      }
-      textComponent.textChunks.emplace_back(RcString(""));
-    }
-  }
-  textComponent.text = RcString(combined);
+  components::ProjectDirectText(element.entityHandle().get_or_emplace<components::TextComponent>(),
+                                node, size->contentBytes);
 }
 
 template <typename T>
