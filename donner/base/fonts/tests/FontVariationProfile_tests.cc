@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace donner::fonts {
@@ -32,7 +33,22 @@ struct Table {
   Bytes data;
 };
 
-FontVariationProfile Profile(std::vector<Table> tables) {
+struct Result : FontVariationProfile {
+  Bytes font;  ///< Font without the cleared bytes.
+
+  bool hides(std::string_view tag) const {
+    const auto table = SfntFont::Validate(font)->findTable(font, tag);
+    return table && table->empty();
+  }
+
+  /// 32-bit field of a table after clearing.
+  std::size_t field(std::string_view tag, std::size_t offset) const {
+    const auto bytes = SfntFont::Validate(font)->findTable(font, tag)->subspan(offset, 4);
+    return std::size_t{bytes[0]} << 24 | bytes[1] << 16 | bytes[2] << 8 | bytes[3];
+  }
+};
+
+Bytes MakeFont(std::vector<Table> tables) {
   std::sort(tables.begin(), tables.end(),
             [](const Table& a, const Table& b) { return a.tag < b.tag; });
   Bytes font = {0, 1, 0, 0};
@@ -50,12 +66,24 @@ FontVariationProfile Profile(std::vector<Table> tables) {
     Append(font, table.data);
     font.resize((font.size() + 3) & ~std::size_t{3}, 0);
   }
+  return font;
+}
+
+Result ProfileFont(Bytes font) {
   const auto sfnt = SfntFont::Validate(font);
   if (!sfnt) {
     ADD_FAILURE() << "The test font is not a valid sfnt";
     return {};
   }
-  return ProfileFontVariations(font, *sfnt);
+  Result result{ProfileFontVariations(font, *sfnt), std::move(font)};
+  for (const auto& [offset, length] : result.cleared) {
+    std::fill_n(result.font.begin() + static_cast<std::ptrdiff_t>(offset), length, uint8_t{0});
+  }
+  return result;
+}
+
+Result Profile(std::vector<Table> tables) {
+  return ProfileFont(MakeFont(std::move(tables)));
 }
 
 Table Fvar(std::size_t axes, std::size_t instances = 0) {
@@ -144,10 +172,77 @@ Table Hvar(const Bytes& store, const Bytes& map = {}) {
   return {"HVAR", std::move(data)};
 }
 
+constexpr std::size_t kFeatureVariationsField = 10;
+constexpr std::size_t kStoreField = 14;
+
+/// Condition on an axis range.
+Bytes AxisCondition() {
+  return {0, 1, 0, 0, 0, 0, 0x40, 0};
+}
+
+/// Condition that holds when all of \p count copies of one condition hold.
+Bytes NestedCondition(std::size_t count, const Bytes& nested) {
+  Bytes data = {0, 3, static_cast<uint8_t>(count)};
+  for (std::size_t index = 0; index < count; ++index) {
+    data.push_back(0);
+    Append16(data, 3 + count * 3);
+  }
+  Append(data, nested);
+  return data;
+}
+
+/// `GSUB` or `GPOS` whose \p records share a set with \p conditions copies of \p condition and one
+/// substitution.
+Table Features(std::string tag, std::size_t records, std::size_t conditions,
+               const Bytes& condition = AxisCondition(), std::size_t minorVersion = 0) {
+  Bytes data;
+  Append32(data, 0x00010001);
+  data.resize(kFeatureVariationsField, 0);
+  Append32(data, 14);
+  Append16(data, 1);
+  Append16(data, minorVersion);
+  Append32(data, records);
+  const std::size_t substitutions = 8 + records * 8;
+  constexpr std::size_t kSubstitutionsSize = 12;
+  for (std::size_t record = 0; record < records; ++record) {
+    Append32(data, substitutions + kSubstitutionsSize);
+    Append32(data, substitutions);
+  }
+  Append32(data, 0x00010000);
+  Append16(data, 1);
+  data.resize(data.size() + 6, 0);
+  Append16(data, conditions);
+  for (std::size_t index = 0; index < conditions; ++index) {
+    Append32(data, 2 + conditions * 4);
+  }
+  Append(data, condition);
+  return {std::move(tag), std::move(data)};
+}
+
+Table Gdef(const Bytes& store) {
+  Bytes data;
+  Append32(data, 0x00010003);
+  Append16(data, 0x1234);  // Glyph classes, which must stay.
+  data.resize(kStoreField, 0);
+  Append32(data, 18);
+  Append(data, store);
+  return {"GDEF", std::move(data)};
+}
+
+/// `CFF2` whose top dictionary points at \p store.
+Table Cff2(const Bytes& store) {
+  Bytes data = {2, 0, 5, 0, 6, 29};
+  Append32(data, 11);
+  data.push_back(24);
+  Append16(data, store.size());
+  Append(data, store);
+  return {"CFF2", std::move(data)};
+}
+
 TEST(FontVariationProfile, StaticFontHasNoVariationWork) {
   const auto profile = Profile({{"cvar", {0, 1}}});
   EXPECT_THAT(profile.instanceSteps, testing::Eq(0u));
-  EXPECT_THAT(profile.hiddenTables, testing::Eq(0u));
+  EXPECT_THAT(profile.cleared, testing::IsEmpty());
 }
 
 TEST(FontVariationProfile, LimitsAxes) {
@@ -247,9 +342,105 @@ TEST(FontVariationProfile, HidesTablesThatHaveNoEffect) {
   EXPECT_THAT(profile.hides("avar"), testing::IsFalse()) << "The font has no such table";
 
   const auto valid = Profile({Fvar(2), Avar({3, 3}), Mvar(1, store), Hvar(store)});
-  EXPECT_THAT(valid.hiddenTables, testing::Eq(0u));
+  EXPECT_THAT(valid.cleared, testing::IsEmpty());
   EXPECT_THAT(valid.instanceSteps, testing::Eq(9u));
   EXPECT_THAT(valid.glyphMetricSteps, testing::Eq(3u));
+}
+
+TEST(FontVariationProfile, LimitsFeatureVariations) {
+  // Each record counts itself, one substitution and its conditions.
+  const auto within = Profile({Fvar(1), Features("GSUB", 64, 6), Features("GPOS", 1, 510)});
+  EXPECT_THAT(within.canVary, testing::IsTrue());
+  EXPECT_THAT(within.cleared, testing::IsEmpty());
+  EXPECT_THAT(within.shapingSteps, testing::Eq(2 * 1024u + 65 * 2));
+  const auto over = Profile({Fvar(1), Features("GSUB", 64, 6), Features("GPOS", 1, 511)});
+  EXPECT_THAT(over.canVary, testing::IsFalse());
+  EXPECT_THAT(over.shapingSteps, testing::Eq(0u));
+  EXPECT_THAT(over.hides("fvar"), testing::IsTrue());
+  EXPECT_THAT(over.hides("GSUB"), testing::IsFalse());
+  EXPECT_THAT(over.field("GSUB", kFeatureVariationsField), testing::Eq(0u));
+  EXPECT_THAT(over.field("GPOS", kFeatureVariationsField), testing::Eq(0u));
+}
+
+TEST(FontVariationProfile, LimitsFeatureVariationPlans) {
+  EXPECT_THAT(Profile({Fvar(1), Features("GSUB", 15, 1), Features("GPOS", 15, 1)}).canVary,
+              testing::IsTrue());
+  EXPECT_THAT(Profile({Fvar(1), Features("GSUB", 15, 1), Features("GPOS", 16, 1)}).canVary,
+              testing::IsFalse());
+}
+
+TEST(FontVariationProfile, CountsNestedConditionsEachTimeTheyAreEvaluated) {
+  // The record counts 3 steps, and each level of nesting multiplies the conditions by 9.
+  const Bytes twoLevels = NestedCondition(9, NestedCondition(9, AxisCondition()));
+  const auto within = Profile({Fvar(1), Features("GSUB", 1, 1, twoLevels)});
+  EXPECT_THAT(within.canVary, testing::IsTrue());
+  EXPECT_THAT(within.shapingSteps, testing::Eq(2 * (3 + 9 + 81u) + 2));
+  Bytes manyLevels = AxisCondition();
+  for (int level = 0; level < 200; ++level) {
+    manyLevels = NestedCondition(16, manyLevels);
+  }
+  EXPECT_THAT(Profile({Fvar(1), Features("GSUB", 1, 1, manyLevels)}).canVary, testing::IsFalse());
+}
+
+TEST(FontVariationProfile, LimitsLayoutRegions) {
+  EXPECT_THAT(Profile({Fvar(32), Gdef(Store(32, 64, {{}}))}).canVary, testing::IsTrue());
+  EXPECT_THAT(Profile({Fvar(32), Gdef(Store(32, 65, {{}}))}).canVary, testing::IsFalse());
+  const auto within = Profile({Fvar(1), Gdef(Store(1, 129, {{.rowRegions = 128}}))});
+  EXPECT_THAT(within.canVary, testing::IsTrue());
+  EXPECT_THAT(within.positionRegions, testing::Eq(128u));
+  EXPECT_THAT(within.shapingSteps, testing::Eq(129u));
+  const auto over = Profile({Fvar(1), Gdef(Store(1, 129, {{.rowRegions = 129}}))});
+  EXPECT_THAT(over.canVary, testing::IsFalse());
+  EXPECT_THAT(over.field("GDEF", kStoreField), testing::Eq(0u));
+  EXPECT_THAT(over.field("GDEF", 4) >> 16, testing::Eq(0x1234u));
+}
+
+TEST(FontVariationProfile, StaticFontWithinTheLimitsIsNotChanged) {
+  const auto within = Profile({Features("GSUB", 3, 2), Gdef(Store(1, 4, {{}}))});
+  EXPECT_THAT(within.cleared, testing::IsEmpty());
+  EXPECT_THAT(within.shapingSteps, testing::Eq(4 + 2 * 12 + 4u));
+  const auto over = Profile({Features("GSUB", 256, 1)});
+  EXPECT_THAT(over.field("GSUB", kFeatureVariationsField), testing::Eq(0u));
+}
+
+TEST(FontVariationProfile, ClearsMalformedLayoutVariationsOnly) {
+  Table truncated = Features("GSUB", 2, 2);
+  truncated.data.resize(40);
+  const auto profile =
+      Profile({Fvar(1), truncated, Features("GPOS", 1, 1, AxisCondition(), 1), Gdef({0, 1})});
+  EXPECT_THAT(profile.canVary, testing::IsTrue());
+  EXPECT_THAT(profile.hides("fvar"), testing::IsFalse());
+  EXPECT_THAT(profile.field("GSUB", kFeatureVariationsField), testing::Eq(0u));
+  EXPECT_THAT(profile.field("GPOS", kFeatureVariationsField), testing::Eq(0u))
+      << "Conditions of single lookups have no limit";
+  EXPECT_THAT(profile.field("GDEF", kStoreField), testing::Eq(0u));
+}
+
+TEST(FontVariationProfile, RemovesLayoutTableThatSharesTheClearedBytes) {
+  Bytes font = MakeFont({Fvar(1), Features("GPOS", 1, 1, AxisCondition(), 1), {"name", Bytes(4)}});
+  // Point `name`, the last record, at the start of `GPOS`, the first one.
+  constexpr std::size_t kFirstRecord = 12;
+  constexpr std::size_t kLastRecord = 12 + 2 * 16;
+  std::copy_n(font.begin() + kFirstRecord + 8, 8, font.begin() + kLastRecord + 8);
+  const auto profile = ProfileFont(std::move(font));
+  EXPECT_THAT(profile.hides("GPOS"), testing::IsTrue());
+  EXPECT_THAT(profile.field("name", kFeatureVariationsField), testing::Eq(14u));
+}
+
+TEST(FontVariationProfile, HidesColorVariations) {
+  Bytes color = {0, 1};
+  color.resize(30, 0);
+  Append32(color, 34);
+  EXPECT_THAT(Profile({Fvar(1), {"COLR", color}}).hides("COLR"), testing::IsTrue());
+  color[33] = 0;
+  EXPECT_THAT(Profile({Fvar(1), {"COLR", color}}).hides("COLR"), testing::IsFalse());
+}
+
+TEST(FontVariationProfile, LimitsOutlineStoreSize) {
+  EXPECT_THAT(Profile({Cff2(Store(2, 3, {{.rowRegions = 3}}))}).cleared, testing::IsEmpty());
+  std::vector<Subtable> shared = {{.rowRegions = 500}};
+  shared.resize(100, {.shared = true});
+  EXPECT_THAT(Profile({Cff2(Store(1, 500, shared))}).hides("CFF2"), testing::IsTrue());
 }
 
 TEST(FontVariationProfile, HidesMalformedTablesOnly) {

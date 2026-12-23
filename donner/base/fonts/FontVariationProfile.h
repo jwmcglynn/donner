@@ -2,11 +2,10 @@
 /// @file
 /// Limits on the font-wide variation data of document fonts.
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <span>
-#include <string_view>
+#include <vector>
 
 #include "donner/base/fonts/SfntUtils.h"
 
@@ -32,11 +31,28 @@ inline constexpr std::size_t kMaximumVariationStoreBytes = 4 * 1024 * 1024;
 /// most four times when it is loaded, unless its subtables share data.
 inline constexpr std::size_t kMaximumVariationStoreGrowth = 4;
 
+/// Maximum steps to evaluate the `FeatureVariations` of `GSUB` and `GPOS`, which happens for each
+/// shaping call. A step is a record, a condition, a substitution, or a test of one axis of a region
+/// that a condition reads.
+inline constexpr std::size_t kMaximumFeatureVariationSteps = 1024;
+
+/// Maximum combinations of `FeatureVariations` records that `GSUB` and `GPOS` can select. The text
+/// library keeps a shaping plan for each.
+inline constexpr std::size_t kMaximumFeatureVariationPlans = 256;
+
+/// Maximum tests of one axis of a `GDEF` variation region, for all regions of the font.
+inline constexpr std::size_t kMaximumLayoutRegionSteps = 2048;
+
+/// Maximum regions that adjust one `GPOS` value.
+inline constexpr std::size_t kMaximumLayoutRowRegions = 128;
+
 /// Font-wide variation data of a document font, checked before a text library reads it.
 struct FontVariationProfile {
-  /// Tables that \ref hides can name.
-  static constexpr std::array<std::string_view, 6> kTables = {"fvar", "avar", "MVAR",
-                                                              "HVAR", "VVAR", "cvar"};
+  /// Bytes to replace with zeros in the copy of the font that the text libraries read.
+  struct ClearedBytes {
+    std::size_t offset = 0;
+    std::size_t length = 0;
+  };
 
   /// Whether the font can leave its default instance. False when it exceeds a limit.
   bool canVary = true;
@@ -44,18 +60,20 @@ struct FontVariationProfile {
   std::size_t instanceSteps = 0;
   /// Steps to adjust the metrics of one glyph from `HVAR` and `VVAR`.
   std::size_t glyphMetricSteps = 0;
-  /// Bit for each entry of \ref kTables that the text libraries must not read.
-  std::uint8_t hiddenTables = 0;
-
-  /// Return true when the text libraries must not read the table \p tag.
-  bool hides(std::string_view tag) const;
+  /// Steps of the variation data in `GSUB`, `GPOS` and `GDEF` for each shaping call.
+  std::size_t shapingSteps = 0;
+  /// Regions that adjust one `GPOS` value.
+  std::size_t positionRegions = 0;
+  /// Removes the data that the text libraries must not read. Empty for most fonts.
+  std::vector<ClearedBytes> cleared;
 };
 
 /**
  * Check the font-wide variation data of a font.
  *
- * A font over a limit hides `fvar`, so that it is static. A font within the limits hides `cvar`,
- * which only adjusts hinting, and each optional table that is empty or malformed.
+ * A font over a limit loses its `fvar` table and the variation data in `GSUB`, `GPOS` and `GDEF`,
+ * so that it is static. A font within the limits loses `cvar`, which only adjusts hinting, `COLR`
+ * variations, which Donner does not draw, and each optional part that is empty or malformed.
  *
  * @param data Decoded sfnt bytes that the text libraries read.
  * @param font Index of \p data.

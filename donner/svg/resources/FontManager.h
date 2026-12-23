@@ -487,7 +487,7 @@ public:
 
   /// Font-wide variation data of a document font, checked when it was loaded. A trusted font is not
   /// checked and has no limits.
-  [[nodiscard]] fonts::FontVariationProfile variationProfile(FontHandle handle) const;
+  [[nodiscard]] const fonts::FontVariationProfile& variationProfile(FontHandle handle) const;
 
   /// Weight and width ranges declared by the `@font-face` rule that a font was loaded for. Empty
   /// for a font without a rule, and for a descriptor that the rule omits.

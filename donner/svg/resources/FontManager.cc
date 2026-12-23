@@ -1548,10 +1548,11 @@ bool FontManager::isImmutableCatalogFont(FontHandle handle) const {
   return font && font->immutableCatalog;
 }
 
-fonts::FontVariationProfile FontManager::variationProfile(FontHandle handle) const {
+const fonts::FontVariationProfile& FontManager::variationProfile(FontHandle handle) const {
+  static const fonts::FontVariationProfile kNoLimits;
   const auto* font =
       isValidHandle(handle) ? registry_.try_get<LoadedFontComponent>(handle.entity()) : nullptr;
-  return font ? font->variations : fonts::FontVariationProfile();
+  return font ? font->variations : kNoLimits;
 }
 
 bool FontManager::isTrustedFont(FontHandle handle) const {

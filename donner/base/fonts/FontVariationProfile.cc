@@ -1,7 +1,10 @@
 #include "donner/base/fonts/FontVariationProfile.h"
 
 #include <algorithm>
+#include <array>
 #include <optional>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 namespace donner::fonts {
@@ -12,6 +15,8 @@ class TableReader {
 public:
   explicit TableReader(std::span<const uint8_t> data) : data_(data) {}
 
+  std::optional<std::uint32_t> u8(std::size_t offset) const { return read(offset, 1); }
+  std::optional<std::uint32_t> u24(std::size_t offset) const { return read(offset, 3); }
   std::optional<std::uint32_t> u16(std::size_t offset) const { return read(offset, 2); }
   std::optional<std::uint32_t> u32(std::size_t offset) const { return read(offset, 4); }
 
@@ -37,6 +42,7 @@ private:
 /// Cost of an ItemVariationStore.
 struct StoreCost {
   std::vector<std::uint32_t> rowRegions;  ///< Regions that a row of each subtable reads.
+  std::uint64_t regionSteps = 0;          ///< Axes of all regions.
   std::uint64_t bytes = 0;                ///< Bytes that loading the store allocates.
 
   std::uint64_t largestRow() const {
@@ -94,7 +100,8 @@ std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
     return std::nullopt;
   }
   StoreCost cost;
-  cost.bytes = std::uint64_t{*regionCount} * axisCount * kRegionAxisBytes;
+  cost.regionSteps = std::uint64_t{*regionCount} * axisCount;
+  cost.bytes = cost.regionSteps * kRegionAxisBytes;
   for (std::size_t index = 0; index < subtables; ++index) {
     const auto subtable = table.u32(offset + 8 + index * 4);
     if (!subtable || !AddSubtable(table, offset + *subtable, *regionCount, cost)) {
@@ -209,66 +216,409 @@ std::optional<TableCost> ReadGlyphMetrics(const TableReader& table, std::uint32_
   return TableCost{.steps = store->largestRow() * (axisCount + 1), .bytes = store->bytes + *map};
 }
 
+/// Operand of a CFF dictionary. Only integers have a value.
+struct DictNumber {
+  std::size_t value = 0;
+  std::size_t length = 1;
+};
+
+/// Reads a real number, which ends with a nibble of 15.
+std::optional<DictNumber> ReadDictReal(const TableReader& table, std::size_t offset) {
+  std::size_t length = 1;
+  for (auto byte = table.u8(offset + length); byte; byte = table.u8(offset + length)) {
+    ++length;
+    if ((*byte & 0xfu) == 0xfu || *byte >= 0xf0u) {
+      return DictNumber{0, length};
+    }
+  }
+  return std::nullopt;
+}
+
+/// Reads the operand at \p offset, or returns nullopt when it is truncated. A negative number,
+/// which is never an offset, has the value zero.
+std::optional<DictNumber> ReadDictNumber(const TableReader& table, std::size_t offset) {
+  const std::uint32_t first = table.u8(offset).value_or(0);
+  if (first == 30) {
+    return ReadDictReal(table, offset);
+  }
+  if (first == 28 || first == 29) {
+    const auto value = first == 28 ? table.u16(offset + 1) : table.u32(offset + 1);
+    return value ? std::optional(DictNumber{*value, first == 28 ? 3u : 5u}) : std::nullopt;
+  }
+  if (first < 247) {
+    return DictNumber{std::max(first, 139u) - 139, 1};
+  }
+  const std::uint32_t low = table.u8(offset + 1).value_or(0);
+  return DictNumber{first < 251 ? (first - 247) * 256 + low + 108 : 0, 2};
+}
+
+/// Returns the offset of the variation store in a `CFF2` table, zero when it has none, or nullopt
+/// when the top dictionary is malformed.
+std::optional<std::size_t> Cff2StoreOffset(const TableReader& cff2) {
+  constexpr std::uint8_t kVariationStoreOperator = 24;
+  constexpr std::uint8_t kEscape = 12;
+  constexpr std::uint8_t kFirstOperand = 28;
+  const auto header = cff2.u16(2);
+  const auto length = cff2.u16(3);
+  if (!header || !length) {
+    return std::nullopt;
+  }
+  std::size_t cursor = *header >> 8;
+  const std::size_t end = cursor + *length;
+  std::size_t operand = 0;
+  std::size_t store = 0;
+  while (cursor < end) {
+    const auto first = cff2.u8(cursor);
+    if (!first) {
+      return std::nullopt;
+    }
+    if (*first < kFirstOperand) {
+      store = *first == kVariationStoreOperator ? operand : store;
+      cursor += *first == kEscape ? 2 : 1;
+      continue;
+    }
+    const auto number = ReadDictNumber(cff2, cursor);
+    if (!number) {
+      return std::nullopt;
+    }
+    operand = number->value;
+    cursor += number->length;
+  }
+  return store;
+}
+
+/// Cost of the variation store that opening a `CFF2` table loads.
+std::optional<TableCost> ReadCff2(const TableReader& cff2, std::uint32_t /*axisCount*/) {
+  const auto offset = Cff2StoreOffset(cff2);
+  if (!offset || *offset == 0) {
+    return offset ? std::optional(TableCost()) : std::nullopt;
+  }
+  // The store follows its own length.
+  const std::size_t start = *offset + 2;
+  const auto regionList = cff2.u32(start + 2);
+  const auto axes = regionList ? cff2.u16(start + *regionList) : std::nullopt;
+  const auto store = axes ? ReadStore(cff2, start, *axes) : std::nullopt;
+  return store ? std::optional(TableCost{.bytes = store->bytes}) : std::nullopt;
+}
+
+/// Counts the work to evaluate the `FeatureVariations` of one layout table, and stops at the limit.
+class FeatureVariationReader {
+public:
+  /// @param conditionValueSteps Steps for a condition that reads a varied value.
+  FeatureVariationReader(const TableReader& table, std::size_t offset,
+                         std::uint64_t conditionValueSteps)
+      : table_(table), offset_(offset), conditionValueSteps_(conditionValueSteps) {}
+
+  /// Returns false when the data is malformed. \ref steps is over the limit when it stopped early.
+  bool read() {
+    const auto count = table_.u32(offset_ + 4);
+    if (table_.u16(offset_) != 1u || !count) {
+      return false;
+    }
+    records_ = *count;
+    for (std::size_t record = 0; record < records_ && within(); ++record) {
+      const auto conditions = table_.u32(offset_ + 8 + record * 8);
+      const auto substitutions = table_.u32(offset_ + 12 + record * 8);
+      if (!conditions || !substitutions || !readConditionSet(*conditions) ||
+          !readSubstitutions(*substitutions)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  std::uint64_t records() const { return records_; }
+  std::uint64_t steps() const { return steps_; }
+
+private:
+  bool within() const { return steps_ <= kMaximumFeatureVariationSteps; }
+
+  bool readSubstitutions(std::size_t offset) {
+    const auto count = offset == 0 ? 0u : table_.u16(offset_ + offset + 4);
+    steps_ += 1 + count.value_or(0);
+    return count.has_value();
+  }
+
+  bool readConditionSet(std::size_t offset) {
+    if (offset == 0) {
+      return true;
+    }
+    const std::size_t set = offset_ + offset;
+    const auto count = table_.u16(set);
+    if (!count) {
+      return false;
+    }
+    steps_ += *count;
+    for (std::size_t index = 0; index < *count && within(); ++index) {
+      const auto condition = table_.u32(set + 2 + index * 4);
+      if (!condition || !readConditions(set, *condition)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Visits a condition and those nested in it. Every visit has already been counted, so the limit
+  /// bounds the list when conditions share data.
+  bool readConditions(std::size_t base, std::size_t offset) {
+    std::vector<std::size_t> pending;
+    if (offset != 0) {
+      pending.push_back(base + offset);
+    }
+    while (!pending.empty() && within()) {
+      const std::size_t condition = pending.back();
+      pending.pop_back();
+      if (!readCondition(condition, pending)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool readCondition(std::size_t condition, std::vector<std::size_t>& pending) {
+    const auto format = table_.u16(condition);
+    if (!format) {
+      return false;
+    }
+    switch (*format) {
+      case 2: steps_ += conditionValueSteps_; return true;
+      case 3:
+      case 4: return readNested(condition, 3, table_.u8(condition + 2), pending);
+      case 5: return readNested(condition, 2, 1, pending);
+      default: return true;
+    }
+  }
+
+  /// Adds the \p count conditions whose offsets start at \p field of \p condition.
+  bool readNested(std::size_t condition, std::size_t field, std::optional<std::uint32_t> count,
+                  std::vector<std::size_t>& pending) {
+    if (!count) {
+      return false;
+    }
+    steps_ += *count;
+    for (std::size_t index = 0; index < *count && within(); ++index) {
+      const auto nested = table_.u24(condition + field + index * 3);
+      if (!nested) {
+        return false;
+      }
+      if (*nested != 0) {
+        pending.push_back(condition + *nested);
+      }
+    }
+    return true;
+  }
+
+  const TableReader& table_;
+  std::size_t offset_;
+  std::uint64_t conditionValueSteps_;
+  std::uint64_t records_ = 0;
+  std::uint64_t steps_ = 0;
+};
+
 class Profiler {
 public:
   Profiler(std::span<const uint8_t> data, const SfntFont& font) : data_(data), font_(font) {}
 
   FontVariationProfile run() {
+    if (read("CFF2", ReadCff2, 0).bytes > maximumStoreBytes()) {
+      clearTable("CFF2");
+    }
+    const bool layoutWithinLimits = readLayout();
     const auto fvar = font_.findTable(data_, "fvar");
-    if (!fvar) {
-      return profile_;
+    if (fvar && !(layoutWithinLimits && readInstances(TableReader(*fvar)))) {
+      profile_.canVary = false;
+      profile_.instanceSteps = 0;
+      profile_.glyphMetricSteps = 0;
+      clearTable("fvar");
+      clearLayout();
+    } else if (!layoutWithinLimits) {
+      clearLayout();
     }
-    const TableReader reader(*fvar);
-    const std::uint32_t axisCount = reader.u16(8).value_or(0);
-    const std::uint32_t instances = reader.u16(12).value_or(0);
-    if (axisCount == 0 || axisCount > kMaximumVariationAxes || instances > kMaximumNamedInstances) {
-      return keepDefaultInstance();
-    }
-    const TableCost avar = read("avar", ReadAvar, axisCount);
-    const TableCost mvar = read("MVAR", ReadMvar, axisCount);
-    const TableCost hvar = read("HVAR", ReadGlyphMetrics, axisCount);
-    const TableCost vvar = read("VVAR", ReadGlyphMetrics, axisCount);
-    hide("cvar");
-    const std::uint64_t bytes = avar.bytes + mvar.bytes + hvar.bytes + vvar.bytes;
-    if (avar.steps + mvar.steps > kMaximumInstanceSteps ||
-        instances * avar.steps > kMaximumNamedInstanceSteps ||
-        bytes >
-            std::min<std::uint64_t>(kMaximumVariationStoreBytes,
-                                    std::uint64_t{data_.size()} * kMaximumVariationStoreGrowth)) {
-      return keepDefaultInstance();
-    }
-    profile_.instanceSteps = static_cast<std::size_t>(avar.steps + mvar.steps);
-    profile_.glyphMetricSteps = static_cast<std::size_t>(hvar.steps + vvar.steps);
-    return profile_;
+    return std::move(profile_);
   }
 
 private:
   using ReadTable = std::optional<TableCost> (*)(const TableReader&, std::uint32_t);
 
-  /// Reads an optional table, or hides it when it is malformed.
+  static constexpr std::array<std::string_view, 2> kFeatureTables = {"GSUB", "GPOS"};
+  static constexpr std::size_t kFeatureVariationsField = 10;
+  static constexpr std::size_t kStoreField = 14;
+
+  std::uint64_t maximumStoreBytes() const {
+    return std::min<std::uint64_t>(kMaximumVariationStoreBytes,
+                                   std::uint64_t{data_.size()} * kMaximumVariationStoreGrowth);
+  }
+
+  /// Checks the tables that select and apply an instance. Returns false over a limit.
+  bool readInstances(const TableReader& fvar) {
+    const std::uint32_t axisCount = fvar.u16(8).value_or(0);
+    const std::uint32_t instances = fvar.u16(12).value_or(0);
+    if (axisCount == 0 || axisCount > kMaximumVariationAxes || instances > kMaximumNamedInstances) {
+      return false;
+    }
+    const TableCost avar = read("avar", ReadAvar, axisCount);
+    const TableCost mvar = read("MVAR", ReadMvar, axisCount);
+    const TableCost hvar = read("HVAR", ReadGlyphMetrics, axisCount);
+    const TableCost vvar = read("VVAR", ReadGlyphMetrics, axisCount);
+    clearTable("cvar");
+    clearColorVariations();
+    profile_.instanceSteps = static_cast<std::size_t>(avar.steps + mvar.steps);
+    profile_.glyphMetricSteps = static_cast<std::size_t>(hvar.steps + vvar.steps);
+    return avar.steps + mvar.steps <= kMaximumInstanceSteps &&
+           instances * avar.steps <= kMaximumNamedInstanceSteps &&
+           avar.bytes + mvar.bytes + hvar.bytes + vvar.bytes <= maximumStoreBytes();
+  }
+
+  /// Variation store of `GDEF`, which shaping reads for `GPOS` values.
+  struct LayoutStore {
+    std::uint64_t regionSteps = 0;
+    std::uint64_t rowRegions = 0;
+    std::uint64_t rowSteps = 0;  ///< Steps to read a row without a cache of its regions.
+  };
+
+  LayoutStore readLayoutStore() {
+    const auto gdef = font_.findTable(data_, "GDEF");
+    const std::size_t offset = gdef ? layoutOffset(*gdef, 3, kStoreField) : 0;
+    if (offset == 0) {
+      return {};
+    }
+    const TableReader table(*gdef);
+    const std::size_t regions = offset + table.u32(offset + 2).value_or(0);
+    const std::uint32_t axisCount = table.u16(regions).value_or(0);
+    const auto store = ReadStore(table, offset, axisCount);
+    if (!store) {
+      clearField("GDEF", kStoreField);
+      return {};
+    }
+    return {.regionSteps = store->regionSteps,
+            .rowRegions = store->largestRow(),
+            .rowSteps = store->largestRow() * axisCount};
+  }
+
+  /// Checks the variation data of the layout tables, which shaping evaluates for static fonts too.
+  /// Returns false over a limit.
+  bool readLayout() {
+    const LayoutStore store = readLayoutStore();
+    std::uint64_t steps = 0;
+    std::uint64_t plans = 1;
+    for (const std::string_view tag : kFeatureTables) {
+      steps += readFeatureVariations(tag, store.rowSteps, plans);
+    }
+    // The text library evaluates the conditions again when it makes a plan.
+    profile_.shapingSteps =
+        static_cast<std::size_t>(store.regionSteps + 2 * steps + (steps == 0 ? 0 : plans));
+    profile_.positionRegions = static_cast<std::size_t>(store.rowRegions);
+    return steps <= kMaximumFeatureVariationSteps && plans <= kMaximumFeatureVariationPlans &&
+           store.regionSteps <= kMaximumLayoutRegionSteps &&
+           store.rowRegions <= kMaximumLayoutRowRegions;
+  }
+
+  /// Returns the steps of one table, and multiplies \p plans by the outcomes that it can select.
+  std::uint64_t readFeatureVariations(std::string_view tag, std::uint64_t conditionValueSteps,
+                                      std::uint64_t& plans) {
+    const auto data = font_.findTable(data_, tag);
+    const std::size_t offset = data ? layoutOffset(*data, 1, kFeatureVariationsField) : 0;
+    if (offset == 0) {
+      return 0;
+    }
+    const TableReader table(*data);
+    FeatureVariationReader variations(table, offset, conditionValueSteps);
+    // Later minor versions add lookup conditions, which the limits do not cover.
+    if (table.u16(offset + 2) != 0u || !variations.read()) {
+      clearField(tag, kFeatureVariationsField);
+      return 0;
+    }
+    plans *= variations.records() + 1;
+    return variations.steps();
+  }
+
+  /// Returns the offset at \p field of a layout table, or zero when its version has no such field.
+  static std::size_t layoutOffset(std::span<const uint8_t> data, std::uint32_t minimumMinor,
+                                  std::size_t field) {
+    const TableReader table(data);
+    return table.u16(0) == 1u && table.u16(2).value_or(0) >= minimumMinor
+               ? table.u32(field).value_or(0)
+               : 0;
+  }
+
+  void clearLayout() {
+    profile_.shapingSteps = 0;
+    profile_.positionRegions = 0;
+    for (const std::string_view tag : kFeatureTables) {
+      const auto table = font_.findTable(data_, tag);
+      if (table && layoutOffset(*table, 1, kFeatureVariationsField) != 0) {
+        clearField(tag, kFeatureVariationsField);
+      }
+    }
+    const auto gdef = font_.findTable(data_, "GDEF");
+    if (gdef && layoutOffset(*gdef, 3, kStoreField) != 0) {
+      clearField("GDEF", kStoreField);
+    }
+  }
+
+  /// Hides a `COLR` table with a variation store, which FreeType loads when it opens the face.
+  void clearColorVariations() {
+    constexpr std::size_t kColorStoreField = 30;
+    const auto color = font_.findTable(data_, "COLR");
+    if (color && TableReader(*color).u16(0).value_or(0) != 0 &&
+        TableReader(*color).u32(kColorStoreField).value_or(0) != 0) {
+      clearTable("COLR");
+    }
+  }
+
+  /// Reads an optional table, or removes it when it is malformed.
   TableCost read(std::string_view tag, ReadTable readTable, std::uint32_t axisCount) {
     const auto table = font_.findTable(data_, tag);
     const auto cost = table ? readTable(TableReader(*table), axisCount) : std::nullopt;
     if (!cost) {
-      hide(tag);
+      clearTable(tag);
     }
     return cost.value_or(TableCost());
   }
 
-  void hide(std::string_view tag) {
+  /// Clears the offset at \p field of a layout table. Removes the table when another table shares
+  /// those bytes, since clearing them would change data that is already checked.
+  void clearField(std::string_view tag, std::size_t field) {
+    constexpr std::size_t kLength = 4;
     const auto table = font_.findTable(data_, tag);
-    if (table && !table->empty()) {
-      const auto found = std::find(FontVariationProfile::kTables.begin(),
-                                   FontVariationProfile::kTables.end(), tag);
-      profile_.hiddenTables |=
-          static_cast<std::uint8_t>(1u << (found - FontVariationProfile::kTables.begin()));
+    const std::size_t offset = static_cast<std::size_t>(table->data() - data_.data()) + field;
+    std::size_t users = 0;
+    forEachRecord([&](std::size_t record) {
+      const std::size_t start = TableReader(data_).u32(record + 8).value_or(0);
+      const std::size_t length = TableReader(data_).u32(record + kLengthField).value_or(0);
+      users += start < offset + kLength && offset < start + length ? 1 : 0;
+    });
+    if (users > 1) {
+      clearTable(tag);
+    } else {
+      profile_.cleared.push_back({offset, kLength});
     }
   }
 
-  FontVariationProfile keepDefaultInstance() {
-    profile_ = FontVariationProfile{.canVary = false};
-    hide("fvar");
-    return profile_;
+  /// Makes a table empty in the table directory, which the text libraries treat as missing.
+  void clearTable(std::string_view tag) {
+    const auto table = font_.findTable(data_, tag);
+    if (!table || table->empty()) {
+      return;
+    }
+    forEachRecord([&](std::size_t record) {
+      if (TableReader(data_).u32(record) == SfntTag(tag)) {
+        profile_.cleared.push_back({record + kLengthField, 4});
+      }
+    });
+  }
+
+  static constexpr std::size_t kLengthField = 12;
+
+  /// Calls \p visit with the offset of each record in the table directory.
+  template <typename Visit>
+  void forEachRecord(Visit&& visit) const {
+    constexpr std::size_t kHeaderSize = 12;
+    constexpr std::size_t kRecordSize = 16;
+    const std::uint32_t tables = TableReader(data_).u16(4).value_or(0);
+    for (std::size_t index = 0; index < tables; ++index) {
+      visit(kHeaderSize + index * kRecordSize);
+    }
   }
 
   std::span<const uint8_t> data_;
@@ -277,11 +627,6 @@ private:
 };
 
 }  // namespace
-
-bool FontVariationProfile::hides(std::string_view tag) const {
-  const auto found = std::find(kTables.begin(), kTables.end(), tag);
-  return found != kTables.end() && ((hiddenTables >> (found - kTables.begin())) & 1u) != 0;
-}
 
 FontVariationProfile ProfileFontVariations(std::span<const uint8_t> data, const SfntFont& font) {
   return Profiler(data, font).run();
