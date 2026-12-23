@@ -123,6 +123,16 @@ void ClearAnimatedGeometryPresentation(Registry& registry) {
 
 }  // namespace
 
+const TransformComponent* BaseTransform(const Registry& registry, Entity entity) {
+  const auto* transform = registry.try_get<TransformComponent>(entity);
+  const auto* backup = registry.try_get<AnimationBaseBackup>(entity);
+  if (transform == nullptr || backup == nullptr || !backup->transformCaptured ||
+      transform->transform.specificity != css::Specificity::Animation()) {
+    return transform;
+  }
+  return backup->transform ? &*backup->transform : nullptr;
+}
+
 void RestoreAnimationPresentationForMutation(Registry& registry, Entity entity) {
   RestoreAnimationReferences(registry, entity);
   RestoreAnimationAttributes(registry, entity);

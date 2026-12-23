@@ -663,11 +663,19 @@ TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesPathLineAndTransformSet
     }
   });
 
+  std::thread transformListThread([rect]() mutable {
+    for (int iteration = 0; iteration < kIterations; ++iteration) {
+      rect.setTransformList({TransformFunction::Rotate(iteration, Vector2d(1, 2))});
+      (void)rect.transformList();
+    }
+  });
+
   pathThread.join();
   lineThread.join();
   transformThread.join();
+  transformListThread.join();
 
-  EXPECT_GE(document.handle()->revision(), initialRevision + 3u * kIterations);
+  EXPECT_GE(document.handle()->revision(), initialRevision + 4u * kIterations);
 }
 
 TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesStyleLineAndPolySetters) {

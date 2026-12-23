@@ -164,6 +164,14 @@ void SVGPatternElement::setPatternTransform(Transform2d transform) {
   InvalidatePattern(handle_);
 }
 
+std::vector<TransformFunction> SVGPatternElement::patternTransformList() const {
+  return transformListAttribute("patternTransform");
+}
+
+bool SVGPatternElement::setPatternTransformList(const std::vector<TransformFunction>& functions) {
+  return setTransformListAttribute("patternTransform", functions);
+}
+
 void SVGPatternElement::setHref(OptionalRef<RcStringOrRef> value) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();

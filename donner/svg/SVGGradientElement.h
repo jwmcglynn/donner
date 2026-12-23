@@ -1,9 +1,12 @@
 #pragma once
 /// @file
 
+#include <vector>
+
 #include "donner/base/Transform.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/core/Gradient.h"
+#include "donner/svg/core/TransformFunction.h"
 
 namespace donner::svg {
 
@@ -157,6 +160,33 @@ public:
    * @param value The transform to apply to the gradient.
    */
   void setGradientTransform(const Transform2d& value);
+
+  /**
+   * Get the authored `gradientTransform` attribute as a list of functions, so `rotate(30 10 10)`
+   * keeps its angle and center. Unlike \ref gradientTransform, this does not include a CSS
+   * `transform` declaration, which overrides the attribute without changing it. The list of an
+   * `href` template is not included.
+   *
+   * @return The functions in authored order. The list is empty if the attribute is absent, empty,
+   *   or not a valid transform list, which includes the CSS-only values `none` and `var()`.
+   *   The computed matrix can differ from an empty list: it keeps its value when an attribute edit
+   *   is not valid.
+   *   A matrix set through \ref setGradientTransform is returned as one `matrix()` function.
+   */
+  std::vector<TransformFunction> gradientTransformList() const;
+
+  /**
+   * Set the `gradientTransform` attribute from a list of functions. An empty list sets an empty
+   * attribute, which is the identity. A CSS `transform` declaration still overrides it.
+   * An empty list also stops the element from using the transform of an `href` template.
+   *
+   * Like the other typed setters, this does not edit \ref SVGDocument::source.
+   *
+   * @param functions Functions in authored order, so the last one applies to the content first.
+   * @return False, leaving the element unchanged, if an argument or the combined matrix is not
+   *   finite.
+   */
+  bool setGradientTransformList(const std::vector<TransformFunction>& functions);
 
   /**
    * `spreadMethod` attribute to specify how to fill the area outside the gradient.

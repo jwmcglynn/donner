@@ -108,6 +108,7 @@ donner_cc_test(
         "SVGTextElement_tests.cc",
         "SVGTextPathElement_tests.cc",
         "SVGTitleElement_tests.cc",
+        "SVGTransformList_tests.cc",
         "SVGUnknownElement_tests.cc",
         "SVGUseElement_tests.cc",
         "SVGViewElement_tests.cc",

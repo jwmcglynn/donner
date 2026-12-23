@@ -2,6 +2,7 @@
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -27,6 +28,21 @@ void SVGClipPathElement::setClipPathUnits(ClipPathUnits value) {
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::ClipPathComponent>(access).clipPathUnits = value;
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
+}
+
+Transform2d SVGClipPathElement::transform() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  return components::LayoutSystem().getRawEntityFromParentTransform(handle_);
+}
+
+std::vector<TransformFunction> SVGClipPathElement::transformList() const {
+  return transformListAttribute("transform");
+}
+
+bool SVGClipPathElement::setTransformList(const std::vector<TransformFunction>& functions) {
+  return setTransformListAttribute("transform", functions);
 }
 
 }  // namespace donner::svg

@@ -17,6 +17,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocumentHandle.h"
+#include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/properties/PaintServer.h"
 
 namespace donner {
@@ -943,6 +944,27 @@ protected:
    * @param name Name of the attribute to remove.
    */
   void removeAttributeFromXMLMutation(const xml::XMLQualifiedNameRef& name);
+
+  /**
+   * Get the functions of the attribute that maps to the `transform` property. A matrix set through
+   * a typed setter replaces the attribute, so it is returned as a single `matrix()` function.
+   *
+   * @param name Attribute name: `transform`, `gradientTransform` or `patternTransform`.
+   * @return The functions in authored order, empty if the attribute is absent, empty or invalid.
+   */
+  std::vector<TransformFunction> transformListAttribute(std::string_view name) const;
+
+  /**
+   * Set the attribute that maps to the `transform` property, replacing its previous value and any
+   * matrix set through a typed setter.
+   *
+   * @param name Attribute name: `transform`, `gradientTransform` or `patternTransform`.
+   * @param functions Functions in authored order.
+   * @return False, leaving the element unchanged, if an argument or the combined matrix is not
+   *   finite.
+   */
+  bool setTransformListAttribute(std::string_view name,
+                                 const std::vector<TransformFunction>& functions);
 
 private:
   // The parser shares the attribute writers but has no previous render to invalidate.

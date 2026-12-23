@@ -28,7 +28,13 @@ class TransformParserImpl : public donner::parser::ParserBase {
 public:
   TransformParserImpl(std::string_view str) : ParserBase(str) {}
 
-  ParseResult<Transform2d> parse() {
+  /**
+   * Parse the list.
+   *
+   * @param[out] outFunctions When non-null, receives each function in order.
+   * @return The transform the list composes to, or an error.
+   */
+  ParseResult<Transform2d> parse(std::vector<TransformFunction>* outFunctions) {
     bool allowComma = false;
     Transform2d transform;
 
@@ -49,115 +55,19 @@ public:
       // Skip whitespace after function open paren, '('.
       skipWhitespace();
 
-      const std::string_view func = maybeFunc.result();
-      if (func == "matrix") {
-        Transform2d t(Transform2d::uninitialized);
-        if (auto error = readNumbers(t.data)) {
-          return std::move(error.value());
-        }
-
-        transform = t * transform;
-
-      } else if (func == "translate") {
-        // Accept either 1 or 2 numbers.
-        auto maybeTx = readNumber();
-        if (maybeTx.hasError()) {
-          return std::move(maybeTx.error());
-        }
-
-        skipWhitespace();
-        if (remaining_.starts_with(')')) {
-          // Only one parameter provided, so Ty is implicitly 0.0.
-          transform = Transform2d::Translate(Vector2d(maybeTx.result(), 0.0)) * transform;
-        } else {
-          skipCommaWhitespace();
-
-          auto maybeTy = readNumber();
-          if (maybeTy.hasError()) {
-            return std::move(maybeTy.error());
-          }
-
-          transform =
-              Transform2d::Translate(Vector2d(maybeTx.result(), maybeTy.result())) * transform;
-        }
-
-      } else if (func == "scale") {
-        // Accept either 1 or 2 numbers.
-        auto maybeSx = readNumber();
-        if (maybeSx.hasError()) {
-          return std::move(maybeSx.error());
-        }
-
-        skipWhitespace();
-        if (remaining_.starts_with(')')) {
-          // Only one parameter provided, use Sx for both x and y.
-          transform = Transform2d::Scale(Vector2d(maybeSx.result(), maybeSx.result())) * transform;
-        } else {
-          skipCommaWhitespace();
-
-          auto maybeSy = readNumber();
-          if (maybeSy.hasError()) {
-            return std::move(maybeSy.error());
-          }
-
-          transform = Transform2d::Scale(Vector2d(maybeSx.result(), maybeSy.result())) * transform;
-        }
-
-      } else if (func == "rotate") {
-        // Accept either 1 or 3 numbers, if 3 are provided the last two are cx and cy.
-        auto maybeRotationDegrees = readNumber();
-        if (maybeRotationDegrees.hasError()) {
-          return std::move(maybeRotationDegrees.error());
-        }
-
-        skipWhitespace();
-        if (remaining_.starts_with(')')) {
-          // Only one parameter provided, rotation around origin.
-          transform = Transform2d::Rotate(maybeRotationDegrees.result() *
-                                          MathConstants<double>::kDegToRad) *
-                      transform;
-        } else {
-          skipCommaWhitespace();
-
-          double numbers[2];
-          if (auto error = readNumbers(numbers)) {
-            return std::move(error.value());
-          }
-
-          const Vector2d offset(numbers[0], numbers[1]);
-          transform = Transform2d::Translate(-offset) *
-                      Transform2d::Rotate(maybeRotationDegrees.result() *
-                                          MathConstants<double>::kDegToRad) *
-                      Transform2d::Translate(offset) * transform;
-        }
-
-      } else if (func == "skewX") {
-        auto maybeNumber = readNumber();
-        if (maybeNumber.hasError()) {
-          return std::move(maybeNumber.error());
-        }
-
-        transform =
-            Transform2d::SkewX(maybeNumber.result() * MathConstants<double>::kDegToRad) * transform;
-
-      } else if (func == "skewY") {
-        auto maybeNumber = readNumber();
-        if (maybeNumber.hasError()) {
-          return std::move(maybeNumber.error());
-        }
-
-        transform =
-            Transform2d::SkewY(maybeNumber.result() * MathConstants<double>::kDegToRad) * transform;
-
-      } else {
-        ParseDiagnostic err;
-        err.reason = std::string("Unexpected function '").append(func) + "'";
-        err.range = rangeFrom(functionStart.offset.value());
-        return err;
+      ParseResult<TransformFunction> maybeFunction =
+          readArguments(maybeFunc.result(), functionStart);
+      if (maybeFunction.hasError()) {
+        return std::move(maybeFunction.error());
       }
+
+      transform = maybeFunction.result().transform() * transform;
 
       if (auto error = finishFunction(transform, functionStart)) {
         return std::move(error.value());
+      }
+      if (outFunctions != nullptr) {
+        outFunctions->push_back(maybeFunction.result());
       }
       allowComma = true;
     }
@@ -166,6 +76,95 @@ public:
   }
 
 private:
+  /**
+   * Reads the arguments of a transform function, up to but not including the closing ')'.
+   *
+   * @param func Name of the function.
+   * @param functionStart Offset of the start of this function, for the error range.
+   */
+  ParseResult<TransformFunction> readArguments(std::string_view func,
+                                               const FileOffset& functionStart) {
+    if (func == "matrix") {
+      Transform2d t(Transform2d::uninitialized);
+      if (auto error = readNumbers(t.data)) {
+        return std::move(error.value());
+      }
+
+      return TransformFunction::Matrix(t);
+    } else if (func == "translate") {
+      // If only one parameter is provided, Ty is implicitly 0.0.
+      return readOneOrTwoNumbers().map<TransformFunction>([](const OneOrTwoNumbers& numbers) {
+        return TransformFunction::Translate(Vector2d(numbers.first, numbers.second.value_or(0.0)));
+      });
+    } else if (func == "scale") {
+      // If only one parameter is provided, use Sx for both x and y.
+      return readOneOrTwoNumbers().map<TransformFunction>([](const OneOrTwoNumbers& numbers) {
+        return TransformFunction::Scale(
+            Vector2d(numbers.first, numbers.second.value_or(numbers.first)));
+      });
+    } else if (func == "rotate") {
+      return readRotate();
+    } else if (func == "skewX") {
+      return readNumber().map<TransformFunction>(
+          [](double degrees) { return TransformFunction::SkewX(degrees); });
+    } else if (func == "skewY") {
+      return readNumber().map<TransformFunction>(
+          [](double degrees) { return TransformFunction::SkewY(degrees); });
+    }
+
+    ParseDiagnostic err;
+    err.reason = std::string("Unexpected function '").append(func) + "'";
+    err.range = rangeFrom(functionStart.offset.value());
+    return err;
+  }
+
+  /// Arguments of a function that takes a number and an optional second one.
+  struct OneOrTwoNumbers {
+    double first = 0.0;            //!< First argument.
+    std::optional<double> second;  //!< Second argument, if provided.
+  };
+
+  ParseResult<OneOrTwoNumbers> readOneOrTwoNumbers() {
+    auto maybeFirst = readNumber();
+    if (maybeFirst.hasError()) {
+      return std::move(maybeFirst.error());
+    }
+
+    OneOrTwoNumbers result{maybeFirst.result(), std::nullopt};
+    skipWhitespace();
+    if (!remaining_.starts_with(')')) {
+      skipCommaWhitespace();
+
+      auto maybeSecond = readNumber();
+      if (maybeSecond.hasError()) {
+        return std::move(maybeSecond.error());
+      }
+      result.second = maybeSecond.result();
+    }
+    return result;
+  }
+
+  /// Reads the 1 or 3 arguments of `rotate()`. If 3 are provided the last two are cx and cy.
+  ParseResult<TransformFunction> readRotate() {
+    auto maybeRotationDegrees = readNumber();
+    if (maybeRotationDegrees.hasError()) {
+      return std::move(maybeRotationDegrees.error());
+    }
+
+    skipWhitespace();
+    if (remaining_.starts_with(')')) {
+      return TransformFunction::Rotate(maybeRotationDegrees.result());
+    }
+
+    skipCommaWhitespace();
+
+    double center[2];
+    if (auto error = readNumbers(center)) {
+      return std::move(error.value());
+    }
+    return TransformFunction::Rotate(maybeRotationDegrees.result(), Vector2d(center[0], center[1]));
+  }
+
   /**
    * Finishes a transform function: checks that the transform composed so far is finite, then
    * consumes the ')' that ends the function, with the whitespace around it.
@@ -233,7 +232,17 @@ private:
 
 ParseResult<Transform2d> TransformParser::Parse(std::string_view str) {
   TransformParserImpl parser(str);
-  return parser.parse();
+  return parser.parse(nullptr);
+}
+
+ParseResult<std::vector<TransformFunction>> TransformParser::ParseList(std::string_view str) {
+  TransformParserImpl parser(str);
+  std::vector<TransformFunction> functions;
+  ParseResult<Transform2d> maybeTransform = parser.parse(&functions);
+  if (maybeTransform.hasError()) {
+    return std::move(maybeTransform.error());
+  }
+  return functions;
 }
 
 }  // namespace donner::svg::parser
