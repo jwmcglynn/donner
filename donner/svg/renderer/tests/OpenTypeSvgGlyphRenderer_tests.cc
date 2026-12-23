@@ -15,19 +15,28 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "donner/base/Transform.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -1183,6 +1192,510 @@ TEST(OpenTypeSvgGlyphRendererTest, GlyphImageDimensionIsBounded) {
   renderer->endFrame();
 }
 
+/// An `SVG ` table with one record spanning `[startGlyph, endGlyph]` backed by \p source.
+std::vector<std::uint8_t> FontWithSharedGlyphRangeDocument(std::uint16_t startGlyph,
+                                                           std::uint16_t endGlyph,
+                                                           std::string_view source) {
+  std::vector<std::uint8_t> table;
+  tests::AppendBe16(table, 0u);
+  tests::AppendBe32(table, 10u);
+  tests::AppendBe32(table, 0u);
+  tests::AppendBe16(table, 1u);
+  tests::AppendBe16(table, startGlyph);
+  tests::AppendBe16(table, endGlyph);
+  tests::AppendBe32(table, 14u);
+  tests::AppendBe32(table, static_cast<std::uint32_t>(source.size()));
+  table.insert(table.end(), source.begin(), source.end());
+  return tests::WithSfntTable(LoadSvgGlyphRendererFont(), "SVG ", std::move(table));
+}
+
+RendererBitmap DrawGlyphFromLoadedFont(Registry& hostRegistry, const FontManager& fontManager,
+                                       FontHandle font, int glyphIndex,
+                                       const OpenTypeSvgGlyphContextPaint& contextPaint) {
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  EXPECT_THAT(renderer, testing::NotNull());
+  if (!renderer) {
+    return {};
+  }
+  RendererTextMaterializationBudget budget;
+  renderer->beginFrame(RenderViewport{.size = Vector2d(96, 96), .devicePixelRatio = 1.0});
+  const std::optional<PreparedOpenTypeSvgGlyph> prepared =
+      PrepareOpenTypeSvgGlyph(*renderer, hostRegistry, fontManager, font, glyphIndex, 64.0,
+                              Transform2d(), contextPaint, budget);
+  EXPECT_THAT(prepared, testing::Optional(testing::_)) << "glyph " << glyphIndex;
+  if (!prepared) {
+    renderer->endFrame();
+    return {};
+  }
+  TextGlyph glyph;
+  glyph.xPosition = 16.0;
+  glyph.yPosition = 80.0;
+  EXPECT_THAT(DrawPreparedOpenTypeSvgGlyph(*renderer, *prepared,
+                                           OpenTypeSvgGlyphPlacementTransform(glyph), 1.0),
+              testing::IsTrue());
+  renderer->endFrame();
+  return renderer->takeSnapshot();
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SharedDocumentRootOpacityAppliesWithoutDrawingSiblings) {
+  constexpr std::string_view kSharedOneTwo = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" opacity="0.5">
+      <g id="glyph1">
+        <rect x="0" y="-2048" width="1024" height="2048" fill="#00ff00"/>
+      </g>
+      <g id="glyph2">
+        <rect x="1024" y="-2048" width="1024" height="2048" fill="#ff0000"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kSingleGlyphOne = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph1" opacity="0.5">
+      <rect x="0" y="-2048" width="1024" height="2048" fill="#00ff00"/>
+    </svg>)svg";
+  constexpr std::string_view kSingleGlyphTwo = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph2" opacity="0.5">
+      <rect x="1024" y="-2048" width="1024" height="2048" fill="#ff0000"/>
+    </svg>)svg";
+
+  SVGDocument hostDocument = MakeHostDocument();
+  Registry& registry = hostDocument.registry();
+  FontManager& fontManager = HostFontManager(registry);
+  const FontHandle sharedFont = fontManager.loadFontData(
+      FontWithSharedGlyphRangeDocument(1, 2, kSharedOneTwo), FontDataTrust::Trusted);
+  const FontHandle refOneFont =
+      fontManager.loadFontData(FontWithGlyphDocument(1, kSingleGlyphOne), FontDataTrust::Trusted);
+  const FontHandle refTwoFont =
+      fontManager.loadFontData(FontWithGlyphDocument(2, kSingleGlyphTwo), FontDataTrust::Trusted);
+  ASSERT_THAT(sharedFont, testing::Ne(FontHandle()));
+  ASSERT_THAT(refOneFont, testing::Ne(FontHandle()));
+  ASSERT_THAT(refTwoFont, testing::Ne(FontHandle()));
+
+  const OpenTypeSvgGlyphContextPaint black = SolidGlyphContext(css::RGBA(0, 0, 0, 255));
+  const RendererBitmap firstOne =
+      DrawGlyphFromLoadedFont(registry, fontManager, sharedFont, 1, black);
+  const RendererBitmap firstTwo =
+      DrawGlyphFromLoadedFont(registry, fontManager, sharedFont, 2, black);
+  const RendererBitmap repeatOne =
+      DrawGlyphFromLoadedFont(registry, fontManager, sharedFont, 1, black);
+  const RendererBitmap expectedOne =
+      DrawGlyphFromLoadedFont(registry, fontManager, refOneFont, 1, black);
+  const RendererBitmap expectedTwo =
+      DrawGlyphFromLoadedFont(registry, fontManager, refTwoFont, 2, black);
+
+  editor::tests::CompareBitmapToBitmap(firstOne, expectedOne, "shared_root_opacity_glyph1",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(firstTwo, expectedTwo, "shared_root_opacity_glyph2",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(repeatOne, expectedOne, "shared_root_opacity_glyph1_repeat",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(firstOne, Vector2i(56, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "shared_root_opacity_glyph1_excludes_glyph2",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(firstTwo, Vector2i(24, 40), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "shared_root_opacity_glyph2_excludes_glyph1",
+      editor::tests::PixelmatchIdentityParams());
+
+  constexpr std::string_view kSharedFiveSix = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" opacity="0.5">
+      <g id="glyph5">
+        <rect x="0" y="-2048" width="1024" height="2048" fill="#00ff00"/>
+      </g>
+      <g id="glyph6">
+        <rect x="1024" y="-2048" width="1024" height="2048" fill="#ff0000"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kSingleGlyphFive = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5" opacity="0.5">
+      <rect x="0" y="-2048" width="1024" height="2048" fill="#00ff00"/>
+    </svg>)svg";
+  constexpr std::string_view kTextFive =
+      R"svg(<rect width="128" height="128" fill="white"/>
+            <text id="probe" x="16" y="80" font-family="ColorTest" font-size="64">😀</text>)svg";
+  const IntegratedGlyphRender integratedSharedFive = RenderIntegratedGlyphWithFont(
+      kTextFive, FontWithSharedGlyphRangeDocument(5, 6, kSharedFiveSix));
+  const IntegratedGlyphRender integratedRefFive =
+      RenderIntegratedGlyph(kTextFive, kSingleGlyphFive);
+  EXPECT_THAT(integratedSharedFive.inkBounds, testing::Eq(Box2d::FromXYWH(16, 16, 32, 64)));
+  EXPECT_THAT(integratedSharedFive.inkBounds, testing::Eq(integratedRefFive.inkBounds));
+  editor::tests::CompareBitmapToBitmap(integratedSharedFive.bitmap, integratedRefFive.bitmap,
+                                       "shared_root_opacity_integrated_glyph5",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(integratedSharedFive.bitmap, Vector2i(56, 40), Vector2i(4, 4)),
+      SolidPatch({255, 255, 255, 255}), "shared_root_opacity_integrated_excludes_sibling",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, IntermediateGroupAncestorEffectsApplyToPixelsAndInkBounds) {
+  constexpr std::string_view kTextFive =
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64">😀</text>)svg";
+
+  // Case 1: Intermediate <g> carrying opacity, transform, and inherited fill.
+  constexpr std::string_view kTransformedOpacityShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g opacity="0.5" transform="translate(256 -512) scale(0.5)" fill="#00ff00">
+        <rect id="glyph5" x="0" y="-2048" width="2048" height="1024"/>
+        <rect id="glyph6" x="0" y="-1024" width="2048" height="1024" fill="#ff0000"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kTransformedOpacitySingle = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <g opacity="0.5" transform="translate(256 -512) scale(0.5)" fill="#00ff00">
+        <rect x="0" y="-2048" width="2048" height="1024"/>
+      </g>
+    </svg>)svg";
+  const IntegratedGlyphRender transformedShared = RenderIntegratedGlyphWithFont(
+      kTextFive, FontWithSharedGlyphRangeDocument(5, 6, kTransformedOpacityShared));
+  const IntegratedGlyphRender transformedSingle =
+      RenderIntegratedGlyph(kTextFive, kTransformedOpacitySingle);
+  EXPECT_THAT(transformedShared.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  EXPECT_THAT(transformedShared.inkBounds, testing::Eq(transformedSingle.inkBounds));
+  editor::tests::CompareBitmapToBitmap(transformedShared.bitmap, transformedSingle.bitmap,
+                                       "ancestor_group_transform_opacity_whole",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(transformedShared.bitmap, Vector2i(38, 52), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "ancestor_group_transform_opacity_outside_ink",
+      editor::tests::PixelmatchIdentityParams());
+
+  // Case 2: Intermediate <g> carrying clip-path.
+  constexpr std::string_view kClippedShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <clipPath id="window">
+          <rect x="256" y="-1536" width="1024" height="512"/>
+        </clipPath>
+      </defs>
+      <g clip-path="url(#window)">
+        <rect id="glyph5" x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+        <rect id="glyph6" x="0" y="-2048" width="2048" height="2048" fill="red"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kClippedSingle = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <defs>
+        <clipPath id="window">
+          <rect x="256" y="-1536" width="1024" height="512"/>
+        </clipPath>
+      </defs>
+      <g clip-path="url(#window)">
+        <rect x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+      </g>
+    </svg>)svg";
+  const IntegratedGlyphRender clippedShared = RenderIntegratedGlyphWithFont(
+      kTextFive, FontWithSharedGlyphRangeDocument(5, 6, kClippedShared));
+  const IntegratedGlyphRender clippedSingle = RenderIntegratedGlyph(kTextFive, kClippedSingle);
+  EXPECT_THAT(clippedShared.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  EXPECT_THAT(clippedSingle.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  editor::tests::CompareBitmapToBitmap(clippedShared.bitmap, clippedSingle.bitmap,
+                                       "ancestor_group_clip_path_whole",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(clippedShared.bitmap, Vector2i(38, 38), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "ancestor_group_clip_path_inside",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(clippedShared.bitmap, Vector2i(18, 18), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "ancestor_group_clip_path_outside",
+      editor::tests::PixelmatchIdentityParams());
+
+  // Case 3: Intermediate <g> carrying mask.
+  constexpr std::string_view kMaskedShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <mask id="cutout" maskUnits="userSpaceOnUse" x="256" y="-1536" width="1024" height="512">
+          <rect x="256" y="-1536" width="1024" height="512" fill="white"/>
+        </mask>
+      </defs>
+      <g mask="url(#cutout)">
+        <rect id="glyph5" x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+        <rect id="glyph6" x="0" y="-2048" width="2048" height="2048" fill="red"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kMaskedSingle = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <defs>
+        <mask id="cutout" maskUnits="userSpaceOnUse" x="256" y="-1536" width="1024" height="512">
+          <rect x="256" y="-1536" width="1024" height="512" fill="white"/>
+        </mask>
+      </defs>
+      <g mask="url(#cutout)">
+        <rect x="0" y="-2048" width="2048" height="2048" fill="lime"/>
+      </g>
+    </svg>)svg";
+  const IntegratedGlyphRender maskedShared = RenderIntegratedGlyphWithFont(
+      kTextFive, FontWithSharedGlyphRangeDocument(5, 6, kMaskedShared));
+  const IntegratedGlyphRender maskedSingle = RenderIntegratedGlyph(kTextFive, kMaskedSingle);
+  EXPECT_THAT(maskedShared.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  EXPECT_THAT(maskedSingle.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  editor::tests::CompareBitmapToBitmap(maskedShared.bitmap, maskedSingle.bitmap,
+                                       "ancestor_group_mask_whole",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(maskedShared.bitmap, Vector2i(38, 38), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "ancestor_group_mask_inside",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(maskedShared.bitmap, Vector2i(18, 18), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "ancestor_group_mask_outside",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, AncestorFilterRejectsOnlyAffectedGlyphsInSharedDocument) {
+  constexpr std::string_view kTextFive =
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  fill="blue">😀</text>)svg";
+  constexpr std::string_view kTextSix =
+      R"svg(<text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  fill="blue">😁</text>)svg";
+
+  // Outline-only reference: glyph 0 has a dummy record so glyphs 5 and 6 have no SVG entries and
+  // draw their TrueType outlines from the same face.
+  const std::vector<std::uint8_t> outlineOnlyFontBytes =
+      FontWithGlyphDocument(0, R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="glyph0"/>)svg");
+  const IntegratedGlyphRender outlineRefFive =
+      RenderIntegratedGlyphWithFont(kTextFive, outlineOnlyFontBytes);
+  const IntegratedGlyphRender outlineRefSix =
+      RenderIntegratedGlyphWithFont(kTextSix, outlineOnlyFontBytes);
+  EXPECT_THAT(outlineRefFive.inkBounds,
+              testing::Property("isEmpty", &Box2d::isEmpty, testing::IsFalse()));
+  EXPECT_THAT(outlineRefSix.inkBounds,
+              testing::Property("isEmpty", &Box2d::isEmpty, testing::IsFalse()));
+
+  // Subcase 1: Filter on root <svg> rejects every glyph in the shared document.
+  constexpr std::string_view kRootFilteredShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" filter="url(#f)">
+      <defs><filter id="f"><feGaussianBlur stdDeviation="8"/></filter></defs>
+      <g><path id="glyph5" d="M0 -2048 H2048 V0 H0 Z" fill="red"/></g>
+      <g><path id="glyph6" d="M0 -2048 H2048 V0 H0 Z" fill="lime"/></g>
+    </svg>)svg";
+  const std::vector<std::uint8_t> rootFilteredFontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kRootFilteredShared);
+  {
+    SVGDocument host = MakeHostDocument();
+    Registry& registry = host.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const FontHandle font = fontManager.loadFontData(rootFilteredFontBytes, FontDataTrust::Trusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5),
+        testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 6),
+        testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+  }
+  const IntegratedGlyphRender rootFilteredFive =
+      RenderIntegratedGlyphWithFont(kTextFive, rootFilteredFontBytes);
+  const IntegratedGlyphRender rootFilteredSix =
+      RenderIntegratedGlyphWithFont(kTextSix, rootFilteredFontBytes);
+  EXPECT_THAT(rootFilteredFive.inkBounds, testing::Eq(outlineRefFive.inkBounds));
+  EXPECT_THAT(rootFilteredSix.inkBounds, testing::Eq(outlineRefSix.inkBounds));
+  editor::tests::CompareBitmapToBitmap(rootFilteredFive.bitmap, outlineRefFive.bitmap,
+                                       "root_filter_glyph5_falls_back_to_outline",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(rootFilteredSix.bitmap, outlineRefSix.bitmap,
+                                       "root_filter_glyph6_falls_back_to_outline",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Subcase 2: Filter on one <g> rejects only glyphs inside that <g>; sibling <g> glyphs still
+  // render their SVG glyph artwork.
+  constexpr std::string_view kBranchFilteredOneTwo = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs><filter id="f"><feGaussianBlur stdDeviation="8"/></filter></defs>
+      <g filter="url(#f)">
+        <path id="glyph1" d="M0 -2048 H2048 V0 H0 Z" fill="red"/>
+      </g>
+      <g>
+        <path id="glyph2" d="M256 -1536 H1280 V-1024 H256 Z" fill="lime"/>
+      </g>
+    </svg>)svg";
+  {
+    SVGDocument host = MakeHostDocument();
+    Registry& registry = host.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const FontHandle font = fontManager.loadFontData(
+        FontWithSharedGlyphRangeDocument(1, 2, kBranchFilteredOneTwo), FontDataTrust::Trusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 1),
+        testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 2),
+        testing::AllOf(
+            testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsTrue()),
+            testing::Field("inkBounds", &OpenTypeSvgGlyphResolution::inkBounds,
+                           testing::Optional(Box2d::FromXYWH(256, -1536, 1024, 512)))));
+  }
+
+  constexpr std::string_view kBranchFilteredFiveSix = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <defs><filter id="f"><feGaussianBlur stdDeviation="8"/></filter></defs>
+      <g filter="url(#f)">
+        <path id="glyph5" d="M0 -2048 H2048 V0 H0 Z" fill="red"/>
+      </g>
+      <g>
+        <path id="glyph6" d="M256 -1536 H1280 V-1024 H256 Z" fill="lime"/>
+      </g>
+    </svg>)svg";
+  const std::vector<std::uint8_t> branchFilteredFontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kBranchFilteredFiveSix);
+  const IntegratedGlyphRender branchFilteredFive =
+      RenderIntegratedGlyphWithFont(kTextFive, branchFilteredFontBytes);
+  const IntegratedGlyphRender branchFilteredSix =
+      RenderIntegratedGlyphWithFont(kTextSix, branchFilteredFontBytes);
+  EXPECT_THAT(branchFilteredFive.inkBounds, testing::Eq(outlineRefFive.inkBounds));
+  editor::tests::CompareBitmapToBitmap(branchFilteredFive.bitmap, outlineRefFive.bitmap,
+                                       "branch_filter_glyph5_falls_back_to_outline",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(branchFilteredSix.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(branchFilteredSix.bitmap, Vector2i(38, 38), Vector2i(4, 4)),
+      SolidPatch({0, 255, 0, 255}), "branch_filter_sibling_glyph6_renders_svg",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(branchFilteredSix.bitmap, Vector2i(38, 52), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "branch_filter_sibling_glyph6_outside_ink",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest,
+     SynthesizedUseForDefsAndSymbolPreservesAncestorEffectsAndHostContextFill) {
+  constexpr std::string_view kHostTextFive =
+      R"svg(<rect width="128" height="128" fill="white"/>
+            <text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  fill="#00ff00">😀</text>)svg";
+  constexpr std::string_view kHostTextSix =
+      R"svg(<rect width="128" height="128" fill="white"/>
+            <text id="probe" x="16" y="80" font-family="ColorTest" font-size="64"
+                  fill="#00ff00">😁</text>)svg";
+
+  // Case (a): #glyph5 (fill="context-fill") and #glyph6 (unpainted, inherits <g> fill) inside
+  // <defs> under an effect <g opacity="0.5" transform="..." fill="#ff0000">. The synthesized
+  // <use> must inherit <g>'s opacity and transform while keeping setsContextColors = false so
+  // context-fill resolves to the host <text>'s #00ff00 rather than <g>'s #ff0000.
+  constexpr std::string_view kDefsShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <g opacity="0.5" transform="translate(256 -512) scale(0.5)" fill="#ff0000">
+        <defs>
+          <rect id="glyph5" x="0" y="-2048" width="2048" height="1024" fill="context-fill"/>
+          <rect id="glyph6" x="0" y="-1024" width="2048" height="1024"/>
+        </defs>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kDefsExpectedFive = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <g opacity="0.5" transform="translate(256 -512) scale(0.5)">
+        <rect x="0" y="-2048" width="2048" height="1024" fill="#00ff00"/>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kDefsExpectedSix = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph6">
+      <g opacity="0.5" transform="translate(256 -512) scale(0.5)">
+        <rect x="0" y="-1024" width="2048" height="1024" fill="#ff0000"/>
+      </g>
+    </svg>)svg";
+  const std::vector<std::uint8_t> defsSharedFont =
+      FontWithSharedGlyphRangeDocument(5, 6, kDefsShared);
+  const IntegratedGlyphRender defsFive =
+      RenderIntegratedGlyphWithFont(kHostTextFive, defsSharedFont);
+  const IntegratedGlyphRender defsRefFive = RenderIntegratedGlyph(kHostTextFive, kDefsExpectedFive);
+  EXPECT_THAT(defsFive.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  EXPECT_THAT(defsFive.inkBounds, testing::Eq(defsRefFive.inkBounds));
+  editor::tests::CompareBitmapToBitmap(defsFive.bitmap, defsRefFive.bitmap,
+                                       "defs_synthesized_use_glyph5_context_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(defsFive.bitmap, Vector2i(38, 52), Vector2i(4, 4)),
+      SolidPatch({255, 255, 255, 255}), "defs_synthesized_use_glyph5_excludes_glyph6",
+      editor::tests::PixelmatchIdentityParams());
+
+  const IntegratedGlyphRender defsSix = RenderIntegratedGlyphWithFont(kHostTextSix, defsSharedFont);
+  const IntegratedGlyphRender defsRefSix =
+      RenderIntegratedGlyphWithFont(kHostTextSix, FontWithGlyphDocument(6, kDefsExpectedSix));
+  EXPECT_THAT(defsSix.inkBounds, testing::Eq(Box2d::FromXYWH(24, 48, 32, 16)));
+  EXPECT_THAT(defsSix.inkBounds, testing::Eq(defsRefSix.inkBounds));
+  editor::tests::CompareBitmapToBitmap(defsSix.bitmap, defsRefSix.bitmap,
+                                       "defs_synthesized_use_glyph6_inherits_group_fill",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // Case (b): <symbol id="glyphN" overflow="visible"> under a shared <svg opacity="0.5"> and
+  // <g clip-path="url(#window)"> ancestor chain.
+  constexpr std::string_view kSymbolShared = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" opacity="0.5">
+      <defs>
+        <clipPath id="window">
+          <rect x="256" y="-1536" width="1024" height="512"/>
+        </clipPath>
+      </defs>
+      <g clip-path="url(#window)">
+        <symbol id="glyph5" overflow="visible">
+          <rect x="0" y="-2048" width="2048" height="2048" fill="context-fill"/>
+        </symbol>
+        <symbol id="glyph6" overflow="visible">
+          <rect x="0" y="-2048" width="2048" height="2048" fill="#0000ff"/>
+        </symbol>
+      </g>
+    </svg>)svg";
+  constexpr std::string_view kSymbolExpectedFive = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5" opacity="0.5">
+      <defs>
+        <clipPath id="window">
+          <rect x="256" y="-1536" width="1024" height="512"/>
+        </clipPath>
+      </defs>
+      <g clip-path="url(#window)">
+        <rect x="0" y="-2048" width="2048" height="2048" fill="#00ff00"/>
+      </g>
+    </svg>)svg";
+  const IntegratedGlyphRender symbolFive = RenderIntegratedGlyphWithFont(
+      kHostTextFive, FontWithSharedGlyphRangeDocument(5, 6, kSymbolShared));
+  const IntegratedGlyphRender symbolRefFive =
+      RenderIntegratedGlyph(kHostTextFive, kSymbolExpectedFive);
+  EXPECT_THAT(symbolFive.inkBounds, testing::Eq(Box2d::FromXYWH(24, 32, 32, 16)));
+  EXPECT_THAT(symbolFive.inkBounds, testing::Eq(symbolRefFive.inkBounds));
+  editor::tests::CompareBitmapToBitmap(symbolFive.bitmap, symbolRefFive.bitmap,
+                                       "symbol_synthesized_use_glyph5_effects",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(symbolFive.bitmap, Vector2i(18, 18), Vector2i(4, 4)),
+      SolidPatch({255, 255, 255, 255}), "symbol_synthesized_use_glyph5_clipped_outside",
+      editor::tests::PixelmatchIdentityParams());
+}
+
+/// A 128 by 128 host whose `#probe` text, inside `#group`, draws glyph 5 of \p fontBytes at
+/// (32, 96) and 64 px, filled lime and with \p strokeAttr on the text.
+SVGDocument MakeContextStrokeScene(const std::vector<std::uint8_t>& fontBytes,
+                                   std::string_view strokeAttr) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+          <defs>
+            <linearGradient id="grad">
+              <stop offset="0" stop-color="red"/>
+              <stop offset="1" stop-color="yellow"/>
+            </linearGradient>
+          </defs>
+          <g id="group">
+            <text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
+                  fill="lime" )svg" +
+      std::string(strokeAttr) + R"svg(>😀</text>
+          </g>
+        </svg>)svg";
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  css::FontFaceSource fontSource;
+  fontSource.kind = css::FontFaceSource::Kind::Data;
+  fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(fontBytes);
+  fontSource.trusted = true;
+  css::FontFace face;
+  face.familyName = "ColorTest";
+  face.sources.push_back(std::move(fontSource));
+  HostFontManager(document.registry()).addFontFace(face);
+  return document;
+}
+
 TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) {
   // Unstroked rect is 1024x512 design units (32x16 px at 64 px / 2048 upem -> 48x24 aspect).
   // With host stroke (stroke-width 512, round joins -> +256 design units per side), the inked box
@@ -1195,33 +1708,7 @@ TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) 
   const std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, kContextStrokedGlyph);
 
   const auto makeScene = [&](std::string_view strokeAttr) {
-    ParseWarningSink warnings = ParseWarningSink::Disabled();
-    const std::string source =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
-          <defs>
-            <linearGradient id="grad">
-              <stop offset="0" stop-color="red"/>
-              <stop offset="1" stop-color="yellow"/>
-            </linearGradient>
-          </defs>
-          <g id="group">
-            <text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
-                  fill="lime" )svg" +
-        std::string(strokeAttr) + R"svg(>😀</text>
-          </g>
-        </svg>)svg";
-    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
-    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
-    SVGDocument document = std::move(parsed.result());
-    css::FontFaceSource fontSource;
-    fontSource.kind = css::FontFaceSource::Kind::Data;
-    fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(fontBytes);
-    fontSource.trusted = true;
-    css::FontFace face;
-    face.familyName = "ColorTest";
-    face.sources.push_back(std::move(fontSource));
-    HostFontManager(document.registry()).addFontFace(face);
-    return document;
+    return MakeContextStrokeScene(fontBytes, strokeAttr);
   };
 
   SVGDocument unstrokedDoc = makeScene(R"(stroke="none")");
@@ -1283,6 +1770,399 @@ TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) 
   editor::tests::CompareBitmapToBitmap(gradFallbackCrop, expectedRegion,
                                        "svg_glyph_render_element_gradient_solid_fallback",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// Glyphs 5 and 6 under one group clipped by a clip path that is itself clipped. Glyph 5 strokes
+/// with the host's stroke, and the stroke reaches past the clip on the right.
+constexpr std::string_view kContextStrokedGlyphUnderNestedClip = R"svg(
+  <svg xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <clipPath id="inner"><rect x="0" y="-1536" width="1024" height="1024"/></clipPath>
+      <clipPath id="window" clip-path="url(#inner)">
+        <rect x="0" y="-2048" width="2048" height="2048"/>
+      </clipPath>
+    </defs>
+    <g clip-path="url(#window)">
+      <rect id="glyph5" x="256" y="-1280" width="1024" height="512" fill="context-fill"
+            stroke="context-stroke" stroke-width="512" stroke-linejoin="round"/>
+      <rect id="glyph6" x="0" y="-2048" width="2048" height="2048" fill="red"/>
+    </g>
+  </svg>)svg";
+
+TEST(OpenTypeSvgGlyphRendererTest, NestedAncestorClipBoundsContextStrokeInk) {
+  const std::vector<std::uint8_t> fontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kContextStrokedGlyphUnderNestedClip);
+  {
+    SVGDocument host = MakeHostDocument();
+    Registry& registry = host.registry();
+    FontManager& fontManager = HostFontManager(registry);
+    const FontHandle font = fontManager.loadFontData(fontBytes, FontDataTrust::Trusted);
+    ASSERT_THAT(font, testing::Ne(FontHandle()));
+    // The clip is x 0..1024, y -1536..-512. The fill spans x 256..1280, y -1280..-768, and the
+    // stroke adds 256 units on every side.
+    EXPECT_THAT(
+        ResolveOpenTypeSvgGlyphDocument(registry, fontManager, font, 5),
+        testing::AllOf(
+            testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsTrue()),
+            testing::Field("inkBounds", &OpenTypeSvgGlyphResolution::inkBounds,
+                           testing::Optional(Box2d::FromXYWH(256, -1280, 768, 512))),
+            testing::Field("strokedInkBounds", &OpenTypeSvgGlyphResolution::strokedInkBounds,
+                           testing::Optional(Box2d::FromXYWH(0, -1536, 1024, 1024)))));
+  }
+
+  // 32 design units per host pixel, from the baseline origin (32, 96).
+  SVGDocument document = MakeContextStrokeScene(fontBytes, R"(stroke="blue")");
+  const std::optional<SVGElement> probe = document.querySelector("#probe");
+  ASSERT_THAT(probe, testing::Optional(testing::_));
+  EXPECT_THAT(probe->cast<SVGTextElement>().inkBoundingBox(),
+              testing::Eq(Box2d::FromXYWH(40, 56, 24, 16)));
+
+  Renderer fullRenderer;
+  fullRenderer.draw(document);
+  const RendererBitmap fullSnapshot = fullRenderer.takeSnapshot();
+  ASSERT_THAT(fullSnapshot.dimensions, testing::Eq(Vector2i(128, 128)));
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(fullSnapshot, Vector2i(34, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "nested_clip_context_stroke_inside",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(fullSnapshot, Vector2i(66, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 0, 0}), "nested_clip_context_stroke_clipped",
+      editor::tests::PixelmatchIdentityParams());
+
+  Renderer elementRenderer;
+  const RendererBitmap probeCrop = elementRenderer.renderElement(*probe, Vector2i(32, 32)).bitmap();
+  EXPECT_THAT(probeCrop.dimensions, testing::Eq(Vector2i(32, 32)));
+  editor::tests::CompareBitmapToBitmap(
+      probeCrop, editor::tests::CropBitmap(fullSnapshot, Vector2i(32, 48), Vector2i(32, 32)),
+      "nested_clip_context_stroke_render_element", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, HostStrokeChangeDoesNotLeakIntoLaterDraws) {
+  const std::vector<std::uint8_t> fontBytes =
+      FontWithSharedGlyphRangeDocument(5, 6, kContextStrokedGlyphUnderNestedClip);
+  SVGDocument document = MakeContextStrokeScene(fontBytes, R"(stroke="none")");
+  std::optional<SVGElement> probe = document.querySelector("#probe");
+  ASSERT_THAT(probe, testing::Optional(testing::_));
+  const auto drawWithStroke = [&](std::string_view stroke) {
+    probe->setAttribute("stroke", stroke);
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap first = drawWithStroke("none");
+  const RendererBitmap stroked = drawWithStroke("blue");
+  const RendererBitmap third = drawWithStroke("none");
+
+  SVGDocument freshStrokedDocument = MakeContextStrokeScene(fontBytes, R"(stroke="blue")");
+  Renderer freshRenderer;
+  freshRenderer.draw(freshStrokedDocument);
+  editor::tests::CompareBitmapToBitmap(stroked, freshRenderer.takeSnapshot(),
+                                       "host_stroke_change_matches_fresh_host",
+                                       editor::tests::PixelmatchIdentityParams());
+  // Between the fill and the clip's left edge, only the stroke paints.
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(first, Vector2i(34, 62), Vector2i(4, 4)), SolidPatch({0, 0, 0, 0}),
+      "host_stroke_none_leaves_stroke_area_empty", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      editor::tests::CropBitmap(stroked, Vector2i(34, 62), Vector2i(4, 4)),
+      SolidPatch({0, 0, 255, 255}), "host_stroke_blue_paints_stroke_area",
+      editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(third, first, "host_stroke_none_after_blue",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A glyph 5 document whose clip path has \p outerCount rects, each clipped by a clip path of
+/// \p innerCount rects, so its clip expands to `outerCount * (innerCount + 1)` records.
+/// \p glyphAttributes can use that clip through one of \p definitions instead.
+std::string ClipFanOutGlyph(std::size_t outerCount, std::size_t innerCount,
+                            std::string_view groupAttributes = "",
+                            std::string_view definitions = "",
+                            std::string_view glyphAttributes = R"svg(clip-path="url(#outer)")svg") {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <clipPath id="single"><rect x="0" y="-2048" width="2048" height="2048"/></clipPath>
+      <clipPath id="inner">)svg";
+  for (std::size_t i = 0; i < innerCount; ++i) {
+    source += R"svg(<rect x="0" y="-1024" width="1024" height="1024"/>)svg";
+  }
+  source += R"svg(</clipPath><clipPath id="outer">)svg";
+  for (std::size_t i = 0; i < outerCount; ++i) {
+    source += R"svg(<rect y="-2048" width="2048" height="2048" clip-path="url(#inner)"/>)svg";
+  }
+  source += "</clipPath>" + std::string(definitions) + "</defs><g " + std::string(groupAttributes);
+  source += R"svg(><rect id="glyph5" x="0" y="-2048" width="2048" height="2048" )svg";
+  source += glyphAttributes;
+  return source + "/></g></svg>";
+}
+
+struct GlyphScanMeasurement {
+  RendererDriver::SecurityStats stats;  ///< Work of the scan.
+  bool unknown = false;                 ///< Whether the scan could not bound it.
+};
+
+/// Give every rendered copy of \p element a computed `display: none`.
+void HideInstances(Registry& registry, Entity element) {
+  PropertyRegistry properties;
+  properties.display.set(Display::None, css::Specificity::Override());
+  const auto hidden = std::make_shared<const components::ComputedStyle>(properties);
+  for (const Entity entity : registry.view<components::RenderingInstanceComponent>()) {
+    const auto* shadow = registry.try_get<components::ShadowEntityComponent>(entity);
+    if ((shadow != nullptr ? shadow->lightEntity : entity) == element) {
+      registry.get<components::ComputedStyleComponent>(entity).style = hidden;
+    }
+  }
+}
+
+/// Parse and prepare a glyph document as glyph resolution does.
+SVGDocument PrepareGlyphDocument(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  return document;
+}
+
+/// Scan the element \p selector names in a prepared \p document as glyph resolution does.
+GlyphScanMeasurement MeasureGlyphScan(SVGDocument& document,
+                                      std::string_view selector = "#glyph5") {
+  const std::optional<SVGElement> element = document.querySelector(selector);
+  if (!element) {
+    ADD_FAILURE() << "Glyph document has no " << selector;
+    return {};
+  }
+  const EntityHandle handle = element->entityHandle();
+  const auto* instance = handle.try_get<components::RenderingInstanceComponent>();
+  if (instance == nullptr) {
+    ADD_FAILURE() << selector << " is not rendered";
+    return {};
+  }
+  const Entity last =
+      instance->subtreeLastEntity == entt::null ? handle.entity() : instance->subtreeLastEntity;
+  GlyphScanMeasurement measured;
+  std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
+      document.registry(), handle.entity(), last, measured.unknown, &measured.stats);
+  return measured;
+}
+
+GlyphScanMeasurement MeasureGlyphScan(std::string_view source) {
+  SVGDocument document = PrepareGlyphDocument(source);
+  return MeasureGlyphScan(document);
+}
+
+auto IsEligible(bool eligible) {
+  return testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, eligible);
+}
+
+struct ClipFanOutMeasurement {
+  std::size_t flattenedCount = 0;  ///< Records the glyph's clip expands to.
+  std::size_t expandedCount = 0;   ///< Records expanded while measuring.
+  bool unknown = false;
+};
+
+ClipFanOutMeasurement MeasureClipFanOut(std::string_view source) {
+  SVGDocument document = PrepareGlyphDocument(source);
+  const GlyphScanMeasurement scan = MeasureGlyphScan(document);
+  const std::optional<SVGElement> glyph = document.querySelector("#glyph5");
+  const auto* clip =
+      glyph ? glyph->entityHandle().try_get<components::ComputedClipPathsComponent>() : nullptr;
+  if (clip == nullptr) {
+    ADD_FAILURE() << "Clip fan-out glyph has no computed clip";
+    return {};
+  }
+  return {.flattenedCount = clip->flattenedCount(),
+          .expandedCount = scan.stats.clipBoundsPathsExpanded,
+          .unknown = scan.unknown};
+}
+
+auto ClipFanOutMeasurementIs(std::size_t flattenedCount, std::size_t expandedCount, bool unknown) {
+  return testing::AllOf(
+      testing::Field("flattenedCount", &ClipFanOutMeasurement::flattenedCount, flattenedCount),
+      testing::Field("expandedCount", &ClipFanOutMeasurement::expandedCount, expandedCount),
+      testing::Field("unknown", &ClipFanOutMeasurement::unknown, unknown));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipFanOutIsIneligiblePastTheDrawLimit) {
+  static_assert(RendererDriver::kMaximumClipGeometryPaths == 32 * 32);
+  const std::string atLimit = ClipFanOutGlyph(32, 31);
+  EXPECT_THAT(MeasureClipFanOut(atLimit), ClipFanOutMeasurementIs(1024, 1024, false));
+  EXPECT_THAT(
+      ResolveGlyphSource(atLimit),
+      testing::AllOf(
+          testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsTrue()),
+          testing::Field("inkBounds", &OpenTypeSvgGlyphResolution::inkBounds,
+                         testing::Optional(Box2d::FromXYWH(0, -1024, 1024, 1024)))));
+
+  const std::string overLimit = ClipFanOutGlyph(32, 32);
+  EXPECT_THAT(MeasureClipFanOut(overLimit), ClipFanOutMeasurementIs(1056, 0, true));
+  EXPECT_THAT(
+      ResolveGlyphSource(overLimit),
+      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+
+  // The limit is on the whole glyph, as it is when drawing: one more record on an ancestor.
+  EXPECT_THAT(
+      ResolveGlyphSource(ClipFanOutGlyph(32, 31, R"svg(clip-path="url(#single)")svg")),
+      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, LargeClipFanOutIsRefusedWithoutExpansion) {
+  EXPECT_THAT(MeasureClipFanOut(ClipFanOutGlyph(64, 63)), ClipFanOutMeasurementIs(4096, 0, true));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipGeometryIsRefusedPastTheDrawLimit) {
+  std::string pathData = "M0 0";
+  for (int i = 0; i < 12000; ++i) {
+    pathData += "H1V1";
+  }
+  const auto parsedPath = parser::PathParser::Parse(pathData);
+  ASSERT_THAT(parsedPath, NoParseError());
+  // Clip geometry holds a copy, which has no spare capacity.
+  const Path path = parsedPath.result();
+  // Each shape is a rect clipped by the one long path, so it adds two records.
+  const std::string shape = R"svg(<rect width="1" height="1" clip-path="url(#long)"/>)svg";
+  constexpr std::size_t kMaximumBytes = RendererDriver::kClipGeometryCopyLimits.bytes;
+  const std::optional<std::size_t> pathBytes = path.retainedBytes();
+  ASSERT_THAT(pathBytes, testing::Optional(testing::Gt(kMaximumBytes / 500)));
+  const std::size_t fits = kMaximumBytes / *pathBytes;
+
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <clipPath id="long"><path d=")svg";
+  source += pathData + R"svg("/></clipPath><clipPath id="one">)svg" + shape;
+  source += R"svg(</clipPath><clipPath id="fits">)svg";
+  for (std::size_t i = 0; i < fits; ++i) {
+    source += shape;
+  }
+  source += R"svg(</clipPath></defs><g id="group" clip-path="url(#one)">
+      <rect id="glyph5" width="1" height="1" clip-path="url(#fits)"/></g></svg>)svg";
+  SVGDocument document = PrepareGlyphDocument(source);
+
+  const GlyphScanMeasurement glyph = MeasureGlyphScan(document);
+  EXPECT_THAT(glyph.unknown, testing::IsFalse());
+  EXPECT_THAT(glyph.stats.clipBoundsPathsExpanded, testing::Eq(2 * fits));
+
+  // The group's own shape is past the byte limit, while the records are far below theirs.
+  const GlyphScanMeasurement group = MeasureGlyphScan(document, "#group");
+  EXPECT_THAT(group.unknown, testing::IsTrue());
+  EXPECT_THAT(group.stats.clipBoundsPathsExpanded, testing::Eq(2 * fits));
+}
+
+/// A glyph 5 document with \p levels nested masks of four rects each. Each rect is masked by the
+/// next level, and those of the last level carry \p leafAttributes.
+std::string NestedMaskGlyph(int levels, std::string_view leafAttributes = "",
+                            std::string_view definitions = "") {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>)svg";
+  source += definitions;
+  for (int level = 1; level <= levels; ++level) {
+    source += "<mask id=\"mask" + std::to_string(level) + "\">";
+    const std::string attributes = level == levels
+                                       ? std::string(leafAttributes)
+                                       : "mask=\"url(#mask" + std::to_string(level + 1) + ")\"";
+    for (int i = 0; i < 4; ++i) {
+      source +=
+          R"svg(<rect y="-1024" width="1024" height="1024" fill="white" )svg" + attributes + "/>";
+    }
+    source += "</mask>";
+  }
+  return source + R"svg(</defs>
+      <rect id="glyph5" y="-1024" width="1024" height="1024" mask="url(#mask1)"/></svg>)svg";
+}
+
+auto GlyphScanIs(testing::Matcher<std::size_t> instancesReached, bool unknown) {
+  return testing::AllOf(
+      testing::Field(
+          "stats", &GlyphScanMeasurement::stats,
+          testing::Field("boundsInstancesReached",
+                         &RendererDriver::SecurityStats::boundsInstancesReached, instancesReached)),
+      testing::Field("unknown", &GlyphScanMeasurement::unknown, unknown));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, NestedMasksPastTheScanLimitAreIneligible) {
+  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(6)), GlyphScanIs(9271, false));
+
+  EXPECT_THAT(
+      MeasureGlyphScan(NestedMaskGlyph(7)),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
+  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(7)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SkippedContentCountsTowardTheScanLimit) {
+  std::string pattern =
+      R"svg(<pattern id="tile" width="1" height="1" patternUnits="userSpaceOnUse">)svg";
+  for (int i = 0; i < 64; ++i) {
+    pattern += R"svg(<rect width="1" height="1"/>)svg";
+  }
+  pattern += "</pattern>";
+  constexpr std::string_view kTiled = R"svg(style="fill: url(#tile)")svg";
+
+  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(4, kTiled, pattern)), GlyphScanIs(6651, false));
+
+  EXPECT_THAT(
+      MeasureGlyphScan(NestedMaskGlyph(5, kTiled, pattern)),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipPastTheLimitInsideMaskContentIsIneligible) {
+  const auto maskedGlyph = [](std::size_t innerCount) {
+    return ClipFanOutGlyph(32, innerCount, "",
+                           R"svg(<mask id="mask"><rect y="-2048" width="2048" height="2048"
+                               fill="white" clip-path="url(#outer)"/></mask>)svg",
+                           R"svg(mask="url(#mask)")svg");
+  };
+  EXPECT_THAT(ResolveGlyphSource(maskedGlyph(31)), IsEligible(true));
+  EXPECT_THAT(ResolveGlyphSource(maskedGlyph(32)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ObjectBoxMeasuringCountsTowardTheScanLimit) {
+  // Each nested masked group measures the one path inside them all for its object box: about 65536
+  // commands and points, which a scan can afford 15 times.
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <mask id="mask"><rect width="1" height="1" fill="white"/></mask></defs>)svg";
+  for (int i = 20; i > 0; --i) {
+    source += "<g id=\"nested" + std::to_string(i) + "\" mask=\"url(#mask)\">";
+  }
+  source += R"svg(<path d="M0 0)svg";
+  for (int i = 0; i < 16384; ++i) {
+    source += "H1V1";
+  }
+  source += R"svg("/>)svg";
+  for (int i = 0; i < 20; ++i) {
+    source += "</g>";
+  }
+  source += "</svg>";
+  SVGDocument document = PrepareGlyphDocument(source);
+
+  EXPECT_THAT(MeasureGlyphScan(document, "#nested12"), GlyphScanIs(testing::Lt(500), false));
+  EXPECT_THAT(MeasureGlyphScan(document, "#nested20"), GlyphScanIs(testing::Lt(500), true));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SkippedHiddenSubtreesCountTowardTheScanLimit) {
+  // Preparation gives hidden elements no instances, so the group is hidden after it.
+  std::string hiddenMask = R"svg(<mask id="hiddenMask"><g id="hidden">)svg";
+  for (int i = 0; i < 64; ++i) {
+    hiddenMask += R"svg(<rect width="1" height="1"/>)svg";
+  }
+  hiddenMask += "</g></mask>";
+  constexpr std::string_view kMasked = R"svg(mask="url(#hiddenMask)")svg";
+
+  const auto measureHidden = [&](int levels) {
+    SVGDocument document = PrepareGlyphDocument(NestedMaskGlyph(levels, kMasked, hiddenMask));
+    const std::optional<SVGElement> hidden = document.querySelector("#hidden");
+    if (!hidden) {
+      ADD_FAILURE() << "Glyph document has no #hidden";
+      return GlyphScanMeasurement{};
+    }
+    HideInstances(document.registry(), hidden->entityHandle().entity());
+    return MeasureGlyphScan(document);
+  };
+
+  // The last level's rects are reached 64 times, and each time skip the 64 hidden ones.
+  EXPECT_THAT(measureHidden(3), GlyphScanIs(testing::Gt(64 * 64), false));
+  EXPECT_THAT(
+      measureHidden(4),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
 }
 
 }  // namespace

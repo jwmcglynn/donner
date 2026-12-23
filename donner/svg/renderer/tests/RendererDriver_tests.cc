@@ -264,6 +264,75 @@ TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeDiagonalReversalCorners) {
   EXPECT_GE(bounds->bottomRight.y, corner);
 }
 
+TEST_F(RendererDriverTest, ScaleInvariantRangeBoundsClampsAtRangeEnd) {
+  auto document = makeDocument(R"svg(
+    <defs>
+      <clipPath id="clip">
+        <rect x="6" y="6" width="20" height="20"/>
+      </clipPath>
+      <filter id="blur">
+        <feGaussianBlur stdDeviation="2"/>
+      </filter>
+    </defs>
+    <g id="group" clip-path="url(#clip)">
+      <rect id="child1" x="4" y="4" width="12" height="12" fill="green"/>
+      <rect id="child2" x="10" y="10" width="40" height="40" fill="red" filter="url(#blur)"/>
+    </g>
+    <g id="hidden" display="none">
+      <rect id="hiddenChild" x="0" y="0" width="30" height="30" fill="blue"/>
+    </g>
+    <rect id="after" x="20" y="20" width="8" height="8" fill="green"/>
+  )svg",
+                               Vector2i(64, 64));
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+
+  const auto entityFor = [&](const char* selector) {
+    const auto element = document.querySelector(selector);
+    EXPECT_THAT(element, testing::Ne(std::nullopt)) << selector;
+    return element->entityHandle().entity();
+  };
+  const Entity group = entityFor("#group");
+  const Entity child1 = entityFor("#child1");
+  const Entity child2 = entityFor("#child2");
+  const Entity after = entityFor("#after");
+
+  // Single-container range [group, group] must not descend into child1 or child2.
+  bool unknown = true;
+  EXPECT_THAT(
+      RendererDriver::ComputeScaleInvariantRangeBounds(document.registry(), group, group, unknown),
+      testing::Eq(std::nullopt));
+  EXPECT_THAT(unknown, testing::IsFalse());
+
+  // Partial container range [group, child1] bounds child1 clipped by group without visiting child2.
+  unknown = true;
+  EXPECT_THAT(
+      RendererDriver::ComputeScaleInvariantRangeBounds(document.registry(), group, child1, unknown),
+      testing::Optional(testing::Eq(Box2d(Vector2d(6, 6), Vector2d(16, 16)))));
+  EXPECT_THAT(unknown, testing::IsFalse());
+
+  // Full container range [group, child2] includes child2's filter and reports unknown.
+  unknown = false;
+  EXPECT_THAT(
+      RendererDriver::ComputeScaleInvariantRangeBounds(document.registry(), group, child2, unknown),
+      testing::Eq(std::nullopt));
+  EXPECT_THAT(unknown, testing::IsTrue());
+
+  // Range [child1, after] spanning past child2 also sees child2's filter, whereas [after, after]
+  // bounds only the trailing sibling.
+  unknown = false;
+  EXPECT_THAT(
+      RendererDriver::ComputeScaleInvariantRangeBounds(document.registry(), child1, after, unknown),
+      testing::Eq(std::nullopt));
+  EXPECT_THAT(unknown, testing::IsTrue());
+
+  unknown = true;
+  EXPECT_THAT(
+      RendererDriver::ComputeScaleInvariantRangeBounds(document.registry(), after, after, unknown),
+      testing::Optional(testing::Eq(Box2d(Vector2d(20, 20), Vector2d(28, 28)))));
+  EXPECT_THAT(unknown, testing::IsFalse());
+}
+
 TEST_F(RendererDriverTest, CssPolygonWindingIsIndependentOfElementClipRule) {
   SVGDocument document = makeDocument(R"svg(
     <g clip-rule="evenodd" clip-path="polygon(nonzero, 8px 8px, 56px 8px, 56px 56px,

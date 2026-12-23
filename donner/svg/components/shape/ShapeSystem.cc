@@ -1232,14 +1232,15 @@ void ShapeSystem::instantiateAllComputedPaths(Registry& registry, ParseWarningSi
   }
 }
 
-std::optional<Box2d> ShapeSystem::getShapeBounds(EntityHandle handle) {
+std::optional<Box2d> ShapeSystem::getShapeBounds(EntityHandle handle,
+                                                 CircleClipGeometryBudget* budget) {
   const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
   if (!absoluteTransform.valid) {
     return std::nullopt;
   }
   const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
 
-  return getTransformedShapeBounds(handle, outerEntityFromWorld);
+  return getTransformedShapeBounds(handle, outerEntityFromWorld, /*includeStroke=*/false, budget);
 }
 
 bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& spaceFromEntity,

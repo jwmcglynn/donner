@@ -24,6 +24,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -49,11 +50,11 @@ std::uint64_t GlyphKey(FontHandle font, int glyphIndex) {
          static_cast<std::uint32_t>(glyphIndex);
 }
 
-/// A parsed glyph document and the entity whose render range is the glyph.
+/// A parsed glyph document and the entity whose render range draws the isolated glyph.
 struct LoadedGlyphDocument {
   SVGDocumentHandle document;
   std::shared_ptr<components::DocumentResourceFamilyBudget> budget;
-  /// The root when it is the glyph element itself, else the `use` element referencing it.
+  /// The document root entity; its render tree is restricted to the glyph and its ancestor chain.
   Entity glyphEntity = entt::null;
   std::uint16_t unitsPerEm = 0;
   std::uint32_t userAgentColor = 0;
@@ -254,23 +255,16 @@ void SetGlyphUserAgentColor(Registry& registry, const css::RGBA& currentColor) {
   }
 }
 
-/// Select what draws the glyph, as the OpenType SVG table defines it: the root when it carries
-/// the glyph's id, else a `use` of the element that does. Only that entity's render range is
-/// measured and drawn, so the rest of the document stays in place as referenceable content.
-std::optional<Entity> SelectGlyphEntity(Registry& registry, int glyphIndex) {
-  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
-  if (rootEntity == entt::null) {
-    return std::nullopt;
+bool IsDirectlyRenderedGlyphContainer(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<components::ElementTypeComponent>(entity);
+  if (type == nullptr || type->type() == ElementType::Unknown) {
+    return false;
   }
-  const RcString targetId = RcString::fromFormat("glyph{}", glyphIndex);
-  if (const auto* rootId = registry.try_get<components::IdComponent>(rootEntity);
-      rootId != nullptr && rootId->id() == targetId) {
-    return rootEntity;
-  }
-  const Entity targetEntity = components::FindAttachedEntityById(registry, targetId);
-  if (targetEntity == entt::null || targetEntity == rootEntity) {
-    return std::nullopt;
-  }
+  const auto* behavior = registry.try_get<components::RenderingBehaviorComponent>(entity);
+  return behavior == nullptr || behavior->behavior == components::RenderingBehavior::Default;
+}
+
+Entity AppendSynthesizedGlyphUse(Registry& registry, Entity parentEntity, int glyphIndex) {
   // Attach the synthesized `<use>` entity directly to the ECS tree without mutating XML source
   // text or charging the font document's parsed element count.
   const RcString reference = RcString::fromFormat("#glyph{}", glyphIndex);
@@ -282,12 +276,72 @@ std::optional<Entity> SelectGlyphEntity(Registry& registry, int glyphIndex) {
       true;
   auto& shadowTree = registry.emplace<components::ShadowTreeComponent>(useEntity);
   shadowTree.setMainHref(reference);
-  shadowTree.setsContextColors = true;
+  // Keep `setsContextColors` false so `context-fill` and `context-stroke` still refer to the host
+  // text element rather than inherited paint on an enclosing `<svg>` or `<g>`.
   registry.emplace<donner::components::AttributesComponent>(useEntity).setAttribute(
       registry, xml::XMLQualifiedName("href"), reference);
-  components::TreeMutation::AppendChild(EntityHandle(registry, rootEntity),
+  components::TreeMutation::AppendChild(EntityHandle(registry, parentEntity),
                                         EntityHandle(registry, useEntity));
   return useEntity;
+}
+
+/// Walk ancestors from \p targetEntity to \p rootEntity, setting \p outHighestNonRendered to the
+/// highest non-default container below \p rootEntity, or returning false if detached or too deep.
+bool FindGlyphAncestorChain(const Registry& registry, Entity rootEntity, Entity targetEntity,
+                            Entity& outHighestNonRendered) {
+  outHighestNonRendered = entt::null;
+  Entity cursor = targetEntity;
+  for (std::size_t depth = 0; depth <= OpenTypeSvgGlyphLimits::kMaximumElementDepth + 1; ++depth) {
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cursor);
+    const Entity parent = tree != nullptr ? tree->parent() : Entity(entt::null);
+    if (parent == entt::null) {
+      return false;
+    }
+    if (parent == rootEntity) {
+      return true;
+    }
+    if (!IsDirectlyRenderedGlyphContainer(registry, parent)) {
+      outHighestNonRendered = parent;
+    }
+    cursor = parent;
+  }
+  return false;
+}
+
+bool IsSymbolElement(const Registry& registry, Entity entity) {
+  const auto* targetType = registry.try_get<components::ElementTypeComponent>(entity);
+  return targetType != nullptr && targetType->type() == ElementType::Symbol;
+}
+
+/// Select the isolated target entity that draws the glyph within the document root's ancestor
+/// chain: the glyph element itself when every strict ancestor is a directly rendered container, or
+/// a synthesized `<use>` attached under the lowest directly rendered ancestor when the glyph lives
+/// inside `<defs>` or is a `<symbol>`.
+std::optional<Entity> SelectGlyphIsolatedTarget(Registry& registry, int glyphIndex) {
+  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (rootEntity == entt::null) {
+    return std::nullopt;
+  }
+  const RcString targetId = RcString::fromFormat("glyph{}", glyphIndex);
+  const auto* rootId = registry.try_get<components::IdComponent>(rootEntity);
+  if (rootId != nullptr && rootId->id() == targetId) {
+    return rootEntity;
+  }
+  const Entity targetEntity = components::FindAttachedEntityById(registry, targetId);
+  Entity highestNonRenderedAncestor = entt::null;
+  if (targetEntity == entt::null ||
+      !FindGlyphAncestorChain(registry, rootEntity, targetEntity, highestNonRenderedAncestor)) {
+    return std::nullopt;
+  }
+  const Entity useAnchor =
+      highestNonRenderedAncestor != entt::null
+          ? highestNonRenderedAncestor
+          : (IsSymbolElement(registry, targetEntity) ? targetEntity : Entity(entt::null));
+  if (useAnchor != entt::null) {
+    const Entity useParent = registry.get<donner::components::TreeComponent>(useAnchor).parent();
+    return AppendSynthesizedGlyphUse(registry, useParent, glyphIndex);
+  }
+  return targetEntity;
 }
 
 /// True when any bound refused part of the glyph document: its resource budget, its parsed
@@ -335,16 +389,23 @@ std::optional<LoadedGlyphDocument> ParseGlyphDocument(const OpenTypeSvgGlyphDocu
   if (GlyphDocumentRefused(document, *loaded.budget) || HasUnsupportedGlyphElement(registry)) {
     return std::nullopt;
   }
-  const std::optional<Entity> glyphEntity = SelectGlyphEntity(registry, decoded.glyphIndex);
-  if (!glyphEntity) {
+  const std::optional<Entity> isolatedTarget =
+      SelectGlyphIsolatedTarget(registry, decoded.glyphIndex);
+  if (!isolatedTarget) {
     return std::nullopt;
   }
-  loaded.glyphEntity = *glyphEntity;
+  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  loaded.glyphEntity = rootEntity;
+  if (*isolatedTarget != rootEntity) {
+    if (!registry.ctx().contains<components::RenderingContext>()) {
+      registry.ctx().emplace<components::RenderingContext>(registry);
+    }
+    registry.ctx().get<components::RenderingContext>().setIsolatedTarget(*isolatedTarget);
+  }
   const css::RGBA black = css::RGBA::RGB(0, 0, 0);
   registry.ctx().insert_or_assign<components::UserAgentRootColorContext>(
       components::UserAgentRootColorContext{.color = black});
   loaded.userAgentColor = PackedColor(black);
-  const Entity rootEntity = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
   std::ignore =
       registry.get_or_emplace<components::StyleComponent>(rootEntity)
           .trySetPresentationAttribute(EntityHandle(registry, rootEntity), "overflow", "visible");

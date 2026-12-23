@@ -262,6 +262,25 @@ public:
    */
   void clearInitialContextPaint();
 
+  /**
+   * Restrict main-tree render instantiation to \p target, its descendants, and the ancestor chain
+   * from the document root down to \p target.
+   *
+   * Computed styles, layout, and paint or shadow definitions still resolve across the full
+   * document so CSS selectors, inherited properties, object bounding boxes, and same-document
+   * references behave identically to the full document while sibling branches outside \p target
+   * and its ancestors emit no main-tree rendering instances.
+   *
+   * @param target Attached element entity to isolate, or `entt::null` to render the whole tree.
+   */
+  void setIsolatedTarget(Entity target);
+
+  /**
+   * Clear any previously configured isolated target entity so subsequent render-tree rebuilds
+   * instantiate the complete document.
+   */
+  void clearIsolatedTarget();
+
 private:
   /**
    * Test whether a single entity is hit by the given point, applying pointer-events rules.
@@ -345,6 +364,8 @@ private:
   std::optional<ResolvedPaintServer> initialContextFill_;
   /// Initial context-stroke value for sub-document rendering.
   std::optional<ResolvedPaintServer> initialContextStroke_;
+  /// Optional target entity restricting main-tree instantiation to its ancestor chain and subtree.
+  Entity isolatedTarget_ = entt::null;
 };
 
 }  // namespace donner::svg::components
