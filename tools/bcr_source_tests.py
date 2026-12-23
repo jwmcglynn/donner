@@ -1,5 +1,6 @@
 """Tests for source archives, provenance, and registry consumer isolation."""
 
+import ast
 import io
 import json
 import os
@@ -20,6 +21,50 @@ class RootModuleTest(unittest.TestCase):
     def test_first_bcr_version_omits_the_explicit_default_compatibility_level(self):
         module = Path(runfiles.Create().Rlocation("donner/MODULE.bazel"))
         self.assertNotIn("compatibility_level", source.module_values(module.read_text()))
+
+
+def excluded_paths(attributes):
+    """Returns the root-relative paths that `attributes` marks `export-ignore`."""
+    rules = [line.split() for line in attributes.splitlines() if line.startswith("/")]
+    return [path[1:] for path, *values in rules if "export-ignore" in values]
+
+
+def required_glob_patterns(build):
+    """Returns the include patterns of every glob in `build` that does not allow an empty match."""
+    patterns = []
+    for call in ast.walk(ast.parse(build)):
+        if isinstance(call, ast.Call) and getattr(call.func, "id", None) == "glob":
+            arguments = {keyword.arg: ast.literal_eval(keyword.value) for keyword in call.keywords}
+            if not arguments.get("allow_empty"):
+                patterns += ast.literal_eval(call.args[0]) if call.args else arguments["include"]
+    return patterns
+
+
+def globs_requiring_excluded_files(build, attributes):
+    """Returns required glob patterns in `build` that can only match `export-ignore` paths."""
+    excluded = excluded_paths(attributes)
+    return [pattern for pattern in required_glob_patterns(build)
+            if any(pattern == path or pattern.startswith(path + "/") for path in excluded)]
+
+
+class RootPackageTest(unittest.TestCase):
+    """Bazel evaluates every glob in the root package to load `//:donner`, even from an archive."""
+
+    def test_root_package_loads_without_the_files_archives_exclude(self):
+        build, attributes = (Path(runfiles.Create().Rlocation(f"donner/{name}")).read_text()
+                             for name in ("BUILD.bazel", ".gitattributes"))
+        self.assertEqual(globs_requiring_excluded_files(build, attributes), [])
+
+    def test_reports_each_required_glob_of_excluded_files(self):
+        attributes = "/.github export-ignore\n/docs/a.zip export-ignore\n/tools/x.patch -text\n"
+        build = """
+filegroup(name = "a", srcs = glob([".github/*.yml", "docs/*.md"]) + glob(include = ["docs/a.zip"]))
+filegroup(name = "b", srcs = glob([".github/*.yaml"], allow_empty = True))
+filegroup(name = "c", srcs = glob([".github/*.json"], allow_empty = False))
+filegroup(name = "d", srcs = glob(["tools/x.patch", ".githubx/*"]))
+"""
+        self.assertCountEqual(globs_requiring_excluded_files(build, attributes),
+                              [".github/*.yml", "docs/a.zip", ".github/*.json"])
 
 
 class ArchiveSafetyTest(unittest.TestCase):
