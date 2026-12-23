@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iterator>
 #include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -89,17 +90,44 @@ std::vector<uint8_t> FixtureWithTable(const char* tag, const std::vector<uint8_t
 constexpr uint32_t kWeightTag = 0x77676874u;
 constexpr std::size_t kListedPoints = 20000;
 
-/// `gvar` in which each given glyph has \p tupleCount tuples. All are active above the default
-/// weight, and each applies a shared list of \ref kListedPoints zero deltas.
-std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCount) {
-  constexpr std::size_t kAxisCount = 13;
-  constexpr std::size_t kWeightAxis = 1;
+constexpr std::size_t kAxisCount = 13;
+constexpr std::size_t kWeightAxis = 1;
+
+/// Normalized 2.14 weights between which a tuple is active.
+struct WeightRegion {
+  uint16_t start = 0;
+  uint16_t peak = 0;
+  uint16_t end = 0;
+};
+
+struct TupleOptions {
+  /// Active region, or every weight above the default when unset.
+  std::optional<WeightRegion> region;
+  /// Whether each tuple moves the glyph by one unit instead of applying zero deltas.
+  bool moveGlyph = false;
+};
+
+/// `gvar` in which each given glyph has \p tupleCount tuples. Each applies a shared list of
+/// \ref kListedPoints deltas while it is active.
+std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCount,
+                                    const TupleOptions& options = {}) {
+  const std::size_t headerSize = options.region ? 4 + kAxisCount * 6 : 4;
   std::vector<uint8_t> data;
   AppendBE16(&data, static_cast<uint32_t>(0x8000 | tupleCount));  // Tuples share point numbers.
-  AppendBE16(&data, static_cast<uint32_t>(4 + tupleCount * 4));   // Serialized data offset.
+  AppendBE16(&data, static_cast<uint32_t>(4 + tupleCount * headerSize));  // Data offset.
   for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
     AppendBE16(&data, 0);  // Data size, so every tuple reads the same deltas.
-    AppendBE16(&data, 0);  // Shared tuple 0.
+    if (!options.region) {
+      AppendBE16(&data, 0);  // Shared tuple 0.
+      continue;
+    }
+    AppendBE16(&data, 0xc000);  // Embedded peak and intermediate region.
+    for (const uint16_t value :
+         {options.region->peak, options.region->start, options.region->end}) {
+      for (std::size_t axis = 0; axis < kAxisCount; ++axis) {
+        AppendBE16(&data, axis == kWeightAxis ? value : 0);
+      }
+    }
   }
   AppendBE16(&data, 0x8000 | kListedPoints);
   for (std::size_t remaining = kListedPoints; remaining != 0;) {
@@ -110,7 +138,12 @@ std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCo
   }
   for (std::size_t remaining = kListedPoints * 2; remaining != 0;) {
     const std::size_t run = std::min<std::size_t>(remaining, 64);
-    data.push_back(static_cast<uint8_t>(0x80 | (run - 1)));  // Zero deltas.
+    if (options.moveGlyph) {
+      data.push_back(static_cast<uint8_t>(run - 1));
+      data.insert(data.end(), run, 1);
+    } else {
+      data.push_back(static_cast<uint8_t>(0x80 | (run - 1)));  // Zero deltas.
+    }
     remaining -= run;
   }
   data.resize((data.size() + 3) & ~std::size_t{3}, 0);
@@ -145,6 +178,20 @@ std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCo
     gvar.insert(gvar.end(), data.begin(), data.end());
   }
   return gvar;
+}
+
+/// Gives the weight axis a range that is narrow for its values: 29999 to 30000 to 30000.01.
+void NarrowWeightAxis(std::vector<uint8_t>* font) {
+  for (std::size_t record = 12; record < 12 + ReadBE(*font, 4, 2) * 16; record += 16) {
+    if (std::memcmp(font->data() + record, "fvar", 4) == 0) {
+      std::vector<uint8_t> range;
+      AppendBE32(&range, 29999u << 16);
+      AppendBE32(&range, 30000u << 16);
+      AppendBE32(&range, (30000u << 16) + 655);
+      const std::size_t axis = ReadBE(*font, record + 8, 4) + 16 + kWeightAxis * 20;
+      std::copy(range.begin(), range.end(), font->begin() + axis + 4);
+    }
+  }
 }
 
 FontVariationSettings OneVariation(uint32_t tag, double value) {
@@ -280,7 +327,8 @@ TEST(TextBackendFullVariationTest, DeclaredWeightRangeLimitsOnlyAutomaticWeight)
 class UntrustedVariationWork : public testing::Test {
 protected:
   /// Loads the fixture with \p tupleCount tuples on `a` and `b`.
-  FontHandle load(std::size_t tupleCount) {
+  FontHandle load(std::size_t tupleCount, const TupleOptions& options = {},
+                  bool narrowWeightAxis = false) {
     const FontHandle plain =
         manager_.loadFontData(LoadVariableFontFixture(), FontDataTrust::Trusted);
     const auto run = backend_.shapeRun(plain, 40.0f, "ab", 0, 2, false, FontVariant::Normal, false);
@@ -289,9 +337,12 @@ protected:
       return {};
     }
     glyph_ = run.glyphs[0].glyphIndex;
-    const FontHandle font = manager_.loadFontData(
-        FixtureWithTable("gvar", GvarWithTuples({glyph_, run.glyphs[1].glyphIndex}, tupleCount)),
-        FontDataTrust::Untrusted);
+    std::vector<uint8_t> data = FixtureWithTable(
+        "gvar", GvarWithTuples({glyph_, run.glyphs[1].glyphIndex}, tupleCount, options));
+    if (narrowWeightAxis) {
+      NarrowWeightAxis(&data);
+    }
+    const FontHandle font = manager_.loadFontData(data, FontDataTrust::Untrusted);
     EXPECT_THAT(static_cast<bool>(font), testing::IsTrue());
     return font;
   }
@@ -335,6 +386,47 @@ TEST_F(UntrustedVariationWork, GlyphOverTheLimitIsNeverLoaded) {
   EXPECT_THAT(shape(font, "a", regular_, nullptr).glyphs, testing::SizeIs(1));
   EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(2u));
 }
+
+/// Every tuple of `a` is over the limit at \p weight. HarfBuzz rounds that weight to a value at
+/// which the tuples are inactive, so a load at HarfBuzz's coordinates would differ from what was
+/// measured.
+struct RoundedWeight {
+  double weight;
+  WeightRegion region;
+  bool narrowAxis;
+};
+
+class UntrustedVariationRounding : public UntrustedVariationWork,
+                                   public testing::WithParamInterface<RoundedWeight> {};
+
+TEST_P(UntrustedVariationRounding, GlyphIsMeasuredAtTheInstanceThatIsLoaded) {
+  const FontHandle font = load(/*tupleCount=*/300, {.region = GetParam().region, .moveGlyph = true},
+                               GetParam().narrowAxis);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const FontVariationSettings settings = OneVariation(kWeightTag, GetParam().weight);
+  EXPECT_THAT(shape(font, "a", settings, nullptr).glyphs, testing::IsEmpty());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(0u));
+
+  // `e` has no tuples. Its load is HarfBuzz's first callback, so `a` is measured after it.
+  EXPECT_THAT(shape(font, "ea", settings, nullptr).glyphs, testing::IsEmpty());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(1u));
+
+  const float scale = backend_.scaleForEmToPixels(font, 40.0f);
+  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, glyph_, settings),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(backend_.glyphOutlineWithVariations(font, glyph_, scale, true, settings).empty(),
+              testing::IsTrue());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(1u));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Coordinates, UntrustedVariationRounding,
+    testing::Values(
+        // FreeType normalizes this weight to 1/65536, which HarfBuzz rounds to the default.
+        RoundedWeight{.weight = 400.0092, .region = {0, 1, 2}, .narrowAxis = false},
+        // FreeType normalizes this weight to 0.30. As a float it is 30000.0039, or 0.39.
+        RoundedWeight{
+            .weight = 30000.003, .region = {0x1200, 0x1340, 0x1480}, .narrowAxis = true}));
 
 TEST_F(UntrustedVariationWork, LayoutLoadsEachGlyphOnceAndSharesItsAllowance) {
   const FontHandle font = load(/*tupleCount=*/32);
