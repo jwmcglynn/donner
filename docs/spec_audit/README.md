@@ -4,7 +4,8 @@ These ledgers are the evidence for
 [0071: W3C Specification Audit and Gap Closure](../design_docs/0071-w3c_spec_audit.md). They record,
 row by row, how Donner compares with the SVG 2 Candidate Recommendation Snapshot of 06 October 2026
 and with the latest published version of each specification it depends on. Everything is the result
-of reading source at revision `b39a524a2`; nothing was built or executed.
+of reading source; nothing was built or executed. Rows whose Notes start with `[r2]` cite lines at
+revision `f75686728`; the others cite `b39a524a2`.
 
 ## Implementation ledgers
 
@@ -63,6 +64,9 @@ Impact, Size, Notes.
 Impact is `high`, `medium` or `low`. Size is for the row taken alone: S up to 2 engineer-days, M 3
 to 7, L 8 to 20, XL above 20. One fix often closes many rows, so sizes do not add up; the design
 document estimates grouped work items instead.
+
+A key may appear in more than one ledger. Each ledger classes it against the specification that
+ledger reads, so the classes can differ.
 
 When a fix lands, update the affected rows, the matching `matrix.tsv` lines, and the test named in
 the row, in the same change.
