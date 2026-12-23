@@ -102,13 +102,14 @@ class HostedEvidenceTest(unittest.TestCase):
             stage([json.dumps(event)], self.root, self.destination, complete=False)
 
     def test_budget_report_captures_renderer_editor_and_asyncify_lines(self):
-        for suffix in ("", "_report"):
-            with self.subTest(suffix=suffix):
-                name = "hosted_wasm_geode_package_size_tests" + suffix
-                label = "//donner/editor/wasm:" + name
+        targets = ("donner/editor/wasm:hosted_wasm_geode_package_size_tests",
+                   "donner/svg/renderer/wasm:hosted_wasm_size_tests")
+        for target in (name + suffix for name in targets for suffix in ("", "_report")):
+            with self.subTest(target=target):
+                label = "//" + target
                 self.assertIn(label, BUDGETS)
                 event = self.event(label)
-                log = self.root / "config/testlogs/donner/editor/wasm" / name / "test.log"
+                log = self.root / "config/testlogs" / target.replace(":", "/") / "test.log"
                 log.write_text(
                     "unrelated log line\n"
                     "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100\n"
@@ -127,6 +128,18 @@ class HostedEvidenceTest(unittest.TestCase):
                         "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100",
                     ],
                 )
+
+    def test_missing_size_log_keeps_browser_evidence_of_a_failed_run(self):
+        size = self.event("//donner/editor/wasm:hosted_wasm_geode_package_size_tests", "FAILED")
+        size["testResult"]["testActionOutput"] = []
+        stream = [json.dumps(size), json.dumps(self.event(sorted(HOSTED)[0], "FAILED"))]
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            stage(stream, self.root, self.destination, complete=False)
+        self.assertIn("no size report: KeyError('test.log')", captured.getvalue())
+        self.assertEqual(len(list(self.destination.glob("*/test.log"))), 1)
+        with self.assertRaisesRegex(KeyError, "test.log"):
+            stage(stream, self.root, self.destination)
 
     def _layout_event(self, label, rel_log, rel_archive=None, *, status="PASSED",
                       run=1, shard=1, attempt=1, cases=3):
