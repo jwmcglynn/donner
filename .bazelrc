@@ -557,8 +557,14 @@ build:ubsan --strip=never
 test:hosted-asan-cache --experimental_circuit_breaker_strategy=failure
 test:hosted-asan-cache --experimental_remote_failure_window_interval=5m
 
+# --jobs is above the CPU count on purpose. A test that waits for the one local_gpu unit keeps its
+# job slot, so with the default (one slot per CPU) a few waiting GPU tests hold every slot and no
+# CPU-only test can start beside the running one. CPU, memory and local_gpu still bound what runs at
+# once on this machine. Remote actions do not wait for local resources: to reproduce a lane with a
+# remote executor, pass your own --jobs after the config.
 test:asan-lane --config=asan
 test:asan-lane --test_output=errors
+test:asan-lane --jobs=64
 test:asan-lane --build_tests_only
 test:asan-lane --test_tag_filters=-fuzz_target,-ci-remote-gpu
 test:asan-lane --build_tag_filters=-fuzz_target,-ci-remote-gpu
@@ -567,12 +573,14 @@ test:asan-lane --build_tag_filters=-fuzz_target,-ci-remote-gpu
 # //tools/ci:asan_no_leak_tests keep ASan's memory-safety checks without its leak check.
 test:asan-lane-no-leaks --config=asan
 test:asan-lane-no-leaks --test_output=errors
+test:asan-lane-no-leaks --jobs=64
 test:asan-lane-no-leaks --test_env=ASAN_OPTIONS=detect_leaks=0
 test:asan-lane-no-leaks --build_tests_only
 test:asan-lane-no-leaks --test_tag_filters=-fuzz_target,-ci-remote-gpu
 test:asan-lane-no-leaks --build_tag_filters=-fuzz_target,-ci-remote-gpu
 test:ubsan-lane --config=ubsan
 test:ubsan-lane --test_output=errors
+test:ubsan-lane --jobs=64
 test:ubsan-lane --build_tests_only
 test:ubsan-lane --test_tag_filters=-fuzz_target,-ci-remote-gpu
 test:ubsan-lane --build_tag_filters=-fuzz_target,-ci-remote-gpu

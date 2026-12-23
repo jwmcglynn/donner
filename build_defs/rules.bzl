@@ -2,6 +2,7 @@
 Helper rules, such as for building fuzzers.
 """
 
+load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("@rules_cc//cc/common:cc_common.bzl", "cc_common")
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@bazel_features//:features.bzl", "bazel_features")
@@ -195,6 +196,28 @@ DonnerTransitionedBinaryInfo = provider(
     fields = {"binary": "The linked executable File, with the requested build transition."},
 )
 
+# Launcher lines that find private_driver_cache.sh. Without it the test runs directly.
+_FIND_DRIVER_CACHE = """driver_cache="$runfiles_dir/_donner_private_driver_cache.sh"
+if [[ ! -e "$driver_cache" ]]; then
+  driver_cache=""
+  if [[ -n "$manifest" && -f "$manifest" ]]; then
+    driver_cache="$(sed -n 's/^_donner_private_driver_cache[.]sh //p' "$manifest" || true)"
+  fi
+fi
+"""
+_THROUGH_DRIVER_CACHE = '${driver_cache:+"$driver_cache"} '
+
+def _needs_private_driver_cache(ctx):
+    """Whether a test runs on the Mesa driver: a GPU-opening or Geode test, on Linux."""
+    if not hasattr(ctx.file, "_private_driver_cache"):
+        return False
+    if not ctx.target_platform_has_constraint(ctx.attr._linux[platform_common.ConstraintValueInfo]):
+        return False
+    backend = ctx.attr.renderer_backend
+    if backend == "inherit":
+        backend = ctx.attr._active_renderer_backend[BuildSettingInfo].value
+    return backend == "geode" or getattr(ctx.attr, "opens_gpu_device", False)
+
 def _donner_transitioned_executable_impl(ctx):
     dep_target = ctx.attr.dep
     if type(dep_target) == "list":
@@ -225,6 +248,12 @@ def _donner_transitioned_executable_impl(ctx):
     forwarded_runfiles = ctx.runfiles(
         root_symlinks = root_symlinks,
     ).merge(dep_default_info.default_runfiles).merge(dep_default_info.data_runfiles)
+
+    private_driver_cache = _needs_private_driver_cache(ctx)
+    if private_driver_cache:
+        forwarded_runfiles = forwarded_runfiles.merge(ctx.runfiles(
+            root_symlinks = {"_donner_private_driver_cache.sh": ctx.file._private_driver_cache},
+        ))
 
     if getattr(ctx.attr, "required_outputs", []):
         forwarded_runfiles = forwarded_runfiles.merge(ctx.runfiles(transitive_files = depset(
@@ -336,10 +365,12 @@ fi
 if [[ -n "$manifest" ]]; then
   export RUNFILES_MANIFEST_FILE="$manifest"
 fi
-exec "$impl" {fixed_args} "$@"
+{find_driver_cache}exec {through_driver_cache}"$impl" {fixed_args} "$@"
 """.format(
         logical_impl = launcher_target,
         logical_symbolizer = symbolizer_runfile,
+        find_driver_cache = _FIND_DRIVER_CACHE if private_driver_cache else "",
+        through_driver_cache = _THROUGH_DRIVER_CACHE if private_driver_cache else "",
         fixed_args = _transitioned_fixed_args(ctx),
     )
     ctx.actions.write(executable, launcher, is_executable = True)
@@ -415,6 +446,15 @@ _GEODE_REQUIRES_THREADING_COMPAT = select({
     "//conditions:default": [],
 })
 
+_PRIVATE_DRIVER_CACHE_ATTRS = {
+    "_active_renderer_backend": attr.label(default = "//donner/svg/renderer:renderer_backend"),
+    "_linux": attr.label(default = "@platforms//os:linux"),
+    "_private_driver_cache": attr.label(
+        default = "//build_defs:private_driver_cache.sh",
+        allow_single_file = True,
+    ),
+}
+
 _donner_transitioned_cc_test = rule(
     implementation = _donner_transitioned_executable_impl,
     test = True,
@@ -428,7 +468,7 @@ _donner_transitioned_cc_test = rule(
             mandatory = True,
             values = ["tiny_skia", "geode"],
         ),
-    } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
+    } | _PRIVATE_DRIVER_CACHE_ATTRS | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
 def donner_transitioned_cc_test(name, dep, renderer_backend, **kwargs):
@@ -504,7 +544,8 @@ _donner_multi_transitioned_test = rule(
             default = "false",
             values = ["true", "false"],
         ),
-    } | _TRANSITIONED_TEST_COVERAGE_ATTRS,
+        "opens_gpu_device": attr.bool(default = False),
+    } | _PRIVATE_DRIVER_CACHE_ATTRS | _TRANSITIONED_TEST_COVERAGE_ATTRS,
 )
 
 def _sanitizer_transition_impl(settings, attr):
@@ -762,6 +803,7 @@ def donner_multi_transitioned_test(
         name = name,
         dep = dep,
         renderer_backend = renderer_backend,
+        opens_gpu_device = opens_gpu_device,
         **kwargs
     )
 
@@ -777,6 +819,7 @@ def donner_multi_transitioned_test(
             name = name + "_ci_remote",
             dep = dep,
             renderer_backend = renderer_backend,
+            opens_gpu_device = opens_gpu_device,
             **remote_kwargs
         )
 
