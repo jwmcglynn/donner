@@ -2742,6 +2742,7 @@ RenderingContext::ComputedComponentsResult RenderingContext::rebuildComputedComp
     }
   }
   registry_.clear<ComputedShadowTreeComponent>();
+  ShadowTreeSystem::destroyOrphanedInstances(registry_);
   registry_.clear<RenderingInstanceComponent>();
   ClearComputedClipPaths(registry_);
   registry_.clear<FontPaintDependenciesComponent>();

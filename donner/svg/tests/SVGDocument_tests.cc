@@ -911,6 +911,105 @@ TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
       TransformEq(Transform2d::Translate(1, 2)));
 }
 
+/// Number of instances whose light element was destroyed.
+int CountStaleInstances(SVGDocument& document) {
+  Registry& registry = document.unsafeRegistry();
+  int count = 0;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    count += registry.valid(shadow.lightEntity) ? 0 : 1;
+  }
+  return count;
+}
+
+// Nothing is queried between the removals and the next frame.
+TEST(SVGDocument, DrawAfterRemovingShapeAndItsPaintContent) {
+  for (const std::string_view removed : {"pattern", "mask", "marker"}) {
+    SCOPED_TRACE(removed);
+    SVGDocument document = ParseSVG(
+        R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)x"
+        "<style>rect:empty { stroke-width: 2 }</style>"
+        R"x(<pattern id="p" width="4" height="4"><rect width="2" height="2"/></pattern>)x"
+        R"x(<mask id="m"><rect width="9" height="9"/></mask>)x"
+        R"x(<marker id="k"><rect width="2" height="2"/></marker>)x"
+        R"x(<path d="M0 0H5V6" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x");
+    Renderer renderer;
+    renderer.draw(document);
+    document.querySelector("path")->remove();
+    document.querySelector(removed)->remove();
+    EXPECT_GT(CountStaleInstances(document), 0);
+    renderer.draw(document);
+    EXPECT_EQ(CountStaleInstances(document), 0);
+  }
+}
+
+// The other shape keeps its own instances, and the frame is the same as for a new document.
+TEST(SVGDocument, DrawAfterRemovingOneOfTwoShapesWithTheSamePaintContent) {
+  const std::string removed =
+      R"x(<path d="M12 0H17V6Z" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/>)x";
+  const auto source = [](std::string_view shape) {
+    return R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)x"
+           R"x(<pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">)x"
+           R"x(<rect width="2" height="2" fill="red"/></pattern>)x"
+           R"x(<mask id="m"><rect width="20" height="5" fill="white"/></mask>)x"
+           R"x(<marker id="k"><rect width="2" height="2" fill="blue"/></marker>)x" +
+           std::string(shape) +
+           R"x(<path d="M2 1H9V8Z" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x";
+  };
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot().pixels;
+  };
+  const auto countInstances = [](SVGDocument& document) {
+    return document.unsafeRegistry().view<components::ShadowEntityComponent>().size();
+  };
+
+  SVGDocument document = ParseSVG(source(removed));
+  const auto before = draw(document);
+  document.querySelector("path")->remove();
+  const auto after = draw(document);
+
+  SVGDocument fresh = ParseSVG(source(""));
+  const auto expected = draw(fresh);
+  ASSERT_THAT(expected, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(before, testing::Ne(expected));
+  EXPECT_THAT(after, testing::Pointwise(Eq(), expected));
+  EXPECT_EQ(countInstances(document), countInstances(fresh));
+}
+
+// The users of the mask are inside it, so one edit removes the mask and its users.
+TEST(SVGDocument, DrawAfterSourceEditRemovesMaskWithItsUsers) {
+  const std::string mask =
+      R"x(<mask id="e1" class="a"><marker id="e2" markerWidth="4" markerHeight="4">)x"
+      R"x(<a id="e3" mask="url(#e1)"></a><defs id="e4"></defs></marker>)x"
+      R"x(<rect id="e5" width="8" height="6" mask="url(#e1)"></rect></mask>)x";
+  const std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><style></style>)" + mask +
+      "</svg>";
+  for (const std::string_view replacement : {"", R"(<rect width="3" height="3"/>)"}) {
+    for (const bool queryFirst : {false, true}) {
+      SCOPED_TRACE(testing::Message() << replacement << " query " << queryFirst);
+      SVGDocument document = ParseSVG(source);
+      document.setCanvasSize(20, 20);
+      Renderer renderer;
+      renderer.draw(document);
+      renderer.draw(document);
+      const std::size_t start = source.find(mask);
+      const auto edit = document.applySourceEdit(xml::XMLEditIntent{
+          .range = {FileOffset::Offset(start), FileOffset::Offset(start + mask.size())},
+          .replacement = replacement,
+          .sourceVersion = document.sourceVersion()});
+      ASSERT_TRUE(edit.applied);
+      EXPECT_GT(CountStaleInstances(document), 0);
+      if (queryFirst) {
+        std::ignore = document.svgElement().getComputedStyle();
+      }
+      renderer.draw(document);
+      EXPECT_EQ(CountStaleInstances(document), 0);
+    }
+  }
+}
+
 /// Whole-document invalidation observed after a typed text edit on a built render tree.
 struct TextEditInvalidation {
   bool fullRebuild = false;
