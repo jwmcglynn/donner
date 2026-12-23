@@ -3,11 +3,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <vector>
+
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"  // For a negative cast test.
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererUtils.h"
@@ -681,6 +685,72 @@ TEST(SVGSVGElementTests, NestedIgnoredCssSizingKeepsXmlVariableAttributes) {
   element.removeAttribute("height");
   EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
   EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
+}
+
+/// Adding an inline style after layout overrides only the XML `var()` attributes that CSS may set,
+/// and removing it reveals them again.
+TEST(SVGSVGElementTests, NestedInlineStyleEditHidesAndRevealsXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="--x: 3; --w: 20; --h: 10">
+      <svg id="target" x="var(--x)" width="var(--w)" height="var(--h)"><rect/></svg>
+    </svg>)svg");
+  auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  const auto layoutBounds = [&] {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    return element.entityHandle().get<components::ComputedSizedElementComponent>().bounds;
+  };
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(3, 0), Vector2d(23, 10)));
+
+  element.setAttribute("style", "x: 7px; width: 60px !important; height: auto");
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(7, 0), Vector2d(27, 10)));
+
+  element.removeAttribute("style");
+  EXPECT_THAT(layoutBounds(), BoxEq(Vector2d(3, 0), Vector2d(23, 10)));
+}
+
+/// A nested `svg` inside a referenced `g` resolves its XML `var()` attributes in each tree with the
+/// custom properties inherited there.
+TEST(SVGSVGElementTests, NestedXmlVariableAttributesResolvePerUseInstance) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#target { width: 60px !important; }</style>
+      <g style="--w: 20">
+        <g id="group"><svg id="target" width="var(--w)" height="10"><rect/></svg></g>
+      </g>
+      <use href="#group" style="--w: 40"/>
+    </svg>)svg");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  EXPECT_THAT(target.get<components::ComputedSizedElementComponent>().bounds,
+              BoxEq(Vector2d(0, 0), Vector2d(20, 10)));
+
+  std::vector<Box2d> instanceBounds;
+  for (const auto [entity, shadow, sized] :
+       document.registry()
+           .view<components::ShadowEntityComponent, components::ComputedSizedElementComponent>()
+           .each()) {
+    if (shadow.lightEntity == target.entity()) {
+      instanceBounds.push_back(sized.bounds);
+    }
+  }
+  EXPECT_THAT(instanceBounds, testing::ElementsAre(BoxEq(Vector2d(0, 0), Vector2d(40, 10))));
+}
+
+/// A cyclic custom property makes an XML `var()` attribute invalid, so it takes its fallback or its
+/// initial value instead of the CSS size that does not apply.
+TEST(SVGSVGElementTests, NestedCyclicXmlVariableAttributeUsesFallbackOrInitial) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <svg id="target" width="var(--a)" height="var(--a, 30)"
+           style="--a: var(--b); --b: var(--a); width: 60px; height: 50px" />
+    </svg>)svg");
+  const auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg
