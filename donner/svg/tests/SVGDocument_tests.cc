@@ -5,6 +5,7 @@
 
 #include <array>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -20,6 +21,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAnimationQuery.h"
@@ -942,7 +944,7 @@ TEST(SVGDocument, DrawAfterRemovingShapeAndItsPaintContent) {
   }
 }
 
-// The other shape keeps its own instances, and the frame is the same as for a new document.
+// The other shape still has its own instances, and the frame is the same as for a new document.
 TEST(SVGDocument, DrawAfterRemovingOneOfTwoShapesWithTheSamePaintContent) {
   const std::string removed =
       R"x(<path d="M12 0H17V6Z" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/>)x";
@@ -958,22 +960,28 @@ TEST(SVGDocument, DrawAfterRemovingOneOfTwoShapesWithTheSamePaintContent) {
   const auto draw = [](SVGDocument& document) {
     Renderer renderer;
     renderer.draw(document);
-    return renderer.takeSnapshot().pixels;
+    return renderer.takeSnapshot();
   };
   const auto countInstances = [](SVGDocument& document) {
     return document.unsafeRegistry().view<components::ShadowEntityComponent>().size();
   };
 
   SVGDocument document = ParseSVG(source(removed));
-  const auto before = draw(document);
+  const RendererBitmap before = draw(document);
   document.querySelector("path")->remove();
-  const auto after = draw(document);
+  const RendererBitmap after = draw(document);
 
   SVGDocument fresh = ParseSVG(source(""));
-  const auto expected = draw(fresh);
-  ASSERT_THAT(expected, testing::Not(testing::IsEmpty()));
-  EXPECT_THAT(before, testing::Ne(expected));
-  EXPECT_THAT(after, testing::Pointwise(Eq(), expected));
+  const RendererBitmap expected = draw(fresh);
+  // The removed shape was visible, so the comparison after it can fail.
+  auto anyDifference = editor::tests::PixelmatchIdentityParams();
+  anyDifference.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int removedShapePixels = 0;
+  editor::tests::CompareBitmapToBitmap(before, expected, "shared_paint_content_before_removal",
+                                       anyDifference, &removedShapePixels);
+  EXPECT_GT(removedShapePixels, 0);
+  editor::tests::CompareBitmapToBitmap(after, expected, "shared_paint_content_after_removal",
+                                       editor::tests::PixelmatchIdentityParams());
   EXPECT_EQ(countInstances(document), countInstances(fresh));
 }
 
