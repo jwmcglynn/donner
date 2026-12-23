@@ -168,16 +168,39 @@ private:
 
   void finishSubpath(bool closed) {
     if (closed && segments_.empty() && hasMoveTo_) {
-      addSegment(Path::Verb::LineTo, std::span(&start_, 1));
+      addLineToStart();
       closed = false;
     }
-    const bool allNear = std::ranges::all_of(segments_, &Segment::near);
-    if (closed && !allNear && current_ != start_) {
-      addSegment(Path::Verb::LineTo, std::span(&start_, 1));
+    if (std::ranges::all_of(segments_, &Segment::near)) {
+      appendSubpath(closed);
+    } else {
+      appendNearRuns(closed);
     }
-    // Begin after a segment that is left out, so that the join at a closed subpath's start is kept.
+    segments_.clear();
+  }
+
+  void addLineToStart() { addSegment(Path::Verb::LineTo, std::span(&start_, 1)); }
+
+  void appendSubpath(bool closed) {
+    if (segments_.empty()) {
+      return;
+    }
+    builder_.moveTo(segments_.front().start);
+    for (const Segment& segment : segments_) {
+      append(segment);
+    }
+    if (closed) {
+      builder_.closePath();
+    }
+  }
+
+  void appendNearRuns(bool closed) {
     std::size_t first = 0;
-    if (closed && !allNear) {
+    if (closed) {
+      if (current_ != start_) {
+        addLineToStart();
+      }
+      // Begin after a segment that is left out, so that the join at the subpath's start is kept.
       first = static_cast<std::size_t>(std::ranges::find(segments_, false, &Segment::near) -
                                        segments_.begin());
     }
@@ -192,10 +215,6 @@ private:
       }
       connected = segment.near;
     }
-    if (closed && allNear && !segments_.empty()) {
-      builder_.closePath();
-    }
-    segments_.clear();
   }
 
   Vector2d point_;
