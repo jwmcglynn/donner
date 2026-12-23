@@ -121,6 +121,16 @@ public:
   void teardownInstances(EntityHandle handle);
 
   /**
+   * Destroy the shadow entities left over from hosts that were destroyed with their
+   * \ref ComputedShadowTreeComponent, such as a removed shape that had a pattern fill.
+   *
+   * Call this once every remaining shadow tree has been torn down.
+   *
+   * @param registry The registry.
+   */
+  static void destroyOrphanedInstances(Registry& registry);
+
+  /**
    * Create a new computed shadow tree instance, such as the shadow tree for a \ref xml_use element
    * or a \ref xml_pattern element.
    *

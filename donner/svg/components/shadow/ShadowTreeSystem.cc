@@ -450,6 +450,20 @@ void ShadowTreeSystem::teardownInstances(EntityHandle handle) {
   }
 }
 
+void ShadowTreeSystem::destroyOrphanedInstances(Registry& registry) {
+  const auto view = registry.view<ShadowEntityComponent>();
+  const std::vector<Entity> orphans(view.begin(), view.end());
+  if (orphans.empty()) {
+    return;
+  }
+  InvalidateStyleOccurrenceIndex(registry);
+  for (const Entity entity : orphans) {
+    ReleaseShadowGeometry(registry, entity);
+    registry.get<donner::components::TreeComponent>(entity).remove(registry);
+  }
+  registry.destroy(orphans.begin(), orphans.end());
+}
+
 std::optional<size_t> ShadowTreeSystem::populateInstance(EntityHandle entity,
                                                          ComputedShadowTreeComponent& shadow,
                                                          ShadowBranchType branchType,

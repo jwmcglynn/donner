@@ -3506,8 +3506,10 @@ Entity ResolveStyleInheritanceParent(const Registry& registry,
   const Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
   if (treeParent == entt::null && shadowComponent != nullptr) {
     // Detached offscreen shadow roots (patterns, masks, markers) inherit CSS properties from
-    // their light element's DOM parent.
-    return registry.get<donner::components::TreeComponent>(dataEntity).parent();
+    // their light element's DOM parent. The light element can already be destroyed, because the
+    // shadow tree is only rebuilt with the next frame.
+    const auto* lightTree = registry.try_get<donner::components::TreeComponent>(dataEntity);
+    return lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
   }
   return treeParent;
 }

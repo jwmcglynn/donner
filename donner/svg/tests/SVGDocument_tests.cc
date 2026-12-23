@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -21,6 +22,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAnimationQuery.h"
@@ -40,8 +42,10 @@
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -851,6 +855,181 @@ TEST(SVGDocument, EmptySelectorSourceSetterReplacesMaterializedRawText) {
     ASSERT_TRUE(replaced.applied);
     ASSERT_THAT(replaced.diagnostic, Eq(std::nullopt));
     EXPECT_EQ(text.isEmptyForSelector(nullptr), !initiallyEmpty);
+  }
+}
+
+TEST(SVGDocument, PathLengthQueryAfterRemovingReferencedPaintContent) {
+  for (const std::string_view removed : {"pattern", "mask", "marker", "defs"}) {
+    SCOPED_TRACE(removed);
+    SVGDocument document = ParseSVG(
+        R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>)x"
+        R"x(<pattern id="p" width="4" height="4"><rect width="2" height="2"/></pattern>)x"
+        R"x(<mask id="m"><rect width="9" height="9"/></mask>)x"
+        R"x(<marker id="k"><rect width="2" height="2"/></marker></defs>)x"
+        R"x(<path d="M0 0H5V6" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x");
+    Renderer renderer;
+    renderer.draw(document);
+    const Entity source = document.querySelector(removed)->unsafeEntityHandle().entity();
+    document.querySelector(removed)->remove();
+    ASSERT_FALSE(document.unsafeRegistry().valid(source));
+    EXPECT_EQ(document.querySelector("path")->cast<SVGPathElement>().computedPathLength(), 11);
+  }
+}
+
+/// Draws a document where an `:empty` rule matches a circle, removes the circle, and returns the
+/// document before its next frame. The circle is in a group that \p use has an instance of.
+SVGDocument RemoveInstancedCircle(std::string_view use) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>circle:empty { stroke-width: 7 }</style>"
+               R"(<g id="group"><circle r="3"/><rect width="5" height="6"/></g>)" +
+               std::string(use) + "</svg>");
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity circle = document.querySelector("circle")->unsafeEntityHandle().entity();
+  document.querySelector("circle")->remove();
+  EXPECT_FALSE(document.unsafeRegistry().valid(circle));
+  return document;
+}
+
+// The instance keeps its copy of the removed circle until the next frame. Both queries style the
+// instance before that.
+TEST(SVGDocument, TextQueryAfterRemovingInstancedEmptyElement) {
+  SVGDocument document = RemoveInstancedCircle(R"(<text y="9">a<use href="#group"/></text>)");
+  std::ignore = document.querySelector("text")->cast<SVGTextElement>().inkBoundingBox();
+}
+
+TEST(SVGDocument, PathLengthQueryAfterRemovingInstancedEmptyElement) {
+  SVGDocument document = RemoveInstancedCircle(R"(<use href="#group"/>)");
+  EXPECT_EQ(document.querySelector("rect")->cast<SVGRectElement>().computedPathLength(), 22);
+}
+
+TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>g { transform: translate(1px, 2px) }</style>"
+               R"(<g id="outer"><g id="inner"/></g><use href="#outer"/></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  Registry& registry = document.unsafeRegistry();
+  const Entity inner = document.querySelector("#inner")->unsafeEntityHandle().entity();
+  Entity instance = entt::null;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    if (shadow.lightEntity == inner) {
+      instance = entity;
+    }
+  }
+  ASSERT_THAT(instance, testing::Ne(Entity(entt::null)));
+
+  document.querySelector("#inner")->remove();
+  ASSERT_FALSE(registry.valid(inner));
+  EXPECT_THAT(
+      components::LayoutSystem().getEntityFromParentTransform(EntityHandle(registry, instance)),
+      TransformEq(Transform2d::Translate(1, 2)));
+}
+
+/// Number of instances whose light element was destroyed.
+int CountStaleInstances(SVGDocument& document) {
+  Registry& registry = document.unsafeRegistry();
+  int count = 0;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    count += registry.valid(shadow.lightEntity) ? 0 : 1;
+  }
+  return count;
+}
+
+// Nothing is queried between the removals and the next frame.
+TEST(SVGDocument, DrawAfterRemovingShapeAndItsPaintContent) {
+  for (const std::string_view removed : {"pattern", "mask", "marker"}) {
+    SCOPED_TRACE(removed);
+    SVGDocument document = ParseSVG(
+        R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)x"
+        "<style>rect:empty { stroke-width: 2 }</style>"
+        R"x(<pattern id="p" width="4" height="4"><rect width="2" height="2"/></pattern>)x"
+        R"x(<mask id="m"><rect width="9" height="9"/></mask>)x"
+        R"x(<marker id="k"><rect width="2" height="2"/></marker>)x"
+        R"x(<path d="M0 0H5V6" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x");
+    Renderer renderer;
+    renderer.draw(document);
+    document.querySelector("path")->remove();
+    document.querySelector(removed)->remove();
+    EXPECT_GT(CountStaleInstances(document), 0);
+    renderer.draw(document);
+    EXPECT_EQ(CountStaleInstances(document), 0);
+  }
+}
+
+// The other shape still has its own instances, and the frame is the same as for a new document.
+TEST(SVGDocument, DrawAfterRemovingOneOfTwoShapesWithTheSamePaintContent) {
+  const std::string removed =
+      R"x(<path d="M12 0H17V6Z" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/>)x";
+  const auto source = [](std::string_view shape) {
+    return R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)x"
+           R"x(<pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">)x"
+           R"x(<rect width="2" height="2" fill="red"/></pattern>)x"
+           R"x(<mask id="m"><rect width="20" height="5" fill="white"/></mask>)x"
+           R"x(<marker id="k"><rect width="2" height="2" fill="blue"/></marker>)x" +
+           std::string(shape) +
+           R"x(<path d="M2 1H9V8Z" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x";
+  };
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  const auto countInstances = [](SVGDocument& document) {
+    return document.unsafeRegistry().view<components::ShadowEntityComponent>().size();
+  };
+
+  SVGDocument document = ParseSVG(source(removed));
+  const RendererBitmap before = draw(document);
+  document.querySelector("path")->remove();
+  const RendererBitmap after = draw(document);
+
+  SVGDocument fresh = ParseSVG(source(""));
+  const RendererBitmap expected = draw(fresh);
+  // The removed shape was visible, so the comparison after it can fail.
+  auto anyDifference = editor::tests::PixelmatchIdentityParams();
+  anyDifference.maxMismatchedPixels = std::numeric_limits<int>::max();
+  int removedShapePixels = 0;
+  editor::tests::CompareBitmapToBitmap(before, expected, "shared_paint_content_before_removal",
+                                       anyDifference, &removedShapePixels);
+  EXPECT_GT(removedShapePixels, 0);
+  editor::tests::CompareBitmapToBitmap(after, expected, "shared_paint_content_after_removal",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_EQ(countInstances(document), countInstances(fresh));
+}
+
+// The users of the mask are inside it, so one edit removes the mask and its users.
+TEST(SVGDocument, DrawAfterSourceEditRemovesMaskWithItsUsers) {
+  const std::string mask =
+      R"x(<mask id="e1" class="a"><marker id="e2" markerWidth="4" markerHeight="4">)x"
+      R"x(<a id="e3" mask="url(#e1)"></a><defs id="e4"></defs></marker>)x"
+      R"x(<rect id="e5" width="8" height="6" mask="url(#e1)"></rect></mask>)x";
+  const std::string source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><style></style>)" + mask +
+      "</svg>";
+  for (const std::string_view replacement : {"", R"(<rect width="3" height="3"/>)"}) {
+    for (const bool queryFirst : {false, true}) {
+      SCOPED_TRACE(testing::Message() << replacement << " query " << queryFirst);
+      SVGDocument document = ParseSVG(source);
+      document.setCanvasSize(20, 20);
+      Renderer renderer;
+      renderer.draw(document);
+      renderer.draw(document);
+      const std::size_t start = source.find(mask);
+      const auto edit = document.applySourceEdit(xml::XMLEditIntent{
+          .range = {FileOffset::Offset(start), FileOffset::Offset(start + mask.size())},
+          .replacement = replacement,
+          .sourceVersion = document.sourceVersion()});
+      ASSERT_TRUE(edit.applied);
+      EXPECT_GT(CountStaleInstances(document), 0);
+      if (queryFirst) {
+        std::ignore = document.svgElement().getComputedStyle();
+      }
+      renderer.draw(document);
+      EXPECT_EQ(CountStaleInstances(document), 0);
+    }
   }
 }
 
