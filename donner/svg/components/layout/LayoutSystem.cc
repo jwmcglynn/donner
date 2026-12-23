@@ -257,6 +257,15 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              : useEntity;
 }
 
+/// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value is
+/// invalid and ignored.
+void OverrideInstanceSize(Property<Lengthd>& size, const Property<Lengthd>& useSize) {
+  const std::optional<Lengthd> value = useSize.get();
+  if (value && (value->hasMathExpr() || value->value >= 0.0)) {
+    size = useSize;
+  }
+}
+
 void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
                                      SizedElementProperties& effective) {
   for (const auto& [name, property] : props.unparsedProperties) {
@@ -1996,12 +2005,8 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const SizedElementProperties parentProperties =
       InstanceSizeProperties(useEntity, UseOccurrence(useEntity, instance));
 
-  if (parentProperties.width.get()) {
-    properties.width = parentProperties.width;
-  }
-  if (parentProperties.height.get()) {
-    properties.height = parentProperties.height;
-  }
+  OverrideInstanceSize(properties.width, parentProperties.width);
+  OverrideInstanceSize(properties.height, parentProperties.height);
 
   Vector2d size = parentViewBox.size();
 

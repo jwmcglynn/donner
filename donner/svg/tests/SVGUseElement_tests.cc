@@ -755,4 +755,35 @@ TEST(SVGUseElementTests, InstanceViewportTypedSetterAndVariableAttribute) {
   EXPECT_THAT(width(), testing::DoubleNear(40, 1e-9));
 }
 
+/// SVG 2 section 5.5: a negative `width` or `height` on a `<use>` is ignored, and zero disables
+/// rendering.
+TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
+  const std::string symbol = Symbol(R"svg(width="30" height="10")svg");
+  const std::string svg = NestedSvg(R"svg(width="30" height="10")svg");
+  const VariableInstanceCase cases[] = {
+      {"symbol, width", symbol, R"svg(<use id="use" href="#target" width="-5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"symbol, height", symbol, R"svg(<use id="use" href="#target" height="-5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"svg, percentages", svg, R"svg(<use id="use" href="#target" width="-5%" height="-1%"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+      {"only the negative one is ignored", symbol,
+       R"svg(<use id="use" href="#target" width="-5" height="20"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 20)},
+      {"variable", symbol,
+       R"svg(<use id="use" href="#target" width="var(--w)" style="--w: -5"/>)svg",
+       Box2d::FromXYWH(0, 0, 30, 10)},
+  };
+  for (const VariableInstanceCase& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document =
+        ParseVariableDocument(std::string(testCase.target) + std::string(testCase.use));
+    EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
+  }
+
+  SVGDocument zero =
+      ParseVariableDocument(symbol + R"svg(<use id="use" href="#target" width="0"/>)svg");
+  EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
+}
+
 }  // namespace donner::svg
