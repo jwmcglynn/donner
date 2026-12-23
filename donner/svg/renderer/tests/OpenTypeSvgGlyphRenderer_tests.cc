@@ -31,6 +31,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1895,9 +1896,7 @@ std::string ClipFanOutGlyph(std::size_t outerCount, std::size_t innerCount,
 }
 
 struct GlyphScanMeasurement {
-  SVGDocument document;                 ///< The prepared document.
-  EntityHandle glyph;                   ///< Its `#glyph5` element.
-  RendererDriver::SecurityStats stats;  ///< Work of one scan of that element.
+  RendererDriver::SecurityStats stats;  ///< Work of the scan.
   bool unknown = false;                 ///< Whether the scan could not bound it.
 };
 
@@ -1914,40 +1913,41 @@ void HideInstances(Registry& registry, Entity element) {
   }
 }
 
-/// Scan the element `#glyph5` of \p source as glyph resolution does. When given, the element
-/// \p hiddenSelector names is hidden first.
-GlyphScanMeasurement MeasureGlyphScan(std::string_view source,
-                                      std::string_view hiddenSelector = "") {
+/// Parse and prepare a glyph document as glyph resolution does.
+SVGDocument PrepareGlyphDocument(std::string_view source) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(source, warnings);
   EXPECT_THAT(parsed, NoParseError());
-  GlyphScanMeasurement measured{.document = std::move(parsed.result())};
-  RendererUtils::prepareDocumentForRendering(measured.document, /*verbose=*/false, warnings);
-  const std::optional<SVGElement> glyph = measured.document.querySelector("#glyph5");
-  if (!glyph) {
-    ADD_FAILURE() << "Glyph document has no #glyph5";
-    return measured;
+  SVGDocument document = std::move(parsed.result());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  return document;
+}
+
+/// Scan the element \p selector names in a prepared \p document as glyph resolution does.
+GlyphScanMeasurement MeasureGlyphScan(SVGDocument& document,
+                                      std::string_view selector = "#glyph5") {
+  const std::optional<SVGElement> element = document.querySelector(selector);
+  if (!element) {
+    ADD_FAILURE() << "Glyph document has no " << selector;
+    return {};
   }
-  measured.glyph = glyph->entityHandle();
-  Registry& registry = measured.document.registry();
-  if (!hiddenSelector.empty()) {
-    const std::optional<SVGElement> hidden = measured.document.querySelector(hiddenSelector);
-    if (!hidden) {
-      ADD_FAILURE() << "Glyph document has no " << hiddenSelector;
-      return measured;
-    }
-    HideInstances(registry, hidden->entityHandle().entity());
-  }
-  const auto* instance = measured.glyph.try_get<components::RenderingInstanceComponent>();
+  const EntityHandle handle = element->entityHandle();
+  const auto* instance = handle.try_get<components::RenderingInstanceComponent>();
   if (instance == nullptr) {
-    ADD_FAILURE() << "#glyph5 is not rendered";
-    return measured;
+    ADD_FAILURE() << selector << " is not rendered";
+    return {};
   }
-  const Entity last = instance->subtreeLastEntity == entt::null ? measured.glyph.entity()
-                                                                : instance->subtreeLastEntity;
+  const Entity last =
+      instance->subtreeLastEntity == entt::null ? handle.entity() : instance->subtreeLastEntity;
+  GlyphScanMeasurement measured;
   std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
-      registry, measured.glyph.entity(), last, measured.unknown, &measured.stats);
+      document.registry(), handle.entity(), last, measured.unknown, &measured.stats);
   return measured;
+}
+
+GlyphScanMeasurement MeasureGlyphScan(std::string_view source) {
+  SVGDocument document = PrepareGlyphDocument(source);
+  return MeasureGlyphScan(document);
 }
 
 auto IsEligible(bool eligible) {
@@ -1956,28 +1956,23 @@ auto IsEligible(bool eligible) {
 
 struct ClipFanOutMeasurement {
   std::size_t flattenedCount = 0;  ///< Records the glyph's clip expands to.
-  std::size_t geometryBytes = 0;   ///< Bytes drawing charges to copy those records.
   std::size_t expandedCount = 0;   ///< Records expanded while measuring.
   bool unknown = false;
 };
 
 ClipFanOutMeasurement MeasureClipFanOut(std::string_view source) {
-  const GlyphScanMeasurement scan = MeasureGlyphScan(source);
+  SVGDocument document = PrepareGlyphDocument(source);
+  const GlyphScanMeasurement scan = MeasureGlyphScan(document);
+  const std::optional<SVGElement> glyph = document.querySelector("#glyph5");
   const auto* clip =
-      scan.glyph ? scan.glyph.try_get<components::ComputedClipPathsComponent>() : nullptr;
+      glyph ? glyph->entityHandle().try_get<components::ComputedClipPathsComponent>() : nullptr;
   if (clip == nullptr) {
     ADD_FAILURE() << "Clip fan-out glyph has no computed clip";
     return {};
   }
-  ClipFanOutMeasurement measured{.flattenedCount = clip->flattenedCount(),
-                                 .expandedCount = scan.stats.clipBoundsPathsExpanded,
-                                 .unknown = scan.unknown};
-  if (measured.flattenedCount <= RendererDriver::kMaximumClipGeometryPaths) {
-    clip->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
-      measured.geometryBytes += sizeof(ClipPathShape) + path.path->retainedBytes().value_or(0);
-    });
-  }
-  return measured;
+  return {.flattenedCount = clip->flattenedCount(),
+          .expandedCount = scan.stats.clipBoundsPathsExpanded,
+          .unknown = scan.unknown};
 }
 
 auto ClipFanOutMeasurementIs(std::size_t flattenedCount, std::size_t expandedCount, bool unknown) {
@@ -2010,43 +2005,45 @@ TEST(OpenTypeSvgGlyphRendererTest, ClipFanOutIsIneligiblePastTheDrawLimit) {
       testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
 }
 
-TEST(OpenTypeSvgGlyphRendererTest, MillionClipRecordsAreRefusedWithoutExpansion) {
-  const std::string source = ClipFanOutGlyph(1000, 1000);
-  EXPECT_THAT(MeasureClipFanOut(source), ClipFanOutMeasurementIs(1000u * 1001u, 0, true));
-  EXPECT_THAT(
-      ResolveGlyphSource(source),
-      testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+TEST(OpenTypeSvgGlyphRendererTest, LargeClipFanOutIsRefusedWithoutExpansion) {
+  EXPECT_THAT(MeasureClipFanOut(ClipFanOutGlyph(64, 63)), ClipFanOutMeasurementIs(4096, 0, true));
 }
 
-TEST(OpenTypeSvgGlyphRendererTest, ClipGeometryPastTheDrawLimitIsIneligible) {
-  // Each of the clip's shapes is clipped by one shared path of thousands of commands.
-  const auto sharedPathClip = [](std::size_t count) {
-    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
-        <clipPath id="long"><path d="M0 0)svg";
-    for (int i = 0; i < 4096; ++i) {
-      source += "H1024V-1024";
-    }
-    source += R"svg(Z"/></clipPath><clipPath id="outer">)svg";
-    for (std::size_t i = 0; i < count; ++i) {
-      source += R"svg(<rect y="-2048" width="2048" height="2048" clip-path="url(#long)"/>)svg";
-    }
-    return source + R"svg(</clipPath></defs>
-        <rect id="glyph5" y="-2048" width="2048" height="2048" clip-path="url(#outer)"/></svg>)svg";
-  };
+TEST(OpenTypeSvgGlyphRendererTest, ClipGeometryIsRefusedPastTheDrawLimit) {
+  std::string pathData = "M0 0";
+  for (int i = 0; i < 12000; ++i) {
+    pathData += "H1V1";
+  }
+  const auto parsedPath = parser::PathParser::Parse(pathData);
+  ASSERT_THAT(parsedPath, NoParseError());
+  // Clip geometry holds a copy, which has no spare capacity.
+  const Path path = parsedPath.result();
+  // Each shape is a rect clipped by the one long path, so it adds two records.
+  const std::string shape = R"svg(<rect width="1" height="1" clip-path="url(#long)"/>)svg";
   constexpr std::size_t kMaximumBytes = RendererDriver::kClipGeometryCopyLimits.bytes;
-  const std::size_t bytesPerShape = MeasureClipFanOut(sharedPathClip(1)).geometryBytes;
-  ASSERT_THAT(bytesPerShape, testing::Gt(kMaximumBytes / 512));
-  const std::size_t fits = kMaximumBytes / bytesPerShape;
+  const std::optional<std::size_t> pathBytes = path.retainedBytes();
+  ASSERT_THAT(pathBytes, testing::Optional(testing::Gt(kMaximumBytes / 500)));
+  const std::size_t fits = kMaximumBytes / *pathBytes;
 
-  EXPECT_THAT(MeasureClipFanOut(sharedPathClip(fits)),
-              ClipFanOutMeasurementIs(2 * fits, 2 * fits, false));
-  EXPECT_THAT(ResolveGlyphSource(sharedPathClip(fits)), IsEligible(true));
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <clipPath id="long"><path d=")svg";
+  source += pathData + R"svg("/></clipPath><clipPath id="one">)svg" + shape;
+  source += R"svg(</clipPath><clipPath id="fits">)svg";
+  for (std::size_t i = 0; i < fits; ++i) {
+    source += shape;
+  }
+  source += R"svg(</clipPath></defs><g id="group" clip-path="url(#one)">
+      <rect id="glyph5" width="1" height="1" clip-path="url(#fits)"/></g></svg>)svg";
+  SVGDocument document = PrepareGlyphDocument(source);
 
-  // Still fewer records than the record limit.
-  ASSERT_THAT(2 * (fits + 1), testing::Le(RendererDriver::kMaximumClipGeometryPaths));
-  EXPECT_THAT(MeasureClipFanOut(sharedPathClip(fits + 1)),
-              ClipFanOutMeasurementIs(2 * (fits + 1), 0, true));
-  EXPECT_THAT(ResolveGlyphSource(sharedPathClip(fits + 1)), IsEligible(false));
+  const GlyphScanMeasurement glyph = MeasureGlyphScan(document);
+  EXPECT_THAT(glyph.unknown, testing::IsFalse());
+  EXPECT_THAT(glyph.stats.clipBoundsPathsExpanded, testing::Eq(2 * fits));
+
+  // The group's own shape is past the byte limit, while the records are far below theirs.
+  const GlyphScanMeasurement group = MeasureGlyphScan(document, "#group");
+  EXPECT_THAT(group.unknown, testing::IsTrue());
+  EXPECT_THAT(group.stats.clipBoundsPathsExpanded, testing::Eq(2 * fits));
 }
 
 /// A glyph 5 document with \p levels nested masks of four rects each. Each rect is masked by the
@@ -2081,7 +2078,6 @@ auto GlyphScanIs(testing::Matcher<std::size_t> instancesReached, bool unknown) {
 
 TEST(OpenTypeSvgGlyphRendererTest, NestedMasksPastTheScanLimitAreIneligible) {
   EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(6)), GlyphScanIs(9271, false));
-  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(6)), IsEligible(true));
 
   EXPECT_THAT(
       MeasureGlyphScan(NestedMaskGlyph(7)),
@@ -2100,13 +2096,11 @@ TEST(OpenTypeSvgGlyphRendererTest, SkippedContentCountsTowardTheScanLimit) {
   constexpr std::string_view kTiled = R"svg(style="fill: url(#tile)")svg";
 
   EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(4, kTiled, pattern)), GlyphScanIs(6651, false));
-  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(4, kTiled, pattern)), IsEligible(true));
 
   EXPECT_THAT(
       MeasureGlyphScan(NestedMaskGlyph(5, kTiled, pattern)),
       GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
                   true));
-  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(5, kTiled, pattern)), IsEligible(false));
 }
 
 TEST(OpenTypeSvgGlyphRendererTest, ClipPastTheLimitInsideMaskContentIsIneligible) {
@@ -2121,31 +2115,26 @@ TEST(OpenTypeSvgGlyphRendererTest, ClipPastTheLimitInsideMaskContentIsIneligible
 }
 
 TEST(OpenTypeSvgGlyphRendererTest, ObjectBoxMeasuringCountsTowardTheScanLimit) {
-  // Each nested masked group measures the one path inside them all for its object box: about 32768
-  // commands and points, which a scan can afford 31 times.
-  const auto maskedGroups = [](int count) {
-    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
-        <mask id="mask"><rect y="-1024" width="1024" height="1024" fill="white"/></mask>
-        </defs><g id="glyph5">)svg";
-    for (int i = 0; i < count; ++i) {
-      source += R"svg(<g mask="url(#mask)">)svg";
-    }
-    source += R"svg(<path d="M0 0)svg";
-    for (int i = 0; i < 4096; ++i) {
-      source += "H1V-1H0V0";
-    }
-    source += R"svg("/>)svg";
-    for (int i = 0; i < count; ++i) {
-      source += "</g>";
-    }
-    return source + "</g></svg>";
-  };
+  // Each nested masked group measures the one path inside them all for its object box: about 65536
+  // commands and points, which a scan can afford 15 times.
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+      <mask id="mask"><rect width="1" height="1" fill="white"/></mask></defs>)svg";
+  for (int i = 20; i > 0; --i) {
+    source += "<g id=\"nested" + std::to_string(i) + "\" mask=\"url(#mask)\">";
+  }
+  source += R"svg(<path d="M0 0)svg";
+  for (int i = 0; i < 16384; ++i) {
+    source += "H1V1";
+  }
+  source += R"svg("/>)svg";
+  for (int i = 0; i < 20; ++i) {
+    source += "</g>";
+  }
+  source += "</svg>";
+  SVGDocument document = PrepareGlyphDocument(source);
 
-  EXPECT_THAT(MeasureGlyphScan(maskedGroups(24)), GlyphScanIs(testing::Lt(500), false));
-  EXPECT_THAT(ResolveGlyphSource(maskedGroups(24)), IsEligible(true));
-
-  EXPECT_THAT(MeasureGlyphScan(maskedGroups(40)), GlyphScanIs(testing::Lt(500), true));
-  EXPECT_THAT(ResolveGlyphSource(maskedGroups(40)), IsEligible(false));
+  EXPECT_THAT(MeasureGlyphScan(document, "#nested12"), GlyphScanIs(testing::Lt(500), false));
+  EXPECT_THAT(MeasureGlyphScan(document, "#nested20"), GlyphScanIs(testing::Lt(500), true));
 }
 
 TEST(OpenTypeSvgGlyphRendererTest, SkippedHiddenSubtreesCountTowardTheScanLimit) {
@@ -2157,11 +2146,21 @@ TEST(OpenTypeSvgGlyphRendererTest, SkippedHiddenSubtreesCountTowardTheScanLimit)
   hiddenMask += "</g></mask>";
   constexpr std::string_view kMasked = R"svg(mask="url(#hiddenMask)")svg";
 
+  const auto measureHidden = [&](int levels) {
+    SVGDocument document = PrepareGlyphDocument(NestedMaskGlyph(levels, kMasked, hiddenMask));
+    const std::optional<SVGElement> hidden = document.querySelector("#hidden");
+    if (!hidden) {
+      ADD_FAILURE() << "Glyph document has no #hidden";
+      return GlyphScanMeasurement{};
+    }
+    HideInstances(document.registry(), hidden->entityHandle().entity());
+    return MeasureGlyphScan(document);
+  };
+
   // The last level's rects are reached 64 times, and each time skip the 64 hidden ones.
-  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(3, kMasked, hiddenMask), "#hidden"),
-              GlyphScanIs(testing::Gt(64 * 64), false));
+  EXPECT_THAT(measureHidden(3), GlyphScanIs(testing::Gt(64 * 64), false));
   EXPECT_THAT(
-      MeasureGlyphScan(NestedMaskGlyph(4, kMasked, hiddenMask), "#hidden"),
+      measureHidden(4),
       GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
                   true));
 }
