@@ -572,12 +572,14 @@ Entity ShadowTreeSystem::createShadowAndChildren(
                                   targetEntity->handle, shadowHostParents, warningSink);
 
       // Handle sized element inheritance for <use> -> <symbol> shadow trees
-      if (branchType == ShadowBranchType::Main && sizedElementHandler_) {
+      if (nestedShadowEntity != entt::null && sizedElementHandler_) {
         // Use the provided sized element handler callback to process sized elements
-        // This avoids a direct dependency on the LayoutSystem
+        // This avoids a direct dependency on the LayoutSystem. The instance of a nested <use> is
+        // that element's main branch, even inside the offscreen branch of a pattern, mask or
+        // marker.
         ParseWarningSink disabledSink = ParseWarningSink::Disabled();
         sizedElementHandler_(registry, nestedShadowEntity, EntityHandle(registry, lightTarget),
-                             targetEntity.value(), branchType, disabledSink);
+                             targetEntity.value(), ShadowBranchType::Main, disabledSink);
       }
 
       // Set the sourceEntity as the element in the light tree (i.e. the original <use>)
