@@ -9,6 +9,7 @@
 #include "donner/base/VectorMap.h"
 #include "donner/base/parser/LengthParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
@@ -133,6 +134,9 @@ void RestoreAnimationPresentationForMutation(Registry& registry, Entity entity) 
   if (registry.any_of<AnimatedPolyComponent, AnimatedPathComponent>(entity)) {
     registry.remove<AnimatedPolyComponent, AnimatedPathComponent>(entity);
     registry.remove<ComputedPathComponent>(entity);
+    // The mutation can turn out to change nothing, and the shape still has to be built again.
+    registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::Shape |
+                                                              DirtyFlagsComponent::RenderInstance);
   }
   if (auto* saved = registry.try_get<AnimationBaseBackup>(entity)) {
     auto backup = std::move(*saved);

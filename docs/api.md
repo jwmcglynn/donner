@@ -224,6 +224,23 @@ To create an element, use the element-specific `Create` method:
 
 \snippet svg_tree_interaction.cc add_circle
 
+To create an element from a tag name that is known only at run time, use
+\ref donner::svg::SVGElement::CreateElement "SVGElement::CreateElement()". It returns the same
+element type as the parser, or an \ref donner::svg::SVGUnknownElement "SVGUnknownElement" for
+other names.
+
+#### Changing classes
+
+To change individual names in the `class` attribute, use:
+
+- \ref donner::svg::SVGElement::addClass "SVGElement::addClass()"
+- \ref donner::svg::SVGElement::removeClass "SVGElement::removeClass()"
+- \ref donner::svg::SVGElement::toggleClass "SVGElement::toggleClass()"
+
+\ref donner::svg::SVGElement::classList "SVGElement::classList()" returns the names, and
+\ref donner::svg::SVGElement::hasClass "SVGElement::hasClass()" looks for one. Styles and
+selectors see each change.
+
 #### Coordinate systems
 
 \ref donner::svg::SVGGraphicsElement::getCTM "SVGGraphicsElement::getCTM()" maps an element's

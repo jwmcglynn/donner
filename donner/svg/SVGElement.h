@@ -295,6 +295,35 @@ protected:
   static SVGElement CreateFromEntityHandle(EntityHandle handle) { return SVGElement(handle); }
 
 public:
+  /**
+   * Create an element by tag name, matching the DOM `createElementNS` with the SVG namespace. To
+   * create an element of a type known at compile time, use the static \c Create method of that
+   * type, such as \ref donner::svg::SVGCircleElement::Create.
+   *
+   * The new element is in the SVG namespace, has no attributes and has no parent. Its type is the
+   * one the parser would give it:
+   *
+   * | \p tagName | Result |
+   * | --- | --- |
+   * | `"rect"` | An \ref SVGRectElement |
+   * | `{"svg", "rect"}` | An \ref SVGRectElement that keeps its `svg:` prefix in \ref tagName |
+   * | `"RECT"` or `"unknown"` | An \ref SVGUnknownElement, since names are case-sensitive |
+   * | `"svg:rect"`, `"a b"` or `""` | \c std::nullopt, since this is not a valid local name |
+   *
+   * Names follow the XML rules, so that the element can be written to a file. The DOM also accepts
+   * some names that XML does not, such as `a=b`.
+   *
+   * In a document that was parsed from source, inserting the element writes its tag name to the
+   * source as it is, so a prefix must be declared at that place.
+   *
+   * @param document Containing document.
+   * @param tagName Tag name, with an optional namespace prefix.
+   * @return The new element, or \c std::nullopt if \p tagName is not a valid XML name, or uses the
+   * reserved names `xml` or `xmlns` as a prefix, or is `xmlns`.
+   */
+  static std::optional<SVGElement> CreateElement(SVGDocument& document,
+                                                 const xml::XMLQualifiedNameRef& tagName);
+
   /// Create another reference to the same SVGElement.
   SVGElement(const SVGElement& other);
 
@@ -424,6 +453,49 @@ public:
    * @param name New class name to set.
    */
   void setClassName(std::string_view name);
+
+  /**
+   * Get the class names in the "class" attribute, matching the DOM `classList`: the names between
+   * whitespace, in order and without duplicates. This is a copy that later changes do not affect.
+   *
+   * @return The class names, empty if there is no "class" attribute.
+   */
+  std::vector<RcString> classList() const;
+
+  /**
+   * Returns true if the "class" attribute contains a class name. Names are case-sensitive.
+   *
+   * @param name Class name to look for.
+   */
+  bool hasClass(std::string_view name) const;
+
+  /**
+   * Add a class name to the "class" attribute, after the existing ones. As in the DOM, this writes
+   * the attribute as \ref classList joined with single spaces.
+   *
+   * @param name Class name to add. An empty name or one that contains whitespace changes nothing.
+   * @return true if the element has the class afterwards.
+   */
+  bool addClass(std::string_view name);
+
+  /**
+   * Remove a class name from the "class" attribute. As in the DOM, this writes the attribute as
+   * \ref classList joined with single spaces, and removing the last name leaves an empty attribute.
+   *
+   * @param name Class name to remove. An empty name or one that contains whitespace changes
+   * nothing.
+   */
+  void removeClass(std::string_view name);
+
+  /**
+   * Add a class name if the element does not have it, or remove it if it does.
+   *
+   * @param name Class name to toggle. An empty name or one that contains whitespace changes
+   * nothing.
+   * @param force If set, only add the name (true) or only remove it (false).
+   * @return true if the element has the class afterwards.
+   */
+  bool toggleClass(std::string_view name, std::optional<bool> force = std::nullopt);
 
   /**
    * Set the element style, the value of the "style" attribute.
