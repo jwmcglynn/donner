@@ -382,11 +382,23 @@ signed ZIP, and the release text without a record line.
 2. A second job, which runs only `main`'s code, adds the record line, creates a draft, uploads the
    eight files, reads all eight digests back and checks the tag again. Only then does it publish.
 
-Any failure before publication leaves a draft or nothing. Inspect a draft before you delete it; the
-workflow refuses to run while one exists for the tag. Do not publish the draft by hand: GitHub starts
-no workflow for a release that a workflow's own token publishes, but one published by a person starts
-Release at the tag. Release knows only the unsigned ZIP. Its uploader refuses to replace an asset
-that has another digest, so that run fails without changing the release.
+Dispatch it with the text from a file. `-F` reads the file; `-f` would send its name.
+
+```sh
+gh workflow run publish_signed_release.yml --ref main -f tag=vX.Y.Z -f commit=COMMIT \
+  -f record_run=RUN/ATTEMPT -f record_sha256=DIGEST -f signing_run=RUN/ATTEMPT \
+  -f signed_zip_sha256=DIGEST -F release_text=@FILE
+```
+
+Any failure before publication leaves a draft or nothing. The workflow refuses to run while a draft
+exists for the tag. Inspect and delete the draft, then start a new run. Rerunning only the failed
+jobs does not work, because each attempt reads its own artifacts. The same holds for signing.
+
+Do not publish a draft by hand. GitHub starts no workflow for a release that a workflow's own token
+publishes, but one published by a person starts Release at the tag, and Release knows only the
+unsigned ZIP. Its uploader refuses to replace an asset that has another digest, so a draft that
+already holds the signed ZIP keeps it and that run fails. An incomplete draft without the editor ZIP
+would receive the unsigned one. The workflow therefore uploads the editor ZIP first.
 
 The candidate record continues to describe the ad-hoc signed ZIP. The release therefore carries two
 identities for the editor: the recorded original, and the signed derivative whose receipt names it.

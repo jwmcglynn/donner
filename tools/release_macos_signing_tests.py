@@ -161,14 +161,15 @@ class SigningTest(unittest.TestCase):
                 signing.check_receipt(self.receipt(**change), self.selection)
 
     def test_isolated_verification_refuses_the_original_and_other_receipts(self):
-        def verify(data=b"signed ZIP", **changes):
+        def verify(data=b"signed ZIP", sidecar=None, inventory=None, **changes):
             work = Path(tempfile.mkdtemp(dir=self.root))
             digest = hashlib.sha256(data).hexdigest()
             (work / signing.ARCHIVE).write_bytes(data)
-            (work / (signing.ARCHIVE + ".sha256")).write_text(f"{digest}  {signing.ARCHIVE}\n")
+            (work / (signing.ARCHIVE + ".sha256")).write_text(
+                f"{sidecar or digest}  {signing.ARCHIVE}\n")
             (work / "receipt.json").write_text(json.dumps(self.receipt(
                 archive_sha256=digest, original_files={}, files={}, team_id=self.team, **changes)))
-            with mock.patch.object(signing, "extract", return_value={}), \
+            with mock.patch.object(signing, "extract", return_value=inventory or {}), \
                  mock.patch.object(signing, "verify_signed") as signature, \
                  mock.patch.object(signing.native, "_check_embedded_build_info"), \
                  mock.patch.object(signing.native, "_check_entrypoint"):
@@ -180,6 +181,10 @@ class SigningTest(unittest.TestCase):
             verify(self.original)
         with self.assertRaisesRegex(ValueError, "another original"):
             verify(original_sha256="f" * 64)
+        with self.assertRaisesRegex(ValueError, "checksum file"):
+            verify(sidecar="f" * 64)
+        with self.assertRaisesRegex(ValueError, "inventory differs from receipt"):
+            verify(inventory={"LICENSE": {}})
 
     def test_wrong_team_adhoc_missing_timestamp_and_missing_runtime_are_rejected(self):
         signing.check_signature(self.signature, self.team)

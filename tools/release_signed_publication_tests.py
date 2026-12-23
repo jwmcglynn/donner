@@ -28,12 +28,13 @@ class BodyTest(unittest.TestCase):
     def test_the_workflow_adds_the_only_record_line(self):
         body = publication.compose_body(TEXT, RECORD)
         self.assertEqual(body, TEXT + "\n" + LINE + "\n")
+        self.assertEqual(publication.compose_body(TEXT.replace("\n", "\r\n"), RECORD), body)
 
     def test_a_text_with_a_record_line_or_the_unsigned_wording_is_refused(self):
-        for text in ("", " \n", TEXT + LINE, TEXT + "Release-Candidate-Record: later",
+        for text in ("", " \n", "@release-body.md", "one line\n", TEXT + "<DATE>", TEXT + "<RECORD LINE>", TEXT + LINE, TEXT + "Release-Candidate-Record: later",
                      TEXT + "Release-Candidate-Preflight: 1/1", TEXT + " release-candidate-record:",
                      TEXT + "It is ad-hoc signed.", TEXT + "It is Ad-Hoc\n  signed.", TEXT + "ad hoc signed",
-                     TEXT + "ad\u2011hoc signed", TEXT + "\x00"):
+                     TEXT + "ad\u2011hoc signed", TEXT + "ad\u2013hoc", TEXT + "\x00"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 publication.compose_body(text, RECORD)
 
@@ -44,7 +45,7 @@ class FakeGitHub:
     def __init__(self, *, existing=(), refuse=None, runs=()):
         self.releases = [dict(item) for item in existing]
         self.refuse, self.runs, self.calls = refuse, list(runs), []
-        self.on_publish = lambda release: None
+        self.on_publish = self.on_read = lambda release: None
 
     def __call__(self, path, *, method="GET", body=None, pages=False):
         self.calls.append((method, path, body))
@@ -67,7 +68,9 @@ class FakeGitHub:
         if path == "releases":
             return [copy.deepcopy(self.releases)]
         if path == "releases/9":
-            return copy.deepcopy(self.releases[-1])
+            release = copy.deepcopy(self.releases[-1])
+            self.on_read(release)
+            return release
         assert path == "releases/tags/" + TAG, path
         return copy.deepcopy(next(item for item in self.releases if not item["draft"]))
 
@@ -78,12 +81,17 @@ class PublishTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.files = Path(temp.name)
         self.manifest = {}
-        for name in publication.asset_names("0.8.1"):
-            (self.files / name).write_bytes(name.encode())
-            self.manifest[name] = sha256(name.encode())
+        self.signed = sha256(b"signed ZIP")
+        contents = {name: name.encode() for name in publication.asset_names("0.8.1")}
+        contents[signing.ARCHIVE] = b"signed ZIP"
+        contents[signing.ARCHIVE + ".sha256"] = f"{self.signed}  {signing.ARCHIVE}\n".encode()
+        for name, data in contents.items():
+            (self.files / name).write_bytes(data)
+            self.manifest[name] = sha256(data)
 
     def publish(self, github, *, upload=None, tag_check=None, manifest=None):
         def store(paths):
+            self.uploaded = [path.name for path in paths]
             for path in paths:
                 github.releases[-1]["assets"].append(
                     {"name": path.name, "state": "uploaded", "digest": "sha256:" + sha256(path.read_bytes())})
@@ -93,7 +101,7 @@ class PublishTest(unittest.TestCase):
              mock.patch.object(publication.release_artifact_publisher, "verify_remote_tag",
                                side_effect=tag_check) as tag:
             publisher.return_value.publish.side_effect = upload or store
-            publication.publish(TAG, COMMIT, self.files, manifest or self.manifest,
+            publication.publish(TAG, COMMIT, self.files, manifest or self.manifest, self.signed,
                                 publication.compose_body(TEXT, RECORD))
         self.tag = tag
 
@@ -112,7 +120,8 @@ class PublishTest(unittest.TestCase):
         self.assertTrue(all("target_commitish" not in body for _, _, body in github.calls if body))
         read_back = [method + path for method, path, _ in github.calls].index("GETreleases/9")
         self.assertLess(read_back, [method for method, _, _ in github.calls].index("PATCH"))
-        self.assertEqual(self.tag.call_args_list, [mock.call(TAG, COMMIT)] * 2)
+        self.assertEqual(self.tag.call_args_list, [mock.call(TAG, COMMIT)] * 3)
+        self.assertEqual(self.uploaded[0], signing.ARCHIVE)
 
     def test_refusals_by_github_never_leave_a_public_release(self):
         github = FakeGitHub(refuse="create")
@@ -151,6 +160,23 @@ class PublishTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "resolve"):
             self.publish(github, tag_check=[None, RuntimeError("release tag does not resolve")])
         self.assert_left_as_draft(github)
+        with self.assertRaisesRegex(RuntimeError, "resolve"):
+            self.publish(FakeGitHub(), tag_check=[None, None, RuntimeError("release tag does not resolve")])
+
+    def test_a_stored_draft_that_differs_is_not_published(self):
+        for change in ({"draft": False}, {"tag_name": "v0.8.2"}, {"body": TEXT}):
+            github = FakeGitHub()
+            github.on_read = lambda release, change=change: release.update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.publish(github)
+            self.assert_left_as_draft(github)
+
+    def test_another_public_release_for_the_tag_is_reported(self):
+        for change in ({"id": 10}, {"draft": None}):
+            github = FakeGitHub()
+            github.on_publish = lambda release, change=change: release.update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "verified draft"):
+                self.publish(github)
 
     def test_an_existing_release_or_draft_for_the_tag_stops_before_any_write(self):
         for draft in (True, False):
@@ -161,13 +187,29 @@ class PublishTest(unittest.TestCase):
 
     def test_local_files_must_be_exactly_the_verified_ones(self):
         name = signing.ARCHIVE
-        with self.assertRaisesRegex(ValueError, "verified"):
-            self.publish(FakeGitHub(), manifest={**self.manifest, name: "f" * 64})
+        for changed in self.manifest:
+            github = FakeGitHub()
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "a local file differs"):
+                self.publish(github, manifest={**self.manifest, changed: "f" * 64})
+            self.assertEqual(github.calls, [])
         with self.assertRaisesRegex(ValueError, "eight"):
             self.publish(FakeGitHub(), manifest={k: v for k, v in self.manifest.items() if k != name})
         (self.files / "extra").write_bytes(b"x")
         with self.assertRaisesRegex(ValueError, "eight"):
             self.publish(FakeGitHub())
+
+    def test_a_consistent_set_with_another_editor_is_refused(self):
+        def replace(name, data):
+            (self.files / name).write_bytes(data)
+            self.manifest[name] = sha256(data)
+        github = FakeGitHub()
+        replace(signing.ARCHIVE + ".sha256", b"0" * 64 + b"  " + signing.ARCHIVE.encode() + b"\n")
+        with self.assertRaisesRegex(ValueError, "checksum file"):
+            self.publish(github)
+        replace(signing.ARCHIVE, b"unsigned ZIP")
+        with self.assertRaisesRegex(ValueError, "not the approved signed one"):
+            self.publish(github)
+        self.assertEqual(github.calls, [])
 
     def test_a_release_run_or_changed_zip_after_publication_is_reported(self):
         for run in ({"head_branch": TAG, "head_sha": "d" * 40}, {"head_branch": "x", "head_sha": COMMIT}):
@@ -182,6 +224,18 @@ class PublishTest(unittest.TestCase):
             self.publish(github)
 
 
+class AttestationTest(unittest.TestCase):
+    def test_every_part_of_the_attested_identity_is_required(self):
+        with mock.patch.object(publication.subprocess, "run") as run:
+            publication.attest(Path("file"), "bcr_preflight.yml", COMMIT, "refs/heads/release/v0.8.1")
+        self.assertEqual(run.call_args.args[0], [
+            "gh", "attestation", "verify", "file", "--repo", "jwmcglynn/donner",
+            "--signer-workflow", "jwmcglynn/donner/.github/workflows/bcr_preflight.yml",
+            "--source-digest", COMMIT, "--source-ref", "refs/heads/release/v0.8.1",
+            "--deny-self-hosted-runners"])
+        self.assertTrue(run.call_args.kwargs["check"])
+
+
 class SignedPackageTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -191,7 +245,7 @@ class SignedPackageTest(unittest.TestCase):
         self.selection = signing.Selection(TAG, COMMIT, 77, 2, sha256(self.original))
 
     def fetch(self, *, data=b"signed", approved=None, run=None, receipt=None, proof=None,
-              attested=True, files=None):
+              attested=True, files=None, sidecar=None):
         digest = sha256(data)
         receipt = {"tag": TAG, "source_commit": COMMIT, "source_ref": "refs/heads/release/v0.8.1",
                    "preflight": {"run_id": 77, "attempt": 2, "artifact_id": 88},
@@ -199,7 +253,7 @@ class SignedPackageTest(unittest.TestCase):
                    "files": {"LICENSE": 1}, "archive_sha256": digest, "run_id": "66",
                    "run_attempt": "1", "workflow_commit": "e" * 40, **(receipt or {})}
         members = {signing.ARCHIVE: data, "receipt.json": json.dumps(receipt).encode(),
-                   signing.ARCHIVE + ".sha256": f"{digest}  {signing.ARCHIVE}\n".encode()}
+                   signing.ARCHIVE + ".sha256": sidecar or f"{digest}  {signing.ARCHIVE}\n".encode()}
         members["verification.json"] = json.dumps(proof or {
             "archive_sha256": digest, "receipt_sha256": sha256(members["receipt.json"]),
             "checksum_sha256": sha256(members[signing.ARCHIVE + ".sha256"]), "entrypoint": True}).encode()
@@ -264,6 +318,7 @@ class SignedPackageTest(unittest.TestCase):
             "another inventory": {"receipt": {"files": {"LICENSE": 2}}},
             "another original inventory": {"receipt": {"original_files": {"LICENSE": 2}}},
             "unbound proof": {"proof": {"entrypoint": True}},
+            "another checksum": {"sidecar": b"f" * 64 + b"  " + signing.ARCHIVE.encode() + b"\n"},
             "extra file": {"files": {"extra": b"x"}},
         }
         for label, change in cases.items():
@@ -272,8 +327,16 @@ class SignedPackageTest(unittest.TestCase):
 
 
 class VerifyTest(unittest.TestCase):
+    def test_a_staged_file_that_differs_from_the_record_is_refused(self):
+        for changed in ("donner-0.8.1.tar.gz", "donner-svg_linux_x86_64.sha256"):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "candidate record"):
+                self.verify(changed)
+
     def test_release_commit_tools_run_every_release_check_before_staging(self):
         """The commands are release.yml's, run by the release commit's own tools."""
+        self.verify()
+
+    def verify(self, changed=None):
         with tempfile.TemporaryDirectory() as temporary:
             root, work = Path(temporary) / "release", Path(temporary) / "work"
             root.mkdir()
@@ -301,7 +364,8 @@ class VerifyTest(unittest.TestCase):
                     for role, name in names.items():
                         (work / "release" / role).mkdir(parents=True)
                         for item in (name, name + ".sha256", name + ".bazel.lock", name + ".NOTICE.txt"):
-                            (work / "release" / role / item).write_bytes(item.encode())
+                            data = b"changed" if item == changed else item.encode()
+                            (work / "release" / role / item).write_bytes(data)
 
             def signed(directory, selection, original, run, digest):
                 self.assertEqual(selection, signing.Selection(TAG, COMMIT, 77, 2,

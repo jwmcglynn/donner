@@ -952,7 +952,10 @@ py_test(
     name = "release_macos_signing_tests",
     size = "small",
     srcs = ["release_macos_signing_tests.py"],
-    deps = [":release_macos_signing"],
+    deps = [
+        ":release_candidate",
+        ":release_macos_signing",
+    ],
 )
 
 py_library(
