@@ -33,6 +33,7 @@
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererUtils.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
 #include "donner/svg/renderer/RendererGeode.h"
@@ -411,6 +412,97 @@ TEST(GifInvalidationTest, SharedGifTimelineSynchronizesMultipleImages) {
   renderer.draw(document);
   CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "shared_gif_restart",
                         PixelmatchIdentityParams());
+}
+
+/// A looping GIF of twelve 0.1 s frames on a 2048x2048 canvas. Each frame encodes one pixel, and
+/// every decoded canvas counts 16 MiB against the decode budget. A comment pads the file, because
+/// the loader limits decoded bytes per encoded byte.
+std::vector<uint8_t> LargeCanvasGif() {
+  std::vector<uint8_t> bytes = {'G',  'I', 'F', '8', '9', 'a', 0,   8, 0, 8,
+                                0x80, 0,   0,   0,   0,   0,   255, 0, 0};
+  const std::vector<uint8_t> loop = {0x21, 0xFF, 11,  'N', 'E', 'T', 'S', 'C', 'A', 'P',
+                                     'E',  '2',  '.', '0', 3,   1,   0,   0,   0};
+  const std::vector<uint8_t> frame = {0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0, 0, 0,
+                                      0,    1,    0, 1, 0,  0, 2, 2, 0x44, 1, 0};
+  bytes.insert(bytes.end(), loop.begin(), loop.end());
+  bytes.insert(bytes.end(), {0x21, 0xFE});
+  for (int block = 0; block < 200; ++block) {
+    bytes.insert(bytes.end(), 256, 0xFF);  // A 255-byte sub-block after its size byte.
+  }
+  bytes.push_back(0);
+  for (int i = 0; i < 12; ++i) {
+    bytes.insert(bytes.end(), frame.begin(), frame.end());
+  }
+  bytes.push_back(0x3B);
+  return bytes;
+}
+
+/// Preparing ahead of a draw decodes no more GIF frames for that draw than drawing alone.
+TEST(GifInvalidationTest, PreparationAheadOfDrawSharesTheDecodeBudget) {
+  const std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\">"
+      "<set attributeName=\"viewBox\" to=\"0 0 2 2\" begin=\"1s\"/>"
+      "<image id=\"gif\" width=\"2\" height=\"2\" href=\"data:image/gif;base64," +
+      EncodeBase64Data(LargeCanvasGif()) + "\"/></svg>";
+  const auto displayedFrames = [&](bool prepareAhead) {
+    SVGDocument document = ParseOrDie(source);
+    Renderer renderer;
+    renderer.draw(document);
+    document.setTime(1.15);
+    std::vector<std::size_t> frames;
+    for (int i = 0; i < 3; ++i) {
+      if (prepareAhead) {
+        ParseWarningSink warnings = ParseWarningSink::Disabled();
+        EXPECT_TRUE(RendererUtils::prepareDocumentAheadOfDrawInterruptibly(document, warnings, {}));
+      }
+      renderer.draw(document);
+      const auto& loaded =
+          document.querySelector("#gif")->entityHandle().get<components::LoadedImageComponent>();
+      frames.push_back(loaded.gifPlayback().displayedFrame);
+    }
+    return frames;
+  };
+  const std::vector<std::size_t> drawnAlone = displayedFrames(/*prepareAhead=*/false);
+  EXPECT_THAT(drawnAlone.front(), testing::Lt(11u));
+  EXPECT_THAT(displayedFrames(/*prepareAhead=*/true), testing::ElementsAreArray(drawnAlone));
+}
+
+/// A preparation whose draw is cancelled does not keep a later GIF frame on screen when the time
+/// returns to the prepared one, whether by a seek or by a restart.
+TEST(GifInvalidationTest, ReturningToAPreparedTimeShowsItsFrame) {
+  const std::string image = "<image width=\"8\" height=\"8\" href=\"" +
+                            MakeSolidGifDataUri(8, 8, {{255, 0, 0, 255}, {0, 255, 0, 255}}, 10, 0) +
+                            "\"/>";
+  const RendererBitmap expectedRed = RenderSolidRect(8, 8, "#ff0000");
+  for (const bool animated : {false, true}) {
+    for (const bool restart : {false, true}) {
+      const std::string label = std::string(animated ? "animated" : "static") +
+                                (restart ? "_document_restart" : "_document_seek");
+      SCOPED_TRACE(label);
+      SVGDocument document = ParseOrDie(
+          "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><g id=\"extra\"/>" +
+          std::string(animated ? "<set attributeName=\"viewBox\" to=\"0 0 4 4\" begin=\"9s\"/>"
+                               : "") +
+          image + "</svg>");
+      Renderer renderer;
+      renderer.draw(document);
+      ParseWarningSink warnings = ParseWarningSink::Disabled();
+      ASSERT_TRUE(RendererUtils::prepareDocumentAheadOfDrawInterruptibly(document, warnings, {}));
+
+      document.setTime(0.15);
+      document.querySelector("#extra")->remove();
+      std::ignore = DonnerController(document).findIntersecting(Vector2d(4, 4));
+
+      if (restart) {
+        document.restartAnimations();
+      } else {
+        document.setTime(0.0);
+      }
+      renderer.draw(document);
+      CompareBitmapToBitmap(renderer.takeSnapshot(), expectedRed, "gif_returned_" + label,
+                            PixelmatchIdentityParams());
+    }
+  }
 }
 
 TEST(GifInvalidationTest, NextAnimationFrameTimeDoesNotDrainBudgetOnInlineSvgImage) {

@@ -49,8 +49,13 @@ donner_cc_library(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:components_core",
+        "//donner/svg/components/animation:components",
         "//donner/svg/components/layout:components",
+        "//donner/svg/components/layout:layout_system",
+        "//donner/svg/components/style:components",
+        "//donner/svg/components/style:style_pass_scheduler",
         "//donner/svg/core",
+        "//donner/svg/renderer:renderer_utils",
     ],
     variant_neutral = False,
 )

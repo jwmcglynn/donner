@@ -5,6 +5,8 @@
 #include <string>
 #include <unordered_map>
 
+#include "donner/base/EcsRegistry.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/ContextualLengthRecipe.h"
 
 namespace donner::svg::components {
@@ -29,5 +31,16 @@ struct AnimatedValuesComponent {
   /// Immutable recipes for fields whose units depend on the final referencing instance.
   std::unordered_map<std::string, std::shared_ptr<const ContextualLengthRecipe>> contextualLengths;
 };
+
+/**
+ * Whether the document has animation elements, or animated values that outlive a removed one until
+ * the next preparation puts the authored values back.
+ *
+ * @param registry Document registry.
+ */
+inline bool HasAnimationState(const Registry& registry) {
+  return !registry.view<const AnimationTimingComponent>().empty() ||
+         !registry.view<const AnimatedValuesComponent>().empty();
+}
 
 }  // namespace donner::svg::components

@@ -1033,8 +1033,15 @@ bool NeedsDeclarativeRenderTreeInvalidation(const Registry& registry) {
   if (renderState == nullptr || !renderState->hasBeenBuilt) {
     return true;
   }
-  return !registry.view<const components::AnimationTimingComponent>().empty() ||
-         !registry.view<const components::AnimatedValuesComponent>().empty();
+  return components::HasAnimationState(registry);
+}
+
+/// Set the document time, so that the next draw decodes the animated image frames for it.
+void SetDocumentTime(Registry& registry, double seconds) {
+  registry.ctx().get<components::SVGDocumentContext>().documentTime = seconds;
+  if (auto* renderState = registry.ctx().find<components::RenderTreeState>()) {
+    renderState->imagesAdvancedAheadOfDraw = false;
+  }
 }
 
 }  // namespace
@@ -1046,14 +1053,13 @@ void SVGDocument::setTime(double seconds) {
   DocumentMutationBatch mutation(*documentState_, true);
   DocumentWriteAccess& access = mutation.access();
   Registry& registry = access.registry();
-  auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  if (documentContext.documentTime == seconds) {
+  if (registry.ctx().get<components::SVGDocumentContext>().documentTime == seconds) {
     // No-op when the time is unchanged: avoid a spurious render-tree invalidation and mutation
     // revision bump.
     mutation.cancel();
     return;
   }
-  documentContext.documentTime = seconds;
+  SetDocumentTime(registry, seconds);
   if (NeedsDeclarativeRenderTreeInvalidation(registry)) {
     components::RenderingContext(registry).invalidateRenderTree();
   } else {
@@ -1521,7 +1527,7 @@ void SVGDocument::restartAnimations() {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   registry.clear<components::AnimationStateComponent>();
-  registry.ctx().get<components::SVGDocumentContext>().documentTime = 0.0;
+  SetDocumentTime(registry, 0.0);
   if (NeedsDeclarativeRenderTreeInvalidation(registry)) {
     components::RenderingContext(registry).invalidateRenderTree();
   } else {

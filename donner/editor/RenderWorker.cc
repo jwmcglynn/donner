@@ -2611,9 +2611,6 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
     workerTiming.documentWriteLockMs = ElapsedMsSince(documentLockAcquiredAt);
     documentAccess.reset();
   };
-  const EditorRasterViewport rasterViewport =
-      EffectiveRasterViewportForRequest(requestDocument, request.rasterViewport);
-
   syncCompositorForRequest(request, requestDocument, requestRenderer);
   const bool geometryDebugOverlay = applyGeometryDebugOverlayForRequest(requestRenderer);
 
@@ -2624,6 +2621,16 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
   const svg::compositor::InteractionHint desiredKind = DesiredInteractionKind(request);
   syncPromotionsForRequest(request, desiredEntities, desiredKind, interactionPromotion);
 
+  // Everything below reads the root viewport, which the animation at this time may change.
+  if (!svg::internal::PrepareAnimatedRootViewport(
+          requestDocument, [this]() { return cancelRender_.isCancelled(); },
+          requestRenderer.preparationScheduler())) {
+    releaseDocumentAccess();
+    finishCancelledForegroundIteration(requestRenderer);
+    return;
+  }
+  const EditorRasterViewport rasterViewport =
+      EffectiveRasterViewportForRequest(requestDocument, request.rasterViewport);
   const Vector2i semanticCanvasSize = requestDocument.canvasSize();
   const Vector2i outputCanvasSize = rasterViewport.outputSizePx;
   const svg::RenderViewport viewport{

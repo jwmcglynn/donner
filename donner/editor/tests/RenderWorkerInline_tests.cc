@@ -6,16 +6,25 @@
 #include <cstdint>
 #include <cstdlib>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "donner/base/AsyncifySuspendProbe.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/encoding/Base64.h"
 #include "donner/base/tasks/TaskScheduler.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/RenderWorker.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/internal/RenderingDiagnostics.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 
 namespace donner::editor {
@@ -217,6 +226,349 @@ TEST(RenderWorkerInlineTests, TileOffsetAndCapturedOriginAgreeWhenTheViewBoxChan
   EXPECT_THAT(result->compositedPreview->tiles.front().canvasOffsetDoc +
                   result->capturedPresentation->documentOrigin(),
               Eq(Vector2d(10.0, 10.0)));
+}
+
+/// Renders one document through its own worker, the way the editor plays an animation.
+class WorkerPlayback {
+public:
+  /// @param root Attributes of the root element after its size.
+  /// @param children Markup placed before the artwork.
+  /// @param width Root width; the height is 40.
+  WorkerPlayback(const std::string& root, const std::string& children, int width = 40)
+      : document_(Parse(root, children, width)) {}
+
+  svg::SVGDocument& document() { return document_; }
+
+  /// A raster viewport where one document unit is one output pixel.
+  static EditorRasterViewport DocumentUnits() {
+    EditorRasterViewport viewport;
+    viewport.documentRect = Box2d::FromXYWH(0.0, 0.0, 40.0, 40.0);
+    viewport.outputSizePx = Vector2i(40, 40);
+    viewport.semanticCanvasSizePx = Vector2i(40, 40);
+    return viewport;
+  }
+
+  /// Renders the current state once. A default-constructed \p viewport takes the worker's own.
+  RenderResult render(const EditorRasterViewport& viewport,
+                      std::optional<RenderRequest::DragPreview> drag = std::nullopt) {
+    RenderRequest request(renderer_, document_);
+    request.version = ++version_;
+    request.captureCpuSnapshot = true;
+    request.rasterViewport = viewport;
+    request.dragPreview = std::move(drag);
+    worker_.requestRender(request);
+    std::optional<RenderResult> result = worker_.pollResult();
+    EXPECT_THAT(result, Optional(testing::_));
+    return result ? *std::move(result) : RenderResult();
+  }
+
+  /// Document preparations so far, whether they rebuilt the document or updated part of it.
+  std::uint64_t preparations() const {
+    const svg::internal::RenderingFrameWork work =
+        svg::internal::CaptureRenderingFrameWork(document_);
+    return work.fullRebuilds + work.retainedUpdates;
+  }
+
+private:
+  static svg::SVGDocument Parse(const std::string& root, const std::string& children, int width) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = svg::parser::SVGParser::ParseSVG(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" + std::to_string(width) +
+            "\" height=\"40\" " + root + ">" + children +
+            "<rect id=\"target\" x=\"5\" y=\"5\" width=\"10\" height=\"10\" fill=\"red\"/></svg>",
+        warnings);
+    EXPECT_THAT(parsed, NoParseError());
+    return std::move(parsed.result());
+  }
+
+  svg::SVGDocument document_;
+  svg::Renderer renderer_{{.threading = svg::RendererThreading::Serial}};
+  RenderWorker worker_{{.mode = RenderThreadMode::Inline}};
+  std::uint64_t version_ = 0;
+};
+
+/// Expects \p actual to have the pixels and raster viewport that \p expected renders.
+void ExpectRendersLike(const RenderResult& actual, WorkerPlayback& expected,
+                       const EditorRasterViewport& viewport, std::string_view label) {
+  const RenderResult reference = expected.render(viewport);
+  EXPECT_THAT(
+      actual.rasterViewport,
+      testing::AllOf(Field("documentRect", &EditorRasterViewport::documentRect,
+                           Eq(reference.rasterViewport.documentRect)),
+                     Field("outputSizePx", &EditorRasterViewport::outputSizePx,
+                           Eq(reference.rasterViewport.outputSizePx)),
+                     Field("semanticCanvasSizePx", &EditorRasterViewport::semanticCanvasSizePx,
+                           Eq(reference.rasterViewport.semanticCanvasSizePx)),
+                     Field("outputFromDocument", &EditorRasterViewport::outputFromDocument,
+                           TransformEq(reference.rasterViewport.outputFromDocument))));
+  tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap, label,
+                               tests::PixelmatchIdentityParams());
+}
+
+/// Expects \p actual to show the artwork of a document whose viewBox is always \p viewBox.
+void ExpectShowsViewBox(const RenderResult& actual, const std::string& viewBox,
+                        const EditorRasterViewport& viewport, std::string_view label) {
+  WorkerPlayback expected("viewBox=\"" + viewBox + "\"", "");
+  ExpectRendersLike(actual, expected, viewport, label);
+}
+
+/// The raster viewports to cover: one the editor supplies, and the worker's default.
+struct ViewportCase {
+  std::string label;
+  EditorRasterViewport viewport;
+};
+
+std::vector<ViewportCase> ViewportCases() {
+  return {{"explicit_viewport", WorkerPlayback::DocumentUnits()}, {"default_viewport", {}}};
+}
+
+constexpr std::string_view kSetViewBox =
+    "<set attributeName=\"viewBox\" to=\"0 0 20 20\" begin=\"1s\" dur=\"4s\"/>";
+
+/// The first render after an animation changes the viewBox already uses the new one, and prepares
+/// the document once.
+TEST(RenderWorkerInlineTests, FirstRenderUsesTheViewBoxOfItsTime) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"", std::string(kSetViewBox));
+    const auto verifyFirstRenderAt = [&](double time, const std::string& viewBox) {
+      SCOPED_TRACE(time);
+      playback.document().setTime(time);
+      const std::uint64_t before = playback.preparations();
+      const std::string label = testCase.label + "_" + std::to_string(static_cast<int>(time));
+      const RenderResult first = playback.render(testCase.viewport);
+      EXPECT_THAT(playback.preparations() - before, Eq(1u));
+      ExpectShowsViewBox(first, viewBox, testCase.viewport, "first_render_" + label);
+      tests::CompareBitmapToBitmap(playback.render(testCase.viewport).bitmap, first.bitmap,
+                                   "second_render_" + label, tests::PixelmatchIdentityParams());
+      EXPECT_THAT(playback.preparations() - before, Eq(1u));
+    };
+    verifyFirstRenderAt(0.0, "0 0 40 40");
+    verifyFirstRenderAt(2.0, "0 0 20 20");
+    verifyFirstRenderAt(6.0, "0 0 40 40");
+  }
+}
+
+/// Without an explicit viewport, the first render after the root width changes has the new size.
+TEST(RenderWorkerInlineTests, FirstRenderUsesTheRootWidthOfItsTime) {
+  WorkerPlayback playback("viewBox=\"0 0 40 40\"",
+                          "<set attributeName=\"width\" to=\"80\" begin=\"1s\" dur=\"4s\"/>");
+  const auto verifyFirstRenderAt = [&](double time, int width) {
+    SCOPED_TRACE(time);
+    playback.document().setTime(time);
+    WorkerPlayback expected("viewBox=\"0 0 40 40\"", "", width);
+    ExpectRendersLike(playback.render({}), expected, {},
+                      "root_width_" + std::to_string(static_cast<int>(time)));
+  };
+  verifyFirstRenderAt(0.0, 40);
+  verifyFirstRenderAt(2.0, 80);
+  verifyFirstRenderAt(6.0, 40);
+}
+
+/// Every frame of a continuous animation matches a document that always has that viewBox.
+TEST(RenderWorkerInlineTests, EveryFrameOfAContinuousViewBoxAnimationIsPlaced) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"",
+                            "<animate attributeName=\"viewBox\" from=\"0 0 40 40\" "
+                            "to=\"0 0 20 20\" dur=\"4s\"/>");
+    for (int step = 1; step < 8; ++step) {
+      SCOPED_TRACE(step);
+      playback.document().setTime(step * 0.5);
+      const std::string size = std::to_string(40.0 - step * 2.5);
+      ExpectShowsViewBox(playback.render(testCase.viewport), "0 0 " + size + " " + size,
+                         testCase.viewport,
+                         "continuous_" + testCase.label + "_" + std::to_string(step));
+    }
+  }
+}
+
+/// A document opened in the middle of its animation is placed by its first render.
+TEST(RenderWorkerInlineTests, FirstRenderOfADocumentUsesTheAnimatedViewBox) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"", std::string(kSetViewBox));
+    playback.document().setTime(2.0);
+    ExpectShowsViewBox(playback.render(testCase.viewport), "0 0 20 20", testCase.viewport,
+                       "opened_" + testCase.label);
+    EXPECT_THAT(playback.preparations(), Eq(1u));
+  }
+}
+
+/// Edits at a fixed time also change the presented viewBox: one to the animation, and one to the
+/// root, which puts the authored viewBox back until the next preparation.
+TEST(RenderWorkerInlineTests, FirstRenderAfterAnEditUsesTheAnimatedViewBox) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"", std::string(kSetViewBox));
+    playback.document().setTime(2.0);
+    playback.render(testCase.viewport);
+
+    auto animation = playback.document().querySelector("set");
+    ASSERT_THAT(animation, Optional(testing::_));
+    animation->setAttribute("to", "0 0 10 10");
+    ExpectShowsViewBox(playback.render(testCase.viewport), "0 0 10 10", testCase.viewport,
+                       "edited_animation_" + testCase.label);
+
+    playback.document().svgElement().setAttribute("viewBox", "0 0 80 80");
+    ExpectShowsViewBox(playback.render(testCase.viewport), "0 0 10 10", testCase.viewport,
+                       "edited_root_" + testCase.label);
+  }
+}
+
+/// Deleting the only animation puts the authored viewBox back in the next render.
+TEST(RenderWorkerInlineTests, FirstRenderAfterDeletingTheAnimationUsesTheAuthoredViewBox) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"", std::string(kSetViewBox));
+    playback.document().setTime(2.0);
+    playback.render(testCase.viewport);
+    {
+      // The handle keeps the removed element's components alive, so drop it before rendering.
+      auto animation = playback.document().querySelector("set");
+      ASSERT_THAT(animation, Optional(testing::_));
+      animation->remove();
+    }
+    ExpectShowsViewBox(playback.render(testCase.viewport), "0 0 40 40", testCase.viewport,
+                       "deleted_animation_" + testCase.label);
+  }
+}
+
+/// Dragging artwork in an animated document still moves the cached layer without preparing.
+TEST(RenderWorkerInlineTests, DraggingInAnAnimatedDocumentDoesNotPrepare) {
+  WorkerPlayback playback("viewBox=\"0 0 40 40\"", std::string(kSetViewBox));
+  playback.document().setTime(2.0);
+  auto target = playback.document().querySelector("#target");
+  ASSERT_THAT(target, Optional(testing::_));
+  const RenderRequest::DragPreview drag{
+      .entity = target->unsafeEntityHandle().entity(),
+      .interactionKind = svg::compositor::InteractionHint::ActiveDrag,
+  };
+  playback.render(WorkerPlayback::DocumentUnits(), drag);
+
+  const std::uint64_t before = playback.preparations();
+  target->cast<svg::SVGGraphicsElement>().setTransform(Transform2d::Translate(Vector2d(3.0, 2.0)));
+  playback.render(WorkerPlayback::DocumentUnits(), drag);
+  EXPECT_THAT(playback.preparations(), Eq(before));
+}
+
+/// A new time that moves the viewBox and changes a referenced GIF's frame is prepared once, even
+/// when the GIF is drawn directly as well.
+TEST(RenderWorkerInlineTests, ReferencedAnimatedImageAddsNoPreparation) {
+  svg::GifEncoder encoder({.width = 2, .height = 2, .loopCount = 0});
+  for (const std::uint8_t shade : {std::uint8_t{0}, std::uint8_t{200}}) {
+    std::vector<std::uint8_t> frame(16, shade);
+    for (std::size_t alpha = 3; alpha < frame.size(); alpha += 4) {
+      frame[alpha] = 255;
+    }
+    ASSERT_TRUE(encoder.addFrame(frame, 0, /*delayCentiseconds=*/100));
+  }
+  const std::string image =
+      "<image id=\"gif\" width=\"2\" height=\"2\" href=\"data:image/gif;base64," +
+      EncodeBase64Data(encoder.finish()) + "\"/>";
+  const auto patternOf = [](const std::string& content) {
+    return "<pattern id=\"p\" width=\"2\" height=\"2\" patternUnits=\"userSpaceOnUse\">" + content +
+           "</pattern><rect x=\"15\" width=\"5\" height=\"5\" fill=\"url(#p)\"/>";
+  };
+  struct Case {
+    std::string label;
+    std::string markup;
+  };
+  for (const Case& testCase :
+       {Case{"pattern_only", patternOf(image)},
+        Case{"direct_and_pattern", image + patternOf("<use href=\"#gif\"/>")},
+        Case{"direct_and_use", image + "<use href=\"#gif\" x=\"15\"/>"},
+        Case{"direct_and_filter",
+             image + "<filter id=\"f\"><feImage href=\"#gif\"/></filter>"
+                     "<rect x=\"15\" width=\"5\" height=\"5\" filter=\"url(#f)\"/>"}}) {
+    SCOPED_TRACE(testCase.label);
+    const std::string children = std::string(kSetViewBox) + testCase.markup;
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"", children);
+    playback.document().setTime(0.0);
+    playback.render(WorkerPlayback::DocumentUnits());
+
+    playback.document().setTime(1.5);
+    const std::uint64_t before = playback.preparations();
+    const RenderResult frame = playback.render(WorkerPlayback::DocumentUnits());
+    EXPECT_THAT(playback.preparations() - before, Eq(1u));
+
+    WorkerPlayback opened("viewBox=\"0 0 40 40\"", children);
+    opened.document().setTime(1.5);
+    ExpectRendersLike(frame, opened, WorkerPlayback::DocumentUnits(),
+                      "referenced_gif_" + testCase.label);
+  }
+}
+
+/// A looping GIF of twelve 0.1 s frames, each a different color in the first pixel of a 2048x2048
+/// canvas. The canvas is large enough that one draw cannot decode all frames. A comment pads the
+/// file, because the loader limits decoded bytes per encoded byte.
+std::vector<std::uint8_t> SlowGif() {
+  constexpr int kFrameCount = 12;
+  std::vector<std::uint8_t> bytes = {'G', 'I', 'F', '8', '9', 'a', 0, 8, 0, 8, 0x83, 0, 0};
+  for (int i = 0; i < 16; ++i) {
+    const auto shade = static_cast<std::uint8_t>(i * 16);
+    bytes.insert(bytes.end(), {shade, static_cast<std::uint8_t>(255 - shade), 128});
+  }
+  bytes.insert(bytes.end(), {0x21, 0xFF, 11,  'N', 'E', 'T', 'S', 'C', 'A',  'P', 'E',
+                             '2',  '.',  '0', 3,   1,   0,   0,   0,   0x21, 0xFE});
+  for (int block = 0; block < 200; ++block) {
+    bytes.insert(bytes.end(), 256, 0xFF);  // A 255-byte sub-block after its size byte.
+  }
+  bytes.push_back(0);
+  for (int i = 0; i < kFrameCount; ++i) {
+    // The 5-bit codes for clear, the color index and end.
+    const int codes = 16 | (i << 5) | (17 << 10);
+    const auto low = static_cast<std::uint8_t>(codes & 0xFF);
+    const auto high = static_cast<std::uint8_t>(codes >> 8);
+    bytes.insert(bytes.end(), {0x21, 0xF9, 4, 0, 10, 0, 0, 0, 0x2C, 0,    0, 0,
+                               0,    1,    0, 1, 0,  0, 4, 2, low,  high, 0});
+  }
+  bytes.push_back(0x3B);
+  return bytes;
+}
+
+/// The color of the output pixel at \p x, \p y.
+std::vector<int> PixelAt(const svg::RendererBitmap& bitmap, int x, int y) {
+  const std::size_t offset =
+      static_cast<std::size_t>(y) * bitmap.rowBytes + static_cast<std::size_t>(x) * 4u;
+  if (bitmap.pixels.size() < offset + 4u) {
+    ADD_FAILURE() << "no pixel at " << x << ", " << y;
+    return {};
+  }
+  return {bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(offset),
+          bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(offset + 4u)};
+}
+
+/// While a GIF is behind its time, a `<use>` copy in another layer shows the same frame as the
+/// image, including in the render after an edit to the root.
+TEST(RenderWorkerInlineTests, UseCopyOfALateGifShowsTheFrameOfTheImage) {
+  WorkerPlayback playback(
+      "viewBox=\"0 0 40 40\"",
+      "<set attributeName=\"viewBox\" to=\"0 0 20 20\" begin=\"100s\"/>"
+      "<image id=\"gif\" width=\"20480\" height=\"20480\" href=\"data:image/gif;base64," +
+          EncodeBase64Data(SlowGif()) +
+          "\"/><rect id=\"between\" y=\"30\" width=\"10\" height=\"10\" fill=\"blue\"/>"
+          "<use href=\"#gif\" x=\"20\"/>");
+  const auto between = playback.document().querySelector("#between");
+  ASSERT_THAT(between, Optional(testing::_));
+  const RenderRequest::DragPreview selected{
+      .entity = between->unsafeEntityHandle().entity(),
+      .interactionKind = svg::compositor::InteractionHint::Selection,
+  };
+  const auto renderedImage = [&](std::string_view label) {
+    SCOPED_TRACE(label);
+    const RenderResult result = playback.render(WorkerPlayback::DocumentUnits(), selected);
+    const std::vector<int> image = PixelAt(result.bitmap, 2, 2);
+    EXPECT_THAT(PixelAt(result.bitmap, 22, 2), Eq(image));
+    return image;
+  };
+  renderedImage("first");
+  renderedImage("settled");
+  playback.document().setTime(1.15);
+  const std::vector<int> late = renderedImage("late");
+  playback.document().svgElement().setAttribute("overflow", "visible");
+  EXPECT_THAT(renderedImage("edited"), testing::Ne(late)) << "the GIF was not behind its time";
+  renderedImage("after");
 }
 
 TEST(RenderWorkerInlineTests, HoldFramesBehindKeepsUnpolledResultStaged) {

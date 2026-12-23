@@ -180,6 +180,11 @@ struct RenderTreeState {
   /// preparation or compositor frame consumed them.
   std::unordered_map<Entity, uint16_t> unrenderedDirtyFlags;
 
+  /// True when a preparation ahead of the draw already decoded the animated image frames of the
+  /// current document time. The drawing preparation reuses them, so both share one decode budget.
+  /// Every change of the document time clears it.
+  bool imagesAdvancedAheadOfDraw = false;
+
   /**
    * When false, every dirty frame takes the full rebuild path (shadow-tree teardown and whole
    * document recomputation) even if its dirty set qualifies for a retained update. Lets tests
