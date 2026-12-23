@@ -62,9 +62,8 @@ REQUIRED_EVIDENCE_JOBS = {
     "ci": (("linux", "linux-self-hosted"), ("macos", "macos-self-hosted")),
     "coverage": (("build",), ("upload-coverage",)),
     "fuzz": (("linux",), ("macos",)),
-    # Commits from before the lanes were split have one job per sanitizer, which runs every part.
-    "sanitizers": (("asan (renderer-tests)", "asan"), ("asan (other)", "asan"),
-                   ("ubsan (renderer-tests)", "ubsan"), ("ubsan (other)", "ubsan")),
+    "sanitizers": (("asan (renderer-tests)",), ("asan (other)",),
+                   ("ubsan (renderer-tests)",), ("ubsan (other)",)),
 }
 REVIEW_NAMES = {"security", "supply-chain"}
 RECORD_FILES = frozenset({

@@ -56,9 +56,9 @@ jobs:
     environment:
       name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
       deployment: false
-    # Budget: before the split, one job took 66 to 135 minutes, and nights that rebuilt most of the
-    # tree reached this limit. If a part approaches it, move work between parts or restore caching;
-    # do not raise it.
+    # Budget: as one job, the nightly runs from 5 to 23 December took 66 to 135 minutes, and those
+    # that rebuilt most of the tree reached this limit. If a part approaches it, move work between
+    # parts or restore caching; do not raise it.
     timeout-minutes: 135
     steps:
       - name: Checkout

@@ -57,6 +57,19 @@ def _step_parts(job, step):
     return [part for part in _parts(job) if not only or part["part"] == only.group(1)]
 
 
+def partition_problems(job):
+    """Ways the parts of a lane could together miss part of //donner/...
+
+    Whatever one command of a lane leaves out, another command of that lane must select.
+    """
+    phases = [value.split() for part in _parts(job) for key, value in part.items() if key != "part"]
+    selected = [pattern for phase in phases for pattern in phase if not pattern.startswith("-")]
+    problems = [] if selected.count("//donner/...") == 1 else ["no single part selects //donner/..."]
+    return problems + ["%s is left out of the whole lane" % pattern[1:]
+                       for phase in phases for pattern in phase
+                       if pattern.startswith("-") and pattern[1:] not in selected]
+
+
 def later_step_problems(workflow):
     """How a red test step could skip a later test step of its job.
 
@@ -249,6 +262,22 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
                         [],
                         f"{sanitizer} must retain its allocator when running {target}",
                     )
+
+    def test_a_part_leaves_out_only_what_another_command_of_its_lane_selects(self):
+        for name in ("asan", "ubsan"):
+            job = _jobs(self.workflow)[name]
+            self.assertEqual(partition_problems(job), [], name)
+            whole = "            targets: //donner/... "
+            self.assertEqual(job.count(whole), 1, name)
+            weakened = {
+                "extra exclusion": (whole + "-//donner/css/... ",
+                                    "//donner/css/... is left out of the whole lane"),
+                "narrower part": ("            targets: //donner/svg/... ",
+                                  "no single part selects //donner/..."),
+            }
+            for case, (targets, expected) in weakened.items():
+                with self.subTest(job=name, case=case):
+                    self.assertEqual(partition_problems(job.replace(whole, targets)), [expected])
 
     def test_the_parts_of_a_lane_together_run_each_test_once(self):
         targets = (

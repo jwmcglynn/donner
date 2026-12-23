@@ -4459,7 +4459,27 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         }
         for lane, flags in expected.items():
             self.assertEqual(_lane_config_flags(lane), flags, lane)
+        # The parts' target patterns are the lanes' scope, so they are pinned like the commands.
+        matrix = ("    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
+                  "          - part: renderer-tests\n"
+                  "            targets: //donner/svg/renderer/tests/...\n%s"
+                  "          - part: other\n"
+                  "            targets: //donner/... -//donner/svg/renderer/tests/...%s\n")
+        jobs = _jobs(self.sanitizers)
+        for job, parts in {
+            "asan": ("            no_leak_targets: //tools/ci:asan_no_leak_tests\n",
+                     " -//donner/svg/renderer/geode/...\n"
+                     "            no_leak_targets: //donner/svg/renderer/geode/..."),
+            "ubsan": ("", ""),
+        }.items():
+            # The comment after the matrix starts the next job key.
+            self.assertIn(matrix % parts + "    # ", jobs[job], job)
+            self.assertEqual(jobs[job].count("matrix:"), 1, job)
         asan = _step_body(self.sanitizers, "Test //donner/... with ASan")
+        for variable in ("TARGETS: ${{ matrix.targets }}",
+                         "NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}"):
+            self.assertIn("          %s\n" % variable, asan)
+        self.assertIn('          read -ra targets <<< "${TARGETS}"\n', asan)
         self.assertIn(
             "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
             "            bazelisk test --config=hosted-asan-cache --config=asan-lane \\\n"
@@ -4478,6 +4498,8 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             asan,
         )
         ubsan = _step_body(self.sanitizers, "Test //donner/... with UBSan")
+        self.assertIn("          TARGETS: ${{ matrix.targets }}\n", ubsan)
+        self.assertIn('          read -ra targets <<< "${TARGETS}"\n', ubsan)
         self.assertIn(
             "--exclude-suite //tools/ci:ubsan_exclusions -- \\\n"
             "            bazelisk test --config=ubsan-lane \\\n"
