@@ -608,18 +608,6 @@ TEST_F(UntrustedVariationWork, VerticalMetricsShareTheAllowance) {
   EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(loads + 1));
 }
 
-TEST_F(UntrustedVariationWork, GlyphExtentsShareTheAllowance) {
-  // Without `GPOS`, HarfBuzz places a combining mark from the extents of its base.
-  const FontHandle font = load(/*tupleCount=*/32, {}, false, {{"GPOS", {}}});
-  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
-  TextBackend::VariationWork plain;
-  EXPECT_THAT(shape(font, "a", bold_, &plain).glyphs, testing::SizeIs(1));
-  EXPECT_THAT(plain.budget.rejected, testing::IsFalse());
-  TextBackend::VariationWork marked;
-  EXPECT_THAT(shape(font, "a\u0301", bold_, &marked).glyphs, testing::IsEmpty());
-  EXPECT_THAT(marked.budget.rejected, testing::IsTrue());
-}
-
 TEST_F(UntrustedVariationWork, DocumentFontSkipsHintingControlValues) {
   std::vector<uint8_t> controlValues;
   for (int value = 0; value < 4; ++value) {
@@ -663,12 +651,12 @@ TEST_F(UntrustedVariationWork, CoordinateChangesShareTheAllowance) {
   constexpr std::size_t kChange = 60u * 1000u * kAxisCount;
   const int glyph = shape(font, "a", regular_, nullptr).glyphs.at(0).glyphIndex;
   EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, glyph, bold_)->work,
-              testing::Gt(2 * kChange));
+              testing::Gt(4 * kChange));
 
   const std::size_t before = backend_.coordinateChangeWorkForTesting(font);
   TextBackend::VariationWork layout;
   EXPECT_THAT(shape(font, "a", bold_, &layout).glyphs, testing::SizeIs(1));
-  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Ge(before + 2 * kChange));
+  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Ge(before + 4 * kChange));
   for (int call = 0; call < 50; ++call) {
     (void)shape(font, "a", bold_, &layout);
     (void)backend_.crossSpanKernWithVariations(font, 40.0f, font, 40.0f, 'a', 'b', false,

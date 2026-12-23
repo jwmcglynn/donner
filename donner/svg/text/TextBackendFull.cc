@@ -417,9 +417,10 @@ struct TextBackendFull::VariationGuard {
            !settings->empty() && FT_HAS_MULTIPLE_MASTERS(entry->ftFace);
   }
 
-  /// Work to select an instance and to restore the previous one.
+  /// Work to select an instance and to restore the previous one. FreeType and HarfBuzz can each
+  /// set the coordinates, which differ when HarfBuzz rounds them, so a selection counts twice.
   static std::size_t work(const HbFontEntry& entry, const FontVariationSettings& settings) {
-    return eligible(&entry, &settings) ? 2 * entry.variationWork.coordinateChange : 0;
+    return eligible(&entry, &settings) ? 4 * entry.variationWork.coordinateChange : 0;
   }
 
   /// Charges \ref work before a guard is made.
@@ -494,7 +495,7 @@ struct TextBackendFull::VariationGuard {
                                       coordinates.data()) != 0) {
       return false;
     }
-    entry->changeWorkDone += entry->variationWork.coordinateChange;
+    entry->changeWorkDone += 2 * entry->variationWork.coordinateChange;
     hb_ft_font_changed(entry->font);
     settle(entry, coordinates);
     return true;
