@@ -486,6 +486,21 @@ void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle
   (void)backend.crossSpanKern(font, 16.0f, font, 16.0f, 'A', 'z', false);
 }
 
+/// Loads and exercises \p bytes, which come from the variable face that \p selector names.
+void ExerciseVariableSeed(uint8_t selector, std::span<const uint8_t> bytes) {
+  // The simple tier reads only trusted faces; the full tier bounds untrusted ones.
+  for (const FontDataTrust trust : {FontDataTrust::Trusted, FontDataTrust::Untrusted}) {
+    if (selector == 'O' && trust == FontDataTrust::Trusted) {
+      continue;  // Only document fonts reject a table in the directory.
+    }
+    Registry registry;
+    FontManager fontManager(registry);
+    if (const FontHandle font = fontManager.loadFontData(bytes, trust)) {
+      ExerciseLoadedFont(fontManager, registry, font, 1);
+    }
+  }
+}
+
 void ExerciseAccounting(std::span<const uint8_t> fontBytes) {
   auto sfnt = fonts::SfntFont::Validate(fontBytes);
   if (!sfnt) {
@@ -531,16 +546,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   const bool isTrustedSmallCapsSeed = size >= 1 && data[0] == 'G';
   // A variable face takes the remaining bytes as mutations of its variation tables.
   if (const std::vector<uint8_t>* seed = size >= 1 ? FindVariableSeed(data[0]) : nullptr) {
-    const std::vector<uint8_t> bytes =
-        MutateVariableSeed(*seed, std::span<const uint8_t>(data, size).subspan(1));
-    // The simple tier reads only trusted faces; the full tier bounds untrusted ones.
-    for (const FontDataTrust variableTrust : {FontDataTrust::Trusted, FontDataTrust::Untrusted}) {
-      Registry registry;
-      FontManager fontManager(registry);
-      if (const FontHandle font = fontManager.loadFontData(bytes, variableTrust)) {
-        ExerciseLoadedFont(fontManager, registry, font, 1);
-      }
-    }
+    ExerciseVariableSeed(
+        data[0], MutateVariableSeed(*seed, std::span<const uint8_t>(data, size).subspan(1)));
     return 0;
   }
   const bool isTrustedSmallCapsOracle = isTrustedSmallCapsSeed && isStructuredSeed;
