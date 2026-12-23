@@ -4464,6 +4464,34 @@ bool PropertyRegistry::parseStyle(std::string_view str) {
   return true;
 }
 
+namespace {
+
+parser::UnparsedProperty PresentationVariableEntry(
+    const std::shared_ptr<const css::Declaration>& attribute) {
+  return {css::Declaration(attribute->name, {}, attribute->sourceOffset, attribute->important),
+          css::Specificity(),
+          {},
+          false,
+          true,
+          attribute};
+}
+
+}  // namespace
+
+void PropertyRegistry::restorePresentationVariable(const RcString& name,
+                                                   const PropertyRegistry& declared) {
+  const auto it = declared.unparsedProperties.find(name);
+  if (it == declared.unparsedProperties.end()) {
+    return;
+  }
+  const auto& attribute = it->second.variableFromPresentation ? it->second.variableSource
+                                                              : it->second.presentationVariable;
+  if (attribute) {
+    unparsedProperties.insert_or_assign(name, PresentationVariableEntry(attribute));
+    mayHaveVariableInputs_ = true;
+  }
+}
+
 void PropertyRegistry::clearStyleAttributeProperties() {
   inlineDeferredDiagnostics_.reset();
   for (std::size_t index = 0; index < inlineResourceColors_.size(); ++index) {
@@ -4485,12 +4513,7 @@ void PropertyRegistry::clearStyleAttributeProperties() {
     if (!it->second.specificity.isStyleAttribute()) {
       ++it;
     } else if (const auto base = it->second.presentationVariable) {
-      it->second = {css::Declaration(base->name, {}, base->sourceOffset, base->important),
-                    css::Specificity(),
-                    {},
-                    false,
-                    true,
-                    base};
+      it->second = PresentationVariableEntry(base);
       ++it;
     } else {
       it = unparsedProperties.erase(it);

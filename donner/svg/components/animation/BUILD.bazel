@@ -102,6 +102,7 @@ donner_cc_library(
         "//donner/svg/components/shadow:components",
         "//donner/svg/components/shape:components",
         "//donner/svg/components/style:components",
+        "//donner/svg/components/style:style_system",
         "//donner/svg/components/text:components",
         "//donner/svg/components/text:text_invalidation",
         "//donner/svg/core",

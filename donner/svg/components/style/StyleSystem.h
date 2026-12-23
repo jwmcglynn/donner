@@ -622,6 +622,31 @@ public:
   /// Resolve definite automatic root dimensions without mutating style or layout state.
   static std::optional<Vector2d> resolveAutomaticViewportSize(const Registry& registry);
 
+  /**
+   * Whether \p declaration of the property \p name applies to the geometry of \p entity.
+   *
+   * XML attributes and properties other than `x`, `y`, `width`, and `height` always apply. CSS
+   * declarations of those four all apply to the outermost `<svg>`, `<image>`, `<foreignObject>`,
+   * `<rect>`, and `<pattern>`; only `x` and `y` apply to nested `<svg>` and `<use>`; and none apply
+   * to `<symbol>` and other element types.
+   *
+   * SVG 2 section 7.8 says that CSS `width` and `height` are ignored on nested `<svg>`, `<use>`,
+   * and `<symbol>`. The specification is ambiguous for `x` and `y` on `<symbol>`: section 5.4 gives
+   * them the same effect as on `<svg>`, but the "Applies to" lists in sections 7.6 and 7.7 omit
+   * `<symbol>`. Donner follows Chromium, which ignores the CSS declarations and honors the XML
+   * attributes. The same lists omit `<use>`, where section 5.5 and Chromium both apply CSS `x` and
+   * `y`.
+   *
+   * @param registry Registry that owns the entity.
+   * @param entity Light or shadow entity.
+   * @param name Property name.
+   * @param declaration Declaration that won the cascade for \p name.
+   * @return True if the declaration applies to \p entity.
+   */
+  static bool acceptsSizedElementDeclaration(const Registry& registry, Entity entity,
+                                             std::string_view name,
+                                             const parser::UnparsedProperty& declaration);
+
   /// Replay viewport-dependent font sizes against an owner-measured automatic viewport.
   static bool recomputeViewportFontSizes(Registry& registry, Vector2d viewport,
                                          ParseWarningSink& warningSink);

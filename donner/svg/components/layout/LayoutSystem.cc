@@ -202,7 +202,8 @@ void ApplyUnparsedProperties(std::optional<EntityHandle> entity, SizedElementPro
                              ParseWarningSink& warningSink) {
   for (const auto& [name, property] : unparsedProperties) {
     const std::string_view propertyName(name);
-    if (entity && !LayoutSystem::acceptsSizedElementCssProperty(*entity, propertyName)) {
+    if (entity && !StyleSystem::acceptsSizedElementDeclaration(
+                      *entity->registry(), entity->entity(), propertyName, property)) {
       continue;
     }
     if (auto maybeError = ParseSizedCssProperty(properties, propertyName, property,
@@ -1635,43 +1636,6 @@ void LayoutSystem::recomputeInvalidatedLayout(EntityHandle entity, ParseWarningS
   }
   invalidateAbsoluteTransforms(entity);
   std::ignore = getViewBox(entity);
-}
-
-namespace {
-
-bool IsSizedElementGeometryPropertyName(std::string_view name) {
-  return name == "x" || name == "y" || name == "width" || name == "height";
-}
-
-bool IsOutermostSvgElement(EntityHandle entity) {
-  const auto* docCtx = entity.registry()->ctx().find<SVGDocumentContext>();
-  return docCtx != nullptr && docCtx->rootEntity == entity.entity();
-}
-
-}  // namespace
-
-bool LayoutSystem::acceptsSizedElementCssProperty(EntityHandle entity, std::string_view name) {
-  if (!IsSizedElementGeometryPropertyName(name)) {
-    return true;
-  }
-  if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
-    entity = EntityHandle(*entity.registry(), shadow->lightEntity);
-  }
-  const auto* elementType = entity.try_get<ElementTypeComponent>();
-  if (!elementType) {
-    return true;
-  }
-  const ElementType type = elementType->type();
-  const bool isPositionProperty = name == "x" || name == "y";
-  if (type == ElementType::SVG) {
-    return IsOutermostSvgElement(entity) || isPositionProperty;
-  }
-  if (type == ElementType::Use) {
-    return isPositionProperty;
-  }
-  constexpr std::array kFullCssGeometryTypes = {ElementType::Image, ElementType::ForeignObject,
-                                                ElementType::Rect, ElementType::Pattern};
-  return std::ranges::find(kFullCssGeometryTypes, type) != kFullCssGeometryTypes.end();
 }
 
 SizedElementProperties LayoutSystem::resolveSizeProperties(

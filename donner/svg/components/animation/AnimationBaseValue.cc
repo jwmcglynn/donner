@@ -45,6 +45,7 @@
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
@@ -1087,7 +1088,7 @@ static std::optional<std::string> CascadedStyleBaseValue(Registry& registry, Ent
   }
   const auto it = style->properties()->unparsedProperties.find(RcString(attribute));
   if (it == style->properties()->unparsedProperties.end() ||
-      !LayoutSystem::acceptsSizedElementCssProperty(EntityHandle(registry, target), attribute)) {
+      !StyleSystem::acceptsSizedElementDeclaration(registry, target, attribute, it->second)) {
     return std::nullopt;
   }
   const std::size_t bytes = style->properties()->complexPropertyBytes();

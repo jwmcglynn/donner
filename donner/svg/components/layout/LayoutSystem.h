@@ -73,27 +73,6 @@ public:
   static void preparePendingLayoutForPublicQuery(Registry& registry);
 
   /**
-   * Whether \p entity accepts the CSS property \p name for sized-element geometry resolution.
-   *
-   * Properties other than `x`, `y`, `width`, and `height` return `true`. For those four, the
-   * outermost `<svg>`, `<image>`, `<foreignObject>`, and `<rect>` (plus `<pattern>`) accept all of
-   * them; nested `<svg>` and `<use>` accept only `x` and `y`; and `<symbol>` and other non-sized
-   * element types accept none.
-   *
-   * SVG 2 section 7.8 says that CSS `width` and `height` are ignored on nested `<svg>`, `<use>`,
-   * and `<symbol>`. The specification is ambiguous for `x` and `y` on `<symbol>`: section 5.4 gives
-   * them the same effect as on `<svg>`, but the "Applies to" lists in sections 7.6 and 7.7 omit
-   * `<symbol>`. Donner follows Chromium, which ignores the CSS declarations and honors the XML
-   * attributes. The same lists omit `<use>`, where section 5.5 and Chromium both apply CSS `x` and
-   * `y`.
-   *
-   * @param entity Entity handle (light or shadow).
-   * @param name CSS property name.
-   * @return True if the CSS property applies to \p entity.
-   */
-  static bool acceptsSizedElementCssProperty(EntityHandle entity, std::string_view name);
-
-  /**
    * Calculate the intrinsic aspect ratio per
    * https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS, which defines how content is scaled to
    * fit the viewport. This may return std::nullopt if the aspect ratio is not defined.
