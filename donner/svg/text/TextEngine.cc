@@ -7582,7 +7582,8 @@ public:
                        std::size_t* bidiRunCandidates = nullptr,
                        bool* bidiNestedOwnersPreserved = nullptr,
                        std::optional<size_t> bidiRunCandidateLimit = std::nullopt,
-                       std::size_t* declaredFamilyListBuilds = nullptr)
+                       std::size_t* declaredFamilyListBuilds = nullptr,
+                       std::size_t variationWorkLimit = fonts::kMaximumGlyphOutlineWork)
       : registry_(registry),
         fontManager_(fontManager),
         backend_(backend),
@@ -7592,6 +7593,7 @@ public:
         fallbackCoverageEntries_(fallbackCoverageEntries),
         declaredFamilyListBuilds_(declaredFamilyListBuilds),
         normalBidi_(registry, bidiRunCandidates, bidiNestedOwnersPreserved, bidiRunCandidateLimit) {
+    variationWork_.budget.glyphOutlineWork = variationWorkLimit;
   }
 
   std::vector<TextRun> run() {
@@ -9840,10 +9842,10 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   declaredFamilyListBuilds_ = 0;
   bidiRunCandidates_ = 0;
   bidiNestedOwnersPreserved_ = false;
-  auto runs = TextLayoutInvocation(registry_, fontManager_, *backend_, text, params,
-                                   &resourceRejected, &fallbackCoverageEntries_,
-                                   &bidiRunCandidates_, &bidiNestedOwnersPreserved_,
-                                   bidiRunCandidateLimit_, &declaredFamilyListBuilds_)
+  auto runs = TextLayoutInvocation(
+                  registry_, fontManager_, *backend_, text, params, &resourceRejected,
+                  &fallbackCoverageEntries_, &bidiRunCandidates_, &bidiNestedOwnersPreserved_,
+                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_)
                   .run();
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];

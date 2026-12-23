@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <optional>
@@ -120,6 +121,12 @@ public:
 
   /// Set a per-layout allowance for deterministic candidate-admission tests on this engine.
   void setBidiRunCandidateLimitForTesting(std::size_t limit) { bidiRunCandidateLimit_ = limit; }
+
+  /// Lower the variable glyph work that one layout may spend, for limit tests on this engine.
+  /// @param limit Work allowance, which cannot exceed \ref fonts::kMaximumGlyphOutlineWork.
+  void setVariationWorkLimitForTesting(std::size_t limit) {
+    variationWorkLimit_ = std::min(limit, fonts::kMaximumGlyphOutlineWork);
+  }
 
   /// Whether the last layout preserved legacy ordering for unsupported nested length owners.
   [[nodiscard]] bool bidiNestedOwnersPreservedForTesting() const {
@@ -363,6 +370,7 @@ private:
   std::size_t declaredFamilyListBuilds_ = 0;
   std::size_t bidiRunCandidates_ = 0;
   std::optional<std::size_t> bidiRunCandidateLimit_;
+  std::size_t variationWorkLimit_ = fonts::kMaximumGlyphOutlineWork;
   bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
   std::size_t elementBoundsVisits_ = 0;

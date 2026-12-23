@@ -471,9 +471,14 @@ TEST(TextSpanPositioningTest, SeparateChunksShareOneVariationAllowance) {
     ASSERT_THAT(complexity, testing::Optional(testing::_));
     spanWork += complexity->work;
   }
-  const std::size_t accepted = fonts::kMaximumGlyphOutlineWork / 2 / spanWork;
-  EXPECT_THAT(layoutGlyphs(accepted), testing::Eq(accepted * kText.size()));
-  EXPECT_THAT(layoutGlyphs(accepted * 3), testing::Eq(0u));
+  constexpr std::size_t kSpans = 4;
+  engine.setVariationWorkLimitForTesting(kSpans * spanWork);
+  EXPECT_THAT(layoutGlyphs(kSpans), testing::Eq(kSpans * kText.size()));
+  EXPECT_THAT(layoutGlyphs(kSpans + 1), testing::Eq(0u));
+  // Each layout starts with the whole allowance again.
+  EXPECT_THAT(layoutGlyphs(kSpans), testing::Eq(kSpans * kText.size()));
+  engine.setVariationWorkLimitForTesting(kSpans * spanWork - 1);
+  EXPECT_THAT(layoutGlyphs(kSpans), testing::Eq(0u));
 }
 
 }  // namespace
