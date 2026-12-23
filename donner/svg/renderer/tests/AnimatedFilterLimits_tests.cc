@@ -352,9 +352,13 @@ protected:
     return std::nullopt;
   }
 
-  /// What \ref ListAt returns for a list over the limit.
-  static std::optional<std::vector<double>> Rejected() {
-    return GetParam().rejectsFilter ? std::nullopt : std::make_optional(std::vector<double>());
+  /// Matches what \ref ListAt returns for a list over the limit: no filter, or a filter whose list
+  /// is empty.
+  static testing::Matcher<const std::optional<std::vector<double>>&> IsRejected() {
+    if (GetParam().rejectsFilter) {
+      return testing::Eq(std::nullopt);
+    }
+    return testing::Optional(IsEmpty());
   }
 };
 
@@ -362,7 +366,7 @@ TEST_P(FilterListLimit, AuthoredListIsAcceptedUpToTheLimit) {
   const std::size_t limit = GetParam().limit;
   EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1")),
               testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
-  EXPECT_EQ(ListAt(0.5, Numbers(limit + 1)), Rejected());
+  EXPECT_THAT(ListAt(0.5, Numbers(limit + 1)), IsRejected());
 }
 
 TEST_P(FilterListLimit, AnimatedListReplacesAnAuthoredListOverTheLimit) {
@@ -371,22 +375,22 @@ TEST_P(FilterListLimit, AnimatedListReplacesAnAuthoredListOverTheLimit) {
   const std::string valid = Numbers(limit, 0, "1");
   EXPECT_THAT(ListAt(0.5, over, GetParam().attribute, valid),
               testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
-  EXPECT_EQ(ListAt(2, over, GetParam().attribute, valid), Rejected());
+  EXPECT_THAT(ListAt(2, over, GetParam().attribute, valid), IsRejected());
 }
 
 TEST_P(FilterListLimit, AnimationOfAnotherAttributeKeepsTheAuthoredList) {
   const std::size_t limit = GetParam().limit;
   EXPECT_THAT(ListAt(0.5, Numbers(limit, 0, "1"), GetParam().otherAttribute, GetParam().otherValue),
               testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
-  EXPECT_EQ(ListAt(0.5, Numbers(limit + 1), GetParam().otherAttribute, GetParam().otherValue),
-            Rejected());
+  EXPECT_THAT(ListAt(0.5, Numbers(limit + 1), GetParam().otherAttribute, GetParam().otherValue),
+              IsRejected());
 }
 
 TEST_P(FilterListLimit, AnimatedListOverTheLimitIsRejectedOverAValidAuthoredList) {
   const std::size_t limit = GetParam().limit;
   const std::string valid = Numbers(limit, 0, "1");
   const std::string over = Numbers(limit + 1);
-  EXPECT_EQ(ListAt(0.5, valid, GetParam().attribute, over), Rejected());
+  EXPECT_THAT(ListAt(0.5, valid, GetParam().attribute, over), IsRejected());
   EXPECT_THAT(ListAt(2, valid, GetParam().attribute, over),
               testing::Optional(ElementsAreArray(UnitVector(limit, 0))));
 }
