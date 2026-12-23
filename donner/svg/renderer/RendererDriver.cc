@@ -1490,30 +1490,33 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     }
 
     RendererTextMaterializationBudget candidateBudget = copyBudget;
-    const std::size_t shapeCount = clipPaths->clipPaths.size();
+    const std::size_t shapeCount = clipPaths->flattenedCount();
     const bool shapeStorageFits =
         shapeCount <= std::numeric_limits<std::size_t>::max() / sizeof(ClipPathShape) &&
         candidateBudget.reserve(
             {.bytes = shapeCount * sizeof(ClipPathShape), .decodeWork = shapeCount});
     bool geometryFits = shapeStorageFits;
-    for (auto path = clipPaths->clipPaths.begin();
-         geometryFits && path != clipPaths->clipPaths.end(); ++path) {
-      if (securityStats) {
-        ++securityStats->clipGeometryPathsPreflighted;
-      }
-      const std::size_t commands = path->path->commands().size();
-      const std::size_t points = path->path->points().size();
-      const std::optional<std::size_t> retainedBytes = path->path->retainedBytes();
-      if (!retainedBytes.has_value() ||
-          commands > std::numeric_limits<std::size_t>::max() - points ||
-          !candidateBudget.reserve({.uniqueOutlines = 1,
-                                    .commands = commands,
-                                    .points = points,
-                                    .bytes = *retainedBytes,
-                                    .decodeWork = commands + points})) {
-        geometryFits = false;
-        break;
-      }
+    if (geometryFits) {
+      clipPaths->forEachClipPath(
+          [&](const components::ComputedClipPathsComponent::ClipPath& path) -> bool {
+            if (securityStats) {
+              ++securityStats->clipGeometryPathsPreflighted;
+            }
+            const std::size_t commands = path.path->commands().size();
+            const std::size_t points = path.path->points().size();
+            const std::optional<std::size_t> retainedBytes = path.path->retainedBytes();
+            if (!retainedBytes.has_value() ||
+                commands > std::numeric_limits<std::size_t>::max() - points ||
+                !candidateBudget.reserve({.uniqueOutlines = 1,
+                                          .commands = commands,
+                                          .points = points,
+                                          .bytes = *retainedBytes,
+                                          .decodeWork = commands + points})) {
+              geometryFits = false;
+              return false;
+            }
+            return true;
+          });
     }
 
     if (!geometryFits) {
@@ -1528,7 +1531,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     copyBudget = std::move(candidateBudget);
     clip.sourceEntity = instance.styleHandle(registry);
     clip.clipPaths.reserve(shapeCount);
-    for (const auto& path : clipPaths->clipPaths) {
+    clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
       ClipPathShape shape;
       shape.path = *path.path;
       // CSS basic shapes carry their own winding rule. Only SVG clip geometry can inherit
@@ -1540,8 +1543,8 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
       shape.parentFromEntity = path.parentFromEntity;
       shape.layer = path.layer;
       shape.groupPathCount = path.groupPathCount;
-      clip.clipPaths.push_back(shape);
-    }
+      clip.clipPaths.push_back(std::move(shape));
+    });
   }
 
   // If clip-path is set but has no computed paths (e.g., empty <clipPath> element),

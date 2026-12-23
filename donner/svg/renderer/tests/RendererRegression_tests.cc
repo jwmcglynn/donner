@@ -3795,6 +3795,77 @@ TEST_F(RendererRegressionTests, RectangularClipPreservesTheOriginalPaintCoordina
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests,
+       SharedAndNestedClipPathsRenderIdenticallyAcrossUnitsTransformsAndGroups) {
+  {
+    const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <defs>
+        <clipPath id="sharedObb" clipPathUnits="objectBoundingBox">
+          <path d="M0 0 H1 V1 H0 Z M0.25 0.25 H0.75 V0.75 H0.25 Z"/>
+        </clipPath>
+        <clipPath id="sharedUser">
+          <rect x="4" y="30" width="12" height="24"/>
+          <rect x="18" y="36" width="12" height="18"/>
+        </clipPath>
+      </defs>
+      <rect x="4" y="4" width="24" height="16" fill="#00a86b" clip-rule="nonzero"
+            clip-path="url(#sharedObb)"/>
+      <rect x="0" y="0" width="20" height="20" transform="translate(36 6) scale(1 2)"
+            fill="#1d4ed8" clip-rule="evenodd" clip-path="url(#sharedObb)"/>
+      <g clip-path="url(#sharedUser)">
+        <rect x="0" y="28" width="32" height="32" fill="#e11d48"/>
+        <rect x="10" y="42" width="24" height="16" fill="#f59e0b"/>
+      </g>
+    )svg");
+    const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect x="4" y="4" width="24" height="16" fill="#00a86b"/>
+      <rect x="36" y="6" width="20" height="10" fill="#1d4ed8"/>
+      <rect x="36" y="36" width="20" height="10" fill="#1d4ed8"/>
+      <rect x="36" y="16" width="5" height="20" fill="#1d4ed8"/>
+      <rect x="51" y="16" width="5" height="20" fill="#1d4ed8"/>
+      <rect x="4" y="30" width="12" height="24" fill="#e11d48"/>
+      <rect x="18" y="36" width="12" height="18" fill="#e11d48"/>
+      <rect x="10" y="42" width="6" height="12" fill="#f59e0b"/>
+      <rect x="18" y="42" width="12" height="12" fill="#f59e0b"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "shared_obb_and_group_clip_expected_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "shared_obb_and_group_clip",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  {
+    const RendererBitmap actual = RenderReferenceContract(R"svg(
+      <defs>
+        <clipPath id="gate">
+          <rect x="8" y="8" width="48" height="48"/>
+        </clipPath>
+        <clipPath id="halfObb" clipPathUnits="objectBoundingBox">
+          <rect x="0" y="0.5" width="1" height="0.5"/>
+        </clipPath>
+        <clipPath id="shiftedBand" transform="translate(4 0)">
+          <rect x="0" y="0" width="20" height="64"/>
+        </clipPath>
+        <clipPath id="outer" clip-path="url(#gate)">
+          <rect x="4" y="4" width="24" height="32" clip-path="url(#halfObb)"/>
+          <rect x="0" y="0" width="32" height="52" transform="translate(28 6)"
+                clip-path="url(#shiftedBand)"/>
+        </clipPath>
+      </defs>
+      <rect x="0" y="0" width="64" height="28" fill="#0284c7" clip-path="url(#outer)"/>
+      <rect x="0" y="28" width="64" height="36" fill="#16a34a" clip-path="url(#outer)"/>
+    )svg");
+    const RendererBitmap expected = RenderReferenceContract(R"svg(
+      <rect x="8" y="20" width="20" height="8" fill="#0284c7"/>
+      <rect x="32" y="8" width="20" height="20" fill="#0284c7"/>
+      <rect x="8" y="28" width="20" height="8" fill="#16a34a"/>
+      <rect x="32" y="28" width="20" height="28" fill="#16a34a"/>
+    )svg");
+    ExpectVisibleBitmap(expected, "nested_user_and_obb_group_clip_expected_visible");
+    editor::tests::CompareBitmapToBitmap(actual, expected, "nested_user_and_obb_group_clip",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, TransparentFilteredSiblingPreservesOpaqueLayerPixels) {
   const RendererBitmap expected = RenderBackdropCase(R"svg(
     <rect width="57" height="40" fill="seagreen"/>)svg");
