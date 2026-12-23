@@ -10278,6 +10278,97 @@ TEST_F(RendererRegressionTests, NestedMarkerReferencingParentRendersParentConten
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// SVG 2 section 5.5: `width` and `height` on a `<use>` override those of the `<symbol>` or `<svg>`
+// it references, also when the `<use>` is content of a pattern, mask or marker.
+TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
+  struct Target {
+    std::string_view label;
+    std::string_view markup;
+  };
+  struct Container {
+    std::string_view label;
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Target kTargets[] = {
+      {"symbol_view_box",
+       R"svg(<symbol id="s" viewBox="0 0 2 2"><rect width="2" height="2" fill="white"/></symbol>)svg"},
+      {"svg_view_box",
+       R"svg(<svg id="s" viewBox="0 0 2 2"><rect width="2" height="2" fill="white"/></svg>)svg"},
+      {"symbol_percentage",
+       R"svg(<symbol id="s"><rect width="50%" height="100%" fill="white"/></symbol>)svg"},
+      {"svg_percentage",
+       R"svg(<svg id="s" x="2"><rect width="50%" height="100%" fill="white"/></svg>)svg"},
+  };
+  constexpr Container kContainers[] = {
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+       R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"mask", R"svg(<mask id="c" maskUnits="userSpaceOnUse" width="64" height="64">)svg",
+       R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#c)"/>)svg"},
+      {"marker",
+       R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
+       R"svg(</marker><path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+      {"group_in_pattern",
+       R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"><g>)svg",
+       R"svg(</g></pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+  };
+  constexpr std::string_view kUse = R"svg(<use href="#s" x="4" y="8" width="16" height="16"/>)svg";
+  for (const Target& target : kTargets) {
+    const std::string defs = "<defs>" + std::string(target.markup) + "</defs>";
+    const RendererBitmap expected = RenderReferenceContract(defs + std::string(kUse));
+    ExpectVisibleBitmap(expected, target.label);
+    for (const Container& container : kContainers) {
+      const std::string label =
+          "use_size_in_" + std::string(container.label) + "_" + std::string(target.label);
+      const RendererBitmap actual = RenderReferenceContract(
+          defs + std::string(container.open) + std::string(kUse) + std::string(container.close));
+      editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// A cycle that passes through a sized `<use>` drops the same link as one through a nested `<svg>`.
+TEST_F(RendererRegressionTests, RecursiveResourceThroughSizedUseDropsOnlyClosingLink) {
+  struct Case {
+    std::string_view label;
+    std::string_view content;  ///< Content of the sized element, which refers back to `#c`.
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Case kCases[] = {
+      {"pattern", R"svg(<rect width="1" height="2" fill="green"/>
+         <rect x="1" width="1" height="2" fill="url(#c) blue"/>)svg",
+       R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="32" height="32">)svg",
+       R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"mask", R"svg(<rect width="1" height="2" fill="white"/>
+         <rect x="1" width="1" height="2" fill="white" mask="url(#c)"/>)svg",
+       R"svg(<mask id="c" maskUnits="userSpaceOnUse" width="64" height="64">)svg",
+       R"svg(</mask><rect width="64" height="64" fill="green" mask="url(#c)"/>)svg"},
+      {"marker", R"svg(<rect width="1" height="2" fill="green"/>
+         <path d="M1 0H2" stroke="blue" marker-start="url(#c)"/>)svg",
+       R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
+       R"svg(</marker><path d="M8 8H9" marker-start="url(#c)"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    const std::string content(testCase.content);
+    const RendererBitmap actual =
+        RenderReferenceContract(R"svg(<defs><symbol id="s" viewBox="0 0 2 2">)svg" + content +
+                                "</symbol></defs>" + std::string(testCase.open) +
+                                R"svg(<use href="#s" x="4" y="4" width="16" height="16"/>)svg" +
+                                std::string(testCase.close));
+    const RendererBitmap expected = RenderReferenceContract(
+        std::string(testCase.open) +
+        R"svg(<svg x="4" y="4" width="16" height="16" viewBox="0 0 2 2">)svg" + content + "</svg>" +
+        std::string(testCase.close));
+    ExpectVisibleBitmap(expected, testCase.label);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, "recursive_through_sized_use_" + std::string(testCase.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Cross-type marker <-> mask and marker <-> pattern recursion drops only the cycle-closing link.
 TEST_F(RendererRegressionTests, MarkerRecursiveViaMaskAndPatternDropsOnlyClosingLink) {
   {
