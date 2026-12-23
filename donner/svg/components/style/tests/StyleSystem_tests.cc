@@ -33,6 +33,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -704,6 +705,93 @@ TEST_F(StyleSystemTest, NonCssStyleRulesAreHiddenFromQueries) {
               testing::IsTrue());
 }
 
+TEST(StylesheetComponent, OnlyCssTypesAreActive) {
+  StylesheetComponent stylesheet;
+  EXPECT_THAT(stylesheet.isActive(), testing::IsTrue()) << "the type defaults to CSS";
+  for (std::string_view type : {"", "text/css", "TEXT/CSS", "Text/Css"}) {
+    stylesheet.type = RcString(type);
+    EXPECT_THAT(stylesheet.isActive(), testing::IsTrue()) << "type: '" << type << "'";
+  }
+  for (std::string_view type : {"text/plain", "text/css2", "css"}) {
+    stylesheet.type = RcString(type);
+    EXPECT_THAT(stylesheet.isActive(), testing::IsFalse()) << "type: '" << type << "'";
+  }
+}
+
+TEST_F(StyleSystemTest, InactiveSheetDoesNotOrderLayers) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="order">@layer late, early;</style>
+      <style>
+        @layer early { rect { fill: red; } }
+        @layer late { rect { fill: blue; } }
+      </style>
+      <rect/>
+    </svg>
+  )");
+  const auto element = document.querySelector("#order");
+  const auto rect = document.querySelector("rect");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  ASSERT_THAT(rect, testing::Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+
+  style.setType("text/plain");
+  EXPECT_THAT(
+      rect->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))))));
+
+  style.setType("text/css");
+  EXPECT_THAT(
+      rect->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF))))));
+}
+
+TEST_F(StyleSystemTest, InactiveSheetDoesNotWidenStyleEdits) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="sheet">.a ~ rect { fill: red; }</style>
+      <rect/>
+    </svg>
+  )");
+  const auto element = document.querySelector("#sheet");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+  const std::array<std::string_view, 1> classes = {"a"};
+
+  style.setType("text/plain");
+  EXPECT_THAT(StyleSystem::styleEditDependencies(document.registry(), "class", classes), Eq(0));
+
+  style.setType("text/css");
+  EXPECT_THAT(StyleSystem::styleEditDependencies(document.registry(), "class", classes),
+              testing::Ne(0));
+}
+
+TEST_F(StyleSystemTest, InactiveSheetDoesNotDirtyElementsWhenTextChanges) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="sheet">title:empty { fill: red; }</style>
+      <title>Text</title>
+    </svg>
+  )");
+  const auto element = document.querySelector("#sheet");
+  const auto titleElement = document.querySelector("title");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  ASSERT_THAT(titleElement, testing::Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+  auto title = titleElement->cast<SVGTitleElement>();
+  Registry& registry = document.registry();
+
+  style.setType("text/plain");
+  registry.clear<DirtyFlagsComponent>();
+  title.setTextContent("");
+  EXPECT_THAT(title.entityHandle().try_get<DirtyFlagsComponent>(), testing::IsNull());
+
+  style.setType("text/css");
+  registry.clear<DirtyFlagsComponent>();
+  title.setTextContent("Text");
+  EXPECT_THAT(title.entityHandle().try_get<DirtyFlagsComponent>(), NotNull());
+}
+
 TEST_F(StyleSystemTest, InstallingResolvedImportsChangesStylesheetContentRevision) {
   StylesheetComponent stylesheet;
   stylesheet.parseStylesheet("rect[direct] { fill: red; }");
@@ -1117,6 +1205,32 @@ TEST_F(StyleSystemTest, NonCssSheetDoesNotRegisterFontFaces) {
   style.setType("text/css");
   styleSystem.computeAllStyles(registry, warnings);
   EXPECT_THAT(resources.fontFaces(), testing::SizeIs(1));
+}
+
+TEST_F(StyleSystemTest, InactiveSheetDoesNotAddToLayeredFontFaces) {
+  auto document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <style id="sheet">@font-face { font-family: Unused; src: local(Unused); }</style>
+      <style>@layer text { @font-face { font-family: Used; src: local(Used); } }</style>
+      <rect/>
+    </svg>
+  )");
+  const auto element = document.querySelector("#sheet");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  auto style = element->cast<SVGStyleElement>();
+  ParseWarningSink warnings;
+  Registry& registry = document.registry();
+
+  style.setType("text/plain");
+  styleSystem.computeAllStyles(registry, warnings);
+  const auto& resources = registry.ctx().get<ResourceManagerContext>();
+  EXPECT_THAT(resources.fontFaces(), ElementsAre(Field(&css::FontFace::familyName, Eq("Used"))));
+
+  style.setType("text/css");
+  styleSystem.computeAllStyles(registry, warnings);
+  EXPECT_THAT(resources.fontFaces(),
+              testing::UnorderedElementsAre(Field(&css::FontFace::familyName, Eq("Used")),
+                                            Field(&css::FontFace::familyName, Eq("Unused"))));
 }
 
 TEST_F(StyleSystemTest, ComputeAllStylesRegistersFontFacesDuringIncrementalPass) {
