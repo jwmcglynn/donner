@@ -1203,10 +1203,8 @@ bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view na
   }
   const auto number = Number(value);
   if (number && *number >= 0) {
+    // ApplyAnimationAttributes invalidates the text on these paths once, after all overrides.
     (void)EmplaceSeparatedField(registry, entity, &AnimatedPathLengthComponent::value, *number);
-    for (const Entity textPath : registry.view<TextPathComponent>()) {
-      InvalidateAnimatedText(registry, textPath);
-    }
   }
   return true;
 }
@@ -1449,6 +1447,11 @@ bool ApplyAnimationAttributes(Registry& registry) {
         return false;
       }
     }
+  }
+  // Only values that the budget accepted are stored, and the pool was empty before the loop. A
+  // rejected preparation clears the pool, which invalidates the same text.
+  if (!registry.view<AnimatedPathLengthComponent>().empty()) {
+    InvalidateAllTextPaths(registry);
   }
   return true;
 }
