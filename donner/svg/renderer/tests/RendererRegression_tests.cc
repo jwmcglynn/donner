@@ -731,87 +731,243 @@ TEST_F(RendererRegressionTests, RootBackgroundColorFollowsWhetherTheRootIsRender
   }
 }
 
-// An SVG document drawn through `<image>` or an external `<use>` does not paint its own root
-// background yet (#3189), while the outer document's root background still paints. Each case is
-// compared with the same host whose embedded document has no background.
-TEST_F(RendererRegressionTests, EmbeddedSvgRootBackgroundIsNotPainted) {
-  class EmbeddedSvgLoader final : public ResourceLoaderInterface {
-  public:
-    explicit EmbeddedSvgLoader(std::string svg) : bytes_(svg.begin(), svg.end()) {}
+class SingleSvgResourceLoader final : public ResourceLoaderInterface {
+public:
+  explicit SingleSvgResourceLoader(std::string_view svg) : bytes_(svg.begin(), svg.end()) {}
 
-    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
-        std::string_view url) override {
-      if (url != "embedded.svg") {
-        return ResourceLoaderError::NotFound;
-      }
-      return bytes_;
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    if (url != "inner.svg") {
+      return ResourceLoaderError::NotFound;
     }
+    return bytes_;
+  }
 
-  private:
-    std::vector<uint8_t> bytes_;
-  };
+private:
+  std::vector<uint8_t> bytes_;
+};
 
-  const auto embeddedSvg = [](std::string_view viewBox, bool withBackground) {
-    return std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="100")svg") +
-           R"svg( height="100" viewBox=")svg" + std::string(viewBox) + "\"" +
-           (withBackground ? R"svg( style="background-color: red")svg" : "") +
-           R"svg(><rect x="100" y="100" width="10" height="10" fill="green"/></svg>)svg";
-  };
-  const auto dataUrl = [](std::string_view source) {
-    constexpr char kHex[] = "0123456789ABCDEF";
-    std::string result = "data:image/svg+xml,";
-    for (const unsigned char value : source) {
-      result += '%';
-      result += kHex[value >> 4];
-      result += kHex[value & 15];
-    }
-    return result;
-  };
-  const auto render = [&](std::string_view viewBox, bool image, bool withBackground) {
-    const std::string embedded = embeddedSvg(viewBox, withBackground);
-    const std::string reference =
-        image ? R"svg(<image width="32" height="32" href=")svg" + dataUrl(embedded) + R"svg("/>)svg"
-              : std::string(R"svg(<use href="embedded.svg#root"/>)svg");
-    const std::string hostSvg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg"
-        R"svg( style="background-color: blue">)svg" +
-        reference + "</svg>";
-    SVGDocument::Settings settings;
-    settings.resourceLoader = std::make_unique<EmbeddedSvgLoader>(embedded);
-    ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
-                                              std::move(settings));
-    if (parsed.hasError()) {
-      ADD_FAILURE() << parsed.error();
-      return RendererBitmap();
-    }
-    SVGDocument document = std::move(parsed.result());
-    document.setCanvasSize(64, 64);
-    return RenderDocumentWithBackend(document, ActiveRendererBackend());
-  };
+std::string EncodePercentSvgDataUrl(std::string_view source) {
+  constexpr char kHex[] = "0123456789ABCDEF";
+  std::string result = "data:image/svg+xml,";
+  for (const unsigned char value : source) {
+    result += '%';
+    result += kHex[value >> 4];
+    result += kHex[value & 15];
+  }
+  return result;
+}
 
+RendererBitmap RenderSvgWithInnerResource(std::string_view hostSvg,
+                                          std::string_view innerSvg = {}) {
+  SVGDocument::Settings settings;
+  settings.resourceLoader = std::make_unique<SingleSvgResourceLoader>(innerSvg);
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(hostSvg, warnings, parser::SVGParser::Options(),
+                                            std::move(settings));
+  if (parsed.hasError()) {
+    ADD_FAILURE() << parsed.error();
+    return RendererBitmap();
+  }
+  SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(64, 64);
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+// An SVG document referenced by `<image>` paints its root `background-color` across its placed
+// sub-document canvas rectangle, clipped to the `<image>` viewport, composited once over the host
+// backdrop, and subject to ancestor and element opacity.
+TEST_F(RendererRegressionTests, SvgImagePaintsReferencedRootBackgroundColor) {
   struct Case {
     const char* name;
-    const char* viewBox;
-    bool image;
+    std::string innerSvg;
+    std::string hostSvg;
+    std::string expectedSvg;
   };
-  for (const Case& testCase : {
-           Case{"image", "0 0 100 100", true},
-           // Painted with the traversal transform, this background would land outside the image
-           // clip, so the case pins the result rather than separating the two models.
-           Case{"image_offset_view_box", "100 100 100 100", true},
-           Case{"external_use", "0 0 100 100", false},
-       }) {
+  const std::string offsetViewBoxInner =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16")svg"
+      R"svg( viewBox="100 200 16 8" style="background-color: #0000ff80">)svg"
+      R"svg(<rect x="104" y="202" width="8" height="4" fill="#00ff00"/></svg>)svg";
+  const std::array<Case, 5> cases = {{
+      {"external_no_viewbox_meet",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16")svg"
+       R"svg( style="background-color: #0000ff80">)svg"
+       R"svg(<rect x="4" y="4" width="8" height="8" fill="#ff0000"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<image x="8" y="8" width="48" height="48")svg"
+       R"svg( preserveAspectRatio="xMidYMid meet" href="inner.svg"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="8" y="20" width="48" height="24" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="14" y="26" width="12" height="12" fill="#ff0000"/></svg>)svg"},
+      {"data_url_offset_viewbox_slice", offsetViewBoxInner,
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<image x="16" y="16" width="32" height="32")svg"
+       R"svg( preserveAspectRatio="xMinYMin slice" href=")svg" +
+           EncodePercentSvgDataUrl(offsetViewBoxInner) + R"svg("/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="16" y="16" width="32" height="32" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="32" y="24" width="16" height="16" fill="#00ff00"/></svg>)svg"},
+      {"letterboxed_inner_viewbox_par_none",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40")svg"
+       R"svg( viewBox="-10 -10 20 10" style="background-color: #0000ff80">)svg"
+       R"svg(<rect x="-10" y="-10" width="10" height="10" fill="#ff0000"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<image x="12" y="12" width="40" height="20")svg"
+       R"svg( preserveAspectRatio="none" href="inner.svg"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="12" y="12" width="40" height="20" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="12" y="17" width="20" height="10" fill="#ff0000"/></svg>)svg"},
+      {"group_and_image_opacity",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32")svg"
+       R"svg( style="background-color: #0000ff">)svg"
+       R"svg(<rect width="16" height="16" fill="#ff0000"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<g opacity="0.5"><image x="16" y="16" width="32" height="32")svg"
+       R"svg( opacity="0.5" href="inner.svg"/></g></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<g opacity="0.5"><g opacity="0.5">)svg"
+       R"svg(<rect x="16" y="16" width="32" height="32" fill="#0000ff"/>)svg"
+       R"svg(<rect x="16" y="16" width="16" height="16" fill="#ff0000"/></g></g></svg>)svg"},
+      {"unsized_subdocument",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" style="background-color: #0000ff80">)svg"
+       R"svg(<rect width="50%" height="50%" fill="#ff0000"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<image x="10" y="14" width="40" height="20" href="inner.svg"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="10" y="14" width="40" height="20" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="10" y="14" width="20" height="10" fill="#ff0000"/></svg>)svg"},
+  }};
+
+  for (const Case& testCase : cases) {
     SCOPED_TRACE(testCase.name);
-    const RendererBitmap bitmap = render(testCase.viewBox, testCase.image, true);
-    // (20, 20) is inside the embedded document's area and outside its green artwork, so only the
-    // outer document's blue background reaches it.
-    EXPECT_THAT(PixelAt(bitmap, 20, 20), testing::ElementsAre(0, 0, 255, 255));
-    EXPECT_THAT(PixelAt(bitmap, 60, 60), testing::ElementsAre(0, 0, 255, 255));
+    const RendererBitmap actual = RenderSvgWithInnerResource(testCase.hostSvg, testCase.innerSvg);
+    const RendererBitmap expected = RenderSvgWithInnerResource(testCase.expectedSvg);
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         std::string("svg_image_root_background_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// `<feImage>` referencing a whole SVG document paints that document's root `background-color`
+// across its placed canvas rectangle inside the primitive subregion.
+TEST_F(RendererRegressionTests, FeImagePaintsReferencedDocumentRootBackgroundColor) {
+  struct Case {
+    const char* name;
+    std::string innerSvg;
+    std::string hostSvg;
+    std::string expectedSvg;
+  };
+  const std::string offsetViewBoxInner =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32")svg"
+      R"svg( viewBox="100 200 16 16" style="background-color: #0000ff80">)svg"
+      R"svg(<rect x="104" y="204" width="8" height="8" fill="#00ff00"/></svg>)svg";
+  const std::array<Case, 2> cases = {{
+      {"external_svg_meet_over_backdrop",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16")svg"
+       R"svg( style="background-color: #0000ff80">)svg"
+       R"svg(<rect x="4" y="4" width="8" height="8" fill="#ff0000"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg"
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64")svg"
+       R"svg( color-interpolation-filters="sRGB">)svg"
+       R"svg(<feImage href="inner.svg" x="8" y="8" width="48" height="48")svg"
+       R"svg( preserveAspectRatio="xMidYMid meet" result="img"/>)svg"
+       R"svg(<feComposite in="img" in2="SourceGraphic" operator="over"/></filter></defs>)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00" filter="url(#f)"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="8" y="20" width="48" height="24" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="14" y="26" width="12" height="12" fill="#ff0000"/></svg>)svg"},
+      {"data_url_offset_viewbox", offsetViewBoxInner,
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg"
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64")svg"
+       R"svg( color-interpolation-filters="sRGB">)svg"
+       R"svg(<feImage href=")svg" +
+           EncodePercentSvgDataUrl(offsetViewBoxInner) +
+           R"svg(" x="16" y="16" width="32" height="32" result="img"/>)svg"
+           R"svg(<feComposite in="img" in2="SourceGraphic" operator="over"/></filter></defs>)svg"
+           R"svg(<rect width="64" height="64" fill="#ffff00" filter="url(#f)"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#ffff00"/>)svg"
+       R"svg(<rect x="16" y="16" width="32" height="32" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="24" y="24" width="16" height="16" fill="#00ff00"/></svg>)svg"},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap actual = RenderSvgWithInnerResource(testCase.hostSvg, testCase.innerSvg);
+    const RendererBitmap expected = RenderSvgWithInnerResource(testCase.expectedSvg);
     editor::tests::CompareBitmapToBitmap(
-        bitmap, render(testCase.viewBox, testCase.image, false),
-        std::string("embedded_svg_root_background_") + testCase.name,
+        actual, expected, std::string("feimage_svg_root_background_") + testCase.name,
         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Element references (external `<use>` and same-document `<feImage href="#..."/>`) render the
+// referenced element subtree rather than an image canvas and ignore root `background-color`.
+TEST_F(RendererRegressionTests, ExternalUseAndFeImageFragmentIgnoreRootBackgroundColor) {
+  constexpr std::string_view kExternalSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="32" height="32")svg"
+      R"svg( style="background-color: #ff0000">)svg"
+      R"svg(<rect id="shape" width="12" height="12" fill="#00ff00"/></svg>)svg";
+  struct Case {
+    const char* name;
+    std::string hostSvg;
+    std::string expectedSvg;
+  };
+  const std::array<Case, 4> cases = {{
+      {"external_use_root",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg"
+       R"svg( style="background-color: #0000ff"><use href="inner.svg#root"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg"
+       R"svg(<rect width="12" height="12" fill="#00ff00"/></svg>)svg"},
+      {"external_use_child",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg"
+       R"svg( style="background-color: #0000ff">)svg"
+       R"svg(<use x="8" y="8" href="inner.svg#shape"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#0000ff"/>)svg"
+       R"svg(<rect x="8" y="8" width="12" height="12" fill="#00ff00"/></svg>)svg"},
+      {"feimage_same_document_fragment",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="64" height="64")svg"
+       R"svg( style="background-color: #0000ff80"><defs>)svg"
+       R"svg(<g id="piece"><rect width="12" height="12" fill="#00ff00"/></g>)svg"
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg"
+       R"svg(<feImage href="#piece" x="20" y="20" width="24" height="24"/></filter></defs>)svg"
+       R"svg(<rect x="20" y="20" width="24" height="24" filter="url(#f)"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#0000ff80"/>)svg"
+       R"svg(<rect x="20" y="20" width="12" height="12" fill="#00ff00"/></svg>)svg"},
+      {"feimage_same_document_root_fragment",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" id="root" width="64" height="64")svg"
+       R"svg( style="background-color: #0000ff80; isolation: isolate"><defs>)svg"
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg"
+       R"svg(<feImage href="#root" x="20" y="20" width="24" height="24"/></filter></defs>)svg"
+       R"svg(<rect width="8" height="8" fill="#00ff00"/>)svg"
+       R"svg(<rect x="20" y="20" width="24" height="24" filter="url(#f)"/></svg>)svg",
+       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg"
+       R"svg(<rect width="64" height="64" fill="#0000ff80"/>)svg"
+       R"svg(<rect width="8" height="8" fill="#00ff00"/>)svg"
+       R"svg(<rect x="20" y="20" width="8" height="8" fill="#00ff00"/></svg>)svg"},
+  }};
+
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    const RendererBitmap actual = RenderSvgWithInnerResource(testCase.hostSvg, kExternalSvg);
+    const RendererBitmap expected = RenderSvgWithInnerResource(testCase.expectedSvg);
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         std::string("non_image_root_background_") + testCase.name,
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
