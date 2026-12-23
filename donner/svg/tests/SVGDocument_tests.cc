@@ -38,8 +38,10 @@
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/ClipPathComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -883,6 +885,30 @@ TEST(SVGDocument, TextQueryAfterRemovingInstancedEmptyElement) {
 TEST(SVGDocument, PathLengthQueryAfterRemovingInstancedEmptyElement) {
   SVGDocument document = RemoveInstancedCircle(R"(<use href="#group"/>)");
   EXPECT_EQ(document.querySelector("rect")->cast<SVGRectElement>().computedPathLength(), 22);
+}
+
+TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>g { transform: translate(1px, 2px) }</style>"
+               R"(<g id="outer"><g id="inner"/></g><use href="#outer"/></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  Registry& registry = document.unsafeRegistry();
+  const Entity inner = document.querySelector("#inner")->unsafeEntityHandle().entity();
+  Entity instance = entt::null;
+  for (const auto& [entity, shadow] : registry.view<components::ShadowEntityComponent>().each()) {
+    if (shadow.lightEntity == inner) {
+      instance = entity;
+    }
+  }
+  ASSERT_THAT(instance, testing::Ne(Entity(entt::null)));
+
+  document.querySelector("#inner")->remove();
+  ASSERT_FALSE(registry.valid(inner));
+  EXPECT_THAT(
+      components::LayoutSystem().getEntityFromParentTransform(EntityHandle(registry, instance)),
+      TransformEq(Transform2d::Translate(1, 2)));
 }
 
 /// Whole-document invalidation observed after a typed text edit on a built render tree.

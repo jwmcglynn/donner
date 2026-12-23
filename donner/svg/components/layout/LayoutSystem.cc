@@ -1683,7 +1683,11 @@ const ComputedLocalTransformComponent& LayoutSystem::createComputedLocalTransfor
 
   // Work on a local copy so CSS `transform` rules never mutate the authored TransformComponent
   // on the light-tree element or contaminate sibling `<use>` shadow instances.
-  TransformComponent effectiveTransform = lightEntity.get<TransformComponent>();
+  TransformComponent effectiveTransform;
+  // An instance keeps its link to a destroyed light element until the shadow tree is rebuilt.
+  if (const auto* authored = lightEntity.try_get<TransformComponent>()) {
+    effectiveTransform = *authored;
+  }
 
   // TODO(jwmcglynn): This should avoid recomputing the transform each request.
   const auto& properties = style.properties()->unparsedProperties;
