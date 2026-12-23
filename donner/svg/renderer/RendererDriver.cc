@@ -4387,7 +4387,7 @@ std::optional<Box2d> ComputeInstanceClipPathBounds(
     const Transform2d& surfaceFromEntity) {
   const auto* computed =
       instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
-  if (computed == nullptr || computed->clipPaths.empty()) {
+  if (computed == nullptr || computed->empty()) {
     return std::nullopt;
   }
   Transform2d clipUnitsFromShape;
@@ -4400,7 +4400,9 @@ std::optional<Box2d> ComputeInstanceClipPathBounds(
     clipUnitsFromShape =
         Transform2d::Scale(objectBounds->size()) * Transform2d::Translate(objectBounds->topLeft);
   }
-  return ClipPathBoundsEvaluator(computed->clipPaths, clipUnitsFromShape, surfaceFromEntity)
+  const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
+      computed->flattenedClipPaths();
+  return ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
       .evaluate();
 }
 
