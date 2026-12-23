@@ -7,19 +7,25 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
 #include "donner/base/BezierUtils.h"
+#include "donner/base/tests/BaseTestUtils.h"
 
 namespace donner {
 namespace {
 
+using ::testing::AllOf;
+using ::testing::Eq;
+using ::testing::Field;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
+using ::testing::Optional;
 
 Path RectPath(double x, double y, double width, double height) {
   return PathBuilder().addRect(Box2d::FromXYWH(x, y, width, height)).build();
@@ -1854,6 +1860,166 @@ TEST(PathOpsTest, FilledPathIntersectsRectRespectsEvenOddCancellation) {
 
   EXPECT_FALSE(FilledPathIntersectsRect(canceledBar, FillRule::EvenOdd, Transform2d(), marquee));
   EXPECT_TRUE(FilledPathIntersectsRect(canceledBar, FillRule::NonZero, Transform2d(), marquee));
+}
+
+/// Matches the \ref FilledArea of a path that is not too complex.
+auto FilledAreaIs(auto boundsMatcher) {
+  return AllOf(Field("bounds", &FilledArea::bounds, boundsMatcher),
+               Field("tooComplex", &FilledArea::tooComplex, false));
+}
+
+TEST(PathOpsTest, FindFilledAreaIgnoresCanceledContours) {
+  const Path path = PathBuilder()
+                        .addRect(Box2d::FromXYWH(10, 10, 10, 10))
+                        .addRect(Box2d::FromXYWH(100, 100, 10, 10))
+                        .addRect(Box2d::FromXYWH(100, 100, 10, 10))
+                        .build();
+  const Box2d all = Box2d::FromXYWH(0, 0, 200, 200);
+
+  EXPECT_THAT(FindFilledArea(path, FillRule::EvenOdd, Transform2d(), all),
+              FilledAreaIs(Optional(Box2d::FromXYWH(10, 10, 10, 10))));
+  EXPECT_THAT(FindFilledArea(path, FillRule::NonZero, Transform2d(), all),
+              FilledAreaIs(Optional(Box2d::FromXYWH(10, 10, 100, 100))));
+  EXPECT_THAT(
+      FindFilledArea(path, FillRule::EvenOdd, Transform2d(), Box2d::FromXYWH(90, 90, 50, 50)),
+      FilledAreaIs(Eq(std::nullopt)));
+}
+
+/// A canceled contour stays canceled right next to a filled one.
+TEST(PathOpsTest, FindFilledAreaIgnoresCanceledContourNextToFill) {
+  const Path path = PathBuilder()
+                        .addRect(Box2d::FromXYWH(0, 0, 10, 10))
+                        .addRect(Box2d::FromXYWH(10.1, -40, 5, 90))
+                        .addRect(Box2d::FromXYWH(10.1, -40, 5, 90))
+                        .build();
+
+  EXPECT_THAT(
+      FindFilledArea(path, FillRule::EvenOdd, Transform2d(), Box2d::FromXYWH(-100, -100, 200, 200)),
+      FilledAreaIs(Optional(Box2d::FromXYWH(0, 0, 10, 10))));
+}
+
+/// The curve has a cusp at its midpoint, where it has no direction.
+TEST(PathOpsTest, FindFilledAreaIncludesCurveWithCusp) {
+  const Path path =
+      PathBuilder().moveTo({0, 0}).curveTo({100, 100}, {0, 100}, {100, 0}).closePath().build();
+
+  EXPECT_THAT(
+      FindFilledArea(path, FillRule::NonZero, Transform2d(), Box2d::FromXYWH(-1, -1, 102, 102)),
+      FilledAreaIs(Optional(BoxEq(Vector2Near(0, 0), Vector2Near(100, 75)))));
+}
+
+TEST(PathOpsTest, FindFilledAreaIsLimitedToRect) {
+  const Path path = PathBuilder().addRect(Box2d::FromXYWH(0, 0, 10, 10)).build();
+  const Transform2d targetFromPath = Transform2d::Scale({2.0, 2.0});
+
+  EXPECT_THAT(
+      FindFilledArea(path, FillRule::NonZero, targetFromPath, Box2d::FromXYWH(15, 5, 20, 5)),
+      FilledAreaIs(Optional(Box2d::FromXYWH(15, 5, 5, 5))));
+  EXPECT_THAT(FindFilledArea(path, FillRule::NonZero, targetFromPath, Box2d::FromXYWH(5, 5, 5, 5)),
+              FilledAreaIs(Optional(Box2d::FromXYWH(5, 5, 5, 5))))
+      << "A rectangle wholly inside the fill";
+  EXPECT_THAT(FindFilledArea(path, FillRule::NonZero, targetFromPath, Box2d::FromXYWH(21, 0, 5, 5)),
+              FilledAreaIs(Eq(std::nullopt)));
+}
+
+TEST(PathOpsTest, SampledEdgeHasFillLooksAtOneSideOfTheBorder) {
+  const Path path = PathBuilder().addRect(Box2d::FromXYWH(0, 0, 10, 10)).build();
+  const auto hasFill = [&](const Box2d& rect, RectSide side) {
+    return SampledEdgeHasFill(path, FillRule::NonZero, Transform2d::Scale({2.0, 2.0}), rect, side);
+  };
+
+  const Box2d around = Box2d::FromXYWH(-1, -1, 30, 30);
+  EXPECT_TRUE(hasFill(around, RectSide::Inside));
+  EXPECT_FALSE(hasFill(around, RectSide::Outside));
+
+  const Box2d across = Box2d::FromXYWH(-1, 5, 5, 30);
+  EXPECT_TRUE(hasFill(across, RectSide::Inside));
+  EXPECT_TRUE(hasFill(across, RectSide::Outside));
+
+  const Box2d within = Box2d::FromXYWH(5, 5, 5, 5);
+  EXPECT_TRUE(hasFill(within, RectSide::Inside));
+  EXPECT_TRUE(hasFill(within, RectSide::Outside));
+
+  const Box2d apart = Box2d::FromXYWH(30, 0, 5, 5);
+  EXPECT_FALSE(hasFill(apart, RectSide::Inside));
+  EXPECT_TRUE(hasFill(apart, RectSide::Outside));
+}
+
+/// Open contours are closed for filling, so a line has no area but an open triangle does.
+TEST(PathOpsTest, SampledEdgeHasFillClosesContours) {
+  const Path line = PathBuilder().moveTo({10, 10}).lineTo({50, 30}).build();
+  const Path triangle = PathBuilder().moveTo({10, 10}).lineTo({50, 30}).lineTo({10, 30}).build();
+  const Box2d around = Box2d::FromXYWH(0, 0, 100, 100);
+  const Box2d apart = Box2d::FromXYWH(60, 60, 10, 10);
+
+  EXPECT_FALSE(
+      SampledEdgeHasFill(line, FillRule::NonZero, Transform2d(), around, RectSide::Inside));
+  EXPECT_FALSE(
+      SampledEdgeHasFill(line, FillRule::NonZero, Transform2d(), apart, RectSide::Outside));
+  EXPECT_TRUE(
+      SampledEdgeHasFill(triangle, FillRule::NonZero, Transform2d(), around, RectSide::Inside));
+  EXPECT_TRUE(
+      SampledEdgeHasFill(triangle, FillRule::NonZero, Transform2d(), apart, RectSide::Outside));
+}
+
+/// A line has no area, also if rounding puts its middle on one side of it.
+TEST(PathOpsTest, SampledEdgeHasFillIgnoresLinesWithDecimalCoordinates) {
+  for (int i = 0; i < 1000; ++i) {
+    const Vector2d start((i * 37 % 1000) / 10.0, (i * 91 % 1000) / 10.0);
+    const Vector2d end((i * 53 % 1000) / 10.0, (i * 17 % 1000) / 10.0 + 0.1);
+    const Path line = PathBuilder().moveTo(start).lineTo(end).build();
+    // The middle of the rectangle is the middle of the line.
+    const Box2d around = line.bounds().inflatedBy(1.0);
+
+    EXPECT_FALSE(
+        SampledEdgeHasFill(line, FillRule::NonZero, Transform2d(), around, RectSide::Inside))
+        << start << " to " << end;
+  }
+}
+
+TEST(PathOpsTest, SampledEdgeHasFillIgnoresCanceledContours) {
+  const Path path = PathBuilder()
+                        .addRect(Box2d::FromXYWH(0, 0, 10, 10))
+                        .addRect(Box2d::FromXYWH(0, 0, 10, 10))
+                        .build();
+  const Box2d around = Box2d::FromXYWH(-1, -1, 30, 30);
+
+  EXPECT_FALSE(
+      SampledEdgeHasFill(path, FillRule::EvenOdd, Transform2d(), around, RectSide::Inside));
+  EXPECT_TRUE(SampledEdgeHasFill(path, FillRule::NonZero, Transform2d(), around, RectSide::Inside));
+}
+
+/// Pins up to which size \ref FindFilledArea is exact, because callers fall back to the whole path
+/// beyond it. `SVGSVGElement` documents these numbers.
+TEST(PathOpsTest, FindFilledAreaComplexityLimit) {
+  const auto isTooComplex = [](const Path& path) {
+    return FindFilledArea(path, FillRule::EvenOdd, Transform2d(), path.bounds().inflatedBy(1.0))
+        .tooComplex;
+  };
+  const auto canceledSquares = [](int count) {
+    PathBuilder builder;
+    for (int i = 0; i < count; ++i) {
+      builder.addRect(Box2d::FromXYWH(i * 4.0, 0, 2, 2)).addRect(Box2d::FromXYWH(i * 4.0, 0, 2, 2));
+    }
+    return builder.build();
+  };
+  const auto canceledCircles = [](int count) {
+    PathBuilder builder;
+    for (int i = 0; i < count; ++i) {
+      builder.addCircle({i * 4.0, 0}, 1).addCircle({i * 4.0, 0}, 1);
+    }
+    return builder.build();
+  };
+
+  // Only the segments near the rectangle count.
+  EXPECT_FALSE(FindFilledArea(canceledSquares(1000), FillRule::EvenOdd, Transform2d(),
+                              Box2d::FromXYWH(100, 0, 50, 2))
+                   .tooComplex);
+
+  EXPECT_FALSE(isTooComplex(canceledSquares(100))) << "800 lines";
+  EXPECT_TRUE(isTooComplex(canceledSquares(120))) << "960 lines";
+  EXPECT_FALSE(isTooComplex(canceledCircles(50))) << "400 curves";
+  EXPECT_TRUE(isTooComplex(canceledCircles(65))) << "520 curves";
 }
 
 }  // namespace donner

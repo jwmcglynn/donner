@@ -28,6 +28,15 @@ class ShadowTreeComponent;
 /// Registry context marker: the document's missing packaged fallback font was already reported.
 struct MissingFallbackFontReported {};
 
+/// How the geometry of an element has to lie relative to a rectangle to match it.
+enum class RectMatch {
+  /// It meets the rectangle, except that a filled area surrounding the whole rectangle does not
+  /// match. An editor marquee uses this so that it does not select backgrounds.
+  Marquee,
+  Intersects,  ///< At least part of it is inside the rectangle.
+  Encloses,    ///< All of it is inside the rectangle.
+};
+
 /**
  * Let the next render-tree preparation of the document report a missing packaged fallback font
  * again, by removing its \ref MissingFallbackFontReported marker, for a caller that discarded the
@@ -223,6 +232,19 @@ public:
   /// Find painted leaves of an instantiated use intersecting a document-space marquee.
   std::vector<Entity> findUseIntersections(Entity use, const Box2d& rect,
                                            std::size_t maximumHits = 65536);
+
+  /**
+   * Whether the hit-testable geometry of a rendered element matches a rectangle. For a `use`, any
+   * matching part of its instance is enough. The render tree must be up to date.
+   *
+   * @param entity Element to test. An element that is not rendered, or that only groups others,
+   *   does not match.
+   * @param rect Rectangle in the space that \p rectFromDocument maps to.
+   * @param rectFromDocument Transform from document space to the space of \p rect.
+   * @param match How the geometry has to lie relative to the rectangle.
+   */
+  bool matchesRect(Entity entity, const Box2d& rect, const Transform2d& rectFromDocument,
+                   RectMatch match);
 
   /// Light DOM counterparts of the hit's shadow ancestors, in event order.
   static std::vector<Entity> ShadowEventPath(const Registry& registry, Entity hit);
