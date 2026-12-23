@@ -120,8 +120,10 @@ regions, so it multiplies the positioning work that a static font already has by
 number; a layout counts one such value for each glyph.
 
 Donner does not load a document font whose tables overlap its table directory, which the format does
-not allow; the next family is used. A static document font whose GSUB or GPOS has `FeatureVariations`
-is shaped with them at the default position, as OpenType specifies.
+not allow. Like any other invalid font, it falls back to the next source of its `@font-face` rule,
+and then to the usual fallback font. An unusual CFF2 top dictionary removes the CFF2 outlines of a
+document font. A static document font whose GSUB or GPOS has `FeatureVariations` is shaped with them
+at the default position, as OpenType specifies.
 
 The text libraries do not see variation tables that are empty or malformed, `cvar`, which only
 adjusts hinting, or COLR variations; Donner loads glyphs without hinting and does not draw COLR
