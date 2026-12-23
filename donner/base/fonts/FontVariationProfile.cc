@@ -66,6 +66,17 @@ bool AddSubtable(const TableReader& table, std::size_t offset, std::uint32_t reg
   return true;
 }
 
+/// Returns the number of regions in the list at \p offset, or nullopt when it is malformed.
+std::optional<std::uint32_t> ReadRegionCount(const TableReader& table, std::size_t offset,
+                                             std::uint32_t axisCount) {
+  const auto count = table.u16(offset + 2);
+  if (table.u16(offset) != axisCount || !count ||
+      !table.contains(offset + 4, std::uint64_t{*count} * axisCount * 6)) {
+    return std::nullopt;
+  }
+  return count;
+}
+
 /// Reads the store at \p offset, or returns nullopt when it is missing or malformed.
 std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
                                    std::uint32_t axisCount) {
@@ -74,19 +85,17 @@ std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
     return std::nullopt;
   }
   const auto regionList = table.u32(offset + 2);
-  const auto subtables = table.u16(offset + 6);
-  if (!regionList || !subtables || *subtables == 0) {
+  const std::uint32_t subtables = table.u16(offset + 6).value_or(0);
+  if (!regionList || subtables == 0) {
     return std::nullopt;
   }
-  const std::size_t regions = offset + *regionList;
-  const auto regionCount = table.u16(regions + 2);
-  if (table.u16(regions) != axisCount || !regionCount ||
-      !table.contains(regions + 4, std::uint64_t{*regionCount} * axisCount * 6)) {
+  const auto regionCount = ReadRegionCount(table, offset + *regionList, axisCount);
+  if (!regionCount) {
     return std::nullopt;
   }
   StoreCost cost;
   cost.bytes = std::uint64_t{*regionCount} * axisCount * kRegionAxisBytes;
-  for (std::size_t index = 0; index < *subtables; ++index) {
+  for (std::size_t index = 0; index < subtables; ++index) {
     const auto subtable = table.u32(offset + 8 + index * 4);
     if (!subtable || !AddSubtable(table, offset + *subtable, *regionCount, cost)) {
       return std::nullopt;
