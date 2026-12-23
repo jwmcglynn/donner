@@ -91,12 +91,14 @@ filegroup(
 
 filegroup(
     name = "github_action_definitions",
-    srcs = glob([
-        ".github/actions/*/action.yml",
-        ".github/workflows/*.yaml",
-        ".github/workflows/*.yml",
-    ]) + glob(
-        [".github/actions/*/action.yaml"],
+    # Source archives omit .github via export-ignore in .gitattributes.
+    srcs = glob(
+        [
+            ".github/actions/*/action.yaml",
+            ".github/actions/*/action.yml",
+            ".github/workflows/*.yaml",
+            ".github/workflows/*.yml",
+        ],
         allow_empty = True,
     ),
     visibility = [
