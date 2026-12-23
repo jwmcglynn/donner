@@ -210,7 +210,7 @@ void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
 
 SizedElementProperties EffectiveRootSizeProperties(Registry& registry, EntityHandle root,
                                                    bool allowMutation = true) {
-  SizedElementProperties effective = root.get<SizedElementComponent>().properties;
+  SizedElementProperties effective = PresentedSizedElementProperties(registry, root.entity());
   const ComputedStyleComponent* computedStyle = root.try_get<ComputedStyleComponent>();
   if (allowMutation && (!computedStyle || !computedStyle->properties())) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -761,7 +761,7 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
   const SizedElementProperties properties =
       (registry.ctx().get<SVGDocumentContext>().rootEntity == entity.entity())
           ? EffectiveRootSizeProperties(registry, entity, allowMutation)
-          : entity.get<SizedElementComponent>().properties;
+          : PresentedSizedElementProperties(registry, entity.entity());
 
   // Calculate the intrinsic aspect ratio per
   // https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS.
@@ -1472,12 +1472,11 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
 
 namespace {
 
-bool SizedElementUsesFontMetrics(const SizedElementComponent& component,
+bool SizedElementUsesFontMetrics(const SizedElementProperties& props,
                                  const ComputedStyleComponent& style) {
   if (style.properties() && !style.properties()->unparsedProperties.empty()) {
     return true;
   }
-  const auto& props = component.properties;
   return (props.x.get().has_value() && props.x.get()->usesFontMetricUnit()) ||
          (props.y.get().has_value() && props.y.get()->usesFontMetricUnit()) ||
          (props.width.get().has_value() && props.width.get()->usesFontMetricUnit()) ||
@@ -1510,13 +1509,14 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
     if (!style.properties()) {
       continue;
     }
-    const auto* component = registry.try_get<SizedElementComponent>(shadow.lightEntity);
-    if (!component) {
+    if (!registry.all_of<SizedElementComponent>(shadow.lightEntity)) {
       continue;
     }
     const EntityHandle handle(registry, entity);
     const FontMetrics fontMetrics = LayoutSystem::resolveFontMetrics(
-        registry, entity, Box2d(), SizedElementUsesFontMetrics(*component, style));
+        registry, entity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, shadow.lightEntity),
+                                    style));
     layoutSystem.createComputedSizedElementComponentWithStyle(handle, style, fontMetrics,
                                                               warningSink);
   }
@@ -1532,10 +1532,10 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
   if (registry.all_of<SizedElementComponent, ComputedStyleComponent>(rootEntity)) {
     const EntityHandle root(registry, rootEntity);
-    const auto& component = registry.get<SizedElementComponent>(rootEntity);
     const auto& style = registry.get<ComputedStyleComponent>(rootEntity);
-    const FontMetrics metrics = resolveFontMetrics(registry, rootEntity, Box2d(),
-                                                   SizedElementUsesFontMetrics(component, style));
+    const FontMetrics metrics = resolveFontMetrics(
+        registry, rootEntity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, rootEntity), style));
     const auto& measured =
         createComputedSizedElementComponentWithStyle(root, style, metrics, warningSink);
     registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
@@ -1545,10 +1545,11 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 
   for (auto view = registry.view<SizedElementComponent, ComputedStyleComponent>();
        auto entity : view) {
-    auto [component, style] = view.get(entity);
+    const auto& style = view.get<ComputedStyleComponent>(entity);
     const EntityHandle handle(registry, entity);
     const FontMetrics fontMetrics = resolveFontMetrics(
-        registry, entity, Box2d(), SizedElementUsesFontMetrics(component, style));
+        registry, entity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, entity), style));
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
@@ -1635,8 +1636,6 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
   if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
     lightEntity = EntityHandle(*entity.registry(), shadow->lightEntity);
   }
-  SizedElementComponent& sizedElement = lightEntity.get<SizedElementComponent>();
-
   const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
   const Entity parent = entity.get<donner::components::TreeComponent>().parent();
   Box2d viewBox;
@@ -1650,9 +1649,9 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
     viewBox = getViewBox(entity);
   }
 
-  const Box2d bounds = computeSizeProperties(lightEntity, sizedElement.properties,
-                                             style.properties()->unparsedProperties, viewBox,
-                                             fontMetrics, warningSink);
+  const Box2d bounds = computeSizeProperties(
+      lightEntity, PresentedSizedElementProperties(*entity.registry(), lightEntity.entity()),
+      style.properties()->unparsedProperties, viewBox, fontMetrics, warningSink);
   return entity.emplace_or_replace<ComputedSizedElementComponent>(bounds, viewBox);
 }
 
@@ -1884,13 +1883,15 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const Box2d parentViewBox = getViewBox(useEntity);
 
   // Override the width/height only when the use element resolves a concrete size.
-  SizedElementProperties properties = targetSizedElement->properties;
+  SizedElementProperties properties = PresentedSizedElementProperties(registry, symbolEntity);
+  const SizedElementProperties parentProperties =
+      PresentedSizedElementProperties(*useEntity.registry(), useEntity.entity());
 
-  if (parentSizedElement->properties.width.get()) {
-    properties.width = parentSizedElement->properties.width;
+  if (parentProperties.width.get()) {
+    properties.width = parentProperties.width;
   }
-  if (parentSizedElement->properties.height.get()) {
-    properties.height = parentSizedElement->properties.height;
+  if (parentProperties.height.get()) {
+    properties.height = parentProperties.height;
   }
 
   Vector2d size = parentViewBox.size();

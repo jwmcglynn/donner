@@ -3,17 +3,29 @@
 
 #include <utility>
 
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGFEOffsetElement.h"
+#include "donner/svg/SVGForeignObjectElement.h"
+#include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGLineElement.h"
+#include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPolygonElement.h"
+#include "donner/svg/SVGPolylineElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
+#include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/components/shape/PolyComponent.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -675,6 +687,179 @@ TEST(RendererAnimation, RejectedPropertyProbePreservesAnimatedAppearance) {
   EXPECT_THAT(rect.trySetPresentationAttribute("fill", "this-is-not-a-valid-color").hasError(),
               testing::IsTrue());
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, before);
+}
+
+TEST(RendererAnimation, AuthoredGeometryGettersPreserveBaseValuesAcrossAnimation) {
+  auto document = parseAnimated(R"svg(
+    <defs>
+      <symbol id="symbol" x="1"><set attributeName="x" to="5" dur="2s"/></symbol>
+    </defs>
+    <polyline id="polyline" points="0,0 4,0">
+      <set attributeName="points" to="0,0 8,0" dur="2s"/>
+    </polyline>
+    <polygon id="polygon" points="0,0 4,0 4,4">
+      <set attributeName="points" to="0,0 8,0 8,8" dur="2s"/>
+    </polygon>
+    <use id="use" href="#rect" x="1"><set attributeName="x" to="5" dur="2s"/></use>
+    <image id="image" width="1"><set attributeName="width" to="5" dur="2s"/></image>
+    <foreignObject id="fo" height="1"><set attributeName="height" to="5" dur="2s"/></foreignObject>
+    <svg id="svg" y="1"><set attributeName="y" to="5" dur="2s"/></svg>
+    <path id="path" d="M0 0H4"><set attributeName="d" to="M0 0H8" dur="2s"/></path>
+    <line id="line" x2="1"><set attributeName="x2" to="5" dur="2s"/></line>
+    <rect id="rect" x="1" width="2" height="2"><set attributeName="x" to="5" dur="2s"/></rect>
+  )svg");
+
+  const auto symbol = document.querySelector("#symbol")->cast<SVGSymbolElement>();
+  const auto polyline = document.querySelector("#polyline")->cast<SVGPolylineElement>();
+  const auto polygon = document.querySelector("#polygon")->cast<SVGPolygonElement>();
+  const auto use = document.querySelector("#use")->cast<SVGUseElement>();
+  const auto image = document.querySelector("#image")->cast<SVGImageElement>();
+  const auto foreignObject = document.querySelector("#fo")->cast<SVGForeignObjectElement>();
+  const auto nestedSvg = document.querySelector("#svg")->cast<SVGSVGElement>();
+  const auto path = document.querySelector("#path")->cast<SVGPathElement>();
+  const auto line = document.querySelector("#line")->cast<SVGLineElement>();
+  const auto rect = document.querySelector("#rect")->cast<SVGRectElement>();
+
+  const auto expectAuthoredBaseValues = [&](std::string_view phase) {
+    SCOPED_TRACE(phase);
+    EXPECT_THAT(polyline.points(), testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0)));
+    EXPECT_THAT(polygon.points(),
+                testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0), Vector2d(4, 4)));
+    EXPECT_THAT(use.x(), LengthIs(1.0, Lengthd::Unit::None));
+    EXPECT_THAT(image.width(), testing::Optional(LengthIs(1.0, Lengthd::Unit::None)));
+    EXPECT_THAT(foreignObject.height(), testing::Optional(LengthIs(1.0, Lengthd::Unit::None)));
+    EXPECT_THAT(nestedSvg.y(), LengthIs(1.0, Lengthd::Unit::None));
+    EXPECT_THAT(symbol.x(), LengthIs(1.0, Lengthd::Unit::None));
+    EXPECT_THAT(path.d(), testing::Eq(RcString("M0 0H4")));
+    EXPECT_THAT(line.x2(), LengthIs(1.0, Lengthd::Unit::None));
+    EXPECT_THAT(rect.x(), LengthIs(1.0, Lengthd::Unit::None));
+  };
+
+  const auto expectComputedValues = [&](std::string_view phase, double length, double endpoint) {
+    SCOPED_TRACE(phase);
+    EXPECT_THAT(polyline.computedPoints(),
+                testing::ElementsAre(Vector2d(0, 0), Vector2d(endpoint, 0)));
+    EXPECT_THAT(
+        polygon.computedPoints(),
+        testing::ElementsAre(Vector2d(0, 0), Vector2d(endpoint, 0), Vector2d(endpoint, endpoint)));
+    EXPECT_THAT(use.computedX(), LengthIs(length, Lengthd::Unit::None));
+    EXPECT_THAT(image.computedWidth(), testing::Optional(LengthIs(length, Lengthd::Unit::None)));
+    EXPECT_THAT(foreignObject.computedHeight(),
+                testing::Optional(LengthIs(length, Lengthd::Unit::None)));
+    EXPECT_THAT(nestedSvg.computedY(), LengthIs(length, Lengthd::Unit::None));
+    const std::optional<Path> spline = path.computedSpline();
+    ASSERT_THAT(spline, testing::Ne(std::nullopt));
+    EXPECT_THAT(spline->points(), testing::ElementsAre(Vector2d(0, 0), Vector2d(endpoint, 0)));
+    EXPECT_THAT(line.computedX2(), LengthIs(length, Lengthd::Unit::None));
+    EXPECT_THAT(rect.computedX(), LengthIs(length, Lengthd::Unit::None));
+  };
+
+  expectAuthoredBaseValues("before first render");
+  expectComputedValues("before first render", 1.0, 4.0);
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  document.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  expectAuthoredBaseValues("after render at t=1s");
+  expectComputedValues("after render at t=1s", 5.0, 8.0);
+
+  document.setTime(3.0);
+  expectAuthoredBaseValues("after setTime(3) before next render");
+  expectComputedValues("after setTime(3) before next render", 5.0, 8.0);
+
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  expectAuthoredBaseValues("after render at t=3s");
+  expectComputedValues("after render at t=3s", 1.0, 4.0);
+}
+
+TEST(RendererAnimation, SetSplineBasePreservesEmptyAuthoredPathDataDuringAnimation) {
+  auto document = parseAnimated(R"svg(
+    <path id="path" d="M0 0H2">
+      <set attributeName="d" to="M0 0H8" dur="2s"/>
+    </path>)svg");
+  auto path = document.querySelector("#path")->cast<SVGPathElement>();
+  path.setSpline(PathBuilder().moveTo({0, 0}).lineTo({4, 0}).build());
+
+  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
+  EXPECT_THAT(path.computedSpline()->points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0)));
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  document.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
+  EXPECT_THAT(path.computedSpline()->points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0)));
+
+  document.setTime(3.0);
+  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
+  EXPECT_THAT(path.computedSpline()->points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0)));
+
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_THAT(path.d(), testing::Eq(RcString("")));
+  ASSERT_THAT(path.computedSpline(), testing::Ne(std::nullopt));
+  EXPECT_THAT(path.computedSpline()->points(),
+              testing::ElementsAre(Vector2d(0, 0), Vector2d(4, 0)));
+}
+
+TEST(RendererAnimation, AnimatedSizedGeometryRespectsImportantStylesAndTypedMutations) {
+  auto normalStyle = parseAnimated(R"svg(
+    <defs><rect id="r" width="4" height="16" fill="black"/></defs>
+    <use id="u" href="#r" x="1" style="x: 3px">
+      <set attributeName="x" to="8" dur="2s"/>
+    </use>)svg");
+  auto normalUse = normalStyle.querySelector("#u")->cast<SVGUseElement>();
+  normalStyle.setTime(1.0);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(normalStyle).generated,
+              testing::StartsWith("........@@@@...."));
+  EXPECT_THAT(normalUse.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(normalUse.computedX(), LengthIs(8.0, Lengthd::Unit::None));
+
+  normalUse.setX(Lengthd(12.0));
+  EXPECT_THAT(normalUse.x(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(normalUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
+  normalStyle.setTime(3.0);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(normalStyle).generated,
+              testing::StartsWith("............@@@@"));
+  EXPECT_THAT(normalUse.x(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(normalUse.computedX(), LengthIs(12.0, Lengthd::Unit::None));
+
+  auto importantStyle = parseAnimated(R"svg(
+    <defs><rect id="r" width="4" height="16" fill="black"/></defs>
+    <use id="u" href="#r" x="1" style="x: 4px !important">
+      <set attributeName="x" to="8" dur="2s"/>
+    </use>)svg");
+  const auto importantUse = importantStyle.querySelector("#u")->cast<SVGUseElement>();
+  importantStyle.setTime(1.0);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(importantStyle).generated,
+              testing::StartsWith("....@@@@........"));
+  EXPECT_THAT(importantUse.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(importantUse.computedX(), LengthIs(4.0, Lengthd::Unit::Px));
+
+  ParseWarningSink rootWarnings = ParseWarningSink::Disabled();
+  auto rootAnimatedResult = parser::SVGParser::ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10" style="font-size: 8px">
+      <set attributeName="width" to="4em" dur="2s"/>
+    </svg>)svg",
+                                                        rootWarnings);
+  ASSERT_THAT(rootAnimatedResult, NoParseError());
+  SVGDocument rootAnimated = std::move(rootAnimatedResult).result();
+  rootAnimated.setTime(1.0);
+  RendererUtils::prepareDocumentForRendering(rootAnimated, /*verbose=*/false, rootWarnings);
+  EXPECT_THAT(rootAnimated.svgElement().width(),
+              testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(rootAnimated.svgElement().computedWidth(),
+              testing::Optional(LengthIs(4.0, Lengthd::Unit::Em)));
+  rootAnimated.registry()
+      .remove<components::ComputedStyleComponent, components::ComputedSizedElementComponent>(
+          rootAnimated.svgElement().entityHandle().entity());
+  EXPECT_EQ(rootAnimated.canvasSize(), Vector2i(32, 10));
+  EXPECT_THAT(rootAnimated.svgElement().width(),
+              testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
 }
 
 }  // namespace donner::svg

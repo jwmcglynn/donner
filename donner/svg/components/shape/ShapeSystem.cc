@@ -1588,19 +1588,38 @@ void ApplyStyledPathData(const ComputedStyleComponent& style, Property<RcString>
   }
 }
 
+std::optional<RcString> ResolvePresentedPathData(const AnimatedPathComponent* animated,
+                                                 const PathComponent& path,
+                                                 const ComputedStyleComponent& style,
+                                                 ParseWarningSink& warningSink) {
+  Property<RcString> actualD = path.d;
+  if (animated) {
+    actualD.substitute(animated->d);
+    actualD.specificity = css::Specificity::Animation();
+  }
+  ApplyStyledPathData(style, actualD, warningSink);
+  return actualD.get();
+}
+
+ComputedPathComponent* FindRetainedPathForData(EntityHandle handle, const RcString& pathData) {
+  ComputedPathComponent* existing = handle.try_get<ComputedPathComponent>();
+  if (existing && existing->sourcePathData && existing->sourcePathData.value() == pathData) {
+    return existing;
+  }
+  return nullptr;
+}
+
 template <typename Output>
 ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent& path,
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
-  Property<RcString> actualD = path.d;
-  ApplyStyledPathData(style, actualD, warningSink);
+  const auto* animated = handle.try_get<AnimatedPathComponent>();
+  const std::optional<RcString> data = ResolvePresentedPathData(animated, path, style, warningSink);
 
-  if (path.splineOverride) {
+  if (path.splineOverride && !animated) {
     return output.set(handle, path.splineOverride.value());
-  } else if (const auto data = actualD.get()) {
-    // `Property::get()` hands back a fresh optional, so this has to be a value rather than a
-    // reference into a temporary. Copying an RcString shares its buffer.
+  } else if (data) {
     const RcString& pathData = *data;
 
     // Reuse the retained spline when it was parsed from this exact string. The shape pass runs
@@ -1608,8 +1627,7 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PathComponent
     // single most expensive thing it does. `pathData` is resolved fresh here from the current
     // presentation attribute and the current computed style, so any change to either - however
     // it was made - produces a different string and falls through to the parse below.
-    if (ComputedPathComponent* existing = handle.try_get<ComputedPathComponent>();
-        existing && existing->sourcePathData && existing->sourcePathData.value() == pathData) {
+    if (ComputedPathComponent* existing = FindRetainedPathForData(handle, pathData)) {
       return existing;
     }
 
@@ -1643,14 +1661,16 @@ ComputedPathComponent* PrepareShapePath(EntityHandle handle, const PolyComponent
                                         const ComputedStyleComponent& style,
                                         const FontMetrics& fontMetrics,
                                         ParseWarningSink& warningSink, Output& output) {
+  const auto* animated = handle.try_get<AnimatedPolyComponent>();
+  const std::vector<Vector2d>& points = animated ? animated->points : poly.points;
   PathBuilder builder;
 
-  if (!poly.points.empty()) {
-    builder.moveTo(poly.points[0]);
+  if (!points.empty()) {
+    builder.moveTo(points[0]);
   }
 
-  for (size_t i = 1; i < poly.points.size(); ++i) {
-    builder.lineTo(poly.points[i]);
+  for (size_t i = 1; i < points.size(); ++i) {
+    builder.lineTo(points[i]);
   }
 
   if (poly.type == PolyComponent::Type::Polygon) {
