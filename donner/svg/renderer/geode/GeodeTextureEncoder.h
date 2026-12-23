@@ -166,7 +166,7 @@ public:
     Box2d maskBounds;
     /// SVG `mix-blend-mode` selector. `0` = plain
     /// source-over; `1..=16` map to the enumeration in
-    /// `donner::svg::MixBlendMode` (Normal..Luminosity). When
+    /// `donner::svg::MixBlendMode` (Normal..PlusLighter). When
     /// non-zero, `dstSnapshotTexture` must hold the parent render
     /// target's frozen content for the fragment shader to read as
     /// the backdrop.

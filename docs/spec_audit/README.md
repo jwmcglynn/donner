@@ -24,7 +24,7 @@ rows were derived, the matrix, a "Tests to create" list and an "Unverified" list
 | [interactivity_accessibility](interactivity_accessibility.md)   | Hit testing, `pointer-events`, `cursor`, focus, events and the accessibility attributes      | 233  |
 | [painting_properties](painting_properties.md)                   | The SVG 2 painting chapter and its properties                                                | 191  |
 | [text_font_properties](text_font_properties.md)                 | CSS Fonts, Text, Text Decoration, Writing Modes, Inline Layout, UAX #9, font formats, WOFF   | 566  |
-| [styling_properties](styling_properties.md)                     | The SVG 2 styling chapter and the properties it requires                                     | 374  |
+| [styling_properties](styling_properties.md)                     | The SVG 2 styling chapter and the properties it requires                                     | 375  |
 | [css_syntax_values](css_syntax_values.md)                       | CSS Syntax, Values, Custom Properties, Conditional Rules, Media Queries, Namespaces, Nesting | 355  |
 | [selectors_cascade](selectors_cascade.md)                       | Selectors 3 and 4, CSS Cascading and Inheritance 4 to 6, CSS Scoping                         | 200  |
 | [color_compositing](color_compositing.md)                       | CSS Color 4 and 5, Compositing and Blending, the rendering model, raster image requirements  | 351  |
@@ -36,7 +36,7 @@ rows were derived, the matrix, a "Tests to create" list and an "Unverified" list
 - [test_coverage](test_coverage.md) compares the SVG 2 feature set with the resvg test suite and the
   Donner SVG suite: coverage verdicts, cases to author (TC identifiers) and reference conflicts (RC
   identifiers).
-- `matrix.tsv` has one line for each of the 4,140 matrix rows: ledger, key, class, impact, size and
+- `matrix.tsv` has one line for each of the 4,141 matrix rows: ledger, key, class, impact, size and
   whether a test exists. Totals in the design document are computed from it.
 
 ## Reading a row

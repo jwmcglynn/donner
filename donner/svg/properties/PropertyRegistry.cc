@@ -723,6 +723,7 @@ constexpr std::pair<std::string_view, MixBlendMode> kMixBlendModeKeywords[] = {
     {"saturation", MixBlendMode::Saturation},
     {"color", MixBlendMode::Color},
     {"luminosity", MixBlendMode::Luminosity},
+    {"plus-lighter", MixBlendMode::PlusLighter},
 };
 
 ParseResult<MixBlendMode> ParseMixBlendMode(std::span<const css::ComponentValue> components) {

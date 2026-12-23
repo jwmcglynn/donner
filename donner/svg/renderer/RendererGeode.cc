@@ -10648,10 +10648,10 @@ void RendererGeode::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
   impl_->flushPendingBatch();  // Flush any pending `<use>` batch.
   impl_->pushLayerBackdropRecord();
 
-  // All 16 `mix-blend-mode` values are implemented: the pushed
+  // All 17 supported `mix-blend-mode` values are implemented: the pushed
   // layer renders normally, and `popIsolatedLayer` switches to a
   // blend-blit compositor that reads a frozen snapshot of the parent
-  // target and runs the matching W3C Compositing 1 formula per
+  // target and runs the matching W3C Compositing formula per
   // pixel. `MixBlendMode::Normal` keeps the existing plain
   // source-over composite path.
   if (!impl_->device || !impl_->pipeline || !impl_->gradientPipeline || !impl_->imagePipeline ||

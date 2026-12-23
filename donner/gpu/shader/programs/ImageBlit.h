@@ -18,7 +18,7 @@ struct alignas(16) ImageBlitParams {
   uint32_t applyMaskBounds;             //!< Nonzero enables the target-pixel bounds check.
   uint32_t paddingBeforeMaskBounds[2];  //!< Aligns the following vector to 16 bytes.
   float maskBounds[4];                  //!< Half-open target-pixel mask rectangle.
-  uint32_t blendMode;                   //!< Zero source-over, one through fifteen CSS blend modes.
+  uint32_t blendMode;                   //!< Zero source-over, one through sixteen CSS blend modes.
   uint32_t hasClipMask;                 //!< Nonzero enables the path-clip texture.
   uint32_t samplingMode;  //!< Zero linear, one nearest, two pixelated, three cubic, four anchored.
   uint32_t blendPadding;  //!< Reserved shader padding.
