@@ -139,12 +139,12 @@ public:
 private:
   void swap() {
     std::optional<T> installed;
-    if (T* existing = registry_.ctx().find<T>()) {
+    if (T* existing = registry_.ctx().template find<T>()) {
       installed.emplace(std::move(*existing));
-      registry_.ctx().erase<T>();
+      registry_.ctx().template erase<T>();
     }
     if (held_) {
-      registry_.ctx().emplace<T>(std::move(*held_));
+      registry_.ctx().template emplace<T>(std::move(*held_));
       held_.reset();
     }
     if (installed) {
