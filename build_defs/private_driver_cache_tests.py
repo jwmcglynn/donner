@@ -16,10 +16,15 @@ SCRIPT = str(Path(os.environ["TEST_SRCDIR"]) / os.environ["TEST_WORKSPACE"]
 CACHE_VARIABLES = ("MESA_SHADER_CACHE_DIR", "MESA_SHADER_CACHE_DISABLE",
                    "MESA_SHADER_CACHE_MAX_SIZE")
 # Turns a hang into a named failure. No passing case waits for it.
-HANG_GUARD_SECONDS = 20
+HANG_GUARD_SECONDS = 30
 # Reports the cache directory, then waits until the case has found the helper.
 START = ("import os, signal, sys; cache = os.environ['MESA_SHADER_CACHE_DIR'];"
          " print(cache, flush=True); sys.stdin.readline()\n")
+
+
+def _ended(helper, seconds):
+    """Whether a process, given by its pidfd, ends within the time."""
+    return bool(select.select([helper], [], [], seconds)[0])
 
 
 def _descriptors(pid):
@@ -45,16 +50,17 @@ class PrivateDriverCacheTest(unittest.TestCase):
         self.root = Path(directory.name).resolve() / "caches"
         self.root.mkdir()
 
-    def start(self, code, *args, **extra):
+    def start(self, code, *args, pass_fds=(), **extra):
         env = {k: v for k, v in os.environ.items() if k not in CACHE_VARIABLES}
         env |= {"DONNER_DRIVER_CACHE_ROOT": str(self.root)} | extra
         return subprocess.Popen([SCRIPT, sys.executable, "-c", code, *args], env=env, text=True,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, start_new_session=True)
+                                stderr=subprocess.PIPE, start_new_session=True,
+                                pass_fds=pass_fds)
 
     @contextlib.contextmanager
     def wrapped(self, code, *args, **extra):
-        """Runs code under the wrapper. Yields its process, cache directory and helper.
+        """Runs code under the wrapper. Yields its process, cache directory and helper's pidfd.
 
         On leaving, waits for the helper itself to end, so a directory that is still there
         afterwards was never going to be removed.
@@ -62,13 +68,14 @@ class PrivateDriverCacheTest(unittest.TestCase):
         with self.start(START + code, *args, **extra) as child:
             helper = -1
             try:
+                ready, _, _ = select.select([child.stdout], [], [], HANG_GUARD_SECONDS)
+                self.assertEqual([child.stdout], ready, "the test did not start")
                 cache = Path(child.stdout.readline().strip())
                 readers = _readers_of(cache / "alive")
                 self.assertEqual(1, len(readers), "expected one helper process")
                 helper = os.pidfd_open(readers[0])
-                yield child, cache, readers[0]
-                ready, _, _ = select.select([helper], [], [], HANG_GUARD_SECONDS)
-                self.assertEqual([helper], ready, "the helper is still running")
+                yield child, cache, helper
+                self.assertTrue(_ended(helper, HANG_GUARD_SECONDS), "the helper is still running")
             finally:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
@@ -104,13 +111,24 @@ class PrivateDriverCacheTest(unittest.TestCase):
         self.assert_nothing_left()
 
     def test_the_helper_holds_nothing_of_the_test(self):
-        with self.wrapped("") as (child, cache, helper):
+        inherited, other_end = os.pipe()
+        self.addCleanup(os.close, inherited)
+        self.addCleanup(os.close, other_end)
+        with self.wrapped("", pass_fds=(inherited,)) as (child, cache, _):
+            helper, = _readers_of(cache / "alive")
+            self.assertIn(inherited, _descriptors(child.pid))
             self.assertEqual({0: str(cache / "alive"), 1: "/dev/null", 2: "/dev/null"},
                              _descriptors(helper))
             self.assertEqual("/", os.readlink(f"/proc/{helper}/cwd"))
             self.assertEqual(child.pid, os.getpgid(child.pid))
             self.assertNotEqual(child.pid, os.getpgid(helper))
             self.finish(child)
+
+    def test_leaves_the_variables_of_the_caller_alone(self):
+        names = ("root", "room", "dir", "alive", "fd")
+        code = f"print([os.environ.get(name) for name in {names}])"
+        with self.wrapped(code, **{name: "mine" for name in names}) as (child, _, _):
+            self.assertEqual((0, f"{['mine'] * len(names)}\n", ""), self.finish(child))
 
     def test_a_signal_ends_the_test_itself_and_the_directory_still_goes(self):
         for number in (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM, signal.SIGKILL):
@@ -129,10 +147,12 @@ class PrivateDriverCacheTest(unittest.TestCase):
                 "  held = [os.readlink(f.path) for f in os.scandir('/proc/self/fd')\n"
                 "          if os.path.exists(f.path)]\n"
                 "  print(os.path.isdir(cache), cache + '/alive' in held, flush=True)\n")
-        with self.wrapped(code) as (child, _, _):
+        with self.wrapped(code) as (child, _, helper):
             child.stdin.write("\n")
             child.stdin.flush()
             self.assertEqual(0, child.wait(timeout=HANG_GUARD_SECONDS))
+            # Gives a wrong helper time to act. A correct one passes however long this takes.
+            self.assertFalse(_ended(helper, 0.5), "the helper did not wait for the forked process")
             self.assertEqual((0, "True True\n", ""), self.finish(child))
         self.assert_nothing_left()
 
@@ -154,7 +174,7 @@ class PrivateDriverCacheTest(unittest.TestCase):
         self.assertEqual((7, "[]\n", ""),
                          self.run_unwrapped(DONNER_DRIVER_CACHE_ROOT=str(self.root / "missing")))
         for tool, script in (("mktemp", "exit 1"), ("mkfifo", "exit 1"), ("stat", "exit 1"),
-                             ("stat", "echo '100 * 4096'")):
+                             ("stat", "echo '8191*4096'"), ("stat", "echo unknown")):
             with self.subTest(tool=tool, script=script), tempfile.TemporaryDirectory() as tools:
                 (Path(tools) / tool).write_text(f"#!/bin/sh\n{script}\n", encoding="utf-8")
                 (Path(tools) / tool).chmod(0o755)
@@ -183,4 +203,4 @@ class PrivateDriverCacheTest(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    unittest.main(failfast=True)  # Names a hang before the test's own limit.

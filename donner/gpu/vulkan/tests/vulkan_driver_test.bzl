@@ -2,22 +2,28 @@
 
 load("//build_defs:rules.bzl", "donner_cc_test", "donner_multi_transitioned_test")
 
-def vulkan_driver_test(name, size = "small", **kwargs):
+def vulkan_driver_test(name, srcs, deps, env, target_compatible_with, size = "small"):
     """A `donner_cc_test` that opens the Vulkan driver, so it gets the private driver cache.
 
     Args:
       name: Rule name.
+      srcs: Source files.
+      deps: Dependencies.
+      env: Environment of the test.
+      target_compatible_with: Platforms the test runs on.
       size: Test size.
-      **kwargs: Additional arguments, matching donner_cc_test.
     """
     donner_cc_test(
         name = name + "_impl",
         size = size,
+        srcs = srcs,
+        env = env,
         tags = ["manual"],
-        **kwargs
+        target_compatible_with = target_compatible_with,
+        deps = deps,
     )
 
-    # Keeps the backend and the default text setting, so the test compiles as a plain one does.
+    # Keeps the backend, and sets the default text setting explicitly because the rule resets it.
     donner_multi_transitioned_test(
         name = name,
         size = size,
@@ -25,6 +31,6 @@ def vulkan_driver_test(name, size = "small", **kwargs):
         dep = ":" + name + "_impl",
         opens_gpu_device = True,
         renderer_backend = "inherit",
-        target_compatible_with = kwargs.get("target_compatible_with", []),
+        target_compatible_with = target_compatible_with,
         text = "true",
     )
