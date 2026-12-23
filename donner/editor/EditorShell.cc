@@ -96,6 +96,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -1433,11 +1434,11 @@ std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineSt
 }
 
 Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
-  std::optional<Box2d> viewBox;
+  // The stage shows what the frame shows, so an animated viewBox applies.
+  const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
   std::optional<Lengthd> rootWidth;
   std::optional<Lengthd> rootHeight;
   const svg::SVGSVGElement svgElement = document.svgElement();
-  viewBox = svgElement.viewBox();
   rootWidth = svgElement.width();
   rootHeight = svgElement.height();
   if (viewBox.has_value()) {

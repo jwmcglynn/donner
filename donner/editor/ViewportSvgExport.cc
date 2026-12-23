@@ -24,6 +24,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 
 namespace donner::editor {
 
@@ -653,8 +654,9 @@ Result<std::string, std::string> ExportViewportAsSvg(
     [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
     const svg::SVGSVGElement root = doc.svgElement();
     intrinsicSize = IntrinsicRootSize(root);
-    rootViewBox = root.viewBox();
-    rootAspectRatio = root.preserveAspectRatio();
+    // The pane shows the presented viewport, so crop and scale against an animated one.
+    rootViewBox = svg::internal::PresentedRootViewBox(doc);
+    rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
   }
   Box2d originalBounds = documentViewportBox;
   if (rootViewBox && HasUsableBounds(*rootViewBox)) {
