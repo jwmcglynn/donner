@@ -8,6 +8,7 @@ load(
 donner_cc_test(
     name = "svg_document_concurrency_tests",
     srcs = [
+        "DocumentAccessLock_tests.cc",
         "SVGDocumentConcurrency_tests.cc",
     ],
     deps = [
