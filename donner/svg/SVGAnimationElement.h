@@ -49,6 +49,10 @@ public:
    * Get the element being animated: the one the `href` attribute (or `xlink:href`, if there is no
    * `href`) references, or the parent element if neither attribute is present.
    *
+   * This updates cached document state, so it takes write access. In \ref
+   * donner::svg::ThreadingMode::ConcurrentDom, do not call it inside a read scope while other
+   * threads may also hold read access, which is a fatal error; use a write scope instead.
+   *
    * @return The target element, or \c std::nullopt if nothing is being animated, because the
    *   reference does not match an SVG element in the document or because this element is not in the
    *   document.
@@ -61,6 +65,10 @@ public:
    * The current interval is the one that is active at the current document time, or otherwise the
    * next one to begin, so the returned time may be in the future. Once the last interval has ended
    * there is no current interval, including when `fill="freeze"` keeps its final value.
+   *
+   * This updates cached document state, so it takes write access. In \ref
+   * donner::svg::ThreadingMode::ConcurrentDom, do not call it inside a read scope while other
+   * threads may also hold read access, which is a fatal error; use a write scope instead.
    *
    * @return The begin time, or \c std::nullopt if there is no current interval (the spec's
    *   `InvalidStateError`). That is also the case for an element that is not in the document, in

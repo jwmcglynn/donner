@@ -34,7 +34,7 @@
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/text/TextInvalidation.h"
-#include "donner/svg/parser/AnimationAttributeParser.h"
+#include "donner/svg/parser/ClockValueParser.h"
 
 namespace donner::svg::components {
 
@@ -1016,12 +1016,19 @@ std::optional<double> AnimationSystem::currentIntervalBegin(Registry& registry,
   return current != intervals.end() ? std::optional(current->begin) : std::nullopt;
 }
 
-std::optional<double> AnimationSystem::definedSimpleDuration(Registry& registry,
+std::optional<double> AnimationSystem::definedSimpleDuration(const Registry& registry,
                                                              Entity animation) const {
-  if (!parser::RefreshAnimationAttributes(registry, std::span(&animation, 1))) {
+  // The parsed timing component may be stale, and refreshing it would need write access.
+  const auto* attributes = registry.try_get<donner::components::AttributesComponent>(animation);
+  const auto value = attributes ? attributes->getAttribute("dur") : std::nullopt;
+  if (!value) {
     return std::nullopt;
   }
-  const double duration = SimpleDuration(registry.get<AnimationTimingComponent>(animation));
+  const auto clock = parser::ClockValueParser::Parse(std::string_view(*value));
+  if (clock.hasError()) {
+    return std::nullopt;
+  }
+  const double duration = clock.result().seconds();
   return duration > 0 && std::isfinite(duration) ? std::optional(duration) : std::nullopt;
 }
 

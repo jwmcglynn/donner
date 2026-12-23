@@ -80,7 +80,8 @@ public:
    * Resolve the element that an animation applies to, from its `href` or its parent, without
    * mutating animation state.
    *
-   * @param registry The ECS registry.
+   * @param registry Document storage (caller must hold write access, because namespace lookups fill
+   *   a cache).
    * @param animation Animation element.
    * @return Attached SVG element, or null if the animation is detached or its reference does not
    *   resolve within the resource budget.
@@ -100,13 +101,13 @@ public:
   std::optional<double> currentIntervalBegin(Registry& registry, Entity animation) const;
 
   /**
-   * Return an animation's simple duration, refreshed from its authored attributes.
+   * Return an animation's simple duration, read from its authored `dur` attribute.
    *
-   * @param registry Document storage (caller must hold write access).
+   * @param registry Document storage (read access is enough).
    * @param animation Animation element, which may be detached.
    * @return Seconds, or `std::nullopt` unless `dur` is a finite value greater than zero.
    */
-  std::optional<double> definedSimpleDuration(Registry& registry, Entity animation) const;
+  std::optional<double> definedSimpleDuration(const Registry& registry, Entity animation) const;
 
   /**
    * Apply declarative begin/end mouse-event triggers to animation runtime state.

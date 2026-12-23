@@ -7,8 +7,9 @@
 namespace donner::svg {
 
 std::optional<SVGElement> SVGAnimationElement::targetElement() const {
-  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
-  Registry& registry = *handle_.registry();
+  // Resolving the target fills the namespace cache.
+  DocumentWriteAccess access = handle_.writeAccess();
+  Registry& registry = access.registry();
   const Entity target = components::AnimationSystem().animationTarget(registry, handle_.entity());
   return target != entt::null
              ? std::optional(CreateFromEntityHandle(EntityHandle(registry, target)))
@@ -26,8 +27,8 @@ double SVGAnimationElement::getCurrentTime() const {
 }
 
 std::optional<double> SVGAnimationElement::getSimpleDuration() const {
-  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  return components::AnimationSystem().definedSimpleDuration(*handle_.registry(), handle_.entity());
+  DocumentReadAccess access = handle_.readAccess();
+  return components::AnimationSystem().definedSimpleDuration(access.registry(), handle_.entity());
 }
 
 bool SVGAnimationElement::beginElement() {

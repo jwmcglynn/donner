@@ -249,11 +249,13 @@ bool InitializeNodes(Registry& registry, std::span<const Entity> animations,
     if (!begins || !ends) {
       return false;
     }
+    const double simple =
+        timing.dur ? timing.dur->seconds() : std::numeric_limits<double>::infinity();
     indices.emplace(entity, nodes.size());
     nodes.push_back({.entity = entity,
                      .begins = std::move(*begins),
                      .ends = std::move(*ends),
-                     .simpleDuration = SimpleDuration(timing)});
+                     .simpleDuration = std::max(0.0, simple)});
   }
   for (std::size_t i = 0; i < nodes.size(); ++i) {
     for (const auto* specs : {&nodes[i].begins, &nodes[i].ends}) {
@@ -327,11 +329,6 @@ std::optional<std::vector<AnimationTimeSpecifier>> ParseAnimationTimeList(
     value.remove_prefix(separator + 1);
   }
   return result;
-}
-
-double SimpleDuration(const AnimationTimingComponent& timing) {
-  return timing.dur ? std::max(0.0, timing.dur->seconds())
-                    : std::numeric_limits<double>::infinity();
 }
 
 bool InsertAnimationInstance(std::vector<double>& times, double time) {
