@@ -3438,12 +3438,14 @@ struct WrappingGlyph {
   bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
 };
 
-double HalfChAdvance(const TextBackend* backend, const TextRun& run, bool vertical) {
+double HalfChAdvance(const TextBackend* backend, const TextRun& run, bool vertical,
+                     TextBackend::VariationWork& variationWork) {
   if (!backend) {
     return 0.0;
   }
-  const auto shaped = backend->shapeRun(run.font, run.usedFontSizePx, "0", 0, 1, vertical,
-                                        FontVariant::Normal, true);
+  const auto shaped = backend->shapeRunWithVariations(
+      run.font, run.usedFontSizePx, "0", 0, 1, vertical, TextOrientation::Mixed,
+      FontVariant::Normal, true, {run.fontVariationSettings, &variationWork});
   if (shaped.glyphs.empty()) {
     return 0.0;
   }
@@ -3491,7 +3493,8 @@ EmergencyGlyphFlags WrappingEmergencyFlags(const components::ComputedTextCompone
 std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& runs,
                                                  const components::ComputedTextComponent& text,
                                                  bool vertical, const TextBackend* backend,
-                                                 std::span<const ChunkBoundary> chunks) {
+                                                 std::span<const ChunkBoundary> chunks,
+                                                 TextBackend::VariationWork& variationWork) {
   std::vector<WrappingGlyph> flat;
   size_t block = 0;
   size_t chunk = 0;
@@ -3503,7 +3506,7 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
     const auto& span = text.spans[ri];
     const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
     const double halfCh = spanText.find('\t') != std::string_view::npos
-                              ? HalfChAdvance(backend, runs[ri], vertical)
+                              ? HalfChAdvance(backend, runs[ri], vertical, variationWork)
                               : 0.0;
     for (size_t gi = 0; gi < runs[ri].glyphs.size(); ++gi) {
       const auto& glyph = runs[ri].glyphs[gi];
@@ -3928,8 +3931,9 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
                          const TextLayoutParams& params, double measurePx, double lineHeightPx,
                          const TextBackend* backend, std::span<const ChunkBoundary> chunks,
                          std::span<const InlineDisplacement> displacements,
-                         AnchorExclusions* exclusions) {
-  auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks);
+                         AnchorExclusions* exclusions, TextBackend::VariationWork& variationWork) {
+  auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
+                                    variationWork);
   if (flat.empty()) {
     return false;
   }
@@ -7205,6 +7209,11 @@ void UpdateUnshapedSpanPredecessor(std::string_view text, const TextRun& run, bo
 
 ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2d& viewBox,
                                              const FontMetrics& fontMetrics) const {
+  return resolveUsedInstance(styleOwner, viewBox, fontMetrics).font;
+}
+
+ResolvedTextInstance TextEngine::resolveUsedInstance(EntityHandle styleOwner, const Box2d& viewBox,
+                                                     const FontMetrics& fontMetrics) const {
   UTILS_RELEASE_ASSERT(styleOwner.registry() == &registry_);
   const auto* style = registry_.try_get<components::ComputedStyleComponent>(styleOwner.entity());
   if (!style || !style->properties()) {
@@ -7222,7 +7231,9 @@ ResolvedTextFont TextEngine::resolveUsedFont(EntityHandle styleOwner, const Box2
   font = selectBackendSafeFont(*backend_, fontManager_, font);
   const float size = CheckedFontSizePx(
       properties.fontSize.get().value().toPixels(viewBox, fontMetrics, Lengthd::Extent::Mixed));
-  return {font, AdjustFontSize(*backend_, font, size, properties.fontSizeAdjust.get().value())};
+  const float usedSizePx =
+      AdjustFontSize(*backend_, font, size, properties.fontSizeAdjust.get().value());
+  return {.font = {font, usedSizePx}, .variations = EffectiveFontVariations(span, usedSizePx)};
 }
 
 namespace {
@@ -7235,18 +7246,6 @@ struct ResolvedFaceUnits {
   double normalLhInEm = 1.2;
 };
 
-double MeasureSingleGlyphAdvanceInEm(TextBackend& backend, FontHandle font, float shapeSize,
-                                     std::string_view utf8, double fontSizePx, bool vertical,
-                                     double fallback) {
-  const auto run =
-      backend.shapeRun(font, shapeSize, utf8, 0, utf8.size(), vertical, FontVariant::Normal, false);
-  if (run.glyphs.size() != 1 || run.glyphs[0].glyphIndex == 0) {
-    return fallback;
-  }
-  const double adv = vertical ? run.glyphs[0].yAdvance : run.glyphs[0].xAdvance;
-  return adv > 0.0 ? adv / fontSizePx : fallback;
-}
-
 ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Registry& registry,
                                    Entity target, const Box2d& viewBox, double fontSizePx,
                                    bool vertical) {
@@ -7254,7 +7253,7 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
   if (target == entt::null || !registry.valid(target) || !(fontSizePx > 0.0)) {
     return units;
   }
-  const ResolvedTextFont resolved = engine.resolveUsedFont(
+  const auto [resolved, variations] = engine.resolveUsedInstance(
       EntityHandle(registry, target), viewBox, FontMetrics::DefaultsWithFontSize(fontSizePx));
   if (!resolved.font) {
     return units;
@@ -7262,7 +7261,7 @@ ResolvedFaceUnits MeasureFaceUnits(TextBackend&, const TextEngine& engine, Regis
   const float shapeSize =
       resolved.usedSizePx > 0.0f ? resolved.usedSizePx : static_cast<float>(fontSizePx);
   const TextEngine::CachedFaceUnits cached =
-      engine.cachedFaceUnits(resolved.font, shapeSize, fontSizePx, vertical);
+      engine.cachedFaceUnits(resolved.font, shapeSize, fontSizePx, vertical, variations);
   units.exInEm = cached.exInEm;
   units.capInEm = cached.capInEm;
   units.chInEm = cached.chInEm;
@@ -7448,14 +7447,35 @@ TextEngine::CachedFaceUnits ScaleCachedFaceUnitsForFontSize(TextEngine::CachedFa
 
 }  // namespace
 
-TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float shapeSize,
-                                                        double fontSizePx, bool vertical) const {
+double TextEngine::measureAdvanceInEm(FontHandle font, float shapeSize, std::string_view utf8,
+                                      bool vertical, const FontVariationSettings& variations,
+                                      double fallback) const {
+  TextBackend::VariationWork work;
+  work.budget.glyphOutlineWork = variationWorkLimit_;
+  auto run = backend_->shapeRunWithVariations(font, shapeSize, utf8, 0, utf8.size(), vertical,
+                                              TextOrientation::Mixed, FontVariant::Normal, false,
+                                              {variations, &work});
+  if (work.budget.rejected) {
+    run = backend_->shapeRun(font, shapeSize, utf8, 0, utf8.size(), vertical, FontVariant::Normal,
+                             false);
+  }
+  if (run.glyphs.size() != 1 || run.glyphs[0].glyphIndex == 0) {
+    return fallback;
+  }
+  const double advance = vertical ? run.glyphs[0].yAdvance : run.glyphs[0].xAdvance;
+  return advance > 0.0 ? advance / static_cast<double>(shapeSize) : fallback;
+}
+
+TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(
+    FontHandle font, float shapeSize, double fontSizePx, bool vertical,
+    const FontVariationSettings& variations) const {
   const double scaled = std::round(static_cast<double>(shapeSize) * 16.0);
   const uint32_t quantizedSize = (std::isfinite(scaled) && scaled > 0.0)
                                      ? static_cast<uint32_t>(std::min(scaled, 2147483647.0))
                                      : 0u;
-  const uint64_t key = (static_cast<uint64_t>(entt::to_integral(font.entity())) << 32) |
-                       (static_cast<uint64_t>(quantizedSize) << 1) | (vertical ? 1ULL : 0ULL);
+  FaceUnitsKey key{.face = (static_cast<uint64_t>(entt::to_integral(font.entity())) << 32) |
+                           (static_cast<uint64_t>(quantizedSize) << 1) | (vertical ? 1ULL : 0ULL),
+                   .applied = AppliedFontVariations(fontManager_, font, variations)};
   {
     LockGuard lock(faceUnitsCacheMutex_);
     if (const auto it = faceUnitsCache_.find(key); it != faceUnitsCache_.end()) {
@@ -7474,16 +7494,17 @@ TextEngine::CachedFaceUnits TextEngine::cachedFaceUnits(FontHandle font, float s
     units.normalLhInEm = lineSpan > 0.0 ? lineSpan / upem : 1.2;
   }
   if (shapeSize > 0.0f) {
-    const double shapeSizePx = static_cast<double>(shapeSize);
-    units.chInEm = MeasureSingleGlyphAdvanceInEm(*backend_, font, shapeSize, "0", shapeSizePx,
-                                                 vertical, units.chInEm);
+    units.chInEm = measureAdvanceInEm(font, shapeSize, "0", vertical, variations, units.chInEm);
     static constexpr std::string_view kWaterIdeograph = "\xE6\xB0\xB4";
-    units.icInEm = MeasureSingleGlyphAdvanceInEm(*backend_, font, shapeSize, kWaterIdeograph,
-                                                 shapeSizePx, vertical, units.icInEm);
+    units.icInEm =
+        measureAdvanceInEm(font, shapeSize, kWaterIdeograph, vertical, variations, units.icInEm);
   }
   {
     LockGuard lock(faceUnitsCacheMutex_);
-    faceUnitsCache_.emplace(key, units);
+    if (faceUnitsCache_.size() >= kMaximumCachedFaceUnits) {
+      faceUnitsCache_.clear();
+    }
+    faceUnitsCache_.emplace(std::move(key), units);
   }
   return ScaleCachedFaceUnitsForFontSize(units, shapeSize, fontSizePx);
 }
@@ -7968,9 +7989,10 @@ private:
           state.fullWidthText
               ? std::string_view(state.fullWidthText->text)
               : std::string_view(span.text.data() + span.start, span.end - span.start);
-      state.emergency.halfCh = state.emergency.logicalText.find('\t') != std::string_view::npos
-                                   ? HalfChAdvance(&backend_, state.run, state.vertical)
-                                   : 0.0;
+      state.emergency.halfCh =
+          state.emergency.logicalText.find('\t') != std::string_view::npos
+              ? HalfChAdvance(&backend_, state.run, state.vertical, variationWork_)
+              : 0.0;
       state.emergency.fontSizePx = state.fontSizePx;
       state.emergency.vertical = state.vertical;
       state.emergency.orientation = state.orientation;
@@ -8026,7 +8048,7 @@ private:
       return {};
     }
     auto flat = CollectWrappingGlyphs(runs_, text_, isVertical(params_.writingMode), &backend_,
-                                      chunkBoundaries_);
+                                      chunkBoundaries_, variationWork_);
     if (flat.empty() || flat.back().isBreak()) {
       return {};
     }
@@ -8950,9 +8972,9 @@ private:
       }
     }
     const auto before = flatGlyphExtents();
-    wrapped_ =
-        applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight, &backend_,
-                            chunkBoundaries_, inlineDisplacements_, &anchorExclusions_);
+    wrapped_ = applyInlineSizeWrap(runs_, text_, params_, params_.inlineSizePx, lineHeight,
+                                   &backend_, chunkBoundaries_, inlineDisplacements_,
+                                   &anchorExclusions_, variationWork_);
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }

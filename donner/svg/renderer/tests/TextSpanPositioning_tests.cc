@@ -1,8 +1,10 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -479,6 +481,57 @@ TEST(TextSpanPositioningTest, SeparateChunksShareOneVariationAllowance) {
   EXPECT_THAT(layoutGlyphs(kSpans), testing::Eq(kSpans * kText.size()));
   engine.setVariationWorkLimitForTesting(kSpans * spanWork - 1);
   EXPECT_THAT(layoutGlyphs(kSpans), testing::Eq(0u));
+}
+
+FontVariationSettings WidthSettings(double width) {
+  FontVariationSettings settings;
+  EXPECT_THAT(settings.set(0x77647468u, width), testing::IsTrue());
+  return settings;
+}
+
+TEST(TextSpanPositioningTest, FaceUnitsOverTheVariationAllowanceUseTheDefaultInstance) {
+  Registry registry;
+  FontManager fontManager(registry);
+  const FontHandle font = LoadRobotoFlex(fontManager);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const auto ch = [&](double width, std::optional<std::size_t> limit) {
+    TextEngine engine(fontManager, registry,
+                      std::make_unique<TextBackendSimple>(fontManager, registry));
+    if (limit) {
+      engine.setVariationWorkLimitForTesting(*limit);
+    }
+    return engine.cachedFaceUnits(font, 40.0f, 40.0, false, WidthSettings(width)).chInEm;
+  };
+  const double defaultAdvance = ch(100.0, std::nullopt);
+  EXPECT_THAT(ch(151.0, std::nullopt), testing::Gt(defaultAdvance));
+  EXPECT_THAT(ch(151.0, 1), testing::DoubleEq(defaultAdvance));
+}
+
+TEST(TextSpanPositioningTest, FaceUnitCacheStaysBoundedForManyInstances) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine(fontManager, registry,
+                    std::make_unique<TextBackendSimple>(fontManager, registry));
+  const FontHandle font = LoadRobotoFlex(fontManager);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const auto measure = [&](double width) {
+    return engine.cachedFaceUnits(font, 40.0f, 40.0, false, WidthSettings(width)).chInEm;
+  };
+  const double narrow = measure(25.0);
+  EXPECT_THAT(engine.cachedFaceUnitsCountForTesting(), testing::Eq(1u));
+  EXPECT_THAT(measure(151.0), testing::Gt(narrow));
+  EXPECT_THAT(engine.cachedFaceUnitsCountForTesting(), testing::Eq(2u));
+  // The axis ends at 151, so this is the same instance.
+  EXPECT_THAT(measure(200.0), testing::Eq(measure(151.0)));
+  EXPECT_THAT(engine.cachedFaceUnitsCountForTesting(), testing::Eq(2u));
+
+  std::size_t largest = 0;
+  for (std::size_t index = 0; index < TextEngine::kMaximumCachedFaceUnits + 8; ++index) {
+    (void)measure(26.0 + static_cast<double>(index) * 0.0625);
+    largest = std::max(largest, engine.cachedFaceUnitsCountForTesting());
+  }
+  EXPECT_THAT(largest, testing::Eq(TextEngine::kMaximumCachedFaceUnits));
+  EXPECT_THAT(measure(25.0), testing::Eq(narrow));
 }
 
 }  // namespace

@@ -5619,6 +5619,50 @@ TEST(TextEngineTest, WhiteSpaceTabMinimumUsesZeroAdvanceRatherThanSpace) {
   EXPECT_THAT(runs[0].glyphs[1].xAdvance, DoubleEq(87.0));
 }
 
+/// Draws a wider zero at a `wdth` of 151.
+class VariableZeroTextBackend : public TabStopTextBackend {
+public:
+  VariableZeroTextBackend() : TabStopTextBackend(/*leadingAdvance=*/72, /*zeroAdvance=*/10) {}
+
+  ShapedRun shapeRunWithVariations(FontHandle font, float size, std::string_view text,
+                                   size_t offset, size_t length, bool vertical,
+                                   TextOrientation orientation, FontVariant variant, bool logical,
+                                   const VariationRequest& variations) const override {
+    auto run = TabStopTextBackend::shapeRunWithVariations(
+        font, size, text, offset, length, vertical, orientation, variant, logical, variations);
+    if (variations.settings.value(kWidth) == 151.0) {
+      for (auto& glyph : run.glyphs) {
+        if (text[glyph.cluster] == '0') {
+          glyph.xAdvance = 20.0;
+        }
+      }
+    }
+    return run;
+  }
+
+  static constexpr uint32_t kWidth = 0x77647468u;
+};
+
+TEST(TextEngineTest, WhiteSpaceTabMinimumUsesTheVariableInstance) {
+  const auto tabAdvance = [](double width) {
+    Registry registry;
+    FontManager fontManager(registry);
+    TextEngine engine(fontManager, registry, std::make_unique<VariableZeroTextBackend>());
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A\tB");
+    span.whiteSpace = WhiteSpace::Pre;
+    EXPECT_THAT(span.fontVariationSettings.set(VariableZeroTextBackend::kWidth, width),
+                testing::IsTrue());
+    text.spans.push_back(span);
+    const auto runs = engine.layout(text, MakeTextParams(20.0));
+    EXPECT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(3))));
+    return runs.size() == 1 && runs[0].glyphs.size() == 3 ? runs[0].glyphs[1].xAdvance : -1.0;
+  };
+  // The next stop is 7 pixels away: more than half of a narrow zero, less than half of a wide one.
+  EXPECT_THAT(tabAdvance(100.0), DoubleEq(7.0));
+  EXPECT_THAT(tabAdvance(151.0), DoubleEq(87.0));
+}
+
 TEST(TextEngineTest, WrappedNestedSpanOwnsLineAnchors) {
   for (auto mode : {WritingMode::HorizontalTb, WritingMode::VerticalRl, WritingMode::VerticalLr}) {
     for (auto anchor : {TextAnchor::Start, TextAnchor::Middle, TextAnchor::End}) {

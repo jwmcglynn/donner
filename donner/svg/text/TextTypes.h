@@ -69,6 +69,12 @@ struct ResolvedTextFont {
   float usedSizePx = 0.0f;
 };
 
+/// Resolved face and size with the variation coordinates that text in the same style requests.
+struct ResolvedTextInstance {
+  ResolvedTextFont font;             ///< Face and used size.
+  FontVariationSettings variations;  ///< Coordinates of the font properties and explicit settings.
+};
+
 /**
  * A single positioned glyph in a laid-out text run.
  *
