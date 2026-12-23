@@ -1804,6 +1804,38 @@ TEST(ViewportSvgExportTest, CropOfAStylesheetSizedRootKeepsTheCropSize) {
   }
 }
 
+/// The exported size applies whatever the root `style` value ends in, and the other declarations
+/// keep their meaning.
+TEST(ViewportSvgExportTest, CropKeepsItsSizeAfterAnUnfinishedStyleValue) {
+  for (const std::string_view style :
+       {"width: 40px; /* note", "width: 40px; fill: red /* note", "width:40px; fill:url(#a",
+        "width: 40px; font-family: 'a", "width: 40px; --x: [a (b", "width: 40px; --x: a\\",
+        "width: 40px; nonsense (", "fill: red; WIDTH: 40px !important; /* note"}) {
+    SCOPED_TRACE(style);
+    const auto rootMarkup = [&](std::string_view size) {
+      return "<svg xmlns=\"http://www.w3.org/2000/svg\" " + std::string(size) +
+             "><linearGradient id=\"a\"><stop stop-color=\"blue\"/></linearGradient>"
+             "<rect x=\"5\" y=\"5\" width=\"20\" height=\"30\"/></svg>";
+    };
+    const std::string styleAttribute = "style=\"" + std::string(style) + "\"";
+    const SVGDocument doc =
+        ParseOrDie(rootMarkup("height=\"40\" viewBox=\"0 0 40 40\" " + styleAttribute));
+    const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
+                                                Vector2d::Zero(), Vector2d(10.0, 20.0));
+    const Result<std::string, std::string> result = ExportViewportAsSvg(
+        doc, viewport, Recti(Vector2i(0, 0), Vector2i(10, 20)), ViewportExportOptions{});
+    ASSERT_TRUE(result.ok()) << result.error;
+    const std::string fill = style.find("url(") != std::string_view::npos  ? "blue"
+                             : style.find("red") != std::string_view::npos ? "red"
+                                                                           : "black";
+    tests::CompareBitmapToBitmap(
+        RenderSvg(result.value),
+        RenderSvg(
+            rootMarkup("width=\"10\" height=\"20\" viewBox=\"0 0 10 20\" fill=\"" + fill + "\"")),
+        "viewport_export_unfinished_style", tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A root that CSS does not size gains no `style` attribute.
 TEST(ViewportSvgExportTest, AttributeSizedRootGainsNoStyleAttribute) {
   const Result<std::string, std::string> result =
