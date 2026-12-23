@@ -57,13 +57,10 @@ The findings that matter most, those against the CR's own chapters first:
   `:focus` and `:lang()` are selector errors, so `a, a:hover { fill: blue }` styles nothing.
 - **External style sheets named by `<?xml-stylesheet?>` or an HTML `link` are not loaded.** The
   instruction parses and is then discarded.
-- **An invalid presentation attribute inherits.** The CR gives it the property's initial value, so
-  `<g fill="red"><rect fill="bogus"/></g>` is black in the CR and red in Donner.
 - **Clip paths have two geometry defects.** `clip-rule` on the clipped element changes the clip, and
   a child transform inside `clipPathUnits="objectBoundingBox"` applies in the wrong order.
 - **Hit testing ignores clips and treats text as one box.** Clipped-away area captures events, and a
   `tspan` or a link inside text is never the target.
-- **`viewBox` with surrounding white space is dropped,** which changes the scale of the document.
 - **Wrapped SVG text is incomplete.** With `inline-size`, positioning lists still apply, lines break
   only after spaces, and text is not reordered bidirectionally.
 - **Fonts are the largest area outside the CR's own chapters.** Generic families such as `monospace`
