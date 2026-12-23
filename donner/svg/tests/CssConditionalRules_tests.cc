@@ -198,14 +198,18 @@ TEST(CssConditionalRulesTests, ResizingTheCanvasRestylesWithoutReparsing) {
 
 TEST(CssConditionalRulesTests, MediaRuleCanSizeTheRootElement) {
   // The rule applies because of the canvas size, so changing the root size does not switch it off.
-  SVGDocument document = Parse(RectFileWithCss(
-      "rect { fill: green } @media (min-width: 40px) { svg { width: 8px; height: 8px } }"));
+  // The rect covers half of the 8x8 root, but only a quarter of the 16x16 root without the rule.
+  constexpr std::string_view kRect = "<rect width='4' height='8' fill='green'/></svg>";
+  SVGDocument document =
+      Parse("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
+            "<style>@media (min-width: 40px) { svg { width: 8px; height: 8px } }</style>" +
+            std::string(kRect));
   document.setCanvasSize(40, 40);
   EXPECT_THAT(document.canvasSize(), testing::Eq(Vector2i(40, 40)));
-  ExpectRendersLike(document,
-                    "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
-                    "<rect width='16' height='16' fill='green'/></svg>",
-                    "root_sized_by_media");
+  ExpectRendersLike(
+      document,
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>" + std::string(kRect),
+      "root_sized_by_media");
 }
 
 TEST(CssConditionalRulesTests, SwitchingRulesUpdatesUseShadowTrees) {
