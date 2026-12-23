@@ -444,6 +444,17 @@ public:
                                uint32_t height, const Transform2d& deviceFromFilter,
                                bool preferTiles = false) const;
 
+  /// Returns one pass over the whole raster in place of \p plan when \p plan uses tiles larger than
+  /// the preferred extent and one pass needs no more estimated bytes, otherwise \p plan. Such tiles
+  /// can repeat most of the raster. The estimated bytes of the result are never more than those of
+  /// \p plan; its textures have other sizes, which later filters may not be able to reuse. A plan
+  /// without larger tiles returns after comparing sizes.
+  /// @param graph Graph to execute. @param plan Plan from \ref executionPlan for \p graph.
+  /// @param deviceFromFilter Original filter-to-device transform.
+  FilterTilePlan preferOnePass(const svg::components::FilterGraph& graph,
+                               const FilterTilePlan& plan,
+                               const Transform2d& deviceFromFilter) const;
+
   /// Lower the working extent for deterministic tile-boundary tests, or pass 0 to restore default
   /// adaptive tiling.
   /// @param extent Maximum dimension, between 16 and 512 pixels, or 0 to reset to defaults.
