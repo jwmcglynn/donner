@@ -123,7 +123,7 @@ TEST(CssConditionalRulesTests, UnknownStyleMediaWarns) {
   ASSERT_THAT(warnings.warnings(), testing::SizeIs(1));
   EXPECT_THAT(std::string_view(warnings.warnings()[0].reason), HasSubstr("media query"));
   EXPECT_THAT(warnings.warnings()[0].range.start.offset,
-              Optional(source.find("(unknown)")));
+              Optional(source.find("media=")));
 }
 
 TEST(CssConditionalRulesTests, EditingTheMediaAttributeRestyles) {
@@ -160,8 +160,8 @@ TEST(CssConditionalRulesTests, CreatedStyleElementUsesItsMediaAttribute) {
   SVGDocument document = Parse(RectFileWithCss("rect { fill: green }"));
   SVGStyleElement style = SVGStyleElement::Create(document);
   style.setAttribute("media", "(max-width: 100px)");
-  style.setContents("rect { fill: red }");
   document.svgElement().appendChild(style);
+  style.setContents("rect { fill: red }");
   EXPECT_THAT(Fill(document), FillIs(kGreen));
   document.setCanvasSize(100, 100);
   EXPECT_THAT(Fill(document), FillIs(kRed));

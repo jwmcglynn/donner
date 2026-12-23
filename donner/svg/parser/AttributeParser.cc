@@ -1856,10 +1856,14 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(SVGParserContext&
 
     element.setType(RcString(value));
   } else if (name == XMLQualifiedNameRef("media")) {
-    if (css::parser::EvaluateMediaQueryList(value, css::MediaEnvironment{}).hasUnknownPart) {
+    if (context.warningsEnabled() &&
+        css::parser::EvaluateMediaQueryList(value, css::MediaEnvironment{}).hasUnknownPart) {
       ParseDiagnostic err;
       err.reason = "CSS media query has an invalid or unsupported part, which never matches";
-      context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
+      if (auto maybeLocation = context.getAttributeLocation(element, name)) {
+        err.range = *maybeLocation;
+      }
+      context.addWarning(std::move(err));
     }
     // Storing the attribute also applies it.
     if (!context.typedAttributesOnly()) {
