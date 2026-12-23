@@ -248,6 +248,15 @@ SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHa
   return properties;
 }
 
+/// The occurrence of \p useEntity that \p instance belongs to. In a same-document instance, that is
+/// the tree parent. An external instance is the referenced element, in another registry.
+EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
+  return instance.all_of<ShadowEntityComponent>()
+             ? EntityHandle(*instance.registry(),
+                            instance.get<donner::components::TreeComponent>().parent())
+             : useEntity;
+}
+
 void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
                                      SizedElementProperties& effective) {
   for (const auto& [name, property] : props.unparsedProperties) {
@@ -1980,15 +1989,11 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const Box2d parentViewBox = getViewBox(useEntity);
 
   // Override the width/height only when the use element resolves a concrete size.
-  SizedElementProperties properties = InstanceSizeProperties(EntityHandle(registry, symbolEntity),
-                                                             EntityHandle(registry, shadowEntity));
-  // In a same-document instance, the tree parent is this occurrence of the `<use>`.
-  const EntityHandle useOccurrence =
-      registry.all_of<ShadowEntityComponent>(shadowEntity)
-          ? EntityHandle(registry,
-                         registry.get<donner::components::TreeComponent>(shadowEntity).parent())
-          : useEntity;
-  const SizedElementProperties parentProperties = InstanceSizeProperties(useEntity, useOccurrence);
+  const EntityHandle instance(registry, shadowEntity);
+  SizedElementProperties properties =
+      InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
+  const SizedElementProperties parentProperties =
+      InstanceSizeProperties(useEntity, UseOccurrence(useEntity, instance));
 
   if (parentProperties.width.get()) {
     properties.width = parentProperties.width;
