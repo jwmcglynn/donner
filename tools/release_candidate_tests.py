@@ -445,12 +445,24 @@ class RecordValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "job counts"):
             self.verify()
 
+    def test_sanitizer_evidence_needs_every_part_or_the_unsplit_jobs(self):
+        parts = ["asan (renderer-tests)", "asan (other)", "ubsan (renderer-tests)", "ubsan (other)"]
+        for names, complete in ((parts, True), (["asan", "ubsan"], True),
+                                *((parts[:index] + parts[index + 1:], False) for index in range(4))):
+            jobs = [{"name": name, "conclusion": "success"} for name in names]
+            with self.subTest(names=names):
+                if complete:
+                    candidate._check_jobs(jobs, "sanitizers", len(jobs), 0)
+                else:
+                    with self.assertRaisesRegex(ValueError, "required execution lane"):
+                        candidate._check_jobs(jobs, "sanitizers", len(jobs), 0)
+
     def test_idle_sanitizer_run_cannot_qualify_candidate(self):
         run_id = self.record["evidence"]["sanitizers"]["run_id"]
         self.jobs[run_id] = {"total_count": 3, "jobs": [
             {"name": "gatekeeper", "conclusion": "success"},
-            {"name": "asan", "conclusion": "skipped"},
-            {"name": "ubsan", "conclusion": "skipped"},
+            {"name": "asan (${{ matrix.part }})", "conclusion": "skipped"},
+            {"name": "ubsan (${{ matrix.part }})", "conclusion": "skipped"},
         ]}
         self.record["evidence"]["sanitizers"]["passed_jobs"] = 1
         self.record["evidence"]["sanitizers"]["skipped_jobs"] = 2

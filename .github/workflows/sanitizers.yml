@@ -34,18 +34,31 @@ jobs:
         run: python3 tools/ci/gatekeeper.py main-advanced --workflow sanitizers.yml
 
   asan:
+    name: asan (${{ matrix.part }})
     runs-on: ubuntu-26.04
     needs: gatekeeper
     if: needs.gatekeeper.outputs.should_run == 'true'
+    # Tests that open a GPU run one at a time, after a compile that takes over an hour with cold
+    # caches. The renderer tests hold about half of that GPU time, so each lane gives them a job of
+    # their own. Every test belongs to exactly one part (sanitizer_allocator_isolation_tests).
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: renderer-tests
+            targets: //donner/svg/renderer/tests/...
+            no_leak_targets: //tools/ci:asan_no_leak_tests
+          - part: other
+            targets: //donner/... -//donner/svg/renderer/tests/... -//donner/svg/renderer/geode/...
+            no_leak_targets: //donner/svg/renderer/geode/...
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
       name: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && 'buildbuddy-write' || '' }}
       deployment: false
-    # Budget: this job is an uncached full build, and its time appears to track hosted-runner
-    # speed; test steps have taken about 68 to 120 minutes. Building only the tests that run under
-    # the sanitizer saves an estimated 11 to 15 minutes, and 135 leaves headroom for a slow
-    # runner. If a nightly approaches this limit, cut work or restore caching; do not raise it.
+    # Budget: before the split, one job took 66 to 135 minutes, and nights that rebuilt most of the
+    # tree reached this limit. If a part approaches it, move work between parts or restore caching;
+    # do not raise it.
     timeout-minutes: 135
     steps:
       - name: Checkout
@@ -71,7 +84,7 @@ jobs:
           bazelisk-cache: true
           # v2: older snapshots may hold remote cache hits from the partition that trusted pull
           # requests also wrote, before main got a partition of its own.
-          disk-cache: ${{ github.workflow }}-${{ runner.os }}-asan-v2
+          disk-cache: ${{ github.workflow }}-${{ runner.os }}-asan-v2-${{ matrix.part }}
           repository-cache: true
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
@@ -84,7 +97,11 @@ jobs:
           download-outputs: minimal
 
       - name: Test //donner/... with ASan
+        env:
+          TARGETS: ${{ matrix.targets }}
+          NO_LEAK_TARGETS: ${{ matrix.no_leak_targets }}
         run: |
+          read -ra targets <<< "${TARGETS}"
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
           mkdir -p "${diag_root}/asan-main" "${diag_root}/asan-no-leaks"
           # A red phase must not skip the next one: run both, then fail if either failed.
@@ -94,12 +111,12 @@ jobs:
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-main/bep.json" \
             --nobuild_event_json_file_path_conversion \
-            -- //donner/... -//donner/svg/renderer/geode/... || failed=$?
+            -- "${targets[@]}" || failed=$?
           bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \
             --nobuild_event_json_file_path_conversion \
-            //donner/svg/renderer/geode/... //tools/ci:asan_no_leak_tests || failed=$?
+            "${NO_LEAK_TARGETS}" || failed=$?
           df -h /
           exit "$failed"
 
@@ -111,7 +128,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sanitizers-${{ github.job }}-${{ runner.os }}-diagnostics
+          name: sanitizers-${{ github.job }}-${{ matrix.part }}-${{ runner.os }}-diagnostics
           path: ${{ runner.temp }}/donner-sanitizer-diagnostics/summary.txt
           if-no-files-found: ignore
           retention-days: 14
@@ -120,13 +137,23 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
-          name: sanitizers-${{ github.job }}-${{ runner.os }}
+          name: sanitizers-${{ github.job }}-${{ matrix.part }}-${{ runner.os }}
           testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs
 
   ubsan:
+    name: ubsan (${{ matrix.part }})
     runs-on: ubuntu-26.04
     needs: gatekeeper
     if: needs.gatekeeper.outputs.should_run == 'true'
+    # Split for the same reason as the asan job.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: renderer-tests
+            targets: //donner/svg/renderer/tests/...
+          - part: other
+            targets: //donner/... -//donner/svg/renderer/tests/...
     # The read-write BuildBuddy key is a secret of the buildbuddy-write environment. Only
     # runs allowed to write bind it, so other runs never receive that key.
     environment:
@@ -135,7 +162,8 @@ jobs:
     # Keep the suite within 120 minutes and leave time for setup, the corpus replay and failure
     # diagnostics. The replay also runs after a suite that hit its own limit, and a job that
     # reaches this one is cancelled before it uploads diagnostics.
-    # A cold run completed the suite after 118 minutes, then hit the old shared deadline.
+    # Before the split, a night with a new cache partition stopped at 120 minutes with 237 of 981
+    # tests left.
     timeout-minutes: 140
     steps:
       - name: Checkout
@@ -172,7 +200,10 @@ jobs:
       - name: Test //donner/... with UBSan
         id: ubsan
         timeout-minutes: 120
+        env:
+          TARGETS: ${{ matrix.targets }}
         run: |
+          read -ra targets <<< "${TARGETS}"
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
           mkdir -p "${diag_root}/ubsan-main"
           python3 tools/ci/test_with_exclusions.py --exclude-suite //tools/ci:ubsan_exclusions -- \
@@ -180,12 +211,12 @@ jobs:
             --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \
             --build_event_json_file="${diag_root}/ubsan-main/bep.json" \
             --nobuild_event_json_file_path_conversion \
-            -- //donner/...
+            -- "${targets[@]}"
 
-      # Runs after a red UBSan suite too, and replays every corpus variant before failing.
+      # Runs in one part, after a red UBSan suite too, and replays every corpus variant before failing.
       # Its own limit turns an overrun into a step failure, which still uploads diagnostics.
       - name: Replay untrusted-input fuzzer corpora with UBSan
-        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' && matrix.part == 'other' }}
         timeout-minutes: 15
         run: |
           diag_root="${RUNNER_TEMP:-/tmp}/donner-sanitizer-diagnostics"
@@ -213,7 +244,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sanitizers-${{ github.job }}-${{ runner.os }}-diagnostics
+          name: sanitizers-${{ github.job }}-${{ matrix.part }}-${{ runner.os }}-diagnostics
           path: ${{ runner.temp }}/donner-sanitizer-diagnostics/summary.txt
           if-no-files-found: ignore
           retention-days: 14
@@ -222,5 +253,5 @@ jobs:
         if: failure()
         uses: ./.github/actions/upload-bazel-test-artifacts
         with:
-          name: sanitizers-${{ github.job }}-${{ runner.os }}
+          name: sanitizers-${{ github.job }}-${{ matrix.part }}-${{ runner.os }}
           testlogs: ${{ runner.temp }}/donner-sanitizer-testlogs

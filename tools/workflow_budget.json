@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5473,
-    "comment_lines": 552,
+    "lines": 5504,
+    "comment_lines": 556,
     "multiline_runs": 65,
     "longest_run": 225,
     "run_expressions": 12,
@@ -169,12 +169,12 @@
       "longest_if": 116
     },
     ".github/workflows/sanitizers.yml": {
-      "lines": 226,
-      "comment_lines": 20,
+      "lines": 257,
+      "comment_lines": 24,
       "multiline_runs": 3,
-      "longest_run": 17,
+      "longest_run": 18,
       "run_expressions": 0,
-      "longest_if": 70
+      "longest_if": 81
     },
     ".github/workflows/sign_macos_release.yml": {
       "lines": 144,
