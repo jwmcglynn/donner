@@ -1014,6 +1014,49 @@ TEST(TextEngineTest, OnlyAppliedVariationChangesBreakCrossSpanKerning) {
   EXPECT_THAT(secondGlyphPosition("Missing Face", kWeight, 100.0, 700.0), DoubleEq(13.0));
 }
 
+// CSS Fonts 4 limits font-weight and font-stretch to the ranges that the matched rule declares.
+// font-variation-settings is not limited, and an omitted descriptor allows the font's own range.
+TEST(TextEngineTest, DeclaredFaceRangesLimitAutomaticVariations) {
+  constexpr uint32_t kWeight = 0x77676874u;
+  constexpr uint32_t kWidth = 0x77647468u;
+  const auto applied = [&](bool declared, std::optional<double> explicitWeight) {
+    Registry registry;
+    FontManager fontManager(registry);
+    css::FontFace face = LoadResvgFontFace(
+        "case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf", "Variable Face");
+    face.fontWeight = 300;
+    face.fontWeightMaximum = 500;
+    face.fontStretchPercentRange = std::pair{90.0, 110.0};
+    face.fontWeightDeclared = declared;
+    face.fontStretchDeclared = declared;
+    fontManager.addFontFace(face);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager);
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A");
+    span.fontWeight = 900;
+    span.fontStretch = FontStretch::Condensed;
+    if (explicitWeight) {
+      EXPECT_THAT(span.fontVariationSettings.set(kWeight, *explicitWeight), testing::IsTrue());
+    }
+    text.spans.push_back(std::move(span));
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString("Variable Face")};
+    const auto runs = engine.layout(text, params);
+    EXPECT_THAT(runs, testing::SizeIs(1));
+    const FontVariationSettings result =
+        runs.empty()
+            ? FontVariationSettings{}
+            : engine.appliedFontVariations(runs.front().font, runs.front().fontVariationSettings);
+    return std::pair{result.value(kWeight), result.value(kWidth)};
+  };
+  EXPECT_THAT(applied(true, std::nullopt),
+              testing::Pair(testing::Optional(500.0), testing::Optional(90.0)));
+  EXPECT_THAT(applied(true, 900.0),
+              testing::Pair(testing::Optional(900.0), testing::Optional(90.0)));
+  EXPECT_THAT(applied(false, std::nullopt),
+              testing::Pair(testing::Optional(900.0), testing::Optional(75.0)));
+}
+
 TEST(TextEngineTest, OpticalSizingControlsAutomaticButNotExplicitAxis) {
   Registry registry;
   FontManager fontManager(registry);

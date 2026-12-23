@@ -7171,9 +7171,9 @@ FontVariationSettings EffectiveFontVariations(
   constexpr std::array<double, 10> kStretchPercent = {100.0, 50.0,  62.5,  75.0,  87.5,
                                                       100.0, 112.5, 125.0, 150.0, 200.0};
   FontVariationSettings result;
-  result.set(VariationTag('w', 'g', 'h', 't'), span.fontWeight);
+  result.set(VariationTag('w', 'g', 'h', 't'), span.fontWeight, /*automatic=*/true);
   result.set(VariationTag('w', 'd', 't', 'h'),
-             kStretchPercent[static_cast<std::size_t>(span.fontStretch)]);
+             kStretchPercent[static_cast<std::size_t>(span.fontStretch)], /*automatic=*/true);
   if (span.fontOpticalSizing) {
     result.set(VariationTag('o', 'p', 's', 'z'), usedFontSizePx);
   }

@@ -305,6 +305,7 @@ struct TextBackendFull::HbFontEntry {
         syntheticOblique(other.syntheticOblique),
         blended(other.blended),
         canVary(other.canVary),
+        declaredRanges(other.declaredRanges),
         loadComplexities(std::move(other.loadComplexities)),
         loadComplexityVariations(std::move(other.loadComplexityVariations)) {
     other.font = nullptr;
@@ -324,6 +325,7 @@ struct TextBackendFull::HbFontEntry {
     syntheticOblique = other.syntheticOblique;
     blended = other.blended;
     canVary = other.canVary;
+    declaredRanges = other.declaredRanges;
     loadComplexities = std::move(other.loadComplexities);
     loadComplexityVariations = std::move(other.loadComplexityVariations);
     other.font = nullptr;
@@ -358,6 +360,8 @@ struct TextBackendFull::HbFontEntry {
   bool blended = false;
   /// Whether changing coordinates stays within the work limit.
   bool canVary = true;
+  /// Ranges of the face's `@font-face` rule, which limit automatic coordinates.
+  DeclaredAxisRanges declaredRanges;
   /// Load complexities measured at \ref loadComplexityVariations, including rejected glyphs.
   std::unordered_map<int, std::optional<FontManager::GlyphOutlineComplexity>> loadComplexities;
   FontVariationSettings loadComplexityVariations;
@@ -403,10 +407,11 @@ struct TextBackendFull::VariationGuard {
     current = previous;
     for (FT_UInt index = 0; index < axes.num_axis; ++index) {
       const FT_Var_Axis& axis = axes.axis[index];
-      if (const auto requested = settings.value(axis.tag)) {
+      if (const FontVariationAxis* requested = settings.find(axis.tag)) {
         const double minimum = static_cast<double>(axis.minimum) / 65536.0;
         const double maximum = static_cast<double>(axis.maximum) / 65536.0;
-        const double clamped = std::clamp(*requested, minimum, maximum);
+        const double clamped =
+            std::clamp(entry->declaredRanges.resolve(*requested), minimum, maximum);
         current[index] = static_cast<FT_Fixed>(std::llround(clamped * 65536.0));
       }
     }
@@ -637,6 +642,7 @@ TextBackendFull::HbFontEntry* TextBackendFull::getOrCreateHbFontEntry(FontHandle
   }
   ConfigureProviderFace(fontManager_, handle, entry.ftFace, &entry.syntheticBold,
                         &entry.syntheticOblique);
+  entry.declaredRanges = fontManager_.declaredAxisRanges(handle);
   entry.canVary = CanVaryControlValues(fontManager_, handle);
   entry.blended =
       FT_HAS_MULTIPLE_MASTERS(entry.ftFace) && fontManager_.providerFaceRequest(handle).has_value();

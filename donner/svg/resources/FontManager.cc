@@ -1511,6 +1511,26 @@ std::optional<FontFaceRequest> FontManager::providerFaceRequest(FontHandle handl
   return font ? font->providerRequest : std::nullopt;
 }
 
+DeclaredAxisRanges FontManager::declaredAxisRanges(FontHandle handle) const {
+  DeclaredAxisRanges ranges;
+  if (!isValidHandle(handle)) {
+    return ranges;
+  }
+  const css::FontFace* face = nullptr;
+  if (const auto* own = registry_.try_get<FontFaceComponent>(handle.entity())) {
+    face = &own->face;
+  } else if (const auto* lent = registry_.try_get<HostFontFaceComponent>(handle.entity())) {
+    face = &lent->face;
+  }
+  if (face && face->fontWeightDeclared) {
+    ranges.weight = face->normalizedFontWeightRange();
+  }
+  if (face && face->fontStretchDeclared) {
+    ranges.width = face->normalizedFontStretchRange();
+  }
+  return ranges;
+}
+
 bool FontManager::isGenericSansProviderFont(FontHandle handle) const {
   if (!isValidHandle(handle)) {
     return false;

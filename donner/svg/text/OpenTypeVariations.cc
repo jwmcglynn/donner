@@ -254,13 +254,15 @@ std::optional<std::vector<VariationAxis>> ReadVariationAxes(const FontManager& m
   return axes;
 }
 
-/// The requested coordinate clamped to the axis range, or the default when none was requested.
+/// The requested coordinate limited to the face's declared range and then to the axis range, or the
+/// default when none was requested.
 std::optional<int32_t> RequestedFixedCoordinate(const FontVariationSettings& settings,
+                                                const DeclaredAxisRanges& declared,
                                                 const VariationAxis& axis) {
-  const auto requested = settings.value(axis.tag);
-  return requested
-             ? ToFixed16(std::clamp(*requested, axis.minimum / 65536.0, axis.maximum / 65536.0))
-             : std::optional(axis.defaultValue);
+  const FontVariationAxis* requested = settings.find(axis.tag);
+  return requested ? ToFixed16(std::clamp(declared.resolve(*requested), axis.minimum / 65536.0,
+                                          axis.maximum / 65536.0))
+                   : std::optional(axis.defaultValue);
 }
 
 std::optional<VariationInstance> ReadVariationInstance(const FontManager& manager, FontHandle font,
@@ -269,10 +271,11 @@ std::optional<VariationInstance> ReadVariationInstance(const FontManager& manage
   if (!axes) {
     return std::nullopt;
   }
+  const DeclaredAxisRanges declared = manager.declaredAxisRanges(font);
   VariationInstance instance;
   instance.fixed.reserve(axes->size());
   for (const VariationAxis& axis : *axes) {
-    const auto requested = RequestedFixedCoordinate(settings, axis);
+    const auto requested = RequestedFixedCoordinate(settings, declared, axis);
     if (!requested) {
       return std::nullopt;
     }
@@ -2041,11 +2044,12 @@ FontVariationSettings AppliedFontVariations(const FontManager& manager, FontHand
   if (!axes) {
     return requested;
   }
+  const DeclaredAxisRanges declared = manager.declaredAxisRanges(font);
   for (const VariationAxis& axis : *axes) {
     if (!requested.value(axis.tag)) {
       continue;
     }
-    const auto value = RequestedFixedCoordinate(requested, axis);
+    const auto value = RequestedFixedCoordinate(requested, declared, axis);
     if (!value || result.value(axis.tag)) {
       return requested;  // One tag on two axes has no single clamped value.
     }

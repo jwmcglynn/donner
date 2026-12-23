@@ -7,6 +7,7 @@
 #include <cstring>
 #include <optional>
 #include <ostream>
+#include <utility>
 
 #include "donner/base/SmallVector.h"
 
@@ -16,6 +17,8 @@ namespace donner::svg {
 struct FontVariationAxis {
   uint32_t tag = 0;  ///< Four printable ASCII bytes, in OpenType big-endian order.
   double value = 0;  ///< Design-space coordinate before the font's axis-range clamp.
+  /// Derived from `font-weight` or `font-stretch`, so the matched face's descriptors limit it.
+  bool automatic = false;
 
   bool operator==(const FontVariationAxis&) const = default;
 };
@@ -23,6 +26,21 @@ struct FontVariationAxis {
 inline std::ostream& operator<<(std::ostream& os, const FontVariationAxis& axis) {
   return os << "FontVariationAxis(tag=" << axis.tag << ", value=" << axis.value << ")";
 }
+
+/// Weight and width ranges that an `@font-face` rule declares, in design-space units.
+struct DeclaredAxisRanges {
+  std::optional<std::pair<double, double>> weight;  ///< `font-weight` descriptor, if declared.
+  std::optional<std::pair<double, double>> width;   ///< `font-width` descriptor, if declared.
+
+  /// Return the coordinate to request from the face. CSS Fonts 4 limits an automatic weight or
+  /// width to the declared range; explicit `font-variation-settings` values are not limited.
+  [[nodiscard]] double resolve(const FontVariationAxis& axis) const {
+    constexpr uint32_t kWeightTag = 0x77676874u;
+    const auto& range = axis.tag == kWeightTag ? weight : width;
+    return axis.automatic && range ? std::clamp(axis.value, range->first, range->second)
+                                   : axis.value;
+  }
+};
 
 /// Bounded, canonical list of OpenType variation coordinates.
 ///
@@ -49,13 +67,19 @@ public:
     return axes_.capacity() > 4 ? axes_.capacity() * sizeof(FontVariationAxis) : 0;
   }
 
-  [[nodiscard]] std::optional<double> value(uint32_t tag) const {
+  /// Return the axis with a tag, or null.
+  [[nodiscard]] const FontVariationAxis* find(uint32_t tag) const {
     for (const FontVariationAxis& axis : axes_) {
       if (axis.tag == tag) {
-        return axis.value;
+        return &axis;
       }
     }
-    return std::nullopt;
+    return nullptr;
+  }
+
+  [[nodiscard]] std::optional<double> value(uint32_t tag) const {
+    const FontVariationAxis* axis = find(tag);
+    return axis ? std::optional(axis->value) : std::nullopt;
   }
 
   /// Stable process-independent identity for renderer caches; equality still compares all axes.
@@ -73,19 +97,19 @@ public:
 
   /// Insert or replace an axis, preserving ascending tag order and one value per tag.
   /// @return False only when inserting a new axis would exceed the total-axis bound.
-  bool set(uint32_t tag, double value) {
+  bool set(uint32_t tag, double value, bool automatic = false) {
     auto position = axes_.begin();
     while (position != axes_.end() && position->tag < tag) {
       ++position;
     }
     if (position != axes_.end() && position->tag == tag) {
-      position->value = value;
+      *position = FontVariationAxis{tag, value, automatic};
       return true;
     }
     if (axes_.size() >= kMaximumAxes) {
       return false;
     }
-    axes_.insert(position, FontVariationAxis{tag, value});
+    axes_.insert(position, FontVariationAxis{tag, value, automatic});
     return true;
   }
 

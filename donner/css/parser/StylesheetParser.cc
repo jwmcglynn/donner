@@ -395,6 +395,7 @@ void ApplyFontFaceWeight(std::span<const ComponentValue> values, FontFace& fontF
   }
   fontFace.fontWeight = std::min(*first, *last);
   fontFace.fontWeightMaximum = count == 2 ? std::optional(std::max(*first, *last)) : std::nullopt;
+  fontFace.fontWeightDeclared = true;
 }
 
 struct ParsedFontFaceWidth {
@@ -443,6 +444,7 @@ void ApplyFontFaceWidth(std::span<const ComponentValue> values, FontFace& fontFa
           ? std::nullopt
           : std::optional(std::pair{std::min(first->percentage, last->percentage),
                                     std::max(first->percentage, last->percentage)});
+  fontFace.fontStretchDeclared = true;
 }
 
 void ApplyFontFaceMatchingDescriptor(FontFaceDescriptor descriptor, const Declaration& declaration,

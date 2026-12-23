@@ -249,6 +249,34 @@ TEST(TextBackendFullVariation, ClampsCoordinatesToTheFontsDeclaredAxisRange) {
   EXPECT_THAT(RunAdvance(declaredMaximum), testing::DoubleEq(RunAdvance(excessive)));
 }
 
+TEST(TextBackendFullVariationTest, DeclaredWeightRangeLimitsOnlyAutomaticWeight) {
+  Registry registry;
+  FontManager manager(registry);
+  css::FontFace face;
+  face.familyName = "Limited";
+  face.fontWeight = 300;
+  face.fontWeightMaximum = 500;
+  face.fontWeightDeclared = true;
+  css::FontFaceSource source;
+  source.kind = css::FontFaceSource::Kind::Data;
+  source.payload = std::make_shared<const std::vector<uint8_t>>(LoadVariableFontFixture());
+  source.trusted = true;
+  face.sources.push_back(std::move(source));
+  manager.addFontFace(face);
+  const FontHandle font = manager.findFont("Limited");
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  TextBackendFull backend(manager, registry);
+  const auto advance = [&](double weight, bool automatic) {
+    FontVariationSettings settings;
+    EXPECT_THAT(settings.set(kWeightTag, weight, automatic), testing::IsTrue());
+    return RunAdvance(backend.shapeRunWithVariations(font, 40.0f, "Variable", 0, 8, false,
+                                                     TextOrientation::Mixed, FontVariant::Normal,
+                                                     false, settings));
+  };
+  EXPECT_THAT(advance(900.0, true), testing::DoubleEq(advance(500.0, false)));
+  EXPECT_THAT(advance(900.0, false), testing::Not(testing::DoubleEq(advance(500.0, false))));
+}
+
 class UntrustedVariationWork : public testing::Test {
 protected:
   /// Loads the fixture with \p tupleCount tuples on `a` and `b`.
