@@ -2,59 +2,18 @@
 /// @file
 
 #include <optional>
-#include <ostream>
+#include <string_view>
 
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
+#include "donner/svg/core/TextPath.h"
 
 namespace donner::svg::components {
 
-/// Method for placing glyphs along a path in \ref xml_textPath.
-enum class TextPathMethod {
-  Align,    ///< Each glyph is rigidly rotated and translated onto the path tangent.
-  Stretch,  ///< Glyph outline endpoints and control points follow the path's perpendiculars.
-};
-
-/// Ostream output operator for \ref TextPathMethod.
-inline std::ostream& operator<<(std::ostream& os, TextPathMethod method) {
-  switch (method) {
-    case TextPathMethod::Align: return os << "Align";
-    case TextPathMethod::Stretch: return os << "Stretch";
-  }
-  return os << "Unknown";
-}
-
-/// Which side of the path to render text in \ref xml_textPath.
-enum class TextPathSide {
-  Left,   ///< Text rendered on the left side (default).
-  Right,  ///< Text rendered on the other side, by reversing the direction of travel.
-};
-
-/// Ostream output operator for \ref TextPathSide.
-inline std::ostream& operator<<(std::ostream& os, TextPathSide side) {
-  switch (side) {
-    case TextPathSide::Left: return os << "Left";
-    case TextPathSide::Right: return os << "Right";
-  }
-  return os << "Unknown";
-}
-
-/// Spacing mode for \ref xml_textPath.
-enum class TextPathSpacing {
-  Auto,   ///< The user agent chooses the inter-glyph spacing. Donner chooses the same spacing as
-          ///< \ref TextPathSpacing::Exact.
-  Exact,  ///< Glyphs advance by exactly their shaped widths.
-};
-
-/// Ostream output operator for \ref TextPathSpacing.
-inline std::ostream& operator<<(std::ostream& os, TextPathSpacing spacing) {
-  switch (spacing) {
-    case TextPathSpacing::Auto: return os << "Auto";
-    case TextPathSpacing::Exact: return os << "Exact";
-  }
-  return os << "Unknown";
-}
+using svg::TextPathMethod;
+using svg::TextPathSide;
+using svg::TextPathSpacing;
 
 /**
  * Stores attributes specific to \ref xml_textPath elements.
@@ -75,13 +34,43 @@ struct TextPathComponent {
   std::optional<Lengthd> startOffset;
 
   /// How glyphs are placed on the path.
-  TextPathMethod method = TextPathMethod::Align;
+  TextPathMethod method = TextPathMethod::Default;
 
   /// Which side of the path to render text.
-  TextPathSide side = TextPathSide::Left;
+  TextPathSide side = TextPathSide::Default;
 
   /// Spacing control.
-  TextPathSpacing spacing = TextPathSpacing::Exact;
+  TextPathSpacing spacing = TextPathSpacing::Default;
+
+  /**
+   * Parse a `method` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `align` if \p value is not one of the keywords.
+   */
+  static TextPathMethod MethodFromAttribute(std::string_view value) {
+    return value == "stretch" ? TextPathMethod::Stretch : TextPathMethod::Default;
+  }
+
+  /**
+   * Parse a `side` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `left` if \p value is not one of the keywords.
+   */
+  static TextPathSide SideFromAttribute(std::string_view value) {
+    return value == "right" ? TextPathSide::Right : TextPathSide::Default;
+  }
+
+  /**
+   * Parse a `spacing` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The parsed value, or the initial value `exact` if \p value is not one of the keywords.
+   */
+  static TextPathSpacing SpacingFromAttribute(std::string_view value) {
+    return value == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Default;
+  }
 };
 
 /**

@@ -166,7 +166,7 @@ std::string CaseName(const ::testing::TestParamInfo<CascadeCase>& info) {
 INSTANTIATE_TEST_SUITE_P(
     FirstFrame, CssCascadeWorkTest,
     ::testing::Values(
-        Load("Splash", Document::Splash, {621, 1382, 1380, 1384, 0, 0}),
+        Load("Splash", Document::Splash, {621, 1380, 1378, 1382, 0, 0}),
         Load("BootstrapIcons", Document::Icons, {5137, 9293, 9291, 9291, 0, 0}),
         Load("Tiger", Document::Tiger, {484, 483, 481, 481, 0, 0}),
         Load("Synthetic2000x200", Document::Synthetic, {2003, 3543, 3254, 4506, 0, 0}),
@@ -266,7 +266,7 @@ INSTANTIATE_TEST_SUITE_P(
              {1, 3, 3, 3, 0, 0}, OneDirection(kRepeatedEdits, RecordedRepetitions::Odd)),
         // The appended rule's class is on no element, so it is no element's candidate.
         Edit("SplashAppendRule", Document::Splash, kSplashTarget, CascadeEdit::AppendRule,
-             {621, 1382, 1380, 1384, 1, 0}, kAppendFrame),
+             {621, 1380, 1378, 1382, 1, 0}, kAppendFrame),
         Edit("SyntheticClass", Document::Synthetic, kSyntheticTarget, CascadeEdit::Class,
              {1, 2, 2, 3, 0, 0}),
         Edit("SyntheticFill", Document::Synthetic, kSyntheticTarget, CascadeEdit::Fill,
@@ -288,7 +288,7 @@ INSTANTIATE_TEST_SUITE_P(
                   kForwardKeystroke),
         // The unclosed rule absorbs the rules after it, so fewer rules are candidates.
         Keystroke("ClosingBraceDeleted", CascadeKeystroke::ClosingBrace,
-                  {621, 1244, 1242, 1243, 1, 0}, kForwardKeystroke),
+                  {621, 1242, 1240, 1241, 1, 0}, kForwardKeystroke),
         Keystroke("ClassLetterInserted", CascadeKeystroke::ClassAttribute,
                   {176, 352, 352, 352, 0, 0}, kForwardKeystroke)),
     CaseName);
@@ -419,7 +419,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(LoadUncached("Splash", Document::Splash, RegistryCopies(520)),
                       LoadUncached("BootstrapIcons", Document::Icons, RegistryCopies(3057)),
                       LoadUncached("Tiger", Document::Tiger, RegistryCopies(481)),
-                      LoadUncached("UseInstances", Document::UseInstances, RegistryCopies(4021)),
+                      LoadUncached("UseInstances", Document::UseInstances, RegistryCopies(4221)),
                       GeneratedUncached("Mixed1000x0", 1000, 0, CascadeRuleKind::Mixed,
                                         RegistryCopies(910)),
                       EditUncached("SplashClass", Document::Splash, kSplashTarget,
@@ -433,7 +433,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(Load("Splash", Document::Splash, RegistryCopies(520)),
                       Load("BootstrapIcons", Document::Icons, RegistryCopies(3057)),
                       Load("Tiger", Document::Tiger, RegistryCopies(481)),
-                      Load("UseInstances", Document::UseInstances, RegistryCopies(4021))),
+                      Load("UseInstances", Document::UseInstances, RegistryCopies(4221))),
     CaseName);
 
 /// Matches a measurement whose repetitions all did the ancestor-filter work of \p expected.

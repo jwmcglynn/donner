@@ -2720,6 +2720,7 @@ styling_properties	val:mix-blend-mode/hue	conformant	-	-	yes
 styling_properties	val:mix-blend-mode/saturation	conformant	-	-	yes
 styling_properties	val:mix-blend-mode/color	conformant	-	-	yes
 styling_properties	val:mix-blend-mode/luminosity	conformant	-	-	yes
+styling_properties	val:mix-blend-mode/plus-lighter	conformant	-	-	yes
 styling_properties	feat:compositing-1/mix-blend-mode-invalid-keyword	conformant	-	-	yes
 styling_properties	feat:compositing-1/mix-blend-mode-not-a-presentation-attribute	conformant	-	-	yes
 styling_properties	feat:compositing-1/blend-establishes-stacking-context	conformant	-	-	yes
@@ -3342,7 +3343,7 @@ selectors_cascade	feat:css-cascade-4/style-attribute	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/initial-values	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-parent-priority-overrides-child	conformant	-	-	yes
-selectors_cascade	feat:css-cascade-4/inheritance-root-element	conformant-untested	-	-	no
+selectors_cascade	feat:css-cascade-4/inheritance-root-element	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-use-shadow-tree	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-non-rendered-parent	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-4/inheritance-through-pattern-element	divergent	low	S	yes
@@ -3559,7 +3560,7 @@ color_compositing	val:mix-blend-mode/hue	conformant	-	-	yes
 color_compositing	val:mix-blend-mode/saturation	conformant	-	-	yes
 color_compositing	val:mix-blend-mode/color	conformant	-	-	yes
 color_compositing	val:mix-blend-mode/luminosity	conformant	-	-	yes
-color_compositing	val:mix-blend-mode/plus-lighter	not-applicable	-	-	yes
+color_compositing	val:mix-blend-mode/plus-lighter	conformant	-	-	yes
 color_compositing	val:mix-blend-mode/plus-darker	not-applicable	-	-	no
 color_compositing	feat:compositing-1/blend-non-separable-helpers	conformant	-	-	yes
 color_compositing	feat:compositing-1/blend-formula-with-backdrop-alpha	conformant	-	-	yes

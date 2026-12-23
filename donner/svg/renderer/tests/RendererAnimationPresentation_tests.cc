@@ -1558,6 +1558,60 @@ TEST(RendererAnimationPresentation, TextPathOffsetAnimatesAndRestores) {
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, base);
 }
 
+TEST(RendererAnimationPresentation, TextPathKeywordGettersKeepTheAuthoredValue) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto keepsAuthoredValues = testing::AllOf(
+      testing::Property("method", &SVGTextPathElement::method,
+                        testing::Eq(TextPathMethod::Stretch)),
+      testing::Property("spacing", &SVGTextPathElement::spacing,
+                        testing::Eq(TextPathSpacing::Auto)),
+      testing::Property("side", &SVGTextPathElement::side, testing::Eq(TextPathSide::Right)));
+  const auto textPathWith = [](std::string_view attributes, std::string_view animation) {
+    return ParsePresentation(
+        "<defs><path id='p' d='M1 9Q8 1 15 9'/></defs><text font-size='6'>"
+        "<textPath id='t' href='#p' " +
+        std::string(attributes) + ">HHH</textPath></text>" + std::string(animation));
+  };
+
+  struct TestCase {
+    std::string_view attribute;
+    std::string_view animatedValue;
+    std::string_view expectedAttributes;
+    bool changesLayout;
+  };
+  for (const TestCase& testCase : {
+           TestCase{"method", "align", "method='align' spacing='auto' side='right'", true},
+           TestCase{"spacing", "exact", "method='stretch' spacing='exact' side='right'", false},
+           TestCase{"side", "left", "method='stretch' spacing='auto' side='left'", true},
+       }) {
+    SCOPED_TRACE(testCase.attribute);
+    auto document =
+        textPathWith("method='stretch' spacing='auto' side='right'",
+                     "<set href='#t' attributeName='" + std::string(testCase.attribute) + "' to='" +
+                         std::string(testCase.animatedValue) + "' dur='1s'/>");
+    auto expected = textPathWith(testCase.expectedAttributes, "");
+    const auto element = document.querySelector("#t");
+    ASSERT_THAT(element, testing::Ne(std::nullopt));
+    const auto textPath = element->cast<SVGTextPathElement>();
+
+    document.setTime(2);
+    const auto base = RendererTestUtils::renderToAsciiImage(document).generated;
+    EXPECT_THAT(textPath, keepsAuthoredValues);
+
+    document.setTime(0.5);
+    const auto animated = RendererTestUtils::renderToAsciiImage(document).generated;
+    EXPECT_EQ(animated, RendererTestUtils::renderToAsciiImage(expected).generated);
+    if (testCase.changesLayout) {
+      EXPECT_NE(animated, base);
+    }
+    EXPECT_THAT(textPath, keepsAuthoredValues);
+
+    document.setTime(2);
+    EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, base);
+    EXPECT_THAT(textPath, keepsAuthoredValues);
+  }
+}
+
 TEST(RendererAnimationPresentation, ToOnlyGeometryStartsFromTypedWidth) {
   auto document = ParsePresentation(R"svg(
     <rect id="r" width="4" height="16"><animate attributeName="width" to="20" dur="2s"/></rect>)svg");

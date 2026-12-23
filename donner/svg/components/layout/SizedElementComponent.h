@@ -3,9 +3,12 @@
 
 #include <optional>
 #include <tuple>
+#include <utility>
 
 #include "donner/base/Box.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
+#include "donner/css/Specificity.h"
 #include "donner/svg/properties/Property.h"
 
 namespace donner::svg::components {
@@ -72,5 +75,55 @@ struct ComputedSizedElementComponent {
 struct ComputedShadowSizedElementComponent {
   Box2d bounds;  ///< The computed rect of this sized element.
 };
+
+/**
+ * Active animation overrides for a sized element's `x`, `y`, `width`, and `height` geometry
+ * properties.
+ *
+ * Stored separately from \ref SizedElementComponent so authored getters (`x()`, `y()`, `width()`,
+ * `height()`) continue returning the base values while layout and computed getters overlay active
+ * animations at `css::Specificity::Animation()`.
+ */
+struct AnimatedSizedElementComponent {
+  std::optional<Lengthd> x;       ///< Animated `x` override, if active.
+  std::optional<Lengthd> y;       ///< Animated `y` override, if active.
+  std::optional<Lengthd> width;   ///< Animated `width` override, if active.
+  std::optional<Lengthd> height;  ///< Animated `height` override, if active.
+
+  /// Overlay any active animated fields onto \p properties at animation specificity.
+  SizedElementProperties applyTo(SizedElementProperties properties) const {
+    if (x) {
+      properties.x.substitute(*x);
+      properties.x.specificity = css::Specificity::Animation();
+    }
+    if (y) {
+      properties.y.substitute(*y);
+      properties.y.specificity = css::Specificity::Animation();
+    }
+    if (width) {
+      properties.width.substitute(*width);
+      properties.width.specificity = css::Specificity::Animation();
+    }
+    if (height) {
+      properties.height.substitute(*height);
+      properties.height.specificity = css::Specificity::Animation();
+    }
+    return properties;
+  }
+};
+
+/**
+ * Return the base \ref SizedElementProperties for \p entity overlaid with any active
+ * \ref AnimatedSizedElementComponent values.
+ */
+inline SizedElementProperties PresentedSizedElementProperties(const Registry& registry,
+                                                              Entity entity) {
+  const auto* sized = registry.try_get<SizedElementComponent>(entity);
+  SizedElementProperties properties = sized ? sized->properties : SizedElementProperties();
+  if (const auto* animated = registry.try_get<AnimatedSizedElementComponent>(entity)) {
+    properties = animated->applyTo(std::move(properties));
+  }
+  return properties;
+}
 
 }  // namespace donner::svg::components

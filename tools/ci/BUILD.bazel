@@ -8,6 +8,7 @@ load(":remote_macos_xcode.bzl", "remote_macos_xcode_config")
 load(":shipped_product.bzl", "shipped_product")
 load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
 load("//build_defs:packaged_resources.bzl", "packaged_resource_bundle")
+load(":wasm_execution_tests.bzl", "wasm_execution_tests")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -1196,5 +1197,7 @@ test_suite(
         "//donner/svg/compositor:ci_darwin_geode_compositor_geode_splash_tests",
     ],
 )
+
+wasm_execution_tests(name = "wasm_execution_tests")
 
 ci_darwin_targets()

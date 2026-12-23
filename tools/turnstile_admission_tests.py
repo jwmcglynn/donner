@@ -264,26 +264,47 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(admission.LIGHT, admission.classify("false", "//a:b", "false"))
 
     def test_any_suite_added_outside_the_selection_makes_a_run_heavy(self):
-        # Metal, browser archive, worker qualification and browser diagnostic suites are added
-        # by the self-hosted job from other planner outputs and labels, so a tiny selection that
-        # adds one of them is not light.
-        for added in ("false true", "true false false false false", "false false false false true"):
+        # Metal, worker qualification and browser diagnostic suites are added by the self-hosted
+        # job from other planner outputs and labels, so a tiny selection that adds one of them
+        # is not light.
+        for added in ("false true", "true false false false", "false false false true"):
             with self.subTest(added=added):
                 self.assertEqual(admission.HEAVY, admission.classify("false", "//a:b", added))
         self.assertEqual(admission.LIGHT,
-                         admission.classify("false", "//a:b", "false false false false false"))
+                         admission.classify("false", "//a:b", "false false false false"))
 
     def test_the_classify_command_reads_every_added_suite_flag(self):
-        self.assertEqual(("WGPU_REFERENCE", "METAL_AFFECTED", "BROWSER_AFFECTED",
-                          "WORKER_QUALIFICATION", "BROWSER_DIAGNOSTIC"), admission.ADDED_SUITE_FLAGS)
+        self.assertEqual(("WGPU_REFERENCE", "METAL_AFFECTED", "WORKER_QUALIFICATION",
+                          "BROWSER_DIAGNOSTIC"), admission.ADDED_SUITE_FLAGS)
         for flag in admission.ADDED_SUITE_FLAGS:
             with self.subTest(flag=flag):
-                environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": "//a:b", flag: "true"}
-                with mock.patch.dict(os.environ, environ, clear=True), \
-                        mock.patch.object(sys, "argv", ["admission.py", "classify"]), \
-                        mock.patch("sys.stdout", new_callable=io.StringIO) as out:
-                    self.assertEqual(0, admission.main())
-                self.assertEqual(admission.HEAVY, out.getvalue().strip())
+                self.assertEqual(admission.HEAVY, self._classify_command("//a:b", flag))
+
+    def test_a_browser_change_is_classed_by_the_size_of_its_selection(self):
+        # The planner sets browser_affected when the selection holds a browser test, so the
+        # target count already covers that work.
+        browser = ["//donner/editor/wasm/tests:t%d" % index for index in range(65)]
+        for count, expected in ((14, admission.LIGHT), (64, admission.LIGHT),
+                                (65, admission.HEAVY)):
+            with self.subTest(count=count):
+                self.assertEqual(expected, self._classify_command(" ".join(browser[:count]),
+                                                                  "BROWSER_AFFECTED"))
+        for flag in admission.ADDED_SUITE_FLAGS:
+            with self.subTest(flag=flag):
+                self.assertEqual(admission.HEAVY, self._classify_command(browser[0],
+                                                                         "BROWSER_AFFECTED", flag))
+        self.assertEqual(admission.HEAVY, self._classify_command(
+            browser[0], "BROWSER_AFFECTED", PLANNER_FALLBACK="true"))
+
+    def _classify_command(self, affected, *true_flags, **environ):
+        """What `admission.py classify` prints for a selection with these flags true."""
+        environ = {"PLANNER_FALLBACK": "false", "PLANNER_AFFECTED": affected,
+                   **{flag: "true" for flag in true_flags}, **environ}
+        with mock.patch.dict(os.environ, environ, clear=True), \
+                mock.patch.object(sys, "argv", ["admission.py", "classify"]), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(0, admission.main())
+        return out.getvalue().strip()
 
     def test_an_invalid_threshold_takes_the_default(self):
         for value in (None, "", "many", "-1"):
@@ -1098,12 +1119,12 @@ class TurnstileWiringTests(unittest.TestCase):
                      "PLANNER_AFFECTED: ${{ needs.determine-targets.outputs.affected }}",
                      "WGPU_REFERENCE: ${{ needs.determine-targets.outputs.wgpu_reference }}",
                      "METAL_AFFECTED: ${{ needs.determine-targets.outputs.metal_affected }}",
-                     "BROWSER_AFFECTED: ${{ needs.determine-targets.outputs.browser_affected }}",
                      "WORKER_QUALIFICATION: ${{ contains(github.event.pull_request.labels.*.name,"
                      " 'ci:vm-qualification') }}",
                      "BROWSER_DIAGNOSTIC: ${{ contains(github.event.pull_request.labels.*.name,"
                      " 'ci:browser-context-probe') }}"):
             self.assertIn(line, classify)
+        self.assertNotIn("BROWSER_AFFECTED", classify)
         # The planner's outputs reach the script through the environment, never the script text.
         run = re.search(r"(?m)^        run: (.*)$", classify).group(1)
         self.assertNotIn("${{", run)

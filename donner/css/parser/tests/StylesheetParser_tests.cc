@@ -794,13 +794,15 @@ TEST(StylesheetParser, FontFaceWidthNumericAndMixedRanges) {
     double minimum;
     double maximum;
   };
-  const std::array<Case, 8> cases = {{{"0%", 0, 0},
+  constexpr double kMax = std::numeric_limits<double>::max();
+  const std::array<Case, 9> cases = {{{"0%", 0, 0},
                                       {"12.5%", 12.5, 12.5},
                                       {"125% 75%", 75, 125},
                                       {"condensed 125%", 75, 125},
                                       {"125% condensed", 75, 125},
                                       {"50%/**/200%", 50, 200},
                                       {"1e100% 200%", 200, 1e100},
+                                      {"1e999% 200%", 200, kMax},
                                       {"expanded\t 150%", 125, 150}}};
   for (const auto& value : cases) {
     SCOPED_TRACE(value.value);
@@ -817,7 +819,7 @@ TEST(StylesheetParser, FontFaceWidthNumericAndMixedRanges) {
 
 TEST(StylesheetParser, FontFaceWidthUpdatesAreAtomicAcrossAlias) {
   for (const std::string_view invalid :
-       {"-1%", "100% -1%", "1e999%", "100 200", "100% 200% 300%", "normal inherit", "calc(100%)",
+       {"-1%", "100% -1%", "-1e999%", "100 200", "100% 200% 300%", "normal inherit", "calc(100%)",
         "auto", "75% 125%!important"}) {
     SCOPED_TRACE(invalid);
     ParseWarningSink disabled = ParseWarningSink::Disabled();

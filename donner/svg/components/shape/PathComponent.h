@@ -22,4 +22,15 @@ struct PathComponent {
   auto allProperties() { return std::forward_as_tuple(d); }
 };
 
+/**
+ * Active animation override for a \ref xml_path element's path data string.
+ *
+ * Stored separately from \ref PathComponent so `d()` and `splineOverride` retain the authored base
+ * path while rendering and `computedSpline()` read the presented path data.
+ */
+struct AnimatedPathComponent {
+  /// Animated path data string presented at the last render preparation.
+  RcString d;
+};
+
 }  // namespace donner::svg::components

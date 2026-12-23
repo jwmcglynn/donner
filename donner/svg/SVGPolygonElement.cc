@@ -47,9 +47,11 @@ std::vector<Vector2d> SVGPolygonElement::computedPoints() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
   const auto* component = handle_.try_get<components::PolyComponent>();
-  return component && component->type == components::PolyComponent::Type::Polygon
-             ? component->points
-             : std::vector<Vector2d>();
+  if (!component || component->type != components::PolyComponent::Type::Polygon) {
+    return {};
+  }
+  const auto* animated = handle_.try_get<components::AnimatedPolyComponent>();
+  return animated ? animated->points : component->points;
 }
 
 void SVGPolygonElement::invalidate() const {

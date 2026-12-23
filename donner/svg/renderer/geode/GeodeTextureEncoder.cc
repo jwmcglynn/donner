@@ -446,7 +446,7 @@ void GeodeTextureEncoder::drawTexturedQuad(
   // The caller is expected to have invoked `GeoEncoder::bindImagePipeline` already, which is the
   // sole place the image pipeline is bound + counted. Set the pipeline here too as a defensive
   // no-op; skip counting so `pipelineSwitches` reflects actual pipeline transitions.
-  (void)pass.setPipeline(pipeline.pipeline());
+  (void)pass.setPipeline(pipeline.pipeline(params.blendMode != 0u));
   (void)pass.setBindGroup(0, bindGroup);
   (void)pass.draw(6, 1, 0, 0);
 }
@@ -591,7 +591,7 @@ bool GeodeTextureEncoder::drawRetainedQuad(const GeodeGpuContext& context,
   }
 
   // As in drawTexturedQuad, the caller already bound and counted the image pipeline.
-  (void)pass.setPipeline(pipeline.pipeline());
+  (void)pass.setPipeline(pipeline.pipeline(params.blendMode != 0u));
   (void)pass.setBindGroup(0, binding.bindGroup_);
   (void)pass.draw(6, 1, 0, 0);
   return true;

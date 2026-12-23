@@ -1197,8 +1197,8 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipeline
 
   context->buildOnDemandPipelinesAheadOfUse();
 
-  for (const std::string_view label :
-       {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient", "GeodeImageBlit"}) {
+  for (const std::string_view label : {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient",
+                                       "GeodeImageBlit", "GeodeImageComposite"}) {
     EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, label),
                 testing::UnorderedElementsAre(testing::HasSubstr("format=BGRA8Unorm "),
                                               testing::HasSubstr("format=RGBA8Unorm ")))
@@ -1234,8 +1234,8 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupReusesRgbaPipelines) {
 
   context->buildOnDemandPipelinesAheadOfUse();
 
-  for (const std::string_view label :
-       {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient", "GeodeImageBlit"}) {
+  for (const std::string_view label : {"GeodeSlugFill", "GeodeSlugFillBatched", "GeodeSlugGradient",
+                                       "GeodeImageBlit", "GeodeImageComposite"}) {
     EXPECT_THAT(RecordedRenderPipelinesByLabel(recording, label),
                 testing::ElementsAre(testing::HasSubstr("format=RGBA8Unorm ")))
         << "pipeline " << label;

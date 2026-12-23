@@ -1,7 +1,8 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
+#include "donner/svg/core/MixBlendMode.h"
 
 namespace donner::svg {
 
@@ -173,12 +174,12 @@ namespace donner::svg {
  *
  * Composites input image `in` over `in2` using a CSS blend mode.
  */
-class SVGFEBlendElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEBlendElement : public SVGFilterTwoInputs {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEBlendElement wrapper from an entity.
-  explicit SVGFEBlendElement(EntityHandle handle) : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEBlendElement(EntityHandle handle) : SVGFilterTwoInputs(handle) {}
 
   /// Internal constructor to create the element on an existing \ref donner::Entity.
   static SVGFEBlendElement CreateOn(EntityHandle handle);
@@ -188,6 +189,20 @@ public:
   static constexpr ElementType Type = ElementType::FeBlend;
   /// XML tag name, \ref xml_feBlend.
   static constexpr std::string_view Tag{"feBlend"};
+
+  /**
+   * Get the blend mode, the authored value of the `mode` attribute. Returns the initial value, \ref
+   * MixBlendMode::Normal, if the attribute is missing or is not one of the mode keywords.
+   */
+  MixBlendMode mode() const;
+
+  /**
+   * Set the blend mode. This writes the `mode` attribute, and does not edit the document's source
+   * text.
+   *
+   * @param value Blend mode.
+   */
+  void setMode(MixBlendMode value);
 };
 
 }  // namespace donner::svg

@@ -3,6 +3,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <limits>
+#include <vector>
+
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/ScopedCtypeLocale.h"
 #include "donner/css/Color.h"
@@ -512,6 +515,117 @@ TEST(ColorParser, InvalidNameDiagnosticKeepsNonAsciiBytesInEveryLocale) {
     EXPECT_THAT(ColorParser::ParseString("\xC3\x89RED"),
                 ParseErrorIs("Invalid color '\xC3\x89red'"));
   });
+}
+
+TEST(ColorParser, OutOfRangeAndOverflowedHueNormalizesToZeroDegrees) {
+  for (const std::string_view input : {
+           "hsl(1e999 100% 50%)",
+           "hsl(-1e999 100% 50%)",
+           "hsl(1e999deg 100% 50%)",
+           "hsl(-1e999deg 100% 50%)",
+           "hsl(1e999grad 100% 50%)",
+           "hsl(-1e999grad 100% 50%)",
+           "hsl(1e300 100% 50%)",
+           "hsl(1.5097556275254507e301 100% 50%)",
+           "hsl(calc(1e308 * 10) 100% 50%)",
+           "hsl(calc(1e308deg * 10) 100% 50%)",
+           "hsl(calc(infinity * 1deg) 100% 50%)",
+           "hsl(calc(-infinity * 1deg) 100% 50%)",
+           "hsl(1e307turn 100% 50%)",
+           "hsl(-1e307turn 100% 50%)",
+           "hsl(1e308rad 100% 50%)",
+           "hsl(-1e308rad 100% 50%)",
+       }) {
+    SCOPED_TRACE(input);
+    const auto parsed = ColorParser::ParseString(input);
+    ASSERT_THAT(parsed, ParseResultIs(Color(HSLA(0.0f, 1.0f, 0.5f, 255))));
+    EXPECT_THAT(parsed.result().asRGBA(), Eq(RGBA(255, 0, 0, 255)));
+  }
+
+  for (const std::string_view input : {
+           "hwb(1e999 10% 10%)",
+           "hwb(-1e999 10% 10%)",
+           "hwb(1e307turn 10% 10%)",
+           "hwb(-1e307turn 10% 10%)",
+           "hwb(1e308rad 10% 10%)",
+           "hwb(-1e308rad 10% 10%)",
+       }) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(ColorParser::ParseString(input), ParseResultIs(Color(RGBA(230, 26, 26, 255))));
+  }
+
+  for (const std::string_view input : {
+           "lch(50 50 1e999)",
+           "lch(50 50 -1e999)",
+           "lch(50 50 1e307turn)",
+           "lch(50 50 -1e307turn)",
+           "lch(50 50 1e308rad)",
+           "lch(50 50 -1e308rad)",
+       }) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(ColorParser::ParseString(input), ParseResultIs(Color(RGBA(193, 78, 121, 255))));
+  }
+
+  EXPECT_THAT(ColorParser::ParseString("rgb(1e999 -1e999 1e999 / 1e999)"),
+              ParseResultIs(Color(RGBA(255, 0, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("rgb(1e999% -1e999% 0% / -1e999%)"),
+              ParseResultIs(Color(RGBA(255, 0, 0, 0))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e999 0)"),
+              ParseResultIs(Color(RGBA(0, 255, 0, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e100 -1e40)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e305 -1e200)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 -1e305 -1e50)"),
+              ParseResultIs(Color(RGBA(0, 255, 0, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lab(50 1e999 -1e999)"),
+              ParseResultIs(Color(RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lch(50 1e999 0)"),
+              ParseResultIs(Color(RGBA(255, 0, 255, 255))));
+  EXPECT_THAT(ColorParser::ParseString("lch(50 1e120 180.00000000001deg)"),
+              ParseResultIs(Color(RGBA(0, 255, 255, 255))));
+}
+
+TEST(ColorParser, SyntheticNonFiniteComponentValuesClampWithoutNan) {
+  const double inf = std::numeric_limits<double>::infinity();
+  const double nan = std::numeric_limits<double>::quiet_NaN();
+
+  const auto makeNumber = [](double value) {
+    return ComponentValue(Token(Token::Number(value, RcString(), NumberType::Number), 0));
+  };
+  const auto makePercentage = [](double value) {
+    return ComponentValue(Token(Token::Percentage(value, RcString(), NumberType::Number), 0));
+  };
+  const auto makeFunction = [](std::string_view name, std::vector<ComponentValue> values) {
+    Function fn{RcString(name), FileOffset::Offset(0)};
+    fn.values = std::move(values);
+    std::vector<ComponentValue> list;
+    list.emplace_back(std::move(fn));
+    return list;
+  };
+
+  EXPECT_THAT(ColorParser::Parse(
+                  makeFunction("lab", {makeNumber(50.0), makeNumber(-inf), makeNumber(0.0)})),
+              ParseResultIs(Color(RGBA(0, 255, 0, 255))));
+  EXPECT_THAT(
+      ColorParser::Parse(makeFunction("lab", {makeNumber(50.0), makeNumber(inf), makeNumber(0.0)})),
+      ParseResultIs(Color(RGBA(255, 0, 255, 255))));
+  EXPECT_THAT(ColorParser::Parse(
+                  makeFunction("lab", {makeNumber(50.0), makeNumber(inf), makeNumber(-inf)})),
+              ParseResultIs(Color(RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(
+      ColorParser::Parse(makeFunction("lab", {makeNumber(50.0), makeNumber(nan), makeNumber(nan)})),
+      ParseResultIs(ColorParser::ParseString("lab(50 0 0)").result()));
+
+  EXPECT_THAT(ColorParser::Parse(makeFunction(
+                  "hsl", {makeNumber(inf), makePercentage(100.0), makePercentage(50.0)})),
+              ParseResultIs(Color(HSLA(0.0f, 1.0f, 0.5f, 255))));
+  EXPECT_THAT(ColorParser::Parse(makeFunction(
+                  "hsl", {makeNumber(nan), makePercentage(100.0), makePercentage(50.0)})),
+              ParseResultIs(Color(HSLA(0.0f, 1.0f, 0.5f, 255))));
+  EXPECT_THAT(
+      ColorParser::Parse(makeFunction("lch", {makeNumber(50.0), makeNumber(inf), makeNumber(inf)})),
+      ParseResultIs(Color(RGBA(255, 0, 255, 255))));
 }
 
 }  // namespace donner::css::parser

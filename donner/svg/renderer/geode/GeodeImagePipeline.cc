@@ -52,17 +52,25 @@ GeodeImagePipeline::GeodeImagePipeline(gpu::Device& device, gpu::TextureFormat c
 
   // ----- Render pipeline -----
   // No vertex buffers - the shader generates corners from vertex_index.
-  pipeline_ = UnwrapOrAbort(
-      device.createRenderPipeline(gpu::RenderPipelineDescriptor{
-          "GeodeImageBlit", pipelineLayout_,
-          gpu::VertexState{shaderModule_,
-                           RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())),
-                           {}},
-          gpu::FragmentState{shaderModule_,
-                             RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
-                             {gpu::ColorTargetState{colorFormat_, blend}}},
-          gpu::PrimitiveTopology::TriangleList, gpu::CullMode::None}),
-      "GeodeImageBlit createRenderPipeline");
+  gpu::RenderPipelineDescriptor descriptor{
+      "GeodeImageBlit",
+      pipelineLayout_,
+      gpu::VertexState{
+          shaderModule_, RcString(shader.entryPoints[0].nativeName(device.shaderSourceKind())), {}},
+      gpu::FragmentState{shaderModule_,
+                         RcString(shader.entryPoints[1].nativeName(device.shaderSourceKind())),
+                         {gpu::ColorTargetState{colorFormat_, blend}}},
+      gpu::PrimitiveTopology::TriangleList,
+      gpu::CullMode::None};
+  pipeline_ =
+      UnwrapOrAbort(device.createRenderPipeline(descriptor), "GeodeImageBlit createRenderPipeline");
+
+  // A mix-blend-mode shader computes the complete result using a frozen destination. Applying
+  // source-over again double-counts the backdrop wherever the result has partial alpha.
+  descriptor.label = "GeodeImageComposite";
+  descriptor.fragment.targets.front().blend.reset();
+  compositePipeline_ = UnwrapOrAbort(device.createRenderPipeline(descriptor),
+                                     "GeodeImageComposite createRenderPipeline");
 
   // ----- Samplers -----
   // Linear (bilinear) sampler - the default for SVG's "smooth" image

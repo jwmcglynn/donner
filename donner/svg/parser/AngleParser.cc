@@ -1,5 +1,7 @@
 #include "donner/svg/parser/AngleParser.h"
 
+#include <cmath>
+
 #include "donner/base/MathUtils.h"
 #include "donner/css/parser/CssMathParser.h"
 
@@ -7,9 +9,20 @@ namespace donner::svg::parser {
 
 namespace {
 
+double ClampPeriodicAngleRadians(double radians) {
+  // Beyond 2^53 turns, IEEE-754 double spacing exceeds 360deg; clamp out-of-range angles to a
+  // multiple of 360deg (0rad modulo 2*pi) per CSS Values 4 section 5.
+  constexpr double kMaxPeriodicAngleRadians = 9007199254740992.0 * 2.0 * MathConstants<double>::kPi;
+  if (!std::isfinite(radians) || std::abs(radians) >= kMaxPeriodicAngleRadians) {
+    return 0.0;
+  }
+  return radians;
+}
+
 CssMathScalar ScaleDegreesToRadians(CssMathScalar result) {
   if (result.isConstant()) {
-    result.constantValue *= MathConstants<double>::kDegToRad;
+    result.constantValue =
+        ClampPeriodicAngleRadians(result.constantValue * MathConstants<double>::kDegToRad);
     return result;
   }
   std::vector<CssMathExpr::Instruction> instructions(result.expr->instructions().begin(),
@@ -28,7 +41,13 @@ CssMathScalar ScaleDegreesToRadians(CssMathScalar result) {
 ParseResult<CssMathScalar> ParseMathAngleOrNumber(const css::ComponentValue& component,
                                                   AngleParseOptions options) {
   auto angle = css::parser::ParseMathAngleRadians(component);
-  if (!angle.hasError() || options != AngleParseOptions::AllowNumbersInDegrees) {
+  if (!angle.hasError()) {
+    if (angle.result().isConstant()) {
+      angle.result().constantValue = ClampPeriodicAngleRadians(angle.result().constantValue);
+    }
+    return angle;
+  }
+  if (options != AngleParseOptions::AllowNumbersInDegrees) {
     return angle;
   }
   auto num = css::parser::ParseMathNumber(component);
@@ -41,16 +60,19 @@ ParseResult<CssMathScalar> ParseMathAngleOrNumber(const css::ComponentValue& com
 ParseResult<CssMathScalar> ParseAngleDimension(const css::Token::Dimension& dimension,
                                                FileOffset offset) {
   if (dimension.suffixString.equalsLowercase("deg")) {
-    return CssMathScalar(dimension.value * MathConstants<double>::kDegToRad);
+    return CssMathScalar(
+        ClampPeriodicAngleRadians(dimension.value * MathConstants<double>::kDegToRad));
   }
   if (dimension.suffixString.equalsLowercase("grad")) {
-    return CssMathScalar(dimension.value * MathConstants<double>::kPi / 200.0);
+    return CssMathScalar(
+        ClampPeriodicAngleRadians(dimension.value * MathConstants<double>::kPi / 200.0));
   }
   if (dimension.suffixString.equalsLowercase("rad")) {
-    return CssMathScalar(dimension.value);
+    return CssMathScalar(ClampPeriodicAngleRadians(dimension.value));
   }
   if (dimension.suffixString.equalsLowercase("turn")) {
-    return CssMathScalar(dimension.value * MathConstants<double>::kPi * 2.0);
+    return CssMathScalar(
+        ClampPeriodicAngleRadians(dimension.value * MathConstants<double>::kPi * 2.0));
   }
   ParseDiagnostic err;
   err.reason = "Unsupported angle unit '" + dimension.suffixString + "'";
@@ -71,7 +93,8 @@ ParseResult<CssMathScalar> ParseAngleOrDeferred(const css::ComponentValue& compo
   }
   if (const auto* number = component.tryGetToken<css::Token::Number>()) {
     if (options == AngleParseOptions::AllowNumbersInDegrees) {
-      return CssMathScalar(number->value * MathConstants<double>::kDegToRad);
+      return CssMathScalar(
+          ClampPeriodicAngleRadians(number->value * MathConstants<double>::kDegToRad));
     }
     if (options == AngleParseOptions::AllowBareZero && number->valueString == "0") {
       return CssMathScalar(0.0);

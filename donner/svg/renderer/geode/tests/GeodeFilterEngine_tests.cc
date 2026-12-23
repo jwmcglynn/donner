@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string_view>
 #include <tuple>
@@ -1308,6 +1309,136 @@ TEST_F(GeodeFilterEngineTest, LargeBlurHalosUseBoundedStripsAtHighDprZoom) {
       plan.tiles, Vector2d(16.0, 16.0),
       Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight))));
   EXPECT_LT(bytes + plan.additionalTextureBytes() + uint64_t{1280} * 896 * 4, 128u * 1024u * 1024u);
+}
+
+/// A graph of one centered drop shadow. @param stdDeviation Blur in filter units.
+svg::components::FilterGraph MakeShadowGraph(double stdDeviation) {
+  using namespace svg::components;
+  FilterGraph graph;
+  FilterNode node;
+  node.primitive = filter_primitive::DropShadow{
+      .dx = 0, .dy = 0, .stdDeviationX = stdDeviation, .stdDeviationY = stdDeviation};
+  graph.nodes.push_back(node);
+  return graph;
+}
+
+/// Estimated frame cost of running a graph under one plan.
+struct PlanCost {
+  uint64_t bytes = 0;      //!< Capture, tile and intermediate bytes.
+  uint64_t workUnits = 0;  //!< Work charged to the frame.
+};
+
+/// Cost of \p plan in pixel units, or nothing when it exceeds a limit of one graph.
+/// @param graph Graph to run, whose lengths are in pixels. @param plan Execution plan.
+std::optional<PlanCost> CostOf(const svg::components::FilterGraph& graph,
+                               const FilterTilePlan& plan) {
+  PlanCost cost;
+  if (!svg::components::FilterGraphExecutionCost(
+          graph, plan.workPixels(), svg::components::FilterMemoryModel::GpuAllNodes, cost.workUnits,
+          cost.bytes, plan.pixels(), plan.tiles, Vector2d(1.0, 1.0),
+          Vector2i(static_cast<int>(plan.tileWidth), static_cast<int>(plan.tileHeight)))) {
+    return std::nullopt;
+  }
+  cost.bytes += plan.additionalTextureBytes() + uint64_t{plan.width} * plan.height * 4;
+  return cost;
+}
+
+// A 162 px shadow needs a 456 px halo on every side. Tiles for it are nearly as large as the
+// raster, so they repeat the blur ten times and, with their extra textures, use more memory.
+TEST_F(GeodeFilterEngineTest, LargeShadowRunsInOnePassWhenTilesSaveNoMemory) {
+  const auto graph = MakeShadowGraph(162);
+  const auto tiled = engine_->executionPlan(graph, 1080, 1080, Transform2d());
+  EXPECT_EQ(tiled.tiles, 10u);
+  const auto plan = engine_->preferOnePass(graph, tiled, Transform2d());
+  EXPECT_EQ(plan.tiles, 1u);
+  EXPECT_EQ(plan.workPixels(), 1080u * 1080u);
+  const auto planCost = CostOf(graph, plan);
+  const auto tiledCost = CostOf(graph, tiled);
+  ASSERT_TRUE(planCost.has_value());
+  ASSERT_TRUE(tiledCost.has_value());
+  EXPECT_LT(planCost->bytes, tiledCost->bytes);
+}
+
+// One pass would fit here too, but needs more memory than the tiles, so the tiles stay even though
+// they repeat much more work.
+TEST_F(GeodeFilterEngineTest, LargeShadowStaysTiledWhenTilesSaveMemory) {
+  const auto graph = MakeShadowGraph(162);
+  const auto plan = engine_->preferOnePass(
+      graph, engine_->executionPlan(graph, 1275, 1275, Transform2d()), Transform2d());
+  EXPECT_EQ(plan.tiles, 6u);
+  const auto planCost = CostOf(graph, plan);
+  const auto onePassCost = CostOf(graph, FilterTilePlan{1275, 1275, 1275, 1275, 1275, 1275, 1});
+  ASSERT_TRUE(planCost.has_value());
+  ASSERT_TRUE(onePassCost.has_value());
+  EXPECT_LE(onePassCost->bytes, svg::components::kMaximumFilterFrameBytes);
+  EXPECT_LT(planCost->bytes, onePassCost->bytes);
+}
+
+// Just below the memory limit one pass still fits, but tiles that save memory are kept. Just above
+// it only tiles fit. Neither side may plan more than the frame can hold.
+TEST_F(GeodeFilterEngineTest, LargeShadowTilesOnBothSidesOfTheMemoryLimit) {
+  using svg::components::kMaximumFilterFrameBytes;
+  constexpr uint32_t kWidth = 1300;
+  const auto graph = MakeShadowGraph(162);
+  const auto onePassFits = [&](uint32_t height) {
+    const auto cost =
+        CostOf(graph, FilterTilePlan{kWidth, height, kWidth, height, kWidth, height, 1});
+    return cost && cost->bytes + engine_->retainedBufferBytes() <= kMaximumFilterFrameBytes;
+  };
+  uint32_t lastFit = 1080;
+  while (onePassFits(lastFit + 1)) {
+    ++lastFit;
+  }
+  ASSERT_GT(lastFit, 1080u);
+
+  for (const uint32_t height : {lastFit, lastFit + 1}) {
+    SCOPED_TRACE(testing::Message() << "height " << height);
+    const auto plan = engine_->preferOnePass(
+        graph, engine_->executionPlan(graph, kWidth, height, Transform2d()), Transform2d());
+    EXPECT_GT(plan.tiles, 1u);
+    const auto cost = CostOf(graph, plan);
+    ASSERT_TRUE(cost.has_value());
+    EXPECT_LE(cost->bytes + engine_->retainedBufferBytes(), kMaximumFilterFrameBytes);
+  }
+}
+
+// The frame reserves memory and work for the tiles, so one pass in their place must need no more of
+// either.
+TEST_F(GeodeFilterEngineTest, OnePassNeverCostsMoreThanTheTilesItReplaces) {
+  size_t onePass = 0;
+  size_t tiledPlans = 0;
+  for (const double sigma : {92.0, 120.0, 162.0, 220.0}) {
+    const auto graph = MakeShadowGraph(sigma);
+    for (uint32_t width = 520; width <= 4096; width += 149) {
+      for (uint32_t height = 64; height <= 2200; height += 89) {
+        const auto tiled = engine_->executionPlan(graph, width, height, Transform2d());
+        const auto plan = engine_->preferOnePass(graph, tiled, Transform2d());
+        if (tiled.tiles == 1 || plan.tiles != 1) {
+          tiledPlans += plan.tiles != 1;
+          continue;
+        }
+        ++onePass;
+        SCOPED_TRACE(testing::Message() << width << "x" << height << " sigma " << sigma);
+        const auto planCost = CostOf(graph, plan);
+        const auto tiledCost = CostOf(graph, tiled);
+        ASSERT_TRUE(planCost.has_value());
+        ASSERT_TRUE(tiledCost.has_value());
+        EXPECT_LE(planCost->bytes, tiledCost->bytes);
+        EXPECT_LE(planCost->workUnits, tiledCost->workUnits);
+      }
+    }
+  }
+  EXPECT_GT(onePass, 0u);
+  EXPECT_GT(tiledPlans, 0u);
+}
+
+// Tiles of the preferred extent repeat little work, so a small halo keeps them.
+TEST_F(GeodeFilterEngineTest, SmallHaloKeepsItsPreferredTiles) {
+  const auto graph = MakeShadowGraph(6);
+  const auto tiled = engine_->executionPlan(graph, 1080, 1080, Transform2d());
+  ASSERT_GT(tiled.tiles, 1u);
+  ASSERT_EQ(tiled.tileWidth, 512u);
+  EXPECT_EQ(engine_->preferOnePass(graph, tiled, Transform2d()).tiles, tiled.tiles);
 }
 
 TEST_F(GeodeFilterEngineTest, InvalidAdmittedPlansFailBeforeAllocation) {

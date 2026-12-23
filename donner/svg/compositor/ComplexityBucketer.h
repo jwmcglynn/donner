@@ -83,10 +83,10 @@ struct ComplexityBucketerStats {
  * 4. Publish `ComplexityBucket` hints for the top
  *    `targetBucketCount - reservedSlots` candidates.
  *
- * Restricting candidates to top-level root children sidesteps the deferred-pop
- * correctness concern: by construction, top-level children have no isolation
- * / clip / filter / mask ancestor (other than the root itself), so bucketing
- * them cannot split a group that must stay atomic.
+ * Restricting candidates to top-level root children when the root itself has no
+ * isolation, clip-path, mask, or filter context sidesteps the deferred-pop
+ * correctness concern: such top-level children have no compositing-breaking
+ * ancestor, so bucketing them cannot split or double-composite an atomic group.
  *
  * **Candidate and work limits:**
  *

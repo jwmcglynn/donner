@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -291,13 +291,12 @@ namespace donner::svg {
  * surface normals, then applies the Phong diffuse lighting equation with the specified
  * light source.
  */
-class SVGFEDiffuseLightingElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEDiffuseLightingElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEDiffuseLightingElement wrapper from an entity.
-  explicit SVGFEDiffuseLightingElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEDiffuseLightingElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

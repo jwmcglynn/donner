@@ -35,4 +35,15 @@ struct PolyComponent {
   std::vector<Vector2d> points;
 };
 
+/**
+ * Active animation override for a \ref xml_polygon or \ref xml_polyline element's point list.
+ *
+ * Stored separately from \ref PolyComponent so authored getters (`points()`) continue returning
+ * the base geometry while rendering and `computedPoints()` read the presented points.
+ */
+struct AnimatedPolyComponent {
+  /// Animated point list presented at the last render preparation.
+  std::vector<Vector2d> points;
+};
+
 }  // namespace donner::svg::components

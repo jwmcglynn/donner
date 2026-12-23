@@ -255,6 +255,31 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
 }
 
 /**
+ * Parses `width` and `height` values for elements whose `x` and `y` attributes participate in the
+ * presentation-attribute cascade instead of typed `Override` setters.
+ *
+ * @tparam T Element type, which must provide `setWidth` and `setHeight` methods.
+ * @param context The XML parser context.
+ * @param element The element to set the values on.
+ * @param name The name of the attribute.
+ * @param value The value of the attribute.
+ * @return True if the attribute was `width` or `height`.
+ */
+template <typename T>
+bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
+                      std::string_view value) {
+  if (name == XMLQualifiedNameRef("width")) {
+    SetLengthOrDefault(element, &T::setWidth, ParseLengthAttribute(context, value));
+  } else if (name == XMLQualifiedNameRef("height")) {
+    SetLengthOrDefault(element, &T::setHeight, ParseLengthAttribute(context, value));
+  } else {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * Parse the `in` attribute value into a \ref FilterInput.
  *
  * Standard keywords: SourceGraphic, SourceAlpha, FillPaint, StrokePaint, BackgroundImage and
@@ -745,41 +770,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFEBlendElement>(SVGParserContex
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("mode")) {
-    auto& comp = element.entityHandle().get<components::FEBlendComponent>();
-    comp.mode = components::FEBlendComponent().mode;
-    if (value == "normal") {
-      comp.mode = components::FEBlendComponent::Mode::Normal;
-    } else if (value == "multiply") {
-      comp.mode = components::FEBlendComponent::Mode::Multiply;
-    } else if (value == "screen") {
-      comp.mode = components::FEBlendComponent::Mode::Screen;
-    } else if (value == "darken") {
-      comp.mode = components::FEBlendComponent::Mode::Darken;
-    } else if (value == "lighten") {
-      comp.mode = components::FEBlendComponent::Mode::Lighten;
-    } else if (value == "overlay") {
-      comp.mode = components::FEBlendComponent::Mode::Overlay;
-    } else if (value == "color-dodge") {
-      comp.mode = components::FEBlendComponent::Mode::ColorDodge;
-    } else if (value == "color-burn") {
-      comp.mode = components::FEBlendComponent::Mode::ColorBurn;
-    } else if (value == "hard-light") {
-      comp.mode = components::FEBlendComponent::Mode::HardLight;
-    } else if (value == "soft-light") {
-      comp.mode = components::FEBlendComponent::Mode::SoftLight;
-    } else if (value == "difference") {
-      comp.mode = components::FEBlendComponent::Mode::Difference;
-    } else if (value == "exclusion") {
-      comp.mode = components::FEBlendComponent::Mode::Exclusion;
-    } else if (value == "hue") {
-      comp.mode = components::FEBlendComponent::Mode::Hue;
-    } else if (value == "saturation") {
-      comp.mode = components::FEBlendComponent::Mode::Saturation;
-    } else if (value == "color") {
-      comp.mode = components::FEBlendComponent::Mode::Color;
-    } else if (value == "luminosity") {
-      comp.mode = components::FEBlendComponent::Mode::Luminosity;
-    }
+    element.entityHandle().get<components::FEBlendComponent>().mode =
+        components::FEBlendComponent::ModeFromAttribute(value);
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -982,23 +974,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGFECompositeElement>(
   } else if (ParseFilterPrimitiveAttributes(element, name, value)) {
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("operator")) {
-    auto& comp = element.entityHandle().get<components::FECompositeComponent>();
-    comp.op = components::FECompositeComponent().op;
-    if (value == "over") {
-      comp.op = components::FECompositeComponent::Operator::Over;
-    } else if (value == "in") {
-      comp.op = components::FECompositeComponent::Operator::In;
-    } else if (value == "out") {
-      comp.op = components::FECompositeComponent::Operator::Out;
-    } else if (value == "atop") {
-      comp.op = components::FECompositeComponent::Operator::Atop;
-    } else if (value == "xor") {
-      comp.op = components::FECompositeComponent::Operator::Xor;
-    } else if (value == "lighter") {
-      comp.op = components::FECompositeComponent::Operator::Lighter;
-    } else if (value == "arithmetic") {
-      comp.op = components::FECompositeComponent::Operator::Arithmetic;
-    }
+    element.entityHandle().get<components::FECompositeComponent>().op =
+        components::FECompositeComponent::OperatorFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("k1")) {
     element.entityHandle().get<components::FECompositeComponent>().k1 =
         ParseNumberNoSuffix(value).value_or(components::FECompositeComponent().k1);
@@ -1872,7 +1849,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGUseElement>(SVGParserContext& c
                                                              SVGUseElement element,
                                                              const XMLQualifiedNameRef& name,
                                                              std::string_view value) {
-  if (ParseXYWidthHeight(context, element, name, value)) {
+  if (ParseWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
@@ -2311,14 +2288,13 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
   } else if (name == XMLQualifiedNameRef("method")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
-        value == "stretch" ? components::TextPathMethod::Stretch
-                           : components::TextPathMethod::Align;
+        components::TextPathComponent::MethodFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
-        value == "right" ? components::TextPathSide::Right : components::TextPathSide::Left;
+        components::TextPathComponent::SideFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
-        value == "auto" ? components::TextPathSpacing::Auto : components::TextPathSpacing::Exact;
+        components::TextPathComponent::SpacingFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("x")) {
     SmallVector<Lengthd, 1> list;
     if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
@@ -2505,14 +2481,13 @@ std::optional<ParseDiagnostic> EditDiagnostic(const SVGParserContext& context,
   return warning;
 }
 
-bool IsRemovedUseGeometryAttribute(const SVGElement& element, const XMLQualifiedNameRef& editedName,
-                                   const std::optional<RcString>& editedValue) {
+bool IsRemovedUseSizeAttribute(const SVGElement& element, const XMLQualifiedNameRef& editedName,
+                               const std::optional<RcString>& editedValue) {
   if (editedValue.has_value() || element.type() != ElementType::Use ||
       !editedName.namespacePrefix.empty()) {
     return false;
   }
-  return editedName.name == "x" || editedName.name == "y" || editedName.name == "width" ||
-         editedName.name == "height";
+  return editedName.name == "width" || editedName.name == "height";
 }
 
 }  // namespace
@@ -2530,12 +2505,12 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // Every type-specific attribute takes its initial value when its value is empty or does not
   // parse, so parsing only the edited attribute, with an empty value once it is removed, gives it
   // the state a fresh parse would and leaves every other value alone, including values set through
-  // the typed setters, which do not write attributes.
+  // the typed setters, most of which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
-  if (IsRemovedUseGeometryAttribute(element, editedName, editedValue)) {
-    // Removing a `<use>` geometry attribute already cleared its SizedElementComponent property
-    // back to NotSet; re-parsing an empty string through the typed setter would re-stamp
-    // Override specificity and block matching stylesheet rules.
+  if (IsRemovedUseSizeAttribute(element, editedName, editedValue)) {
+    // Removing a `<use>` `width` or `height` attribute already cleared its SizedElementComponent
+    // property back to NotSet; re-parsing an empty string through the typed setter would stamp an
+    // explicit Override nullopt instead of leaving the property unset.
     context.setTypedAttributesOnly(wasTypedOnly);
     return components::TypedAttributeEdit{.typed = true};
   }

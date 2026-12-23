@@ -427,6 +427,216 @@ test("failure canvas evidence stays within its bound when the page never answers
   assert.equal(typeof record.workers[0].askedAt, "number");
 });
 
+/** Capture failure evidence from a page with this state and these worker answers. */
+async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
+  const outputDirectory = mkdtempSync(path.join(scratchRoot, "failure-progress-"));
+  const testInfo = {
+    testId: "failure-progress",
+    timeout: 30_000,
+    outputPath: (name) => path.join(outputDirectory, name),
+    attach: async () => {},
+  };
+  const answers = [pageState, { error: "no canvas", pngBase64: null }];
+  const page = {
+    evaluate: () => {
+      const answer = answers.shift();
+      return answer === null ? new Promise(() => {}) : Promise.resolve(answer);
+    },
+    screenshot: async () => Buffer.from("screenshot"),
+    workers: () =>
+      workerAnswers.map((answer) => ({
+        evaluate: () => (answer === null ? new Promise(() => {}) : Promise.resolve(answer)),
+      })),
+  };
+  await captureFailureCanvasEvidence(page, testInfo, 50, undefined, undefined, gpuSession);
+  const recordPath = testInfo.outputPath("failure-canvas-evidence.json");
+  const { startupStep, gpuProgress, workerAnswers: answered } = JSON.parse(
+    readFileSync(recordPath, "utf8"),
+  );
+  return { startupStep, gpuProgress, workerAnswers: answered };
+}
+
+// Page clock origin for the synthetic records, in epoch milliseconds as the bridge reports them.
+const kPageOrigin = 1_797_704_319_000;
+const at = (pageMs) => kPageOrigin + pageMs;
+const kRasterAnswer = {
+  gpuOwner: false,
+  answeredAt: at(20_349),
+  ownerWait: null,
+  gpuObjects: null,
+  gpuTimeline: null,
+};
+const ownerAnswer = (gpuTimeline, pendingSubmissions) => ({
+  gpuOwner: true,
+  answeredAt: at(20_349),
+  ownerWait: {},
+  gpuObjects: { pendingSubmissions },
+  gpuTimeline,
+});
+
+test("failure evidence names the submission the browser never finished", async () => {
+  // The timeline of a main run whose browser stopped reporting completions during startup.
+  const owner = ownerAnswer([
+    ["p", 3, at(571), at(14_571), 0],
+    ["s", 3, 5, 1, 4, at(5682), at(6883)],
+    ["m", 4, 36864, at(5683), at(6884)],
+    ["s", 4, 6, 1, 0, at(6932), 0],
+    ["s", 3, 6, 1, 6, at(6931), 0],
+    ["m", 4, 122880, at(6932), 0],
+    ["c", 3, at(9000), "main"],
+    ["s", 3, 7, 1, 5, at(16_971), 0],
+    ["s", 4, 7, 1, 0, at(16_972), 0],
+  ], 4);
+  const state = { timeOrigin: kPageOrigin, nowMs: 20_347, frameLoop: { callbacks: 0 } };
+  assert.deepEqual(await failureProgressForTest(state, [kRasterAnswer, null, null, owner]), {
+    startupStep: "editor shell not built",
+    gpuProgress: [{
+      answeredAt: 20_349,
+      oldestUnfinishedSubmission: { device: 3, serial: 6, submittedAt: 6931, ageMs: 13_418 },
+      stalled: true,
+      pendingSubmissions: 4,
+      unfinishedBeforeTimeline: 0,
+      lastCompletionAt: 6884,
+      sinceLastCompletionMs: 13_465,
+    }],
+    workerAnswers: {
+      workers: 4,
+      unanswered: 2,
+      schedulerWorkersThatNeverAnswer: null,
+      unexpectedlyUnanswered: null,
+    },
+  });
+});
+
+test("failure evidence names no submission when the browser finished them all", async () => {
+  const owner = ownerAnswer([
+    ["s", 3, 1, 1, 12, at(700), at(710)],
+    ["m", 4, 1024, at(701), at(712)],
+    ["s", 3, 2, 1, 12, at(20_300), at(20_309)],
+    // A map that failed is not GPU work the browser still owes.
+    ["m", 4, 1024, at(20_301), 0],
+  ], 0);
+  const state = {
+    timeOrigin: kPageOrigin,
+    nowMs: 20_347,
+    frameLoop: { callbacks: 800 },
+    firstFramePresented: true,
+    schedulerStartup: { requestedWorkers: 2, workerCount: 2 },
+  };
+  const healthy = await failureProgressForTest(state, [kRasterAnswer, null, owner, null]);
+  assert.deepEqual(healthy, {
+    startupStep: "first frame presented",
+    gpuProgress: [{
+      answeredAt: 20_349,
+      oldestUnfinishedSubmission: null,
+      stalled: false,
+      pendingSubmissions: 0,
+      unfinishedBeforeTimeline: 0,
+      lastCompletionAt: 20_309,
+      sinceLastCompletionMs: 40,
+    }],
+    workerAnswers: {
+      workers: 4,
+      unanswered: 2,
+      schedulerWorkersThatNeverAnswer: 2,
+      unexpectedlyUnanswered: 0,
+    },
+  });
+  // A third silent worker is one that should have answered.
+  const blocked = await failureProgressForTest(state, [null, null, owner, null]);
+  assert.equal(blocked.workerAnswers.unexpectedlyUnanswered, 1);
+});
+
+test("failure evidence calls completions stalled only while none arrives", async () => {
+  const state = { timeOrigin: kPageOrigin, nowMs: 20_347 };
+  const stalled = async (timeline) => {
+    const { gpuProgress } = await failureProgressForTest(state, [ownerAnswer(timeline, 1)]);
+    return gpuProgress[0].stalled;
+  };
+  // Ordinary drawing: the newest frame is in flight.
+  assert.equal(
+    await stalled([["s", 3, 1, 1, 4, at(20_330), at(20_340)], ["s", 3, 2, 1, 4, at(20_346), 0]]),
+    false,
+  );
+  // An idle editor's first frame in a long time.
+  assert.equal(
+    await stalled([["s", 3, 1, 1, 4, at(900), at(910)], ["s", 3, 2, 1, 4, at(20_346), 0]]),
+    false,
+  );
+  // One submission is late, but the browser still reports others.
+  assert.equal(
+    await stalled([["s", 3, 1, 1, 4, at(900), 0], ["s", 4, 1, 1, 4, at(20_300), at(20_310)]]),
+    false,
+  );
+  // Both bounds are 5 s: the submission's age, and the time since anything finished.
+  assert.equal(await stalled([["s", 3, 1, 1, 4, at(15_350), 0]]), false);
+  assert.equal(await stalled([["s", 3, 1, 1, 4, at(15_349), 0]]), true);
+  const lateWithCompletionAt = (finishedAt) =>
+    stalled([["s", 3, 1, 1, 4, at(900), 0], ["s", 4, 1, 1, 4, at(800), at(finishedAt)]]);
+  assert.equal(await lateWithCompletionAt(15_350), false);
+  assert.equal(await lateWithCompletionAt(15_349), true);
+});
+
+test("failure evidence does not call a lost device's unreported work a stall", async () => {
+  const owner = ownerAnswer([["s", 3, 1, 1, 4, at(900), 0]], 1);
+  const progressWithTrace = async (traceLines) => {
+    const state = { timeOrigin: kPageOrigin, nowMs: 20_347 };
+    const { gpuProgress } = await failureProgressForTest(state, [owner], {
+      traceLines,
+      acquireLines: [],
+    });
+    return gpuProgress[0];
+  };
+  const trace = "[Geode/browser/gpu-trace] step=device";
+  const lost = await progressWithTrace([`${trace} outcome=lost reason=unknown`]);
+  assert.equal(lost.stalled, null);
+  assert.equal(lost.oldestUnfinishedSubmission.serial, 1);
+  // Every armed case keeps a GPU session, so one without a loss must still be judged.
+  assert.equal((await progressWithTrace([`${trace} outcome=ready`])).stalled, true);
+  assert.equal((await progressWithTrace([])).stalled, true);
+});
+
+test("failure evidence keeps one clock when only the GPU owner answers", async () => {
+  const owner = ownerAnswer(
+    [["s", 3, 1, 1, 4, at(900), at(910)], ["s", 3, 2, 1, 4, at(1000), 0]],
+    1,
+  );
+  const { startupStep, gpuProgress, workerAnswers } = await failureProgressForTest(null, [owner]);
+  assert.equal(startupStep, null);
+  assert.equal(workerAnswers.schedulerWorkersThatNeverAnswer, null);
+  assert.deepEqual(gpuProgress, [{
+    answeredAt: at(20_349),
+    oldestUnfinishedSubmission: { device: 3, serial: 2, submittedAt: at(1000), ageMs: 19_349 },
+    stalled: true,
+    pendingSubmissions: 1,
+    unfinishedBeforeTimeline: 0,
+    lastCompletionAt: at(910),
+    sinceLastCompletionMs: 19_439,
+  }]);
+});
+
+test("failure evidence says when the oldest unfinished submission left the timeline", async () => {
+  const state = {
+    timeOrigin: kPageOrigin,
+    nowMs: 20_347,
+    frameLoop: { callbacks: 3 },
+    schedulerStartup: { requestedWorkers: 2, workerCount: 2 },
+  };
+  const owner = ownerAnswer([["s", 3, 1500, 1, 4, at(20_000), 0]], 3);
+  const { startupStep, gpuProgress } = await failureProgressForTest(state, [owner]);
+  assert.equal(startupStep, "a frame drawn, none reported presented");
+  assert.equal(gpuProgress[0].oldestUnfinishedSubmission.serial, 1500);
+  assert.equal(gpuProgress[0].stalled, false);
+  assert.equal(gpuProgress[0].unfinishedBeforeTimeline, 2);
+  assert.equal(gpuProgress[0].lastCompletionAt, null);
+  assert.equal(gpuProgress[0].sinceLastCompletionMs, null);
+  const unstarted = { ...state, frameLoop: { callbacks: 0 } };
+  assert.equal(
+    (await failureProgressForTest(unstarted, [owner])).startupStep,
+    "editor shell built, no frame drawn",
+  );
+});
+
 test("a frame account read that never settles records the account as unavailable", async () => {
   const result = await recordCanvasAccountForTest(() => new Promise(() => {}));
   assert.deepEqual([result.png.toString(), result.captures], ["capture", 1]);

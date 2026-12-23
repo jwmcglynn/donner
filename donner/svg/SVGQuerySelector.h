@@ -74,4 +74,11 @@ std::optional<SVGElement> ClosestSearch(const css::Selector& selector, EntityHan
  */
 std::optional<SVGElement> FindElementById(std::string_view id, EntityHandle root);
 
+/**
+ * Like \ref FindElementById, but \p root itself is not a candidate, only its descendants.
+ *
+ * The caller must already hold appropriate document access for \p root.
+ */
+std::optional<SVGElement> FindDescendantById(std::string_view id, EntityHandle root);
+
 }  // namespace donner::svg::details

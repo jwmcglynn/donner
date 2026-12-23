@@ -224,6 +224,16 @@ To create an element, use the element-specific `Create` method:
 
 \snippet svg_tree_interaction.cc add_circle
 
+#### Coordinate systems
+
+\ref donner::svg::SVGGraphicsElement::getCTM "SVGGraphicsElement::getCTM()" maps an element's
+coordinates into the coordinate system of its nearest viewport, the element returned by
+\ref donner::svg::SVGElement::viewportElement "SVGElement::viewportElement()".
+\ref donner::svg::SVGGraphicsElement::getScreenCTM "SVGGraphicsElement::getScreenCTM()" maps them
+to pixels of the rendered canvas. Both return `std::nullopt` for an element that is not in the
+document. \ref donner::svg::SVGElement::ownerSVGElement "SVGElement::ownerSVGElement()" returns the
+nearest enclosing `<svg>`.
+
 ### Rendering
 
 To render an SVG document, use the \ref donner::svg::Renderer class.

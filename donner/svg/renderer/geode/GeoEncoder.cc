@@ -1539,7 +1539,7 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
 
   /// Track which pipeline is currently bound so we can emit `SetPipeline`
   /// only when it actually changes.
-  enum class BoundPipeline { kNone, kSolid, kSolidBatched, kGradient, kImage };
+  enum class BoundPipeline { kNone, kSolid, kSolidBatched, kGradient, kImage, kComposite };
   BoundPipeline currentPipeline = BoundPipeline::kNone;
   // Kept for backward compat with the gradient binding flag - see
   // bindGradientPipeline below.
@@ -1588,11 +1588,12 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
                                           this);
   }
 
-  void bindImagePipeline(const gpu::RenderPipeline& imageRenderPipeline) {
-    if (currentPipeline != BoundPipeline::kImage) {
-      (void)pass->setPipeline(imageRenderPipeline);
+  void bindImagePipeline(bool includesBackdrop = false) {
+    const auto kind = includesBackdrop ? BoundPipeline::kComposite : BoundPipeline::kImage;
+    if (currentPipeline != kind) {
+      (void)pass->setPipeline(imagePipeline->pipeline(includesBackdrop));
       device->countPipelineSwitch();
-      currentPipeline = BoundPipeline::kImage;
+      currentPipeline = kind;
       currentPipelineIsGradient = false;
     }
   }
@@ -3987,7 +3988,7 @@ void GeoEncoder::blitFullTarget(const gpu::Texture& src, double opacity,
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  impl_->bindImagePipeline(impl_->imagePipeline->pipeline());
+  impl_->bindImagePipeline();
 
   // Identity MVP: map target-pixel coords (0..W, 0..H) directly to clip
   // space (-1..+1 with Y flipped). This is the same math
@@ -4032,7 +4033,7 @@ void GeoEncoder::blitFullTargetMasked(const gpu::Texture& content, const gpu::Te
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  impl_->bindImagePipeline(impl_->imagePipeline->pipeline());
+  impl_->bindImagePipeline();
 
   // Identity MVP for target-pixel → clip space, same as blitFullTarget.
   const double sx = 2.0 / static_cast<double>(impl_->targetWidth);
@@ -4077,7 +4078,7 @@ void GeoEncoder::blitFullTargetBlended(const gpu::Texture& layer, const gpu::Tex
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  impl_->bindImagePipeline(impl_->imagePipeline->pipeline());
+  impl_->bindImagePipeline(/*includesBackdrop=*/true);
 
   // Identity MVP for target-pixel → clip space, same as blitFullTarget.
   const double sx = 2.0 / static_cast<double>(impl_->targetWidth);
@@ -4225,7 +4226,7 @@ void GeoEncoder::drawImageTexture(const gpu::Texture& texture, const Vector2i& i
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  impl_->bindImagePipeline(impl_->imagePipeline->pipeline());
+  impl_->bindImagePipeline();
 
   // Build the same MVP the Slug-fill path uses, so the image's local-space
   // destination rectangle lands in the correct spot after the current
@@ -4268,7 +4269,7 @@ void GeoEncoder::drawTextureWithFilter(const gpu::Texture& texture, const Box2d&
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  impl_->bindImagePipeline(impl_->imagePipeline->pipeline());
+  impl_->bindImagePipeline();
 
   float mvp[16];
   impl_->buildMvp(mvp);

@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -54,12 +54,12 @@ namespace donner::svg {
  * Offsets the input image by (dx, dy). Pixels that are shifted outside the filter region are
  * discarded; uncovered areas become transparent black.
  */
-class SVGFEOffsetElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEOffsetElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEOffsetElement wrapper from an entity.
-  explicit SVGFEOffsetElement(EntityHandle handle) : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEOffsetElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

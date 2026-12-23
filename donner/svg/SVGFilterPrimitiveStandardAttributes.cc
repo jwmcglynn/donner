@@ -1,9 +1,8 @@
 #include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
 
+#include "donner/svg/FilterAttributes.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
-#include "donner/svg/renderer/RenderingContext.h"
 
 namespace donner::svg {
 namespace {
@@ -34,10 +33,7 @@ SVGFilterPrimitiveStandardAttributes::SVGFilterPrimitiveStandardAttributes(Entit
 }
 
 void SVGFilterPrimitiveStandardAttributes::invalidateFilter() const {
-  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  Registry& registry = *handle_.registry();
-  registry.clear<components::ComputedFilterComponent>();
-  components::RenderingContext(registry).invalidateRenderTree();
+  details::InvalidateComputedFilters(handle_);
 }
 
 Lengthd SVGFilterPrimitiveStandardAttributes::x() const {
