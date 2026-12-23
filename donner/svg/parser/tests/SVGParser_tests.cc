@@ -156,8 +156,8 @@ TEST(SVGParser, Style) {
   EXPECT_THAT(warnings.warnings(), ElementsAre());
 }
 
-// Imports that are diagnosed and ignored at parse time (here, ones with an invalid condition) report
-// their warnings at the import's position in the SVG document source.
+// Imports that are diagnosed and ignored at parse time (here, ones with an invalid condition)
+// report their warnings at the import's position in the SVG document source.
 constexpr std::string_view kIgnoredImport =
     "Invalid CSS @import supports() condition; this import is ignored";
 
@@ -194,14 +194,16 @@ TEST(SVGParser, CssImportWarningsMapTextCdataAndSplitKeywords) {
 
 TEST(SVGParser, CssImportSourceOffsetCountsUtf8Bytes) {
   const std::string source =
-      "<svg xmlns='http://www.w3.org/2000/svg'><style>/* \xc3\xa9 */ @import 'hidden.css' supports(!);"
+      "<svg xmlns='http://www.w3.org/2000/svg'><style>/* \xc3\xa9 */ @import 'hidden.css' "
+      "supports(!);"
       "rect { fill: green; }</style><rect/></svg>";
   ParseWarningSink warnings;
   EXPECT_THAT(SVGParser::ParseSVG(source, warnings), NoParseError());
   ASSERT_THAT(warnings.warnings(), testing::SizeIs(1));
   EXPECT_THAT(warnings.warnings().front().range.start.offset, testing::Eq(source.find("@import")));
-  EXPECT_THAT(warnings.warnings().front(),
-              ParseWarningIs(1, source.find("@import"), testing::HasSubstr("supports() condition")));
+  EXPECT_THAT(
+      warnings.warnings().front(),
+      ParseWarningIs(1, source.find("@import"), testing::HasSubstr("supports() condition")));
 }
 
 TEST(SVGParser, SourceLessCssImportWarningKeepsCssLocalOffset) {

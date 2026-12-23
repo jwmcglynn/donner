@@ -74,8 +74,7 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  */
 std::vector<css::Stylesheet> LoadStylesheetImports(
     const css::Stylesheet& stylesheet, const css::MediaEnvironment& media,
-    const StylesheetImportFetch& fetch,
-    StylesheetImportBudget& budget, ParseWarningSink& warnings,
+    const StylesheetImportFetch& fetch, StylesheetImportBudget& budget, ParseWarningSink& warnings,
     std::vector<StylesheetImportOrigin>* origins = nullptr);
 
 }  // namespace donner::svg::components

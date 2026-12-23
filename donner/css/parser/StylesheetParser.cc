@@ -611,7 +611,7 @@ using LayerPath = std::vector<RcString>;
 struct ParsedImportPrelude {
   ImportPreludeKind kind = ImportPreludeKind::Invalid;
   RcString url;
-  std::optional<LayerPath> layer;        //!< An empty path denotes a fresh anonymous layer.
+  std::optional<LayerPath> layer;         //!< An empty path denotes a fresh anonymous layer.
   std::span<const ComponentValue> media;  //!< Media query list, viewing the rule's prelude.
 };
 
@@ -720,8 +720,8 @@ bool IsNamedComponent(const ComponentValue& value, std::string_view name) {
 }
 
 /// Parse the import conditions following the URL, per the CSS Cascade 5 `@import` grammar:
-/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`. An invalid `layer()` is left
-/// in the media query list, which it keeps from matching.
+/// `[ layer | layer(<name>) ]? [ supports(...) ]? <media-query-list>?`. An invalid `layer()` is
+/// left in the media query list, which it keeps from matching.
 void ParseImportConditions(std::span<const ComponentValue> conditions,
                            SupportsDeclarationFn supportsDeclaration, ParsedImportPrelude& parsed) {
   parsed.kind = ImportPreludeKind::Retained;
@@ -1118,8 +1118,7 @@ void HandleSupportsRule(std::string_view source, AtRule& rule, StylesheetParseSt
   if (!rule.block) {
     return;
   }
-  const auto supported =
-      EvaluateSupportsCondition(rule.prelude, state.options.supportsDeclaration);
+  const auto supported = EvaluateSupportsCondition(rule.prelude, state.options.supportsDeclaration);
   if (!supported) {
     WarnAt(rule, warningSink, "Invalid CSS @supports condition; this rule is ignored");
     return;

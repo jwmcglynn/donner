@@ -1,6 +1,7 @@
 /**
- * Document-level tests for `@media`, `@supports` and the `media` attribute of `<style>`: which rules
- * take part in the cascade, and what happens when the canvas size or a media attribute changes.
+ * Document-level tests for `@media`, `@supports` and the `media` attribute of `<style>`: which
+ * rules take part in the cascade, and what happens when the canvas size or a media attribute
+ * changes.
  */
 
 #include <gmock/gmock.h>
@@ -122,22 +123,21 @@ TEST(CssConditionalRulesTests, UnknownStyleMediaWarns) {
   EXPECT_FALSE(parser::SVGParser::ParseSVG(source, warnings).hasError());
   ASSERT_THAT(warnings.warnings(), testing::SizeIs(1));
   EXPECT_THAT(std::string_view(warnings.warnings()[0].reason), HasSubstr("media query"));
-  EXPECT_THAT(warnings.warnings()[0].range.start.offset,
-              Optional(source.find("media=")));
+  EXPECT_THAT(warnings.warnings()[0].range.start.offset, Optional(source.find("media=")));
 }
 
 TEST(CssConditionalRulesTests, EditingTheMediaAttributeRestyles) {
   for (const bool drawBetweenEdits : {false, true}) {
     SCOPED_TRACE(drawBetweenEdits);
-    SVGDocument document = Parse(RectFile(
-        "<style>rect { fill: green }</style><style id='s'>rect { fill: red }</style>"));
+    SVGDocument document = Parse(
+        RectFile("<style>rect { fill: green }</style><style id='s'>rect { fill: red }</style>"));
     SVGElement style = *document.querySelector("#s");
     const auto expectFill = [&](css::RGBA color) {
       if (drawBetweenEdits) {
-        ExpectRendersLike(document,
-                          RectFileWithCss(color == kRed ? "rect { fill: red }"
-                                                        : "rect { fill: green }"),
-                          "style_media_edit");
+        ExpectRendersLike(
+            document,
+            RectFileWithCss(color == kRed ? "rect { fill: red }" : "rect { fill: green }"),
+            "style_media_edit");
       }
       EXPECT_THAT(Fill(document), FillIs(color));
     };
@@ -168,7 +168,8 @@ TEST(CssConditionalRulesTests, CreatedStyleElementUsesItsMediaAttribute) {
 }
 
 TEST(CssConditionalRulesTests, MediaUsesTheCanvasSizeNotTheRootElementSize) {
-  // The root element is 16 pixels wide, but a document without a canvas size has a 512x512 viewport.
+  // The root element is 16 pixels wide, but a document without a canvas size has a 512x512
+  // viewport.
   SVGDocument document =
       Parse(RectFileWithCss("rect { fill: red } @media (width: 512px) and (height: 512px) "
                             "{ rect { fill: green } }"));
@@ -180,8 +181,8 @@ TEST(CssConditionalRulesTests, MediaUsesTheCanvasSizeNotTheRootElementSize) {
 }
 
 TEST(CssConditionalRulesTests, ResizingTheCanvasRestylesWithoutReparsing) {
-  SVGDocument document = Parse(RectFileWithCss(
-      "rect { fill: red } @media (max-width: 50px) { rect { fill: green } }"));
+  SVGDocument document = Parse(
+      RectFileWithCss("rect { fill: red } @media (max-width: 50px) { rect { fill: green } }"));
   const SVGElement rect = *document.querySelector("#r");
   document.setCanvasSize(100, 100);
   ExpectRendersLike(document, RectFileWithCss("rect { fill: red }"), "canvas_wide");
@@ -229,8 +230,8 @@ TEST(CssConditionalRulesTests, SwitchingRulesUpdatesUseShadowTrees) {
 
 TEST(CssConditionalRulesTests, AttributeEditsUseTheRulesThatApply) {
   // A class edit restyles only what the rule indexes say can change, so they must follow the media.
-  SVGDocument document = Parse(RectFileWithCss(
-      "rect { fill: red } @media (max-width: 50px) { rect.on { fill: green } }"));
+  SVGDocument document = Parse(
+      RectFileWithCss("rect { fill: red } @media (max-width: 50px) { rect.on { fill: green } }"));
   SVGElement rect = *document.querySelector("#r");
   document.setCanvasSize(100, 100);
   std::ignore = Render(document);
@@ -287,10 +288,9 @@ TEST(CssConditionalRulesTests, SourceEditsKeepTheMediaAttribute) {
 
 /// Shows \p inner as images of two sizes, 16x16 and 32x32, side by side.
 std::string TwoImagesFile(std::string_view inner) {
-  const std::string uri =
-      "data:image/svg+xml;base64," +
-      EncodeBase64Data(
-          std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size()));
+  const std::string uri = "data:image/svg+xml;base64," +
+                          EncodeBase64Data(std::span(
+                              reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size()));
   return "<svg xmlns='http://www.w3.org/2000/svg' width='48' height='32'>"
          "<image width='16' height='16' href='" +
          uri + "'/><image x='16' width='32' height='32' href='" + uri + "'/></svg>";

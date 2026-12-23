@@ -138,7 +138,8 @@ TEST(StylesheetParser, NestedMediaRulesNeedEveryCondition) {
 }
 
 TEST(StylesheetParser, UnknownMediaQueryWarnsAndDoesNotMatch) {
-  constexpr std::string_view source = "  @media not (unknown) { a { fill: red; } } b { fill: red; }";
+  constexpr std::string_view source =
+      "  @media not (unknown) { a { fill: red; } } b { fill: red; }";
   ParseWarningSink warnings;
   EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(source, warnings)), ElementsAre("b"));
   EXPECT_THAT(warnings.warnings(), ElementsAre(ParseDiagnostic::Warning(RcString(kMediaUnknown),
@@ -153,8 +154,8 @@ TEST(StylesheetParser, SupportsRulesTestDeclarations) {
     f { fill: red; }
   )";
   ParseWarningSink warnings;
-  EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(source, warnings,
-                                                            {.supportsDeclaration = &SupportsFill})),
+  EXPECT_THAT(SelectorTexts(source, StylesheetParser::Parse(
+                                        source, warnings, {.supportsDeclaration = &SupportsFill})),
               ElementsAre("a", "e", "f"));
   EXPECT_THAT(warnings.warnings(), IsEmpty());
 }
@@ -187,9 +188,9 @@ TEST(StylesheetParser, ConditionalRulesGovernFontFaces) {
   sheet.editFontFaces([](FontFace& face) { face.familyName = RcString(face.familyName + "2"); });
   EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(
       sheet, {.settings = {.mediaType = MediaType::Print}}));
-  EXPECT_THAT(sheet.fontFaces(),
-              ElementsAre(FontFaceIs("A2", testing::SizeIs(1)), FontFaceIs("B2", testing::SizeIs(1)),
-                          FontFaceIs("C2", testing::SizeIs(1))));
+  EXPECT_THAT(sheet.fontFaces(), ElementsAre(FontFaceIs("A2", testing::SizeIs(1)),
+                                             FontFaceIs("B2", testing::SizeIs(1)),
+                                             FontFaceIs("C2", testing::SizeIs(1))));
 }
 
 TEST(StylesheetParser, ApplyMediaEnvironmentSwitchesRules) {
@@ -207,8 +208,7 @@ TEST(StylesheetParser, ApplyMediaEnvironmentSwitchesRules) {
   EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(sheet, narrow));
   EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b"));
   // No condition changes, so there is nothing to restyle.
-  EXPECT_FALSE(StylesheetParser::ApplyMediaEnvironment(
-      sheet, {.viewportSize = Vector2d(50, 100)}));
+  EXPECT_FALSE(StylesheetParser::ApplyMediaEnvironment(sheet, {.viewportSize = Vector2d(50, 100)}));
 
   EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(
       sheet, {.settings = {.mediaType = MediaType::Print}, .viewportSize = Vector2d(50, 100)}));
@@ -411,7 +411,8 @@ TEST(StylesheetParser, ImportConditions) {
            {"@import 'a.css' layer(base . theme);", false, {unknown}},
        }) {
     SCOPED_TRACE(testCase.import);
-    const std::string css = std::string(testCase.import) + " @import 'b.css'; rect { fill: green; }";
+    const std::string css =
+        std::string(testCase.import) + " @import 'b.css'; rect { fill: green; }";
     ParseWarningSink warnings;
     const Stylesheet sheet =
         StylesheetParser::Parse(css, warnings, {.supportsDeclaration = &SupportsFill});

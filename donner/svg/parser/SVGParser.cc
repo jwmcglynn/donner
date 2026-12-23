@@ -280,8 +280,7 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
     }
     sourceMap.setCssLength(combined.size());
     if (!combined.empty()) {
-      auto& stylesheetComponent =
-          components::GetOrCreateStylesheet(element.entityHandle());
+      auto& stylesheetComponent = components::GetOrCreateStylesheet(element.entityHandle());
       ParseStylesheetWithWarnings(context, stylesheetComponent, std::string_view(combined),
                                   std::move(sourceMap));
 

@@ -55,10 +55,10 @@ TEST(ConditionParser, MediaTypes) {
                                {"not tv", Media::Matches},
                            });
   ExpectMedia({.settings = {.mediaType = MediaType::Print}}, {
-                                                                  {"all", Media::Matches},
-                                                                  {"print", Media::Matches},
-                                                                  {"screen", Media::DoesNotMatch},
-                                                              });
+                                                                 {"all", Media::Matches},
+                                                                 {"print", Media::Matches},
+                                                                 {"screen", Media::DoesNotMatch},
+                                                             });
 }
 
 TEST(ConditionParser, MediaQueryCombinations) {
@@ -79,26 +79,26 @@ TEST(ConditionParser, MediaQueryCombinations) {
 }
 
 TEST(ConditionParser, MalformedQueryOnlyDropsItself) {
-  ExpectMedia(Landscape(), {
-                               {"(width: 800px) and or", Media::UnknownDoesNotMatch},
-                               {"(width: 800px) and or, screen", Media::UnknownMatches},
-                               {",", Media::UnknownDoesNotMatch},
-                               {"screen,", Media::UnknownMatches},
-                               {"or", Media::UnknownDoesNotMatch},
-                               {"not or", Media::UnknownDoesNotMatch},
-                               {"layer", Media::UnknownDoesNotMatch},
-                               {"screen print", Media::UnknownDoesNotMatch},
-                               {"not not screen", Media::UnknownDoesNotMatch},
-                               {"screen or (width: 800px)", Media::UnknownDoesNotMatch},
-                               {"screen and (width: 800px) or (width: 1px)",
-                                Media::UnknownDoesNotMatch},
-                               // `and` and `or` cannot be mixed without parentheses.
-                               {"(width: 800px) and (height: 600px) or (width: 800px)",
-                                Media::UnknownDoesNotMatch},
-                               {"(width: 800px)(height: 600px)", Media::UnknownDoesNotMatch},
-                               {"[width: 800px]", Media::UnknownDoesNotMatch},
-                               {"800px", Media::UnknownDoesNotMatch},
-                           });
+  ExpectMedia(
+      Landscape(),
+      {
+          {"(width: 800px) and or", Media::UnknownDoesNotMatch},
+          {"(width: 800px) and or, screen", Media::UnknownMatches},
+          {",", Media::UnknownDoesNotMatch},
+          {"screen,", Media::UnknownMatches},
+          {"or", Media::UnknownDoesNotMatch},
+          {"not or", Media::UnknownDoesNotMatch},
+          {"layer", Media::UnknownDoesNotMatch},
+          {"screen print", Media::UnknownDoesNotMatch},
+          {"not not screen", Media::UnknownDoesNotMatch},
+          {"screen or (width: 800px)", Media::UnknownDoesNotMatch},
+          {"screen and (width: 800px) or (width: 1px)", Media::UnknownDoesNotMatch},
+          // `and` and `or` cannot be mixed without parentheses.
+          {"(width: 800px) and (height: 600px) or (width: 800px)", Media::UnknownDoesNotMatch},
+          {"(width: 800px)(height: 600px)", Media::UnknownDoesNotMatch},
+          {"[width: 800px]", Media::UnknownDoesNotMatch},
+          {"800px", Media::UnknownDoesNotMatch},
+      });
 }
 
 TEST(ConditionParser, UnknownFeaturesUseThreeValuedLogic) {
@@ -185,10 +185,10 @@ TEST(ConditionParser, RatioAndOrientation) {
                                {"(orientation > portrait)", Media::UnknownDoesNotMatch},
                            });
   // A square viewport is portrait.
-  ExpectMedia({.viewportSize = Vector2d(10.0, 10.0)}, {
-                                                          {"(orientation: portrait)",
-                                                           Media::Matches},
-                                                      });
+  ExpectMedia({.viewportSize = Vector2d(10.0, 10.0)},
+              {
+                  {"(orientation: portrait)", Media::Matches},
+              });
 }
 
 TEST(ConditionParser, HostSettings) {

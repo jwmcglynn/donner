@@ -699,12 +699,12 @@ TEST_F(CssImportTest, ImportConditionsDecideWhatIsFetched) {
   for (const char* url : {"print.css", "unsupported.css", "unknown.css"}) {
     respond(url, "rect { fill: red; stroke: red; }");
   }
-  SVGDocument document =
-      parse("<style>@import 'screen.css' screen; @import 'print.css' print;"
-            "@import 'supported.css' supports(fill: red) (min-width: 1px);"
-            "@import 'unsupported.css' supports(unknown: red);"
-            "@import 'unknown.css' not (unknown);</style>" +
-            std::string(kRect));
+  SVGDocument document = parse(
+      "<style>@import 'screen.css' screen; @import 'print.css' print;"
+      "@import 'supported.css' supports(fill: red) (min-width: 1px);"
+      "@import 'unsupported.css' supports(unknown: red);"
+      "@import 'unknown.css' not (unknown);</style>" +
+      std::string(kRect));
   prepare(document);
   EXPECT_THAT(state_->requests, ElementsAre("screen.css", "supported.css"));
   EXPECT_THAT(fill(document), Optional(kGreen));
@@ -714,9 +714,9 @@ TEST_F(CssImportTest, ImportConditionsDecideWhatIsFetched) {
 TEST_F(CssImportTest, ImportConditionsFollowTheCanvasSize) {
   respond("narrow.css", "rect { fill: green; }");
   respond("both.css", "@media (max-width: 50px) { rect { stroke: green; } }");
-  SVGDocument document = parse(
-      "<style>@import 'narrow.css' (max-width: 50px); @import 'both.css';</style>" +
-      std::string(kRect));
+  SVGDocument document =
+      parse("<style>@import 'narrow.css' (max-width: 50px); @import 'both.css';</style>" +
+            std::string(kRect));
   document.setCanvasSize(100, 100);
   prepare(document);
   EXPECT_THAT(state_->requests, ElementsAre("both.css"));

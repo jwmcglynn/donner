@@ -103,7 +103,8 @@ private:
 };
 
 /**
- * Evaluate `not X`, `X [and X]*` or `X [or X]*`, the shape that media and supports conditions share.
+ * Evaluate `not X`, `X [and X]*` or `X [or X]*`, the shape that media and supports conditions
+ * share.
  *
  * @param reader Condition to consume.
  * @param allowOr Whether a top-level `or` is permitted.
@@ -222,8 +223,8 @@ private:
   }
 
   std::optional<Truth> evaluateMediaCondition(ConditionReader reader, bool allowOr) {
-    return EvaluateCondition(reader, allowOr,
-                             [this](const ComponentValue& value) { return evaluateInParens(value); });
+    return EvaluateCondition(
+        reader, allowOr, [this](const ComponentValue& value) { return evaluateInParens(value); });
   }
 
   std::optional<Truth> evaluateInParens(const ComponentValue& value) {
@@ -313,9 +314,9 @@ private:
       return std::nullopt;
     }
     const auto feature = findFeature(std::string_view(*name).substr(4));
-    return feature ? compareRange(
-                         *feature, isMinimum ? Comparison::GreaterOrEqual : Comparison::LessOrEqual,
-                         value)
+    return feature ? compareRange(*feature,
+                                  isMinimum ? Comparison::GreaterOrEqual : Comparison::LessOrEqual,
+                                  value)
                    : std::nullopt;
   }
 
@@ -324,8 +325,8 @@ private:
     const auto isOneOf = [&](std::string_view first, std::string_view second) {
       return keyword.equalsLowercase(first) || keyword.equalsLowercase(second);
     };
-    const bool known = feature.name == "orientation" ? isOneOf("portrait", "landscape")
-                                                     : isOneOf("light", "dark");
+    const bool known =
+        feature.name == "orientation" ? isOneOf("portrait", "landscape") : isOneOf("light", "dark");
     return known ? std::optional(ToTruth(keyword.equalsLowercase(feature.keyword))) : std::nullopt;
   }
 
@@ -476,8 +477,8 @@ private:
   }
 
   static std::optional<double> parseRatio(Values values) {
-    const auto slash =
-        std::ranges::find_if(values, [](const ComponentValue& value) { return IsDelim(value, '/'); });
+    const auto slash = std::ranges::find_if(
+        values, [](const ComponentValue& value) { return IsDelim(value, '/'); });
     const auto length = static_cast<std::size_t>(slash - values.begin());
     const std::optional<double> width = parseRatioNumber(Trim(values.first(length)));
     if (slash == values.end()) {
@@ -538,9 +539,8 @@ bool SupportsSelector(Values argument) {
 std::optional<bool> SupportsDeclaration(Values values, SupportsDeclarationFn supportsDeclaration) {
   values = Trim(values);
   if (values.empty() || !values.front().isToken<Token::Ident>() ||
-      std::ranges::any_of(values, [](const ComponentValue& value) {
-        return value.isToken<Token::Semicolon>();
-      })) {
+      std::ranges::any_of(
+          values, [](const ComponentValue& value) { return value.isToken<Token::Semicolon>(); })) {
     return std::nullopt;
   }
   std::vector<ComponentValue> copy(values.begin(), values.end());
@@ -554,7 +554,8 @@ std::optional<bool> SupportsDeclaration(Values values, SupportsDeclarationFn sup
 std::optional<Truth> EvaluateSupportsInParens(const ComponentValue& value,
                                               SupportsDeclarationFn supportsDeclaration) {
   if (const auto* function = std::get_if<Function>(&value.value)) {
-    return ToTruth(function->name.equalsLowercase("selector") && SupportsSelector(function->values));
+    return ToTruth(function->name.equalsLowercase("selector") &&
+                   SupportsSelector(function->values));
   }
   const auto* contents = Parenthesized(value);
   if (!contents) {

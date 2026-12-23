@@ -709,10 +709,10 @@ TEST(RendererPublicApiTest, ExternalUseMediaQueriesUseTheHostViewport) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><style>"
       "rect { fill: red } @media (width: 512px) { rect { fill: green } }</style>"
       "<rect id='r' width='8' height='8'/></svg>";
-  const ExternalUseRenderResult result =
-      RenderExternalUse("<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
-                        "<use href='external.svg#r'/></svg>",
-                        kExternal);
+  const ExternalUseRenderResult result = RenderExternalUse(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<use href='external.svg#r'/></svg>",
+      kExternal);
   const ExternalUseRenderResult expected = RenderExternalUse(
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
       "<rect width='8' height='8' fill='green'/></svg>",

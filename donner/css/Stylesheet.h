@@ -81,10 +81,10 @@ struct SelectorRule {
   SourceRange selectorSourceRange{
       FileOffset::Offset(0), FileOffset::Offset(0)};  ///< Full selector range in local CSS source.
   std::vector<SourceRange>
-      selectorEntrySourceRanges;  ///< Per-entry selector ranges in local CSS source.
-  LayerId layer = kUnlayered;     //!< Sheet-local cascade layer.
+      selectorEntrySourceRanges;           ///< Per-entry selector ranges in local CSS source.
+  LayerId layer = kUnlayered;              //!< Sheet-local cascade layer.
   ConditionId condition = kUnconditional;  //!< Innermost media condition around the rule.
-  bool blockClosedAtEof = false;  //!< No closing brace was authored for the rule block.
+  bool blockClosedAtEof = false;           //!< No closing brace was authored for the rule block.
 
   /**
    * Output a human-readable representation of the delector to a stream.
@@ -115,7 +115,7 @@ struct ImportRule {
   /// Source position of the `@` token in the local CSS source.
   FileOffset sourceOffset = FileOffset::EndOfString();
 
-  LayerId layer = kUnlayered;  //!< Optional named or anonymous import layer.
+  LayerId layer = kUnlayered;              //!< Optional named or anonymous import layer.
   ConditionId condition = kUnconditional;  //!< Media query list of the import, if any.
 };
 
@@ -132,11 +132,11 @@ struct ConditionalStylesheetContent {
     std::vector<ComponentValue> query;    //!< Media query list.
   };
 
-  std::vector<Condition> conditions;     //!< Conditions, indexed by \ref ConditionId.
-  std::vector<SelectorRule> rules;       //!< Every rule in source order.
-  std::vector<FontFace> fontFaces;       //!< Every font face in source order.
-  std::vector<ConditionId> fontFaceConditions;  //!< Condition of each entry in \ref fontFaces.
-  std::vector<ImportRule> imports;       //!< Every retained import in source order.
+  std::vector<Condition> conditions;               //!< Conditions, indexed by \ref ConditionId.
+  std::vector<SelectorRule> rules;                 //!< Every rule in source order.
+  std::vector<FontFace> fontFaces;                 //!< Every font face in source order.
+  std::vector<ConditionId> fontFaceConditions;     //!< Condition of each entry in \ref fontFaces.
+  std::vector<ImportRule> imports;                 //!< Every retained import in source order.
   std::shared_ptr<const StylesheetLayers> layers;  //!< Layer syntax of the whole sheet.
 };
 
@@ -240,8 +240,7 @@ public:
    * @param matches Evaluates one media query list.
    * @return True if the content that applies may have changed.
    */
-  bool selectConditions(
-      const std::function<bool(std::span<const ComponentValue> query)>& matches);
+  bool selectConditions(const std::function<bool(std::span<const ComponentValue> query)>& matches);
 
   /**
    * Get the list of `@font-face` rules in this stylesheet that apply.
