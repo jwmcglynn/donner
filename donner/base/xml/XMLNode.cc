@@ -283,6 +283,28 @@ void UpdateSourceAnchorSpan(EntityHandle handle, SourceOffsetComponent& offset) 
   }
 }
 
+/**
+ * Replace the stored offsets with the node's current position if the source has changed since they
+ * were stored, so that setting one endpoint keeps the other where it is now. An endpoint whose text
+ * was deleted is cleared.
+ */
+void MoveStoredOffsetsToCurrentSource(EntityHandle handle, SourceOffsetComponent& offset) {
+  XMLSourceStore* sourceStore = GetSourceStore(handle);
+  if (sourceStore == nullptr || !offset.anchorSpan.has_value() ||
+      sourceStore->sourceVersion() == offset.anchorSourceVersion) {
+    return;
+  }
+
+  const auto resolve = [sourceStore](SourceAnchorId anchor) {
+    const std::optional<std::size_t> resolved = sourceStore->resolveAnchor(anchor);
+    return resolved.has_value() ? std::make_optional(FileOffset::Offset(*resolved)) : std::nullopt;
+  };
+  offset.startOffset = resolve(offset.anchorSpan->start);
+  offset.endOffset = resolve(offset.anchorSpan->end);
+  InvalidateAnchors(*sourceStore, *offset.anchorSpan);
+  offset.anchorSpan = std::nullopt;
+}
+
 /// Attach line and column numbers to a node offset recorded by the parser. The parser stores
 /// plain byte offsets because resolving line numbers for every node costs more than the rest of
 /// the parse; node offsets are the ones surfaced in diagnostics, so they are resolved on read.
@@ -1340,6 +1362,7 @@ std::optional<FileOffset> XMLNode::sourceStartOffset() const {
 
 void XMLNode::setSourceStartOffset(FileOffset offset) {
   auto& sourceOffset = handle_.get_or_emplace<SourceOffsetComponent>();
+  MoveStoredOffsetsToCurrentSource(handle_, sourceOffset);
   sourceOffset.startOffset = offset;
   UpdateSourceAnchorSpan(handle_, sourceOffset);
   ClearOverlappingTextProjection(handle_, handle_.get<TreeComponent>().parent());
@@ -1355,6 +1378,7 @@ std::optional<FileOffset> XMLNode::sourceEndOffset() const {
 
 void XMLNode::setSourceEndOffset(FileOffset offset) {
   auto& sourceOffset = handle_.get_or_emplace<SourceOffsetComponent>();
+  MoveStoredOffsetsToCurrentSource(handle_, sourceOffset);
   sourceOffset.endOffset = offset;
   UpdateSourceAnchorSpan(handle_, sourceOffset);
   ClearOverlappingTextProjection(handle_, handle_.get<TreeComponent>().parent());

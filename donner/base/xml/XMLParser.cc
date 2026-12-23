@@ -603,6 +603,7 @@ public:
     if (!tryConsume(remaining_, "<")) {
       return std::nullopt;
     }
+    (void)tryConsume(remaining_, "?");  // XML declarations have attributes too.
 
     // Extract element name
     auto maybeName = consumeQualifiedName();
@@ -637,6 +638,34 @@ public:
     }
 
     return std::nullopt;
+  }
+
+  /// Used by \ref XMLParser::IsCompleteOpeningTag.
+  bool isCompleteOpeningTag(const XMLQualifiedNameRef& tagName) {
+    if (!tryConsume(remaining_, "<")) {
+      return false;
+    }
+    const bool isDeclaration = tryConsume(remaining_, "?");
+
+    const auto maybeName = consumeQualifiedName();
+    if (maybeName.hasError() || maybeName.result() != tagName) {
+      return false;
+    }
+
+    bool hasMoreAttributes = true;
+    while (hasMoreAttributes) {
+      skipWhitespace(remaining_);
+      const ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
+      if (maybeAttribute.hasError()) {
+        return false;
+      }
+      hasMoreAttributes = maybeAttribute.result().has_value();
+    }
+
+    const bool isClosed = isDeclaration
+                              ? tryConsume(remaining_, "?>")
+                              : tryConsume(remaining_, "/>") || tryConsume(remaining_, ">");
+    return isClosed && remaining_.empty();
   }
 
 private:
@@ -2123,6 +2152,26 @@ private:
   }
 };
 
+/// Removes \p prefix from the start of \p text, if it is there.
+bool ConsumeText(std::string_view& text, std::string_view prefix) {
+  if (!text.starts_with(prefix)) {
+    return false;
+  }
+  text.remove_prefix(prefix.size());
+  return true;
+}
+
+/// Removes \p name from the start of \p text, if it is there.
+bool ConsumeName(std::string_view& text, const XMLQualifiedNameRef& name) {
+  return (name.namespacePrefix.empty() ||
+          (ConsumeText(text, name.namespacePrefix) && ConsumeText(text, ":"))) &&
+         ConsumeText(text, name.name);
+}
+
+void SkipWhitespace(std::string_view& text) {
+  text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size()));
+}
+
 }  // namespace
 
 ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, const Options& options) {
@@ -2201,6 +2250,92 @@ std::optional<SourceRange> XMLParser::GetAttributeLocation(
   }
 
   return std::nullopt;
+}
+
+std::optional<std::size_t> XMLParser::FindOpeningTagEnd(std::string_view source,
+                                                        std::size_t tagStart) {
+  if (tagStart >= source.size() || source[tagStart] != '<') {
+    return std::nullopt;
+  }
+
+  constexpr std::string_view kDelimiters = "<>\"'";
+  std::size_t pos = source.find_first_of(kDelimiters, tagStart + 1);
+  while (pos != std::string_view::npos && (source[pos] == '"' || source[pos] == '\'')) {
+    const std::size_t closingQuote = source.find(source[pos], pos + 1);
+    if (closingQuote == std::string_view::npos) {
+      return std::nullopt;
+    }
+    pos = source.find_first_of(kDelimiters, closingQuote + 1);
+  }
+
+  if (pos == std::string_view::npos || source[pos] != '>') {
+    return std::nullopt;
+  }
+  return pos + 1;
+}
+
+std::optional<XMLOpeningTagLocation> XMLParser::GetOpeningTagLocation(
+    std::string_view source, std::size_t tagStart, const XMLQualifiedNameRef& tagName,
+    XMLNode::Type type) {
+  const std::optional<std::size_t> end = FindOpeningTagEnd(source, tagStart);
+  if (!end.has_value()) {
+    return std::nullopt;
+  }
+
+  const std::string_view tag = source.substr(tagStart, *end - tagStart);
+  std::string_view afterName = tag;
+  const bool hasName = type == XMLNode::Type::XMLDeclaration
+                           ? ConsumeText(afterName, "<?xml")
+                           : ConsumeText(afterName, "<") && ConsumeName(afterName, tagName);
+  if (!hasName || afterName.find_first_of(" \t\r\n/>?") != 0) {
+    return std::nullopt;
+  }
+
+  const bool selfClosing = tag.ends_with("/>");
+  return XMLOpeningTagLocation{
+      .start = tagStart,
+      .closeStart = *end - (selfClosing || tag.ends_with("?>") ? 2 : 1),
+      .end = *end,
+      .selfClosing = selfClosing,
+  };
+}
+
+std::optional<XMLAttributeSourceLocation> XMLParser::GetAttributeValueLocation(
+    std::string_view source, const SourceRange& attributeRange,
+    const XMLQualifiedNameRef& attributeName) {
+  const std::optional<std::size_t> start = attributeRange.start.offset;
+  const std::optional<std::size_t> end = attributeRange.end.offset;
+  if (!start.has_value() || !end.has_value() || *end < *start || *end > source.size()) {
+    return std::nullopt;
+  }
+
+  std::string_view text = source.substr(*start, *end - *start);
+  if (!ConsumeName(text, attributeName)) {
+    return std::nullopt;
+  }
+  SkipWhitespace(text);
+  if (!ConsumeText(text, "=")) {
+    return std::nullopt;
+  }
+  SkipWhitespace(text);
+
+  const bool isQuoted = text.starts_with('"') || text.starts_with('\'');
+  if (!isQuoted || text.find(text.front(), 1) != text.size() - 1) {
+    return std::nullopt;
+  }
+  return XMLAttributeSourceLocation{
+      .fullRange = attributeRange,
+      .valueRange =
+          SourceRange{FileOffset::Offset(*end - text.size() + 1), FileOffset::Offset(*end - 1)},
+      .quote = text.front(),
+  };
+}
+
+bool XMLParser::IsCompleteOpeningTag(std::string_view str, const XMLQualifiedNameRef& tagName) {
+  Options options;
+  options.disableEntityTranslation = true;
+  XMLParserImpl parser(str, options);
+  return parser.isCompleteOpeningTag(tagName);
 }
 
 }  // namespace donner::xml

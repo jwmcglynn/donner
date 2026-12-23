@@ -1859,6 +1859,40 @@ TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWriteback
   EXPECT_FALSE(textEditor.isTextChanged());
 }
 
+TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKeepsNeighbor) {
+  constexpr std::string_view kRect = R"(<rect width="1"/>)";
+  constexpr std::string_view kSvg =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><rect width="1"/><rect width="2"/></svg>)";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSvg));
+  app.setCleanSourceText(kSvg);
+  svg::SVGDocument& document = app.document().document();
+  const svg::SVGElement rect = document.querySelector("rect").value();
+  const std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(rect);
+  ASSERT_TRUE(target.has_value());
+
+  const std::size_t start = document.source().find(kRect);
+  const xml::ApplySourceEditResult broken = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + kRect.size())},
+      .replacement = "<rect>",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_TRUE(broken.diagnostic.has_value());
+  const std::string source(document.source());
+
+  TextEditor textEditor;
+  textEditor.setText(source);
+  textEditor.resetTextChanged();
+  SelectTool tool;
+  DocumentSyncController controller{source};
+  app.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
+      .target = *target, .transform = Transform2d::Translate(Vector2d(5.0, 0.0))});
+  controller.applyPendingWritebacks(app, tool, textEditor);
+
+  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(textEditor.getText(), source);
+}
+
 TEST(DocumentSyncControllerStructuredTest, SourceLessElementRemoveWritebackPatchesText) {
   const auto makeRectTarget = [](std::size_t rectIndex, RcString id) {
     return AttributeWritebackTarget{

@@ -1,8 +1,11 @@
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -112,6 +115,47 @@ void fuzzGetAttributeLocation(std::string_view source, const uint8_t* data, size
   (void)XMLParser::GetAttributeLocation(source, FileOffset::Offset(source.size() + 1), attrName);
 }
 
+/// Splits a name at its first colon.
+XMLQualifiedName toQualifiedName(std::string_view name) {
+  const std::size_t colon = name.find(':');
+  return colon == std::string_view::npos
+             ? XMLQualifiedName(RcString(name))
+             : XMLQualifiedName(RcString(name.substr(0, colon)), RcString(name.substr(colon + 1)));
+}
+
+/// Drive the functions that structured editing runs at a possibly stale offset, with the name that
+/// is in the text there.
+void fuzzStructuredEditLocations(std::string_view source) {
+  std::size_t tagStart = source.find('<');
+  for (int i = 0; i < 16 && tagStart != std::string_view::npos; ++i) {
+    const std::string_view tag = source.substr(tagStart);
+    const std::size_t nameEnd = std::min(tag.find_first_of(" \t\r\n/>"), tag.size());
+    const std::string_view name = tag.substr(1, nameEnd - 1);
+    const XMLQualifiedName tagName = toQualifiedName(name);
+    (void)XMLParser::IsCompleteOpeningTag(tag, tagName);
+    (void)XMLParser::GetOpeningTagLocation(source, tagStart, tagName,
+                                           XMLNode::Type::XMLDeclaration);
+
+    const std::optional<XMLOpeningTagLocation> location =
+        XMLParser::GetOpeningTagLocation(source, tagStart, tagName, XMLNode::Type::Element);
+    if (location.has_value()) {
+      if (location->closeStart <= tagStart || location->end <= location->closeStart ||
+          location->end > source.size()) {
+        std::abort();
+      }
+      const std::size_t attributeStart = std::min(tagStart + nameEnd + 1, location->closeStart);
+      const std::string_view attribute = source.substr(attributeStart);
+      const std::string_view attributeName =
+          attribute.substr(0, std::min(attribute.find('='), attribute.size()));
+      (void)XMLParser::GetAttributeValueLocation(
+          source,
+          SourceRange{FileOffset::Offset(attributeStart), FileOffset::Offset(location->closeStart)},
+          toQualifiedName(attributeName));
+    }
+    tagStart = source.find('<', tagStart + 1);
+  }
+}
+
 }  // namespace
 
 /// Fuzzer entry point, see https://llvm.org/docs/LibFuzzer.html
@@ -145,6 +189,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // editing. The inner helper previously release-asserted on malformed
   // input; this arm of the fuzzer is the regression net for that fix.
   fuzzGetAttributeLocation(str, data, size);
+  fuzzStructuredEditLocations(str);
 
   return 0;
 }

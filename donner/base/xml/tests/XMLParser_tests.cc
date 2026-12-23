@@ -3907,4 +3907,80 @@ TEST_F(XMLParserTests, QuadraticCustomEntityBlowupStopsAtResolutionLimit) {
   EXPECT_THAT(node->getAttribute("attr"), testing::Optional(Eq(expected)));
 }
 
+TEST(XMLParserOpeningTag, AcceptsOneCompleteTag) {
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag("<a>", "a"));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag("<a/>", "a"));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag(R"(<a b="1" c='>' >)", "a"));
+  EXPECT_TRUE(
+      XMLParser::IsCompleteOpeningTag(R"(<n:a n:b="&unknown;"/>)", XMLQualifiedNameRef("n", "a")));
+  EXPECT_TRUE(XMLParser::IsCompleteOpeningTag(R"(<?xml version="1.0"?>)", "xml"));
+}
+
+TEST(XMLParserOpeningTag, RejectsAnythingElse) {
+  for (const std::string_view source :
+       {"", "<", "<a", "a>", "</a>", "<ab>", "<n:a>", "<a b>", "<a b=>", R"(<a b="1>)", "<a><b/>",
+        "<a/> ", "<a?>", "<?a>", "<!--a-->"}) {
+    EXPECT_FALSE(XMLParser::IsCompleteOpeningTag(source, "a")) << source;
+  }
+}
+
+TEST(XMLParserOpeningTag, FindOpeningTagEndSkipsQuotedValues) {
+  EXPECT_THAT(XMLParser::FindOpeningTagEnd("<a>", 0), testing::Optional(Eq(3u)));
+  EXPECT_THAT(XMLParser::FindOpeningTagEnd(R"(x<a b=">'" c='"<'/>y>)", 1),
+              testing::Optional(Eq(19u)));
+  for (const std::string_view source : {"", "a>", "<a", "<a<b>", R"(<a b=">)", R"(<a b='>">)"}) {
+    EXPECT_THAT(XMLParser::FindOpeningTagEnd(source, 0), Eq(std::nullopt)) << source;
+  }
+  EXPECT_THAT(XMLParser::FindOpeningTagEnd("<a>", 3), Eq(std::nullopt));
+}
+
+TEST(XMLParserOpeningTag, GetOpeningTagLocationFindsTheClose) {
+  const auto location = [](std::string_view source, const XMLQualifiedNameRef& name,
+                           XMLNode::Type type = XMLNode::Type::Element) {
+    return XMLParser::GetOpeningTagLocation(source, 0, name, type);
+  };
+  const auto isTag = [](std::size_t closeStart, std::size_t end, bool selfClosing) {
+    return testing::Optional(
+        AllOf(Field("start", &XMLOpeningTagLocation::start, 0u),
+              Field("closeStart", &XMLOpeningTagLocation::closeStart, closeStart),
+              Field("end", &XMLOpeningTagLocation::end, end),
+              Field("selfClosing", &XMLOpeningTagLocation::selfClosing, selfClosing)));
+  };
+  EXPECT_THAT(location("<a>", "a"), isTag(2, 3, false));
+  EXPECT_THAT(location("<a/><a>", "a"), isTag(2, 4, true));
+  EXPECT_THAT(location("<a b >", "a"), isTag(5, 6, false));
+  EXPECT_THAT(location("<n:a/>", XMLQualifiedNameRef("n", "a")), isTag(4, 6, true));
+  EXPECT_THAT(location(R"(<?xml version="1.0"?>)", "xml", XMLNode::Type::XMLDeclaration),
+              isTag(19, 21, false));
+
+  for (const std::string_view source :
+       {"<ab>", "<n:a>", "<a:n>", "<a\xC3\xA9>", "<a=>", "< a>", "</a>", "<?a>", "<?a ?>", "<a"}) {
+    EXPECT_THAT(location(source, "a"), Eq(std::nullopt)) << source;
+  }
+  EXPECT_THAT(location("<xml>", "xml", XMLNode::Type::XMLDeclaration), Eq(std::nullopt));
+}
+
+TEST(XMLParserAttribute, GetAttributeValueLocationFindsTheValue) {
+  const auto location = [](std::string_view source, const XMLQualifiedNameRef& name) {
+    return XMLParser::GetAttributeValueLocation(
+        source, SourceRange{FileOffset::Offset(0), FileOffset::Offset(source.size())}, name);
+  };
+  const std::string_view source = R"(n:b = '"1"')";
+  const std::optional<XMLAttributeSourceLocation> found =
+      location(source, XMLQualifiedNameRef("n", "b"));
+  ASSERT_THAT(found, testing::Ne(std::nullopt));
+  EXPECT_THAT(found->valueRange.start.offset, testing::Optional(Eq(7u)));
+  EXPECT_THAT(found->valueRange.end.offset, testing::Optional(Eq(10u)));
+  EXPECT_THAT(found->quote, Eq('\''));
+
+  for (const std::string_view malformed :
+       {"", "b", "b=", "b=1", R"(b=")", R"(b="1)", R"(b="1')", R"(bc="1")", R"(n:b="1")",
+        R"( b="1")", R"(b="1" c="2")"}) {
+    EXPECT_THAT(location(malformed, "b"), Eq(std::nullopt)) << malformed;
+  }
+  EXPECT_THAT(XMLParser::GetAttributeValueLocation(
+                  "b", SourceRange{FileOffset::Offset(0), FileOffset::Offset(2)}, "b"),
+              Eq(std::nullopt));
+}
+
 }  // namespace donner::xml
