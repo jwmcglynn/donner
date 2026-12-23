@@ -440,6 +440,15 @@ parser::PropertyParseFnParams ElementAttributeParams(ElementType elementType, st
   return params;
 }
 
+/// \ref ElementAttributeParams for the attribute's initial value. The empty text is the initial
+/// value of the list attributes, which have no property state.
+parser::PropertyParseFnParams InitialElementAttributeParams(ElementType elementType,
+                                                            std::string_view name) {
+  parser::PropertyParseFnParams params = ElementAttributeParams(elementType, name, "");
+  params.explicitState = PropertyState::ExplicitInitial;
+  return params;
+}
+
 void MarkSelectorSensitivePresentationEdit(EntityHandle handle, std::string_view name,
                                            TryStyleEdit route) {
   if (components::StyleSystem().anyStylesheetUsesAttributeInSelector(*handle.registry(), name) &&
@@ -1127,7 +1136,7 @@ void StorePresentationAttribute(const ElementAnchor& handle, DocumentWriteAccess
 
 ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
     std::string_view name, std::string_view value, StyleEditRouter route,
-    PresentationAttributeStore syncSource) {
+    PresentationAttributeStore syncSource, PresentationValue applied) {
   if (IsTimingFill(name, *this)) {
     return false;
   }
@@ -1141,9 +1150,11 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
   const ElementType elementType = type();
   const std::string_view actualName = ResolvedPresentationAttributeName(elementType, name);
 
+  const bool initial = applied == PresentationValue::Initial;
   const bool previouslyVariableTransform = HasVariableTransform(handle_, actualName);
   // Try common CSS properties first (fill, stroke, opacity, transform, etc.).
-  auto trySetResult = TrySetCommonPresentationAttribute(handle_, access, actualName, value);
+  auto trySetResult =
+      TrySetCommonPresentationAttribute(handle_, access, actualName, initial ? "initial" : value);
 
   if (trySetResult.hasError()) {
     mutation.cancel();
@@ -1154,7 +1165,9 @@ ParseResult<bool> SVGElement::trySetPresentationAttributeWithRouter(
   if (!commonProperty) {
     // Try element-specific presentation attributes (cx, cy, r, rx, ry, d, etc.).
     trySetResult = parser::ParsePresentationAttribute(
-        elementType, handle_, actualName, ElementAttributeParams(elementType, actualName, value));
+        elementType, handle_, actualName,
+        initial ? InitialElementAttributeParams(elementType, actualName)
+                : ElementAttributeParams(elementType, actualName, value));
   }
 
   if (trySetResult.hasResult() && trySetResult.result()) {
@@ -1238,6 +1251,14 @@ namespace {
   }
 }
 
+/// Whether \p value is a keyword that rolls the attribute's own declaration back, which leaves the
+/// property as if the attribute were absent. The property parsers do not support these keywords.
+bool IsRollbackKeyword(std::string_view value) {
+  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
+  return StringUtils::EqualsLowercase(trimmed, std::string_view("revert")) ||
+         StringUtils::EqualsLowercase(trimmed, std::string_view("revert-layer"));
+}
+
 bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
   return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
 }
@@ -1259,6 +1280,23 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeFromXMLMutation(
     const xml::XMLQualifiedNameRef& name, std::string_view value,
     bool* consumedAsPresentationAttribute) {
   return setAttributeWithRouter(name, value, consumedAsPresentationAttribute, RouteStyleEdit);
+}
+
+void SVGElement::setInvalidPresentationAttribute(std::string_view name, std::string_view value,
+                                                 StyleEditRouter route) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  if (!IsRollbackKeyword(value) ||
+      !RemovePresentationDeclaration(handle_, access, type(), name, route)) {
+    auto applied = trySetPresentationAttributeWithRouter(name, value, route, nullptr,
+                                                         PresentationValue::Initial);
+    if (WasPresentationAttributeSet(applied)) {
+      MarkSettledTransform(handle_, name);
+      return;
+    }
+  }
+  markNeedsFullStyleRecompute(handle_);
+  StorePresentationAttribute(handle_, access, name, value, nullptr);
 }
 
 std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
@@ -1312,9 +1350,7 @@ std::optional<ParseDiagnostic> SVGElement::setAttributeWithRouter(
     }
 
     if (trySetResult.hasError()) {
-      markNeedsFullStyleRecompute(handle_);
-      handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
-          *handle_.registry(), name, RcString(value));
+      setInvalidPresentationAttribute(name.name, value, route);
       return std::move(trySetResult).error();
     }
   }

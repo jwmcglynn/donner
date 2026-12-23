@@ -27,6 +27,19 @@ std::span<const css::ComponentValue> TrimWhitespace(
   return components;
 }
 
+/// The state a CSS-wide keyword sets, see https://www.w3.org/TR/css-cascade-3/#defaulting-keywords,
+/// or \ref PropertyState::NotSet when \p ident is not one.
+PropertyState CssWideKeywordState(std::string_view ident) {
+  if (StringUtils::EqualsLowercase(ident, std::string_view("initial"))) {
+    return PropertyState::ExplicitInitial;
+  } else if (StringUtils::EqualsLowercase(ident, std::string_view("inherit"))) {
+    return PropertyState::Inherit;
+  } else if (StringUtils::EqualsLowercase(ident, std::string_view("unset"))) {
+    return PropertyState::ExplicitUnset;
+  }
+  return PropertyState::NotSet;
+}
+
 }  // namespace
 
 PropertyParseFnParams PropertyParseFnParams::Create(const css::Declaration& declaration,
@@ -36,17 +49,8 @@ PropertyParseFnParams PropertyParseFnParams::Create(const css::Declaration& decl
   params.valueOrComponents = TrimWhitespace(declaration.values);
   params.parseBehavior = parseBehavior;
 
-  // Detect CSS-wide keywords, see https://www.w3.org/TR/css-cascade-3/#defaulting-keywords.
-  const auto components = params.components();
-  if (components.size() == 1 && components.front().isToken<css::Token::Ident>()) {
-    const RcString& ident = components.front().get<css::Token>().get<css::Token::Ident>().value;
-    if (ident.equalsLowercase("initial")) {
-      params.explicitState = PropertyState::ExplicitInitial;
-    } else if (ident.equalsLowercase("inherit")) {
-      params.explicitState = PropertyState::Inherit;
-    } else if (ident.equalsLowercase("unset")) {
-      params.explicitState = PropertyState::ExplicitUnset;
-    }
+  if (const std::optional<RcString> ident = TryGetSingleIdent(params.components())) {
+    params.explicitState = CssWideKeywordState(*ident);
   }
 
   params.specificity =
@@ -71,13 +75,14 @@ PropertyParseFnParams PropertyParseFnParams::CreateForAttribute(std::string_view
   params.specificity = kSpecificityPresentationAttribute;
   params.parseBehavior = parser::PropertyParseBehavior::AllowUserUnits;
 
-  const std::string_view trimmedValue = StringUtils::TrimWhitespace(value);
-  if (StringUtils::EqualsLowercase(trimmedValue, std::string_view("initial"))) {
-    params.explicitState = PropertyState::ExplicitInitial;
-  } else if (StringUtils::EqualsLowercase(trimmedValue, std::string_view("inherit"))) {
-    params.explicitState = PropertyState::Inherit;
-  } else if (StringUtils::EqualsLowercase(trimmedValue, std::string_view("unset"))) {
-    params.explicitState = PropertyState::ExplicitUnset;
+  params.explicitState = CssWideKeywordState(StringUtils::TrimWhitespace(value));
+  // Only a comment or an escape makes the text of a keyword differ from its token.
+  if (params.explicitState == PropertyState::NotSet &&
+      (value.find('\\') != std::string_view::npos || value.find("/*") != std::string_view::npos)) {
+    if (const std::optional<RcString> ident =
+            TryGetSingleIdent(TrimWhitespace(params.components()))) {
+      params.explicitState = CssWideKeywordState(*ident);
+    }
   }
 
   return params;

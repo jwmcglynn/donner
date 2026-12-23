@@ -119,7 +119,7 @@ TEST(SVGTransformListTests, InvalidAttributeAfterValidOneIsEmpty) {
   SVGRectElement rect = Get<SVGRectElement>(document, "#r");
   rect.setAttribute("transform", "bogus");
   EXPECT_THAT(rect.transformList(), IsEmpty());
-  EXPECT_THAT(rect.transform(), TransformEq(Transform2d::Scale(2)));
+  EXPECT_THAT(rect.transform(), TransformIsIdentity());
 
   EXPECT_TRUE(rect.setTransformList({TransformFunction::SkewX(10)}));
   EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::SkewX(10)));

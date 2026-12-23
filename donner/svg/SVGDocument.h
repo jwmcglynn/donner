@@ -772,6 +772,19 @@ private:
   std::optional<ParseDiagnostic> reparseDescriptiveText(const xml::XMLNode& node);
 
   /**
+   * Set an attribute of a projected element, and give the element the state that parsing the same
+   * markup would.
+   *
+   * @param element Element to change.
+   * @param name Attribute name.
+   * @param value New attribute value.
+   * @return The attribute's parse error or warning, if any.
+   */
+  std::optional<ParseDiagnostic> setAttributeLikeParse(SVGElement& element,
+                                                       const xml::XMLQualifiedNameRef& name,
+                                                       std::string_view value);
+
+  /**
    * Apply an attribute set or removal to the SVG projection. A namespace declaration change
    * reprojects the element's subtree, since it can change which descendants are SVG elements.
    *

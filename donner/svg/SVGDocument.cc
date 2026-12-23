@@ -2100,13 +2100,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttribute(const SVGElement& el
 
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
-  bool consumedAsPresentationAttribute = false;
-  if (std::optional<ParseDiagnostic> diagnostic = mutableElement.setAttributeFromXMLMutation(
-          name, value, &consumedAsPresentationAttribute)) {
-    result.diagnostic = std::move(diagnostic);
-  } else if (!consumedAsPresentationAttribute) {
-    result.diagnostic = ReapplyTypedAttribute(source(), mutableElement, name);
-  }
+  result.diagnostic = setAttributeLikeParse(mutableElement, name, value);
   return result;
 }
 
@@ -2620,6 +2614,20 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
       .parseEditedElementContents(source(), SVGElement(node.entityHandle()), node);
 }
 
+std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
+    SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value) {
+  bool consumedAsPresentationAttribute = false;
+  std::optional<ParseDiagnostic> diagnostic =
+      element.setAttributeFromXMLMutation(name, value, &consumedAsPresentationAttribute);
+  if (!consumedAsPresentationAttribute) {
+    std::optional<ParseDiagnostic> typedDiagnostic = ReapplyTypedAttribute(source(), element, name);
+    if (!diagnostic.has_value()) {
+      diagnostic = std::move(typedDiagnostic);
+    }
+  }
+  return diagnostic;
+}
+
 std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
     const xml::XMLMutation& mutation, EntityHandle handle) {
   if (IsNamespaceDeclaration(mutation.attributeName)) {
@@ -2638,12 +2646,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyAttributeXMLMutation(
       diagnostic->range = MutationRange(source(), mutation);
       return diagnostic;
     }
-    bool consumedAsPresentationAttribute = false;
-    std::optional<ParseDiagnostic> diagnostic = element.setAttributeFromXMLMutation(
-        mutation.attributeName, *mutation.value, &consumedAsPresentationAttribute);
-    if (!diagnostic.has_value() && !consumedAsPresentationAttribute) {
-      diagnostic = ReapplyTypedAttribute(source(), element, mutation.attributeName);
-    }
+    std::optional<ParseDiagnostic> diagnostic =
+        setAttributeLikeParse(element, mutation.attributeName, *mutation.value);
     if (diagnostic.has_value()) {
       diagnostic->range = MutationRange(source(), mutation);
     }
