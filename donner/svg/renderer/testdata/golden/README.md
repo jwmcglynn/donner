@@ -1881,6 +1881,9 @@ weight request. Keep both upstream pairs unmodified. Compare their live text aga
 The static control uses paths only and exercises neither Donner shaper nor its
 variable font decoder.
 
+Against the release image, the live text of each case differs in 198 pixels in the default
+text tier and 196 in the full tier. The suite allows 100 at its default threshold of 0.02.
+
 The source face is the Roboto Flex subset under
 `third_party/resvg-test-suite/fonts/case-scoped/text/font-variation-settings`,
 with its SIL Open Font License notice. Pin all axes at their defaults except
