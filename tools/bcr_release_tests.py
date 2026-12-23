@@ -803,6 +803,8 @@ class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
 
 
 SUBMISSION_BRANCH = "donner-v1.0.0"
+MAINTAINER = "Module Maintainer <maintainer@example.com>"
+IDENTITY_FORMAT = "--format=%an <%ae>%n%cn <%ce>"
 
 
 class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
@@ -892,12 +894,10 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
             registry + ["rev-parse", "HEAD"],
             registry + ["checkout", "-b", SUBMISSION_BRANCH],
             registry + ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-                        "-c", "user.name=Donner release",
-                        "-c", "user.email=donner-release@users.noreply.github.com",
-                        "commit", "--author=Module Maintainer <maintainer@example.com>",
-                        "-m", "Publish donner@1.0.0"],
+                        "commit", "-m", "Publish donner@1.0.0"],
             registry + ["rev-parse", "HEAD"],
             registry + ["rev-parse", "HEAD^{tree}"],
+            registry + ["show", "-s", IDENTITY_FORMAT, "HEAD"],
             registry + ["bundle", "create", str(self.bundle), "refs/heads/" + SUBMISSION_BRANCH,
                         "^" + base],
             registry + ["bundle", "verify", str(self.bundle)],
@@ -917,21 +917,20 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
         self.assertEqual(self.git(self.registry, "rev-parse", commit + "^{tree}"), tree)
         self.assertEqual(
             self.git(self.registry, "log", "-1", "--format=%an <%ae>|%cn <%ce>|%B", commit),
-            "Module Maintainer <maintainer@example.com>|"
-            "Donner release <donner-release@users.noreply.github.com>|Publish donner@1.0.0")
+            f"{MAINTAINER}|{MAINTAINER}|Publish donner@1.0.0")
         self.assertEqual(self.git(self.registry, "bundle", "list-heads", str(self.bundle)),
                          "%s refs/heads/%s" % (commit, SUBMISSION_BRANCH))
 
-    def test_declared_author_and_automation_committer_override_ambient_identity(self):
+    def test_declared_maintainer_overrides_ambient_author_and_committer(self):
+        for name, value in (("user.name", "Configured"), ("user.email", "configured@example.com")):
+            self.git(self.registry, "config", name, value)
         with mock.patch.dict(os.environ, {"GIT_AUTHOR_NAME": "Ambient Author",
                                          "GIT_AUTHOR_EMAIL": "ambient@example.com",
                                          "GIT_COMMITTER_NAME": "Ambient Committer",
                                          "GIT_COMMITTER_EMAIL": "committer@example.com"}):
             outputs = self.bundle_entry()
-        self.assertEqual(self.git(self.registry, "log", "-1", "--format=%an <%ae>|%cn <%ce>",
-                                  outputs["commit"]),
-                         "Module Maintainer <maintainer@example.com>|"
-                         "Donner release <donner-release@users.noreply.github.com>")
+        self.assertEqual(self.git(self.registry, "show", "-s", IDENTITY_FORMAT, outputs["commit"]),
+                         f"{MAINTAINER}\n{MAINTAINER}")
 
     def assert_author_refused_before_commit(self, maintainers):
         path = self.source / ".bcr/metadata.template.json"
@@ -995,6 +994,7 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
             registry + ["rev-parse", "FETCH_HEAD"],
             registry + ["rev-parse", "FETCH_HEAD^"],
             registry + ["rev-parse", "FETCH_HEAD^{tree}"],
+            registry + ["show", "-s", IDENTITY_FORMAT, "FETCH_HEAD"],
             ("verify-generated", checkout, self.source, "1.0.0", "c" * 64, self.validated,
              outputs["commit"]),
         ])
@@ -1023,6 +1023,50 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
                 checkout = self.base_checkout(outputs["base"], "base-" + name)
                 with self.assertRaisesRegex(ValueError, message):
                     self.verify_bundle(checkout, outputs, **overrides)
+
+    def test_verify_bundle_rejects_a_commit_by_another_author_or_committer(self):
+        outputs = self.bundle_entry()
+        maintainer = ("Module Maintainer", "maintainer@example.com")
+        cases = {
+            "author name": (("Someone Else", maintainer[1]), maintainer),
+            "author email": ((maintainer[0], "else@example.com"), maintainer),
+            "committer name": (maintainer, ("Someone Else", maintainer[1])),
+            "committer email": (maintainer, (maintainer[0], "else@example.com")),
+        }
+        for number, (name, (author, committer)) in enumerate(cases.items()):
+            with self.subTest(name=name):
+                # The same tree on the same base with matching outputs: only an identity differs.
+                environment = {"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1],
+                               "GIT_COMMITTER_NAME": committer[0],
+                               "GIT_COMMITTER_EMAIL": committer[1]}
+                with mock.patch.dict(os.environ, environment):
+                    commit = self.git(self.registry, "commit-tree", outputs["tree"], "-p",
+                                      outputs["base"], "-m", "Publish donner@1.0.0")
+                branch = "refs/heads/" + SUBMISSION_BRANCH
+                self.git(self.registry, "update-ref", branch, commit)
+                bundle = Path(self.temp.name) / f"identity-{number}.bundle"
+                self.git(self.registry, "bundle", "create", "-q", str(bundle), branch,
+                         "^" + outputs["base"])
+                checkout = self.base_checkout(outputs["base"], f"identity-{number}")
+                with self.assertRaisesRegex(ValueError, "author and committer") as raised:
+                    self.verify_bundle(checkout, outputs, bundle=bundle, **{
+                        "bundle-sha256": hashlib.sha256(bundle.read_bytes()).hexdigest(),
+                        "proposed-commit": commit})
+                self.assertIn(MAINTAINER, str(raised.exception))
+
+    def test_name_that_git_would_rewrite_is_refused_before_bundling(self):
+        # Git drops trailing punctuation from a name, so the commit would not name the maintainer.
+        path = self.source / ".bcr/metadata.template.json"
+        template = json.loads(path.read_text())
+        template["maintainers"][0]["name"] = "Module Maintainer,"
+        path.write_text(json.dumps(template))
+        (self.registry / "modules/donner/metadata.json").write_bytes(
+            release.bcr_source.derive_metadata(None, template, "1.0.0"))
+        self.stage_validated()
+        with self.assertRaisesRegex(ValueError, "author and committer"):
+            self.bundle_entry()
+        self.assertFalse(self.bundle.exists())
+        self.assertFalse(self.output.exists())
 
     def test_verify_bundle_rejects_a_bundle_with_another_commit(self):
         outputs = self.bundle_entry()
