@@ -952,7 +952,8 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
   // > 2. If an SVG View is active:
   // > 3. If the 'viewBox' on the 'svg' element is correctly specified:
   // The presented viewBox is the one of the active view when that has one.
-  if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity())) {
+  if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity());
+      viewBox && !viewBox->isEmpty()) {
     // > 1. let viewBox be the viewBox defined by the 'viewBox' attribute on the 'svg' element
     // > 2. return viewBox.width / viewBox.height
     return viewBox->size().x / viewBox->size().y;
@@ -2070,8 +2071,9 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   // as if its natural dimensions were given as the specified size."
   //
   // > 2. Otherwise, its size is resolved as a contain constraint against the default object size.
+  // A viewBox with a zero size has no aspect ratio to keep.
   const std::optional<Box2d> viewBox = PresentedViewBox(registry, root.entity());
-  if (!viewBox) {
+  if (!viewBox || viewBox->isEmpty()) {
     return maybeCanvasSize.value_or(Vector2i(kDefaultWidth, kDefaultHeight));
   }
 

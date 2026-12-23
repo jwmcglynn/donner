@@ -1300,6 +1300,190 @@ TEST_F(RendererRegressionTests, MarkerWithZeroSizeViewBoxDrawsNothing) {
   }
 }
 
+/// Elements that a `viewBox` applies to.
+struct ViewBoxHost {
+  const char* name;
+  /// 64x64 document that draws blue content through `#target`, with `$` in place of its viewBox.
+  std::string_view svg;
+};
+
+constexpr ViewBoxHost kViewBoxHosts[] = {
+    {"root", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" id="target" $
+                        style="background-color: yellow">
+                     <rect width="10" height="10" fill="blue"/></svg>)svg"},
+    {"nested_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                           <svg id="target" width="40" height="40" $>
+                             <rect width="10" height="10" fill="blue"/>
+                             <text y="8" font-size="8">x</text></svg></svg>)svg"},
+    {"used_svg", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                         <defs><svg id="target" width="40" height="40" $>
+                           <rect width="10" height="10" fill="blue"/></svg></defs>
+                         <use href="#target"/></svg>)svg"},
+    {"symbol", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                       <symbol id="target" $><rect width="10" height="10" fill="blue"/></symbol>
+                       <use href="#target" width="40" height="40"/></svg>)svg"},
+    {"pattern", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                        <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+                          <rect width="10" height="10" fill="blue"/></pattern>
+                        <rect width="64" height="64" fill="url(#target)"/></svg>)svg"},
+    {"pattern_stroke",
+     R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+             <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+               <rect width="10" height="10" fill="blue"/></pattern>
+             <path d="M0 32H64" stroke-width="20" stroke="url(#target)"/></svg>)svg"},
+    {"pattern_template",
+     R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+             <pattern id="target" patternUnits="userSpaceOnUse" width="40" height="40" $>
+               <rect width="10" height="10" fill="blue"/></pattern>
+             <pattern id="derived" href="#target"/>
+             <rect width="64" height="64" fill="url(#derived)"/></svg>)svg"},
+    {"marker", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                       <marker id="target" markerUnits="userSpaceOnUse" markerWidth="40"
+                               markerHeight="40" $>
+                         <rect width="10" height="10" fill="blue"/></marker>
+                       <path d="M10 10H60" fill="none" marker-start="url(#target)"/></svg>)svg"},
+};
+
+/// \p host with \p attribute, such as `viewBox="0 0 10 10"`, on `#target`.
+std::string WithViewBox(const ViewBoxHost& host, std::string_view attribute) {
+  std::string result(host.svg);
+  return result.replace(result.find('$'), 1, attribute);
+}
+
+constexpr std::string_view kBlank64 =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>)svg";
+
+// SVG 2 section 8.6: a viewBox with a zero width or height disables rendering of the element, and
+// one with a negative size is invalid, so it is ignored.
+TEST_F(RendererRegressionTests, ZeroSizeViewBoxDisablesRendering) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view svg) {
+      SVGDocument document = ParseSvg(svg);
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap blank = render(kBlank64);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      const RendererBitmap unset = render(WithViewBox(host, ""));
+      ExpectBitmapsDiffer(unset, blank, "without_view_box");
+      ExpectBitmapsDiffer(render(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg")), blank,
+                          "with_view_box");
+      for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0", "5 5 0 0"}) {
+        editor::tests::CompareBitmapToBitmap(
+            render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), blank,
+            std::string(host.name) + "_zero_size_view_box",
+            editor::tests::PixelmatchIdentityParams());
+      }
+      for (std::string_view viewBox : {"0 0 -10 10", "0 0 10 -10", "0 0 -10 0"}) {
+        editor::tests::CompareBitmapToBitmap(
+            render(WithViewBox(host, "viewBox=\"" + std::string(viewBox) + "\"")), unset,
+            std::string(host.name) + "_negative_size_view_box",
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, PatternViewBoxOverridesTheZeroSizeOneOfItsTemplate) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view templateViewBox) {
+      SVGDocument document = ParseSvg(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                  <pattern id="base" patternUnits="userSpaceOnUse" width="40" height="40" )svg" +
+          std::string(templateViewBox) +
+          R"svg(><rect width="10" height="10" fill="blue"/></pattern>
+                  <pattern id="derived" href="#base" viewBox="0 0 20 20"/>
+                  <rect width="64" height="64" fill="url(#derived)"/></svg>)svg");
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap expected = render("");
+    AssertVisibleFixture(expected, "derived_view_box");
+    editor::tests::CompareBitmapToBitmap(render(R"svg(viewBox="0 0 0 10")svg"), expected,
+                                         "derived_view_box_over_zero_size_template",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, ZeroSizeViewBoxAppliesAndEndsAtRuntime) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view svg) {
+      SVGDocument document = ParseSvg(svg);
+      return RenderDocumentWithBackend(document, backend);
+    };
+    const RendererBitmap blank = render(kBlank64);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      SVGDocument document = ParseSvg(WithViewBox(host, R"svg(viewBox="0 0 10 10")svg"));
+      const RendererBitmap initial = RenderDocumentWithBackend(document, backend);
+      ExpectBitmapsDiffer(initial, blank, "initial");
+
+      // The search of a document does not match its root element.
+      SVGElement target = document.querySelector("#target").value_or(document.svgElement());
+      target.setAttribute("viewBox", "0 0 0 10");
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), blank,
+                                           std::string(host.name) + "_set_zero",
+                                           editor::tests::PixelmatchIdentityParams());
+      target.setAttribute("viewBox", "0 0 10 10");
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, backend), initial,
+                                           std::string(host.name) + "_set_back",
+                                           editor::tests::PixelmatchIdentityParams());
+      target.setAttribute("viewBox", "0 0 10 -10");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, backend), render(WithViewBox(host, "")),
+          std::string(host.name) + "_set_negative", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, AnimatedZeroSizeViewBoxDisablesRenderingWhileActive) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SVGDocument blankDocument = ParseSvg(kBlank64);
+    const RendererBitmap blank = RenderDocumentWithBackend(blankDocument, backend);
+    for (const ViewBoxHost& host : kViewBoxHosts) {
+      SCOPED_TRACE(host.name);
+      std::string svg = WithViewBox(host, R"svg(viewBox="0 0 10 10")svg");
+      const std::string authored = svg;
+      svg.insert(svg.rfind("</svg>"),
+                 R"svg(<set href="#target" attributeName="viewBox" to="0 0 10 0"
+                            begin="1s" dur="1s"/>)svg");
+      SVGDocument authoredDocument = ParseSvg(authored);
+      const RendererBitmap visible = RenderDocumentWithBackend(authoredDocument, backend);
+      ExpectBitmapsDiffer(visible, blank, "authored");
+
+      SVGDocument document = ParseSvg(svg);
+      for (const double time : {0.0, 1.5, 2.5}) {
+        document.setTime(time);
+        editor::tests::CompareBitmapToBitmap(
+            RenderDocumentWithBackend(document, backend), time == 1.5 ? blank : visible,
+            std::string(host.name) + "_animated_at_" + std::to_string(time),
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, ImageOfSvgWithZeroSizeViewBoxDrawsNothing) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    const auto render = [&](std::string_view viewBox) {
+      SVGDocument document =
+          ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                           <image width="40" height="40" href="data:image/svg+xml,
+                             &lt;svg xmlns='http://www.w3.org/2000/svg' viewBox=')svg" +
+                   std::string(viewBox) +
+                   R"svg(' style='background-color: yellow'>
+                             &lt;rect width='10' height='10' fill='blue'/>&lt;/svg>"/></svg>)svg");
+      return RenderDocumentWithBackend(document, backend);
+    };
+    AssertVisibleFixture(render("0 0 10 10"), "image_of_svg");
+    SVGDocument blankDocument = ParseSvg(kBlank64);
+    const RendererBitmap blank = RenderDocumentWithBackend(blankDocument, backend);
+    for (std::string_view viewBox : {"0 0 0 10", "0 0 10 0"}) {
+      editor::tests::CompareBitmapToBitmap(render(viewBox), blank, "image_of_zero_size_view_box",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, FeTurbulenceStitchTilesMatchesFilterEffectsReference) {
   // Independent implementation of the W3C Filter Effects Level 1 section 9.21 reference C code.
   struct ReferenceTurbulence {

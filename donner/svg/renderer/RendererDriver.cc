@@ -1156,11 +1156,27 @@ struct PatternPlacement {
   Transform2d targetFromPattern;              ///< Placement of the tile in the consuming entity.
 };
 
+/// Transform used while painting the content of a pattern whose tile is \p tileBounds.
+Transform2d PatternContentFromPatternTile(const components::ComputedPatternComponent& pattern,
+                                          const Box2d& tileBounds, const Box2d& pathBounds) {
+  if (pattern.viewBox) {
+    return pattern.preserveAspectRatio.elementContentFromViewBoxTransform(tileBounds.toOrigin(),
+                                                                          pattern.viewBox);
+  }
+  return pattern.patternContentUnits == PatternContentUnits::ObjectBoundingBox
+             ? Transform2d::Scale(pathBounds.size())
+             : Transform2d();
+}
+
 /// Resolve pattern placement without changing renderer state or retaining component borrows.
 std::optional<PatternPlacement> ResolvePatternPlacement(
     Registry& registry, const components::RenderingInstanceComponent& instance,
     const components::PaintResolvedReference& ref, EntityHandle target,
     const components::ComputedPatternComponent& pattern, Box2d rect) {
+  if (components::ViewBoxDisablesRendering(pattern.viewBox)) {
+    return std::nullopt;
+  }
+
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
   // For paints inherited via `context-fill` / `context-stroke`, objectBoundingBox units resolve
   // against the context element's bounding box instead of the consuming shape's.
@@ -1170,8 +1186,6 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
           : RenderingObjectBoundingBox(registry, instance.styleHandle(registry)).value_or(Box2d());
 
   const bool objectBoundingBox = pattern.patternUnits == PatternUnits::ObjectBoundingBox;
-  const bool patternContentObjectBoundingBox =
-      pattern.patternContentUnits == PatternContentUnits::ObjectBoundingBox;
 
   if (objectBoundingBox) {
     if (NearZero(pathBounds.width()) || NearZero(pathBounds.height())) {
@@ -1183,13 +1197,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
     rect.bottomRight = rectSize * pathBounds.size() + rect.topLeft;
   }
 
-  Transform2d patternContentFromPatternTile;
-  if (pattern.viewBox) {
-    patternContentFromPatternTile = pattern.preserveAspectRatio.elementContentFromViewBoxTransform(
-        rect.toOrigin(), pattern.viewBox);
-  } else if (patternContentObjectBoundingBox) {
-    patternContentFromPatternTile = Transform2d::Scale(pathBounds.size());
-  }
+  const Transform2d patternContentFromPatternTile =
+      PatternContentFromPatternTile(pattern, rect, pathBounds);
 
   // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
@@ -6664,12 +6673,6 @@ std::optional<Box2d> MarkerViewBox(components::LayoutSystem& layoutSystem,
   return layoutSystem.getViewBox(markerHandle);
 }
 
-/// Returns true when \p viewBox has a zero width or height, which disables rendering of the
-/// element (SVG 2 section 8.6).
-bool ViewBoxDisablesRendering(const std::optional<Box2d>& viewBox) {
-  return viewBox.has_value() && viewBox->isEmpty();
-}
-
 }  // namespace
 
 void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
@@ -6699,7 +6702,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   const Box2d markerSize = Box2d::FromXYWH(0, 0, dimensions.x, dimensions.y);
 
   const std::optional<Box2d> markerViewBox = MarkerViewBox(layoutSystem, markerHandle);
-  if (ViewBoxDisablesRendering(markerViewBox)) {
+  if (components::ViewBoxDisablesRendering(markerViewBox)) {
     return;
   }
 

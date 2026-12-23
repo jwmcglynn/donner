@@ -51,6 +51,17 @@ TEST(PreserveAspectRatio, TransformEmptyViewBox) {
                   .isIdentity());
 }
 
+TEST(PreserveAspectRatio, TransformZeroSizeViewBoxIsFinite) {
+  for (const PreserveAspectRatio& preserveAspectRatio :
+       {PreserveAspectRatio(), PreserveAspectRatio::None()}) {
+    for (const Vector2d& size : {Vector2d(0, 10), Vector2d(10, 0), Vector2d(0, 0)}) {
+      EXPECT_THAT(preserveAspectRatio.elementContentFromViewBoxTransform(
+                      Box2d({5, 6}, {100, 100}), Box2d::FromXYWH(1, 2, size.x, size.y)),
+                  TransformIs(1, 0, 0, 1, 5, 6));
+    }
+  }
+}
+
 TEST(PreserveAspectRatio, Defaults) {
   const Box2d viewBox({0, 0}, {100, 100});
   const PreserveAspectRatio preserveAspectRatio;

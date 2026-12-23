@@ -133,7 +133,14 @@ bool IsInstanceRoot(const Registry& registry, Entity entity) {
   return entity == ExternalUseInstanceRoot(registry) && type && type->type() == ElementType::Symbol;
 }
 
+/// Whether a sized element has a zero size, or a `viewBox` with one, which disables its rendering.
 bool IsSizedElementEmpty(const Registry& registry, Entity treeEntity, EntityHandle dataHandle) {
+  // A pattern can take its viewBox from a template, so the resolved value decides when it is drawn.
+  if (const auto* type = dataHandle.try_get<ElementTypeComponent>();
+      (!type || type->type() != ElementType::Pattern) &&
+      ViewBoxDisablesRendering(PresentedViewBox(*dataHandle.registry(), dataHandle.entity()))) {
+    return true;
+  }
   if (const auto* shadowSizedElement =
           registry.try_get<ComputedShadowSizedElementComponent>(treeEntity)) {
     return shadowSizedElement->bounds.isEmpty();
@@ -1930,6 +1937,9 @@ public:
           !IsInstanceRoot(registry_, entity)) {
         return false;
       }
+    }
+    if (IsSizedElementEmpty(registry_, entity, dataHandle)) {
+      return false;
     }
     const auto* style = registry_.try_get<ComputedStyleComponent>(entity);
     return !style || !style->properties() ||

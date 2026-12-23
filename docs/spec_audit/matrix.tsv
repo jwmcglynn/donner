@@ -49,7 +49,7 @@ structure	attr:requiredExtensions@a, animate, animateMotion, animateTransform, c
 structure	attr:style@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	conformant	-	-	yes
 structure	attr:systemLanguage@a, animate, animateMotion, animateTransform, circle, clipPath, ellipse, foreignObject, g, image, line, mask, path, polygon, polyline, rect, set, svg, switch, text, textPath, tspan, use	conformant	-	-	yes
 structure	attr:tabindex@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	-	-	no
-structure	attr:viewBox@marker, pattern, svg, symbol, view#1	partial	low	S	yes
+structure	attr:viewBox@marker, pattern, svg, symbol, view#1	conformant	-	-	yes
 structure	attr:viewBox@marker, pattern, svg, symbol, view#2	partial	low	S	yes
 structure	attr:viewBox@marker, pattern, svg, symbol, view#3	conformant	-	-	yes
 structure	attr:xlink:href@a, image, linearGradient, pattern, radialGradient, script, textPath, use#1	conformant	-	-	yes
@@ -71,7 +71,7 @@ structure	val:preserveAspectRatio/meet	conformant	-	-	yes
 structure	val:preserveAspectRatio/slice	conformant	-	-	yes
 structure	val:viewBox/four-numbers-comma-or-whitespace	conformant	-	-	yes
 structure	val:viewBox/negative-size	conformant	-	-	yes
-structure	val:viewBox/zero-size	partial	low	S	yes
+structure	val:viewBox/zero-size	conformant	-	-	yes
 structure	val:refX/<length>	partial	low	S	yes
 structure	val:refX/left	partial	low	S	yes
 structure	val:refX/center	partial	low	S	yes
@@ -3744,7 +3744,7 @@ transforms_coordinates	feat:svg2/coords-viewbox-grammar	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-separators	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-wrong-count	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-negative-size	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-viewbox-zero-size	partial	low	S	yes
+transforms_coordinates	feat:svg2/coords-viewbox-zero-size	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-surrounding-whitespace	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-own-geometry-unaffected	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-applicable-elements	conformant	-	-	yes

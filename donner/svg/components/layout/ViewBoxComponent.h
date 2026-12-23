@@ -55,6 +55,16 @@ inline std::optional<Box2d> PresentedViewBox(const Registry& registry, Entity en
 }
 
 /**
+ * Whether \p viewBox has a zero width or height, which disables rendering of the element that it
+ * applies to.
+ *
+ * @see https://www.w3.org/TR/SVG2/coords.html#ViewBoxAttribute
+ */
+inline bool ViewBoxDisablesRendering(const std::optional<Box2d>& viewBox) {
+  return viewBox.has_value() && viewBox->isEmpty();
+}
+
+/**
  * Computed value of a viewBox for the current element. If this element does not define a viewBox,
  * this is the viewBox of the nearest ancestor or the document itself.
  */

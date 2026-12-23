@@ -66,6 +66,28 @@ auto MatchesBox(const Box2d& expected) {
   return IsBox(expected.topLeft.x, expected.topLeft.y, expected.width(), expected.height());
 }
 
+// An element that does not render because of its viewBox adds nothing to the box of an ancestor.
+TEST(SVGBoundingBoxTests, ZeroSizeViewBoxContributesNothing) {
+  const auto groupBox = [](std::string_view viewBox) {
+    SVGDocument document = ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                <symbol id="s" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect width="10" height="10"/></symbol>
+                <g id="g">
+                  <rect x="1" y="2" width="3" height="4"/>
+                  <svg x="50" width="40" height="40" viewBox=")svg" +
+        std::string(viewBox) +
+        R"svg("><rect width="10" height="10"/></svg>
+                  <use href="#s" y="50" width="40" height="40"/>
+                </g></svg>)svg");
+    return Graphics(document, "#g").getBBox();
+  };
+  EXPECT_THAT(groupBox("0 0 10 10"), IsBox(0, 0, 90, 90));
+  EXPECT_THAT(groupBox("0 0 0 10"), IsBox(1, 2, 3, 4));
+  EXPECT_THAT(groupBox("0 0 10 0"), IsBox(1, 2, 3, 4));
+}
+
 // The example in SVG 2 section 8.10 (coords.html#BoundingBoxes), with its result table.
 TEST(SVGBoundingBoxTests, SpecExampleTable) {
   SVGDocument document = ParseDocument(R"svg(
