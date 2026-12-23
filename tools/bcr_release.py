@@ -317,14 +317,15 @@ def verify_generated_entry(registry: Path, source: Path, version: str, sha256: s
     verify_metadata_history(registry, metadata_file, versions, yanked, template, version)
 
 
-# Keep the automation committer explicit and disable runner hooks and signing.
-SUBMISSION_COMMIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-                            "-c", "user.name=Donner release",
-                            "-c", "user.email=donner-release@users.noreply.github.com")
+# Disable runner hooks and signing.
+SUBMISSION_COMMIT_CONFIG = ("-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false")
 
 
-def submission_author(source: Path) -> str:
-    """Return the single declared maintainer's validated Git author identity."""
+def submission_author(source: Path) -> tuple[str, str]:
+    """Return the validated name and email of the single declared maintainer.
+
+    The registry submission commit uses them as both its author and its committer.
+    """
     metadata = json.loads((source / ".bcr/metadata.template.json").read_text(encoding="utf-8"))
     maintainers = metadata.get("maintainers")
     if not isinstance(maintainers, list) or len(maintainers) != 1 or not isinstance(maintainers[0], dict):
@@ -337,7 +338,7 @@ def submission_author(source: Path) -> str:
     if (not isinstance(email, str) or len(email) > 254 or
             not re.fullmatch(r"[^<>\s@\x00-\x1f\x7f]+@[^<>\s@\x00-\x1f\x7f]+", email)):
         raise ValueError("registry maintainer author has an invalid email")
-    return f"{name} <{email}>"
+    return name, email
 
 
 def submission_branch(tag: str, version: str) -> str:
@@ -356,28 +357,41 @@ def _registry_value(registry: Path, *args: str) -> str:
     return subprocess.check_output(["git", "-C", str(registry), *args], text=True).strip()
 
 
+def check_submission_identity(registry: Path, revision: str, author: tuple[str, str]) -> None:
+    """Require `author` as both the author and the committer that `revision` records."""
+    name, email = author
+    expected = f"{name} <{email}>"
+    recorded = _registry_value(registry, "show", "-s", "--format=%an <%ae>%n%cn <%ce>", revision)
+    if recorded.split("\n") != [expected, expected]:
+        raise ValueError(f"proposed registry commit needs {expected!r} as author and committer, "
+                         f"not {recorded!r}")
+
+
 def bundle_entry(registry: Path, source: Path, tag: str, version: str, approved_sha256: str,
                  validated: Path, bundle: Path) -> dict[str, str]:
     """Verify the staged entry, commit it on the submission branch and bundle that one commit.
 
     Runs without a fork token. The staged change must pass `verify_generated_entry` before
-    anything is committed. The bundle holds only the submission branch's commit on top of the
+    anything is committed. The declared maintainer is both author and committer, whatever Git
+    identity the runner has. The bundle holds only the submission branch's commit on top of the
     registry HEAD it was staged on; the returned base, commit, tree and bundle digest let later
     jobs check they received exactly this commit.
     """
     branch = submission_branch(tag, version)
     verify_generated_entry(registry, source, version, approved_sha256, validated)
     author = submission_author(source)
+    name, email = author
     tree = _registry_value(registry, "write-tree")
     base = _registry_value(registry, "rev-parse", "HEAD")
     _registry_git(registry, "checkout", "-b", branch)
     subprocess.run(["git", "-C", str(registry), *SUBMISSION_COMMIT_CONFIG, "commit",
-                    f"--author={author}", "-m", f"Publish donner@{version}"], check=True,
-                   env={**os.environ, "GIT_COMMITTER_NAME": "Donner release",
-                        "GIT_COMMITTER_EMAIL": "donner-release@users.noreply.github.com"})
+                    "-m", f"Publish donner@{version}"], check=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
+                        "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email})
     commit = _registry_value(registry, "rev-parse", "HEAD")
     if _registry_value(registry, "rev-parse", "HEAD^{tree}") != tree:
         raise ValueError("proposed registry commit does not hold the verified tree")
+    check_submission_identity(registry, "HEAD", author)
     _registry_git(registry, "bundle", "create", str(bundle), f"refs/heads/{branch}", f"^{base}")
     _registry_git(registry, "bundle", "verify", str(bundle))
     return {"base": base, "commit": commit, "tree": tree,
@@ -391,7 +405,8 @@ def verify_bundle(registry: Path, source: Path, tag: str, version: str, approved
 
     `registry` is a checkout of the promoted base. The bundle must have the promotion job's
     digest, and its submission branch must be exactly `commit`, whose parent is `base` and
-    whose tree is `tree`. That commit must then pass `verify_generated_entry` again.
+    whose tree is `tree`. The declared maintainer must be its author and committer, and it must
+    then pass `verify_generated_entry` again.
     """
     branch = submission_branch(tag, version)
     if bcr_source.digest(bundle) != bundle_sha256:
@@ -406,6 +421,7 @@ def verify_bundle(registry: Path, source: Path, tag: str, version: str, approved
                                       ("FETCH_HEAD^{tree}", tree, "tree")):
         if _registry_value(registry, "rev-parse", revision) != expected:
             raise ValueError(f"proposed entry bundle has another {label} than the promotion")
+    check_submission_identity(registry, "FETCH_HEAD", submission_author(source))
     verify_generated_entry(registry, source, version, approved_sha256, validated, commit)
 
 

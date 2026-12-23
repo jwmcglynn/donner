@@ -216,16 +216,18 @@ consumer, CLI build, verification and explain-missing-cli), whose command sequen
   rerun cannot find the entry bundle retained under the original run attempt. A competing branch
   fails the empty-expected ref lease even if its tip could be fast-forwarded. Inspect that branch
   and its proposed PR manually instead.
-- A matching existing fork branch and open/merged PR is a successful no-op. A conflicting branch,
-  closed unmerged PR, or branch without a PR requires manual inspection and is not overwritten.
+- A matching existing fork branch and open/merged PR is a successful no-op. The match covers the
+  files, not the commit's author or committer. A conflicting branch, closed unmerged PR, or branch
+  without a PR requires manual inspection and is not overwritten.
 - Repair a registry-only error in its existing BCR PR when the released bytes are correct. Keep
   integrity and source refs intact. A source change requires the normal new-release process.
 
 The registry submission commit records the sole maintainer's name and email from the approved
-source's `.bcr/metadata.template.json` as its author, and automation as its committer. Missing,
-ambiguous or malformed author metadata stops preparation before a branch is created. Ambient Git
-author/committer identities cannot substitute for these declared identities. The author must be
-covered by the upstream CLA; successful preparation alone does not establish CLA acceptance.
+source's `.bcr/metadata.template.json` as both its author and its committer. Missing, ambiguous or
+malformed maintainer metadata stops preparation before a fork branch is created. Ambient Git
+author/committer identities cannot substitute for the declared one. The bundle check before the push
+job verifies both identities again. The email must belong to a GitHub account covered by the
+upstream CLA; successful preparation alone does not establish CLA acceptance.
 
 ### Maintainer setup
 
