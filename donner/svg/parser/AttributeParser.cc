@@ -255,6 +255,31 @@ bool ParseXYWidthHeight(SVGParserContext& context, T element, const XMLQualified
 }
 
 /**
+ * Parses `width` and `height` values for elements whose `x` and `y` attributes participate in the
+ * presentation-attribute cascade instead of typed `Override` setters.
+ *
+ * @tparam T Element type, which must provide `setWidth` and `setHeight` methods.
+ * @param context The XML parser context.
+ * @param element The element to set the values on.
+ * @param name The name of the attribute.
+ * @param value The value of the attribute.
+ * @return True if the attribute was `width` or `height`.
+ */
+template <typename T>
+bool ParseWidthHeight(SVGParserContext& context, T element, const XMLQualifiedNameRef& name,
+                      std::string_view value) {
+  if (name == XMLQualifiedNameRef("width")) {
+    SetLengthOrDefault(element, &T::setWidth, ParseLengthAttribute(context, value));
+  } else if (name == XMLQualifiedNameRef("height")) {
+    SetLengthOrDefault(element, &T::setHeight, ParseLengthAttribute(context, value));
+  } else {
+    return false;
+  }
+
+  return true;
+}
+
+/**
  * Parse the `in` attribute value into a \ref FilterInput.
  *
  * Standard keywords: SourceGraphic, SourceAlpha, FillPaint, StrokePaint, BackgroundImage and
@@ -1872,7 +1897,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGUseElement>(SVGParserContext& c
                                                              SVGUseElement element,
                                                              const XMLQualifiedNameRef& name,
                                                              std::string_view value) {
-  if (ParseXYWidthHeight(context, element, name, value)) {
+  if (ParseWidthHeight(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("href") || name == XMLQualifiedNameRef("xlink", "href")) {
@@ -2505,14 +2530,13 @@ std::optional<ParseDiagnostic> EditDiagnostic(const SVGParserContext& context,
   return warning;
 }
 
-bool IsRemovedUseGeometryAttribute(const SVGElement& element, const XMLQualifiedNameRef& editedName,
-                                   const std::optional<RcString>& editedValue) {
+bool IsRemovedUseSizeAttribute(const SVGElement& element, const XMLQualifiedNameRef& editedName,
+                               const std::optional<RcString>& editedValue) {
   if (editedValue.has_value() || element.type() != ElementType::Use ||
       !editedName.namespacePrefix.empty()) {
     return false;
   }
-  return editedName.name == "x" || editedName.name == "y" || editedName.name == "width" ||
-         editedName.name == "height";
+  return editedName.name == "width" || editedName.name == "height";
 }
 
 }  // namespace
@@ -2532,10 +2556,10 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // the state a fresh parse would and leaves every other value alone, including values set through
   // the typed setters, which do not write attributes.
   const std::optional<RcString> editedValue = element.getAttribute(editedName);
-  if (IsRemovedUseGeometryAttribute(element, editedName, editedValue)) {
-    // Removing a `<use>` geometry attribute already cleared its SizedElementComponent property
-    // back to NotSet; re-parsing an empty string through the typed setter would re-stamp
-    // Override specificity and block matching stylesheet rules.
+  if (IsRemovedUseSizeAttribute(element, editedName, editedValue)) {
+    // Removing a `<use>` `width` or `height` attribute already cleared its SizedElementComponent
+    // property back to NotSet; re-parsing an empty string through the typed setter would stamp an
+    // explicit Override nullopt instead of leaving the property unset.
     context.setTypedAttributesOnly(wasTypedOnly);
     return components::TypedAttributeEdit{.typed = true};
   }

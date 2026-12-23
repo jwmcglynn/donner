@@ -418,17 +418,15 @@ void propagateWorldTransformDirtyToDescendants(EntityHandle handle) {
 }
 
 /**
- * Parse parameters for an element-specific presentation attribute. The parser applies a `<use>`
- * element's geometry attributes through its typed setters, at override precedence, so an attribute
- * written later takes the same precedence or it would never replace a parsed value. This departs
- * from the presentation-attribute precedence other attributes use: a stylesheet `width` rule cannot
- * override it, exactly as it cannot override the parsed attribute, and `removeAttribute()` (which
- * writes `initial` through this path) resets the parsed value.
+ * Parse parameters for an element-specific presentation attribute. `<use>` `x` and `y`
+ * participate at presentation-attribute specificity `(0, 0, 0)` so CSS `x` and `y` rules override
+ * them, whereas `<use>` `width` and `height` attributes are applied at override precedence so CSS
+ * `width` and `height` rules cannot override them.
  */
 parser::PropertyParseFnParams ElementAttributeParams(ElementType elementType, std::string_view name,
                                                      std::string_view value) {
   parser::PropertyParseFnParams params = parser::PropertyParseFnParams::CreateForAttribute(value);
-  if (elementType == ElementType::Use && IsUseGeometryAttribute(name)) {
+  if (elementType == ElementType::Use && (name == "width" || name == "height")) {
     params.specificity = css::Specificity::Override();
   }
   return params;

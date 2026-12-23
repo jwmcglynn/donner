@@ -17,15 +17,21 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGMaskElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
+using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
@@ -946,6 +952,252 @@ TEST(SVGStyleCascadeTests, StylesheetOverridesPresentationAttribute) {
   const auto& style = rect->getComputedStyle();
   EXPECT_THAT(style.fill.get(),
               Optional(PaintServer(PaintServer::Solid(Color(RGBA(0, 0x80, 0, 0xFF))))));
+}
+
+TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
+  auto inlineDoc = instantiateSubtree(R"svg(
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uBox" href="#box" x="1" y="2" style="x: 5px; y: 6px"/>
+    <use id="uSym" href="#sym" x="9" y="9" width="6" height="3" style="x: 2px; y: 11px"/>
+  )svg");
+
+  const auto maybeUBox = inlineDoc.querySelector("#uBox");
+  ASSERT_THAT(maybeUBox, Optional(testing::_));
+  const auto uBox = maybeUBox->cast<SVGUseElement>();
+  EXPECT_THAT(uBox.x(), Eq(Lengthd(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.y(), Eq(Lengthd(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.computedX(), Eq(Lengthd(5.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(uBox.computedY(), Eq(Lengthd(6.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(uBox.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(9.0, 9.0))));
+
+  const auto maybeUSym = inlineDoc.querySelector("#uSym");
+  ASSERT_THAT(maybeUSym, Optional(testing::_));
+  const auto uSym = maybeUSym->cast<SVGUseElement>();
+  EXPECT_THAT(uSym.worldBounds(), Optional(Box2d(Vector2d(2.0, 11.0), Vector2d(8.0, 14.0))));
+
+  const AsciiImage expectedInline = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="5" y="6" width="4" height="3" fill="black"/>
+    <rect x="2" y="11" width="6" height="3" fill="black"/>
+  )svg");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(inlineDoc).generated,
+              Eq(expectedInline.generated));
+
+  auto sheetDoc = instantiateSubtree(R"svg(
+    <style>
+      use { x: 2px; y: 3px; }
+      .cls { x: 5px; y: 6px; }
+      #byId { x: 9px; y: 10px; }
+    </style>
+    <defs>
+      <rect id="box" width="3" height="2" fill="black"/>
+    </defs>
+    <use id="byType" href="#box" x="1" y="1"/>
+    <use id="byClass" class="cls" href="#box" x="1" y="1"/>
+    <use id="byId" class="cls" href="#box" x="1" y="1"/>
+  )svg");
+
+  const auto maybeByType = sheetDoc.querySelector("#byType");
+  ASSERT_THAT(maybeByType, Optional(testing::_));
+  const auto byType = maybeByType->cast<SVGUseElement>();
+  EXPECT_THAT(byType.worldBounds(), Optional(Box2d(Vector2d(2.0, 3.0), Vector2d(5.0, 5.0))));
+
+  const auto maybeByClass = sheetDoc.querySelector("#byClass");
+  ASSERT_THAT(maybeByClass, Optional(testing::_));
+  const auto byClass = maybeByClass->cast<SVGUseElement>();
+  EXPECT_THAT(byClass.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(8.0, 8.0))));
+
+  const auto maybeById = sheetDoc.querySelector("#byId");
+  ASSERT_THAT(maybeById, Optional(testing::_));
+  const auto byId = maybeById->cast<SVGUseElement>();
+  EXPECT_THAT(byId.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(12.0, 12.0))));
+
+  const AsciiImage expectedSheet = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="2" y="3" width="3" height="2" fill="black"/>
+    <rect x="5" y="6" width="3" height="2" fill="black"/>
+    <rect x="9" y="10" width="3" height="2" fill="black"/>
+  )svg");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(sheetDoc).generated,
+              Eq(expectedSheet.generated));
+}
+
+TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
+  auto doc = instantiateSubtree(R"svg(
+    <style>
+      use { y: 6px; }
+    </style>
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+    </defs>
+    <use id="u" href="#box" x="1" y="2"/>
+    <use id="uBad" href="#box" x="bogus" y="2"/>
+  )svg");
+
+  const auto maybeUBad = doc.querySelector("#uBad");
+  ASSERT_THAT(maybeUBad, Optional(testing::_));
+  const auto uBad = maybeUBad->cast<SVGUseElement>();
+  EXPECT_THAT(uBad.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBad.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  const auto maybeUse = doc.querySelector("#u");
+  ASSERT_THAT(maybeUse, Optional(testing::_));
+  auto use = maybeUse->cast<SVGUseElement>();
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(1.0, 6.0), Vector2d(5.0, 9.0))));
+
+  // Updating presentation attributes applies where CSS does not declare the property (`x`), and
+  // yields where `<style>` declares `y`.
+  use.setAttribute("x", "4");
+  use.setAttribute("y", "9");
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.y(), Eq(Lengthd(9.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  // Live `setAttribute` with an invalid presentation value keeps the last valid geometry while
+  // storing the raw attribute string; `removeAttribute` clears it back to the default 0.
+  use.setAttribute("x", "bogus");
+  EXPECT_THAT(use.getAttribute("x"), Optional(RcString("bogus")));
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  use.removeAttribute("x");
+  use.removeAttribute("y");
+  EXPECT_THAT(use.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  // C++ typed setters write at Override specificity, beating stylesheet and inline !important
+  // rules, and survive removing the XML attribute.
+  use.setStyle("x: 9px !important; y: 10px !important");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(13.0, 13.0))));
+
+  use.setX(Lengthd(2.0, Lengthd::Unit::Px));
+  use.setY(Lengthd(4.0, Lengthd::Unit::Px));
+  use.removeAttribute("y");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 4.0), Vector2d(6.0, 7.0))));
+}
+
+TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) {
+  // 1. `<use>` with `width`/`height` attributes and competing CSS `width`/`height` keeps the
+  // attribute dimensions (suppressing CSS `width`/`height` when no XML attributes are authored is
+  // tracked separately in #3255).
+  auto useSizeWithCss = instantiateSubtree(R"svg(
+    <style>
+      use { width: 14px; height: 12px; }
+    </style>
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"
+         style="width: 14px; height: 12px"/>
+  )svg");
+  auto useSizeBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"/>
+  )svg");
+  const auto maybeWithAttrs = useSizeWithCss.querySelector("#withAttrs");
+  ASSERT_THAT(maybeWithAttrs, Optional(testing::_));
+  const auto withAttrs = maybeWithAttrs->cast<SVGUseElement>();
+  EXPECT_THAT(withAttrs.computedWidth(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.computedHeight(), Optional(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.worldBounds(), Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated));
+
+  // 2. `<symbol>` with all four geometry attributes beats competing CSS rules.
+  auto symbolWithCss = instantiateSubtree(R"svg(
+    <style>
+      symbol, #symAttrs { x: 8px; y: 8px; width: 12px; height: 10px; }
+    </style>
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4"
+              style="x: 8px; y: 8px; width: 12px; height: 10px">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+  )svg");
+  auto symbolBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+  )svg");
+  const auto maybeUSymAttrs = symbolWithCss.querySelector("#uSymAttrs");
+  ASSERT_THAT(maybeUSymAttrs, Optional(testing::_));
+  EXPECT_THAT(maybeUSymAttrs->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(3.0, 3.0), Vector2d(9.0, 7.0))));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(symbolBaseline).generated));
+
+  // 3. `<mask>` and `<pattern>` geometry attributes remain plain non-presentation attributes.
+  auto maskedWithCss = instantiateSubtree(R"svg(
+    <style>
+      mask, #m { x: 8px; y: 8px; width: 8px; height: 8px; }
+    </style>
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16"
+            style="x: 8px; y: 8px; width: 8px; height: 8px">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  auto maskedBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  const auto maybeMask = maskedWithCss.querySelector("#m");
+  ASSERT_THAT(maybeMask, Optional(testing::_));
+  const auto mask = maybeMask->cast<SVGMaskElement>();
+  EXPECT_THAT(mask.x(), Optional(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(maskedBaseline).generated));
+
+  auto patternWithCss = instantiateSubtree(R"svg(
+    <style>
+      pattern, #p { x: 4px; y: 4px; width: 16px; height: 16px; }
+    </style>
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"
+               style="x: 4px; y: 4px; width: 16px; height: 16px">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  auto patternBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  const auto maybePattern = patternWithCss.querySelector("#p");
+  ASSERT_THAT(maybePattern, Optional(testing::_));
+  const auto pattern = maybePattern->cast<SVGPatternElement>();
+  EXPECT_THAT(pattern.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(pattern.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(patternBaseline).generated));
 }
 
 // ---------------------------------------------------------------------------

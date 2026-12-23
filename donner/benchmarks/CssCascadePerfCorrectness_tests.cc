@@ -419,7 +419,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(LoadUncached("Splash", Document::Splash, RegistryCopies(520)),
                       LoadUncached("BootstrapIcons", Document::Icons, RegistryCopies(3057)),
                       LoadUncached("Tiger", Document::Tiger, RegistryCopies(481)),
-                      LoadUncached("UseInstances", Document::UseInstances, RegistryCopies(4021)),
+                      LoadUncached("UseInstances", Document::UseInstances, RegistryCopies(4221)),
                       GeneratedUncached("Mixed1000x0", 1000, 0, CascadeRuleKind::Mixed,
                                         RegistryCopies(910)),
                       EditUncached("SplashClass", Document::Splash, kSplashTarget,
@@ -433,7 +433,7 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(Load("Splash", Document::Splash, RegistryCopies(520)),
                       Load("BootstrapIcons", Document::Icons, RegistryCopies(3057)),
                       Load("Tiger", Document::Tiger, RegistryCopies(481)),
-                      Load("UseInstances", Document::UseInstances, RegistryCopies(4021))),
+                      Load("UseInstances", Document::UseInstances, RegistryCopies(4221))),
     CaseName);
 
 /// Matches a measurement whose repetitions all did the ancestor-filter work of \p expected.
