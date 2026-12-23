@@ -2,21 +2,37 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <span>
+#include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/encoding/Base64.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/css/selectors/AttributeSelector.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGMaskElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/style/StyleCascadeMetrics.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
+using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
@@ -24,6 +40,303 @@ namespace {
 
 using css::Color;
 using css::RGBA;
+
+/// Renders \p source, parsed as a whole file. The bitmap is empty if it does not parse.
+RendererBitmap RenderFile(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_FALSE(parsed.hasError());
+  if (parsed.hasError()) {
+    return {};
+  }
+  SVGDocument document = std::move(parsed.result());
+  Renderer renderer;
+  renderer.draw(document);
+  return renderer.takeSnapshot();
+}
+
+/// The bitmap a 16x16 file renders to when one opaque \p color covers it.
+RendererBitmap SolidBitmap(RGBA color) {
+  RendererBitmap bitmap;
+  bitmap.dimensions = Vector2i(16, 16);
+  bitmap.rowBytes = 16 * 4;
+  bitmap.alphaType = AlphaType::Unpremultiplied;
+  for (int i = 0; i < 16 * 16; ++i) {
+    bitmap.pixels.insert(bitmap.pixels.end(), {color.r, color.g, color.b, color.a});
+  }
+  return bitmap;
+}
+
+/// A 16x16 file with \p stylesheet and one rect that covers it. The file also has the kinds of
+/// node that are not elements.
+std::string RectFile(std::string_view stylesheet) {
+  return "<?xml version=\"1.0\"?><!-- before --><?before data?>"
+         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><style>" +
+         std::string(stylesheet) +
+         "</style><!-- inside --><?inside data?>text<![CDATA[data]]>"
+         "<rect id=\"r\" class=\"c\" width=\"16\" height=\"16\"/></svg><!-- after -->";
+}
+
+/// A 16x16 file that shows the file \p inner as an image.
+std::string ImageFile(std::string_view inner) {
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+         "<image width=\"16\" height=\"16\" href=\"data:image/svg+xml;base64," +
+         EncodeBase64Data(
+             std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size())) +
+         "\"/></svg>";
+}
+
+/// A 16x16 file with \p stylesheet and an instance of a rect that covers it. The rect itself is
+/// outside the file's bounds.
+std::string UseFile(std::string_view stylesheet) {
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><style>" +
+         std::string(stylesheet) +
+         "</style><rect id=\"r\" x=\"16\" width=\"16\" height=\"16\"/>"
+         "<use href=\"#r\" x=\"-16\"/></svg>";
+}
+
+const RGBA kRed(255, 0, 0, 255);
+const RGBA kBlack(0, 0, 0, 255);
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassRenders) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(":defined { fill: red }")),
+                                       SolidBitmap(kRed), "defined",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassInsideIsRenders) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(":is(:defined) { fill: red }")),
+                                       SolidBitmap(kRed), "is_defined",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, NotDefinedPseudoClassRenders) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile("*:not(:defined) { stroke-width: 2 }")),
+                                       SolidBitmap(kBlack), "not_defined",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(":defined { fill: red }"))),
+                                       SolidBitmap(kRed), "defined_in_embedded_image",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
+  auto [document, rect] = instantiateSubtreeElement(R"svg(
+    <rect id="r" width="5" height="6"/>
+    <style>
+      :defined:not(rect) { stroke-width: 7 }
+      :not(:defined):not(rect) { stroke-width: 3 }
+    </style>
+  )svg");
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode node = xml::XMLNode::TryCast(rect.unsafeEntityHandle()).value();
+  xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "wrapper");
+  node.parentElement().value().appendChild(wrapper);
+  wrapper.appendChild(node);
+
+  // The rect matches neither rule, so it inherits the raw XML element's value.
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(),
+              Optional(testing::Eq(Lengthd(3, Lengthd::Unit::None))));
+}
+
+/// The initial value of `stroke-width`.
+const Lengthd kInitialWidth(1);
+
+/// The computed `stroke-width` of the root element of \p document and of its only rect.
+std::vector<std::optional<Lengthd>> RootAndRectStrokeWidth(SVGDocument& document) {
+  std::vector<std::optional<Lengthd>> widths = {
+      document.svgElement().getComputedStyle().strokeWidth.get()};
+  if (const std::optional<SVGElement> rect = document.querySelector("rect")) {
+    widths.push_back(rect->getComputedStyle().strokeWidth.get());
+  }
+  return widths;
+}
+
+/// The `font-size` that the root element of a document with \p stylesheet computes to.
+std::optional<Lengthd> RootFontSize(std::string_view stylesheet) {
+  SVGDocument document =
+      instantiateSubtree("<style>" + std::string(stylesheet) + "</style><rect/>");
+  return document.svgElement().getComputedStyle().fontSize.get();
+}
+
+// Each rule excludes every element in the document, so only a node that is not an element can match
+// it. The document node would then pass its value on to the root element and to the rect.
+TEST(SVGStyleCascadeTests, RulesDoNotMatchTheDocumentNode) {
+  constexpr std::string_view kSelectors[] = {
+      "*",
+      "*|*",
+      ":root",
+      ":first-child",
+      ":last-child",
+      ":only-child",
+      ":first-of-type",
+      ":last-of-type",
+      ":only-of-type",
+      ":not(.missing)",
+      ":not(:defined)",
+      ":is(:root, .missing)",
+      ":where(:root)",
+      ":has(rect)",
+      ":has(> svg)",
+  };
+  for (const std::string_view selector : kSelectors) {
+    SCOPED_TRACE(selector);
+    SVGDocument document =
+        instantiateSubtree("<style><![CDATA[" + std::string(selector) +
+                           ":not(svg):not(style):not(rect) { stroke-width: 7 }]]></style><rect/>");
+    EXPECT_THAT(RootAndRectStrokeWidth(document), testing::Each(Optional(kInitialWidth)));
+  }
+}
+
+TEST(SVGStyleCascadeTests, RootElementFontSizeIsRelativeToTheInitialValue) {
+  const std::optional<Lengthd> expected(Lengthd(24, Lengthd::Unit::Px));
+  EXPECT_THAT(RootFontSize("svg { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize("* { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize(":root { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize(":root { font-size: 200% }"), testing::Eq(expected));
+}
+
+TEST(SVGStyleCascadeTests, RootElementInheritsInitialValues) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>
+      :not(svg):not(style):not(rect) { opacity: 0.25; --width: 7 }
+      svg { opacity: inherit; stroke-width: var(--width, 3) }
+    </style>
+    <rect/>
+  )svg");
+  EXPECT_THAT(document.svgElement().getComputedStyle().opacity.get(), Optional(testing::Eq(1.0)));
+  EXPECT_THAT(document.svgElement().getComputedStyle().strokeWidth.get(),
+              Optional(testing::Eq(Lengthd(3))));
+  const std::optional<SVGElement> rect = document.querySelector("rect");
+  ASSERT_THAT(rect, Optional(testing::_));
+  std::ignore = rect->getComputedStyle();
+  EXPECT_THAT(FindCustomPropertyDeclaration(*rect, "--width"), testing::Eq(std::nullopt));
+}
+
+TEST(SVGStyleCascadeTests, RuleThatExcludesEveryElementDoesNotPaint) {
+  constexpr std::string_view kStylesheet = ":not(svg):not(style):not(rect):not(use) { fill: red }";
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(kStylesheet)), SolidBitmap(kBlack),
+                                       "excludes_every_element",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(kStylesheet))),
+                                       SolidBitmap(kBlack), "excludes_every_element_in_image",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(UseFile(kStylesheet)), SolidBitmap(kBlack),
+                                       "excludes_every_element_in_use",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, RootPseudoClassMatchesOnlyTheRootOfEachDocument) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(":root { fill: red }"))),
+                                       SolidBitmap(kRed), "root_of_image",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(UseFile("rect:root { fill: red }")),
+                                       SolidBitmap(kBlack), "root_of_use_instance",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, StylesheetEditDoesNotMatchTheDocumentNode) {
+  SVGDocument document = instantiateSubtree("<style>.missing { stroke-width: 7 }</style><rect/>");
+  Renderer renderer;
+  renderer.draw(document);
+  const components::StyleCascadeMetrics& metrics =
+      document.unsafeRegistry().ctx().get<components::StyleCascadeMetrics>();
+  const std::uint64_t cascadedBefore = metrics.counters.elementsCascaded;
+
+  const std::string_view oldSelector = ".missing";
+  const std::size_t start = document.source().find(oldSelector);
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + oldSelector.size())},
+      .replacement = ":not(svg):not(style):not(rect)",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_TRUE(result.applied);
+  renderer.draw(document);
+  EXPECT_THAT(metrics.counters.elementsCascaded - cascadedBefore, testing::Eq(0u));
+  EXPECT_THAT(RootAndRectStrokeWidth(document), testing::Each(Optional(kInitialWidth)));
+}
+
+// The file has a comment, a processing instruction and text around its elements. Rules whose
+// selector does not parse are dropped, so this checks that the rest are safe to match, not what
+// they match.
+TEST(SVGStyleCascadeTests, SelectorFormsRenderWithNodesThatAreNotElements) {
+  constexpr std::string_view kSelectors[] = {
+      ":root",
+      ":scope",
+      ":empty",
+      ":first-child",
+      ":last-child",
+      ":only-child",
+      ":first-of-type",
+      ":last-of-type",
+      ":only-of-type",
+      ":defined",
+      ":nth-child(n)",
+      ":nth-child(2n+1 of :defined)",
+      ":nth-last-child(n)",
+      ":nth-last-child(n of :defined)",
+      ":nth-of-type(n)",
+      ":nth-last-of-type(n)",
+      ":is(rect, :defined)",
+      ":where(:defined)",
+      ":not(:defined)",
+      ":not(rect)",
+      ":has(> :defined)",
+      ":has(:defined)",
+      ":has(+ :defined)",
+      ":has(~ :defined)",
+      ":hover",
+      ":unknown",
+      ":unknown(1)",
+      "::before",
+      "*",
+      "rect",
+      "#r",
+      ".c",
+      "[id]",
+      "[id=r]",
+      "[id~=r]",
+      "[id|=r]",
+      "[id^=r]",
+      "[id$=r]",
+      "[id*=r]",
+      "[*|id]",
+  };
+  constexpr std::string_view kForms[] = {
+      "S",         "*S",
+      "*|*S",      "|*S",
+      ":not(S)",   ":is(S)",
+      ":where(S)", ":has(S)",
+      "S *",       "S > *",
+      "S + *",     "S ~ *",
+      "* S",       "* > S",
+      "* + S",     "* ~ S",
+      "S:defined", ":defined S",
+      "S > S",     ":not(:is(S))",
+      ":is(S, *)", ":nth-child(n of S)",
+  };
+  int index = 0;
+  for (const std::string_view selector : kSelectors) {
+    std::string stylesheet;
+    for (const std::string_view form : kForms) {
+      std::string rule;
+      for (const char c : form) {
+        if (c == 'S') {
+          rule += selector;
+        } else {
+          rule += c == '>' ? "&gt;" : std::string(1, c);
+        }
+      }
+      stylesheet += rule + " { stroke-width: 2 }\n";
+    }
+    SCOPED_TRACE(selector);
+    editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(stylesheet)), SolidBitmap(kBlack),
+                                         "selector_form_" + std::to_string(index++),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
 
 TEST(SVGStyleCascadeTests, ProgrammaticDocumentReportsMatchedRuleWithoutSourceRanges) {
   SVGDocument document;
@@ -768,6 +1081,252 @@ TEST(SVGStyleCascadeTests, StylesheetOverridesPresentationAttribute) {
   const auto& style = rect->getComputedStyle();
   EXPECT_THAT(style.fill.get(),
               Optional(PaintServer(PaintServer::Solid(Color(RGBA(0, 0x80, 0, 0xFF))))));
+}
+
+TEST(SVGStyleCascadeTests, UseXYAttributesLoseToInlineStyleAndStylesheet) {
+  auto inlineDoc = instantiateSubtree(R"svg(
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uBox" href="#box" x="1" y="2" style="x: 5px; y: 6px"/>
+    <use id="uSym" href="#sym" x="9" y="9" width="6" height="3" style="x: 2px; y: 11px"/>
+  )svg");
+
+  const auto maybeUBox = inlineDoc.querySelector("#uBox");
+  ASSERT_THAT(maybeUBox, Optional(testing::_));
+  const auto uBox = maybeUBox->cast<SVGUseElement>();
+  EXPECT_THAT(uBox.x(), Eq(Lengthd(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.y(), Eq(Lengthd(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBox.computedX(), Eq(Lengthd(5.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(uBox.computedY(), Eq(Lengthd(6.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(uBox.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(9.0, 9.0))));
+
+  const auto maybeUSym = inlineDoc.querySelector("#uSym");
+  ASSERT_THAT(maybeUSym, Optional(testing::_));
+  const auto uSym = maybeUSym->cast<SVGUseElement>();
+  EXPECT_THAT(uSym.worldBounds(), Optional(Box2d(Vector2d(2.0, 11.0), Vector2d(8.0, 14.0))));
+
+  const AsciiImage expectedInline = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="5" y="6" width="4" height="3" fill="black"/>
+    <rect x="2" y="11" width="6" height="3" fill="black"/>
+  )svg");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(inlineDoc).generated,
+              Eq(expectedInline.generated));
+
+  auto sheetDoc = instantiateSubtree(R"svg(
+    <style>
+      use { x: 2px; y: 3px; }
+      .cls { x: 5px; y: 6px; }
+      #byId { x: 9px; y: 10px; }
+    </style>
+    <defs>
+      <rect id="box" width="3" height="2" fill="black"/>
+    </defs>
+    <use id="byType" href="#box" x="1" y="1"/>
+    <use id="byClass" class="cls" href="#box" x="1" y="1"/>
+    <use id="byId" class="cls" href="#box" x="1" y="1"/>
+  )svg");
+
+  const auto maybeByType = sheetDoc.querySelector("#byType");
+  ASSERT_THAT(maybeByType, Optional(testing::_));
+  const auto byType = maybeByType->cast<SVGUseElement>();
+  EXPECT_THAT(byType.worldBounds(), Optional(Box2d(Vector2d(2.0, 3.0), Vector2d(5.0, 5.0))));
+
+  const auto maybeByClass = sheetDoc.querySelector("#byClass");
+  ASSERT_THAT(maybeByClass, Optional(testing::_));
+  const auto byClass = maybeByClass->cast<SVGUseElement>();
+  EXPECT_THAT(byClass.worldBounds(), Optional(Box2d(Vector2d(5.0, 6.0), Vector2d(8.0, 8.0))));
+
+  const auto maybeById = sheetDoc.querySelector("#byId");
+  ASSERT_THAT(maybeById, Optional(testing::_));
+  const auto byId = maybeById->cast<SVGUseElement>();
+  EXPECT_THAT(byId.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(12.0, 12.0))));
+
+  const AsciiImage expectedSheet = RendererTestUtils::renderToAsciiImage(R"svg(
+    <rect x="2" y="3" width="3" height="2" fill="black"/>
+    <rect x="5" y="6" width="3" height="2" fill="black"/>
+    <rect x="9" y="10" width="3" height="2" fill="black"/>
+  )svg");
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(sheetDoc).generated,
+              Eq(expectedSheet.generated));
+}
+
+TEST(SVGStyleCascadeTests, UseXYLiveAttributeEditsAndCppSetters) {
+  auto doc = instantiateSubtree(R"svg(
+    <style>
+      use { y: 6px; }
+    </style>
+    <defs>
+      <rect id="box" width="4" height="3" fill="black"/>
+    </defs>
+    <use id="u" href="#box" x="1" y="2"/>
+    <use id="uBad" href="#box" x="bogus" y="2"/>
+  )svg");
+
+  const auto maybeUBad = doc.querySelector("#uBad");
+  ASSERT_THAT(maybeUBad, Optional(testing::_));
+  const auto uBad = maybeUBad->cast<SVGUseElement>();
+  EXPECT_THAT(uBad.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(uBad.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  const auto maybeUse = doc.querySelector("#u");
+  ASSERT_THAT(maybeUse, Optional(testing::_));
+  auto use = maybeUse->cast<SVGUseElement>();
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(1.0, 6.0), Vector2d(5.0, 9.0))));
+
+  // Updating presentation attributes applies where CSS does not declare the property (`x`), and
+  // yields where `<style>` declares `y`.
+  use.setAttribute("x", "4");
+  use.setAttribute("y", "9");
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.y(), Eq(Lengthd(9.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  // Live `setAttribute` with an invalid presentation value keeps the last valid geometry while
+  // storing the raw attribute string; `removeAttribute` clears it back to the default 0.
+  use.setAttribute("x", "bogus");
+  EXPECT_THAT(use.getAttribute("x"), Optional(RcString("bogus")));
+  EXPECT_THAT(use.x(), Eq(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(4.0, 6.0), Vector2d(8.0, 9.0))));
+
+  use.removeAttribute("x");
+  use.removeAttribute("y");
+  EXPECT_THAT(use.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(0.0, 6.0), Vector2d(4.0, 9.0))));
+
+  // C++ typed setters write at Override specificity, beating stylesheet and inline !important
+  // rules, and survive removing the XML attribute.
+  use.setStyle("x: 9px !important; y: 10px !important");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(9.0, 10.0), Vector2d(13.0, 13.0))));
+
+  use.setX(Lengthd(2.0, Lengthd::Unit::Px));
+  use.setY(Lengthd(4.0, Lengthd::Unit::Px));
+  use.removeAttribute("y");
+  EXPECT_THAT(use.worldBounds(), Optional(Box2d(Vector2d(2.0, 4.0), Vector2d(6.0, 7.0))));
+}
+
+TEST(SVGStyleCascadeTests, UseWidthHeightAndSymbolMaskPatternAttributesBeatCss) {
+  // 1. `<use>` with `width`/`height` attributes and competing CSS `width`/`height` keeps the
+  // attribute dimensions (suppressing CSS `width`/`height` when no XML attributes are authored is
+  // tracked separately in #3255).
+  auto useSizeWithCss = instantiateSubtree(R"svg(
+    <style>
+      use { width: 14px; height: 12px; }
+    </style>
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"
+         style="width: 14px; height: 12px"/>
+  )svg");
+  auto useSizeBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 4 4" preserveAspectRatio="none">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="withAttrs" href="#sym" x="1" y="1" width="8" height="4"/>
+  )svg");
+  const auto maybeWithAttrs = useSizeWithCss.querySelector("#withAttrs");
+  ASSERT_THAT(maybeWithAttrs, Optional(testing::_));
+  const auto withAttrs = maybeWithAttrs->cast<SVGUseElement>();
+  EXPECT_THAT(withAttrs.computedWidth(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.computedHeight(), Optional(Lengthd(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(withAttrs.worldBounds(), Optional(Box2d(Vector2d(1.0, 1.0), Vector2d(9.0, 5.0))));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(useSizeWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(useSizeBaseline).generated));
+
+  // 2. `<symbol>` with all four geometry attributes beats competing CSS rules.
+  auto symbolWithCss = instantiateSubtree(R"svg(
+    <style>
+      symbol, #symAttrs { x: 8px; y: 8px; width: 12px; height: 10px; }
+    </style>
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4"
+              style="x: 8px; y: 8px; width: 12px; height: 10px">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+  )svg");
+  auto symbolBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <symbol id="symAttrs" viewBox="0 0 4 4" preserveAspectRatio="none"
+              x="1" y="2" width="6" height="4">
+        <rect width="4" height="4" fill="black"/>
+      </symbol>
+    </defs>
+    <use id="uSymAttrs" href="#symAttrs" x="2" y="1"/>
+  )svg");
+  const auto maybeUSymAttrs = symbolWithCss.querySelector("#uSymAttrs");
+  ASSERT_THAT(maybeUSymAttrs, Optional(testing::_));
+  EXPECT_THAT(maybeUSymAttrs->cast<SVGUseElement>().worldBounds(),
+              Optional(Box2d(Vector2d(3.0, 3.0), Vector2d(9.0, 7.0))));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(symbolWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(symbolBaseline).generated));
+
+  // 3. `<mask>` and `<pattern>` geometry attributes remain plain non-presentation attributes.
+  auto maskedWithCss = instantiateSubtree(R"svg(
+    <style>
+      mask, #m { x: 8px; y: 8px; width: 8px; height: 8px; }
+    </style>
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16"
+            style="x: 8px; y: 8px; width: 8px; height: 8px">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  auto maskedBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="8" height="16">
+        <rect width="16" height="16" fill="white"/>
+      </mask>
+    </defs>
+    <rect width="16" height="16" fill="black" mask="url(#m)"/>
+  )svg");
+  const auto maybeMask = maskedWithCss.querySelector("#m");
+  ASSERT_THAT(maybeMask, Optional(testing::_));
+  const auto mask = maybeMask->cast<SVGMaskElement>();
+  EXPECT_THAT(mask.x(), Optional(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(maskedWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(maskedBaseline).generated));
+
+  auto patternWithCss = instantiateSubtree(R"svg(
+    <style>
+      pattern, #p { x: 4px; y: 4px; width: 16px; height: 16px; }
+    </style>
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8"
+               style="x: 4px; y: 4px; width: 16px; height: 16px">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  auto patternBaseline = instantiateSubtree(R"svg(
+    <defs>
+      <pattern id="p" patternUnits="userSpaceOnUse" x="0" y="0" width="8" height="8">
+        <rect width="4" height="4" fill="black"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#p)"/>
+  )svg");
+  const auto maybePattern = patternWithCss.querySelector("#p");
+  ASSERT_THAT(maybePattern, Optional(testing::_));
+  const auto pattern = maybePattern->cast<SVGPatternElement>();
+  EXPECT_THAT(pattern.x(), Eq(Lengthd(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(pattern.width(), Optional(Lengthd(8.0, Lengthd::Unit::None)));
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(patternWithCss).generated,
+              Eq(RendererTestUtils::renderToAsciiImage(patternBaseline).generated));
 }
 
 // ---------------------------------------------------------------------------

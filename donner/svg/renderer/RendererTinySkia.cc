@@ -4409,26 +4409,32 @@ void RendererTinySkia::compositePixmap(const tiny_skia::Pixmap& pixmap, double o
 }
 
 /// Map donner MixBlendMode to tiny_skia::BlendMode.
+/// @param mode Donner blend mode to map.
 static tiny_skia::BlendMode toTinyBlendMode(MixBlendMode mode) {
-  switch (mode) {
-    case MixBlendMode::Normal: return tiny_skia::BlendMode::SourceOver;
-    case MixBlendMode::Multiply: return tiny_skia::BlendMode::Multiply;
-    case MixBlendMode::Screen: return tiny_skia::BlendMode::Screen;
-    case MixBlendMode::Overlay: return tiny_skia::BlendMode::Overlay;
-    case MixBlendMode::Darken: return tiny_skia::BlendMode::Darken;
-    case MixBlendMode::Lighten: return tiny_skia::BlendMode::Lighten;
-    case MixBlendMode::ColorDodge: return tiny_skia::BlendMode::ColorDodge;
-    case MixBlendMode::ColorBurn: return tiny_skia::BlendMode::ColorBurn;
-    case MixBlendMode::HardLight: return tiny_skia::BlendMode::HardLight;
-    case MixBlendMode::SoftLight: return tiny_skia::BlendMode::SoftLight;
-    case MixBlendMode::Difference: return tiny_skia::BlendMode::Difference;
-    case MixBlendMode::Exclusion: return tiny_skia::BlendMode::Exclusion;
-    case MixBlendMode::Hue: return tiny_skia::BlendMode::Hue;
-    case MixBlendMode::Saturation: return tiny_skia::BlendMode::Saturation;
-    case MixBlendMode::Color: return tiny_skia::BlendMode::Color;
-    case MixBlendMode::Luminosity: return tiny_skia::BlendMode::Luminosity;
-  }
-  return tiny_skia::BlendMode::SourceOver;
+  using Mode = tiny_skia::BlendMode;
+  static constexpr auto kModes = [] {
+    std::array<Mode, static_cast<std::size_t>(MixBlendMode::PlusLighter) + 1> modes{};
+    modes[static_cast<std::size_t>(MixBlendMode::Normal)] = Mode::SourceOver;
+    modes[static_cast<std::size_t>(MixBlendMode::Multiply)] = Mode::Multiply;
+    modes[static_cast<std::size_t>(MixBlendMode::Screen)] = Mode::Screen;
+    modes[static_cast<std::size_t>(MixBlendMode::Overlay)] = Mode::Overlay;
+    modes[static_cast<std::size_t>(MixBlendMode::Darken)] = Mode::Darken;
+    modes[static_cast<std::size_t>(MixBlendMode::Lighten)] = Mode::Lighten;
+    modes[static_cast<std::size_t>(MixBlendMode::ColorDodge)] = Mode::ColorDodge;
+    modes[static_cast<std::size_t>(MixBlendMode::ColorBurn)] = Mode::ColorBurn;
+    modes[static_cast<std::size_t>(MixBlendMode::HardLight)] = Mode::HardLight;
+    modes[static_cast<std::size_t>(MixBlendMode::SoftLight)] = Mode::SoftLight;
+    modes[static_cast<std::size_t>(MixBlendMode::Difference)] = Mode::Difference;
+    modes[static_cast<std::size_t>(MixBlendMode::Exclusion)] = Mode::Exclusion;
+    modes[static_cast<std::size_t>(MixBlendMode::Hue)] = Mode::Hue;
+    modes[static_cast<std::size_t>(MixBlendMode::Saturation)] = Mode::Saturation;
+    modes[static_cast<std::size_t>(MixBlendMode::Color)] = Mode::Color;
+    modes[static_cast<std::size_t>(MixBlendMode::Luminosity)] = Mode::Luminosity;
+    modes[static_cast<std::size_t>(MixBlendMode::PlusLighter)] = Mode::Plus;
+    return modes;
+  }();
+  const auto index = static_cast<std::size_t>(mode);
+  return index < kModes.size() ? kModes[index] : Mode::SourceOver;
 }
 
 tiny_skia::PixmapPaint RendererTinySkia::makePixmapPaint(const tiny_skia::Pixmap& destination,

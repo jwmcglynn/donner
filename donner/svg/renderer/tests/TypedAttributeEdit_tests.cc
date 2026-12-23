@@ -6,6 +6,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -631,9 +632,9 @@ INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
 
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
 
-// An edit re-derives only the edited attribute: values set through the typed setters, which do not
-// write attributes, survive, and the element keeps its identity with no subtree or document
-// reparse.
+// An edit re-derives only the edited attribute: values set through the typed setters, most of
+// which do not write attributes, survive, and the element keeps its identity with no subtree or
+// document reparse.
 TEST_P(TypedAttributeEditScopeTest, OnlyTheEditedAttributeIsReparsed) {
   const Source source = GetParam();
   std::optional<SVGDocument> parsed =
@@ -716,6 +717,92 @@ TEST_P(TypedAttributeEditScopeTest, TextPathSpacingEditUpdatesTheTypedState) {
   textPath.setAttribute(AttributeName("spacing"), "auto");
   textPath.removeAttribute(AttributeName("spacing"));
   EXPECT_THAT(spacing(), Eq(components::TextPathSpacing::Exact));
+}
+
+// The typed setters re-lay out text that a retained renderer has already drawn.
+TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    GTEST_SKIP() << "Feature disabled in this configuration";
+  }
+  const auto textPathWith = [](std::string_view attributes) {
+    return TextOf("<text font-size='6'><textPath id='p' href='#a' " + std::string(attributes) +
+                  ">Text on</textPath></text>");
+  };
+  const std::pair<const char*, std::function<void(SVGTextPathElement&)>> edits[] = {
+      {"method='stretch'",
+       [](SVGTextPathElement& textPath) { textPath.setMethod(TextPathMethod::Stretch); }},
+      {"side='right'", [](SVGTextPathElement& textPath) { textPath.setSide(TextPathSide::Right); }},
+  };
+  for (const auto& [attribute, edit] : edits) {
+    SCOPED_TRACE(attribute);
+    std::optional<SVGDocument> fresh = Parse(textPathWith(attribute), GetParam());
+    std::optional<SVGDocument> document = Parse(textPathWith(""), GetParam());
+    ASSERT_THAT(fresh, Optional(testing::_));
+    ASSERT_THAT(document, Optional(testing::_));
+    const RendererBitmap expected = RenderDocumentWithActiveBackend(*fresh);
+
+    std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    renderer->draw(*document);
+    const std::string label = "text-path-typed-" + std::string(attribute, 4);
+    ASSERT_THAT(IdentityMismatchCount(SnapshotActiveFrame(*renderer), expected, label + "-premise"),
+                Gt(0));
+
+    SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
+    edit(textPath);
+    renderer->draw(*document);
+    editor::tests::CompareBitmapToBitmap(SnapshotActiveFrame(*renderer), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The typed setters write the attribute but not the source text, and later edits to an authored
+// attribute still apply.
+TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersKeepAuthoredAttributesEditable) {
+  std::optional<SVGDocument> document =
+      Parse(TextOf("<text font-size='6'><textPath id='p' href='#a' method='align' "
+                   "spacing='exact' side='left'>Text on</textPath></text>"),
+            GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();
+  // The getters read the attributes and text layout reads the component, so both are checked.
+  const auto expectKeywords = [&](std::string_view step, TextPathMethod method,
+                                  TextPathSpacing spacing, TextPathSide side) {
+    SCOPED_TRACE(step);
+    EXPECT_THAT(textPath.method(), Eq(method));
+    EXPECT_THAT(textPath.spacing(), Eq(spacing));
+    EXPECT_THAT(textPath.side(), Eq(side));
+    const auto& component = textPath.unsafeEntityHandle().get<components::TextPathComponent>();
+    EXPECT_THAT(component.method, Eq(method));
+    EXPECT_THAT(component.spacing, Eq(spacing));
+    EXPECT_THAT(component.side, Eq(side));
+  };
+  const auto setAll = [&]() {
+    textPath.setMethod(TextPathMethod::Stretch);
+    textPath.setSpacing(TextPathSpacing::Auto);
+    textPath.setSide(TextPathSide::Right);
+  };
+
+  const std::string source(document->source());
+  setAll();
+  expectKeywords("after the typed setters", TextPathMethod::Stretch, TextPathSpacing::Auto,
+                 TextPathSide::Right);
+  EXPECT_THAT(document->source(), Eq(source));
+
+  textPath.setAttribute("method", "align");
+  textPath.setAttribute("spacing", "exact");
+  textPath.setAttribute("side", "left");
+  expectKeywords("after setAttribute", TextPathMethod::Align, TextPathSpacing::Exact,
+                 TextPathSide::Left);
+
+  setAll();
+  textPath.removeAttribute("method");
+  textPath.removeAttribute("spacing");
+  textPath.removeAttribute("side");
+  expectKeywords("after removeAttribute", TextPathMethod::Align, TextPathSpacing::Exact,
+                 TextPathSide::Left);
+  EXPECT_THAT(textPath.getAttribute("method"), Eq(std::nullopt));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Eq(std::nullopt));
+  EXPECT_THAT(textPath.getAttribute("side"), Eq(std::nullopt));
 }
 
 TEST(TypedAttributeEditProgrammaticTest, ProgrammaticDocumentAppliesTypedAttributeEdits) {

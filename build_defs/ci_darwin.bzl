@@ -126,7 +126,8 @@ def declare_darwin_variants(ci):
                 testonly = True,
             )
         run = "shard_count" in source and _runs_in_native_lane(tags)
-        # Size checks and browser journeys consume the same Darwin-configured editor package.
+        # Size checks and browser journeys load the same linked editor modules, which one
+        # configuration keeps to a single link.
         editor_package = native.package_name() == "donner/editor/wasm" and "editor-wasm-check" in tags
         gpu = "resources:local_gpu:1" in tags or "launches-browser" in tags or editor_package
         profile = "desktop" if "requires_desktop_session" in tags or editor_package else "ordinary"

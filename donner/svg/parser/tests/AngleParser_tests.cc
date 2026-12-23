@@ -74,4 +74,31 @@ TEST(AngleParserTest, BareNumber) {
               ParseErrorIs("Invalid angle"));
 }
 
+TEST(AngleParserTest, OutOfRangeAnglesClampToMultipleOf360Degrees) {
+  for (const std::string_view input : {
+           "1e999deg",
+           "-1e999deg",
+           "1e999grad",
+           "-1e999grad",
+           "1e999rad",
+           "-1e999rad",
+           "1e999turn",
+           "-1e999turn",
+           "1e307turn",
+           "-1e307turn",
+           "1e308rad",
+           "-1e308rad",
+           "calc(1e308deg * 10)",
+           "calc(infinity * 1deg)",
+           "calc(-infinity * 1deg)",
+       }) {
+    SCOPED_TRACE(input);
+    EXPECT_THAT(ParseAngle(ParseComponentValue(input)), ParseResultIs(0.0));
+  }
+
+  EXPECT_THAT(ParseAngle("1e999"_cv, AngleParseOptions::AllowNumbersInDegrees), ParseResultIs(0.0));
+  EXPECT_THAT(ParseAngle("-1e999"_cv, AngleParseOptions::AllowNumbersInDegrees),
+              ParseResultIs(0.0));
+}
+
 }  // namespace donner::svg::parser

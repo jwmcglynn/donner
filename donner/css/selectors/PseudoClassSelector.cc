@@ -1,7 +1,7 @@
 #include "donner/css/selectors/PseudoClassSelector.h"
 
 #include <algorithm>
-#include <array>
+#include <span>
 
 #include "donner/css/Selector.h"
 
@@ -9,11 +9,9 @@ namespace donner::css {
 
 namespace {
 
-bool IsAnbPseudoClass(const RcString& ident) {
-  constexpr std::array<std::string_view, 4> kNames = {"nth-child", "nth-last-child", "nth-of-type",
-                                                      "nth-last-of-type"};
+bool IsAnyOf(const RcString& ident, std::span<const std::string_view> names) {
   return std::ranges::any_of(
-      kNames, [&ident](std::string_view name) { return ident.equalsLowercase(name); });
+      names, [&ident](std::string_view name) { return ident.equalsLowercase(name); });
 }
 
 bool ValidSelectorArguments(const Selector* selector, bool allowEmpty) {
@@ -26,22 +24,14 @@ bool ValidSelectorArguments(const Selector* selector, bool allowEmpty) {
 
 bool PseudoClassSelector::isValid() const {
   if (!argsIfFunction) {
-    constexpr std::array<std::string_view, 10> kSimpleNames = {
-        "root",       "scope",      "defined",       "empty",        "first-child",
-        "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type"};
-    return std::ranges::any_of(
-        kSimpleNames, [this](std::string_view name) { return ident.equalsLowercase(name); });
+    return IsAnyOf(ident, kSimpleNames);
   }
   if (anbValueIfAnb) {
-    return IsAnbPseudoClass(ident) && (!selector || ValidSelectorArguments(selector.get(), false));
+    return IsAnyOf(ident, kAnbNames) &&
+           (!selector || ValidSelectorArguments(selector.get(), false));
   }
-  if (ident.equalsLowercase("is") || ident.equalsLowercase("where")) {
-    return ValidSelectorArguments(selector.get(), true);
-  }
-  if (ident.equalsLowercase("not") || ident.equalsLowercase("has")) {
-    return ValidSelectorArguments(selector.get(), false);
-  }
-  return false;
+  const bool allowEmpty = ident.equalsLowercase("is") || ident.equalsLowercase("where");
+  return IsAnyOf(ident, kSelectorListNames) && ValidSelectorArguments(selector.get(), allowEmpty);
 }
 
 PseudoClassSelector::PseudoClassSelector(const RcString& ident) : ident(ident) {}

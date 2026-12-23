@@ -848,11 +848,11 @@ private:
   /// `drawEntityRange`/`traverse`. Named with `destFromSource` convention: it
   /// maps canvas coords to the render surface we're drawing into. For the
   /// compositor's tight-bounded segment path this is `Translate(-topLeft)`
-  /// (canvas → tight-bitmap). For sub-document rendering it's a compound
-  /// `subDocFromLocal * parentAbsoluteTransform * canvasFromDoc` that, when
-  /// post-composed with the sub-doc entity's own `worldFromEntity` (named
-  /// `worldFromEntityTransform` for historical reasons - see
-  /// `RenderingInstanceComponent.h`), yields the correct device CTM.
+  /// (canvas -> tight-bitmap). For sub-document rendering it is
+  /// `hostEntityFromSubCanvas * parentAbsoluteTransform`: each sub-document
+  /// entity's `worldFromEntityTransform` already maps entity coords to the
+  /// sub-document canvas, so post-composing with this maps the sub-document
+  /// canvas (including its root background) to the active render surface.
   ///
   /// Composition order matters. `Transform2d::operator*` is left-first
   /// (`A * B` means "apply A, then B"), so the correct CTM is
@@ -862,10 +862,10 @@ private:
   /// paths (translations commute, rotations don't) - see
   /// `TightBoundsRotatedEllipseWithRotatingGradient`.
   Transform2d surfaceFromCanvasTransform_;
-  /// True while the root background is not painted. An OpenType SVG glyph document, set with
-  /// \ref setDrawsWithoutCanvas, has no canvas and paints no root background. An SVG drawn through
-  /// `<image>` or an external `<use>` does not paint it yet (issue #3189): the traversal transform
-  /// there maps the embedded document's user space, not its canvas.
+  /// True while the root background is not painted: an OpenType SVG glyph document (set with
+  /// \ref setDrawsWithoutCanvas) or an external `<use>` target has no canvas of its own, whereas
+  /// whole-document renders and `<image>` / `<feImage>` SVG sub-documents paint their canvas
+  /// background.
   bool drawingWithoutCanvas_ = false;
   Vector2i renderingSize_ = Vector2i::Zero();
   /// Extent of the surface this driver draws into when it is not the canvas. An feImage fragment

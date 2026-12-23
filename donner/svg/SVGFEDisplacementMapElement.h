@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -59,13 +59,12 @@ namespace donner::svg {
  * displacement at each pixel is: `dst[x,y] = src[x + scale*(map[x,y].xChannel - 0.5), y +
  * scale*(map[x,y].yChannel - 0.5)]`.
  */
-class SVGFEDisplacementMapElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEDisplacementMapElement : public SVGFilterTwoInputs {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEDisplacementMapElement wrapper from an entity.
-  explicit SVGFEDisplacementMapElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEDisplacementMapElement(EntityHandle handle) : SVGFilterTwoInputs(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

@@ -1,6 +1,7 @@
 #include "donner/svg/renderer/BoundingBoxQuery.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <optional>
 #include <set>
@@ -30,6 +31,7 @@
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/MarkerOrient.h"
 #include "donner/svg/core/MarkerUnits.h"
 #include "donner/svg/graph/Reference.h"
@@ -833,14 +835,20 @@ private:
            type == ElementType::TextPath || type == ElementType::A;
   }
 
+  /// Mapping from a text content element to its enclosing text root occurrence and target space.
+  struct TextRootOccurrence {
+    EntityHandle rootOccurrence;
+    Transform2d targetFromText;
+  };
+
   /**
-   * Maps the text root's coordinates, where glyphs are positioned, into the target, given \p
-   * element's mapping. The transform between them is the identity unless a span carries a
-   * transform. Nothing when \p element is not inside an occurrence of \p textRoot or the mapping
-   * cannot be inverted.
+   * Finds the enclosing occurrence of \p textRoot for \p element and maps the text root's
+   * coordinates, where glyphs are positioned, into the target space. The transform between them is
+   * the identity unless a span carries a transform. Nothing when \p element is not inside an
+   * occurrence of \p textRoot or the mapping cannot be inverted.
    */
-  std::optional<Transform2d> textRootTransform(EntityHandle element, Entity textRoot,
-                                               const Transform2d& targetFromElement) {
+  std::optional<TextRootOccurrence> resolveTextRootOccurrence(
+      EntityHandle element, Entity textRoot, const Transform2d& targetFromElement) {
     EntityHandle rootOccurrence = element;
     Transform2d rootFromElement;
     while (LightElement(rootOccurrence).entity() != textRoot) {
@@ -855,7 +863,30 @@ private:
     if (rootFromElement.determinant() == 0.0) {
       return std::nullopt;
     }
-    return rootFromElement.inverse() * targetFromElement;
+    return TextRootOccurrence{
+        .rootOccurrence = rootOccurrence,
+        .targetFromText = rootFromElement.inverse() * targetFromElement,
+    };
+  }
+
+  /// Build the occurrence style mapping when \p rootOccurrence is a `<use>` shadow text root.
+  std::optional<TextStyleContext> shadowTextStyleContext(EntityHandle rootOccurrence,
+                                                         Entity textRoot) {
+    const ComputedTextComponent* authoredText = registry_.try_get<ComputedTextComponent>(textRoot);
+    if (!authoredText) {
+      return std::nullopt;
+    }
+    std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
+    std::optional<TextStyleContext> styleContext = BuildShadowTextStyleContext(
+        registry_, rootOccurrence.entity(), *authoredText, &remainingWork);
+    if (!styleContext) {
+      return std::nullopt;
+    }
+    for (const auto& [authoredEntity, shadowEntity] : styleContext->entities) {
+      (void)authoredEntity;
+      StyleSystem().computeStyle(EntityHandle(registry_, shadowEntity), warningSink_);
+    }
+    return styleContext;
   }
 
   /// Measure a text content element from its glyph cells. Returns nullopt when \p element is not
@@ -863,7 +894,7 @@ private:
   std::optional<OptionalBox> measureText(EntityHandle element, EntityHandle data,
                                          const Transform2d& targetFromElement,
                                          const BoundingBoxOptions& options) {
-    auto* textEngine = registry_.ctx().find<TextEngine>();
+    TextEngine* textEngine = registry_.ctx().find<TextEngine>();
     if (!IsTextContentType(TypeOf(data)) || !textEngine) {
       return std::nullopt;
     }
@@ -871,35 +902,60 @@ private:
     if (textRoot == entt::null) {
       return std::nullopt;
     }
-    const std::optional<Transform2d> targetFromText =
-        textRootTransform(element, textRoot, targetFromElement);
-    if (!targetFromText) {
+    const std::optional<TextRootOccurrence> occurrence =
+        resolveTextRootOccurrence(element, textRoot, targetFromElement);
+    if (!occurrence) {
       return OptionalBox();
+    }
+
+    const TextStyleContext* styleContextPtr = nullptr;
+    std::optional<TextStyleContext> styleContext;
+    if (occurrence->rootOccurrence.all_of<ShadowEntityComponent>()) {
+      assert(occurrence->rootOccurrence == element && "Shadow text must be measured at its root");
+      styleContext = shadowTextStyleContext(occurrence->rootOccurrence, textRoot);
+      if (!styleContext) {
+        return OptionalBox();
+      }
+      styleContextPtr = &*styleContext;
     }
 
     OptionalBox box;
     if (options.fill) {
-      const Box2d cells = textEngine->computedObjectBoundingBox(data);
-      if (!cells.isEmpty()) {
-        box = targetFromText->transformBox(cells);
-      }
+      box = textFillBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr);
     }
     if (options.stroke) {
-      Unite(box, textStrokeBounds(*textEngine, data, *targetFromText));
+      Unite(box, textStrokeBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr));
     }
     return box;
   }
 
+  /// The glyph-cell bounding box of a text content element in the target space. A \p styleContext
+  /// is for a whole shadow text root: queries start at authored elements, so a shadow text is
+  /// always measured at its root.
+  OptionalBox textFillBounds(TextEngine& textEngine, EntityHandle data,
+                             const Transform2d& targetFromText,
+                             const TextStyleContext* styleContext) {
+    const Box2d cells = styleContext
+                            ? textEngine.occurrenceGeometry(data, *styleContext).emBoxBounds
+                            : textEngine.computedObjectBoundingBox(data);
+    if (cells.isEmpty()) {
+      return std::nullopt;
+    }
+    return targetFromText.transformBox(cells);
+  }
+
   /// The stroke shapes of a text element's glyph outlines.
   OptionalBox textStrokeBounds(TextEngine& textEngine, EntityHandle data,
-                               const Transform2d& targetFromText) {
+                               const Transform2d& targetFromText,
+                               const TextStyleContext* styleContext) {
     std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
-    const auto geometry = textEngine.referenceGeometry(data, true, remainingWork);
+    const std::optional<TextEngine::ReferenceGeometry> geometry =
+        textEngine.referenceGeometry(data, true, remainingWork, styleContext);
     if (!geometry) {
       return std::nullopt;
     }
     OptionalBox box;
-    for (const auto& glyph : geometry->outlines) {
+    for (const TextEngine::GlyphOutline& glyph : geometry->outlines) {
       Unite(box,
             strokeBounds(EntityHandle(registry_, glyph.sourceEntity), glyph.path, targetFromText));
     }

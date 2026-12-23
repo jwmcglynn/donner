@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -277,13 +277,12 @@ namespace donner::svg {
  * feDiffuseLighting, the output is non-opaque and intended to be composited with the
  * original image using feComposite with operator="arithmetic".
  */
-class SVGFESpecularLightingElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFESpecularLightingElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFESpecularLightingElement wrapper from an entity.
-  explicit SVGFESpecularLightingElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFESpecularLightingElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

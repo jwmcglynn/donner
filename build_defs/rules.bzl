@@ -1294,6 +1294,7 @@ def donner_cc_fuzzer(
         corpus,
         deps = [],
         per_input_timeout_seconds = 25,
+        soak_seconds = 30,
         tags = [],
         routing_manifest = None,
         routing_manifest_visibility = None,
@@ -1319,6 +1320,9 @@ def donner_cc_fuzzer(
         than the longest unit it already reported, seeds included) still fails the soak when its
         replay also takes 10 s or more; seed corpus replay, the process's warm-up, is held only
         to this hang guard.
+      soak_seconds: Time of `{name}_soak` under `--config=fuzz-soak`, seed replay included. Raise
+        it, to at most 90 s so that a hang still fits the test timeout, for a fuzzer that runs few
+        inputs per second.
       tags: Additional Bazel tags used to select configuration-specific corpus and soak lanes.
       full_text_only: Keep the corpus, raw binary, and soak on the full-text configuration.
       extra_soak_tags: Tags applied only to the generated soak test.
@@ -1339,6 +1343,8 @@ def donner_cc_fuzzer(
     ci_darwin_targets()
     if per_input_timeout_seconds <= 0:
         fail("per_input_timeout_seconds must be positive")
+    if soak_seconds <= 0 or soak_seconds > 90:
+        fail("soak_seconds must be from 1 to 90")
 
     if not (corpus.startswith("//") or corpus.startswith(":")):
         corpus_name = name + "_corpus"
@@ -1405,7 +1411,7 @@ def donner_cc_fuzzer(
     # the old fixed 10 s, under `--config=asan-fuzzer` where a discovered input is
     # actually diagnosable.
     fuzz_time_args = select({
-        "//build_defs:fuzz_soak_enabled": ["-max_total_time=30"],
+        "//build_defs:fuzz_soak_enabled": ["-max_total_time=%d" % soak_seconds],
         "//conditions:default": ["-max_total_time=2"],
     })
 
@@ -1426,7 +1432,7 @@ def donner_cc_fuzzer(
         # 1.5x the per-input timeout before libFuzzer reports it, so a hang must
         # still fail as a hang rather than as a Bazel test timeout. Replaying a reported
         # slow unit can add up to the same again plus the launcher's 5 s report grace,
-        # which still fits: 30 s + 2 x 90 s + 5 s under `--config=asan-fuzzer`.
+        # which still fits: at most 90 s + 2 x 90 s + 5 s under `--config=asan-fuzzer`.
         timeout = "moderate",
         runtime_data = select({
             "@platforms//os:macos": ["@llvm_toolchain//:linker-components-aarch64-darwin"],

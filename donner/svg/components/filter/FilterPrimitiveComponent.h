@@ -2,12 +2,15 @@
 /// @file
 
 #include <optional>
+#include <string_view>
 
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/filter/FilterGraph.h"
+#include "donner/svg/core/CompositeOperator.h"
+#include "donner/svg/core/MixBlendMode.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/properties/Property.h"
 #include "donner/svg/properties/PropertyParsing.h"
@@ -79,21 +82,21 @@ struct FEOffsetComponent {
  */
 struct FECompositeComponent {
   /// Porter-Duff compositing operator.
-  enum class Operator : std::uint8_t {
-    Over,
-    In,
-    Out,
-    Atop,
-    Xor,
-    Lighter,
-    Arithmetic,
-  };
+  using Operator = CompositeOperator;
 
   Operator op = Operator::Over;  ///< Compositing operator.
   double k1 = 0.0;               ///< Arithmetic coefficient k1.
   double k2 = 0.0;               ///< Arithmetic coefficient k2.
   double k3 = 0.0;               ///< Arithmetic coefficient k3.
   double k4 = 0.0;               ///< Arithmetic coefficient k4.
+
+  /**
+   * Parse an `operator` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The operator, or the initial value `over` if \p value is not one of the keywords.
+   */
+  static Operator OperatorFromAttribute(std::string_view value);
 };
 
 /**
@@ -117,26 +120,17 @@ struct FEColorMatrixComponent {
  */
 struct FEBlendComponent {
   /// Blend mode values.
-  enum class Mode : std::uint8_t {
-    Normal,
-    Multiply,
-    Screen,
-    Darken,
-    Lighten,
-    Overlay,
-    ColorDodge,
-    ColorBurn,
-    HardLight,
-    SoftLight,
-    Difference,
-    Exclusion,
-    Hue,
-    Saturation,
-    Color,
-    Luminosity,
-  };
+  using Mode = MixBlendMode;
 
   Mode mode = Mode::Normal;  ///< Blend mode.
+
+  /**
+   * Parse a `mode` attribute value.
+   *
+   * @param value Attribute value.
+   * @return The blend mode, or the initial value `normal` if \p value is not one of the keywords.
+   */
+  static Mode ModeFromAttribute(std::string_view value);
 };
 
 /**

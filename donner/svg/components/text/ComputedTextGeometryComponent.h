@@ -2,6 +2,7 @@
 /// @file
 
 #include <entt/entity/entity.hpp>  // entt::entity, entt::null
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -66,6 +67,8 @@ struct ComputedTextGeometryComponent {
     entt::entity sourceEntity = entt::null;  ///< Text span owning this occurrence.
     std::size_t run = 0;                     ///< Index in runs.
     std::size_t index = 0;                   ///< Glyph index within that run.
+    /// Text-local ink bounds when the host supplies a stroke for an OpenType SVG glyph.
+    std::optional<Box2d> strokedExtent;
   };
   std::vector<IntrinsicGlyph> intrinsicGlyphs;  ///< Non-outline painting occurrences.
   std::vector<CharacterGeometry> characters;    ///< Cached character metrics in logical order.

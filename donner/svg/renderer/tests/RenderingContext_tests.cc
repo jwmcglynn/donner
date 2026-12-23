@@ -651,8 +651,9 @@ TEST_F(RenderingContextTest, NestedClipOverflowClearsStoredGeometry) {
   ASSERT_TRUE(target.has_value());
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
-  EXPECT_THAT(clips->clipPaths, testing::SizeIs(0));
-  for (const auto& shape : clips->clipPaths) {
+  const auto flattened = clips->flattenedClipPaths();
+  EXPECT_THAT(flattened, testing::SizeIs(0));
+  for (const auto& shape : flattened) {
     EXPECT_THAT(shape.parentFromEntity.data,
                 testing::Each(testing::Truly([](double value) { return std::isfinite(value); })));
   }
@@ -695,7 +696,7 @@ TEST_F(RenderingContextTest, UseInsideDefinitionClipPathStillClipsPresentedShape
   const auto* clipPaths =
       document.querySelector("#target")->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clipPaths, NotNull());
-  EXPECT_THAT(clipPaths->clipPaths, testing::SizeIs(1));
+  EXPECT_THAT(clipPaths->flattenedClipPaths(), testing::SizeIs(1));
 }
 
 TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
@@ -732,7 +733,7 @@ TEST_F(RenderingContextTest, NestedClipPathChainUsesLinearRecursionGuardWork) {
       const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
       ASSERT_THAT(clips, NotNull());
       const std::size_t expectedPaths = clipOnElement ? (2 * depth - 1) : depth;
-      EXPECT_EQ(clips->clipPaths.size(), expectedPaths);
+      EXPECT_EQ(clips->flattenedCount(), expectedPaths);
       EXPECT_EQ(stats.stats().copiedEntries, 0u);
       EXPECT_EQ(stats.stats().addCount, depth);
       EXPECT_EQ(stats.stats().removeCount, depth - 1);
@@ -772,7 +773,7 @@ TEST_F(RenderingContextTest, OverBudgetAcyclicClipPathChainFailsClosedWithoutCra
       ASSERT_THAT(target, testing::Optional(testing::_));
       const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
       ASSERT_THAT(clips, NotNull());
-      EXPECT_THAT(clips->clipPaths, testing::IsEmpty());
+      EXPECT_THAT(clips->flattenedClipPaths(), testing::IsEmpty());
     }
   }
 }
@@ -800,7 +801,7 @@ TEST_F(RenderingContextTest, NestedClipPathCycleBreaksWithoutInfiniteRecursion) 
   ASSERT_THAT(target, testing::Optional(testing::_));
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
-  EXPECT_THAT(clips->clipPaths, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(clips->flattenedClipPaths(), testing::Not(testing::IsEmpty()));
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
@@ -831,7 +832,7 @@ TEST_F(RenderingContextTest, NestedClipPathDiamondDagVisitsSharedBranchForBothSi
   const auto* clips = target->entityHandle().try_get<ComputedClipPathsComponent>();
   ASSERT_THAT(clips, NotNull());
   // Both sibling rects visit #shared (2 shared shapes + 2 sibling shapes).
-  EXPECT_EQ(clips->clipPaths.size(), 4u);
+  EXPECT_EQ(clips->flattenedCount(), 4u);
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   EXPECT_EQ(stats.stats().addCount, 3u);
   EXPECT_EQ(stats.stats().removeCount, 2u);
@@ -843,22 +844,22 @@ std::uint64_t RetainedClipGeometryBytes(Registry& registry) {
   std::set<const Path*> counted;
   std::uint64_t bytes = 0;
   for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
-    for (const auto& clip : clips.clipPaths) {
+    clips.forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& clip) {
       if (counted.insert(clip.path.get()).second) {
         bytes += clip.path->retainedBytes().value_or(0);
       }
-    }
+    });
   }
   return bytes;
 }
 
-/// Number of clip records in \p registry whose path has \p commands commands.
+/// Number of resolved clip shapes in \p registry whose path has \p commands commands.
 std::size_t ClipRecordsWithCommandCount(Registry& registry, std::size_t commands) {
   std::size_t records = 0;
   for (const auto [entity, clips] : registry.view<ComputedClipPathsComponent>().each()) {
-    for (const auto& clip : clips.clipPaths) {
+    clips.forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& clip) {
       records += clip.path->commands().size() == commands ? 1 : 0;
-    }
+    });
   }
   return records;
 }
@@ -951,7 +952,7 @@ TEST_F(RenderingContextTest, ClipUseInstancesWithOwnFontSizeKeepTheirOwnGeometry
         document.querySelector(selector)->entityHandle().try_get<ComputedClipPathsComponent>();
     EXPECT_THAT(clip, NotNull());
     if (clip) {
-      for (const auto& record : clip->clipPaths) {
+      for (const auto& record : clip->flattenedClipPaths()) {
         widths.push_back(record.path->bounds().width());
       }
     }
@@ -980,13 +981,153 @@ TEST_F(RenderingContextTest, ClearingTheRenderTreeReleasesSharedClipGeometry) {
   };
   ASSERT_THAT(clipOf("#a"), NotNull());
   ASSERT_THAT(clipOf("#b"), NotNull());
-  ASSERT_THAT(clipOf("#a")->clipPaths, testing::SizeIs(1));
-  ASSERT_THAT(clipOf("#b")->clipPaths, testing::SizeIs(1));
-  EXPECT_EQ(clipOf("#a")->clipPaths.front().path, clipOf("#b")->clipPaths.front().path);
+  const auto flattenedA = clipOf("#a")->flattenedClipPaths();
+  const auto flattenedB = clipOf("#b")->flattenedClipPaths();
+  ASSERT_THAT(flattenedA, testing::SizeIs(1));
+  ASSERT_THAT(flattenedB, testing::SizeIs(1));
+  EXPECT_EQ(flattenedA.front().path, flattenedB.front().path);
+  EXPECT_EQ(clipOf("#a")->sharedList, clipOf("#b")->sharedList);
   EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 1u);
+  EXPECT_EQ(document.registry().view<SharedClipPathsComponent>().size(), 1u);
 
   context.invalidateRenderTree();
   EXPECT_EQ(document.registry().view<SharedClipGeometryComponent>().size(), 0u);
+  EXPECT_EQ(document.registry().view<SharedClipPathsComponent>().size(), 0u);
+}
+
+TEST_F(RenderingContextTest, SharedClipPathRetainsRecordsProportionalToElementsPlusChildren) {
+  constexpr std::size_t kElements = 100;
+  constexpr std::size_t kChildren = 100;
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg";
+  svg += R"svg(<defs><clipPath id="clip">)svg";
+  for (std::size_t i = 0; i < kChildren; ++i) {
+    svg += R"svg(<rect width="1" height="1"/>)svg";
+  }
+  svg += R"svg(</clipPath></defs>)svg";
+  for (std::size_t i = 0; i < kElements; ++i) {
+    svg += R"svg(<rect width="64" height="64" clip-path="url(#clip)"/>)svg";
+  }
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext context(document.registry());
+  context.instantiateRenderTree(false, warningSink_);
+
+  EXPECT_EQ(document.registry().view<ComputedClipPathsComponent>().size(), kElements);
+  const std::size_t records = ComputedClipPathsComponent::retainedRecordCount(document.registry());
+  RecordProperty("records", std::to_string(records));
+  EXPECT_THAT(records, testing::Le(4 * (kElements + kChildren)));
+}
+
+TEST_F(RenderingContextTest, NestedClipPathDagRetainsRecordsWithoutMultiplyingAcrossVisits) {
+  {
+    constexpr std::size_t kLeafChildren = 100;
+    constexpr std::size_t kOuterChildrenEach = 40;
+    constexpr std::size_t kElementsPerOuter = 50;
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+    svg += R"svg(<clipPath id="sharedLeaf">)svg";
+    for (std::size_t i = 0; i < kLeafChildren; ++i) {
+      svg += R"svg(<rect width="2" height="2"/>)svg";
+    }
+    svg += R"svg(</clipPath><clipPath id="outerA">)svg";
+    for (std::size_t i = 0; i < kOuterChildrenEach; ++i) {
+      svg += R"svg(<rect width="8" height="8" clip-path="url(#sharedLeaf)"/>)svg";
+    }
+    svg += R"svg(</clipPath><clipPath id="outerB">)svg";
+    for (std::size_t i = 0; i < kOuterChildrenEach; ++i) {
+      svg += R"svg(<rect width="12" height="12" clip-path="url(#sharedLeaf)"/>)svg";
+    }
+    svg += R"svg(</clipPath></defs>)svg";
+    for (std::size_t i = 0; i < kElementsPerOuter; ++i) {
+      svg += R"svg(<rect width="64" height="64" clip-path="url(#outerA)"/>)svg";
+      svg += R"svg(<rect width="64" height="64" clip-path="url(#outerB)"/>)svg";
+    }
+    svg += "</svg>";
+
+    auto document = ParseSVG(svg);
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+
+    constexpr std::size_t kTotalElements = 2 * kElementsPerOuter;
+    constexpr std::size_t kTotalClipChildren = kLeafChildren + 2 * kOuterChildrenEach;
+    EXPECT_EQ(document.registry().view<ComputedClipPathsComponent>().size(), kTotalElements);
+    EXPECT_THAT(ComputedClipPathsComponent::retainedRecordCount(document.registry()),
+                testing::Le(4 * (kTotalElements + kTotalClipChildren)));
+  }
+
+  {
+    constexpr std::size_t kBaseChildren = 100;
+    constexpr std::size_t kDiamondLevels = 10;
+    constexpr std::size_t kReferencingElements = 10;
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+    svg += R"svg(<clipPath id="d0">)svg";
+    for (std::size_t i = 0; i < kBaseChildren; ++i) {
+      svg += R"svg(<rect width="4" height="4"/>)svg";
+    }
+    svg += R"svg(</clipPath>)svg";
+    for (std::size_t level = 1; level <= kDiamondLevels; ++level) {
+      const std::string prev = "d" + std::to_string(level - 1);
+      svg += "<clipPath id=\"d" + std::to_string(level) + "\">";
+      svg += "<rect x=\"0\" width=\"32\" height=\"64\" clip-path=\"url(#" + prev + ")\"/>";
+      svg += "<rect x=\"32\" width=\"32\" height=\"64\" clip-path=\"url(#" + prev + ")\"/>";
+      svg += "</clipPath>";
+    }
+    svg += "</defs>";
+    const std::string topId = "d" + std::to_string(kDiamondLevels);
+    for (std::size_t i = 0; i < kReferencingElements; ++i) {
+      svg += "<rect width=\"64\" height=\"64\" clip-path=\"url(#" + topId + ")\"/>";
+    }
+    svg += "</svg>";
+
+    auto document = ParseSVG(svg);
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+
+    constexpr std::size_t kTotalClipChildren = kBaseChildren + 2 * kDiamondLevels;
+    EXPECT_EQ(document.registry().view<ComputedClipPathsComponent>().size(), kReferencingElements);
+    EXPECT_THAT(ComputedClipPathsComponent::retainedRecordCount(document.registry()),
+                testing::Le(4 * (kReferencingElements + kTotalClipChildren)));
+  }
+}
+
+TEST_F(RenderingContextTest, SharedClipPathPreservesDepthBoundsRegardlessOfElementOrder) {
+  const auto makeDocumentWithOrder = [](bool deepFirst) {
+    constexpr std::size_t kTotalLevels = 65;
+    std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg";
+    svg += R"svg(<clipPath id="c0"><rect width="64" height="64"/></clipPath>)svg";
+    for (std::size_t i = 1; i < kTotalLevels; ++i) {
+      svg += "<clipPath id=\"c" + std::to_string(i) +
+             "\"><rect width=\"64\" height=\"64\" clip-path=\"url(#c" + std::to_string(i - 1) +
+             ")\"/></clipPath>";
+    }
+    svg += "</defs>";
+    const std::string shallow =
+        R"svg(<rect id="shallow" width="64" height="64" clip-path="url(#c62)"/>)svg";
+    const std::string deep =
+        R"svg(<rect id="deep" width="64" height="64" clip-path="url(#c64)"/>)svg";
+    svg += deepFirst ? (deep + shallow) : (shallow + deep);
+    svg += "</svg>";
+    return svg;
+  };
+
+  for (const bool deepFirst : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "deepFirst=" << deepFirst);
+    auto document = ParseSVG(makeDocumentWithOrder(deepFirst));
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+
+    const auto* shallowClip =
+        document.querySelector("#shallow")->entityHandle().try_get<ComputedClipPathsComponent>();
+    const auto* deepClip =
+        document.querySelector("#deep")->entityHandle().try_get<ComputedClipPathsComponent>();
+    ASSERT_THAT(shallowClip, NotNull());
+    ASSERT_THAT(deepClip, NotNull());
+    EXPECT_EQ(shallowClip->flattenedCount(), 63u);
+    EXPECT_THAT(deepClip->flattenedClipPaths(), testing::IsEmpty());
+  }
 }
 
 TEST_F(RenderingContextTest, TemplateGradientInsideDefsRetainsInheritedStops) {

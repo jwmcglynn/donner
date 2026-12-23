@@ -26,6 +26,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
+#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontManager.h"
@@ -1651,6 +1652,108 @@ TEST(OpenTypeSvgGlyphRendererTest,
       editor::tests::CropBitmap(symbolFive.bitmap, Vector2i(18, 18), Vector2i(4, 4)),
       SolidPatch({255, 255, 255, 255}), "symbol_synthesized_use_glyph5_clipped_outside",
       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, RenderElementIncludesContextStrokeInkBounds) {
+  // Unstroked rect is 1024x512 design units (32x16 px at 64 px / 2048 upem -> 48x24 aspect).
+  // With host stroke (stroke-width 512, round joins -> +256 design units per side), the inked box
+  // grows to 1536x1024 design units (48x32 px at host (32, 48)..(80, 80)).
+  constexpr std::string_view kContextStrokedGlyph = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" id="glyph5">
+      <rect x="256" y="-1280" width="1024" height="512" fill="context-fill"
+            stroke="context-stroke" stroke-width="512" stroke-linejoin="round"/>
+    </svg>)svg";
+  const std::vector<std::uint8_t> fontBytes = FontWithGlyphDocument(5, kContextStrokedGlyph);
+
+  const auto makeScene = [&](std::string_view strokeAttr) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+          <defs>
+            <linearGradient id="grad">
+              <stop offset="0" stop-color="red"/>
+              <stop offset="1" stop-color="yellow"/>
+            </linearGradient>
+          </defs>
+          <g id="group">
+            <text id="probe" x="32" y="96" font-family="ColorTest" font-size="64"
+                  fill="lime" )svg" +
+        std::string(strokeAttr) + R"svg(>😀</text>
+          </g>
+        </svg>)svg";
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    EXPECT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument document = std::move(parsed.result());
+    css::FontFaceSource fontSource;
+    fontSource.kind = css::FontFaceSource::Kind::Data;
+    fontSource.payload = std::make_shared<const std::vector<std::uint8_t>>(fontBytes);
+    fontSource.trusted = true;
+    css::FontFace face;
+    face.familyName = "ColorTest";
+    face.sources.push_back(std::move(fontSource));
+    HostFontManager(document.registry()).addFontFace(face);
+    return document;
+  };
+
+  SVGDocument unstrokedDoc = makeScene(R"(stroke="none")");
+  const std::optional<SVGElement> unstrokedProbe = unstrokedDoc.querySelector("#probe");
+  ASSERT_THAT(unstrokedProbe.has_value(), testing::IsTrue());
+  Renderer unstrokedRenderer;
+  const RendererBitmap unstrokedCrop =
+      unstrokedRenderer.renderElement(*unstrokedProbe, Vector2i(48, 32)).bitmap();
+  EXPECT_THAT(unstrokedCrop.dimensions, testing::Eq(Vector2i(48, 24)));
+
+  SVGDocument strokedDoc = makeScene(R"(stroke="blue")");
+  const std::optional<SVGElement> strokedProbe = strokedDoc.querySelector("#probe");
+  const std::optional<SVGElement> strokedGroup = strokedDoc.querySelector("#group");
+  ASSERT_THAT(strokedProbe.has_value(), testing::IsTrue());
+  ASSERT_THAT(strokedGroup.has_value(), testing::IsTrue());
+  EXPECT_THAT(strokedProbe->cast<SVGTextElement>().inkBoundingBox(),
+              testing::Eq(Box2d::FromXYWH(40, 56, 32, 16)));
+
+  Renderer fullRenderer;
+  fullRenderer.draw(strokedDoc);
+  const RendererBitmap fullSnapshot = fullRenderer.takeSnapshot();
+  ASSERT_THAT(fullSnapshot.dimensions, testing::Eq(Vector2i(128, 128)));
+  const RendererBitmap expectedRegion =
+      editor::tests::CropBitmap(fullSnapshot, Vector2i(32, 48), Vector2i(48, 32));
+
+  Renderer elementRenderer;
+  const RendererBitmap probeCrop =
+      elementRenderer.renderElement(*strokedProbe, Vector2i(48, 32)).bitmap();
+  EXPECT_THAT(probeCrop.dimensions, testing::Eq(Vector2i(48, 32)));
+  editor::tests::CompareBitmapToBitmap(probeCrop, expectedRegion,
+                                       "svg_glyph_render_element_context_stroke_text",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  const RendererBitmap groupCrop =
+      elementRenderer.renderElement(*strokedGroup, Vector2i(48, 32)).bitmap();
+  EXPECT_THAT(groupCrop.dimensions, testing::Eq(Vector2i(48, 32)));
+  editor::tests::CompareBitmapToBitmap(groupCrop, expectedRegion,
+                                       "svg_glyph_render_element_context_stroke_group",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument gradOnlyDoc = makeScene("stroke=\"url(#grad)\"");
+  const std::optional<SVGElement> gradOnlyProbe = gradOnlyDoc.querySelector("#probe");
+  ASSERT_THAT(gradOnlyProbe.has_value(), testing::IsTrue());
+  Renderer gradOnlyRenderer;
+  const RendererBitmap gradOnlyCrop =
+      gradOnlyRenderer.renderElement(*gradOnlyProbe, Vector2i(48, 32)).bitmap();
+  EXPECT_THAT(gradOnlyCrop.dimensions, testing::Eq(Vector2i(48, 24)));
+  editor::tests::CompareBitmapToBitmap(gradOnlyCrop, unstrokedCrop,
+                                       "svg_glyph_render_element_gradient_no_fallback",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGDocument gradFallbackDoc = makeScene("stroke=\"url(#grad) blue\"");
+  const std::optional<SVGElement> gradFallbackProbe = gradFallbackDoc.querySelector("#probe");
+  ASSERT_THAT(gradFallbackProbe.has_value(), testing::IsTrue());
+  Renderer gradFallbackRenderer;
+  const RendererBitmap gradFallbackCrop =
+      gradFallbackRenderer.renderElement(*gradFallbackProbe, Vector2i(48, 32)).bitmap();
+  EXPECT_THAT(gradFallbackCrop.dimensions, testing::Eq(Vector2i(48, 32)));
+  editor::tests::CompareBitmapToBitmap(gradFallbackCrop, expectedRegion,
+                                       "svg_glyph_render_element_gradient_solid_fallback",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

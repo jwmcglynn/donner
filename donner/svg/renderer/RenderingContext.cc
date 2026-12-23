@@ -289,10 +289,12 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
   return ClipGeometry{ShapeSystem::geometryHandle(entity), textEntity, path, style, isText};
 }
 
-/// Removes every computed clip path together with the clip geometry shared between them.
+/// Removes every computed clip path together with the clip geometry and record lists shared
+/// between them.
 void ClearComputedClipPaths(Registry& registry) {
   registry.clear<ComputedClipPathsComponent>();
   registry.clear<SharedClipGeometryComponent>();
+  registry.clear<SharedClipPathsComponent>();
 }
 
 class RenderingContextImpl {
@@ -1105,18 +1107,38 @@ public:
   /// clip path, preventing exponential fan-out across DAGs within `kMaxClipPathDepth`.
   static constexpr std::size_t kMaxClipPathVisits = 4096;
 
+  using ClipTransformBounds = SharedClipPathsComponent::TransformBounds;
+
   struct ClipPathTraversalState {
     RecursionGuard& guard;
     std::size_t visitedReferences = 0;
     bool budgetExceeded = false;
   };
 
+  struct BuiltClipPath {
+    std::shared_ptr<const ComputedClipPathsComponent::ClipPathList> list;
+    ClipTransformBounds transformBounds;
+    int maxRelativeDepth = 0;
+    bool cycleDetected = false;
+  };
+
+  struct NestedReferenceMapping {
+    Transform2d parentFromNested;
+    Transform2d parentFromEntity;
+    bool resetsToRootSpace = false;
+  };
+
   struct ClipPathCollection {
-    std::vector<ComputedClipPathsComponent::ClipPath>& paths;
+    std::vector<ComputedClipPathsComponent::ClipEntry>& entries;
     ClipPathTraversalState& state;
     Transform2d rootClipFromReference;
-    int layer;
-    int depth;
+    ClipTransformBounds transformBounds;
+    std::size_t flattenedCount = 0;
+    int layer = 0;
+    int depth = 0;
+    int maxRelativeDepth = 0;
+    bool useSharedLists = true;
+    bool cycleDetected = false;
     bool hasAnyChildren = false;
     bool valid = true;
   };
@@ -1130,23 +1152,94 @@ public:
     return true;
   }
 
+  static ClipTransformBounds measureClipTransformBounds(const Transform2d& parentFromSource) {
+    const double row0 = std::abs(parentFromSource.data[0]) + std::abs(parentFromSource.data[1]);
+    const double row1 = std::abs(parentFromSource.data[2]) + std::abs(parentFromSource.data[3]);
+    const double col0 = std::abs(parentFromSource.data[0]) + std::abs(parentFromSource.data[2]);
+    const double col1 = std::abs(parentFromSource.data[1]) + std::abs(parentFromSource.data[3]);
+    return {
+        .maxLinearNorm = std::max({row0, row1, col0, col1}),
+        .maxTranslation =
+            std::max(std::abs(parentFromSource.data[4]), std::abs(parentFromSource.data[5])),
+    };
+  }
+
+  static ClipTransformBounds mergeClipTransformBounds(const ClipTransformBounds& lhs,
+                                                      const ClipTransformBounds& rhs) {
+    return {
+        .maxLinearNorm = std::max(lhs.maxLinearNorm, rhs.maxLinearNorm),
+        .maxTranslation = std::max(lhs.maxTranslation, rhs.maxTranslation),
+    };
+  }
+
+  static bool isBoundedClipTransformNorms(const ClipTransformBounds& bounds, double ceiling) {
+    return std::isfinite(bounds.maxLinearNorm) && std::isfinite(bounds.maxTranslation) &&
+           bounds.maxLinearNorm <= ceiling && bounds.maxTranslation <= ceiling;
+  }
+
+  static std::optional<double> safeMultiplyBelowCeiling(double lhs, double rhs, double ceiling) {
+    if (rhs > 1.0 && lhs > ceiling / rhs) {
+      return std::nullopt;
+    }
+    return lhs * rhs;
+  }
+
+  static std::optional<ClipTransformBounds> composeClipTransformBounds(
+      const ClipTransformBounds& innerBounds, const Transform2d& outerFromInner) {
+    constexpr double kSafeCeiling = std::numeric_limits<double>::max() / 4.0;
+    if (!isFiniteClipTransform(outerFromInner) ||
+        !isBoundedClipTransformNorms(innerBounds, std::numeric_limits<double>::max())) {
+      return std::nullopt;
+    }
+    const ClipTransformBounds outerBounds = measureClipTransformBounds(outerFromInner);
+    if (!isBoundedClipTransformNorms(outerBounds, kSafeCeiling)) {
+      return std::nullopt;
+    }
+    const auto composedLinear = safeMultiplyBelowCeiling(innerBounds.maxLinearNorm,
+                                                         outerBounds.maxLinearNorm, kSafeCeiling);
+    const auto scaledTranslation = safeMultiplyBelowCeiling(
+        innerBounds.maxTranslation, outerBounds.maxLinearNorm, kSafeCeiling);
+    if (!composedLinear || !scaledTranslation ||
+        *scaledTranslation > kSafeCeiling - outerBounds.maxTranslation) {
+      return std::nullopt;
+    }
+    return ClipTransformBounds{
+        .maxLinearNorm = *composedLinear,
+        .maxTranslation = *scaledTranslation + outerBounds.maxTranslation,
+    };
+  }
+
   static bool isFiniteNonemptyClipBox(const Box2d& box) {
     return std::isfinite(box.topLeft.x) && std::isfinite(box.topLeft.y) &&
            std::isfinite(box.width()) && std::isfinite(box.height()) && box.width() > 0.0 &&
            box.height() > 0.0;
   }
 
-  static std::optional<Transform2d> nestedClipReferenceTransform(
+  static std::optional<NestedReferenceMapping> resolveNestedReferenceMapping(
       ClipPathUnits units, const ComputedPathComponent* clipPathData,
-      const Transform2d& rootClipFromEntity) {
+      const Transform2d& referenceFromEntity, const Transform2d& rootClipFromReference) {
+    const Transform2d rootClipFromEntity = referenceFromEntity * rootClipFromReference;
     if (units == ClipPathUnits::UserSpaceOnUse) {
-      return isFiniteClipTransform(rootClipFromEntity) ? std::optional(rootClipFromEntity)
-                                                       : std::nullopt;
+      if (!isFiniteClipTransform(rootClipFromEntity)) {
+        return std::nullopt;
+      }
+      return NestedReferenceMapping{
+          .parentFromNested = rootClipFromEntity,
+          .parentFromEntity = rootClipFromEntity,
+          .resetsToRootSpace = false,
+      };
     }
 
     // Container boxes are unmodeled here; retain their existing definition-space geometry.
     if (!clipPathData) {
-      return Transform2d();
+      return NestedReferenceMapping{
+          .parentFromNested = Transform2d(),
+          .parentFromEntity = Transform2d(),
+          .resetsToRootSpace = true,
+      };
+    }
+    if (!isFiniteClipTransform(rootClipFromEntity)) {
+      return std::nullopt;
     }
     const Box2d box = clipPathData->localBounds();
     if (!isFiniteNonemptyClipBox(box)) {
@@ -1155,8 +1248,14 @@ public:
     const Transform2d entityFromNormalized =
         Transform2d::Scale(box.size()) * Transform2d::Translate(box.topLeft);
     const Transform2d rootClipFromNormalized = entityFromNormalized * rootClipFromEntity;
-    return isFiniteClipTransform(rootClipFromNormalized) ? std::optional(rootClipFromNormalized)
-                                                         : std::nullopt;
+    if (!isFiniteClipTransform(rootClipFromNormalized)) {
+      return std::nullopt;
+    }
+    return NestedReferenceMapping{
+        .parentFromNested = rootClipFromNormalized,
+        .parentFromEntity = rootClipFromEntity,
+        .resetsToRootSpace = false,
+    };
   }
 
   Path basicShapeClipPath(EntityHandle entity, const ClipPath& clip) {
@@ -1176,6 +1275,95 @@ public:
                                          circleClipBudget_);
   }
 
+  void appendClipShapeEntry(std::shared_ptr<const Path> path, const Transform2d& rootClipFromEntity,
+                            ClipRule clipRule, bool hasOwnClipRule, int layer,
+                            ClipPathCollection& collection) {
+    if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
+      collection.valid = false;
+      return;
+    }
+    collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
+        std::move(path), rootClipFromEntity, clipRule, hasOwnClipRule, layer});
+    ++collection.flattenedCount;
+    collection.transformBounds = mergeClipTransformBounds(
+        collection.transformBounds, measureClipTransformBounds(rootClipFromEntity));
+  }
+
+  bool tryAttachSharedNestedClip(const BuiltClipPath& child, const NestedReferenceMapping& mapping,
+                                 ClipPathCollection& collection) {
+    if (!child.list || collection.flattenedCount >
+                           std::numeric_limits<std::size_t>::max() - child.list->flattenedCount) {
+      return false;
+    }
+    if (!mapping.resetsToRootSpace) {
+      const auto composed =
+          composeClipTransformBounds(child.transformBounds, mapping.parentFromNested);
+      const auto entityCheck =
+          composeClipTransformBounds(ClipTransformBounds{}, mapping.parentFromEntity);
+      if (!composed || !entityCheck) {
+        return false;
+      }
+      collection.transformBounds = mergeClipTransformBounds(collection.transformBounds, *composed);
+      collection.transformBounds =
+          mergeClipTransformBounds(collection.transformBounds, *entityCheck);
+    }
+    collection.flattenedCount += child.list->flattenedCount;
+    collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
+        .list = child.list,
+        .parentFromNested = mapping.parentFromNested,
+        .layerOffset = collection.layer + 1,
+        .resetsToRootSpace = mapping.resetsToRootSpace,
+    });
+    return true;
+  }
+
+  bool collectUnsharedClipPath(EntityHandle clipPathHandle, const Transform2d& rootClipFromNested,
+                               int nestedLayer, int nestedDepth, ClipPathCollection& parent) {
+    if (nestedDepth >= kMaxClipPathDepth || parent.state.visitedReferences >= kMaxClipPathVisits) {
+      parent.state.budgetExceeded = true;
+      return false;
+    }
+    ++parent.state.visitedReferences;
+    ClipPathCollection unshared{parent.entries, parent.state, rootClipFromNested};
+    unshared.transformBounds = parent.transformBounds;
+    unshared.flattenedCount = parent.flattenedCount;
+    unshared.layer = nestedLayer;
+    unshared.depth = nestedDepth;
+    unshared.useSharedLists = false;
+    const bool valid = populateClipPathCollection(clipPathHandle, nestedLayer, unshared);
+    parent.cycleDetected = parent.cycleDetected || unshared.cycleDetected;
+    parent.maxRelativeDepth = std::max(parent.maxRelativeDepth, 1 + unshared.maxRelativeDepth);
+    if (valid) {
+      parent.flattenedCount = unshared.flattenedCount;
+      parent.transformBounds = unshared.transformBounds;
+    }
+    return valid;
+  }
+
+  bool collectNestedClipReference(EntityHandle targetClipPath,
+                                  const NestedReferenceMapping& mapping,
+                                  ClipPathCollection& collection) {
+    const auto guardEntry = collection.state.guard.scoped(targetClipPath);
+    if (!collection.useSharedLists) {
+      return collectUnsharedClipPath(targetClipPath, mapping.parentFromNested, collection.layer + 1,
+                                     collection.depth + 1, collection);
+    }
+    const std::size_t savedVisits = collection.state.visitedReferences;
+    const BuiltClipPath child =
+        buildOrReuseSharedClipPath(targetClipPath, collection.state, collection.depth + 1);
+    collection.cycleDetected = collection.cycleDetected || child.cycleDetected;
+    collection.maxRelativeDepth = std::max(collection.maxRelativeDepth, 1 + child.maxRelativeDepth);
+    if (collection.state.budgetExceeded || !child.list) {
+      return false;
+    }
+    if (tryAttachSharedNestedClip(child, mapping, collection)) {
+      return true;
+    }
+    collection.state.visitedReferences = savedVisits;
+    return collectUnsharedClipPath(targetClipPath, mapping.parentFromNested, collection.layer + 1,
+                                   collection.depth + 1, collection);
+  }
+
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
     const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
@@ -1189,33 +1377,38 @@ public:
       return true;
     }
     if (!std::holds_alternative<Reference>(clip->value)) {
-      const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
-      collection.paths.emplace_back(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
-                                    referenceFromEntity * collection.rootClipFromReference,
-                                    clip->clipRule(), true, collection.layer + 1);
-      return true;
+      const Transform2d rootClipFromEntity =
+          absoluteTransform.worldFromEntity * collection.rootClipFromReference;
+      if (!isFiniteClipTransform(rootClipFromEntity)) {
+        return false;
+      }
+      appendClipShapeEntry(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
+                           rootClipFromEntity, clip->clipRule(), true, collection.layer + 1,
+                           collection);
+      return collection.valid;
     }
     const ResolvedClipPath resolved = resolveClipPath(entity, *clip);
-    if (!resolved.valid() || collection.state.guard.hasRecursion(resolved.reference.handle)) {
+    if (!resolved.valid()) {
+      return true;
+    }
+    if (collection.state.guard.hasRecursion(resolved.reference.handle)) {
+      collection.cycleDetected = true;
       return true;
     }
     if (collection.depth + 1 >= kMaxClipPathDepth ||
         collection.state.visitedReferences >= kMaxClipPathVisits) {
+      collection.maxRelativeDepth = std::max(collection.maxRelativeDepth, 1);
       collection.state.budgetExceeded = true;
       return false;
     }
 
-    const Transform2d& referenceFromEntity = absoluteTransform.worldFromEntity;
-    const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
-    const auto rootClipFromNestedReference =
-        nestedClipReferenceTransform(resolved.units, clipPathData, rootClipFromEntity);
-    if (!rootClipFromNestedReference) {
+    const auto mapping = resolveNestedReferenceMapping(resolved.units, clipPathData,
+                                                       absoluteTransform.worldFromEntity,
+                                                       collection.rootClipFromReference);
+    if (!mapping) {
       return false;
     }
-    const auto guardEntry = collection.state.guard.scoped(resolved.reference.handle);
-    return collectClipPathsInReference(resolved.reference.handle, collection.paths,
-                                       collection.state, collection.layer + 1, collection.depth + 1,
-                                       *rootClipFromNestedReference);
+    return collectNestedClipReference(resolved.reference.handle, *mapping, collection);
   }
 
   static bool clipChildIsVisible(const PropertyRegistry& style, bool enforceVisibility) {
@@ -1236,7 +1429,7 @@ public:
   }
 
   /// Returns the shared clip geometry of \p owner, building it with \p build on first use. Every
-  /// clip record copied from the same clip child references these paths instead of owning a copy.
+  /// clip record built from the same clip child references these paths instead of owning a copy.
   /// The faces consulted by the build are recorded again for each later reuse, so every element
   /// clipped by shared text depends on its fonts.
   template <typename Build>
@@ -1281,8 +1474,8 @@ public:
           sharedClipGeometry(dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
             paths.push_back(std::make_shared<const Path>(clipPathData->spline));
           });
-      collection.paths.emplace_back(shared.front(), rootClipFromEntity, clipRule, false,
-                                    collection.layer);
+      appendClipShapeEntry(shared.front(), rootClipFromEntity, clipRule, false, collection.layer,
+                           collection);
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
@@ -1295,8 +1488,8 @@ public:
             }
           });
       for (const std::shared_ptr<const Path>& glyphPath : shared) {
-        collection.paths.emplace_back(glyphPath, rootClipFromEntity, clipRule, false,
-                                      collection.layer);
+        appendClipShapeEntry(glyphPath, rootClipFromEntity, clipRule, false, collection.layer,
+                             collection);
       }
     }
 #else
@@ -1359,11 +1552,15 @@ public:
     if (!collection.valid) {
       return;
     }
-    const std::size_t pathCount = collection.paths.size();
+    const std::size_t entryCount = collection.entries.size();
+    const std::size_t savedFlattenedCount = collection.flattenedCount;
+    const ClipTransformBounds savedTransformBounds = collection.transformBounds;
     const bool hadChildren = collection.hasAnyChildren;
     appendClipChildGeometryAndUse(child, collection);
     if (!collection.valid) {
-      collection.paths.erase(collection.paths.begin() + pathCount, collection.paths.end());
+      collection.entries.erase(collection.entries.begin() + entryCount, collection.entries.end());
+      collection.flattenedCount = savedFlattenedCount;
+      collection.transformBounds = savedTransformBounds;
       collection.hasAnyChildren = hadChildren;
       if (!collection.state.budgetExceeded) {
         collection.valid = true;
@@ -1371,40 +1568,154 @@ public:
     }
   }
 
-  bool collectClipPathsInReference(EntityHandle clipPathHandle,
-                                   std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
-                                   ClipPathTraversalState& state, int layer, int depth,
-                                   const Transform2d& rootClipFromReference) {
-    if (depth >= kMaxClipPathDepth || state.visitedReferences >= kMaxClipPathVisits) {
-      state.budgetExceeded = true;
-      return false;
-    }
-    ++state.visitedReferences;
-    const std::size_t pathCount = clipPaths.size();
-    ClipPathCollection collection{clipPaths, state, rootClipFromReference, layer, depth};
+  bool populateClipPathCollection(EntityHandle clipPathHandle, int baseLayer,
+                                  ClipPathCollection& collection) {
+    const std::size_t entryBegin = collection.entries.size();
+    const std::size_t flattenedBegin = collection.flattenedCount;
+    collection.layer = baseLayer;
     collection.valid = collectNestedClipForEntity(clipPathHandle, nullptr, collection);
-    const std::size_t childBegin = clipPaths.size();
-    const bool hasGroupClip = childBegin != pathCount;
+    const std::size_t childFlattenedBegin = collection.flattenedCount;
+    const bool hasGroupClip = collection.entries.size() != entryBegin;
     if (hasGroupClip) {
-      collection.layer = layer + 1;
+      collection.layer = baseLayer + 1;
     }
     donner::components::ForAllChildren(
         clipPathHandle, [&](EntityHandle child) { appendClipChildAndUse(child, collection); });
-    const bool valid = collection.valid && !state.budgetExceeded && collection.hasAnyChildren;
+    const bool valid =
+        collection.valid && !collection.state.budgetExceeded && collection.hasAnyChildren;
     if (!valid) {
-      clipPaths.erase(clipPaths.begin() + pathCount, clipPaths.end());
-    } else if (hasGroupClip) {
-      clipPaths.emplace_back(emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, layer,
-                             clipPaths.size() - childBegin);
+      collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
+      collection.flattenedCount = flattenedBegin;
+      return false;
     }
-    return valid;
+    if (hasGroupClip) {
+      if (collection.flattenedCount == std::numeric_limits<std::size_t>::max()) {
+        collection.entries.erase(collection.entries.begin() + entryBegin, collection.entries.end());
+        collection.flattenedCount = flattenedBegin;
+        return false;
+      }
+      collection.entries.emplace_back(ComputedClipPathsComponent::ClipPath{
+          emptyClipGeometry_, Transform2d{}, ClipRule::NonZero, false, baseLayer,
+          collection.flattenedCount - childFlattenedBegin});
+      ++collection.flattenedCount;
+    }
+    return true;
   }
 
-  bool collectClipPaths(EntityHandle clipPathHandle,
-                        std::vector<ComputedClipPathsComponent::ClipPath>& clipPaths,
-                        RecursionGuard& guard, int layer = 0) {
-    ClipPathTraversalState state{guard};
-    return collectClipPathsInReference(clipPathHandle, clipPaths, state, layer, 0, Transform2d());
+  void recordSharedClipFonts(std::span<const FontFaceDependency> dependencies) {
+#ifdef DONNER_TEXT_ENABLED
+    if (auto* fontManager = registry_.ctx().find<FontManager>()) {
+      fontManager->recordDependencies(dependencies);
+    }
+#else
+    (void)dependencies;
+#endif
+  }
+
+  void cacheBuiltClipPath(
+      SharedClipPathsComponent& shared,
+      const std::shared_ptr<const ComputedClipPathsComponent::ClipPathList>& builtList,
+      std::vector<FontFaceDependency>&& capturedFonts, const ClipPathCollection& collection,
+      std::size_t visitsBefore) {
+    if (!collection.state.budgetExceeded && !collection.cycleDetected) {
+      shared.list = builtList;
+      shared.fontDependencies = std::move(capturedFonts);
+      shared.maxRelativeDepth = collection.maxRelativeDepth;
+      shared.visitCount = collection.state.visitedReferences - visitsBefore;
+      shared.transformBounds = collection.transformBounds;
+      shared.built = true;
+      return;
+    }
+    if (collection.depth != 0 || visitsBefore != 0) {
+      return;
+    }
+    if (collection.state.budgetExceeded && !collection.cycleDetected) {
+      shared.list = nullptr;
+      shared.maxRelativeDepth = kMaxClipPathDepth;
+      shared.visitCount = collection.state.visitedReferences - visitsBefore;
+      shared.built = true;
+    } else if (!collection.state.budgetExceeded && collection.cycleDetected) {
+      shared.topLevelCyclicList = builtList;
+      shared.topLevelCyclicFontDependencies = std::move(capturedFonts);
+      shared.topLevelCyclicBuilt = true;
+    }
+  }
+
+  std::optional<BuiltClipPath> tryReuseCachedClipPath(const SharedClipPathsComponent& shared,
+                                                      ClipPathTraversalState& state, int depth) {
+    if (shared.built) {
+      if (depth + shared.maxRelativeDepth >= kMaxClipPathDepth ||
+          state.visitedReferences + shared.visitCount > kMaxClipPathVisits) {
+        state.budgetExceeded = true;
+        return BuiltClipPath{.maxRelativeDepth = shared.maxRelativeDepth};
+      }
+      state.visitedReferences += shared.visitCount;
+      recordSharedClipFonts(shared.fontDependencies);
+      return BuiltClipPath{
+          .list = shared.list,
+          .transformBounds = shared.transformBounds,
+          .maxRelativeDepth = shared.maxRelativeDepth,
+          .cycleDetected = false,
+      };
+    }
+    if (depth == 0 && state.visitedReferences == 0 && shared.topLevelCyclicBuilt) {
+      ++state.visitedReferences;
+      recordSharedClipFonts(shared.topLevelCyclicFontDependencies);
+      return BuiltClipPath{.list = shared.topLevelCyclicList, .cycleDetected = true};
+    }
+    return std::nullopt;
+  }
+
+  BuiltClipPath buildOrReuseSharedClipPath(EntityHandle clipPathHandle,
+                                           ClipPathTraversalState& state, int depth) {
+    if (depth >= kMaxClipPathDepth || state.visitedReferences >= kMaxClipPathVisits) {
+      state.budgetExceeded = true;
+      return {};
+    }
+
+    auto& shared = clipPathHandle.get_or_emplace<SharedClipPathsComponent>();
+    if (const auto cached = tryReuseCachedClipPath(shared, state, depth)) {
+      return *cached;
+    }
+
+    const std::size_t visitsBefore = state.visitedReferences;
+    ++state.visitedReferences;
+
+    std::vector<FontFaceDependency> capturedFonts;
+#ifdef DONNER_TEXT_ENABLED
+    std::optional<FontManager::DependencyCapture> capture;
+    if (auto* fontManager = registry_.ctx().find<FontManager>()) {
+      capture.emplace(*fontManager, capturedFonts);
+    }
+#endif
+
+    std::vector<ComputedClipPathsComponent::ClipEntry> entries;
+    ClipPathCollection collection{entries, state, Transform2d()};
+    collection.depth = depth;
+    const bool valid = populateClipPathCollection(clipPathHandle, /*baseLayer=*/0, collection);
+
+#ifdef DONNER_TEXT_ENABLED
+    if (!valid) {
+      capturedFonts.clear();
+    }
+    capture.reset();
+#endif
+
+    std::shared_ptr<const ComputedClipPathsComponent::ClipPathList> builtList;
+    if (valid) {
+      auto list = std::make_shared<ComputedClipPathsComponent::ClipPathList>();
+      list->entries = std::move(entries);
+      list->flattenedCount = collection.flattenedCount;
+      builtList = std::move(list);
+    }
+
+    cacheBuiltClipPath(shared, builtList, std::move(capturedFonts), collection, visitsBefore);
+    return {
+        .list = std::move(builtList),
+        .transformBounds = collection.transformBounds,
+        .maxRelativeDepth = collection.maxRelativeDepth,
+        .cycleDetected = collection.cycleDetected,
+    };
   }
 
   std::optional<SubtreeInfo> instantiateOffscreenSubtree(EntityHandle shadowHostHandle,
@@ -1740,16 +2051,19 @@ public:
 #endif
     if (isBasicShape) {
       instance.basicClipPath = true;
-      paths.clipPaths.emplace_back(std::make_shared<const Path>(basicShapeClipPath(
-                                       EntityHandle(registry_, styleEntity), clip)),
-                                   Transform2d(), clip.clipRule(), true, 0);
+      paths.basicShape.emplace(std::make_shared<const Path>(
+                                   basicShapeClipPath(EntityHandle(registry_, styleEntity), clip)),
+                               Transform2d(), clip.clipRule(), true, 0);
     } else {
       instance.clipPath = resolved;
       RecursionGuard guard;
       guard.add(styleEntity);
-      collectClipPaths(resolved.reference.handle, paths.clipPaths, guard);
+      ClipPathTraversalState state{guard};
+      paths.sharedList =
+          buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0).list;
     }
 #ifdef DONNER_TEXT_ENABLED
+    capture.reset();
     if (fontManager) {
       paths.fontResourceRevision = fontManager->fontResourceRevision();
       paths.hostFontKey = fontManager->hostFontKey();

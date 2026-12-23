@@ -1,7 +1,7 @@
 #pragma once
 /// @file
 
-#include "donner/svg/SVGFilterPrimitiveStandardAttributes.h"
+#include "donner/svg/SVGFilterInputAttributes.h"
 
 namespace donner::svg {
 
@@ -232,13 +232,12 @@ namespace donner::svg {
  * Applies a matrix convolution filter to the input image, enabling effects such as blurring,
  * edge detection, sharpening, embossing, and beveling.
  */
-class SVGFEConvolveMatrixElement : public SVGFilterPrimitiveStandardAttributes {
+class SVGFEConvolveMatrixElement : public SVGFilterInput<SVGFilterPrimitiveStandardAttributes> {
   friend class details::ElementFactory;
 
 protected:
   /// Create an SVGFEConvolveMatrixElement wrapper from an entity.
-  explicit SVGFEConvolveMatrixElement(EntityHandle handle)
-      : SVGFilterPrimitiveStandardAttributes(handle) {}
+  explicit SVGFEConvolveMatrixElement(EntityHandle handle) : SVGFilterInput(handle) {}
 
   /**
    * Internal constructor to create the element on an existing \ref Entity.

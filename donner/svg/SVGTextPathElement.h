@@ -5,6 +5,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/SVGTextPositioningElement.h"
+#include "donner/svg/core/TextPath.h"
 
 namespace donner::svg {
 
@@ -139,6 +140,52 @@ public:
    * Get the `startOffset` attribute value.
    */
   std::optional<Lengthd> startOffset() const;
+
+  /**
+   * Set the `method` attribute, which selects how glyphs are placed along the path. This writes the
+   * `method` attribute, and does not edit the document's source text.
+   *
+   * @param method Glyph placement method.
+   */
+  void setMethod(TextPathMethod method);
+
+  /**
+   * Get the authored value of the `method` attribute, which an animation does not change. Returns
+   * the initial value, \ref TextPathMethod::Align, if the attribute is missing or is not one of its
+   * keywords.
+   */
+  TextPathMethod method() const;
+
+  /**
+   * Set the `spacing` attribute, which controls the spacing between glyphs. Both values currently
+   * produce the same layout. This writes the `spacing` attribute, and does not edit the document's
+   * source text.
+   *
+   * @param spacing Glyph spacing mode.
+   */
+  void setSpacing(TextPathSpacing spacing);
+
+  /**
+   * Get the authored value of the `spacing` attribute, which an animation does not change. Returns
+   * the initial value, \ref TextPathSpacing::Exact, if the attribute is missing or is not one of
+   * its keywords.
+   */
+  TextPathSpacing spacing() const;
+
+  /**
+   * Set the `side` attribute, which selects the side of the path text is placed on. This writes the
+   * `side` attribute, and does not edit the document's source text.
+   *
+   * @param side Side of the path.
+   */
+  void setSide(TextPathSide side);
+
+  /**
+   * Get the authored value of the `side` attribute, which an animation does not change. Returns the
+   * initial value, \ref TextPathSide::Left, if the attribute is missing or is not one of its
+   * keywords.
+   */
+  TextPathSide side() const;
 
 private:
   /// Invalidate cached data from the render or layout tree.

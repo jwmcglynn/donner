@@ -616,9 +616,9 @@ TEST_F(RendererDriverTest, ClipGeometryAdmissionPersistsAcrossCurrentFrameSubTra
     if (clipPaths == nullptr) {
       continue;
     }
-    if (clipPaths->clipPaths.size() == kMaximumClipShapes) {
+    if (clipPaths->flattenedCount() == kMaximumClipShapes) {
       exactEntity = entity;
-    } else if (clipPaths->clipPaths.size() == 1u) {
+    } else if (clipPaths->flattenedCount() == 1u) {
       extraEntity = entity;
     }
   }

@@ -62,10 +62,10 @@ struct Uniforms {
   // remains 16-byte (`vec4f`) aligned without explicit padding.
   maskBounds: vec4f,
   // SVG `mix-blend-mode` selector. `0` = plain source-over
-  // (or `maskMode` when set). `1..=15` map to the enumeration in
+  // (or `maskMode` when set). `1..=16` map to the enumeration in
   // `donner::svg::MixBlendMode` in the same order. When non-zero, the
   // fragment shader samples the `dstSnapshotTexture` at binding 4 and
-  // composites the content through the matching W3C Compositing 1
+  // composites the content through the matching W3C Compositing
   // formula before writing. `maskMode` and `blendMode` are mutually
   // exclusive; the host sets at most one per draw.
   blendMode: u32,
@@ -541,6 +541,11 @@ fn apply_blend_fn(mode: u32, cb: vec3f, cs: vec3f) -> vec3f {
 }
 
 fn composite_with_blend(mode: u32, src_pm: vec4f, dst_pm: vec4f) -> vec4f {
+  // Compositing Level 2 plus-lighter adds the already-premultiplied colors and alpha. Group
+  // opacity has already scaled src_pm before this call.
+  if (mode == 16u) {
+    return clamp((src_pm + dst_pm), vec4f(0.0), vec4f(1.0));
+  }
   // Demultiply both sides so the blend formulas see straight-alpha
   // inputs. Skip the divide when alpha is zero so we don't emit NaN.
   var cs = vec3f(0.0);
@@ -615,9 +620,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4f {
     // `mix-blend-mode`. `color` is the layer being composited
     // (premultiplied), `dstSnapshotTexture` is the frozen parent
     // target captured before the blend blit pass. The fragment
-    // output REPLACES the parent pixel - the pipeline is configured
-    // with `srcFactor=One, dstFactor=Zero` so this shader output
-    // lands verbatim in the render target.
+    // already includes the parent pixel. The composite pipeline
+    // disables fixed-function blending so this value lands verbatim.
     let dstSample = textureSample(dstSnapshotTexture, imageSampler, in.uv);
     return composite_with_blend(uniforms.blendMode, color, dstSample);
   }

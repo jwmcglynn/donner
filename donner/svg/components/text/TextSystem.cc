@@ -362,6 +362,59 @@ void applyStartOffset(Registry& registry, Entity textPathEntity, const TextPathC
   }
 }
 
+const Path* ResolveReferencedTextPathSpline(EntityHandle handle, Path& parsedScratch) {
+  if (const auto* computedPath = handle.try_get<ComputedPathComponent>()) {
+    return &computedPath->spline;
+  }
+  const auto* pathComponent = handle.try_get<PathComponent>();
+  if (!pathComponent) {
+    return nullptr;
+  }
+  const auto* animatedPath = handle.try_get<AnimatedPathComponent>();
+  if (pathComponent->splineOverride.has_value() && !animatedPath) {
+    parsedScratch = *pathComponent->splineOverride;
+    return &parsedScratch;
+  }
+  const std::optional<RcString> actualD =
+      animatedPath ? std::optional<RcString>(animatedPath->d) : pathComponent->d.get();
+  if (!actualD.has_value() || actualD->empty()) {
+    return nullptr;
+  }
+  auto maybePath = parser::PathParser::Parse(*actualD);
+  if (!maybePath.hasResult()) {
+    return nullptr;
+  }
+  parsedScratch = std::move(maybePath.result());
+  return &parsedScratch;
+}
+
+Path TransformTextPathSpline(const Path& spline, const Transform2d& textRootFromPath) {
+  const auto& srcPoints = spline.points();
+  const auto& srcCommands = spline.commands();
+  PathBuilder builder;
+  for (const auto& cmd : srcCommands) {
+    switch (cmd.verb) {
+      case Path::Verb::MoveTo:
+        builder.moveTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]));
+        break;
+      case Path::Verb::LineTo:
+        builder.lineTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]));
+        break;
+      case Path::Verb::QuadTo:
+        builder.quadTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]),
+                       textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 1]));
+        break;
+      case Path::Verb::CurveTo:
+        builder.curveTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]),
+                        textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 1]),
+                        textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 2]));
+        break;
+      case Path::Verb::ClosePath: builder.closePath(); break;
+    }
+  }
+  return builder.build();
+}
+
 /// Resolves the geometry a \ref xml_textPath places glyphs on, in the textPath element's own user
 /// space, or an empty result when the element names no usable geometry.
 std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathComponent& textPath) {
@@ -375,33 +428,16 @@ std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathCo
     return std::nullopt;
   }
 
-  const Reference ref(textPath.href);
-  const auto resolved = ref.resolve(registry);
+  const auto resolved = Reference(textPath.href).resolve(registry);
   if (!resolved || !resolved->handle) {
     return std::nullopt;
   }
 
   // TODO(jwm): Resolve dependency cycle with ShapeSystem so that we don't need to re-parse the path
   // data here.
-  auto* computedPath = resolved->handle.try_get<ComputedPathComponent>();
-  ComputedPathComponent parsedPath;
-  if (!computedPath) {
-    if (const auto* pathComponent = resolved->handle.try_get<PathComponent>()) {
-      if (pathComponent->splineOverride.has_value()) {
-        parsedPath.spline = *pathComponent->splineOverride;
-        computedPath = &parsedPath;
-      } else if (const auto actualD = pathComponent->d.get();
-                 actualD.has_value() && !actualD->empty()) {
-        auto maybePath = parser::PathParser::Parse(actualD.value());
-        if (maybePath.hasResult()) {
-          parsedPath.spline = std::move(maybePath.result());
-          computedPath = &parsedPath;
-        }
-      }
-    }
-  }
-
-  if (!computedPath || computedPath->spline.empty()) {
+  Path parsedSpline;
+  const Path* spline = ResolveReferencedTextPathSpline(resolved->handle, parsedSpline);
+  if (!spline || spline->empty()) {
     return std::nullopt;
   }
 
@@ -410,33 +446,10 @@ std::optional<Path> resolveTextPathGeometry(Registry& registry, const TextPathCo
   const Transform2d textRootFromPath =
       LayoutSystem().getEntityFromParentTransform(resolved->handle);
   if (!textRootFromPath.isIdentity()) {
-    const auto& srcPoints = computedPath->spline.points();
-    const auto& srcCommands = computedPath->spline.commands();
-    PathBuilder builder;
-    for (const auto& cmd : srcCommands) {
-      switch (cmd.verb) {
-        case Path::Verb::MoveTo:
-          builder.moveTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]));
-          break;
-        case Path::Verb::LineTo:
-          builder.lineTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]));
-          break;
-        case Path::Verb::QuadTo:
-          builder.quadTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]),
-                         textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 1]));
-          break;
-        case Path::Verb::CurveTo:
-          builder.curveTo(textRootFromPath.transformPosition(srcPoints[cmd.pointIndex]),
-                          textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 1]),
-                          textRootFromPath.transformPosition(srcPoints[cmd.pointIndex + 2]));
-          break;
-        case Path::Verb::ClosePath: builder.closePath(); break;
-      }
-    }
-    return builder.build();
+    return TransformTextPathSpline(*spline, textRootFromPath);
   }
 
-  return computedPath->spline;
+  return *spline;
 }
 
 /// Resolves the geometry and start offset a \ref xml_textPath places glyphs on, leaving \p span

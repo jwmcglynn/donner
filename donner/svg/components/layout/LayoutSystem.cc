@@ -210,7 +210,7 @@ void ApplyUnparsedRootSizeProperties(const PropertyRegistry& props,
 
 SizedElementProperties EffectiveRootSizeProperties(Registry& registry, EntityHandle root,
                                                    bool allowMutation = true) {
-  SizedElementProperties effective = root.get<SizedElementComponent>().properties;
+  SizedElementProperties effective = PresentedSizedElementProperties(registry, root.entity());
   const ComputedStyleComponent* computedStyle = root.try_get<ComputedStyleComponent>();
   if (allowMutation && (!computedStyle || !computedStyle->properties())) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -496,19 +496,31 @@ Vector2d ResolveIntrinsicImageExtent(EntityHandle entity, const SizedElementProp
   return Vector2d(specifiedWidth, resolvedHeight);
 }
 
-bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name) {
+bool ClearSizedElementProperty(SizedElementProperties& properties, std::string_view name,
+                               css::Specificity maxSpecificity) {
+  const auto clearIfNotHigher = [maxSpecificity](Property<Lengthd>& property) {
+    if (!property.isSpecified() || property.specificity <= maxSpecificity) {
+      property.clear();
+    }
+  };
   if (name == "x") {
-    properties.x.clear();
+    clearIfNotHigher(properties.x);
   } else if (name == "y") {
-    properties.y.clear();
+    clearIfNotHigher(properties.y);
   } else if (name == "width") {
-    properties.width.clear();
+    clearIfNotHigher(properties.width);
   } else if (name == "height") {
-    properties.height.clear();
+    clearIfNotHigher(properties.height);
   } else {
     return false;
   }
   return true;
+}
+
+void DropCachedSizedElementLayout(EntityHandle handle) {
+  handle.remove<ComputedSizedElementComponent>();
+  handle.remove<ComputedShadowSizedElementComponent>();
+  handle.remove<ComputedViewBoxComponent>();
 }
 
 }  // namespace
@@ -518,18 +530,24 @@ ParseResult<bool> ParseSizedElementPresentationAttribute(
   const SizedElementPresentationAttributeParseFn* parseFn = kProperties.find(name);
   if (parseFn != nullptr) {
     SizedElementProperties& properties = handle.get_or_emplace<SizedElementComponent>().properties;
-    // Resetting an override-precedence geometry attribute (such as when `removeAttribute` clears
-    // `x`, `y`, `width`, or `height` from `<use>`) clears the property back to NotSet at default
-    // specificity so matching stylesheet rules can apply, matching a fresh parse without it.
+    // Resetting a sized-element attribute (such as when `removeAttribute` clears `x`, `y`,
+    // `width`, or `height`) clears the property back to NotSet unless a higher-specificity
+    // C++ setter override is active.
     if (params.explicitState == PropertyState::ExplicitInitial &&
-        params.specificity == css::Specificity::Override()) {
-      return ClearSizedElementProperty(properties, name);
+        (params.specificity == css::Specificity::FromABC(0, 0, 0) ||
+         params.specificity == css::Specificity::Override())) {
+      const bool cleared = ClearSizedElementProperty(properties, name, params.specificity);
+      if (cleared) {
+        DropCachedSizedElementLayout(handle);
+      }
+      return cleared;
     }
     auto maybeError = (*parseFn)(properties, params);
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
       // Property found and parsed successfully.
+      DropCachedSizedElementLayout(handle);
       return true;
     }
   }
@@ -761,7 +779,7 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
   const SizedElementProperties properties =
       (registry.ctx().get<SVGDocumentContext>().rootEntity == entity.entity())
           ? EffectiveRootSizeProperties(registry, entity, allowMutation)
-          : entity.get<SizedElementComponent>().properties;
+          : PresentedSizedElementProperties(registry, entity.entity());
 
   // Calculate the intrinsic aspect ratio per
   // https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS.
@@ -1274,6 +1292,111 @@ Transform2d LayoutSystem::getEntityFromWorldTransform(EntityHandle entity) {
   return getAbsoluteTransformComponent(entity).worldFromEntity;
 }
 
+namespace {
+
+/// Whether \p entity is the document root or one of its descendants.
+bool IsConnectedToDocument(const Registry& registry, Entity entity) {
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  for (Entity current = entity; current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    if (current == rootEntity) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// \p destFromSource, or zero scale if it overflowed to a non-finite matrix.
+Transform2d FiniteOrZeroScale(const Transform2d& destFromSource) {
+  return IsFiniteLayoutTransform(destFromSource) ? destFromSource : Transform2d::Scale(0.0, 0.0);
+}
+
+/**
+ * The parent-from-element transform that \p element contributes to its own or a descendant's CTM.
+ *
+ * @param layout Layout system computing the transform.
+ * @param element Element in the document tree.
+ * @param isQueried Whether \p element is the element whose CTM is being computed.
+ * @return The transform, or std::nullopt if it overflowed to a non-finite matrix.
+ */
+std::optional<Transform2d> DocumentTreeStep(LayoutSystem& layout, EntityHandle element,
+                                            bool isQueried) {
+  const auto* type = element.try_get<ElementTypeComponent>();
+  if (type == nullptr) {
+    return layout.tryGetEntityContentFromParentTransform(element);
+  }
+  if (type->type() == ElementType::Symbol) {
+    // A `symbol` in the document tree has no viewport size of its own.
+    return Transform2d();
+  }
+  if (isQueried && type->type() == ElementType::Use) {
+    // SVG 2 is ambiguous about whether a use element's x/y are part of its own matrix. Like
+    // Chromium, leave them out: they are inside the use element's bounding box instead. Only the
+    // queried element drops them; a use ancestor of non-rendered document-tree children keeps its
+    // full content transform.
+    return layout.tryGetEntityFromParentTransform(element);
+  }
+  return layout.tryGetEntityContentFromParentTransform(element);
+}
+
+/**
+ * Compose the document-tree transforms from \p entity upward. A `symbol` in the document tree has
+ * no viewport size of its own, so it contributes nothing.
+ *
+ * @param layout Layout system computing each element's transform.
+ * @param entity Element entity in the document tree.
+ * @param stopAtNearestViewport Stop after the nearest viewport-establishing ancestor instead of
+ *   continuing to the canvas.
+ * @return The ancestor-from-entity transform, or std::nullopt if \p entity is not connected to the
+ * document root. A chain that overflows to a non-finite matrix is zero scale, as for absolute
+ * transforms.
+ */
+std::optional<Transform2d> ComposeDocumentTreeTransform(LayoutSystem& layout, EntityHandle entity,
+                                                        bool stopAtNearestViewport) {
+  Registry& registry = *entity.registry();
+  if (!IsConnectedToDocument(registry, entity.entity())) {
+    return std::nullopt;
+  }
+  const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
+  Transform2d ancestorFromEntity;
+  for (Entity current = entity.entity(); current != rootEntity;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* type = registry.try_get<ElementTypeComponent>(current);
+    const std::optional<Transform2d> parentFromCurrent =
+        DocumentTreeStep(layout, EntityHandle(registry, current), current == entity.entity());
+    if (!parentFromCurrent) {
+      return Transform2d::Scale(0.0, 0.0);
+    }
+    ancestorFromEntity = ancestorFromEntity * *parentFromCurrent;
+    if (stopAtNearestViewport && current != entity.entity() && type != nullptr &&
+        LayoutSystem::establishesViewport(type->type())) {
+      return FiniteOrZeroScale(ancestorFromEntity);
+    }
+  }
+  const std::optional<Transform2d> canvasFromDocument =
+      layout.tryGetCanvasFromDocumentTransform(registry);
+  return canvasFromDocument ? FiniteOrZeroScale(ancestorFromEntity * *canvasFromDocument)
+                            : Transform2d::Scale(0.0, 0.0);
+}
+
+}  // namespace
+
+bool LayoutSystem::establishesViewport(ElementType type) {
+  // SVG 2 coords 8.8 lists `svg` and a `symbol` instanced by `use`. A document-tree `symbol` is
+  // never the instance, so the spec does not cover it; like Chrome, treat it as a viewport too.
+  // `foreignObject` and `image` establish CSS boxes, not SVG viewports.
+  return type == ElementType::SVG || type == ElementType::Symbol;
+}
+
+std::optional<Transform2d> LayoutSystem::getNearestViewportFromEntityTransform(
+    EntityHandle entity) {
+  return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/true);
+}
+
+std::optional<Transform2d> LayoutSystem::getCanvasFromEntityTransform(EntityHandle entity) {
+  return ComposeDocumentTreeTransform(*this, entity, /*stopAtNearestViewport=*/false);
+}
+
 void LayoutSystem::invalidateAbsoluteTransforms(EntityHandle entity) {
   Registry& registry = *entity.registry();
   std::vector<Entity> stack{entity.entity()};
@@ -1367,12 +1490,11 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
 
 namespace {
 
-bool SizedElementUsesFontMetrics(const SizedElementComponent& component,
+bool SizedElementUsesFontMetrics(const SizedElementProperties& props,
                                  const ComputedStyleComponent& style) {
   if (style.properties() && !style.properties()->unparsedProperties.empty()) {
     return true;
   }
-  const auto& props = component.properties;
   return (props.x.get().has_value() && props.x.get()->usesFontMetricUnit()) ||
          (props.y.get().has_value() && props.y.get()->usesFontMetricUnit()) ||
          (props.width.get().has_value() && props.width.get()->usesFontMetricUnit()) ||
@@ -1405,13 +1527,14 @@ void InstantiateShadowSizedElements(LayoutSystem& layoutSystem, Registry& regist
     if (!style.properties()) {
       continue;
     }
-    const auto* component = registry.try_get<SizedElementComponent>(shadow.lightEntity);
-    if (!component) {
+    if (!registry.all_of<SizedElementComponent>(shadow.lightEntity)) {
       continue;
     }
     const EntityHandle handle(registry, entity);
     const FontMetrics fontMetrics = LayoutSystem::resolveFontMetrics(
-        registry, entity, Box2d(), SizedElementUsesFontMetrics(*component, style));
+        registry, entity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, shadow.lightEntity),
+                                    style));
     layoutSystem.createComputedSizedElementComponentWithStyle(handle, style, fontMetrics,
                                                               warningSink);
   }
@@ -1427,10 +1550,10 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
   const Entity rootEntity = registry.ctx().get<SVGDocumentContext>().rootEntity;
   if (registry.all_of<SizedElementComponent, ComputedStyleComponent>(rootEntity)) {
     const EntityHandle root(registry, rootEntity);
-    const auto& component = registry.get<SizedElementComponent>(rootEntity);
     const auto& style = registry.get<ComputedStyleComponent>(rootEntity);
-    const FontMetrics metrics = resolveFontMetrics(registry, rootEntity, Box2d(),
-                                                   SizedElementUsesFontMetrics(component, style));
+    const FontMetrics metrics = resolveFontMetrics(
+        registry, rootEntity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, rootEntity), style));
     const auto& measured =
         createComputedSizedElementComponentWithStyle(root, style, metrics, warningSink);
     registry.ctx().insert_or_assign<OwnerMeasuredViewportContext>(
@@ -1440,10 +1563,11 @@ void LayoutSystem::instantiateAllComputedComponents(Registry& registry,
 
   for (auto view = registry.view<SizedElementComponent, ComputedStyleComponent>();
        auto entity : view) {
-    auto [component, style] = view.get(entity);
+    const auto& style = view.get<ComputedStyleComponent>(entity);
     const EntityHandle handle(registry, entity);
     const FontMetrics fontMetrics = resolveFontMetrics(
-        registry, entity, Box2d(), SizedElementUsesFontMetrics(component, style));
+        registry, entity, Box2d(),
+        SizedElementUsesFontMetrics(PresentedSizedElementProperties(registry, entity), style));
     createComputedSizedElementComponentWithStyle(handle, style, fontMetrics, warningSink);
   }
 
@@ -1530,8 +1654,6 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
   if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
     lightEntity = EntityHandle(*entity.registry(), shadow->lightEntity);
   }
-  SizedElementComponent& sizedElement = lightEntity.get<SizedElementComponent>();
-
   const Entity rootEntity = entity.registry()->ctx().get<SVGDocumentContext>().rootEntity;
   const Entity parent = entity.get<donner::components::TreeComponent>().parent();
   Box2d viewBox;
@@ -1545,9 +1667,9 @@ const ComputedSizedElementComponent& LayoutSystem::createComputedSizedElementCom
     viewBox = getViewBox(entity);
   }
 
-  const Box2d bounds = computeSizeProperties(lightEntity, sizedElement.properties,
-                                             style.properties()->unparsedProperties, viewBox,
-                                             fontMetrics, warningSink);
+  const Box2d bounds = computeSizeProperties(
+      lightEntity, PresentedSizedElementProperties(*entity.registry(), lightEntity.entity()),
+      style.properties()->unparsedProperties, viewBox, fontMetrics, warningSink);
   return entity.emplace_or_replace<ComputedSizedElementComponent>(bounds, viewBox);
 }
 
@@ -1779,13 +1901,15 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   const Box2d parentViewBox = getViewBox(useEntity);
 
   // Override the width/height only when the use element resolves a concrete size.
-  SizedElementProperties properties = targetSizedElement->properties;
+  SizedElementProperties properties = PresentedSizedElementProperties(registry, symbolEntity);
+  const SizedElementProperties parentProperties =
+      PresentedSizedElementProperties(*useEntity.registry(), useEntity.entity());
 
-  if (parentSizedElement->properties.width.get()) {
-    properties.width = parentSizedElement->properties.width;
+  if (parentProperties.width.get()) {
+    properties.width = parentProperties.width;
   }
-  if (parentSizedElement->properties.height.get()) {
-    properties.height = parentSizedElement->properties.height;
+  if (parentProperties.height.get()) {
+    properties.height = parentProperties.height;
   }
 
   Vector2d size = parentViewBox.size();

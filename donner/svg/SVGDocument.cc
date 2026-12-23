@@ -1130,14 +1130,35 @@ bool IsLineCoordinate(const SVGElement& element, const xml::XMLQualifiedNameRef&
          (name.name == "x1" || name.name == "y1" || name.name == "x2" || name.name == "y2");
 }
 
+/// Whether \p name on \p element stores its SMIL animation override in a dedicated presentation
+/// component rather than mutating the authored typed component in place. Edits during playback
+/// update the authored typed component immediately instead of waiting for animation teardown.
+bool UsesSeparatedAnimationGeometry(const SVGElement& element,
+                                    const xml::XMLQualifiedNameRef& name) {
+  if (!name.namespacePrefix.empty()) {
+    return false;
+  }
+  const ElementType type = element.type();
+  if (name.name == "points") {
+    return type == ElementType::Polygon || type == ElementType::Polyline;
+  }
+  if (type == ElementType::Symbol) {
+    return name.name == "x" || name.name == "y" || name.name == "width" || name.name == "height";
+  }
+  return false;
+}
+
 /// Whether an edit of \p name may change typed state the generic attribute projection does not
 /// derive. `id`, `class`, `style` and `<line>` coordinates are handled by that projection. While an
-/// animation overrides the attribute, the animation owns its typed state and applies the edited
-/// value as the new base once the animation no longer overrides it.
+/// animation overrides an in-place attribute, the animation owns its typed state and applies the
+/// edited value as the new base once the animation no longer overrides it.
 bool HasTypedStateToReapply(const SVGElement& element, const xml::XMLQualifiedNameRef& name) {
   if (name == xml::XMLQualifiedNameRef("id") || name == xml::XMLQualifiedNameRef("class") ||
       name == xml::XMLQualifiedNameRef("style") || IsLineCoordinate(element, name)) {
     return false;
+  }
+  if (UsesSeparatedAnimationGeometry(element, name)) {
+    return true;
   }
   const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
   return animated == nullptr || !animated->overrides.contains(name.toString());
@@ -1479,9 +1500,13 @@ bool RootSvgNeedsStyleComputation(const Registry& registry, bool includePendingF
   if (HasAuthorStylesheet(registry)) {
     return true;
   }
-  const auto* sized = registry.try_get<components::SizedElementComponent>(ctx.rootEntity);
-  return sized && (OptionalLengthNeedsRootStyle(sized->properties.width.get()) ||
-                   OptionalLengthNeedsRootStyle(sized->properties.height.get()));
+  if (!registry.all_of<components::SizedElementComponent>(ctx.rootEntity)) {
+    return false;
+  }
+  const components::SizedElementProperties properties =
+      components::PresentedSizedElementProperties(registry, ctx.rootEntity);
+  return OptionalLengthNeedsRootStyle(properties.width.get()) ||
+         OptionalLengthNeedsRootStyle(properties.height.get());
 }
 
 void PrepareRootSizingForCanvas(Registry& registry, bool includePendingFullRestyle) {

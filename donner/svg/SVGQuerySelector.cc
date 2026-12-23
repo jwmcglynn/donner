@@ -204,4 +204,17 @@ std::optional<SVGElement> FindElementById(std::string_view id, EntityHandle root
   return std::nullopt;
 }
 
+std::optional<SVGElement> FindDescendantById(std::string_view id, EntityHandle root) {
+  Registry& registry = *root.registry();
+  for (Entity child = root.get<donner::components::TreeComponent>().firstChild();
+       child != entt::null;
+       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (std::optional<SVGElement> found = FindElementById(id, EntityHandle(registry, child))) {
+      return found;
+    }
+  }
+
+  return std::nullopt;
+}
+
 }  // namespace donner::svg::details

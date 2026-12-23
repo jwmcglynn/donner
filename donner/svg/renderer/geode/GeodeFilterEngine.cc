@@ -2119,6 +2119,23 @@ FilterTilePlan GeodeFilterEngine::executionPlan(const svg::components::FilterGra
               : plan;
 }
 
+FilterTilePlan GeodeFilterEngine::preferOnePass(const svg::components::FilterGraph& graph,
+                                                const FilterTilePlan& plan,
+                                                const Transform2d& deviceFromFilter) const {
+  if (plan.tiles <= 1 ||
+      (plan.tileWidth <= preferredTileExtent_ && plan.tileHeight <= preferredTileExtent_)) {
+    return plan;
+  }
+  const FilterTilePlan onePass{plan.width, plan.height, plan.width, plan.height,
+                               plan.width, plan.height, 1};
+  const Vector2d pixelScale = svg::FilterDeviceScale(deviceFromFilter);
+  uint64_t planBytes = 0;
+  uint64_t onePassBytes = 0;
+  const bool fits = FilterPlanFits(graph, plan, retainedBufferBytes(), pixelScale, planBytes) &&
+                    FilterPlanFits(graph, onePass, retainedBufferBytes(), pixelScale, onePassBytes);
+  return fits && onePassBytes <= planBytes ? onePass : plan;
+}
+
 void GeodeFilterEngine::setMaximumTileExtentForTesting(uint32_t extent) {
   if (extent == 0) {
     preferredTileExtent_ = 512;

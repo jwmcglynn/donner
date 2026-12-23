@@ -80,6 +80,71 @@ TEST_F(FilterSystemTest, GaussianBlur) {
   EXPECT_THAT(computed->filterGraph.nodes, SizeIs(1));
 }
 
+// --- feBlend and feComposite ---
+
+TEST_F(FilterSystemTest, FeBlendModesReachTheGraph) {
+  using Mode = filter_primitive::Blend::Mode;
+  const std::pair<std::string_view, Mode> kCases[] = {
+      {"normal", Mode::Normal},
+      {"multiply", Mode::Multiply},
+      {"screen", Mode::Screen},
+      {"overlay", Mode::Overlay},
+      {"darken", Mode::Darken},
+      {"lighten", Mode::Lighten},
+      {"color-dodge", Mode::ColorDodge},
+      {"color-burn", Mode::ColorBurn},
+      {"hard-light", Mode::HardLight},
+      {"soft-light", Mode::SoftLight},
+      {"difference", Mode::Difference},
+      {"exclusion", Mode::Exclusion},
+      {"hue", Mode::Hue},
+      {"saturation", Mode::Saturation},
+      {"color", Mode::Color},
+      {"luminosity", Mode::Luminosity},
+  };
+  for (const auto& [keyword, expected] : kCases) {
+    SCOPED_TRACE(keyword);
+    SVGDocument document = ParseAndComputeFilters(
+        "<svg xmlns='http://www.w3.org/2000/svg'><filter id='f'><feBlend mode='" +
+        std::string(keyword) + "'/></filter></svg>");
+    const auto* computed =
+        document.querySelector("#f")->entityHandle().try_get<ComputedFilterComponent>();
+    ASSERT_THAT(computed, NotNull());
+    ASSERT_THAT(computed->filterGraph.nodes, SizeIs(1));
+    const auto* primitive =
+        std::get_if<filter_primitive::Blend>(&computed->filterGraph.nodes[0].primitive);
+    ASSERT_THAT(primitive, NotNull());
+    EXPECT_EQ(primitive->mode, expected);
+  }
+}
+
+TEST_F(FilterSystemTest, FeCompositeOperatorsReachTheGraph) {
+  using Operator = filter_primitive::Composite::Operator;
+  const std::pair<std::string_view, Operator> kCases[] = {
+      {"over", Operator::Over},
+      {"in", Operator::In},
+      {"out", Operator::Out},
+      {"atop", Operator::Atop},
+      {"xor", Operator::Xor},
+      {"lighter", Operator::Lighter},
+      {"arithmetic", Operator::Arithmetic},
+  };
+  for (const auto& [keyword, expected] : kCases) {
+    SCOPED_TRACE(keyword);
+    SVGDocument document = ParseAndComputeFilters(
+        "<svg xmlns='http://www.w3.org/2000/svg'><filter id='f'><feComposite operator='" +
+        std::string(keyword) + "'/></filter></svg>");
+    const auto* computed =
+        document.querySelector("#f")->entityHandle().try_get<ComputedFilterComponent>();
+    ASSERT_THAT(computed, NotNull());
+    ASSERT_THAT(computed->filterGraph.nodes, SizeIs(1));
+    const auto* primitive =
+        std::get_if<filter_primitive::Composite>(&computed->filterGraph.nodes[0].primitive);
+    ASSERT_THAT(primitive, NotNull());
+    EXPECT_EQ(primitive->op, expected);
+  }
+}
+
 // --- feFlood ---
 
 TEST_F(FilterSystemTest, FeFlood) {

@@ -2126,9 +2126,9 @@ async function waitForPipelineCompilesToSettle(page: Page) {
 // Delays the GPU owner's pipeline compiles from the editor's first instruction, as a cold shader
 // cache does. Every context loads the editor script, so the fault rides in front of it. The compile
 // delay must outlast boot to the first presented frame, completions included, so the readiness
-// wait still finds compiles pending: boot prewarms embedded SVG icon atlases across 6 mapAsync
-// readbacks (6 * 1.2 s = 7.2 s under completionDelayMs) before revealing the first frame, so 14 s
-// keeps compiles pending when the wait starts while staying well inside openEditor's 20 s bound.
+// wait still finds compiles pending. Boot waits for no GPU readback, so what the delay must outlast
+// is the editor's startup and its first frame, whose own completion completionDelayMs holds. It
+// also stays well inside openEditor's 20 s bound.
 // The case asserts that the click waited for them and that the interaction created no pipeline at
 // its first use; the completion delay and the first-use compile time each exceed the nominal
 // handoff bound that the performance lane measures.
