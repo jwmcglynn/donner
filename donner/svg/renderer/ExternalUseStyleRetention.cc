@@ -19,6 +19,7 @@
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
@@ -71,6 +72,9 @@ struct RetainedSubtree {
   std::optional<OccurrenceInputs> inputs;
   /// Value of \ref ExternalUseRetainedState::draws when this subtree was last drawn.
   std::uint64_t lastDrawn = 0;
+  /// The viewport the `<use>` established when the subtree was last laid out, or `std::nullopt`
+  /// if there was none or a rebuild for another occurrence laid the subtree out without it.
+  std::optional<Box2d> viewport;
 };
 
 /// The occurrence the rendering instances were last built for.
@@ -106,6 +110,8 @@ struct ExternalUseRetainedState {
   /// Root of the occurrence being drawn when it must not outlive its draw, else `entt::null`.
   Entity unretainedRoot = entt::null;
   std::uint64_t draws = 0;
+  /// Full rebuilds of the document counted before the current draw.
+  std::uint64_t fullRebuildsBeforeDraw = 0;
 };
 
 template <typename T>
@@ -124,7 +130,8 @@ void InvalidateSubtree(Registry& registry, Entity root) {
   if (!registry.valid(root) || !registry.all_of<donner::components::TreeComponent>(root)) {
     return;
   }
-  LayoutSystem().invalidate(EntityHandle(registry, root));
+  // An instance and the document's own layout, or another instance, differ in viewport.
+  LayoutSystem().invalidate(EntityHandle(registry, root), /*viewportChanged=*/true);
   std::vector<Entity> pending{root};
   while (!pending.empty()) {
     const Entity entity = pending.back();
@@ -302,6 +309,37 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
     entry->inputs = SnapshotInputs(occurrence);
   }
   return *entry;
+}
+
+/**
+ * Lay out \p occurrence's subtree again if its retained layout is not for \p viewport, which
+ * percentages in it refer to. A target with a `viewBox` has its own coordinate system, so its
+ * content does not depend on the viewport.
+ */
+void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
+                                      const RenderTreeState& renderState,
+                                      ExternalUseStyleContext& occurrence,
+                                      const std::optional<Box2d>& viewport) {
+  const auto entry =
+      std::find_if(state.subtrees.begin(), state.subtrees.end(),
+                   [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
+  if (entry == state.subtrees.end()) {
+    return;
+  }
+  const bool current = entry->viewport == viewport;
+  entry->viewport = viewport;
+  const auto* dirty = registry.try_get<DirtyFlagsComponent>(occurrence.root);
+  if (current || !viewport || (dirty && dirty->test(DirtyFlagsComponent::Style)) ||
+      PresentedViewBox(registry, occurrence.root)) {
+    return;
+  }
+  const auto sized = registry.get<ComputedShadowSizedElementComponent>(occurrence.root);
+  InvalidateSubtree(registry, occurrence.root);
+  registry.emplace_or_replace<ComputedShadowSizedElementComponent>(occurrence.root, sized);
+  ForgetInputsReachedByRestyle(registry, state, renderState, occurrence.root,
+                               /*restylingCurrent=*/true);
+  // The restyle finds any refusal of the occurrence's inherited resources again.
+  occurrence.unsupportedResource = false;
 }
 
 /// Restore \p root's subtree to the document's own styles and forget it.
@@ -486,6 +524,7 @@ void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
   RetainedSubtree& entry =
       matches ? *retained : RestyleForOccurrence(registry, state, occurrence, retain);
   entry.lastDrawn = ++state.draws;
+  state.fullRebuildsBeforeDraw = renderState.counters.fullRebuilds;
   state.unretainedRoot = retain ? entt::null : occurrence.root;
   // A retained subtree is not restyled, so it does not refuse its inherited resources again; a
   // root that is restyled anyway finds the refusal itself.
@@ -496,18 +535,19 @@ void ExternalUseStyleRetention::PrepareOccurrence(Registry& registry) {
 }
 
 void ExternalUseStyleRetention::PrepareInstance(Registry& registry) {
-  const auto& occurrence = registry.ctx().get<ExternalUseStyleContext>();
+  auto& occurrence = registry.ctx().get<ExternalUseStyleContext>();
   auto* state = registry.ctx().find<ExternalUseRetainedState>();
   if (state == nullptr) {
     return;
   }
   const auto* sized = registry.try_get<ComputedShadowSizedElementComponent>(occurrence.root);
   const std::optional<Box2d> viewport = sized ? std::optional<Box2d>(sized->bounds) : std::nullopt;
+  auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
+  InvalidateLayoutForOtherViewport(registry, *state, renderState, occurrence, viewport);
   const bool retain = state->unretainedRoot == entt::null;
   if (retain && state->renderTree && state->renderTree->matches(occurrence, viewport)) {
     return;
   }
-  auto& renderState = GetOrEmplaceContext<RenderTreeState>(registry);
   renderState.needsInstanceRebuild = true;
   state->renderTree.reset();
   if (retain) {
@@ -573,6 +613,14 @@ void ExternalUseStyleRetention::FinishOccurrence(Registry& registry) {
                    [&](const RetainedSubtree& s) { return s.root == occurrence.root; });
   if (entry != state->subtrees.end() && entry->inputs) {
     entry->inputs->unsupportedResource = occurrence.unsupportedResource;
+  }
+  if (GetOrEmplaceContext<RenderTreeState>(registry).counters.fullRebuilds !=
+      state->fullRebuildsBeforeDraw) {
+    for (RetainedSubtree& other : state->subtrees) {
+      if (other.root != occurrence.root) {
+        other.viewport.reset();
+      }
+    }
   }
   const auto* budget = registry.ctx().find<StyleResourceBudget>();
   const bool limited = budget != nullptr && budget->rejected();
