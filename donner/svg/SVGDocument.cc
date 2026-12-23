@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <string>
@@ -1188,7 +1189,8 @@ bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handl
     return IsSeparatedViewBoxElementType(type);
   }
   if (name == "preserveAspectRatio") {
-    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image;
+    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image ||
+           type == ElementType::FeImage;
   }
   return IsSeparatedBoxLengthName(name) &&
          handle.any_of<components::SizedElementComponent, components::PatternComponent,
@@ -1233,6 +1235,13 @@ bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view
          MatchesAttributeName(name, std::array<std::string_view, 2>{"markerUnits", "orient"});
 }
 
+/// Whether \p handle has \p Component and \p name is one of \p names.
+template <typename Component>
+bool HasNamedParameter(EntityHandle handle, std::string_view name,
+                       std::initializer_list<std::string_view> names) {
+  return handle.all_of<Component>() && std::find(names.begin(), names.end(), name) != names.end();
+}
+
 bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
   if (handle.all_of<components::FilterComponent>() &&
       MatchesAttributeName(name,
@@ -1243,11 +1252,35 @@ bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
       MatchesAttributeName(name, std::array<std::string_view, 3>{"result", "in", "in2"})) {
     return true;
   }
-  return (handle.all_of<components::FEGaussianBlurComponent>() &&
-          MatchesAttributeName(name,
-                               std::array<std::string_view, 2>{"stdDeviation", "edgeMode"})) ||
-         (handle.all_of<components::FEOffsetComponent>() &&
-          MatchesAttributeName(name, std::array<std::string_view, 2>{"dx", "dy"}));
+  using namespace components;
+  return HasNamedParameter<FEGaussianBlurComponent>(handle, name, {"stdDeviation", "edgeMode"}) ||
+         HasNamedParameter<FEOffsetComponent>(handle, name, {"dx", "dy"}) ||
+         HasNamedParameter<FEBlendComponent>(handle, name, {"mode"}) ||
+         HasNamedParameter<FECompositeComponent>(handle, name,
+                                                 {"operator", "k1", "k2", "k3", "k4"}) ||
+         HasNamedParameter<FEColorMatrixComponent>(handle, name, {"type", "values"}) ||
+         HasNamedParameter<FEFuncComponent>(
+             handle, name,
+             {"type", "tableValues", "slope", "intercept", "amplitude", "exponent", "offset"}) ||
+         HasNamedParameter<FEConvolveMatrixComponent>(
+             handle, name,
+             {"order", "kernelMatrix", "divisor", "bias", "targetX", "targetY", "edgeMode",
+              "preserveAlpha"}) ||
+         HasNamedParameter<FEDisplacementMapComponent>(
+             handle, name, {"scale", "xChannelSelector", "yChannelSelector"}) ||
+         HasNamedParameter<FEDropShadowComponent>(handle, name, {"dx", "dy", "stdDeviation"}) ||
+         HasNamedParameter<FEMorphologyComponent>(handle, name, {"operator", "radius"}) ||
+         HasNamedParameter<FETurbulenceComponent>(
+             handle, name, {"type", "baseFrequency", "numOctaves", "seed", "stitchTiles"}) ||
+         HasNamedParameter<FEMergeNodeComponent>(handle, name, {"in"}) ||
+         HasNamedParameter<FEDiffuseLightingComponent>(handle, name,
+                                                       {"surfaceScale", "diffuseConstant"}) ||
+         HasNamedParameter<FESpecularLightingComponent>(
+             handle, name, {"surfaceScale", "specularConstant", "specularExponent"}) ||
+         HasNamedParameter<LightSourceComponent>(
+             handle, name,
+             {"azimuth", "elevation", "x", "y", "z", "pointsAtX", "pointsAtY", "pointsAtZ",
+              "specularExponent", "limitingConeAngle"});
 }
 
 bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {

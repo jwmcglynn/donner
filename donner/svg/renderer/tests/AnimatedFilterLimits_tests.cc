@@ -255,23 +255,23 @@ TEST(AnimatedFilterLimits, ValueFarOverTheLimitRetainsOnlyOnePastTheLimit) {
     const PreparedFrame frame = Prepare(document, 0.5);
     EXPECT_THAT(frame.filter, IsNull());
     EXPECT_THAT(frame.warnings, testing::ElementsAre(kKernelLimitWarning));
-    EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(document).kernelMatrix,
-                testing::SizeIs(kMaximumFilterKernelValues + 1));
+    EXPECT_THAT(TargetComponent<AnimatedFEConvolveMatrixComponent>(document).kernelMatrix,
+                testing::Optional(testing::SizeIs(kMaximumFilterKernelValues + 1)));
   }
 
   SVGDocument table = FilterDocument(
       "<feComponentTransfer><feFuncR id='p' type='table' tableValues='0 1'/></feComponentTransfer>",
       "<set href='#p' attributeName='tableValues' to='" + huge + "' dur='1s'/>");
   EXPECT_THAT(Prepare(table, 0.5).filter, IsNull());
-  EXPECT_THAT(TargetComponent<FEFuncComponent>(table).tableValues,
-              testing::SizeIs(kMaximumFilterTableValues + 1));
+  EXPECT_THAT(TargetComponent<AnimatedFEFuncComponent>(table).tableValues,
+              testing::Optional(testing::SizeIs(kMaximumFilterTableValues + 1)));
 
   SVGDocument matrix =
       FilterDocument("<feColorMatrix id='p' type='saturate' values='.25'/>",
                      "<set href='#p' attributeName='values' to='" + huge + "' dur='1s'/>");
   (void)Prepare(matrix, 0.5);
-  EXPECT_THAT(TargetComponent<FEColorMatrixComponent>(matrix).values,
-              testing::SizeIs(kMaximumFilterColorMatrixValues + 1));
+  EXPECT_THAT(TargetComponent<AnimatedFEColorMatrixComponent>(matrix).values,
+              testing::Optional(testing::SizeIs(kMaximumFilterColorMatrixValues + 1)));
 }
 
 // A values list mixing in-limit and over-limit entries cannot interpolate between them, so it
@@ -306,8 +306,8 @@ TEST(AnimatedFilterLimits, MismatchedLengthsSampleDiscretely) {
   ASSERT_THAT(convolve, NotNull());
   EXPECT_THAT(convolve->kernelMatrix, ElementsAreArray(UnitVector(kKernel9x9, 0)));
   (void)Prepare(document, 0.75);
-  EXPECT_THAT(TargetComponent<FEConvolveMatrixComponent>(document).kernelMatrix,
-              ElementsAreArray(UnitVector(9, 4)));
+  EXPECT_THAT(TargetComponent<AnimatedFEConvolveMatrixComponent>(document).kernelMatrix,
+              testing::Optional(ElementsAreArray(UnitVector(9, 4))));
 }
 
 }  // namespace

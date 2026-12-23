@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #include "donner/base/xml/components/TreeComponent.h"
@@ -12,6 +13,7 @@
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/ReferenceResolutionBudget.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/filter/ComputedFilterResourceBudget.h"
@@ -399,22 +401,24 @@ bool AppendComponentTransferNode(Registry& registry, Entity current, FilterGraph
   const auto& tree = registry.get<donner::components::TreeComponent>(current);
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    const auto* function = ActiveFilterComponent<FEFuncComponent>(registry, child);
-    if (!function) {
+    const auto* authored = ActiveFilterComponent<FEFuncComponent>(registry, child);
+    if (!authored) {
       continue;
     }
-    if (function->tableValues.size() > kMaximumFilterTableValues) {
+    FEFuncComponent function =
+        PresentedFilterParameters<AnimatedFEFuncComponent>(registry, child, *authored);
+    if (function.tableValues.size() > kMaximumFilterTableValues) {
       return false;
     }
     filter_primitive::ComponentTransfer::Func value;
-    value.type = static_cast<filter_primitive::ComponentTransfer::FuncType>(function->type);
-    value.tableValues = function->tableValues;
-    value.slope = function->slope;
-    value.intercept = function->intercept;
-    value.amplitude = function->amplitude;
-    value.exponent = function->exponent;
-    value.offset = function->offset;
-    switch (function->channel) {
+    value.type = static_cast<filter_primitive::ComponentTransfer::FuncType>(function.type);
+    value.tableValues = std::move(function.tableValues);
+    value.slope = function.slope;
+    value.intercept = function.intercept;
+    value.amplitude = function.amplitude;
+    value.exponent = function.exponent;
+    value.offset = function.offset;
+    switch (function.channel) {
       case FEFuncComponent::Channel::R: primitive.funcR = std::move(value); break;
       case FEFuncComponent::Channel::G: primitive.funcG = std::move(value); break;
       case FEFuncComponent::Channel::B: primitive.funcB = std::move(value); break;
@@ -445,7 +449,9 @@ bool AppendMergeNode(Registry& registry, Entity current, FilterGraph& graph,
       if (node.inputs.size() == kMaximumFilterMergeInputs) {
         return false;
       }
-      node.inputs.push_back(mergeNode->in.value_or(FilterInput{FilterInput::Previous{}}));
+      node.inputs.push_back(
+          PresentedFilterParameters<AnimatedFEMergeNodeComponent>(registry, child, *mergeNode)
+              .in.value_or(FilterInput{FilterInput::Previous{}}));
     }
   }
   graph.nodes.push_back(std::move(node));
@@ -486,7 +492,9 @@ void AppendImageNode(Registry& registry, Entity current, FilterGraph& graph,
                      ComputedFilterResourceBudget& budget) {
   filter_primitive::Image primitive;
   primitive.href = component.href;
-  primitive.preserveAspectRatio = component.preserveAspectRatio;
+  const auto* animatedAspectRatio = registry.try_get<AnimatedPreserveAspectRatioComponent>(current);
+  primitive.preserveAspectRatio = animatedAspectRatio ? animatedAspectRatio->preserveAspectRatio
+                                                      : component.preserveAspectRatio;
   if (const auto* style = registry.try_get<ComputedStyleComponent>(current);
       style && style->properties()) {
     primitive.imageRendering = style->properties()->imageRendering.get().value();
@@ -522,9 +530,13 @@ void AppendImageNode(Registry& registry, Entity current, FilterGraph& graph,
 /// possible only for a component built in code, adds none; one over the kernel limits counts,
 /// since it rejects the filter.
 bool PrimitiveAddsNode(const Registry& registry, Entity entity) {
-  const auto* convolve = registry.try_get<FEConvolveMatrixComponent>(entity);
-  return !convolve || ConvolveExceedsLimits(*convolve) ||
-         (convolve->orderX > 0 && convolve->orderY > 0);
+  const auto* authored = registry.try_get<FEConvolveMatrixComponent>(entity);
+  if (!authored) {
+    return true;
+  }
+  const FEConvolveMatrixComponent convolve =
+      PresentedFilterParameters<AnimatedFEConvolveMatrixComponent>(registry, entity, *authored);
+  return ConvolveExceedsLimits(convolve) || (convolve.orderX > 0 && convolve.orderY > 0);
 }
 
 /// Fails a filter over a resource limit closed instead of truncating or partially applying it, so
@@ -601,19 +613,21 @@ std::optional<filter_primitive::LightSource> FindLightSource(const Registry& reg
   const auto& tree = registry.get<donner::components::TreeComponent>(entity);
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    if (const auto* component = ActiveFilterComponent<LightSourceComponent>(registry, child)) {
+    if (const auto* authored = ActiveFilterComponent<LightSourceComponent>(registry, child)) {
+      const LightSourceComponent component =
+          PresentedFilterParameters<AnimatedLightSourceComponent>(registry, child, *authored);
       filter_primitive::LightSource light;
-      light.type = static_cast<filter_primitive::LightSource::Type>(component->type);
-      light.azimuth = component->azimuth;
-      light.elevation = component->elevation;
-      light.x = component->x;
-      light.y = component->y;
-      light.z = component->z;
-      light.pointsAtX = component->pointsAtX;
-      light.pointsAtY = component->pointsAtY;
-      light.pointsAtZ = component->pointsAtZ;
-      light.spotExponent = component->spotExponent;
-      light.limitingConeAngle = component->limitingConeAngle;
+      light.type = static_cast<filter_primitive::LightSource::Type>(component.type);
+      light.azimuth = component.azimuth;
+      light.elevation = component.elevation;
+      light.x = component.x;
+      light.y = component.y;
+      light.z = component.z;
+      light.pointsAtX = component.pointsAtX;
+      light.pointsAtY = component.pointsAtY;
+      light.pointsAtZ = component.pointsAtZ;
+      light.spotExponent = component.spotExponent;
+      light.limitingConeAngle = component.limitingConeAngle;
       return light;
     }
   }
@@ -622,18 +636,16 @@ std::optional<filter_primitive::LightSource> FindLightSource(const Registry& reg
 
 void AppendPrimitive(const PrimitiveBuildContext& context,
                      const FEGaussianBlurComponent& component) {
-  const FEGaussianBlurComponent presented =
-      PresentedFEGaussianBlurComponent(context.registry, context.entity).value_or(component);
   context.effects.emplace_back(FilterEffect::Blur{
-      .stdDeviationX = Lengthd(presented.stdDeviationX),
-      .stdDeviationY = Lengthd(presented.stdDeviationY),
+      .stdDeviationX = Lengthd(component.stdDeviationX),
+      .stdDeviationY = Lengthd(component.stdDeviationY),
   });
 
   context.graph.nodes.push_back(makeFilterNode(
       filter_primitive::GaussianBlur{
-          .stdDeviationX = presented.stdDeviationX,
-          .stdDeviationY = presented.stdDeviationY,
-          .edgeMode = static_cast<filter_primitive::GaussianBlur::EdgeMode>(presented.edgeMode),
+          .stdDeviationX = component.stdDeviationX,
+          .stdDeviationY = component.stdDeviationY,
+          .edgeMode = static_cast<filter_primitive::GaussianBlur::EdgeMode>(component.edgeMode),
       },
       context.attributes, context.colorInterpolation));
 }
@@ -645,12 +657,10 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEFloodComponen
 }
 
 void AppendPrimitive(const PrimitiveBuildContext& context, const FEOffsetComponent& component) {
-  const FEOffsetComponent presented =
-      PresentedFEOffsetComponent(context.registry, context.entity).value_or(component);
   context.graph.nodes.push_back(makeFilterNode(
       filter_primitive::Offset{
-          .dx = presented.dx,
-          .dy = presented.dy,
+          .dx = component.dx,
+          .dy = component.dy,
       },
       context.attributes, context.colorInterpolation));
 }
@@ -834,34 +844,43 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEImageComponen
                   context.colorInterpolation, context.budget);
 }
 
-template <typename Component>
+/// Append the entity's \p Component, if it has one, with the overrides in \p Animated applied. An
+/// \p Animated of void is for components without animated parameters, which includes parameters
+/// that the computed style resolves.
+template <typename Component, typename Animated = void>
 bool TryAppendPrimitive(const PrimitiveBuildContext& context) {
-  if (const auto* component = context.registry.try_get<Component>(context.entity)) {
-    AppendPrimitive(context, *component);
-    return true;
+  const auto* component = context.registry.try_get<Component>(context.entity);
+  if (!component) {
+    return false;
   }
-  return false;
+  if constexpr (std::is_void_v<Animated>) {
+    AppendPrimitive(context, *component);
+  } else {
+    AppendPrimitive(
+        context, PresentedFilterParameters<Animated>(context.registry, context.entity, *component));
+  }
+  return true;
 }
 
 void AppendPrimitiveNode(const PrimitiveBuildContext& context) {
   using Builder = bool (*)(const PrimitiveBuildContext&);
   static constexpr std::array<Builder, 17> builders = {
-      &TryAppendPrimitive<FEGaussianBlurComponent>,
+      &TryAppendPrimitive<FEGaussianBlurComponent, AnimatedFEGaussianBlurComponent>,
       &TryAppendPrimitive<FEFloodComponent>,
-      &TryAppendPrimitive<FEOffsetComponent>,
-      &TryAppendPrimitive<FECompositeComponent>,
-      &TryAppendPrimitive<FEColorMatrixComponent>,
-      &TryAppendPrimitive<FEBlendComponent>,
+      &TryAppendPrimitive<FEOffsetComponent, AnimatedFEOffsetComponent>,
+      &TryAppendPrimitive<FECompositeComponent, AnimatedFECompositeComponent>,
+      &TryAppendPrimitive<FEColorMatrixComponent, AnimatedFEColorMatrixComponent>,
+      &TryAppendPrimitive<FEBlendComponent, AnimatedFEBlendComponent>,
       &TryAppendPrimitive<FEComponentTransferComponent>,
       &TryAppendPrimitive<FEMergeComponent>,
-      &TryAppendPrimitive<FEDropShadowComponent>,
-      &TryAppendPrimitive<FEMorphologyComponent>,
-      &TryAppendPrimitive<FEConvolveMatrixComponent>,
+      &TryAppendPrimitive<FEDropShadowComponent, AnimatedFEDropShadowComponent>,
+      &TryAppendPrimitive<FEMorphologyComponent, AnimatedFEMorphologyComponent>,
+      &TryAppendPrimitive<FEConvolveMatrixComponent, AnimatedFEConvolveMatrixComponent>,
       &TryAppendPrimitive<FETileComponent>,
-      &TryAppendPrimitive<FETurbulenceComponent>,
-      &TryAppendPrimitive<FEDisplacementMapComponent>,
-      &TryAppendPrimitive<FEDiffuseLightingComponent>,
-      &TryAppendPrimitive<FESpecularLightingComponent>,
+      &TryAppendPrimitive<FETurbulenceComponent, AnimatedFETurbulenceComponent>,
+      &TryAppendPrimitive<FEDisplacementMapComponent, AnimatedFEDisplacementMapComponent>,
+      &TryAppendPrimitive<FEDiffuseLightingComponent, AnimatedFEDiffuseLightingComponent>,
+      &TryAppendPrimitive<FESpecularLightingComponent, AnimatedFESpecularLightingComponent>,
       &TryAppendPrimitive<FEImageComponent>,
   };
   for (const auto build : builders) {
@@ -936,10 +955,12 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
       primitiveSource.get<donner::components::TreeComponent>();
   for (auto cur = tree.firstChild(); cur != entt::null;
        cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
-    if (!ActiveFilterComponent<FilterPrimitiveComponent>(registry, cur)) {
+    const auto* authored = ActiveFilterComponent<FilterPrimitiveComponent>(registry, cur);
+    if (!authored) {
       continue;
     }
-    const FilterPrimitiveComponent primitive = *PresentedFilterPrimitiveComponent(registry, cur);
+    const FilterPrimitiveComponent primitive =
+        PresentedFilterParameters<AnimatedFilterPrimitiveComponent>(registry, cur, *authored);
 
     // Resolve per-primitive color-interpolation-filters (overrides filter-level default).
     const auto primitiveCIF = resolveColorInterpolationFilters(registry, cur);

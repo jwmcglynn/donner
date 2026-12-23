@@ -789,14 +789,15 @@ std::optional<std::string> FilterNumberBaseValue(Registry& registry, Entity targ
     }
   }
   std::optional<std::string> result;
-  VisitAnimationNumberAttribute(registry, target, name, [&](const auto& component, auto field) {
-    const auto& value = component.*field;
-    if constexpr (requires { value.has_value(); }) {
-      result = value ? SerializeValue(*value, context) : std::optional(std::string{});
-    } else {
-      result = SerializeValue(value, context);
-    }
-  });
+  VisitAnimationNumberAttribute(
+      registry, target, name, [&](const auto& component, auto field, auto) {
+        const auto& value = component.*field;
+        if constexpr (requires { value.has_value(); }) {
+          result = value ? SerializeValue(*value, context) : std::optional(std::string{});
+        } else {
+          result = SerializeValue(value, context);
+        }
+      });
   return result;
 }
 
@@ -884,7 +885,7 @@ void ConfigureNumericContext(Registry& registry, Entity target, std::string_view
   const bool scalar =
       context.percentageNumbers || HasTrait(traits, AttributeTrait::Scalar) ||
       context.integerValue ||
-      VisitAnimationNumberAttribute(registry, target, name, [](const auto&, auto) {});
+      VisitAnimationNumberAttribute(registry, target, name, [](const auto&, auto, auto) {});
   if (scalar || context.numberPair) {
     context.maximumNumbers = context.numberPair ? 2 : 1;
   }
