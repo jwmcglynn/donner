@@ -520,10 +520,10 @@ std::optional<MotionHandle> EditorShell::pickMotionHandle(const Vector2d& point)
     return pick->handle;
   }
   const double hitScale = pointerHitTestScale();
-  auto hit = motionHits_ && !app_.editingScope()
-                 ? motionHits_->findIntersecting(point,
-                                                 EditorApp::StrokeHitToleranceDocument(hitScale))
-                 : std::nullopt;
+  auto hit =
+      motionHits_ && !app_.editingScope()
+          ? motionHits_->findIntersecting(point, EditorApp::StrokeHitToleranceDocument(hitScale))
+          : std::nullopt;
   if (!hit) {
     hit = app_.hitTest(point, hitScale);
   }
@@ -739,10 +739,10 @@ bool EditorShell::hitActiveMotionTarget(const Vector2d& point) const {
   if (HitDraft(motionGesture_, point) || PickStageControl(motionHandles_, point, tolerance)) {
     return true;
   }
-  const auto hit =
-      motionHits_ ? motionHits_->findIntersecting(
-                        point, EditorApp::StrokeHitToleranceDocument(pointerHitTestScale()))
-                  : std::nullopt;
+  const auto hit = motionHits_
+                       ? motionHits_->findIntersecting(
+                             point, EditorApp::StrokeHitToleranceDocument(pointerHitTestScale()))
+                       : std::nullopt;
   for (std::optional<svg::SVGElement> element = hit; element; element = element->parentElement()) {
     if (element == motionTarget_) {
       return true;

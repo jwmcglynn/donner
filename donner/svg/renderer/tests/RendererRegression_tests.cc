@@ -354,6 +354,8 @@ TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
            R"svg(<circle cx="32" cy="32" r="16" stroke-width="12" stroke-linejoin="round"/>)svg",
            R"svg(<path d="M 4 10 C 18 34 46 34 60 10" stroke-width="12"/>)svg",
            R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8"/>)svg",
+           R"svg(<path d="M 14 14 H 50 V 50 Z" stroke-width="6"/>)svg",
+           R"svg(<path d="M 14 14 Q 32 24 50 14 V 50 L 14 14" stroke-width="6"/>)svg",
            R"svg(<path d="M 20 60 L 32 20 L 44 60" stroke-width="8" stroke-miterlimit="2"/>)svg",
            R"svg(<line x1="3" y1="4" x2="9" y2="4" stroke-width="6" transform="scale(5)"/>)svg",
            R"svg(<path d="M 20 20 H 44 V 44" stroke-width="14" stroke-linecap="square"/>)svg",

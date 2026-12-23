@@ -1,6 +1,7 @@
 #include "donner/svg/components/shape/StrokeGeometry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <span>
@@ -98,6 +99,113 @@ double Extent(const Box2d& box) {
   const double extent = std::max(box.width(), box.height());
   return std::isfinite(extent) ? extent : 0.0;
 }
+
+/// Collects one subpath at a time and appends its segments near a point to a path.
+class NearSegmentCollector {
+public:
+  NearSegmentCollector(const Vector2d& point, double distance)
+      : point_(point), distance_(distance) {}
+
+  void add(const Path::Command& command, std::span<const Vector2d> points) {
+    switch (command.verb) {
+      case Path::Verb::MoveTo:
+        finishSubpath(/*closed=*/false);
+        start_ = points[command.pointIndex];
+        current_ = start_;
+        hasMoveTo_ = true;
+        break;
+      case Path::Verb::LineTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 1));
+        break;
+      case Path::Verb::QuadTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 2));
+        break;
+      case Path::Verb::CurveTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 3));
+        break;
+      case Path::Verb::ClosePath:
+        finishSubpath(/*closed=*/true);
+        current_ = start_;
+        hasMoveTo_ = false;
+        break;
+    }
+  }
+
+  Path build() {
+    finishSubpath(/*closed=*/false);
+    return builder_.build();
+  }
+
+private:
+  struct Segment {
+    Path::Verb verb;
+    Vector2d start;
+    std::array<Vector2d, 3> points;
+    bool near;
+  };
+
+  void addSegment(Path::Verb verb, std::span<const Vector2d> points) {
+    Segment segment{.verb = verb, .start = current_, .points = {}, .near = false};
+    Box2d hull = Box2d::CreateEmpty(current_);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+      segment.points[i] = points[i];
+      hull.addPoint(points[i]);
+    }
+    segment.near = hull.inflatedBy(distance_).contains(point_);
+    segments_.push_back(segment);
+    current_ = points.back();
+  }
+
+  void append(const Segment& segment) {
+    switch (segment.verb) {
+      case Path::Verb::QuadTo: builder_.quadTo(segment.points[0], segment.points[1]); break;
+      case Path::Verb::CurveTo:
+        builder_.curveTo(segment.points[0], segment.points[1], segment.points[2]);
+        break;
+      default: builder_.lineTo(segment.points[0]); break;
+    }
+  }
+
+  void finishSubpath(bool closed) {
+    if (closed && segments_.empty() && hasMoveTo_) {
+      addSegment(Path::Verb::LineTo, std::span(&start_, 1));
+      closed = false;
+    }
+    const bool allNear = std::ranges::all_of(segments_, &Segment::near);
+    if (closed && !allNear && current_ != start_) {
+      addSegment(Path::Verb::LineTo, std::span(&start_, 1));
+    }
+    // Begin after a segment that is left out, so that the join at a closed subpath's start is kept.
+    std::size_t first = 0;
+    if (closed && !allNear) {
+      first = static_cast<std::size_t>(std::ranges::find(segments_, false, &Segment::near) -
+                                       segments_.begin());
+    }
+    bool connected = false;
+    for (std::size_t i = 0; i < segments_.size(); ++i) {
+      const Segment& segment = segments_[(first + i) % segments_.size()];
+      if (segment.near) {
+        if (!connected) {
+          builder_.moveTo(segment.start);
+        }
+        append(segment);
+      }
+      connected = segment.near;
+    }
+    if (closed && allNear && !segments_.empty()) {
+      builder_.closePath();
+    }
+    segments_.clear();
+  }
+
+  Vector2d point_;
+  double distance_;
+  Vector2d start_;
+  Vector2d current_;
+  bool hasMoveTo_ = false;
+  std::vector<Segment> segments_;
+  PathBuilder builder_;
+};
 
 bool IsFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
@@ -198,6 +306,14 @@ StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {
                      .cap = ToLineCap(properties.strokeLinecap.get().value()),
                      .join = ToLineJoin(properties.strokeLinejoin.get().value()),
                      .miterLimit = properties.strokeMiterlimit.get().value()};
+}
+
+Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance) {
+  NearSegmentCollector collector(point, distance);
+  for (const Path::Command& command : path.commands()) {
+    collector.add(command, path.points());
+  }
+  return collector.build();
 }
 
 double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width) {

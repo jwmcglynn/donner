@@ -112,8 +112,8 @@ public:
 
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.
-    /// @param strokeTolerance Document-space distance outside the stroke that still hits it. Must be
-    /// finite and non-negative; any other value counts as zero.
+    /// @param strokeTolerance Document-space distance outside the stroke that still hits it. Must
+    /// be finite and non-negative; any other value counts as zero.
     /// @param budget Outline work left for the hit test this call belongs to.
     bool contains(const Vector2d& point, const Path* path, double strokeTolerance,
                   StrokeHitBudget& budget) const;
@@ -327,8 +327,8 @@ private:
    * @param budget Outline work left for the hit test this call belongs to.
    * @return true if the entity is hit
    */
-  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
-                     double strokeTolerance, StrokeHitBudget& budget);
+  bool hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode, double strokeTolerance,
+                     StrokeHitBudget& budget);
   /// Prepare metadata and a path borrowed only until the next document mutation.
   bool prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
                           HitTestMode mode = HitTestMode::SvgPointerEvents);

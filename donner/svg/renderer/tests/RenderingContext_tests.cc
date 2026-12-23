@@ -1620,8 +1620,40 @@ TEST_F(RenderingContextTest, StrokeHitAreaIsNotCutByTheShapeBounds) {
   EXPECT_THAT(ctx.findIntersecting(Vector2d(36, 0.4)), Eq(Entity(entt::null)));
 }
 
+TEST_F(RenderingContextTest, StrokeHitAreaOfLongPathKeepsItsJoinsAndCaps) {
+  // A comb of teeth above y = 100, closed through y = 180, and its open copy 200 units below.
+  std::string comb = "M 10 10";
+  for (int i = 1; i < 5000; ++i) {
+    comb += " L " + std::to_string(10 + i * 0.036) + (i % 2 == 1 ? " 100" : " 90");
+  }
+  comb += " L 190 180 L 10 180";
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 400" fill="none" stroke="black"
+         stroke-width="10">
+      <path id="closed" d=")svg" +
+                           comb + R"svg( Z"/>
+      <path id="open" transform="translate(0 200)" d=")svg" +
+                           comb + R"svg("/>
+    </svg>
+  )svg");
+  RenderingContext ctx(document.registry());
+  const Entity closed = document.querySelector("#closed")->unsafeEntityHandle().entity();
+  const Entity open = document.querySelector("#open")->unsafeEntityHandle().entity();
+  const Entity none = entt::null;
+  // Mitered corners.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(194.5, 184.5)), Eq(closed));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(5.5, 184.5)), Eq(closed));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(194.5, 384.5)), Eq(open));
+  // The open copy ends in a butt cap at (10, 380) and has no line along x = 10.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(10.5, 384.5)), Eq(open));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(9.5, 384.5)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(6, 150)), Eq(closed));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(6, 350)), Eq(none));
+}
+
 TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
-  for (const std::string_view data : {"M 50 50 Z", "M 50 50 L 50 50", "M 20 20 Z M 50 50 Z"}) {
+  for (const std::string_view data :
+       {"M 50 50 Z", "M 50 50 L 50 50", "M 20 20 Z M 50 50 Z", "M 0 0 L 5 0 M 50 50 Z"}) {
     const auto hitsAt = [&](std::string_view cap, const Vector2d& point) {
       auto document = ParseSVG(R"svg(
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"

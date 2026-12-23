@@ -2834,74 +2834,31 @@ bool RenderingContext::tryRetainedUpdate(ParseWarningSink& warningSink,
 
 namespace {
 
-/// Whether \p point is within \p distance of the bounds of any segment of \p path. Never false for
-/// a point that is within \p distance of the path itself.
-bool IsNearAnySegment(const Path& path, const Vector2d& point, double distance) {
-  const std::span<const Vector2d> points = path.points();
-  Vector2d current;
-  Vector2d subpathStart;
-  for (const Path::Command& command : path.commands()) {
-    std::span<const Vector2d> commandPoints;
-    switch (command.verb) {
-      case Path::Verb::MoveTo:
-        subpathStart = points[command.pointIndex];
-        current = subpathStart;
-        [[fallthrough]];
-      case Path::Verb::LineTo: commandPoints = points.subspan(command.pointIndex, 1); break;
-      case Path::Verb::QuadTo: commandPoints = points.subspan(command.pointIndex, 2); break;
-      case Path::Verb::CurveTo: commandPoints = points.subspan(command.pointIndex, 3); break;
-      case Path::Verb::ClosePath: commandPoints = std::span(&subpathStart, 1); break;
-    }
-    Box2d hull = Box2d::CreateEmpty(current);
-    for (const Vector2d& commandPoint : commandPoints) {
-      hull.addPoint(commandPoint);
-    }
-    if (hull.inflatedBy(distance).contains(point)) {
-      return true;
-    }
-    current = commandPoints.back();
-  }
-  return false;
-}
-
-/// The subpaths of \p path as zero-length lines, which are stroked with their caps.
-Path SubpathStartsAsLines(const Path& path) {
-  PathBuilder builder;
-  for (const Path::Command& command : path.commands()) {
-    if (command.verb == Path::Verb::MoveTo) {
-      const Vector2d& start = path.points()[command.pointIndex];
-      builder.moveTo(start).lineTo(start);
-    }
-  }
-  return builder.build();
-}
-
 /// Whether \p point is in the area of a stroke, or at most \p tolerance outside it.
 bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
                     double tolerance, StrokeHitBudget& budget) {
   if (!(stroke.width > 0.0)) {
     return false;
   }
-  // No cap or join reaches past this distance, so most points need no stroke outline.
+  // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
   const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + tolerance;
-  if (!IsNearAnySegment(path, point, reach)) {
+  const Path centerline = PathPartNearPoint(path, point, reach);
+  if (centerline.empty()) {
     return false;
   }
   if (!budget.spent()) {
-    const double flattenTolerance = StrokeHitFlattenTolerance(path, path.bounds(), stroke.width);
-    Path outline = path.strokeToFill(stroke, flattenTolerance);
-    const bool onlyCaps = outline.empty() && path.pathLength() <= 0.0;
-    if (onlyCaps) {
-      // A subpath that is closed right after its start still paints its caps.
-      outline = SubpathStartsAsLines(path).strokeToFill(stroke, flattenTolerance);
-    }
-    if (!outline.empty() || onlyCaps) {
+    const Path outline = centerline.strokeToFill(
+        stroke, StrokeHitFlattenTolerance(centerline, centerline.bounds(), stroke.width));
+    if (!outline.empty()) {
       budget.spend(outline.points().size());
       return outline.isInside(point, FillRule::NonZero, tolerance);
     }
+    if (centerline.pathLength() <= 0.0) {
+      return false;  // A path without length paints only its caps, and this one has none.
+    }
     budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
   }
-  return path.isOnPath(point, stroke.width * 0.5 + tolerance);
+  return centerline.isOnPath(point, stroke.width * 0.5 + tolerance);
 }
 
 }  // namespace

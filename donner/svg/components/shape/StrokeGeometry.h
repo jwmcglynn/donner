@@ -92,6 +92,21 @@ bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& poin
 StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width);
 
 /**
+ * Returns the segments of \p path whose bounds are within \p distance of \p point, or an empty path
+ * when there are none.
+ *
+ * Adjacent segments stay connected and a subpath that is near in full stays closed, so where a
+ * stroke's caps and joins reach at most \p distance from the path, stroking the result paints
+ * \p point exactly when stroking \p path does. A subpath that is closed right after its start is
+ * returned as a zero-length line, which paints the caps that the closed point has.
+ *
+ * @param path Path to stroke.
+ * @param point Point to test, in the space of \p path.
+ * @param distance Furthest that the stroke reaches from the path.
+ */
+Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance);
+
+/**
  * Returns the tolerance to flatten \p centerline with before testing a point against the outline of
  * its stroke.
  *
