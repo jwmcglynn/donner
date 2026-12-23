@@ -133,12 +133,14 @@ Table Mvar(std::size_t records, const Bytes& store) {
   return {"MVAR", std::move(data)};
 }
 
-Table Hvar(const Bytes& store) {
+Table Hvar(const Bytes& store, const Bytes& map = {}) {
   Bytes data;
   Append32(data, 0x00010000);
   Append32(data, store.empty() ? 0 : 20);
+  Append32(data, map.empty() ? 0 : 20 + store.size());
   data.resize(20, 0);
   Append(data, store);
+  Append(data, map);
   return {"HVAR", std::move(data)};
 }
 
@@ -211,6 +213,27 @@ TEST(FontVariationProfile, LimitsStoreSizeRelativeToTheFont) {
   };
   EXPECT_THAT(profile(3).canVary, testing::IsTrue());
   EXPECT_THAT(profile(4).canVary, testing::IsFalse());
+}
+
+TEST(FontVariationProfile, CountsIndexMapsInTheStoreSize) {
+  // One-byte entries take eight bytes when loaded, so a font that is mostly a map is over the
+  // limit.
+  const auto profile = [](std::size_t entries, std::size_t otherBytes) {
+    Bytes map = {0, 0};
+    Append16(map, entries);
+    map.resize(map.size() + entries, 0);
+    return Profile({Fvar(1), Hvar(Store(1, 1, {{}}), map), {"glyf", Bytes(otherBytes)}});
+  };
+  EXPECT_THAT(profile(40000, 40000).canVary, testing::IsTrue());
+  EXPECT_THAT(profile(40000, 30000).canVary, testing::IsFalse());
+}
+
+TEST(FontVariationProfile, HidesTableWithMalformedIndexMap) {
+  const Bytes store = Store(1, 1, {{}});
+  EXPECT_THAT(Profile({Fvar(1), Hvar(store, {0, 0, 0, 2, 0, 0})}).hides("HVAR"),
+              testing::IsFalse());
+  EXPECT_THAT(Profile({Fvar(1), Hvar(store, {0, 0, 0, 2, 0})}).hides("HVAR"), testing::IsTrue());
+  EXPECT_THAT(Profile({Fvar(1), Hvar(store, {2, 0, 0, 2, 0, 0})}).hides("HVAR"), testing::IsTrue());
 }
 
 TEST(FontVariationProfile, HidesTablesThatHaveNoEffect) {

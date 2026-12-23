@@ -104,41 +104,74 @@ std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
   return cost;
 }
 
+/// Bytes that loading the delta-set index map at \p offset allocates, or nullopt when the map is
+/// malformed. An offset of zero is a missing map.
+std::optional<std::uint64_t> IndexMapBytes(const TableReader& table, std::size_t offset) {
+  constexpr std::uint64_t kEntryBytes = 8;
+  if (offset == 0) {
+    return 0;
+  }
+  // The first byte is the format, which sets the size of the count. The second has the entry size.
+  const auto header = table.u16(offset);
+  if (!header || *header >= 0x0200) {
+    return std::nullopt;
+  }
+  const bool longCount = *header >= 0x0100;
+  const auto count = longCount ? table.u32(offset + 2) : table.u16(offset + 2);
+  const std::uint64_t entrySize = ((*header >> 4) & 3u) + 1;
+  if (!count || !table.contains(offset + (longCount ? 6 : 4), *count * entrySize)) {
+    return std::nullopt;
+  }
+  return *count * kEntryBytes;
+}
+
 /// Steps and loaded size of one optional table.
 struct TableCost {
   std::uint64_t steps = 0;
   std::uint64_t bytes = 0;
 };
 
+/// Reads the offsets of the index map and variation store of `avar` version 2 at \p offset.
+std::optional<TableCost> ReadAvarStore(const TableReader& avar, std::size_t offset,
+                                       std::uint32_t axisCount) {
+  const auto mapOffset = avar.u32(offset);
+  const auto storeOffset = avar.u32(offset + 4);
+  if (!mapOffset || !storeOffset) {
+    return std::nullopt;
+  }
+  if (*mapOffset == 0 && *storeOffset == 0) {
+    return TableCost();
+  }
+  const auto map = IndexMapBytes(avar, *mapOffset);
+  const auto store = ReadStore(avar, *storeOffset, axisCount);
+  if (!map || !store) {
+    return std::nullopt;
+  }
+  // Each axis reads one row.
+  return TableCost{.steps = axisCount * store->largestRow() * axisCount,
+                   .bytes = store->bytes + *map};
+}
+
 std::optional<TableCost> ReadAvar(const TableReader& avar, std::uint32_t axisCount) {
   const auto version = avar.u32(0);
   if ((version != 0x00010000u && version != 0x00020000u) || avar.u32(4) != axisCount) {
     return std::nullopt;
   }
-  TableCost cost;
+  std::uint64_t mappingCount = 0;
   std::size_t cursor = 8;
   for (std::uint32_t axis = 0; axis < axisCount; ++axis) {
     const auto mappings = avar.u16(cursor);
     if (!mappings || !avar.contains(cursor + 2, std::uint64_t{*mappings} * 4)) {
       return std::nullopt;
     }
-    cost.steps += *mappings;
+    mappingCount += *mappings;
     cursor += 2 + std::size_t{*mappings} * 4;
   }
-  if (version == 0x00010000u) {
-    return cost;
+  auto cost = version == 0x00020000u ? ReadAvarStore(avar, cursor, axisCount)
+                                     : std::optional<TableCost>(TableCost());
+  if (cost) {
+    cost->steps += mappingCount;
   }
-  const auto offset = avar.u32(cursor + 4);
-  if (offset == 0u) {
-    return cost;
-  }
-  const auto store = offset ? ReadStore(avar, *offset, axisCount) : std::nullopt;
-  if (!store) {
-    return std::nullopt;
-  }
-  // Each axis reads one row.
-  cost.steps += axisCount * store->largestRow() * axisCount;
-  cost.bytes = store->bytes;
   return cost;
 }
 
@@ -168,10 +201,12 @@ std::optional<TableCost> ReadMvar(const TableReader& mvar, std::uint32_t axisCou
 std::optional<TableCost> ReadGlyphMetrics(const TableReader& table, std::uint32_t axisCount) {
   const auto offset = table.u32(4);
   const auto store = offset ? ReadStore(table, *offset, axisCount) : std::nullopt;
-  if (table.u16(0) != 1u || !store) {
+  // The text libraries load only the advance map.
+  const auto map = IndexMapBytes(table, table.u32(8).value_or(0));
+  if (table.u16(0) != 1u || !store || !map) {
     return std::nullopt;
   }
-  return TableCost{.steps = store->largestRow() * (axisCount + 1), .bytes = store->bytes};
+  return TableCost{.steps = store->largestRow() * (axisCount + 1), .bytes = store->bytes + *map};
 }
 
 class Profiler {

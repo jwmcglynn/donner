@@ -25,11 +25,11 @@ inline constexpr std::size_t kMaximumInstanceSteps = 2048;
 /// Maximum steps to map the coordinates of every named instance, which happens once for each font.
 inline constexpr std::size_t kMaximumNamedInstanceSteps = 65536;
 
-/// Maximum bytes that loading the variation stores of one font may allocate.
+/// Maximum bytes that loading the variation stores and index maps of one font may allocate.
 inline constexpr std::size_t kMaximumVariationStoreBytes = 4 * 1024 * 1024;
 
-/// Maximum size of loaded variation stores relative to the font. A store grows at most four times
-/// when it is loaded, unless its subtables share data.
+/// Maximum size of loaded variation stores and index maps relative to the font. A store grows at
+/// most four times when it is loaded, unless its subtables share data.
 inline constexpr std::size_t kMaximumVariationStoreGrowth = 4;
 
 /// Font-wide variation data of a document font, checked before a text library reads it.
