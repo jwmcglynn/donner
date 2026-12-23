@@ -537,7 +537,7 @@ bool HasShallowStylesheets(const Registry& registry) {
   const auto sheets = registry.view<const StylesheetComponent>();
   for (Entity entity : sheets) {
     const auto& sheet = sheets.get<const StylesheetComponent>(entity);
-    if (!HasSvgNamespace(registry, entity) || !sheet.isCssType()) {
+    if (!HasSvgNamespace(registry, entity) || !sheet.isActive()) {
       continue;
     }
     if (!sheet.ruleIndex.shallowForParallelCascade() ||

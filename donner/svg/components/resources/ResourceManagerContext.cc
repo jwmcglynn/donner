@@ -489,7 +489,7 @@ void LoadFontFaces(std::vector<css::FontFace>& fontFaces, std::span<const size_t
 /// Whether \p stylesheet is an applied author stylesheet, which may declare imports.
 bool IsAuthorCssStylesheet(const Registry& registry, Entity entity,
                            const StylesheetComponent& stylesheet) {
-  return !stylesheet.isUserAgentStylesheet && stylesheet.isCssType() &&
+  return !stylesheet.isUserAgentStylesheet && stylesheet.isActive() &&
          HasSvgNamespace(registry, entity);
 }
 
