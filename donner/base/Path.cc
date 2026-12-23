@@ -2600,128 +2600,149 @@ Vector2d commandEntryTangent(Path::Verb verb, const Vector2d& start, std::span<c
   }
 }
 
-/// Populate exact tangent normal overrides at curve-command boundary vertices.
+/// Walks the commands of a path and stores the exact tangent normals of each junction next to a
+/// curve in the matching \ref FlatSubpath.
 ///
-/// When `Path::flatten` converts curves to polylines, the resulting segment
-/// directions at curve endpoints approximate but don't exactly match the true
-/// tangent.  At joints where the miter ratio is very close to the limit this
-/// tiny angular error can flip the miter/bevel decision.  This function walks
-/// the *original* path commands, identifies each junction where at least one
-/// adjacent command is a curve, and stores the exact tangent normals in the
-/// corresponding `FlatSubpath::tangentOverrides` so that `strokeSubpath` can
-/// use them instead of the approximate segment normals.
-void computeCurveBoundaryOverrides(const Path& originalPath, std::vector<FlatSubpath>& subpaths) {
-  const auto cmds = originalPath.commands();
-  const auto pts = originalPath.points();
+/// When `Path::flatten` converts curves to polylines, the resulting segment directions at curve
+/// endpoints approximate but don't exactly match the true tangent. The error can flip a miter or
+/// bevel decision, or give a smooth junction a miter that sticks out of the stroke, so
+/// `strokeSubpath` uses the stored normals instead of the segment normals.
+class CurveBoundaryOverrides {
+public:
+  CurveBoundaryOverrides(std::span<const Vector2d> points, std::vector<FlatSubpath>& subpaths)
+      : points_(points), subpaths_(subpaths) {}
 
-  if (cmds.size() < 2 || subpaths.empty()) {
-    return;
+  /// Visit the next command of the original, unflattened path.
+  void visit(const Path::Command& command) {
+    switch (command.verb) {
+      case Path::Verb::MoveTo:
+        if (previous_.has_value()) {
+          finishSubpath();
+        }
+        moveToIndex_ = command.pointIndex;
+        currentPoint_ = points_[moveToIndex_];
+        break;
+      case Path::Verb::ClosePath: closeSubpath(); break;
+      default: addCommand({command.verb, currentPoint_, command.pointIndex}); break;
+    }
   }
 
-  constexpr double kDegenerateSquared = 1e-20;
+private:
+  /// One drawing command, with the point that it starts from.
+  struct DrawnCommand {
+    Path::Verb verb;
+    Vector2d start;
+    size_t pointIndex;
 
-  // First pass: collect (junctionPoint, incomingNormal, outgoingNormal) for
-  // every curve-command boundary across the whole path.
-  struct BoundaryInfo {
-    Vector2d vertex;
-    Vector2d incomingNormal;
-    Vector2d outgoingNormal;
+    bool isCurve() const { return verb != Path::Verb::LineTo; }
   };
-  std::vector<BoundaryInfo> boundaries;
 
-  Vector2d currentPoint;
+  /// Exact normals on both sides of a junction.
+  struct JunctionNormals {
+    Vector2d incoming;
+    Vector2d outgoing;
+  };
 
-  for (size_t i = 0; i < cmds.size(); ++i) {
-    const auto& cmd = cmds[i];
-
-    // Skip non-drawing verbs.
-    if (cmd.verb == Path::Verb::MoveTo) {
-      currentPoint = pts[cmd.pointIndex];
-      continue;
+  Vector2d endPoint(const DrawnCommand& command) const {
+    switch (command.verb) {
+      case Path::Verb::CurveTo: return points_[command.pointIndex + 2];
+      case Path::Verb::QuadTo: return points_[command.pointIndex + 1];
+      default: return points_[command.pointIndex];
     }
-    if (cmd.verb == Path::Verb::ClosePath) {
-      continue;
-    }
-
-    // Determine endpoint and whether this is a curve.
-    Vector2d endpoint;
-    bool isCurve = false;
-    switch (cmd.verb) {
-      case Path::Verb::CurveTo:
-        endpoint = pts[cmd.pointIndex + 2];
-        isCurve = true;
-        break;
-      case Path::Verb::QuadTo:
-        endpoint = pts[cmd.pointIndex + 1];
-        isCurve = true;
-        break;
-      case Path::Verb::LineTo: endpoint = pts[cmd.pointIndex]; break;
-      default: break;
-    }
-
-    // Peek at the next command; only junctions between two drawing commands
-    // (with at least one curve) need overrides.
-    if (i + 1 < cmds.size()) {
-      const auto& nextCmd = cmds[i + 1];
-      const bool nextIsCurve =
-          nextCmd.verb == Path::Verb::CurveTo || nextCmd.verb == Path::Verb::QuadTo;
-      const bool nextIsDrawing = nextIsCurve || nextCmd.verb == Path::Verb::LineTo;
-
-      if (nextIsDrawing && (isCurve || nextIsCurve)) {
-        const Vector2d exitTan = commandExitTangent(cmd.verb, currentPoint, pts, cmd.pointIndex);
-        const Vector2d entryTan =
-            commandEntryTangent(nextCmd.verb, endpoint, pts, nextCmd.pointIndex);
-
-        if (exitTan.lengthSquared() > kDegenerateSquared &&
-            entryTan.lengthSquared() > kDegenerateSquared) {
-          boundaries.push_back({endpoint, Vector2d(-exitTan.y, exitTan.x).normalize(),
-                                Vector2d(-entryTan.y, entryTan.x).normalize()});
-        }
-      }
-    }
-
-    currentPoint = endpoint;
   }
 
-  if (boundaries.empty()) {
-    return;
+  /// Returns the exact normals where \p from meets \p to, or nullopt between two lines and for
+  /// commands without a direction.
+  std::optional<JunctionNormals> junctionNormals(const DrawnCommand& from,
+                                                 const DrawnCommand& to) const {
+    if (!from.isCurve() && !to.isCurve()) {
+      return std::nullopt;
+    }
+    constexpr double kDegenerateSquared = 1e-20;
+    const Vector2d exit = commandExitTangent(from.verb, from.start, points_, from.pointIndex);
+    const Vector2d entry = commandEntryTangent(to.verb, to.start, points_, to.pointIndex);
+    if (!(exit.lengthSquared() > kDegenerateSquared) ||
+        !(entry.lengthSquared() > kDegenerateSquared)) {
+      return std::nullopt;
+    }
+    return JunctionNormals{Vector2d(-exit.y, exit.x).normalize(),
+                           Vector2d(-entry.y, entry.x).normalize()};
   }
 
-  // Second pass: attach overrides to flat subpaths by walking the boundary
-  // list in the same order it was collected (original-command order) and
-  // advancing a monotonic cursor through `subpaths`. A plain coordinate-
-  // equality match can alias: two different junctions that share the same
-  // coordinate (e.g., separate subpaths reusing a point, or a self-
-  // intersecting path revisiting a coordinate) would both attach to the
-  // first interior vertex equal to that point, applying the wrong
-  // incoming/outgoing normals. Since both `boundaries` and `subpaths` are
-  // built from the original path walk, their traversal orders align - a
-  // cursor that only moves forward keeps each boundary anchored to the
-  // correct junction.
-  size_t cursorSubpath = 0;
-  size_t cursorVertex = 1;  // Interior vertices only - first/last are handled by caps.
-  for (const auto& b : boundaries) {
-    while (cursorSubpath < subpaths.size()) {
-      auto& flat = subpaths[cursorSubpath];
-      bool matched = false;
-      for (size_t j = cursorVertex; j + 1 < flat.points.size(); ++j) {
-        if (flat.points[j] == b.vertex) {
-          flat.tangentOverrides.push_back({j, b.incomingNormal, b.outgoingNormal});
-          cursorVertex = j + 1;
-          matched = true;
-          break;
-        }
-      }
-      if (matched) {
-        break;
-      }
-      // Not present from the cursor onward in this subpath - skip to next.
-      cursorSubpath++;
-      cursorVertex = 1;
+  void addCommand(const DrawnCommand& command) {
+    if (!previous_.has_value()) {
+      first_ = command;
+    } else if (const auto normals = junctionNormals(*previous_, command)) {
+      attachInterior(command.start, *normals);
     }
-    if (cursorSubpath >= subpaths.size()) {
-      break;  // No more subpaths to search; remaining boundaries are orphans.
+    previous_ = command;
+    currentPoint_ = endPoint(command);
+  }
+
+  /// Attach normals to the next vertex of the current subpath at \p vertex. The search only moves
+  /// forward, so a path that revisits a point does not match an earlier junction.
+  void attachInterior(const Vector2d& vertex, const JunctionNormals& normals) {
+    if (subpathIndex_ >= subpaths_.size()) {
+      return;
     }
+    FlatSubpath& flat = subpaths_[subpathIndex_];
+    for (size_t j = cursorVertex_; j + 1 < flat.points.size(); ++j) {
+      if (flat.points[j] == vertex) {
+        flat.tangentOverrides.push_back({j, normals.incoming, normals.outgoing});
+        cursorVertex_ = j + 1;
+        return;
+      }
+    }
+  }
+
+  void closeSubpath() {
+    // A path that ends elsewhere gets a closing line, so its last command does not meet the first
+    // one. This is the distance check that adds that line to the flattened subpath.
+    if (previous_.has_value() && currentPoint_.distanceSquared(points_[moveToIndex_]) <= 1e-20) {
+      if (const auto normals = junctionNormals(*previous_, *first_)) {
+        attachClosing(*normals);
+      }
+    }
+    finishSubpath();
+  }
+
+  /// Attach normals to the junction that joins the last segment to the first one. The flattened
+  /// subpath stores this point as both its first and its last vertex.
+  void attachClosing(const JunctionNormals& normals) {
+    if (subpathIndex_ >= subpaths_.size() || subpaths_[subpathIndex_].points.size() < 2) {
+      return;
+    }
+    FlatSubpath& flat = subpaths_[subpathIndex_];
+    // Later overrides win when a curve flattens to one segment. Keep them in vertex order so that
+    // each such segment takes the normal at its end.
+    flat.tangentOverrides.insert(flat.tangentOverrides.begin(),
+                                 {0, normals.incoming, normals.outgoing});
+    flat.tangentOverrides.push_back({flat.points.size() - 1, normals.incoming, normals.outgoing});
+  }
+
+  void finishSubpath() {
+    ++subpathIndex_;
+    cursorVertex_ = 1;
+    first_.reset();
+    previous_.reset();
+  }
+
+  std::span<const Vector2d> points_;
+  std::vector<FlatSubpath>& subpaths_;
+  size_t subpathIndex_ = 0;  ///< Counts subpaths the way they are extracted from the flat path.
+  size_t cursorVertex_ = 1;
+  size_t moveToIndex_ = 0;
+  Vector2d currentPoint_;
+  std::optional<DrawnCommand> first_;     ///< First drawing command of the current subpath.
+  std::optional<DrawnCommand> previous_;  ///< Last drawing command of the current subpath.
+};
+
+/// Populate the tangent overrides of \p subpaths, which were extracted from the flattened
+/// \p originalPath.
+void computeCurveBoundaryOverrides(const Path& originalPath, std::vector<FlatSubpath>& subpaths) {
+  CurveBoundaryOverrides overrides(originalPath.points(), subpaths);
+  for (const Path::Command& command : originalPath.commands()) {
+    overrides.visit(command);
   }
 }
 

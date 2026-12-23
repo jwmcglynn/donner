@@ -180,6 +180,20 @@ TEST(SVGBoundingBoxTests, StrokeOption) {
   EXPECT_THAT(group.getBBox({.stroke = true}), IsBox(8, 8, 37, 37));
 }
 
+TEST(SVGBoundingBoxTests, StrokeOptionIsExactForCirclesAndEllipses) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" stroke="black" stroke-width="40">
+      <circle id="circle" cx="50" cy="50" r="1" />
+      <ellipse id="ellipse" cx="50" cy="50" rx="10" ry="5" />
+      <rect id="rounded" x="40" y="40" width="20" height="10" rx="2" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#circle").getBBox({.stroke = true}), IsBox(29, 29, 42, 42));
+  EXPECT_THAT(Graphics(document, "#ellipse").getBBox({.stroke = true}), IsBox(20, 25, 60, 50));
+  EXPECT_THAT(Graphics(document, "#rounded").getBBox({.stroke = true}), IsBox(20, 20, 60, 50));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
