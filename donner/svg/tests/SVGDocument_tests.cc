@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <ostream>
@@ -2633,6 +2634,15 @@ TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
 }
 
+/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
+MATCHER(WasApplied, "") {
+  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
+  if (arg.diagnostic.has_value()) {
+    *result_listener << ", diagnostic " << *arg.diagnostic;
+  }
+  return arg.applied;
+}
+
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
@@ -2653,18 +2663,19 @@ protected:
     return child ? std::optional<ElementType>(child->type()) : std::nullopt;
   }
 
-  /// Entity of the element with the id "child", without a handle that would keep it alive.
-  std::optional<Entity> entityWithId() {
+  /// Entity number of the element with the id "child", without a handle that would keep it alive.
+  std::optional<std::uint32_t> entityWithId() {
     const std::optional<SVGElement> child = document_.querySelector("#child");
-    return child ? std::optional<Entity>(child->entityHandle().entity()) : std::nullopt;
+    return child ? std::optional<std::uint32_t>(entt::to_integral(child->entityHandle().entity()))
+                 : std::nullopt;
   }
 
   /// Expect the moved element at \p selector with the content it had before the move.
   void expectMovedTo(std::string_view selector) {
     EXPECT_THAT(QueriedId(document_.querySelector(selector)), Optional(Eq("moved")));
     EXPECT_THAT(document_.source(), testing::HasSubstr(GetParam().moved));
-    EXPECT_EQ(childType(), typeBefore_);
-    EXPECT_EQ(entityWithId(), entityBefore_) << "a child with an id must stay the same node";
+    EXPECT_THAT(childType(), Eq(typeBefore_));
+    EXPECT_THAT(entityWithId(), Eq(entityBefore_)) << "a child with an id must stay the same node";
     EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots, testing::IsEmpty())
         << "replaced nodes must be collected once the insertion ends";
   }
@@ -2672,14 +2683,14 @@ protected:
   SVGDocument document_ = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="target"/>)" +
                                    std::string(GetParam().moved) + "</svg>");
   std::optional<ElementType> typeBefore_ = childType();
-  std::optional<Entity> entityBefore_ = entityWithId();
+  std::optional<std::uint32_t> entityBefore_ = entityWithId();
 };
 
 TEST_P(SVGDocumentMoveWithoutHandlesTest, InsertElement) {
   const xml::ApplySourceEditResult result = document_.insertElement(
       *document_.querySelector("#target"), *document_.querySelector("#moved"));
 
-  EXPECT_TRUE(result.applied);
+  EXPECT_THAT(result, WasApplied());
   EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
   expectMovedTo("#target > #moved");
 }
@@ -2701,7 +2712,7 @@ TEST_P(SVGDocumentMoveWithoutHandlesTest, ReplaceChild) {
   document_.svgElement().replaceChild(*document_.querySelector("#moved"),
                                       *document_.querySelector("#target"));
 
-  EXPECT_THAT(document_.querySelector("#target"), Eq(std::nullopt));
+  EXPECT_THAT(QueriedId(document_.querySelector("#target")), Eq(std::nullopt));
   expectMovedTo("svg > #moved");
 }
 
@@ -2727,10 +2738,9 @@ TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
   {
     DetachedNodeCollectionDeferral outer = document.handle()->deferDetachedNodeCollection();
     document.removeElement(*document.querySelector("#moved > rect"));
-    EXPECT_TRUE(
-        document
-            .insertElement(*document.querySelector("#target"), *document.querySelector("#moved"))
-            .applied);
+    EXPECT_THAT(document.insertElement(*document.querySelector("#target"),
+                                       *document.querySelector("#moved")),
+                WasApplied());
     EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
   }
 
@@ -2747,8 +2757,10 @@ TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
   const xml::ApplySourceEditResult result =
       document.insertElement(*document.querySelector("#inner"), *document.querySelector("#moved"));
 
-  EXPECT_FALSE(result.applied);
-  EXPECT_TRUE(result.diagnostic.has_value());
+  EXPECT_THAT(result, testing::Not(WasApplied()));
+  EXPECT_THAT(result.diagnostic,
+              Optional(testing::Field("reason", &ParseDiagnostic::reason,
+                                      Eq("Cannot move a node into its descendant"))));
   EXPECT_THAT(QueriedId(document.querySelector("svg > #moved > #inner")), Optional(Eq("inner")));
   EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
 }
