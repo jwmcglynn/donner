@@ -2526,14 +2526,15 @@ TEST(PropertyRegistry, RoundedInsetComputesLengthsButRetainsPercentages) {
 TEST(PropertyRegistry, RoundedInsetRejectsMalformedRadiusAtomically) {
   for (const auto radius :
        {"", "-1px", "1px -1%", "1px / -1px", "1px /", "/ 1px", "1px / 2px / 3px",
-        "1px 2px 3px 4px 5px", "1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
+        "1px 2px 3px 4px 5px", "-1e999px", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     SCOPED_TRACE(radius);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:url(#clip);clip-path:inset(0 round " + std::string(radius) +
                         ")");
     EXPECT_THAT(registry.clipPath.get(), Optional(ClipPath(Reference("#clip"))));
   }
-  for (const auto radius : {"1ex", "1ch", "1vw", "1vh", "1vmin", "1vmax", "calc(1px + 2px)"}) {
+  for (const auto radius :
+       {"1ex", "1ch", "1vw", "1vh", "1vmin", "1vmax", "1e999px", "calc(1px + 2px)"}) {
     SCOPED_TRACE(radius);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:inset(0 round " + std::string(radius) + ")");
@@ -2634,8 +2635,8 @@ TEST(PropertyRegistry, InsetAbsoluteLengthsComputeAndOverflowRemainsClipped) {
 TEST(PropertyRegistry, InvalidInsetKeepsEarlierDeclaration) {
   for (const std::string_view value :
        {"inset()", "inset(1px 2px 3px 4px 5px)", "inset(1px, 2px)", "inset(2)", "inset(auto)",
-        "inset(1e999px)", "inset(1px round)", "inset(round 2px)", "inset(calc())",
-        "inset(calc(2px + 3deg))", "inset(1px) fill-box view-box", "inset(1px) garbage"}) {
+        "inset(1px round)", "inset(round 2px)", "inset(calc())", "inset(calc(2px + 3deg))",
+        "inset(1px) fill-box view-box", "inset(1px) garbage"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
     registry.parseStyle("clip-path:url(#clip);clip-path:" + std::string(value));
@@ -2681,7 +2682,7 @@ TEST(PropertyRegistry, InvalidPolygonKeepsEarlierDeclaration) {
   for (const std::string_view value :
        {"polygon()", "polygon(evenodd)", "polygon(evenodd 0 0)", "polygon(0)", "polygon(0 0,)",
         "polygon(0 0 0 0)", "polygon(0 0,,0 0)", "polygon(2 3, 4 5)",
-        "polygon(0 0) fill-box view-box", "polygon(1e999px 0)", "polygon(0 0, 0 calc(2px + 1deg))",
+        "polygon(0 0) fill-box view-box", "polygon(0 0, 0 calc(2px + 1deg))",
         "polygon(round 1px, 0 0, 1px 0, 0 1px)"}) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
@@ -3648,6 +3649,51 @@ TEST(PropertyRegistry, TransformOriginStrokeMiterlimitAndFilterEdgeCases) {
   }
 }
 
+TEST(PropertyRegistry, FilterOutOfRangeAnglesAndAmountsStayFinite) {
+  for (const std::string_view angle : {
+           "0",
+           "-0",
+           "0.0",
+           "1e999deg",
+           "-1e999deg",
+           "1e999grad",
+           "-1e999grad",
+           "1e999rad",
+           "-1e999rad",
+           "1e308rad",
+           "-1e308rad",
+           "1e999turn",
+           "-1e999turn",
+           "1e307turn",
+           "-1e307turn",
+           "calc(1e308deg * 10)",
+           "calc(infinity * 1deg)",
+           "calc(-infinity * 1deg)",
+       }) {
+    SCOPED_TRACE(angle);
+    PropertyRegistry registry;
+    registry.parseStyle("filter: hue-rotate(" + std::string(angle) + ")");
+    ASSERT_NE(registry.filter.getStoredValue(), nullptr);
+    const auto& effects = *registry.filter.getStoredValue();
+    EXPECT_THAT(effects, testing::ElementsAre(FilterHueRotateIs(0.0, 0.0)));
+  }
+
+  constexpr double kMax = std::numeric_limits<double>::max();
+  {
+    PropertyRegistry registry;
+    registry.parseStyle(
+        "filter: brightness(calc(1e308 * 10)) brightness(calc(infinity)) "
+        "contrast(calc(1e308 * 10)) saturate(calc(1e308 * 10))");
+    ASSERT_NE(registry.filter.getStoredValue(), nullptr);
+    const auto& effects = *registry.filter.getStoredValue();
+    ASSERT_EQ(effects.size(), 4u);
+    EXPECT_DOUBLE_EQ(effects[0].get<FilterEffect::Brightness>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[1].get<FilterEffect::Brightness>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[2].get<FilterEffect::Contrast>().amount, kMax);
+    EXPECT_DOUBLE_EQ(effects[3].get<FilterEffect::Saturate>().amount, kMax);
+  }
+}
+
 TEST(PropertyRegistry, DecorationThicknessGrammarAndShorthandReset) {
   PropertyRegistry properties;
   properties.parseStyle("text-decoration-thickness:3px");
@@ -3663,11 +3709,13 @@ TEST(PropertyRegistry, DecorationThicknessGrammarAndShorthandReset) {
   properties.parseStyle("text-decoration-thickness:-1px");
   EXPECT_THAT(properties.textDecorationThickness.get()->value,
               LengthValueIs(-1, Lengthd::Unit::Px));
+  properties.parseStyle("text-decoration-thickness:1e999px");
+  EXPECT_THAT(properties.textDecorationThickness.get()->value,
+              LengthValueIs(std::numeric_limits<double>::max(), Lengthd::Unit::Px));
   properties.parseStyle("text-decoration-thickness:from-font");
   EXPECT_EQ(properties.textDecorationThickness.get()->kind,
             TextDecorationThickness::Kind::FromFont);
-  for (const auto value :
-       {"1e999px", "thin", "1px 2px", "2", "1unknown", "calc()", "calc(1px + 2deg)"}) {
+  for (const auto value : {"thin", "1px 2px", "2", "1unknown", "calc()", "calc(1px + 2deg)"}) {
     properties.parseStyle("text-decoration-thickness:" + std::string(value));
     EXPECT_EQ(properties.textDecorationThickness.get()->kind,
               TextDecorationThickness::Kind::FromFont);
@@ -3997,8 +4045,8 @@ TEST(PropertyRegistry, TextIndentSupportedScalarGrammarAndPresentationBoundary) 
 }
 
 TEST(PropertyRegistry, TextIndentRejectsUnsupportedFlagsAndNonfiniteValues) {
-  for (const char* text : {"10", "1unknown", "10px hanging", "10px each-line", "calc()",
-                           "calc(1px + 2deg)", "auto", "1e999px"}) {
+  for (const char* text :
+       {"10", "1unknown", "10px hanging", "10px each-line", "calc()", "calc(1px + 2deg)", "auto"}) {
     SCOPED_TRACE(text);
     PropertyRegistry properties;
     properties.parseStyle("text-indent:7px");
@@ -4006,7 +4054,7 @@ TEST(PropertyRegistry, TextIndentRejectsUnsupportedFlagsAndNonfiniteValues) {
     EXPECT_THAT(properties.textIndent.get(), Optional(LengthValueIs(7, Lengthd::Unit::Px)));
   }
   for (const char* text :
-       {"1ex", "1ch", "1rem", "1vw", "1vh", "1vmin", "1vmax", "calc(1px + 2%)"}) {
+       {"1ex", "1ch", "1rem", "1vw", "1vh", "1vmin", "1vmax", "1e999px", "calc(1px + 2%)"}) {
     SCOPED_TRACE(text);
     PropertyRegistry properties;
     properties.parseStyle(std::string("text-indent:") + text);
