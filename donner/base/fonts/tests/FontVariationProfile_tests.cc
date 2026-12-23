@@ -317,7 +317,7 @@ TEST(FontVariationProfile, CountsIndexMapsInTheStoreSize) {
     Bytes map = {0, 0};
     Append16(map, entries);
     map.resize(map.size() + entries, 0);
-    return Profile({Fvar(1), Hvar(Store(1, 1, {{}}), map), {"glyf", Bytes(otherBytes)}});
+    return Profile({Fvar(1), Hvar(Store(1, 1, {{}}), map), {"DATA", Bytes(otherBytes)}});
   };
   EXPECT_THAT(profile(40000, 40000).canVary, testing::IsTrue());
   EXPECT_THAT(profile(40000, 30000).canVary, testing::IsFalse());
