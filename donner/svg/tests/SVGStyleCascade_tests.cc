@@ -2,7 +2,10 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -25,6 +28,8 @@
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -139,6 +144,250 @@ TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
   // The rect matches neither rule, so it inherits the raw XML element's value.
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(),
               Optional(testing::Eq(Lengthd(3, Lengthd::Unit::None))));
+}
+
+/// Where a `<wrapper>` element is relative to the rect that a selector is matched against.
+enum class WrapperPosition : std::uint8_t { None, Parent, NextSibling, PreviousSibling };
+
+/// A selector and whether it matches the rect for each \ref WrapperPosition, in declaration order.
+struct WrapperCase {
+  std::string_view selector;
+  std::array<bool, 4> matches;
+};
+
+constexpr WrapperCase kWrapperCases[] = {
+    {"rect:root", {false, false, false, false}},
+    {"rect:first-child", {true, true, true, false}},
+    {"rect:last-child", {true, true, false, true}},
+    {"rect:only-child", {true, true, false, false}},
+    {"rect:nth-child(n)", {true, true, true, true}},
+    {"rect:nth-child(1)", {true, true, true, false}},
+    {"rect:nth-child(2)", {false, false, false, true}},
+    {"rect:nth-last-child(1)", {true, true, false, true}},
+    {"rect:nth-last-child(2)", {false, false, true, false}},
+    {"rect:nth-of-type(1)", {true, true, true, true}},
+    {"rect:nth-child(1 of wrapper, rect)", {true, true, true, false}},
+    {"g > rect", {true, false, true, true}},
+    {"g rect", {true, true, true, true}},
+    {"g > * > rect", {false, true, false, false}},
+    {"wrapper > rect", {false, true, false, false}},
+    {"wrapper rect", {false, true, false, false}},
+    {"rect:not(wrapper *)", {true, false, true, true}},
+    {"wrapper + rect", {false, false, false, true}},
+    {"wrapper ~ rect", {false, false, false, true}},
+    {"rect:has(+ wrapper)", {false, false, true, false}},
+    {"g:has(> wrapper) rect", {false, true, true, true}},
+    {"g:has(> wrapper > rect) rect", {false, true, false, false}},
+};
+
+/// A document with \p contents, which has one rect, in a group that also has nodes that are not
+/// elements. \p selector sets `stroke-width` to 7. A `<use>` has an instance of the group.
+SVGDocument WrapperDocument(std::string_view selector, std::string_view contents) {
+  return instantiateSubtree("<style><![CDATA[" + std::string(selector) +
+                            " { stroke-width: 7 }]]></style>"
+                            "<g id=\"group\"><!-- comment -->text" +
+                            std::string(contents) + "</g><use href=\"#group\"/>");
+}
+
+xml::XMLNode XmlNodeOf(const SVGElement& element) {
+  return xml::XMLNode::TryCast(element.unsafeEntityHandle()).value();
+}
+
+/// Creates an element through the raw XML API, so it has no SVG element type.
+xml::XMLNode CreateRawElement(SVGDocument& document, std::string_view tagName) {
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  return xml::XMLNode::CreateElementNode(xmlDocument, tagName);
+}
+
+/// The computed `stroke-width` of each instance of \p element, without drawing a frame.
+std::vector<std::optional<Lengthd>> InstanceStrokeWidths(SVGDocument& document, Entity element) {
+  std::vector<std::optional<Lengthd>> widths;
+  const Registry& registry = document.unsafeRegistry();
+  for (const auto [entity, shadow, style] :
+       registry.view<components::ShadowEntityComponent, components::ComputedStyleComponent>()
+           .each()) {
+    if (shadow.lightEntity == element) {
+      widths.push_back(style.properties()->strokeWidth.get());
+    }
+  }
+  return widths;
+}
+
+/// The computed `stroke-width` of \p rect and of its `<use>` instance, without drawing a frame.
+std::vector<std::optional<Lengthd>> CurrentStrokeWidths(SVGDocument& document,
+                                                        const SVGElement& rect) {
+  std::vector<std::optional<Lengthd>> widths =
+      InstanceStrokeWidths(document, rect.unsafeEntityHandle().entity());
+  widths.insert(widths.begin(), rect.getComputedStyle().strokeWidth.get());
+  return widths;
+}
+
+/// The computed `stroke-width` of \p rect and of its `<use>` instance, after a frame is drawn.
+std::vector<std::optional<Lengthd>> RectAndInstanceStrokeWidth(SVGDocument& document,
+                                                               const SVGElement& rect) {
+  Renderer renderer;
+  renderer.draw(document);
+  return CurrentStrokeWidths(document, rect);
+}
+
+/// Matches the result of \ref CurrentStrokeWidths for a selector that matches both or
+/// neither.
+auto BothRectsHave(bool matches) {
+  const testing::Matcher<std::optional<Lengthd>> width =
+      Optional(testing::Eq(Lengthd(matches ? 7 : 1)));
+  return testing::ElementsAre(width, width);
+}
+
+TEST(SVGStyleCascadeTests, SelectorsSeeParsedUnknownElements) {
+  constexpr std::string_view kContents[] = {
+      "<rect/>",
+      "<wrapper><rect/></wrapper>",
+      "<rect/><wrapper/>",
+      "<wrapper/><rect/>",
+  };
+  for (const WrapperCase& testCase : kWrapperCases) {
+    for (std::size_t i = 0; i < std::size(kContents); ++i) {
+      SCOPED_TRACE(testing::Message() << testCase.selector << " in " << kContents[i]);
+      SVGDocument document = WrapperDocument(testCase.selector, kContents[i]);
+      EXPECT_THAT(RectAndInstanceStrokeWidth(document, document.querySelector("rect").value()),
+                  BothRectsHave(testCase.matches[i]));
+    }
+  }
+}
+
+TEST(SVGStyleCascadeTests, SelectorsSeeRawXmlElements) {
+  for (const WrapperCase& testCase : kWrapperCases) {
+    for (const WrapperPosition position : {WrapperPosition::Parent, WrapperPosition::NextSibling,
+                                           WrapperPosition::PreviousSibling}) {
+      SCOPED_TRACE(testing::Message()
+                   << testCase.selector << " position " << static_cast<int>(position));
+      SVGDocument document = WrapperDocument(testCase.selector, "<rect/>");
+      const SVGElement rect = document.querySelector("rect").value();
+      xml::XMLNode node = XmlNodeOf(rect);
+      xml::XMLNode group = node.parentElement().value();
+      xml::XMLNode wrapper = CreateRawElement(document, "wrapper");
+      group.insertBefore(wrapper,
+                         position == WrapperPosition::NextSibling ? node.nextSibling() : node);
+      if (position == WrapperPosition::Parent) {
+        wrapper.appendChild(node);
+      }
+      EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect),
+                  BothRectsHave(testCase.matches[static_cast<std::size_t>(position)]));
+    }
+  }
+}
+
+// Each step edits a document that was already styled and drawn.
+TEST(SVGStyleCascadeTests, SelectorsFollowRawXmlElementEdits) {
+  for (const WrapperCase& testCase : kWrapperCases) {
+    SCOPED_TRACE(testCase.selector);
+    SVGDocument document = WrapperDocument(testCase.selector, "<rect/>");
+    const SVGElement rect = document.querySelector("rect").value();
+    xml::XMLNode node = XmlNodeOf(rect);
+    xml::XMLNode group = node.parentElement().value();
+    const auto expectMatches = [&](std::string_view step, WrapperPosition position) {
+      SCOPED_TRACE(step);
+      EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect),
+                  BothRectsHave(testCase.matches[static_cast<std::size_t>(position)]));
+    };
+    expectMatches("before", WrapperPosition::None);
+
+    xml::XMLNode wrapper = CreateRawElement(document, "wrapper");
+    group.insertBefore(wrapper, node);
+    expectMatches("insert before the rect", WrapperPosition::PreviousSibling);
+    wrapper.appendChild(node);
+    expectMatches("move the rect into it", WrapperPosition::Parent);
+    group.insertBefore(node, wrapper);
+    expectMatches("move the rect out", WrapperPosition::NextSibling);
+    group.insertBefore(wrapper, node);
+    expectMatches("move it before the rect", WrapperPosition::PreviousSibling);
+    wrapper.remove();
+    expectMatches("remove", WrapperPosition::None);
+  }
+}
+
+// Each class edit is made in a document that was already styled and drawn.
+TEST(SVGStyleCascadeTests, ClassEditsMatchThroughRawXmlElements) {
+  constexpr std::pair<std::string_view, WrapperPosition> kSelectors[] = {
+      {".on > wrapper > rect", WrapperPosition::Parent},
+      {".on rect:nth-child(1)", WrapperPosition::Parent},
+      {".on > wrapper + rect", WrapperPosition::PreviousSibling},
+      {".on > rect:nth-child(2)", WrapperPosition::PreviousSibling},
+  };
+  for (const auto& [selector, position] : kSelectors) {
+    SCOPED_TRACE(selector);
+    SVGDocument document = WrapperDocument(selector, "<rect/>");
+    const SVGElement rect = document.querySelector("rect").value();
+    SVGElement group = document.querySelector("#group").value();
+    xml::XMLNode node = XmlNodeOf(rect);
+    xml::XMLNode wrapper = CreateRawElement(document, "wrapper");
+    XmlNodeOf(group).insertBefore(wrapper, node);
+    if (position == WrapperPosition::Parent) {
+      wrapper.appendChild(node);
+    }
+    EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect), BothRectsHave(false));
+    group.setClassName("on");
+    EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect), BothRectsHave(true));
+    group.setClassName("");
+    EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect), BothRectsHave(false));
+  }
+}
+
+/// Checks that \p selector matches neither the rect, nor its instance, nor the instance of the
+/// circle before the rect after that circle is removed. The circle's instance stays until the next
+/// frame, and the path length query styles the instances before that.
+void ExpectNoMatchAfterRemovingCircle(std::string_view selector) {
+  SCOPED_TRACE(selector);
+  SVGDocument document = WrapperDocument(selector, "<circle/><rect width=\"5\" height=\"6\"/>");
+  const SVGRectElement rect = document.querySelector("rect").value().cast<SVGRectElement>();
+  Renderer renderer;
+  renderer.draw(document);
+
+  xml::XMLNode circle = XmlNodeOf(document.querySelector("circle").value());
+  const Entity removed = circle.entityHandle().entity();
+  circle.remove();
+  ASSERT_FALSE(document.unsafeRegistry().valid(removed));
+  EXPECT_THAT(rect.computedPathLength(), testing::DoubleEq(22));
+  EXPECT_THAT(InstanceStrokeWidths(document, removed),
+              testing::ElementsAre(Optional(testing::Eq(Lengthd(1)))));
+  EXPECT_THAT(CurrentStrokeWidths(document, rect), BothRectsHave(false));
+  EXPECT_THAT(RectAndInstanceStrokeWidth(document, rect), BothRectsHave(false));
+}
+
+TEST(SVGStyleCascadeTests, RulesDoNotMatchInstancesOfRemovedElements) {
+  ExpectNoMatchAfterRemovingCircle("circle:empty");
+  ExpectNoMatchAfterRemovingCircle("#group > :not(rect)");
+}
+
+TEST(SVGStyleCascadeTests, RemovedElementsAreNotSiblingsInInstances) {
+  ExpectNoMatchAfterRemovingCircle("circle + rect");
+  ExpectNoMatchAfterRemovingCircle("rect:nth-child(2)");
+  ExpectNoMatchAfterRemovingCircle("circle:empty + rect");
+  ExpectNoMatchAfterRemovingCircle("circle:empty ~ rect");
+  ExpectNoMatchAfterRemovingCircle("rect:nth-child(2 of circle:empty, rect)");
+  ExpectNoMatchAfterRemovingCircle("g:has(> circle:empty) rect");
+}
+
+TEST(SVGStyleCascadeTests, RawXmlSiblingRenders) {
+  constexpr std::string_view kStylesheet =
+      "rect:first-child { fill: blue } wrapper + rect { fill: red }";
+  SVGDocument document = instantiateSubtree("<style>" + std::string(kStylesheet) +
+                                            "</style><g><rect width=\"16\" height=\"16\"/></g>");
+  const xml::XMLNode rect = XmlNodeOf(document.querySelector("rect").value());
+  rect.parentElement().value().insertBefore(CreateRawElement(document, "wrapper"), rect);
+  Renderer renderer;
+  renderer.draw(document);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), SolidBitmap(kRed),
+                                       "raw_xml_sibling",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, UnknownElementInEmbeddedImageRenders) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderFile(ImageFile("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+                           "<style>rect:nth-child(2) { fill: blue } wrapper + rect { fill: red }"
+                           "</style><wrapper/><rect width=\"16\" height=\"16\"/></svg>")),
+      SolidBitmap(kRed), "unknown_element_in_image", editor::tests::PixelmatchIdentityParams());
 }
 
 /// The initial value of `stroke-width`.

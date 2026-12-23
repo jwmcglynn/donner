@@ -131,17 +131,10 @@ css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent
   return userAgent ? specificity.toUserAgentSpecificity() : specificity;
 }
 
-/// Whether selectors can match \p dataEntity. The document, text, comments and other nodes that are
-/// not elements have computed styles too, but only from inheritance and initial values.
-bool IsSelectorSubject(const Registry& registry, Entity dataEntity) {
-  const auto* node = registry.try_get<xml::components::XMLNodeTypeComponent>(dataEntity);
-  return !node || node->type() == xml::XMLNode::Type::Element;
-}
-
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
   if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isActive() ||
-      !IsSelectorSubject(registry, dataEntity)) {
+      !IsSelectorElement(registry, dataEntity)) {
     return false;
   }
   if (!stylesheet.isUserAgentStylesheet) {
@@ -932,8 +925,7 @@ private:
                       : registry_.get()
                             .get<donner::components::TreeComponent>(target)
                             .previousSibling()) {
-      if (!isShadowTreeRoot(target) &&
-          registry_.get().all_of<ElementTypeComponent>(resolveData(target))) {
+      if (!isShadowTreeRoot(target) && IsSelectorElement(registry_.get(), resolveData(target))) {
         return create(target);
       }
       if (budget != nullptr && !budget->consume()) {
@@ -5039,7 +5031,7 @@ bool MatchChangedRules(const Registry& registry, std::span<const css::SelectorRu
       continue;
     }
     const Entity source = StyleDataEntity(registry, entity);
-    if (!IsSelectorSubject(registry, source)) {
+    if (!IsSelectorElement(registry, source)) {
       continue;
     }
     const RuleIndexElementView keys(registry, entity, source);
