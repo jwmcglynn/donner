@@ -636,6 +636,7 @@ py_test(
     srcs = ["bcr_source_tests.py"],
     data = [
         "//:.gitattributes",
+        "//:BUILD.bazel",
         "//:MODULE.bazel",
     ],
     deps = [
