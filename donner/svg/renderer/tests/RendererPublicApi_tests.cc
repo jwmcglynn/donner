@@ -4553,6 +4553,53 @@ TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot
       "element-image-descendant-backdrop", editor::tests::PixelmatchIdentityParams());
 }
 
+/// The crop of an element image uses the viewBox that the frame shows. An animated root viewBox
+/// changes which part of the document is on the canvas, and its end brings the authored one back.
+TEST(RendererPublicApiTest, RenderElementCropsToTheAnimatedRootViewBox) {
+  constexpr std::string_view kArtwork = R"svg(
+    <rect id="inside" x="50" y="50" width="20" height="20" fill="red"/>
+    <rect id="edge" x="90" y="40" width="20" height="20" fill="blue"/>
+    <rect id="authored" x="2" y="2" width="4" height="4" fill="lime"/>)svg";
+  const auto parse = [&](std::string_view viewBox, std::string_view animation) {
+    return ParseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox=")svg" +
+        std::string(viewBox) + "\">" + std::string(animation) + std::string(kArtwork) + "</svg>");
+  };
+  const auto render = [](SVGDocument& document, std::string_view selector) -> RendererBitmap {
+    const std::optional<SVGElement> element = document.querySelector(selector);
+    if (!element.has_value()) {
+      ADD_FAILURE() << "no element matches " << selector;
+      return {};
+    }
+    Renderer renderer;
+    return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(32, 32)).bitmap());
+  };
+
+  SVGDocument document =
+      parse("0 0 10 10", R"svg(<set attributeName="viewBox" to="0 0 100 100" dur="2s"/>)svg");
+  SVGDocument shown = parse("0 0 100 100", "");
+
+  document.setTime(1.0);
+  const RendererBitmap inside = render(document, "#inside");
+  EXPECT_EQ(inside.dimensions, Vector2i(32, 32));
+  editor::tests::CompareBitmapToBitmap(inside, render(shown, "#inside"),
+                                       "element-image-animated-root-viewbox",
+                                       editor::tests::PixelmatchIdentityParams());
+  // Only the left half of this rect is inside the animated viewBox.
+  const RendererBitmap edge = render(document, "#edge");
+  EXPECT_EQ(edge.dimensions, Vector2i(16, 32));
+  editor::tests::CompareBitmapToBitmap(edge, render(shown, "#edge"),
+                                       "element-image-animated-root-viewbox-edge",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  document.setTime(3.0);
+  SVGDocument authored = parse("0 0 10 10", "");
+  EXPECT_TRUE(render(document, "#inside").empty());
+  editor::tests::CompareBitmapToBitmap(render(document, "#authored"), render(authored, "#authored"),
+                                       "element-image-after-root-viewbox-animation",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// A finite path whose world bounds overflow to NaN under a shear produces no element image instead
 /// of sizing the image from a NaN extent.
 TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {
