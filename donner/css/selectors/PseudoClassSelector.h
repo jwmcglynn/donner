@@ -1,8 +1,10 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -93,6 +95,18 @@ concept OptionalSelectorLike = requires(const T t, const ElementType element) {
  *   https://www.w3.org/TR/selectors-4/#structural-pseudos
  */
 struct PseudoClassSelector {
+  /// The supported pseudo-classes without an argument. A name in none of these three lists is
+  /// invalid, and the style cascade fuzzer generates selectors from the lists.
+  static constexpr std::array<std::string_view, 10> kSimpleNames = {
+      "root",       "scope",      "defined",       "empty",        "first-child",
+      "last-child", "only-child", "first-of-type", "last-of-type", "only-of-type"};
+  /// The supported pseudo-classes with an An+B argument.
+  static constexpr std::array<std::string_view, 4> kAnbNames = {"nth-child", "nth-last-child",
+                                                                "nth-of-type", "nth-last-of-type"};
+  /// The supported pseudo-classes with a selector list argument.
+  static constexpr std::array<std::string_view, 4> kSelectorListNames = {"is", "where", "not",
+                                                                         "has"};
+
   RcString ident;  //!< The name of the pseudo-class.
 
   /// The arguments of the pseudo-class, if it is a function.
