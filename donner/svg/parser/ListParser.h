@@ -27,6 +27,8 @@ concept ListParserItemCallback = std::invocable<F, std::string_view> &&
  * Grammar allows:
  * - `item1, item2 item3 , item4`
  * - Whitespace around commas is ignored.
+ * - Commas and whitespace inside parentheses belong to the item, as in `calc(1px + 2px)`. The
+ *   closing parenthesis ends the item.
  * - Multiple spaces between items are ignored.
  *
  * Invalid syntax (returns false):
@@ -88,9 +90,7 @@ public:
 
       // If we reach here, we expect an item (not a comma or whitespace)
       const size_t start = i;
-      while (i < length && !IsSeparatorWhitespace(value[i]) && value[i] != ',') {
-        i++;
-      }
+      i = FindItemEnd(value, start);
 
       // It should not be possible for start == i here, because we checked for
       // whitespace/comma/end-of-string before.
@@ -123,6 +123,24 @@ public:
   }
 
 private:
+  /// Returns the offset after the item that starts at \p start.
+  static size_t FindItemEnd(std::string_view value, size_t start) {
+    size_t depth = 0;
+    for (size_t i = start; i < value.size(); ++i) {
+      const char ch = value[i];
+      if (ch == '(') {
+        ++depth;
+      } else if (depth == 0) {
+        if (IsSeparatorWhitespace(ch) || ch == ',') {
+          return i;
+        }
+      } else if (ch == ')' && --depth == 0) {
+        return i + 1;
+      }
+    }
+    return value.size();
+  }
+
   /**
    * Returns true for the whitespace that separates list items. The text positioning attributes
    * that use this parser have CSS value syntax in SVG 2, so this is CSS whitespace: space, tab,

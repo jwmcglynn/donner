@@ -459,6 +459,22 @@ public:
     return strView;
   }
 
+  /**
+   * Trims leading and trailing CSS white space: space, tab, line feed, carriage return and form
+   * feed (https://www.w3.org/TR/css-syntax-3/#whitespace). Unlike \ref TrimWhitespace, this keeps
+   * vertical tabs.
+   *
+   * @param str The string to trim, which must outlive the returned view.
+   * @return A view of the trimmed string.
+   */
+  static constexpr std::string_view TrimCssWhitespace(std::string_view str) {
+    constexpr std::string_view kWhitespace = " \t\n\r\f";
+    const std::size_t start = str.find_first_not_of(kWhitespace);
+    return start == std::string_view::npos
+               ? std::string_view()
+               : str.substr(start, str.find_last_not_of(kWhitespace) - start + 1);
+  }
+
 private:
   /**
    * Compares two character arrays, using a StringComparison type to determine if the comparison is

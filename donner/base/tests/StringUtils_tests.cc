@@ -275,6 +275,13 @@ TEST(StringUtils, FindMixedStringTypes) {
       << "Should work with mixed string types";
 }
 
+TEST(StringUtils, TrimCssWhitespace) {
+  EXPECT_EQ(StringUtils::TrimCssWhitespace(""sv), ""sv);
+  EXPECT_EQ(StringUtils::TrimCssWhitespace(" \t\n\r\f"sv), ""sv);
+  EXPECT_EQ(StringUtils::TrimCssWhitespace("\f a b\r\n"sv), "a b"sv);
+  EXPECT_EQ(StringUtils::TrimCssWhitespace(" a\v "sv), "a\v"sv);
+}
+
 TEST(StringUtils, TrimWhitespace) {
   EXPECT_EQ(StringUtils::TrimWhitespace(""sv), ""sv);
   EXPECT_EQ(StringUtils::TrimWhitespace(" "sv), ""sv);

@@ -49,11 +49,11 @@
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
-#include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PointsListParser.h"  // IWYU pragma: keep, used by PointsListParser
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
+#include "donner/svg/parser/TextPositionListParser.h"
 #include "donner/svg/parser/ViewBoxParser.h"
 #include "donner/svg/parser/details/SVGParserContext.h"
 
@@ -78,11 +78,11 @@ bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef&
 /// Whether \p value is \p keyword. Attributes with a CSS grammar allow white space around the
 /// value, see https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
 bool IsKeyword(std::string_view value, std::string_view keyword) {
-  return StringUtils::TrimWhitespace(value) == keyword;
+  return StringUtils::TrimCssWhitespace(value) == keyword;
 }
 
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
-  str = StringUtils::TrimWhitespace(str);
+  str = StringUtils::TrimCssWhitespace(str);
   const auto maybeResult = donner::parser::NumberParser::Parse(str);
   if (maybeResult.hasResult()) {
     if (maybeResult.result().consumedChars != str.size()) {
@@ -125,7 +125,7 @@ std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::stri
 
   using donner::parser::LengthParser;
 
-  value = StringUtils::TrimWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(value);
   LengthParser::Options options;
   options.unitOptional = true;
 
@@ -147,44 +147,27 @@ std::optional<Lengthd> ParseLengthAttribute(SVGParserContext& context, std::stri
   return maybeLengthResult.result().length;
 }
 
-/// Parses the `x`, `y`, `dx` and `dy` lists of text elements. One invalid entry makes the whole
-/// attribute invalid, which gives the empty list.
-SmallVector<Lengthd, 1> ParseLengthListAttribute(SVGParserContext& context,
-                                                 std::string_view value) {
-  SmallVector<Lengthd, 1> list;
-  bool valid = true;
-  if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-        if (auto length = ParseLengthAttribute(context, token)) {
-          list.push_back(*length);
-        } else {
-          valid = false;
-        }
-      })) {
-    context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    valid = false;
+/// The entries of a text positioning list, or the empty list with a warning when \p list has an
+/// error.
+template <typename T>
+SmallVector<T, 1> ListOrEmpty(SVGParserContext& context, std::string_view value,
+                              ParseResult<SmallVector<T, 1>> list) {
+  if (list.hasError()) {
+    context.addSubparserWarning(std::move(list.error()), context.parserOriginFrom(value));
+    return SmallVector<T, 1>();
   }
-  return valid ? std::move(list) : SmallVector<Lengthd, 1>();
+  return std::move(list.result());
 }
 
-/// Parses the `rotate` list of text elements, numbers in degrees. One invalid entry makes the whole
-/// attribute invalid, which gives the empty list.
+/// Parses the `x`, `y`, `dx` and `dy` lists of text elements.
+SmallVector<Lengthd, 1> ParseLengthListAttribute(SVGParserContext& context,
+                                                 std::string_view value) {
+  return ListOrEmpty(context, value, ParseTextLengthList(value));
+}
+
+/// Parses the `rotate` list of text elements, numbers in degrees.
 SmallVector<double, 1> ParseRotateListAttribute(SVGParserContext& context, std::string_view value) {
-  SmallVector<double, 1> list;
-  bool valid = true;
-  if (auto error = parser::ListParser::Parse(value, [&](std::string_view token) {
-        if (auto number = ParseNumberNoSuffix(token)) {
-          list.push_back(*number);
-        } else {
-          ParseDiagnostic err;
-          err.reason = "Invalid rotate value '" + std::string(token) + "'";
-          context.addSubparserWarning(std::move(err), context.parserOriginFrom(token));
-          valid = false;
-        }
-      })) {
-    context.addSubparserWarning(std::move(error.value()), context.parserOriginFrom(value));
-    valid = false;
-  }
-  return valid ? std::move(list) : SmallVector<double, 1>();
+  return ListOrEmpty(context, value, ParseTextRotateList(value));
 }
 
 /**
@@ -222,7 +205,7 @@ std::optional<Lengthd> ParseSymbolRefAttribute(SVGParserContext& context, std::s
 std::optional<float> ParseStopOffset(SVGParserContext& context, std::string_view value) {
   using donner::parser::LengthParser;
 
-  value = StringUtils::TrimWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(value);
   // Since we want to both parse a number or percent, use a LengthParser and then filter the allowed
   // suffixes.
   LengthParser::Options options;
@@ -473,7 +456,7 @@ bool ParseViewBoxPreserveAspectRatio(SVGParserContext& context, T element,
 }
 
 std::optional<double> ParseAngleAttribute(SVGParserContext& context, std::string_view value) {
-  value = StringUtils::TrimWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(value);
   // Use the ValueParser to parse the string into ComponentValues
   auto componentValues = css::parser::ValueParser::Parse(value);
 

@@ -63,7 +63,7 @@ public:
         return err;
       }
 
-      if (!StringUtils::TrimWhitespace(remaining_).empty()) {
+      if (!StringUtils::TrimCssWhitespace(remaining_).empty()) {
         ParseDiagnostic err;
         err.reason = "End of attribute expected";
         err.range = currentRange(0, 1);

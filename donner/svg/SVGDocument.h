@@ -778,11 +778,14 @@ private:
    * @param element Element to change.
    * @param name Attribute name.
    * @param value New attribute value.
+   * @param reportTypedDiagnostic Whether to return a diagnostic that only the element-specific
+   *   attribute parser gives. A projection leaves it out, since it stops at the first diagnostic.
    * @return The attribute's parse error or warning, if any.
    */
   std::optional<ParseDiagnostic> setAttributeLikeParse(SVGElement& element,
                                                        const xml::XMLQualifiedNameRef& name,
-                                                       std::string_view value);
+                                                       std::string_view value,
+                                                       bool reportTypedDiagnostic = true);
 
   /**
    * Apply an attribute set or removal to the SVG projection. A namespace declaration change

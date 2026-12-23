@@ -2615,13 +2615,14 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
 }
 
 std::optional<ParseDiagnostic> SVGDocument::setAttributeLikeParse(
-    SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value) {
+    SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
+    bool reportTypedDiagnostic) {
   bool consumedAsPresentationAttribute = false;
   std::optional<ParseDiagnostic> diagnostic =
       element.setAttributeFromXMLMutation(name, value, &consumedAsPresentationAttribute);
   if (!consumedAsPresentationAttribute) {
     std::optional<ParseDiagnostic> typedDiagnostic = ReapplyTypedAttribute(source(), element, name);
-    if (!diagnostic.has_value()) {
+    if (reportTypedDiagnostic && !diagnostic.has_value()) {
       diagnostic = std::move(typedDiagnostic);
     }
   }
@@ -2689,7 +2690,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
     }
 
     if (std::optional<ParseDiagnostic> diagnostic =
-            element.setAttributeFromXMLMutation(attributeName, *value)) {
+            setAttributeLikeParse(element, attributeName, *value,
+                                  /*reportTypedDiagnostic=*/false)) {
       diagnostic->range = AttributeRange(source(), node, attributeName);
       return diagnostic;
     }

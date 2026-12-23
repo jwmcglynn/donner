@@ -75,7 +75,7 @@ PropertyParseFnParams PropertyParseFnParams::CreateForAttribute(std::string_view
   params.specificity = kSpecificityPresentationAttribute;
   params.parseBehavior = parser::PropertyParseBehavior::AllowUserUnits;
 
-  params.explicitState = CssWideKeywordState(StringUtils::TrimWhitespace(value));
+  params.explicitState = CssWideKeywordState(StringUtils::TrimCssWhitespace(value));
   // Only a comment or an escape makes the text of a keyword differ from its token.
   if (params.explicitState == PropertyState::NotSet &&
       (value.find('\\') != std::string_view::npos || value.find("/*") != std::string_view::npos)) {

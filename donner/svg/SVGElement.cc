@@ -1254,7 +1254,7 @@ namespace {
 /// Whether \p value is a keyword that rolls the attribute's own declaration back, which leaves the
 /// property as if the attribute were absent. The property parsers do not support these keywords.
 bool IsRollbackKeyword(std::string_view value) {
-  const std::string_view trimmed = StringUtils::TrimWhitespace(value);
+  const std::string_view trimmed = StringUtils::TrimCssWhitespace(value);
   return StringUtils::EqualsLowercase(trimmed, std::string_view("revert")) ||
          StringUtils::EqualsLowercase(trimmed, std::string_view("revert-layer"));
 }
