@@ -42,6 +42,7 @@
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg {
@@ -665,7 +666,7 @@ TEST(SVGDocumentConcurrencyTests, ConcurrentDomSerializesPathLineAndTransformSet
 
   std::thread transformListThread([rect]() mutable {
     for (int iteration = 0; iteration < kIterations; ++iteration) {
-      rect.setTransformList({TransformFunction::Rotate(iteration, Vector2d(1, 2))});
+      EXPECT_TRUE(rect.setTransformList({TransformFunction::Rotate(iteration, Vector2d(1, 2))}));
       (void)rect.transformList();
     }
   });

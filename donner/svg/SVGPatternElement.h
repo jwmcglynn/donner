@@ -352,7 +352,8 @@ public:
    *   or not a valid transform list, which includes the CSS-only values `none` and `var()`.
    *   The computed matrix can differ from an empty list: it keeps its value when an attribute edit
    *   is not valid.
-   *   A matrix set through \ref setPatternTransform is returned as one `matrix()` function.
+   *   A matrix set through \ref setPatternTransform is returned as one `matrix()` function until a
+   *   new list is set, even if the attribute is written in between.
    */
   std::vector<TransformFunction> patternTransformList() const;
 

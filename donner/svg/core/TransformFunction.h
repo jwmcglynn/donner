@@ -86,7 +86,7 @@ public:
   Vector2d center() const;
 
   /// Returns this function as a matrix that maps local coordinates to the parent's.
-  Transform2d transform() const;
+  Transform2d parentFromLocal() const;
 
   /**
    * Combine a list of functions into the one matrix it is equivalent to, like the SVG 2
@@ -95,7 +95,7 @@ public:
    * @param functions Functions in authored order, so the last one applies to the content first.
    * @return Matrix that maps local coordinates to the parent's.
    */
-  static Transform2d Consolidate(std::span<const TransformFunction> functions);
+  static Transform2d ConsolidatedParentFromLocal(std::span<const TransformFunction> functions);
 
   /**
    * Serialize a list of functions as the value of a `transform` attribute, for example
@@ -106,16 +106,36 @@ public:
    */
   static RcString Serialize(std::span<const TransformFunction> functions);
 
-  /// Equality operator, true if the type and every argument are equal.
+  /**
+   * Equality operator, true if the type and every argument are equal.
+   *
+   * @param other Function to compare with.
+   */
   bool operator==(const TransformFunction& other) const = default;
 
-  /// Output the name of a function type, such as `rotate`.
+  /**
+   * Output the name of a function type, such as `rotate`.
+   *
+   * @param os Output stream.
+   * @param type Function type to output.
+   */
   friend std::ostream& operator<<(std::ostream& os, Type type);
 
-  /// Output the function in attribute syntax, such as `rotate(30 10 10)`.
+  /**
+   * Output the function in attribute syntax, such as `rotate(30 10 10)`.
+   *
+   * @param os Output stream.
+   * @param function Function to output.
+   */
   friend std::ostream& operator<<(std::ostream& os, const TransformFunction& function);
 
 private:
+  /**
+   * Create a function from its raw arguments.
+   *
+   * @param type Type of the function.
+   * @param arguments Arguments as stored in \ref arguments_.
+   */
   TransformFunction(Type type, const std::array<double, 6>& arguments)
       : type_(type), arguments_(arguments) {}
 

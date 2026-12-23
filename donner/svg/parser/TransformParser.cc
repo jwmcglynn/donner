@@ -36,7 +36,7 @@ public:
    */
   ParseResult<Transform2d> parse(std::vector<TransformFunction>* outFunctions) {
     bool allowComma = false;
-    Transform2d transform;
+    Transform2d parentFromLocal;
 
     skipWhitespace();
 
@@ -61,9 +61,11 @@ public:
         return std::move(maybeFunction.error());
       }
 
-      transform = maybeFunction.result().transform() * transform;
+      // Each function applies before the ones to its left.
+      const Transform2d localFromInner = maybeFunction.result().parentFromLocal();
+      parentFromLocal = localFromInner * parentFromLocal;
 
-      if (auto error = finishFunction(transform, functionStart)) {
+      if (auto error = finishFunction(parentFromLocal, functionStart)) {
         return std::move(error.value());
       }
       if (outFunctions != nullptr) {
@@ -72,7 +74,7 @@ public:
       allowComma = true;
     }
 
-    return transform;
+    return parentFromLocal;
   }
 
 private:
@@ -85,12 +87,12 @@ private:
   ParseResult<TransformFunction> readArguments(std::string_view func,
                                                const FileOffset& functionStart) {
     if (func == "matrix") {
-      Transform2d t(Transform2d::uninitialized);
-      if (auto error = readNumbers(t.data)) {
+      Transform2d parentFromLocal(Transform2d::uninitialized);
+      if (auto error = readNumbers(parentFromLocal.data)) {
         return std::move(error.value());
       }
 
-      return TransformFunction::Matrix(t);
+      return TransformFunction::Matrix(parentFromLocal);
     } else if (func == "translate") {
       // If only one parameter is provided, Ty is implicitly 0.0.
       return readOneOrTwoNumbers().map<TransformFunction>([](const OneOrTwoNumbers& numbers) {
@@ -238,9 +240,9 @@ ParseResult<Transform2d> TransformParser::Parse(std::string_view str) {
 ParseResult<std::vector<TransformFunction>> TransformParser::ParseList(std::string_view str) {
   TransformParserImpl parser(str);
   std::vector<TransformFunction> functions;
-  ParseResult<Transform2d> maybeTransform = parser.parse(&functions);
-  if (maybeTransform.hasError()) {
-    return std::move(maybeTransform.error());
+  ParseResult<Transform2d> maybeParentFromLocal = parser.parse(&functions);
+  if (maybeParentFromLocal.hasError()) {
+    return std::move(maybeParentFromLocal.error());
   }
   return functions;
 }

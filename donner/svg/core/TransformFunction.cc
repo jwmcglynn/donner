@@ -58,8 +58,9 @@ void AppendFunction(std::string& output, TransformFunction::Type type,
 }  // namespace
 
 TransformFunction TransformFunction::Matrix(const Transform2d& parentFromLocal) {
-  const auto& m = parentFromLocal.data;
-  return TransformFunction(Type::Matrix, {m[0], m[1], m[2], m[3], m[4], m[5]});
+  const double (&values)[6] = parentFromLocal.data;
+  return TransformFunction(Type::Matrix,
+                           {values[0], values[1], values[2], values[3], values[4], values[5]});
 }
 
 TransformFunction TransformFunction::Translate(const Vector2d& offset) {
@@ -91,7 +92,7 @@ Vector2d TransformFunction::center() const {
   return type_ == Type::Rotate ? Vector2d(arguments_[1], arguments_[2]) : Vector2d();
 }
 
-Transform2d TransformFunction::transform() const {
+Transform2d TransformFunction::parentFromLocal() const {
   switch (type_) {
     case Type::Matrix: {
       Transform2d parentFromLocal(Transform2d::uninitialized);
@@ -103,14 +104,16 @@ Transform2d TransformFunction::transform() const {
     case Type::Translate: return Transform2d::Translate(Vector2d(arguments_[0], arguments_[1]));
     case Type::Scale: return Transform2d::Scale(Vector2d(arguments_[0], arguments_[1]));
     case Type::Rotate: {
-      const Transform2d rotation =
-          Transform2d::Rotate(arguments_[0] * MathConstants<double>::kDegToRad);
+      const double radians = arguments_[0] * MathConstants<double>::kDegToRad;
       const Vector2d offset = center();
       // `Vector2d` compares with a tolerance, which would drop a tiny center.
       if (offset.x == 0.0 && offset.y == 0.0) {
-        return rotation;
+        return Transform2d::Rotate(radians);
       }
-      return Transform2d::Translate(-offset) * rotation * Transform2d::Translate(offset);
+      const Transform2d centeredFromLocal = Transform2d::Translate(-offset);
+      const Transform2d rotatedFromCentered = Transform2d::Rotate(radians);
+      const Transform2d parentFromRotated = Transform2d::Translate(offset);
+      return centeredFromLocal * rotatedFromCentered * parentFromRotated;
     }
     case Type::SkewX: return Transform2d::SkewX(arguments_[0] * MathConstants<double>::kDegToRad);
     case Type::SkewY: return Transform2d::SkewY(arguments_[0] * MathConstants<double>::kDegToRad);
@@ -119,10 +122,13 @@ Transform2d TransformFunction::transform() const {
   UTILS_UNREACHABLE();
 }
 
-Transform2d TransformFunction::Consolidate(std::span<const TransformFunction> functions) {
+Transform2d TransformFunction::ConsolidatedParentFromLocal(
+    std::span<const TransformFunction> functions) {
   Transform2d parentFromLocal;
   for (const TransformFunction& function : functions) {
-    parentFromLocal = function.transform() * parentFromLocal;
+    // Each function applies before the ones to its left.
+    const Transform2d localFromInner = function.parentFromLocal();
+    parentFromLocal = localFromInner * parentFromLocal;
   }
   return parentFromLocal;
 }

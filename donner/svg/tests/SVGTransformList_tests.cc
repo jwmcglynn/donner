@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Transform.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -21,6 +22,7 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -83,7 +85,8 @@ TEST(SVGTransformListTests, RoundTripsAuthoredFunctions) {
   TransformList functions = rect.transformList();
   EXPECT_THAT(functions, ElementsAre(TransformFunction::Translate({5, 6}),
                                      TransformFunction::Rotate(30, {10, 10})));
-  EXPECT_THAT(rect.transform(), TransformEq(TransformFunction::Consolidate(functions)));
+  EXPECT_THAT(rect.transform(),
+              TransformEq(TransformFunction::ConsolidatedParentFromLocal(functions)));
 
   // Reading does not rewrite the attribute, and an edit keeps the other functions.
   EXPECT_THAT(rect.getAttribute("transform"), Optional(Eq("translate(5,6) rotate(30 10 10)")));
@@ -92,7 +95,8 @@ TEST(SVGTransformListTests, RoundTripsAuthoredFunctions) {
 
   EXPECT_THAT(rect.getAttribute("transform"), Optional(Eq("translate(5 6) rotate(45 10 10)")));
   EXPECT_THAT(rect.transformList(), Eq(functions));
-  EXPECT_THAT(rect.transform(), TransformEq(TransformFunction::Consolidate(functions)));
+  EXPECT_THAT(rect.transform(),
+              TransformEq(TransformFunction::ConsolidatedParentFromLocal(functions)));
   EXPECT_THAT(document.querySelector("[transform='translate(5 6) rotate(45 10 10)']"),
               Ne(std::nullopt));
 }
@@ -119,7 +123,7 @@ TEST(SVGTransformListTests, InvalidAttributeAfterValidOneIsEmpty) {
 
   EXPECT_TRUE(rect.setTransformList({TransformFunction::SkewX(10)}));
   EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::SkewX(10)));
-  EXPECT_THAT(rect.transform(), TransformEq(TransformFunction::SkewX(10).transform()));
+  EXPECT_THAT(rect.transform(), TransformEq(TransformFunction::SkewX(10).parentFromLocal()));
 }
 
 /// Like `SVGTransformList.clear()`, an empty list writes an empty attribute.
@@ -208,11 +212,29 @@ TEST(SVGTransformListTests, AnimationKeepsTheMatrixOfSetTransform) {
     </rect>
   )svg");
   SVGRectElement rect = Get<SVGRectElement>(document, "#r");
-  const Transform2d matrix = Transform2d::Translate(3, 4);
-  rect.setTransform(matrix);
+  const Transform2d parentFromLocal = Transform2d::Translate(3, 4);
+  rect.setTransform(parentFromLocal);
   document.setTime(1.0);
   Draw(document);
-  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Matrix(matrix)));
+  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Matrix(parentFromLocal)));
+}
+
+/// A list set while an animation is presented replaces the matrix that the animation covers.
+TEST(SVGTransformListTests, SetDuringAnimationReplacesTheMatrixOfSetTransform) {
+  SVGDocument document = ParseDocument(R"svg(
+    <rect id="r" width="4" height="4" transform="rotate(30 10 10)">
+      <animateTransform attributeName="transform" type="translate" from="0 0" to="8 0" dur="2s"/>
+    </rect>
+  )svg");
+  SVGRectElement rect = Get<SVGRectElement>(document, "#r");
+  rect.setTransform(Transform2d::Translate(3, 4));
+  document.setTime(1.0);
+  Draw(document);
+
+  EXPECT_TRUE(rect.setTransformList({TransformFunction::Scale({2, 5})}));
+  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Scale({2, 5})));
+  Draw(document);
+  EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Scale({2, 5})));
 }
 
 /// Setting an empty list is not the same as no attribute: it stops inheritance from a template.
@@ -273,7 +295,7 @@ TEST(SVGTransformListTests, GradientTransform) {
   EXPECT_THAT(gradient.getAttribute("gradientTransform"), Optional(Eq("rotate(90 0.5 0.5)")));
   EXPECT_THAT(gradient.getAttribute("transform"), Eq(std::nullopt));
   EXPECT_THAT(gradient.gradientTransform(),
-              TransformEq(TransformFunction::Rotate(90, {0.5, 0.5}).transform()));
+              TransformEq(TransformFunction::Rotate(90, {0.5, 0.5}).parentFromLocal()));
   ExpectDrawsLike(document, before, content("rotate(90 0.5 0.5)"), "transform_list_gradient");
 
   gradient.setGradientTransform(Transform2d::Scale(2.0));
@@ -306,7 +328,8 @@ TEST(SVGTransformListTests, PatternTransform) {
   EXPECT_TRUE(pattern.setPatternTransformList({TransformFunction::SkewX(20)}));
   EXPECT_THAT(pattern.getAttribute("patternTransform"), Optional(Eq("skewX(20)")));
   EXPECT_THAT(pattern.getAttribute("transform"), Eq(std::nullopt));
-  EXPECT_THAT(pattern.patternTransform(), TransformEq(TransformFunction::SkewX(20).transform()));
+  EXPECT_THAT(pattern.patternTransform(),
+              TransformEq(TransformFunction::SkewX(20).parentFromLocal()));
   ExpectDrawsLike(document, before, content("skewX(20)"), "transform_list_pattern");
 
   pattern.setPatternTransform(Transform2d::Scale(2.0));
@@ -326,12 +349,12 @@ TEST(SVGTransformListTests, ClipPathTransform) {
   SVGClipPathElement clipPath = Get<SVGClipPathElement>(document, "#t");
   EXPECT_THAT(clipPath.transformList(), ElementsAre(TransformFunction::Rotate(30, {16, 16})));
   EXPECT_THAT(clipPath.transform(),
-              TransformEq(TransformFunction::Rotate(30, {16, 16}).transform()));
+              TransformEq(TransformFunction::Rotate(30, {16, 16}).parentFromLocal()));
 
   EXPECT_TRUE(clipPath.setTransformList({TransformFunction::Rotate(70, {16, 16})}));
   EXPECT_THAT(clipPath.getAttribute("transform"), Optional(Eq("rotate(70 16 16)")));
   EXPECT_THAT(clipPath.transform(),
-              TransformEq(TransformFunction::Rotate(70, {16, 16}).transform()));
+              TransformEq(TransformFunction::Rotate(70, {16, 16}).parentFromLocal()));
   ExpectDrawsLike(document, before, content("rotate(70 16 16)"), "transform_list_clip_path");
 }
 

@@ -21,7 +21,7 @@ using Type = TransformFunction::Type;
 
 namespace {
 
-Transform2d SkewedMatrix() {
+Transform2d SkewedParentFromLocal() {
   Transform2d parentFromLocal;
   parentFromLocal.data[0] = 1.5;
   parentFromLocal.data[1] = 0.25;
@@ -35,7 +35,7 @@ Transform2d SkewedMatrix() {
 }  // namespace
 
 TEST(TransformFunctionTest, Types) {
-  EXPECT_EQ(TransformFunction::Matrix(SkewedMatrix()).type(), Type::Matrix);
+  EXPECT_EQ(TransformFunction::Matrix(SkewedParentFromLocal()).type(), Type::Matrix);
   EXPECT_EQ(TransformFunction::Translate({1, 2}).type(), Type::Translate);
   EXPECT_EQ(TransformFunction::Scale({1, 2}).type(), Type::Scale);
   EXPECT_EQ(TransformFunction::Rotate(30).type(), Type::Rotate);
@@ -50,7 +50,7 @@ TEST(TransformFunctionTest, AngleAndCenter) {
   EXPECT_EQ(TransformFunction::SkewY(400).angleDegrees(), 400.0);
   EXPECT_EQ(TransformFunction::Translate({5, 6}).angleDegrees(), 0.0);
   EXPECT_EQ(TransformFunction::Scale({5, 6}).angleDegrees(), 0.0);
-  EXPECT_EQ(TransformFunction::Matrix(SkewedMatrix()).angleDegrees(), 0.0);
+  EXPECT_EQ(TransformFunction::Matrix(SkewedParentFromLocal()).angleDegrees(), 0.0);
 
   EXPECT_THAT(TransformFunction::Rotate(30, {10, 20}).center(), Vector2Eq(10, 20));
   EXPECT_THAT(TransformFunction::Rotate(30).center(), Vector2Eq(0, 0));
@@ -58,31 +58,34 @@ TEST(TransformFunctionTest, AngleAndCenter) {
 }
 
 TEST(TransformFunctionTest, Transform) {
-  EXPECT_THAT(TransformFunction::Matrix(SkewedMatrix()).transform(), TransformEq(SkewedMatrix()));
-  EXPECT_THAT(TransformFunction::Translate({5, 6}).transform(), TransformIs(1, 0, 0, 1, 5, 6));
-  EXPECT_THAT(TransformFunction::Scale({5, 6}).transform(), TransformIs(5, 0, 0, 6, 0, 0));
-  EXPECT_THAT(TransformFunction::Rotate(90).transform(), TransformIs(0, 1, -1, 0, 0, 0));
+  EXPECT_THAT(TransformFunction::Matrix(SkewedParentFromLocal()).parentFromLocal(),
+              TransformEq(SkewedParentFromLocal()));
+  EXPECT_THAT(TransformFunction::Translate({5, 6}).parentFromLocal(),
+              TransformIs(1, 0, 0, 1, 5, 6));
+  EXPECT_THAT(TransformFunction::Scale({5, 6}).parentFromLocal(), TransformIs(5, 0, 0, 6, 0, 0));
+  EXPECT_THAT(TransformFunction::Rotate(90).parentFromLocal(), TransformIs(0, 1, -1, 0, 0, 0));
   // A quarter turn around (10, 20) keeps that point in place.
-  EXPECT_THAT(TransformFunction::Rotate(90, {10, 20}).transform(),
+  EXPECT_THAT(TransformFunction::Rotate(90, {10, 20}).parentFromLocal(),
               TransformIs(0, 1, -1, 0, 30, 10));
-  EXPECT_THAT(TransformFunction::SkewX(45).transform(), TransformIs(1, 0, 1, 1, 0, 0));
-  EXPECT_THAT(TransformFunction::SkewY(45).transform(), TransformIs(1, 1, 0, 1, 0, 0));
+  EXPECT_THAT(TransformFunction::SkewX(45).parentFromLocal(), TransformIs(1, 0, 1, 1, 0, 0));
+  EXPECT_THAT(TransformFunction::SkewY(45).parentFromLocal(), TransformIs(1, 1, 0, 1, 0, 0));
 }
 
 TEST(TransformFunctionTest, Consolidate) {
-  EXPECT_THAT(TransformFunction::Consolidate({}), TransformIsIdentity());
+  EXPECT_THAT(TransformFunction::ConsolidatedParentFromLocal({}), TransformIsIdentity());
 
   // The last function applies to the content first: scale, then translate.
   const std::vector<TransformFunction> functions = {TransformFunction::Translate({10, 20}),
                                                     TransformFunction::Scale({2, 3})};
-  EXPECT_THAT(TransformFunction::Consolidate(functions), TransformIs(2, 0, 0, 3, 10, 20));
+  EXPECT_THAT(TransformFunction::ConsolidatedParentFromLocal(functions),
+              TransformIs(2, 0, 0, 3, 10, 20));
 }
 
 TEST(TransformFunctionTest, Serialize) {
   EXPECT_EQ(TransformFunction::Serialize({}), "");
 
   const std::vector<TransformFunction> functions = {
-      TransformFunction::Matrix(SkewedMatrix()),
+      TransformFunction::Matrix(SkewedParentFromLocal()),
       TransformFunction::Translate({5, 6}),
       TransformFunction::Scale({2, 0.5}),
       TransformFunction::Rotate(30, {10, 10}),
@@ -107,7 +110,7 @@ TEST(TransformFunctionTest, SerializeLeavesOutDefaults) {
 TEST(TransformFunctionTest, KeepsTinyCenter) {
   const TransformFunction function = TransformFunction::Rotate(180, {1e-17, 0});
   EXPECT_THAT(function, ToStringIs("rotate(180 1e-17 0)"));
-  EXPECT_THAT(function.transform().data[4], Eq(2e-17));
+  EXPECT_THAT(function.parentFromLocal().data[4], Eq(2e-17));
 }
 
 TEST(TransformFunctionTest, Equality) {

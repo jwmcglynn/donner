@@ -1461,9 +1461,9 @@ std::vector<TransformFunction> SVGElement::transformListAttribute(std::string_vi
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   if (const auto* component = components::BaseTransform(*handle_.registry(), handle_.entity());
       component && component->transform.specificity == css::Specificity::Override()) {
-    if (const CssTransform* transform = component->transform.getStoredValue()) {
+    if (const CssTransform* cssTransform = component->transform.getStoredValue()) {
       // The typed setters only store a constant matrix, so it does not depend on the context.
-      return {TransformFunction::Matrix(transform->compute(Box2d(), FontMetrics()))};
+      return {TransformFunction::Matrix(cssTransform->compute(Box2d(), FontMetrics()))};
     }
   }
 
