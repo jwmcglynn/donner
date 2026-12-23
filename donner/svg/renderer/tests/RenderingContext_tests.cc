@@ -1620,6 +1620,28 @@ TEST_F(RenderingContextTest, StrokeHitAreaIsNotCutByTheShapeBounds) {
   EXPECT_THAT(ctx.findIntersecting(Vector2d(36, 0.4)), Eq(Entity(entt::null)));
 }
 
+TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
+  for (const std::string_view data : {"M 50 50 Z", "M 50 50 L 50 50", "M 20 20 Z M 50 50 Z"}) {
+    const auto hitsAt = [&](std::string_view cap, const Vector2d& point) {
+      auto document = ParseSVG(R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
+             stroke-width="20">)svg" +
+                               ("<path d=\"" + std::string(data) + "\" stroke-linecap=\"" +
+                                std::string(cap) + "\"/></svg>"));
+      return RenderingContext(document.registry()).findIntersecting(point) != entt::null;
+    };
+    SCOPED_TRACE(data);
+    const Vector2d corner(59, 59);
+    const Vector2d side(59, 50);
+    const Vector2d outside(61, 50);
+    EXPECT_THAT(hitsAt("square", corner), testing::IsTrue());
+    EXPECT_THAT(hitsAt("square", outside), testing::IsFalse());
+    EXPECT_THAT(hitsAt("round", side), testing::IsTrue());
+    EXPECT_THAT(hitsAt("round", corner), testing::IsFalse());
+    EXPECT_THAT(hitsAt("butt", Vector2d(50, 50)), testing::IsFalse());
+  }
+}
+
 TEST_F(RenderingContextTest, PointerEventsHitUnpaintedStrokeUnlessPaintIsRequired) {
   const auto hitsAt = [this](std::string_view pointerEvents, const Vector2d& point) {
     auto document = ParseSVG(R"svg(

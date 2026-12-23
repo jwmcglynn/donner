@@ -74,7 +74,7 @@ Entity SelectSwitchChild(Registry& registry, Entity switchEntity,
 class StrokeHitBudget {
 public:
   /// Outline points that one hit test may build. The outline that crosses the limit is completed.
-  static constexpr std::size_t kMaximumPoints = 1024 * 1024;
+  static constexpr std::size_t kMaximumPoints = 256 * 1024;
 
   /// Constructor.
   /// @param maximumPoints Lowerable point budget, capped at \ref kMaximumPoints.
