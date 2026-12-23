@@ -17,6 +17,7 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 
 namespace donner::svg::components {
 namespace {
@@ -253,6 +254,7 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), newNode.entity(), referenceNode ? referenceNode.entity() : entt::null);
+  SplitDirectTextAtInsertedChild(newNode);
 
   MarkNeedsFullRebuild(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);
@@ -268,6 +270,7 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   MarkOldParentDirty(child);
 
   parent.get<donner::components::TreeComponent>().appendChild(*parent.registry(), child.entity());
+  SplitDirectTextAtInsertedChild(child);
 
   MarkNeedsFullRebuild(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);
@@ -288,6 +291,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
 
   parent.get<donner::components::TreeComponent>().replaceChild(
       *parent.registry(), newChild.entity(), oldChild.entity());
+  SplitDirectTextAtReplacedChild(newChild, oldChild);
 
   MarkNeedsFullRebuild(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);

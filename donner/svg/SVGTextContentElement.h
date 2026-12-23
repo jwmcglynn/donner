@@ -214,7 +214,7 @@ public:
   void invalidateTextGeometry();
 
   /**
-   * Append text content from text or CDATA nodes.
+   * Append text after this element's current text and child elements.
    *
    * @param text Text content to append.
    */
@@ -232,9 +232,9 @@ public:
   void setTextContent(std::string_view text);
 
   /**
-   * Start a new direct-text chunk after an intervening child element.
+   * Make sure that there is a direct-text chunk after the last child element.
    *
-   * This preserves the ordering of mixed text and child elements for layout.
+   * Inserting a child element already does this, so \ref appendText does not need a call to it.
    */
   void advanceTextChunk();
 

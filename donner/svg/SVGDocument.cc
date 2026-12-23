@@ -66,6 +66,7 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -249,6 +250,21 @@ std::optional<ParseDiagnostic> ApplyStylesheetValueChanged(
   return std::nullopt;
 }
 
+std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xml::XMLNode& node);
+
+std::optional<ParseDiagnostic> ApplyTextValueChanged(EntityHandle handle, std::string_view source,
+                                                     const xml::XMLMutation& mutation) {
+  if (mutation.node.type() == xml::XMLNode::Type::Element) {
+    return ProjectTextValue(handle, source, mutation);
+  }
+  // The value covers one text node, and the element can have others.
+  if (auto diagnostic = ProjectTextContents(handle, *mutation.node.parentElement())) {
+    return diagnostic;
+  }
+  (void)components::InvalidateTextLayout(handle);
+  return std::nullopt;
+}
+
 std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
                                                      const xml::XMLMutation& mutation,
                                                      std::span<const xml::XMLSourceDelta> deltas) {
@@ -273,7 +289,7 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
   }
 
   if (targetHandle->all_of<components::TextComponent>()) {
-    return ProjectTextValue(*targetHandle, source, mutation);
+    return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
 
   if (targetHandle->all_of<components::StylesheetComponent>() && targetNode.has_value()) {
@@ -507,41 +523,15 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
                                   node.getNodeLocation().value_or(FallbackRange()));
   }
 
-  std::string combined;
-  combined.reserve(contentBytes);
-  SmallVector<RcString, 1> textChunks;
-
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString(""));
-      combined.append(value.data(), value.size());
-
-      if (textChunks.empty()) {
-        textChunks.emplace_back(value);
-      } else if (textChunks.back().empty()) {
-        textChunks.back() = value;
-      } else {
-        textChunks.emplace_back(value);
-      }
-    } else if (child->type() == xml::XMLNode::Type::Element) {
-      if (textChunks.empty()) {
-        textChunks.emplace_back(RcString(""));
-      }
-      textChunks.emplace_back(RcString(""));
-    }
-  }
+  auto& text = handle.get<components::TextComponent>();
+  components::ProjectDirectText(text, node, contentBytes);
   if (!foundContentChild) {
     const RcString value = node.value().value_or(RcString(""));
-    combined.append(value.data(), value.size());
+    text.text = value;
     if (!value.empty()) {
-      textChunks.emplace_back(value);
+      text.appendToLastChunk(value);
     }
   }
-
-  auto& text = handle.get<components::TextComponent>();
-  text.text = RcString(combined);
-  text.textChunks = std::move(textChunks);
   return std::nullopt;
 }
 
@@ -2308,6 +2298,25 @@ void PartitionXmlAndNonXmlElements(std::span<const SVGElement> elements,
   }
 }
 
+/**
+ * Project the direct contents of \p node.
+ *
+ * @param handle Entity of \p node.
+ * @param node XML element to project.
+ * @param textChanged False to keep the text that an element already has. The tree does not hold the
+ *   text of a parsed element, so the text can only be read again after a reparse.
+ */
+std::optional<ParseDiagnostic> ProjectTextAndStyleContents(EntityHandle handle,
+                                                           const xml::XMLNode& node,
+                                                           bool textChanged) {
+  if (textChanged) {
+    if (std::optional<ParseDiagnostic> diagnostic = ProjectTextContents(handle, node)) {
+      return diagnostic;
+    }
+  }
+  return ProjectStyleContents(handle, node);
+}
+
 }  // namespace
 
 xml::ApplySourceEditResult SVGDocument::removeElements(std::span<const SVGElement> elements) {
@@ -2713,10 +2722,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(const xml:
     }
   }
 
-  if (std::optional<ParseDiagnostic> diagnostic = ProjectTextContents(handle, node)) {
-    return diagnostic;
-  }
-  if (std::optional<ParseDiagnostic> diagnostic = ProjectStyleContents(handle, node)) {
+  if (std::optional<ParseDiagnostic> diagnostic = ProjectTextAndStyleContents(
+          handle, node, projected.builtTypedElement || contentsReparsed)) {
     return diagnostic;
   }
 

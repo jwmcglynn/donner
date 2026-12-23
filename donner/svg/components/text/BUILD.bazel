@@ -2,11 +2,31 @@ load("@rules_cc//cc:defs.bzl", "cc_library")
 load("//build_defs:rules.bzl", "DONNER_THREADING_COPTS", "donner_cc_test")
 
 cc_library(
+    name = "text_content_projection",
+    srcs = [
+        "TextContentProjection.cc",
+    ],
+    hdrs = [
+        "TextComponent.h",
+        "TextContentProjection.h",
+    ],
+    copts = DONNER_THREADING_COPTS,
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg/core",
+    ],
+)
+
+cc_library(
     name = "text_element_headers",
     hdrs = [
         "ComputedTextComponent.h",
         "ComputedTextGeometryComponent.h",
-        "TextComponent.h",
         "TextInvalidation.h",
         "TextPathComponent.h",
         "TextPositioningComponent.h",
@@ -18,6 +38,7 @@ cc_library(
         "//donner/svg/text:__pkg__",
     ],
     deps = [
+        ":text_content_projection",
         "//donner/base",
         "//donner/css:core",
         "//donner/svg/components:components_core",
@@ -97,6 +118,7 @@ cc_library(
     ],
     deps = [
         ":components",
+        ":text_content_projection",
         "//donner/base",
         "//donner/base/xml/components",
         "//donner/svg/components:components_core",

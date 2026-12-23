@@ -3021,6 +3021,29 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "mixed_content_text_tests",
+    srcs = ["MixedContentText_tests.cc"],
+    data = ["//third_party/resvg-test-suite:fonts"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":image_comparison_test_fixture",
+        ":renderer_test_backend",
+        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components/text:text_content_projection",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "translucent_text_across_backends_tests",
     srcs = ["TranslucentTextAcrossBackends_tests.cc"],
     data = ["//third_party/resvg-test-suite:fonts"],
