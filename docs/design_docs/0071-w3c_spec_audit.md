@@ -325,7 +325,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         default metrics: markers, mask and filter regions, filter primitive subregions, gradients
         and pattern tiles (3 to 5 days). `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem`
         in [css_syntax_values](../spec_audit/css_syntax_values.md).
-  - [ ] Decide and implement the invalid presentation attribute rule (1 to 2 days).
+  - [x] An invalid presentation attribute acts as the initial value.
         `feat:svg2/styling-presattr-invalid-value-initial` in
         [styling_properties](../spec_audit/styling_properties.md);
         `feat:svg2/painting-presentation-attribute-invalid-value` in
