@@ -4,7 +4,9 @@
 #include <gtest/gtest.h>
 
 #include <future>
+#include <initializer_list>
 #include <limits>
+#include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
@@ -2108,6 +2110,112 @@ TEST_F(LayoutSystemTest, NestedSvgUseAndSymbolIgnoreCssSizing) {
   EXPECT_THAT(symAttrs.y(), LengthIs(2.0, Lengthd::Unit::None));
   EXPECT_THAT(symAttrs.width(), testing::Optional(LengthIs(40.0, Lengthd::Unit::None)));
   EXPECT_THAT(symAttrs.height(), testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+}
+
+namespace {
+
+/// Sets presentation attributes directly, because the document parser accepts only plain lengths
+/// for the size attributes of `<use>` and `<symbol>`.
+void SetPresentationAttributes(
+    SVGElement element,
+    std::initializer_list<std::pair<std::string_view, std::string_view>> attributes) {
+  for (const auto& [name, value] : attributes) {
+    EXPECT_THAT(element.trySetPresentationAttribute(name, value), ParseResultIs(true)) << name;
+  }
+}
+
+}  // namespace
+
+TEST_F(LayoutSystemTest, NestedSvgUseAndSymbolApplyXmlVariableSizing) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+         style="--x: 1; --y: 2; --w: 20; --h: 10">
+      <symbol id="symbol"/>
+      <svg id="nested" x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"/>
+      <use id="use" href="#symbol"/>
+      <svg id="fallback" width="var(--missing, 30)" height="var(--missing)"/>
+    </svg>)svg");
+  for (const std::string_view selector : {"#symbol", "#use"}) {
+    SetPresentationAttributes(
+        *document.querySelector(selector),
+        {{"x", "var(--x)"}, {"y", "var(--y)"}, {"width", "var(--w)"}, {"height", "var(--h)"}});
+  }
+  Registry& registry = document.registry();
+  ParseWarningSink warnings;
+  StyleSystem().computeAllStyles(registry, warnings);
+  layoutSystem.instantiateAllComputedComponents(registry, warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  const auto boundsOf = [&](std::string_view selector) {
+    return document.querySelector(selector)
+        ->entityHandle()
+        .get<ComputedSizedElementComponent>()
+        .bounds;
+  };
+  for (const std::string_view selector : {"#nested", "#use", "#symbol"}) {
+    EXPECT_THAT(boundsOf(selector), BoxEq(Vector2d(1, 2), Vector2d(21, 12))) << selector;
+  }
+  EXPECT_THAT(boundsOf("#fallback"), BoxEq(Vector2d(0, 0), Vector2d(30, 100)));
+}
+
+TEST_F(LayoutSystemTest, IgnoredCssSizingKeepsXmlVariableAttributes) {
+  struct Case {
+    std::string_view description;
+    std::string_view stylesheet;
+    std::string_view inlineStyle;
+  };
+  constexpr Case kCases[] = {
+      {"inline", "", "width: 60px; height: 50px"},
+      {"inline !important", "", "width: 60px !important; height: 50px !important"},
+      {"inline auto", "", "width: auto; height: auto"},
+      {"inline variable", "", "width: var(--css); height: var(--css)"},
+      {"stylesheet", ".sized { width: 60px; height: 50px }", ""},
+      {"stylesheet !important", ".sized { width: 60px !important; height: 50px !important }", ""},
+      {"stylesheet auto", ".sized { width: auto; height: auto }", ""},
+      {"stylesheet variable", ".sized { width: var(--css); height: var(--css) }", ""},
+      {"stylesheet over inline", ".sized { width: 60px !important; height: 50px !important }",
+       "width: 70px; height: 80px"},
+  };
+
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.description);
+    const std::string style = std::string(testCase.inlineStyle);
+    SVGDocument document = ParseSVG(std::string(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"
+           style="--w: 20; --h: 10; --css: 60px">
+        <style>symbol { x: 7px; y: 8px !important } )svg") +
+                                    std::string(testCase.stylesheet) + R"svg(</style>
+        <symbol id="symbol" class="sized" style=")svg" +
+                                    style + R"svg("/>
+        <svg id="nested" class="sized" width="var(--w)" height="var(--h)" style=")svg" +
+                                    style + R"svg("/>
+        <use id="use" class="sized" href="#symbol" style=")svg" +
+                                    style + R"svg("/>
+        <svg id="concrete" class="sized" width="20" height="10" style=")svg" +
+                                    style + R"svg("/>
+      </svg>)svg");
+    SetPresentationAttributes(
+        *document.querySelector("#symbol"),
+        {{"x", "var(--h)"}, {"y", "var(--w)"}, {"width", "var(--w)"}, {"height", "var(--h)"}});
+    SetPresentationAttributes(*document.querySelector("#use"),
+                              {{"width", "var(--w)"}, {"height", "var(--h)"}});
+    Registry& registry = document.registry();
+    ParseWarningSink warnings;
+    StyleSystem().computeAllStyles(registry, warnings);
+    layoutSystem.instantiateAllComputedComponents(registry, warnings);
+    EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+    const auto boundsOf = [&](std::string_view selector) {
+      return document.querySelector(selector)
+          ->entityHandle()
+          .get<ComputedSizedElementComponent>()
+          .bounds;
+    };
+    for (const std::string_view selector : {"#nested", "#use", "#concrete"}) {
+      EXPECT_THAT(boundsOf(selector), BoxEq(Vector2d(0, 0), Vector2d(20, 10))) << selector;
+    }
+    EXPECT_THAT(boundsOf("#symbol"), BoxEq(Vector2d(10, 20), Vector2d(30, 30)));
+  }
 }
 
 TEST_F(LayoutSystemTest, CssTransformComputeClampsAndHandlesOverflowedComposition) {

@@ -949,4 +949,70 @@ TEST(RendererAnimationTests, SymbolCssTransformBaseWorksWhileFilterPrimitiveIgno
               testing::Eq(RendererTestUtils::renderToAsciiImage(floodBaseline).generated));
 }
 
+/// Interpolation starts from the XML `var()` value of an attribute that CSS may not set.
+TEST(RendererAnimation, SizedElementAnimationBaseUsesXmlVariableAttributes) {
+  auto doc = parseAnimated(R"svg(
+    <g style="--w: 4">
+      <svg id="nested" width="var(--w)" height="4">
+        <animate attributeName="width" to="12" dur="2s"/>
+      </svg>
+      <use id="use" height="4">
+        <animate attributeName="width" to="12" dur="2s"/>
+      </use>
+    </g>)svg");
+  EXPECT_THAT(doc.querySelector("#use")->trySetPresentationAttribute("width", "var(--w)"),
+              ParseResultIs(true));
+  doc.setTime(1.0);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(doc, /*verbose=*/false, warnings);
+  EXPECT_THAT(doc.querySelector("#nested")->cast<SVGSVGElement>().computedWidth(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+  EXPECT_THAT(doc.querySelector("#use")->cast<SVGUseElement>().computedWidth(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+}
+
+TEST(RendererAnimation, SymbolAnimationBaseUsesXmlVariableAttributes) {
+  auto doc = parseAnimated(R"svg(
+    <symbol id="symbol" height="4" style="--w: 4">
+      <animate attributeName="x" to="12" dur="2s"/>
+      <animate attributeName="width" to="12" dur="2s"/>
+    </symbol>)svg");
+  EXPECT_THAT(doc.querySelector("#symbol")->trySetPresentationAttribute("x", "var(--w)"),
+              ParseResultIs(true));
+  EXPECT_THAT(doc.querySelector("#symbol")->trySetPresentationAttribute("width", "var(--w)"),
+              ParseResultIs(true));
+  doc.setTime(1.0);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(doc, /*verbose=*/false, warnings);
+  const EntityHandle symbol = doc.querySelector("#symbol")->entityHandle();
+  const auto presented =
+      components::PresentedSizedElementProperties(*symbol.registry(), symbol.entity());
+  EXPECT_THAT(presented.x.get(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+  EXPECT_THAT(presented.width.get(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+}
+
+TEST(RendererAnimation, SizedElementAnimationBaseKeepsXmlVariableUnderIgnoredCss) {
+  auto doc = parseAnimated(R"svg(
+    <style>use { width: 16px !important }</style>
+    <g style="--w: 4">
+      <svg id="nested" width="var(--w)" height="4" style="width: 16px !important">
+        <animate attributeName="width" to="12" dur="2s"/>
+      </svg>
+      <use id="use" height="4">
+        <animate attributeName="width" to="12" dur="2s"/>
+      </use>
+    </g>)svg");
+  EXPECT_THAT(doc.querySelector("#use")->trySetPresentationAttribute("width", "var(--w)"),
+              ParseResultIs(true));
+  doc.setTime(1.0);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(doc, /*verbose=*/false, warnings);
+  EXPECT_THAT(doc.querySelector("#nested")->cast<SVGSVGElement>().computedWidth(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+  EXPECT_THAT(doc.querySelector("#use")->cast<SVGUseElement>().computedWidth(),
+              testing::Optional(LengthIs(testing::DoubleNear(8.0, 1e-12), Lengthd::Unit::None)));
+}
+
 }  // namespace donner::svg

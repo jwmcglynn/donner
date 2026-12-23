@@ -5,6 +5,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
@@ -409,6 +410,48 @@ TEST(SVGUseElementTests, CssWidthAndHeightIgnoredForComputedSizeBoundsAndRenderi
   const auto uAttrs = sizedDoc.querySelector("#uAttrs")->cast<SVGUseElement>();
   EXPECT_THAT(uAttrs.computedWidth(), Optional(LengthIs(8.0, Lengthd::Unit::None)));
   EXPECT_THAT(uAttrs.computedHeight(), Optional(LengthIs(6.0, Lengthd::Unit::None)));
+}
+
+/// XML `width` and `height` attributes that contain `var()` still size the element.
+TEST(SVGUseElementTests, UseComputedSizeUsesXmlVariableAttributes) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <use id="target" style="--x: 3; --y: 4; --w: 20; --h: 10" />)svg");
+  auto element = document.querySelector("#target")->cast<SVGUseElement>();
+  for (const auto& [name, value] :
+       {std::pair{"x", "var(--x)"}, std::pair{"y", "var(--y)"}, std::pair{"width", "var(--w)"},
+        std::pair{"height", "var(--h)"}}) {
+    EXPECT_THAT(element.trySetPresentationAttribute(name, value), ParseResultIs(true)) << name;
+  }
+  EXPECT_THAT(element.computedX(), LengthIs(3.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedY(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+}
+
+/// Ignored CSS sizing does not replace an XML `var()` attribute, including after attribute edits.
+TEST(SVGUseElementTests, UseIgnoredCssSizingKeepsXmlVariableAttributes) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>#target { x: 7px; height: 50px !important; }</style>
+    <use id="target" style="--x: 3; --y: 4; --w: 20; --h: 10; width: 60px !important" />)svg");
+  auto element = document.querySelector("#target")->cast<SVGUseElement>();
+  for (const auto& [name, value] :
+       {std::pair{"x", "var(--x)"}, std::pair{"y", "var(--y)"}, std::pair{"width", "var(--w)"},
+        std::pair{"height", "var(--h)"}}) {
+    EXPECT_THAT(element.trySetPresentationAttribute(name, value), ParseResultIs(true)) << name;
+  }
+  EXPECT_THAT(element.computedX(), LengthIs(7.0, Lengthd::Unit::Px));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  EXPECT_THAT(element.trySetPresentationAttribute("width", "var(--h)"), ParseResultIs(true));
+  element.setAttribute("height", "30");
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
+
+  element.removeAttribute("width");
+  element.removeAttribute("height");
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
 }
 
 }  // namespace donner::svg

@@ -645,4 +645,42 @@ TEST(SVGSVGElementTests, NestedComputedGeometryIgnoresCssWidthAndHeight) {
   EXPECT_THAT(autoRule.computedHeight(), Optional(LengthIs(12.0, Lengthd::Unit::None)));
 }
 
+/// XML `width` and `height` attributes that contain `var()` still size the element.
+TEST(SVGSVGElementTests, NestedComputedSizeUsesXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <svg id="target" x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"
+           style="--x: 3; --y: 4; --w: 20; --h: 10" />
+    </svg>)svg");
+  const auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedX(), LengthIs(3.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedY(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+}
+
+/// Ignored CSS sizing does not replace an XML `var()` attribute, including after attribute edits.
+TEST(SVGSVGElementTests, NestedIgnoredCssSizingKeepsXmlVariableAttributes) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <style>#target { x: 7px; height: 50px !important; }</style>
+      <svg id="target" x="var(--x)" y="var(--y)" width="var(--w)" height="var(--h)"
+           style="--x: 3; --y: 4; --w: 20; --h: 10; width: 60px !important" />
+    </svg>)svg");
+  auto element = document.querySelector("#target")->cast<SVGSVGElement>();
+  EXPECT_THAT(element.computedX(), LengthIs(7.0, Lengthd::Unit::Px));
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+
+  element.setAttribute("width", "var(--h)");
+  element.setAttribute("height", "30");
+  EXPECT_THAT(element.computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(element.computedHeight(), Optional(LengthIs(30.0, Lengthd::Unit::None)));
+
+  element.removeAttribute("width");
+  element.removeAttribute("height");
+  EXPECT_THAT(element.computedWidth(), Eq(std::nullopt));
+  EXPECT_THAT(element.computedHeight(), Eq(std::nullopt));
+}
+
 }  // namespace donner::svg
