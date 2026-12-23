@@ -238,6 +238,25 @@ TEST(SVGFilterPrimitiveWrapperTests, TypedValuesSurviveLaterAttributeEdits) {
   EXPECT_THAT(composite.in1(), Eq(std::nullopt));
 }
 
+/// After a typed setter added or removed `in` on the DOM only, attribute edits bring the DOM and
+/// the source text back in step.
+TEST(SVGFilterPrimitiveWrapperTests, AttributeEditsAfterTypedSettersUpdateTheSource) {
+  SVGDocument added = DocumentWith<SVGFEOffsetElement>("");
+  SVGFEOffsetElement offset = ElementP<SVGFEOffsetElement>(added);
+  offset.setIn1("a");
+  offset.setAttribute("in", "b");
+  EXPECT_THAT(offset.in1(), Optional(RcString("b")));
+  EXPECT_THAT(added.source(), testing::HasSubstr("in=\"b\""));
+
+  SVGDocument removed = DocumentWith<SVGFEOffsetElement>("in='authored'");
+  SVGFEOffsetElement authored = ElementP<SVGFEOffsetElement>(removed);
+  authored.setIn1(std::nullopt);
+  authored.removeAttribute("in");
+  EXPECT_THAT(authored.in1(), Eq(std::nullopt));
+  EXPECT_THAT(authored.getAttribute("in"), Eq(std::nullopt));
+  EXPECT_THAT(removed.source(), testing::Not(testing::HasSubstr("authored")));
+}
+
 TEST(SVGFilterPrimitiveWrapperTests, TypedSettersUpdateAttributeSelectors) {
   SVGDocument document = DocumentWith<SVGFEBlendElement>("mode='multiply'");
   SVGFEBlendElement blend = ElementP<SVGFEBlendElement>(document);

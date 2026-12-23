@@ -89,9 +89,10 @@ struct XMLMutation {
 /// Result from \ref XMLDocument::applySourceEdit.
 struct ApplySourceEditResult {
   /// True if the operation fully applied: source bytes changed and the tree was updated
-  /// to match. A multi-step operation that fails partway still commits its completed
-  /// source replacements, so check `sourceDeltas` for the exact record of committed changes
-  /// rather than assuming applied false means untouched bytes.
+  /// to match, or only the tree was updated because the source already matched. A multi-step
+  /// operation that fails partway still commits its completed source replacements, so check
+  /// `sourceDeltas` for the exact record of committed changes rather than assuming applied false
+  /// means untouched bytes.
   bool applied = false;
   ReparseScope scope = ReparseScope::Document;  ///< Reparse scope selected for the edit.
   /// Source edits committed by this operation, in order. Non-empty whenever source bytes
@@ -268,7 +269,8 @@ public:
    * This is the DOM-side structured editing entry point for source-backed attribute writes. It
    * preserves the attribute's existing quote style, escapes \p value for XML, applies the source
    * change through \ref XMLSourceStore, updates the live DOM attribute, and emits an
-   * \ref XMLMutation::Kind::AttributeSet mutation.
+   * \ref XMLMutation::Kind::AttributeSet mutation. An attribute that only the DOM has is inserted
+   * into the opening tag.
    *
    * @param node Element node that owns the attribute.
    * @param name Attribute name to set.
@@ -282,7 +284,8 @@ public:
    *
    * This is the DOM-side structured editing entry point for source-backed attribute removals. It
    * removes the serialized attribute through \ref XMLSourceStore, updates the live DOM attribute
-   * set, and emits an \ref XMLMutation::Kind::AttributeRemoved mutation.
+   * set, and emits an \ref XMLMutation::Kind::AttributeRemoved mutation. An attribute that only the
+   * DOM or only the source has is removed from there.
    *
    * @param node Element node that owns the attribute.
    * @param name Attribute name to remove.
