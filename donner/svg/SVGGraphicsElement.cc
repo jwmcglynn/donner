@@ -133,6 +133,14 @@ void SVGGraphicsElement::setTransform(const Transform2d& transform) {
   components::LayoutSystem().setRawEntityFromParentTransform(handle_, transform);
 }
 
+std::vector<TransformFunction> SVGGraphicsElement::transformList() const {
+  return transformListAttribute("transform");
+}
+
+bool SVGGraphicsElement::setTransformList(const std::vector<TransformFunction>& functions) {
+  return setTransformListAttribute("transform", functions);
+}
+
 Transform2d SVGGraphicsElement::elementFromWorld() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();

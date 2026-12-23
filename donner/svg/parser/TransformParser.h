@@ -2,9 +2,11 @@
 /// @file
 
 #include <string_view>
+#include <vector>
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/Transform.h"
+#include "donner/svg/core/TransformFunction.h"
 
 namespace donner::svg::parser {
 
@@ -45,6 +47,15 @@ public:
    * @return Parsed transform, or an error.
    */
   static ParseResult<Transform2d> Parse(std::string_view str);
+
+  /**
+   * Parse an SVG `transform="..."` attribute like \ref Parse, keeping each function instead of
+   * composing them into one matrix. It accepts and rejects the same strings.
+   *
+   * @param str String corresponding to the SVG transform attribute.
+   * @return The functions in authored order, empty for an empty string, or an error.
+   */
+  static ParseResult<std::vector<TransformFunction>> ParseList(std::string_view str);
 };
 
 }  // namespace donner::svg::parser

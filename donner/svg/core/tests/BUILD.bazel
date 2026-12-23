@@ -41,6 +41,7 @@ donner_cc_test(
         "TextAnchor_tests.cc",
         "TextDecoration_tests.cc",
         "TextPath_tests.cc",
+        "TransformFunction_tests.cc",
         "TransformOrigin_tests.cc",
         "Visibility_tests.cc",
         "WritingMode_tests.cc",

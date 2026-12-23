@@ -257,6 +257,14 @@ to pixels of the rendered canvas. Both return `std::nullopt` for an element that
 document. \ref donner::svg::SVGElement::ownerSVGElement "SVGElement::ownerSVGElement()" returns the
 nearest enclosing `<svg>`.
 
+\ref donner::svg::SVGGraphicsElement::transform "SVGGraphicsElement::transform()" returns the
+computed transform as one matrix.
+\ref donner::svg::SVGGraphicsElement::transformList "SVGGraphicsElement::transformList()" returns the
+authored `transform` attribute as a list of \ref donner::svg::TransformFunction values, which keeps
+the type and arguments of each function, so `rotate(30 10 10)` can be read, edited and written back
+with `setTransformList()`. Gradients, patterns and clip paths have the same accessors for
+`gradientTransform`, `patternTransform` and `transform`.
+
 ### Rendering
 
 To render an SVG document, use the \ref donner::svg::Renderer class.

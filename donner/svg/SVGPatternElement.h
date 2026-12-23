@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <vector>
 
 #include "donner/base/Length.h"
 #include "donner/base/OptionalRef.h"
@@ -10,6 +11,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/core/Pattern.h"
 #include "donner/svg/core/PreserveAspectRatio.h"
+#include "donner/svg/core/TransformFunction.h"
 
 namespace donner::svg {
 
@@ -339,6 +341,34 @@ public:
    * @param transform The patternTransform value to set.
    */
   void setPatternTransform(Transform2d transform);
+
+  /**
+   * Get the authored `patternTransform` attribute as a list of functions, so `rotate(30 10 10)`
+   * keeps its angle and center. Unlike \ref patternTransform, this does not include a CSS
+   * `transform` declaration, which overrides the attribute without changing it. The list of an
+   * `href` template is not included.
+   *
+   * @return The functions in authored order. The list is empty if the attribute is absent, empty,
+   *   or not a valid transform list, which includes the CSS-only values `none` and `var()`.
+   *   The computed matrix can differ from an empty list: it keeps its value when an attribute edit
+   *   is not valid.
+   *   A matrix set through \ref setPatternTransform is returned as one `matrix()` function until a
+   *   new list is set, even if the attribute is written in between.
+   */
+  std::vector<TransformFunction> patternTransformList() const;
+
+  /**
+   * Set the `patternTransform` attribute from a list of functions. An empty list sets an empty
+   * attribute, which is the identity. A CSS `transform` declaration still overrides it.
+   * An empty list also stops the element from using the transform of an `href` template.
+   *
+   * Like the other typed setters, this does not edit \ref SVGDocument::source.
+   *
+   * @param functions Functions in authored order, so the last one applies to the content first.
+   * @return False, leaving the element unchanged, if an argument or the combined matrix is not
+   *   finite.
+   */
+  bool setPatternTransformList(const std::vector<TransformFunction>& functions);
 
   /**
    * Set the `href` attribute, which is a reference to another pattern element to use as a template.

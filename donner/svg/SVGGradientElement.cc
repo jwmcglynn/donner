@@ -72,6 +72,14 @@ void SVGGradientElement::setGradientTransform(const Transform2d& value) {
   components::LayoutSystem().setRawEntityFromParentTransform(handle_, value);
 }
 
+std::vector<TransformFunction> SVGGradientElement::gradientTransformList() const {
+  return transformListAttribute("gradientTransform");
+}
+
+bool SVGGradientElement::setGradientTransformList(const std::vector<TransformFunction>& functions) {
+  return setTransformListAttribute("gradientTransform", functions);
+}
+
 void SVGGradientElement::setSpreadMethod(GradientSpreadMethod value) {
   auto mutation = mutationScope([this]() { invalidate(); });
   DocumentWriteAccess& access = mutation.access();

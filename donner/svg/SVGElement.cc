@@ -50,6 +50,8 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/CssTransform.h"
+#include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/properties/PresentationAttributeParsing.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
@@ -1602,6 +1604,42 @@ std::optional<SVGElement> SVGElement::closest(std::string_view str) const {
 
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   return details::ClosestSearch(selectorResult.result(), handle_.resolve());
+}
+
+std::vector<TransformFunction> SVGElement::transformListAttribute(std::string_view name) const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  if (const auto* component = components::BaseTransform(*handle_.registry(), handle_.entity());
+      component && component->transform.specificity == css::Specificity::Override()) {
+    if (const CssTransform* cssTransform = component->transform.getStoredValue()) {
+      // The typed setters only store a constant matrix, so it does not depend on the context.
+      return {TransformFunction::Matrix(cssTransform->compute(Box2d(), FontMetrics()))};
+    }
+  }
+
+  const std::optional<RcString> value = getAttribute(name);
+  if (!value) {
+    return {};
+  }
+  auto maybeFunctions = parser::TransformParser::ParseList(*value);
+  return maybeFunctions.hasResult() ? std::move(maybeFunctions.result())
+                                    : std::vector<TransformFunction>();
+}
+
+bool SVGElement::setTransformListAttribute(std::string_view name,
+                                           const std::vector<TransformFunction>& functions) {
+  const RcString value = TransformFunction::Serialize(functions);
+  if (parser::TransformParser::Parse(value).hasError()) {
+    return false;
+  }
+
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  // A matrix from a typed setter outranks the attribute, so it would hide the new value.
+  if (auto* component = handle_.try_get<components::TransformComponent>(mutation.access());
+      component && component->transform.specificity == css::Specificity::Override()) {
+    component->transform.clear();
+  }
+  (void)setAttributeFromXMLMutation(name, value);
+  return true;
 }
 
 void SVGElement::restoreStandaloneState() const {

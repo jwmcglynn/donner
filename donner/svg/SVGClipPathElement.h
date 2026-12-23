@@ -1,8 +1,12 @@
 #pragma once
 /// @file
 
+#include <vector>
+
+#include "donner/base/Transform.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/core/ClipPathUnits.h"
+#include "donner/svg/core/TransformFunction.h"
 
 namespace donner::svg {
 
@@ -58,6 +62,7 @@ namespace donner::svg {
  * | Attribute       | Default           | Description  |
  * | --------------: | :---------------: | :----------- |
  * | `clipPathUnits` | `userSpaceOnUse`  | Defines the coordinate system for the contents of the clipPath. Either `userSpaceOnUse` or `objectBoundingBox`. |
+ * | `transform`     | (none)            | Transform applied to the contents of the clipPath. |
  */
 
 /**
@@ -111,6 +116,34 @@ public:
    * @param value The new attribute value.
    */
   void setClipPathUnits(ClipPathUnits value);
+
+  /// Get the transform applied to the contents of the clip path, which maps them into the user
+  /// space given by \ref clipPathUnits. The `transform-origin` offset is not included.
+  Transform2d transform() const;
+
+  /**
+   * Get the authored `transform` attribute as a list of functions, so `rotate(30 10 10)` keeps
+   * its angle and center. Unlike \ref transform, this does not include a CSS `transform`
+   * declaration, which overrides the attribute without changing it.
+   *
+   * @return The functions in authored order. The list is empty if the attribute is absent, empty,
+   *   or not a valid transform list, which includes the CSS-only values `none` and `var()`.
+   *   The computed matrix can differ from an empty list: it keeps its value when an attribute edit
+   *   is not valid.
+   */
+  std::vector<TransformFunction> transformList() const;
+
+  /**
+   * Set the `transform` attribute from a list of functions. An empty list sets an empty
+   * attribute, which is the identity. A CSS `transform` declaration still overrides it.
+   *
+   * Like the other typed setters, this does not edit \ref SVGDocument::source.
+   *
+   * @param functions Functions in authored order, so the last one applies to the content first.
+   * @return False, leaving the element unchanged, if an argument or the combined matrix is not
+   *   finite.
+   */
+  bool setTransformList(const std::vector<TransformFunction>& functions);
 };
 
 }  // namespace donner::svg

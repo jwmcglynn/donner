@@ -435,4 +435,40 @@ TEST(TransformParser, RejectsTransformsThatOverflow) {
   EXPECT_THAT(TransformParser::Parse("translate(1e308) scale(0.5)"), NoParseError());
 }
 
+/// `ParseList` keeps the type and arguments of each function, with omitted arguments filled in.
+TEST(TransformParser, ParseList) {
+  using testing::ElementsAre;
+  using testing::IsEmpty;
+
+  EXPECT_THAT(TransformParser::ParseList(""), ParseResultIs(IsEmpty()));
+  EXPECT_THAT(TransformParser::ParseList(" \t\r\n "), ParseResultIs(IsEmpty()));
+
+  EXPECT_THAT(TransformParser::ParseList("rotate(30 10 10)"),
+              ParseResultIs(ElementsAre(TransformFunction::Rotate(30, {10, 10}))));
+
+  Transform2d parentFromLocal;
+  parentFromLocal.data[1] = 2.0;
+  parentFromLocal.data[4] = 5.0;
+  EXPECT_THAT(
+      TransformParser::ParseList("translate(1), translate(1,2) scale(3)scale(3 4) rotate(45) "
+                                 "skewX(-10) skewY ( 20 ) matrix(1 2 0 1 5 0)"),
+      ParseResultIs(
+          ElementsAre(TransformFunction::Translate({1, 0}), TransformFunction::Translate({1, 2}),
+                      TransformFunction::Scale({3, 3}), TransformFunction::Scale({3, 4}),
+                      TransformFunction::Rotate(45), TransformFunction::SkewX(-10),
+                      TransformFunction::SkewY(20), TransformFunction::Matrix(parentFromLocal))));
+}
+
+/// `ParseList` rejects the whole list on any error, with the same diagnostic as `Parse`.
+TEST(TransformParser, ParseListErrors) {
+  EXPECT_THAT(TransformParser::ParseList("none"),
+              ParseErrorIs("Unexpected end of string instead of transform function"));
+  EXPECT_THAT(TransformParser::ParseList("translate(1 2) spin(3)"),
+              testing::AllOf(ParseErrorIs("Unexpected function 'spin'"), ParseErrorPos(0, 15)));
+  EXPECT_THAT(TransformParser::ParseList("rotate(30 10)"), ParseErrorIs("Failed to parse number: "
+                                                                        "Unexpected character"));
+  EXPECT_THAT(TransformParser::ParseList("scale(1e308) scale(10)"),
+              testing::AllOf(ParseErrorIs("Transform out of range"), ParseErrorPos(0, 13)));
+}
+
 }  // namespace donner::svg::parser

@@ -2,6 +2,7 @@
 /// @file
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 
 namespace donner::svg::components {
 
@@ -12,6 +13,12 @@ class AnimationResourceBudget;
 /// @param budget Shared output and restoration allocation envelope.
 /// @return False if any geometry backup would exceed the envelope.
 bool ReserveAnimationGeometryBackups(Registry& registry, AnimationResourceBudget& budget);
+
+/// Get the transform that \p entity has without animation, even while an animated one is presented.
+/// @param registry Document storage.
+/// @param entity Element to query.
+/// @return The component, or null if the element has no transform component.
+const TransformComponent* BaseTransform(const Registry& registry, Entity entity);
 
 /// Restore the target's base values before a typed DOM setter modifies them.
 /// @param registry Document storage with write access held.
