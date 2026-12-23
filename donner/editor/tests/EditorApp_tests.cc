@@ -2172,17 +2172,17 @@ TEST(EditorAppTest, HitTestRectFindsAllIntersectingElements) {
   EXPECT_THAT(ElementIds(edgeHits), ::testing::ElementsAre("r1"));
 }
 
-TEST(EditorAppTest, MiterClipMarqueeIncludesTheClippedTip) {
+TEST(EditorAppTest, MiterMarqueeIncludesTheTip) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <path id="stroke" d="M20 36 L32 20 L44 36" fill="none" stroke="green"
-            stroke-width="10" stroke-linejoin="miter-clip" stroke-miterlimit="1.2"/>
+            stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="1.7"/>
     </svg>)svg"),
               testing::IsTrue());
-  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(31, 13.5, 2, 1))),
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(31, 11.5, 2, 1))),
               testing::ElementsAre("stroke"));
-  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(31, 12, 2, 1)), testing::IsEmpty());
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(31, 10, 2, 1)), testing::IsEmpty());
 }
 
 TEST(EditorAppTest, MarqueeResolvesUnitBearingStrokeWidth) {
@@ -2272,8 +2272,6 @@ TEST(EditorAppTest, HitTestRectCoversStrokeCapAndJoinVariants) {
                  stroke-width="8" stroke-linecap="round"/>
            <path id="square-cap" d="M 10 30 L 50 30" fill="none" stroke="black"
                  stroke-width="8" stroke-linecap="square"/>
-           <path id="miter-clip-join" d="M 80 10 L 100 30 L 120 10" fill="none"
-                 stroke="black" stroke-width="8" stroke-linejoin="miter-clip"/>
            <path id="round-join" d="M 80 35 L 100 55 L 120 35" fill="none"
                  stroke="black" stroke-width="8" stroke-linejoin="round"/>
            <path id="bevel-join" d="M 140 10 L 160 30 L 180 10" fill="none"
@@ -2288,8 +2286,8 @@ TEST(EditorAppTest, HitTestRectCoversStrokeCapAndJoinVariants) {
     hitIds.push_back(std::string(hit.id().str()));
   }
 
-  EXPECT_THAT(hitIds, ::testing::UnorderedElementsAre("round-cap", "square-cap", "miter-clip-join",
-                                                      "round-join", "bevel-join", "miter-join"));
+  EXPECT_THAT(hitIds, ::testing::UnorderedElementsAre("round-cap", "square-cap", "round-join",
+                                                      "bevel-join", "miter-join"));
 }
 
 TEST(EditorAppTest, HitTestRectSelectsTextRootNotXmlTextNodeChildren) {

@@ -686,19 +686,20 @@ TEST(SelectionAabbTest, SnapshotIncludesGeometryStrokeExtents) {
   EXPECT_THAT(bounds, testing::ElementsAre(BoxFromXYWHIs(15.0, 25.0, 50.0, 60.0)));
 }
 
-TEST(SelectionAabbTest, MiterClipSelectionBoundsIncludeTheClippedTip) {
+TEST(SelectionAabbTest, MiterSelectionBoundsIncludeTheTip) {
   EditorApp app;
   ASSERT_THAT(app.loadFromString(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <path id="stroke" d="M20 36 L32 20 L44 36" fill="none" stroke="green"
-            stroke-width="10" stroke-linejoin="miter-clip" stroke-miterlimit="1.2"/>
+            stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="1.7"/>
     </svg>)svg"),
               testing::IsTrue());
   const auto element = app.document().document().querySelector("#stroke");
   ASSERT_THAT(element, testing::Ne(std::nullopt));
   const std::vector<svg::SVGElement> selection = {*element};
   const auto bounds = SnapshotSelectionWorldBounds(selection);
-  EXPECT_THAT(bounds, testing::ElementsAre(BoxNear(Box2d::FromXYWH(16, 14, 32, 25), 1e-9)));
+  EXPECT_THAT(bounds,
+              testing::ElementsAre(BoxNear(Box2d::FromXYWH(16, 35.0 / 3.0, 32, 82.0 / 3.0), 1e-9)));
 }
 
 TEST(SelectionAabbTest, SnapshotBoundsNonScalingStrokeUnderAnisotropicScale) {

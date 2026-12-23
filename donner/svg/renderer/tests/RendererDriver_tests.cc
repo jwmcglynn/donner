@@ -143,10 +143,10 @@ TEST_F(RendererDriverTest, DrawResolvesStrokeAndDashesAgainstComputedLineHeight)
   driver.draw(document);
 }
 
-TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeTheClippedTip) {
+TEST_F(RendererDriverTest, MiterRangeBoundsIncludeTheTip) {
   auto document = makeDocument(R"svg(
     <path id="stroke" d="M20 36 L32 20 L44 36" fill="none" stroke="green"
-          stroke-width="10" stroke-linejoin="miter-clip" stroke-miterlimit="1.2"/>
+          stroke-width="10" stroke-linejoin="miter" stroke-miterlimit="1.7"/>
   )svg",
                                Vector2i(64, 64));
   ParseWarningSink warnings;
@@ -157,7 +157,7 @@ TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeTheClippedTip) {
   const auto bounds = driver.computeEntityRangeBounds(
       document.registry(), entity, entity, RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
   ASSERT_THAT(bounds, testing::Ne(std::nullopt));
-  EXPECT_LE(bounds->topLeft.y, 14.0);
+  EXPECT_LE(bounds->topLeft.y, 20.0 - 25.0 / 3.0);
 }
 
 // Stroke bounds follow the stroke the renderer resolved, not the specified value: a reference
@@ -243,25 +243,6 @@ TEST_F(RendererDriverTest, ForeignObjectWithFrameAddsItsRectangleToPaintedBounds
       document.registry(), group->entityHandle().entity(), foreign->entityHandle().entity(),
       RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
   EXPECT_THAT(bounds, testing::Optional(testing::Eq(Box2d(Vector2d(4, 4), Vector2d(45, 42)))));
-}
-
-TEST_F(RendererDriverTest, MiterClipRangeBoundsIncludeDiagonalReversalCorners) {
-  auto document = makeDocument(R"svg(
-    <path id="stroke" d="M10 10 L20 20 L10 10" fill="none" stroke="green"
-          stroke-width="2" stroke-linejoin="miter-clip" stroke-miterlimit="1.2"/>
-  )svg",
-                               Vector2i(64, 64));
-  ParseWarningSink warnings;
-  RendererUtils::prepareDocumentForRendering(document, false, warnings);
-  const auto element = document.querySelector("#stroke");
-  ASSERT_THAT(element, testing::Ne(std::nullopt));
-  const Entity entity = element->entityHandle().entity();
-  const auto bounds = driver.computeEntityRangeBounds(
-      document.registry(), entity, entity, RenderViewport{.size = Vector2d(64, 64)}, Transform2d());
-  ASSERT_THAT(bounds, testing::Ne(std::nullopt));
-  const double corner = 20.0 + 2.2 / std::sqrt(2.0);
-  EXPECT_GE(bounds->bottomRight.x, corner);
-  EXPECT_GE(bounds->bottomRight.y, corner);
 }
 
 TEST_F(RendererDriverTest, ScaleInvariantRangeBoundsClampsAtRangeEnd) {

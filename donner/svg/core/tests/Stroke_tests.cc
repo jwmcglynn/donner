@@ -44,7 +44,6 @@ TEST(StrokeLinecapTest, OstreamOutput) {
 /// @test Ostream output \c operator<< for all \ref StrokeLinejoin values.
 TEST(StrokeLinejoinTest, OstreamOutput) {
   EXPECT_THAT(StrokeLinejoin::Miter, ToStringIs("miter"));
-  EXPECT_THAT(StrokeLinejoin::MiterClip, ToStringIs("miter-clip"));
   EXPECT_THAT(StrokeLinejoin::Round, ToStringIs("round"));
   EXPECT_THAT(StrokeLinejoin::Bevel, ToStringIs("bevel"));
 }

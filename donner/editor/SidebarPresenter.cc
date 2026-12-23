@@ -541,17 +541,6 @@ std::optional<FillRuleIcon> RenderFillRuleButtons(
   return chosen;
 }
 
-void RenderRareJoinNote(int join, const EditorTheme& theme) {
-  if (join != 1) {
-    return;
-  }
-  ImGui::SameLine(0.0f, theme.space1);
-  ImGui::TextDisabled("Miter clip*");
-  if (ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("Authored join renders as miter; choose a visible style to change it");
-  }
-}
-
 std::string BuildTreeNodeLabel(const donner::svg::SVGElement& element) {
   const donner::RcString tagName = element.tagName().name;
   const std::string_view tagNameSv = tagName;
@@ -1974,23 +1963,20 @@ bool SidebarPresenter::renderStrokeJoinRow(const StrokeRenderContext& context) {
   const float rowStartX = context.rowStartX;
   const bool canMutate = context.canMutate;
   bool queuedMutation = false;
-  constexpr std::array<const char*, 4> kJoins = {"miter", "miter-clip", "round", "bevel"};
-  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 3);
-  StrokeRowLabel("Join", rowStartX, theme);
-  strokeJoinRects_.fill(std::nullopt);
-  ImGui::PushID("stroke_joins");
-  constexpr std::array<int, 3> kCommonJoins = {0, 2, 3};
+  constexpr std::array<const char*, 3> kJoins = {"miter", "round", "bevel"};
   constexpr std::array<StrokePreviewIcon, 3> kJoinIcons = {
       StrokePreviewIcon::MiterJoin, StrokePreviewIcon::RoundJoin, StrokePreviewIcon::BevelJoin};
-  for (std::size_t position = 0; position < kCommonJoins.size(); ++position) {
-    const int index = kCommonJoins[position];
-    if (position > 0u) {
+  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 2);
+  StrokeRowLabel("Join", rowStartX, theme);
+  ImGui::PushID("stroke_joins");
+  for (int index = 0; index < static_cast<int>(kJoins.size()); ++index) {
+    if (index > 0) {
       ImGui::SameLine(0.0f, 2.0f);
     }
     ImGui::PushID(index);
-    if (RenderIconChoice("##choice", kJoins[index], StrokeChoiceIcon(kJoinIcons[position]),
-                         join == index || (index == 0 && join == 1), theme,
-                         context.iconTextureProvider, &strokeJoinRects_[index]) &&
+    if (RenderIconChoice("##choice", kJoins[index], StrokeChoiceIcon(kJoinIcons[index]),
+                         join == index, theme, context.iconTextureProvider,
+                         &strokeJoinRects_[index]) &&
         canMutate) {
       queuedMutation =
           applyStyleProperty(*liveApp, "stroke-linejoin", kJoins[index], "Change stroke join") ||
@@ -1998,7 +1984,6 @@ bool SidebarPresenter::renderStrokeJoinRow(const StrokeRenderContext& context) {
     }
     ImGui::PopID();
   }
-  RenderRareJoinNote(join, theme);
   ImGui::PopID();
 
   return queuedMutation;
@@ -2008,11 +1993,11 @@ bool SidebarPresenter::renderStrokeMiterRow(const StrokeRenderContext& context) 
   const EditorTheme& theme = context.theme;
   const float rowStartX = context.rowStartX;
   bool queuedMutation = false;
-  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 3);
+  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 2);
   strokeMiterLimitRect_.reset();
   strokeMiterIncrementRect_.reset();
   strokeMiterDecrementRect_.reset();
-  if (join == 0 || join == 1) {
+  if (join == 0) {
     StrokeRowLabel("Limit", rowStartX, theme);
     double miterlimit = inspectorSnapshot_.strokeMiterlimit;
     ImGui::SetNextItemWidth(90.0f);

@@ -44,12 +44,11 @@ inline std::ostream& operator<<(std::ostream& os, StrokeLinecap value) {
  * https://www.w3.org/TR/SVG2/painting.html#StrokeLinejoinProperty
  */
 enum class StrokeLinejoin : uint8_t {
-  Miter,      ///< [DEFAULT] The outer edges of the strokes for the two segments are extended until
-              ///< they meet at an angle, creating a sharp point.
-  MiterClip,  ///< Same as miter except the stroke will be clipped if the miter limit is exceeded.
-  Round,      ///< The corners of the stroke are rounded off using an arc of a circle with a radius
-              ///< equal to the half of the stroke width.
-  Bevel,      ///< A triangular shape is used to fill the area between the two stroked segments.
+  Miter,  ///< [DEFAULT] The outer edges of the strokes for the two segments are extended until
+          ///< they meet at an angle, creating a sharp point.
+  Round,  ///< The corners of the stroke are rounded off using an arc of a circle with a radius
+          ///< equal to the half of the stroke width.
+  Bevel,  ///< A triangular shape is used to fill the area between the two stroked segments.
 };
 
 /**
@@ -58,7 +57,6 @@ enum class StrokeLinejoin : uint8_t {
 inline std::ostream& operator<<(std::ostream& os, StrokeLinejoin value) {
   switch (value) {
     case StrokeLinejoin::Miter: return os << "miter";
-    case StrokeLinejoin::MiterClip: return os << "miter-clip";
     case StrokeLinejoin::Round: return os << "round";
     case StrokeLinejoin::Bevel: return os << "bevel";
   }
