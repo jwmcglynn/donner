@@ -142,11 +142,16 @@ REVIEWED_RUNNER_EXPRESSIONS = {
         {"macos-latest", "ubuntu-latest"}),
 }
 
-# Local actions that upload an artifact themselves, and why each one's contents are reviewed.
+# Uploads its caller's `path`, so every step that uses it is checked like a direct upload.
+RETRYING_UPLOAD_ACTION = "./.github/actions/upload-artifact-with-retry"
+# Local actions that upload an artifact themselves: the one path each may upload, and why its
+# contents are reviewed.
 REVIEWED_UPLOAD_ACTIONS = {
     # Copies only test.log, test.xml and test.outputs, without following symlinks; pinned by
     # test_artifact_collection_omits_nested_symlinks.
-    "./.github/actions/upload-bazel-test-artifacts",
+    "./.github/actions/upload-bazel-test-artifacts": "${{ runner.temp }}/bazel-test-artifacts",
+    # _upload_paths reads the path at each caller.
+    RETRYING_UPLOAD_ACTION: "${{ inputs.path }}",
 }
 
 # Steps that save an Actions cache. Self-hosted jobs never save one: their outputs would reach
@@ -1534,7 +1539,8 @@ def _upload_paths(job):
     """The `path` entries of every step that publishes an artifact or saves a cache directly."""
     return [_step_values(step, "path") for step in _steps(job)
             if re.search(r"uses: (?:actions/upload-artifact@|actions/upload-pages-artifact@|"
-                         r"actions/cache@|actions/cache/save@)", step)]
+                         r"actions/cache@|actions/cache/save@|%s(?:\s|$))" %
+                         re.escape(RETRYING_UPLOAD_ACTION), step)]
 
 
 UPLOAD_ACTION = re.compile(r"uses: (?:actions/upload-artifact@|actions/upload-pages-artifact@)")
@@ -1654,7 +1660,7 @@ def _upload_violations(path, name, job, uploading_actions, files):
     # configure a cache credential.
     if BUILDBUDDY_ACTION in job:
         violations.extend(_credential_upload_violations(path, name, job, files))
-    for action in sorted(local & uploading_actions - REVIEWED_UPLOAD_ACTIONS):
+    for action in sorted(local & uploading_actions - set(REVIEWED_UPLOAD_ACTIONS)):
         violations.append("%s:%s uploads through unreviewed action %s" % (path, name, action))
     self_hosted = (path, name) in SELF_HOSTED_JOBS
     if self_hosted and CACHE_SAVE.search(job):
@@ -1667,11 +1673,11 @@ def _upload_violations(path, name, job, uploading_actions, files):
 
 def _reviewed_action_upload_violations(files):
     problems = []
-    for action in REVIEWED_UPLOAD_ACTIONS:
+    for action, reviewed in REVIEWED_UPLOAD_ACTIONS.items():
         path = action.removeprefix("./") + "/action.yml"
         uploads = [_step_values(step, "path", indent=8) for step in _steps(files[path], indent=4)
                    if UPLOAD_ACTION.search(step)]
-        if uploads != [["${{ runner.temp }}/bazel-test-artifacts"]]:
+        if not uploads or any(upload != [reviewed] for upload in uploads):
             problems.append("%s changes the reviewed collected-artifact upload path" % path)
     return problems
 
@@ -2632,7 +2638,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
              "name: donner-cli-linux-x86-64-"),
             (".github/workflows/bcr_preflight.yml", "upload-artifact@",
              "name: donner-cli-darwin-arm64-"),
-            (".github/workflows/editor_wasm.yml", "upload-artifact@",
+            (".github/workflows/editor_wasm.yml", RETRYING_UPLOAD_ACTION,
              "name: donner-editor-wasm-geode-"),
             (".github/workflows/build_docs.yaml", "upload-pages-artifact@", "retention-days:"),
             (".github/workflows/build_docs.yaml", "upload-artifact@",
@@ -4911,7 +4917,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
     def test_artifacts_never_carry_raw_build_events_or_credential_jobs(self):
         files = self.supply_chain_files
         self.assertEqual([], _artifact_upload_violations(files))
-        self.assertEqual(REVIEWED_UPLOAD_ACTIONS, _uploading_local_actions(files))
+        self.assertEqual(set(REVIEWED_UPLOAD_ACTIONS), _uploading_local_actions(files))
         # The self-hosted diagnostics keep their derived report, profiles and stall notes, and
         # each self-hosted job uploads only its derived coverage receipt besides them.
         main = _jobs(files[".github/workflows/main.yml"])
@@ -4974,6 +4980,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "reviewed output from another script": (wasm, files[wasm].replace(
                 "run: python3 tools/ci/editor_wasm_stage.py package",
                 "run: python3 tools/ci/other_stage.py package", 1),
+                "after writing a cache credential"),
+            "credential job temp root through the retrying action": (wasm, files[wasm].replace(
+                "path: ${{ runner.temp }}/editor-wasm-browser-evidence",
+                "path: ${{ runner.temp }}", 1),
                 "after writing a cache credential"),
             "credential glob": (main, files[main].replace(
                 summary, "${{ runner.temp }}/**", 1), "after writing a cache credential"),
@@ -5194,6 +5204,11 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 changed = files[path].replace("${{ runner.temp }}/bazel-test-artifacts", upload)
                 self.assertNotEqual(changed, files[path])
                 self.assertTrue(_artifact_upload_violations({**files, path: changed}))
+        # One attempt of the retrying action must not upload anything but its caller's path.
+        path = RETRYING_UPLOAD_ACTION.removeprefix("./") + "/action.yml"
+        changed = files[path].replace("${{ inputs.path }}", "${{ runner.temp }}", 1)
+        self.assertNotEqual(changed, files[path])
+        self.assertTrue(_artifact_upload_violations({**files, path: changed}))
 
     def test_standalone_trust_checks_execute_the_base_action(self):
         for path in (".github/workflows/editor_wasm.yml", ".github/workflows/sanitizers-pr.yml"):

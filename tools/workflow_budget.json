@@ -1,7 +1,7 @@
 {
   "tree": {
-    "lines": 5411,
-    "comment_lines": 548,
+    "lines": 5473,
+    "comment_lines": 552,
     "multiline_runs": 65,
     "longest_run": 225,
     "run_expressions": 12,
@@ -65,7 +65,7 @@
       "longest_if": 342
     },
     ".github/workflows/editor_wasm.yml": {
-      "lines": 346,
+      "lines": 327,
       "comment_lines": 30,
       "multiline_runs": 2,
       "longest_run": 5,
@@ -231,6 +231,14 @@
       "longest_run": 0,
       "run_expressions": 0,
       "longest_if": 0
+    },
+    ".github/actions/upload-artifact-with-retry/action.yml": {
+      "lines": 81,
+      "comment_lines": 4,
+      "multiline_runs": 0,
+      "longest_run": 0,
+      "run_expressions": 0,
+      "longest_if": 33
     },
     ".github/actions/upload-bazel-test-artifacts/action.yml": {
       "lines": 55,
