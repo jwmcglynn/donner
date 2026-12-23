@@ -98,6 +98,8 @@ struct AttributeCase {
   std::string attribute;   //!< The animated attribute.
   std::string base;        //!< Authored value, different from the attribute's initial value.
   std::string animated;    //!< Value set by the animation.
+  /// Value set during playback. An invalid one gives the attribute its initial value.
+  std::string edited = "bogus";
 };
 
 void PrintTo(const AttributeCase& value, std::ostream* os) {
@@ -131,9 +133,9 @@ TEST_P(RendererAnimationFilterBase, PresentsTheAnimatedValueAndKeepsTheAuthoredO
   }
 }
 
-// An invalid value set during playback gives the attribute its initial value, as it does in a
-// document that was never animated.
-TEST_P(RendererAnimationFilterBase, InvalidEditDuringPlaybackMatchesTheAuthoredMarkup) {
+// An edit made during playback shows once the animation ends, as in a document that was never
+// animated.
+TEST_P(RendererAnimationFilterBase, EditDuringPlaybackMatchesTheAuthoredMarkup) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Filters are disabled in this configuration";
   }
@@ -142,14 +144,14 @@ TEST_P(RendererAnimationFilterBase, InvalidEditDuringPlaybackMatchesTheAuthoredM
   const RendererBitmap animated =
       RenderAuthored(WithAttribute(item.primitives, item.attribute, item.animated));
   const RendererBitmap edited =
-      RenderAuthored(WithAttribute(item.primitives, item.attribute, "bogus"));
+      RenderAuthored(WithAttribute(item.primitives, item.attribute, item.edited));
   ExpectBitmapsDiffer(RenderAuthored(basePrimitives), edited,
                       item.name + "_base_differs_from_edited");
 
   SVGDocument document = FilterDocument(basePrimitives, SetFor1s(item.attribute, item.animated));
   const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
   (void)DrawAt(*renderer, document, 0.5);
-  Target(document).setAttribute(xml::XMLQualifiedNameRef(item.attribute), "bogus");
+  Target(document).setAttribute(xml::XMLQualifiedNameRef(item.attribute), item.edited);
   editor::tests::CompareBitmapToBitmap(DrawAt(*renderer, document, 0.5), animated,
                                        item.name + "_edited_while_animated",
                                        editor::tests::PixelmatchIdentityParams());
@@ -189,9 +191,9 @@ std::vector<AttributeCase> AttributeCases() {
       {"BlendMode", "<feBlend id='p' in='SourceGraphic' in2='blue' @/>", "mode", "multiply",
        "screen"},
       {"MatrixType", "<feColorMatrix id='p' in='SourceGraphic' values='90' @/>", "type",
-       "hueRotate", "luminanceToAlpha"},
+       "hueRotate", "luminanceToAlpha", "matrix"},
       {"MatrixValues", "<feColorMatrix id='p' in='SourceGraphic' type='saturate' @/>", "values",
-       ".3", ".8"},
+       ".3", ".8", ".5"},
       {"FunctionType", transfer("<feFuncA id='p' slope='.5' amplitude='.25' @/>"), "type", "linear",
        "gamma"},
       {"FunctionTable", transfer("<feFuncR id='p' type='table' @/>"), "tableValues", "0 0", "1 1"},
@@ -258,7 +260,8 @@ std::vector<AttributeCase> AttributeCases() {
       {"ShadowDx", "<feDropShadow id='p' in='SourceGraphic' stdDeviation='0' @/>", "dx", "-3", "4"},
       {"ShadowDy", "<feDropShadow id='p' in='SourceGraphic' stdDeviation='0' @/>", "dy", "-3", "4"},
       {"ShadowDeviation", "<feDropShadow id='p' in='SourceGraphic' @/>", "stdDeviation", "0", "1"},
-      {"BlurDeviation", "<feGaussianBlur id='p' in='SourceGraphic' @/>", "stdDeviation", "3", "1"},
+      {"BlurDeviation", "<feGaussianBlur id='p' in='SourceGraphic' @/>", "stdDeviation", "3", "1",
+       "2"},
       {"BlurEdgeMode", corner + "<feGaussianBlur id='p' stdDeviation='2' @/>", "edgeMode", "wrap",
        "duplicate"},
       {"OffsetDx", "<feOffset id='p' in='SourceGraphic' @/>", "dx", "3", "-2"},
