@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -103,6 +104,15 @@ MATCHER_P(DiagnosticReasonContains, needle, "") {
   const std::string reason(arg.diagnostic->reason);
   *result_listener << "diagnostic reason is \"" << reason << "\"";
   return reason.find(std::string(needle)) != std::string::npos;
+}
+
+/// Matches an \ref ApplySourceEditResult whose operation was fully applied.
+MATCHER(WasApplied, "") {
+  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
+  if (arg.diagnostic.has_value()) {
+    *result_listener << ", diagnostic " << *arg.diagnostic;
+  }
+  return arg.applied;
 }
 
 std::vector<XMLMutation::Kind> MutationKinds(const ApplySourceEditResult& result) {
@@ -6312,6 +6322,283 @@ TEST_F(XMLDocumentTests, RemoveNodesBatchesRemovalsAndDeduplicatesAncestors) {
   EXPECT_EQ(doc.source(), "<svg><c/></svg>");
   EXPECT_THAT(a.parentElement(), Eq(std::nullopt));
   EXPECT_THAT(svg.firstChild(), Optional(Eq(c)));
+}
+
+/// Replace the first \p needle in \p doc's source with \p replacement.
+ApplySourceEditResult ReplaceFirst(XMLDocument& doc, std::string_view needle,
+                                   std::string_view replacement) {
+  const std::size_t start = doc.source().find(needle);
+  EXPECT_NE(start, std::string_view::npos) << needle;
+  return doc.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
+      .replacement = replacement,
+      .sourceVersion = doc.sourceVersion(),
+  });
+}
+
+/// Insert \p text in front of the first \p needle in \p doc's source.
+ApplySourceEditResult InsertBefore(XMLDocument& doc, std::string_view needle,
+                                   std::string_view text) {
+  const std::size_t start = doc.source().find(needle);
+  EXPECT_NE(start, std::string_view::npos) << needle;
+  return doc.applySourceEdit(XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start)},
+      .replacement = text,
+      .sourceVersion = doc.sourceVersion(),
+  });
+}
+
+/// Kind, tag, value and entity of \p node, for test failure messages.
+std::string DescribeNode(const XMLNode& node) {
+  std::string description = testing::PrintToString(node.type());
+  if (node.type() == XMLNode::Type::Element) {
+    description += " <" + node.tagName().toString() + ">";
+    if (const std::optional<RcString> name = node.getAttribute("n")) {
+      description += " n=" + name->str();
+    }
+  }
+  if (const std::optional<RcString> value = node.value()) {
+    description += " \"" + value->str() + "\"";
+  }
+  return description + " (entity " +
+         std::to_string(entt::to_integral(node.entityHandle().entity())) + ")";
+}
+
+/// Matches the same document node as \p expected, not one that only looks like it.
+MATCHER_P(IsNode, expected,
+          std::string(negation ? "is not" : "is") + " the node " + DescribeNode(expected)) {
+  *result_listener << "which is " << DescribeNode(arg);
+  return arg == expected;
+}
+
+/// The `n` attributes of \p named, in order.
+std::vector<std::string> Names(const std::map<std::string, XMLNode>& named) {
+  std::vector<std::string> names;
+  for (const auto& [name, node] : named) {
+    names.push_back(name);
+  }
+  return names;
+}
+
+/// Every attached element with an `n` attribute, keyed by that attribute's value.
+std::map<std::string, XMLNode> NamedElements(const XMLDocument& doc) {
+  std::map<std::string, XMLNode> named;
+  std::vector<XMLNode> pending{doc.root()};
+  while (!pending.empty()) {
+    const XMLNode node = pending.back();
+    pending.pop_back();
+    if (node.type() == XMLNode::Type::Element) {
+      if (const std::optional<RcString> name = node.getAttribute("n")) {
+        named.emplace(name->str(), node);
+      }
+    }
+    for (std::optional<XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+      pending.push_back(*child);
+    }
+  }
+  return named;
+}
+
+// A source edit that adds, removes or replaces children keeps the node of every sibling that it
+// does not touch, with or without an id, and gives new elements new nodes.
+TEST_F(XMLDocumentTests, ApplySourceEditKeepsUntouchedNodes) {
+  struct Case {
+    std::string_view name;
+    std::string_view source;
+    std::string_view needle;
+    std::string_view replacement;
+    std::vector<std::string> kept;     //!< `n` of the elements that keep their node.
+    std::vector<std::string> created;  //!< `n` of the elements that get a new node.
+  };
+  const std::vector<Case> cases = {
+      {"delete a sibling",
+       R"(<svg><r n="a"/><r n="b"/><r n="c"/></svg>)",
+       R"(<r n="b"/>)",
+       "",
+       {"a", "c"},
+       {}},
+      {"same tag and length",
+       R"(<svg><r n="a"/><r n="b"/></svg>)",
+       R"(<r n="a"/>)",
+       R"(<r n="x"/>)",
+       {"b"},
+       {"x"}},
+      {"swap",
+       R"(<svg><r n="a"/><r n="b"/><r n="c"/></svg>)",
+       R"(<r n="a"/><r n="b"/>)",
+       R"(<r n="b"/><r n="a"/>)",
+       {"c"},
+       {"a", "b"}},
+      {"indented children",
+       "<svg>\n  <r n=\"a\"/>\n  <r n=\"b\"/>\n  <r n=\"c\"/>\n</svg>",
+       "<r n=\"b\"/>",
+       "<r n=\"x\"/>\n  <r n=\"y\"/>",
+       {"a", "c"},
+       {"x", "y"}},
+      {"nested children",
+       R"(<svg><r/><g n="g"><h n="h"><r n="a"/></h></g></svg>)",
+       "<r/>",
+       R"(<r n="new"/><r/>)",
+       {"g", "h", "a"},
+       {"new"}},
+      {"inside a nested parent",
+       R"(<svg><g n="g"><r n="a"/><x/><r n="b"/></g></svg>)",
+       "<x/>",
+       "",
+       {"g", "a", "b"},
+       {}},
+      {"touched parent with an id",
+       R"(<svg><g id="g" n="g"><x/><r n="a"/></g><r n="b"/></svg>)",
+       R"(n="g"><x/>)",
+       R"(n="g">)",
+       {"g", "a", "b"},
+       {}},
+      {"touched parent without an id",
+       R"(<svg><g k="1" n="g"><x/><r n="a"/></g><r n="b"/></svg>)",
+       R"(k="1" n="g"><x/>)",
+       R"(k="2" n="g">)",
+       {"b"},
+       {"g", "a"}},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.name);
+    XMLDocument doc = ParseDocument(testCase.source);
+    const std::map<std::string, XMLNode> before = NamedElements(doc);
+
+    const ApplySourceEditResult result = ReplaceFirst(doc, testCase.needle, testCase.replacement);
+
+    ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
+    const std::map<std::string, XMLNode> after = NamedElements(doc);
+    std::vector<std::string> expectedNames = testCase.kept;
+    expectedNames.insert(expectedNames.end(), testCase.created.begin(), testCase.created.end());
+    ASSERT_THAT(Names(after), testing::UnorderedElementsAreArray(expectedNames));
+    for (const std::string& name : testCase.kept) {
+      SCOPED_TRACE(name);
+      EXPECT_THAT(after.at(name), IsNode(before.at(name)));
+      const std::optional<SourceRange> location = after.at(name).getNodeLocation();
+      ASSERT_THAT(location, testing::Ne(std::nullopt));
+      EXPECT_THAT(doc.source().substr(*location->start.offset),
+                  testing::StartsWith("<" + after.at(name).tagName().toString()));
+    }
+    for (const std::string& name : testCase.created) {
+      SCOPED_TRACE(name);
+      for (const auto& [oldName, oldNode] : before) {
+        EXPECT_THAT(after.at(name), testing::Not(IsNode(oldNode)));
+      }
+    }
+  }
+}
+
+// A pure insertion between children keeps all of them, including text and comments. An insertion at
+// the start of a text node is not covered: it is an edit of that text.
+TEST_F(XMLDocumentTests, ApplySourceEditInsertionKeepsEveryExistingChild) {
+  constexpr std::string_view kSource = R"(<svg><r n="a"/>text<!--c--><r n="b"/></svg>)";
+  XMLParser::Options options;
+  options.parseComments = true;
+  for (const std::string_view before : {R"(<r n="a"/>)", "<!--c-->", R"(<r n="b"/>)", "</svg>"}) {
+    SCOPED_TRACE(before);
+    XMLDocument doc = ParseDocument(kSource, options);
+    const XMLNode svg = doc.root().firstChild().value();
+    std::vector<XMLNode> oldChildren;
+    std::vector<XMLNode::Type> oldTypes;
+    std::vector<testing::Matcher<const XMLNode&>> areOldChildren;
+    for (std::optional<XMLNode> child = svg.firstChild(); child; child = child->nextSibling()) {
+      oldChildren.push_back(*child);
+      oldTypes.push_back(child->type());
+      areOldChildren.push_back(IsNode(*child));
+    }
+    ASSERT_THAT(oldTypes, testing::ElementsAre(XMLNode::Type::Element, XMLNode::Type::Data,
+                                               XMLNode::Type::Comment, XMLNode::Type::Element));
+
+    const ApplySourceEditResult result = InsertBefore(doc, before, R"(<r n="new"/>)");
+
+    ASSERT_THAT(result.diagnostic, Eq(std::nullopt));
+    EXPECT_THAT(MutationKinds(result), testing::ElementsAre(XMLMutation::Kind::SubtreeReplaced,
+                                                            XMLMutation::Kind::NodeInserted));
+    std::vector<XMLNode> remaining;
+    for (std::optional<XMLNode> child = svg.firstChild(); child; child = child->nextSibling()) {
+      if (child->type() != XMLNode::Type::Element || child->getAttribute("n") != RcString("new")) {
+        remaining.push_back(*child);
+      }
+    }
+    EXPECT_THAT(remaining, testing::ElementsAreArray(areOldChildren));
+    EXPECT_THAT(oldChildren[1].value(), Optional(Eq("text")));
+    EXPECT_THAT(oldChildren[2].value(), Optional(Eq("c")));
+  }
+}
+
+// An element that repeats an existing id does not take over the existing element's node, even when
+// it comes first.
+TEST_F(XMLDocumentTests, ApplySourceEditDuplicateIdInsertedFirstKeepsOriginalNode) {
+  XMLDocument doc = ParseDocument(R"(<svg><r id="d" n="old"/></svg>)");
+  const XMLNode original = NamedElements(doc).at("old");
+
+  const ApplySourceEditResult inserted = InsertBefore(doc, "<r", R"(<r id="d" n="new"/>)");
+
+  ASSERT_THAT(inserted.diagnostic, Eq(std::nullopt));
+  const std::map<std::string, XMLNode> after = NamedElements(doc);
+  ASSERT_THAT(Names(after), testing::ElementsAre("new", "old"));
+  EXPECT_THAT(after.at("old"), IsNode(original));
+  EXPECT_THAT(after.at("new"), testing::Not(IsNode(original)));
+  EXPECT_THAT(original.previousSibling(), Optional(IsNode(after.at("new"))));
+}
+
+// An element typed one byte at a time leaves the source malformed until its last byte. Siblings
+// still keep their nodes once it parses.
+TEST_F(XMLDocumentTests, ApplySourceEditTypedElementKeepsSiblings) {
+  XMLDocument doc = ParseDocument(R"(<svg><r n="a"/><r n="b"/></svg>)");
+  const std::map<std::string, XMLNode> before = NamedElements(doc);
+  std::optional<ParseDiagnostic> diagnostic;
+  for (const char ch : std::string_view(R"(<r n="new"/>)")) {
+    diagnostic = InsertBefore(doc, R"(<r n="a"/>)", std::string_view(&ch, 1)).diagnostic;
+  }
+
+  EXPECT_THAT(diagnostic, Eq(std::nullopt));
+  const std::map<std::string, XMLNode> after = NamedElements(doc);
+  ASSERT_THAT(Names(after), testing::ElementsAre("a", "b", "new"));
+  EXPECT_THAT(after.at("a"), IsNode(before.at("a")));
+  EXPECT_THAT(after.at("b"), IsNode(before.at("b")));
+}
+
+// A sibling deleted while the parent does not parse leaves its node behind with an empty range.
+// That node does not get in the way of the next sibling.
+TEST_F(XMLDocumentTests, ApplySourceEditKeepsSiblingOfElementDeletedInMalformedParent) {
+  XMLDocument doc = ParseDocument(R"(<svg><r n="a"/><r n="b"/></svg>)");
+  const XMLNode kept = NamedElements(doc).at("b");
+  ASSERT_THAT(InsertBefore(doc, "</svg>", "<%").diagnostic, testing::Ne(std::nullopt));
+  ASSERT_THAT(ReplaceFirst(doc, R"(<r n="a"/>)", "").diagnostic, testing::Ne(std::nullopt));
+
+  ASSERT_THAT(ReplaceFirst(doc, "<%", "").diagnostic, Eq(std::nullopt));
+
+  const std::map<std::string, XMLNode> after = NamedElements(doc);
+  ASSERT_THAT(Names(after), testing::ElementsAre("b"));
+  EXPECT_THAT(after.at("b"), IsNode(kept));
+}
+
+// Kept children need no new nodes or attributes, so the limits count only what the edit adds.
+TEST_F(XMLDocumentTests, ApplySourceEditLimitsCountOnlyAddedNodes) {
+  constexpr std::string_view kSource = R"(<svg><r n="a"/><r n="b"/></svg>)";
+  for (const bool limitNodes : {true, false}) {
+    SCOPED_TRACE(limitNodes ? "nodes" : "attributes");
+    XMLParser::Options options;
+    if (limitNodes) {
+      options.maxElements = 4;
+    } else {
+      options.maxTotalAttributes = 3;
+    }
+    XMLDocument doc = ParseDocument(kSource, options);
+
+    const ApplySourceEditResult accepted = InsertBefore(doc, "</svg>", R"(<r n="c"/>)");
+    EXPECT_THAT(accepted, WasApplied());
+    EXPECT_THAT(accepted.diagnostic, Eq(std::nullopt));
+    const std::string source(doc.source());
+
+    const ApplySourceEditResult refused = InsertBefore(doc, "</svg>", R"(<r n="d"/>)");
+    EXPECT_THAT(refused, testing::Not(WasApplied()));
+    EXPECT_THAT(refused,
+                DiagnosticReasonContains(limitNodes ? "tree-node limit" : "total-attribute limit"));
+    EXPECT_EQ(doc.source(), source);
+  }
 }
 
 }  // namespace donner::xml
