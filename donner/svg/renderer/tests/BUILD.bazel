@@ -940,6 +940,31 @@ donner_cc_test(
     ],
 )
 
+# Options for a renderer whose GPU waits are bounded by the test timeout. Its Geode dependencies are
+# conditional, so suites that also build without Geode keep running there.
+donner_cc_library(
+    name = "test_renderer_options",
+    testonly = 1,
+    srcs = ["TestRendererOptions.cc"],
+    hdrs = ["TestRendererOptions.h"],
+    local_defines = select({
+        "//donner/svg/renderer:renderer_backend_geode": ["DONNER_TEST_RENDERER_OPTIONS_GEODE"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//donner/svg/renderer",
+    ] + select({
+        "//donner/svg/renderer:renderer_backend_geode": [
+            "//donner/svg/renderer:headless_device_pool",
+            "//donner/svg/renderer/geode:geode_device",
+            "//donner/svg/renderer/geode:shared_geode_test_device",
+        ],
+        "//conditions:default": [],
+    }),
+    # Sees the Geode define and device headers only in the Geode variant.
+    variant_neutral = False,
+)
+
 donner_cc_test(
     name = "renderer_public_api_tests",
     srcs = [
@@ -966,6 +991,7 @@ donner_cc_test(
     deps = [
         ":mock_renderer_interface",
         ":renderer_test_backend",
+        ":test_renderer_options",
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/base/encoding:base64",

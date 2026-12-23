@@ -54,6 +54,7 @@
 #include "donner/svg/renderer/tests/MockRendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
+#include "donner/svg/renderer/tests/TestRendererOptions.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
@@ -64,6 +65,7 @@ namespace donner::svg {
 namespace {
 
 using test::PixelAt;
+using test::TestRendererOptions;
 
 using ::testing::_;
 using ::testing::AllOf;
@@ -176,7 +178,7 @@ RendererBitmap NormalizeSnapshot(RendererBitmap snapshot) {
 }
 
 RendererBitmap RenderCascadePriorityFixture(SVGDocument& document) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -518,7 +520,7 @@ void CheckRectCssX(std::string_view value, Lengthd expectedLength, int expectedX
   const SVGRectElement rect = element->cast<SVGRectElement>();
   EXPECT_THAT(rect.x(), testing::Eq(Lengthd(4, Lengthd::Unit::None)));
   EXPECT_THAT(rect.computedX(), testing::Eq(expectedLength));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const std::string label =
       std::string(stylesheet ? "rect-css-x-stylesheet-" : "rect-css-x-inline-") +
@@ -554,7 +556,7 @@ TEST(RendererPublicApiTest, RectCssXUnitlessPresentationAttributeRemainsValid) {
   ASSERT_THAT(element, testing::Ne(std::nullopt));
   EXPECT_THAT(element->cast<SVGRectElement>().computedX(),
               testing::Eq(Lengthd(8, Lengthd::Unit::None)));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), AnalyticCssGeometryRectangle(8, 4, 4, 4),
@@ -573,7 +575,7 @@ TEST(RendererPublicApiTest, RectCssXUnitlessStrokeWidthRemainsValid) {
     SVGDocument document = ParseDocument(
         "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>" + style +
         "<rect x='4' y='4' width='8' height='8' fill='none' stroke='red'" + attribute + "/></svg>");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     editor::tests::CompareBitmapToBitmap(
         NormalizeSnapshot(renderer.takeSnapshot()), expected,
@@ -662,7 +664,7 @@ ExternalUseRenderResult RenderExternalUse(std::string_view hostSource,
     return {};
   }
   SVGDocument document = std::move(parsed.result());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink renderWarnings;
   renderer.draw(document, renderWarnings);
   return {NormalizeSnapshot(renderer.takeSnapshot()), observedLoader->requests(),
@@ -718,7 +720,7 @@ TEST(RendererPublicApiTest, SecureDataImagesRenderThroughNestedSvgDocuments) {
                                                 std::move(settings));
       ASSERT_FALSE(parsed.hasError());
       SVGDocument document = std::move(parsed.result());
-      Renderer renderer;
+      Renderer renderer(TestRendererOptions());
       renderer.draw(document);
       editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), expected,
                                            label, editor::tests::PixelmatchIdentityParams());
@@ -745,9 +747,9 @@ TEST(RendererPublicApiTest, PngIntrinsicDimensionsPlaceWidthHeightAndAutoImages)
       <rect x="34" y="0" width="6" height="6" fill="red"/>
     </svg>)svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                        NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -766,7 +768,7 @@ TEST(RendererPublicApiTest, SecureDataSvgDoesNotExecuteExperimentalAnimation) {
   ParseWarningSink controlWarnings;
   auto control = parser::SVGParser::ParseSVG(kChild, controlWarnings, options);
   ASSERT_FALSE(control.hasError());
-  Renderer controlRenderer;
+  Renderer controlRenderer(TestRendererOptions());
   controlRenderer.draw(control.result());
   RendererBitmap blue = AnalyticRedImage();
   for (size_t offset = 0; offset < blue.pixels.size(); offset += 4) {
@@ -788,7 +790,7 @@ TEST(RendererPublicApiTest, SecureDataSvgDoesNotExecuteExperimentalAnimation) {
     auto parsed = parser::SVGParser::ParseSVG(SvgImageDocument(SvgDataUrl(kChild)), warnings,
                                               options, std::move(settings));
     ASSERT_FALSE(parsed.hasError());
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(parsed.result());
     const auto image = parsed.result().querySelector("image");
     ASSERT_TRUE(image);
@@ -817,7 +819,7 @@ TEST(RendererPublicApiTest, SecureDataSvgPreservesSameDocumentPaintReferences) {
                                             std::move(settings));
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                        AnalyticRedImage(), "secure-data-same-document-paint",
@@ -850,7 +852,7 @@ TEST(RendererPublicApiTest, SecureDataSvgCannotBypassSharedParsedPayloadBudget) 
   SVGDocument document = std::move(parsed.result());
   RendererUtils::prepareDocumentForRendering(document, false, warnings);
   EXPECT_TRUE(warnings.hasWarnings());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   RendererBitmap expected = AnalyticRedImage();
   std::fill(expected.pixels.begin(), expected.pixels.end(), 0);
@@ -912,7 +914,7 @@ TEST(RendererPublicApiTest, SecureDataSvgSharesDecodedBudgetAndCachedImageOwners
                                               std::move(settings));
     ASSERT_FALSE(parsed.hasError());
     SVGDocument document = std::move(parsed.result());
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
     EXPECT_EQ(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::DecodedImage),
@@ -953,7 +955,7 @@ TEST(RendererPublicApiTest, ExternalUseInheritsHostFillWithoutExternalAncestors)
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
         <rect width="8" height="8" fill="#0000ff"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -982,7 +984,7 @@ TEST(RendererPublicApiTest, ExternalUseNamedGifRendersOnlySvgContent) {
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
         <rect width="8" height="8" fill="red"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   editor::tests::CompareBitmapToBitmap(
       actual.bitmap, NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -1008,7 +1010,7 @@ TEST(RendererPublicApiTest, ExternalUseCachedFragmentsInheritIndependently) {
         <rect width="8" height="8" fill="#ff0000"/>
         <rect x="8" width="8" height="8" fill="#0000ff"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -1077,7 +1079,7 @@ ExternalUseFixture MakeExternalUseFixture(
 }
 
 RendererBitmap RenderPublicDocument(SVGDocument& document) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -1390,7 +1392,7 @@ TEST(RendererPublicApiTest, ExternalUseRepeatedFramesRestoreCachedChildAndSource
         <use href="external.svg#tile" x="8" fill="blue"/>
       </svg>)svg",
       resource);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   std::size_t retained = 0;
   for (int frame = 0; frame < 3; ++frame) {
     renderer.draw(fixture.document);
@@ -1421,7 +1423,7 @@ TEST(RendererPublicApiTest, ExternalUseSnapshotReplayOwnsGradientAfterSourceDest
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
         <rect id="tile" width="8" height="8"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   RenderSnapshot snapshot = driver.captureRenderSnapshot(fixture.document);
   driver.draw(snapshot);
@@ -1684,7 +1686,7 @@ TEST(RendererPublicApiTest, ExternalUseInstanceLeavesReferencedDocumentClean) {
   EXPECT_THAT(PixelAt(expected, 13, 1), test::RgbaEq(255, 0, 0, 255));
   EXPECT_THAT(PixelAt(expected, 25, 9), test::RgbaEq(255, 0, 0, 255));
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   for (int frame = 0; frame < 2; ++frame) {
     renderer.draw(fixture.document);
     editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), expected,
@@ -1783,7 +1785,7 @@ TEST(RendererPublicApiTest, ExternalUseInstanceKeepsReferencedLayoutReadable) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'>"
       "<use href='external.svg#g' x='8'/><use href='external.svg#u'/></svg>",
       resource);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(fixture.document);
 
   ASSERT_THAT(*fixture.child, testing::NotNull());
@@ -1873,7 +1875,7 @@ TEST_P(UseHrefMutationTest, SetAttributeRetargetsAndRemoveAttributeClears) {
   auto host = fixture.document.querySelector("#host");
   ASSERT_THAT(host, testing::Optional(testing::_));
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(fixture.document);
   EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
               test::Rgba(255, 0, 0, 255));
@@ -1902,7 +1904,7 @@ TEST(RendererPublicApiTest, UseHrefPrecedenceRenders) {
     SCOPED_TRACE(attributes);
     SVGDocument document =
         ParseDocument(open + "<use id='host' " + std::string(attributes) + "/></svg>");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
                 test::Rgba(255, 0, 0, 255));
@@ -2023,7 +2025,7 @@ TEST(RendererPublicApiTest, ExternalUseCurrentFrameRangesShareWorkAdmission) {
   }
   hosts += "</svg>";
   auto fixture = MakeFilteredExternalUseFixture(hosts);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   auto work = ExternalUseWorkBudget(32);
   RendererDriver driver(renderer, false, nullptr, work);
   auto access = fixture.document.writeAccess();
@@ -2095,7 +2097,7 @@ TEST(RendererPublicApiTest, ExternalUseCurrentFrameMasksShareWorkAdmission) {
   // Independent first-admission control: the fixture actually renders blue through the mask.
   auto controlAccess = controlFixture.document.writeAccess();
   RendererUtils::prepareDocumentForRendering(controlFixture.document, false, warnings);
-  Renderer control;
+  Renderer control(TestRendererOptions());
   RendererDriver controlDriver(control, false, nullptr, ExternalUseWorkBudget(32));
   control.beginFrame(viewport);
   ASSERT_TRUE(drawMask(controlDriver, controlFixture, controlContent));
@@ -2103,7 +2105,7 @@ TEST(RendererPublicApiTest, ExternalUseCurrentFrameMasksShareWorkAdmission) {
   const auto controlBitmap = NormalizeSnapshot(control.takeSnapshot());
   EXPECT_THAT(PixelAt(controlBitmap, 1, 1), test::Rgba(0, 0, 255, 255));
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   auto work = ExternalUseWorkBudget(32);
   RendererDriver driver(renderer, false, nullptr, work);
   std::string rangeSource =
@@ -2174,7 +2176,7 @@ TEST(RendererPublicApiTest, SharedMaskReplaysForSecondUseInCurrentFrame) {
 
   RenderViewport viewport;
   viewport.size = Vector2d(16, 4);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   renderer.beginFrame(viewport);
   for (const auto& [drawOrder, entity] : maskedInstances) {
@@ -2187,7 +2189,7 @@ TEST(RendererPublicApiTest, SharedMaskReplaysForSecondUseInCurrentFrame) {
   }
   renderer.endFrame();
 
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                        NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -2206,7 +2208,7 @@ TEST(RendererPublicApiTest, ExternalUseFeImageSharesOwnerWorkAdmission) {
           <feImage href="external.svg"/>
         </filter></defs><rect width="8" height="8" filter="url(#f)"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   auto work = ExternalUseWorkBudget(0);
   RendererDriver driver(renderer, false, nullptr, work);
   driver.draw(fixture.document);
@@ -2235,7 +2237,7 @@ TEST(RendererPublicApiTest, ExternalUseSeparateDriversShareCurrentFrameWork) {
   const auto host = fixture.document.querySelector("#host");
   ASSERT_TRUE(host.has_value());
   const Entity entity = host->entityHandle().entity();
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   auto work = ExternalUseWorkBudget(32);
   RenderViewport viewport;
   viewport.size = Vector2d(2, 2);
@@ -2260,7 +2262,7 @@ TEST(RendererPublicApiTest, ExternalUseSnapshotRecorderSharesOwnerWorkAdmission)
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
         <rect id="tile" width="8" height="8"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   auto work = ExternalUseWorkBudget(0);
   RendererDriver driver(renderer, false, nullptr, work);
   const RenderSnapshot snapshot = driver.captureRenderSnapshot(fixture.document);
@@ -2567,7 +2569,7 @@ constexpr std::string_view kUnresolvedUseWarning =
 
 TEST(RendererPublicApiTest, DrawWithoutWarningSinkKeepsExternalUseWarningsOffStderr) {
   SVGDocument document = ParseExternalUseHostWithChildWarning();
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   testing::internal::CaptureStderr();
   renderer.draw(document);
   EXPECT_THAT(testing::internal::GetCapturedStderr(),
@@ -2576,7 +2578,7 @@ TEST(RendererPublicApiTest, DrawWithoutWarningSinkKeepsExternalUseWarningsOffStd
 
 TEST(RendererPublicApiTest, DrawReportsExternalUseSubDocumentWarningsToSink) {
   SVGDocument document = ParseExternalUseHostWithChildWarning();
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink warnings;
   testing::internal::CaptureStderr();
   renderer.draw(document, warnings);
@@ -2610,7 +2612,7 @@ TEST(RendererPublicApiTest, DrawReportsExternalUseSubDocumentPreparationWarnings
   // is delivered once.
   SVGDocument document = ParseExternalUseHostWithChildPreparationWarning();
   // Verbose, so the stderr check shows the sink takes precedence over printing.
-  Renderer renderer(RendererOptions{.verbose = true});
+  Renderer renderer(TestRendererOptions({.verbose = true}));
   ParseWarningSink firstDraw;
   testing::internal::CaptureStderr();
   renderer.draw(document, firstDraw);
@@ -2624,7 +2626,7 @@ TEST(RendererPublicApiTest, DrawReportsExternalUseSubDocumentPreparationWarnings
 
 TEST(RendererPublicApiTest, DisabledSinkLeavesSubDocumentPreparationWarningsForALaterSink) {
   SVGDocument document = ParseExternalUseHostWithChildPreparationWarning();
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   renderer.draw(document, disabled);
   ParseWarningSink collecting;
@@ -2648,7 +2650,7 @@ TEST(RendererPublicApiTest, TruncatedSubDocumentPreparationWarningsMarkTheHostSi
                                             parser::SVGParser::Options(), std::move(settings));
   ASSERT_FALSE(parsed.hasError());
   SVGDocument document = std::move(parsed.result());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink warnings;
   renderer.draw(document, warnings);
   EXPECT_THAT(warnings.warnings(), testing::SizeIs(ParseWarningSink::kMaximumWarnings));
@@ -2657,7 +2659,7 @@ TEST(RendererPublicApiTest, TruncatedSubDocumentPreparationWarningsMarkTheHostSi
 
 TEST(RendererPublicApiTest, DrawReportsSameDocumentWarningsToSink) {
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink warnings;
   renderer.draw(document, warnings);
   EXPECT_THAT(WarningReasons(warnings), ElementsAre(kUnresolvedUseWarning));
@@ -2665,7 +2667,7 @@ TEST(RendererPublicApiTest, DrawReportsSameDocumentWarningsToSink) {
 
 TEST(RendererPublicApiTest, RedrawOfUnchangedDocumentReportsNoRepeatedWarnings) {
   SVGDocument document = ParseExternalUseHostWithChildWarning();
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   ParseWarningSink firstDraw;
   renderer.draw(document, firstDraw);
   ParseWarningSink secondDraw;
@@ -2676,7 +2678,7 @@ TEST(RendererPublicApiTest, RedrawOfUnchangedDocumentReportsNoRepeatedWarnings) 
 
 TEST(RendererPublicApiTest, VerboseDrawWithoutWarningSinkPrintsWarnings) {
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-  Renderer renderer(RendererOptions{.verbose = true});
+  Renderer renderer(TestRendererOptions({.verbose = true}));
   testing::internal::CaptureStderr();
   renderer.draw(document);
   EXPECT_THAT(testing::internal::GetCapturedStderr(), testing::HasSubstr(kUnresolvedUseWarning));
@@ -2686,7 +2688,7 @@ TEST(RendererPublicApiTest, VerboseDrawWithWarningSinkDoesNotPrintWarnings) {
   for (const bool disabled : {false, true}) {
     SCOPED_TRACE(disabled ? "disabled sink" : "collecting sink");
     SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-    Renderer renderer(RendererOptions{.verbose = true});
+    Renderer renderer(TestRendererOptions({.verbose = true}));
     ParseWarningSink warnings = disabled ? ParseWarningSink::Disabled() : ParseWarningSink();
     testing::internal::CaptureStderr();
     renderer.draw(document, warnings);
@@ -2742,7 +2744,7 @@ TEST(RendererPublicApiTest, DriverReportsWarningsToSinkFromEveryEntryPoint) {
     SCOPED_TRACE(entryPoint.name);
     SVGDocument document = ParseDocument(kUnresolvedUseSvg);
     document.setThreadingMode(entryPoint.threadingMode);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     ParseWarningSink warnings;
     RendererDriver driver(renderer, /*verbose=*/true, nullptr, nullptr, &warnings);
     testing::internal::CaptureStderr();
@@ -2756,7 +2758,7 @@ TEST(RendererPublicApiTest, DriverReportsWarningsToSinkFromEveryEntryPoint) {
 TEST(RendererPublicApiTest, ConcurrentDomDrawWithoutWarningSinkKeepsStderrClean) {
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   testing::internal::CaptureStderr();
   driver.draw(document);
@@ -2766,7 +2768,7 @@ TEST(RendererPublicApiTest, ConcurrentDomDrawWithoutWarningSinkKeepsStderrClean)
 
 TEST(RendererPublicApiTest, DriverSnapshotCaptureWithoutWarningSinkKeepsStderrClean) {
   SVGDocument document = ParseDocument(kUnresolvedUseSvg);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   testing::internal::CaptureStderr();
   const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
@@ -2834,7 +2836,7 @@ PostPathSceneResult RenderPostPathScene(std::string_view markup, std::size_t tai
   if (!element) {
     return {};
   }
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const SVGTextElement label = element->cast<SVGTextElement>();
   PostPathSceneResult result;
@@ -3848,7 +3850,7 @@ TEST(RendererPublicApiTest, ManyOccurrencesOfOneHostKeepTheLendingFastPath) {
   source += "</svg>";
   SharedDocuments shared({{"external.svg", std::string(kHostFaceResource)}});
   SVGDocument document = shared.parse(source);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   driver.draw(document);
   EXPECT_EQ(driver.textPreparationStatsForTesting().hostFontOverlayBuilds, 1u);
@@ -3880,7 +3882,7 @@ TEST(RendererPublicApiTest, BoundsQueryAfterAFrameBuildsTheHostsCurrentFonts) {
       R"svg(</style><filter id="f"><feOffset/></filter>
         <g id="effect" filter="url(#f)"><use href="external.svg#label" fill="green"
           font-size="24" font-family="HostFace"/></g></svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer);
   driver.draw(document);
   const std::size_t builds = driver.textPreparationStatsForTesting().hostFontOverlayBuilds;
@@ -3914,7 +3916,7 @@ TEST(RendererPublicApiTest, RefusedExternalOccurrenceLendsNoFonts) {
   SVGDocument document = shared.parse(HostFaceUseHost(HostFaceStyle()));
   components::StyleResourceBudget::Limits limits;
   limits.ruleElementMatches = 32;
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererDriver driver(renderer, false, nullptr,
                         std::make_shared<components::StyleResourceBudget>(limits));
   driver.draw(document);
@@ -4333,7 +4335,7 @@ TEST(RendererPublicApiTest, ExternalUseRelativeTextLayoutRestoresAcrossHostsAndF
       </svg>)svg");
   const auto expected = RenderPublicDocument(inlineDocument);
   EXPECT_THAT(expected.pixels, testing::Contains(Gt(0)));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   for (int frame = 0; frame < 3; ++frame) {
     renderer.draw(fixture.document);
     const auto actual = NormalizeSnapshot(renderer.takeSnapshot());
@@ -4498,7 +4500,7 @@ TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFra
   std::optional<SVGElement> target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RendererFilterPreparationBudget* budget = renderer.filterPreparationBudget();
   ASSERT_NE(budget, nullptr);
   RendererFilterPreparationBudget::Limits limits;
@@ -4534,7 +4536,7 @@ TEST(RendererPublicApiTest, RenderElementPaintsTheCanvasBackgroundOnlyForTheRoot
       ADD_FAILURE() << "no element matches " << selector;
       return {};
     }
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     return NormalizeSnapshot(renderer.renderElement(*element, Vector2i(36, 36)).bitmap());
   };
 
@@ -4566,7 +4568,7 @@ TEST(RendererPublicApiTest, RenderElementRejectsNonFiniteSubtreeBounds) {
   std::optional<SVGElement> target = document.querySelector("#target");
   ASSERT_TRUE(target.has_value());
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   EXPECT_TRUE(renderer.renderElement(*target, Vector2i(24, 24)).empty());
 }
 
@@ -4653,7 +4655,7 @@ TEST(RendererPublicApiTest, DegenerateStrokeBoundsRenderWithoutCrashing) {
     SCOPED_TRACE(source);
     SVGDocument document = ParseDocument(source);
 
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     EXPECT_THAT(renderer.takeSnapshot().dimensions, testing::Eq(Vector2i(32, 32)));
 
@@ -4992,9 +4994,9 @@ TEST(RendererPublicApiTest, EmbeddedSvgUsesDocumentFontContext) {
       SvgDataUrl(kChild) + "'/></svg>");
   SVGDocument expected = ParseDocument(kChild);
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(embedded);
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap embeddedBitmap = NormalizeSnapshot(renderer.takeSnapshot());
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
@@ -5101,7 +5103,7 @@ TEST(RendererPublicApiTest, TextPathMeasurementWorkResetsAcrossTopLevelFrames) {
   auto& context = document.registry().ctx().get<components::DocumentResourceFamilyContext>();
   context.budget = family;
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap first = renderer.takeSnapshot();
   renderer.draw(document);
@@ -5185,7 +5187,7 @@ TEST(RendererPublicApiTest, GroupBoundsQuerySharesTextPathWorkAcrossRoots) {
   EXPECT_THAT(glyphCounts, testing::UnorderedElementsAre(0u, 1u));
 
   const auto refused = firstGeometry.glyphs.empty() ? first : second;
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_FALSE(refused->unsafeEntityHandle()
                    .get<components::ComputedTextGeometryComponent>()
@@ -5210,7 +5212,7 @@ std::string ManyDistinctGlyphsDocument() {
 TEST(RendererPublicApiTest, TextPastOneThousandTwentyFourDistinctGlyphsStillDraws) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseDocument(ManyDistinctGlyphsDocument());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
 
   const RendererResourceStats stats = renderer.resourceStats();
@@ -5246,7 +5248,7 @@ std::string TenPagesOfTextDocument() {
 TEST(RendererPublicApiTest, TenPagesOfTextFitTheTextBudget) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseDocument(TenPagesOfTextDocument());
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
 
   const RendererResourceStats stats = renderer.resourceStats();
@@ -5274,7 +5276,7 @@ TEST(RendererPublicApiTest, GlyphCapIsConfigurableAndSharedWithOffscreenInstance
            <text x="32" y="20" font-size="20">A</text>
            <text x="62" y="20" font-size="20">A</text>
          </svg>)");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   EXPECT_EQ(renderer.maximumGlyphs(), RendererTextMaterializationBudget::kDefaultMaximumGlyphs);
 
   std::unique_ptr<RendererInterface> offscreen = renderer.createOffscreenInstance();
@@ -5366,7 +5368,7 @@ TEST(RendererPublicApiTest, GlyphCapIsZeroWithoutText) {
   if (IsTextBuiltIn()) {
     GTEST_SKIP() << "Text is built into this configuration (" << BuiltTextTier() << ")";
   }
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.setMaximumGlyphs(5);
   EXPECT_EQ(renderer.maximumGlyphs(), 0u) << "A build without text must report no glyph cap.";
 }
@@ -5995,7 +5997,7 @@ TEST(RendererPublicApiTest, DrawProducesSnapshotAndPng) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
 
   const RendererBitmap snapshot = renderer.takeSnapshot();
@@ -6033,15 +6035,15 @@ TEST(RendererPublicApiTest, ForeignNamespaceWrapperRendersNothing) {
       </svg>
     )svg");
 
-  Renderer foreignRenderer;
+  Renderer foreignRenderer(TestRendererOptions());
   foreignRenderer.draw(foreignDocument);
   const RendererBitmap foreignSnapshot = NormalizeSnapshot(foreignRenderer.takeSnapshot());
 
-  Renderer removedRenderer;
+  Renderer removedRenderer(TestRendererOptions());
   removedRenderer.draw(removedDocument);
   const RendererBitmap removedSnapshot = NormalizeSnapshot(removedRenderer.takeSnapshot());
 
-  Renderer groupRenderer;
+  Renderer groupRenderer(TestRendererOptions());
   groupRenderer.draw(groupDocument);
   const RendererBitmap groupSnapshot = NormalizeSnapshot(groupRenderer.takeSnapshot());
 
@@ -6083,10 +6085,10 @@ TEST(RendererPublicApiTest, RasterFeImageUprightMatchesLiteralPlacement) {
         <rect x="2" y="2" width="4" height="2" fill="#00ff00"/>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actualBitmap = NormalizeSnapshot(renderer.takeSnapshot());
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(actualBitmap.empty(), testing::IsFalse());
@@ -6111,10 +6113,10 @@ TEST(RendererPublicApiTest, RasterFeImageTranslatedMatchesLiteralPlacement) {
         <rect x="6" y="3" width="4" height="2" fill="#00ff00"/>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actualBitmap = NormalizeSnapshot(renderer.takeSnapshot());
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(actualBitmap.empty(), testing::IsFalse());
@@ -6139,10 +6141,10 @@ TEST(RendererPublicApiTest, RasterFeImageScaledMatchesLiteralPlacement) {
         <rect x="4" y="2" width="8" height="2" fill="#00ff00"/>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actualBitmap = NormalizeSnapshot(renderer.takeSnapshot());
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(actualBitmap.empty(), testing::IsFalse());
@@ -6167,10 +6169,10 @@ TEST(RendererPublicApiTest, RasterFeImageQuarterTurnMatchesLiteralPlacement) {
         <rect x="8" y="2" width="2" height="4" fill="#00ff00"/>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actualBitmap = NormalizeSnapshot(renderer.takeSnapshot());
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(actualBitmap.empty(), testing::IsFalse());
@@ -6207,10 +6209,10 @@ TEST(RendererPublicApiTest, RasterFeImageAsymmetricQuarterTurnMatchesLiteralPlac
         <rect x="8" y="4" width="2" height="2" fill="#00ff00"/>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actualBitmap = NormalizeSnapshot(renderer.takeSnapshot());
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(actualBitmap.empty(), testing::IsFalse());
@@ -6265,9 +6267,9 @@ TEST(RendererPublicApiTest, FeImageFragmentUsesItsOwnSubregionOrigin) {
         std::string(testCase.sourceTransform) +
         "/>"
         "</svg>");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
-    Renderer expectedRenderer;
+    Renderer expectedRenderer(TestRendererOptions());
     expectedRenderer.draw(expected);
     editor::tests::CompareBitmapToBitmap(
         NormalizeSnapshot(renderer.takeSnapshot()),
@@ -6365,9 +6367,9 @@ TEST(RendererPublicApiTest, UnloadedCssImportKeepsFollowingLocalRules) {
   SVGDocument reference = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>"
       "<rect width='4' height='4' fill='green'/></svg>");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(actual.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6398,9 +6400,9 @@ TEST(RendererPublicApiTest, ImportedCssRulesRenderBeforeLocalRules) {
   SVGDocument reference = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
       "<rect x='2' y='2' width='4' height='4' stroke-width='2' fill='green' stroke='blue'/></svg>");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(result.result());
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(actual.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6423,9 +6425,9 @@ TEST(RendererPublicApiTest, UnknownSvgWrapperDoesNotPaintDescendants) {
     )svg");
 
   ASSERT_THAT(document.querySelector("unsupported"), testing::Ne(std::nullopt));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                        NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -6465,9 +6467,9 @@ TEST(RendererPublicApiTest, SourceInsertedUnsupportedWrappersDoNotPaint) {
     EXPECT_THAT(document.querySelector("#u")->type(), testing::Eq(ElementType::Unknown));
     ASSERT_THAT(document.querySelector("#inner"), testing::Ne(std::nullopt));
     EXPECT_THAT(document.querySelector("#inner")->type(), testing::Eq(ElementType::Rect));
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
-    Renderer expectedRenderer;
+    Renderer expectedRenderer(TestRendererOptions());
     expectedRenderer.draw(expected);
     editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                          NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -6495,9 +6497,9 @@ TEST(RendererPublicApiTest, SourceProjectionPromotesKnownSvgContainerToRenderabl
         <g><rect width="16" height="12" fill="green"/></g>
       </svg>
     )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expected);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
                                        NormalizeSnapshot(expectedRenderer.takeSnapshot()),
@@ -6522,14 +6524,14 @@ TEST(RendererPublicApiTest, NamespaceAttributeChangesReprojectExistingGeometry) 
     SVGElement target = *document.querySelector("#target");
     const xml::XMLQualifiedName name =
         prefixed ? xml::XMLQualifiedName("xmlns", "p") : xml::XMLQualifiedName("xmlns");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     const auto changed = document.setElementAttribute(target, name, "http://example.test/foreign");
     ASSERT_THAT(changed.applied, testing::IsTrue());
     ASSERT_THAT(changed.diagnostic, testing::Eq(std::nullopt));
     EXPECT_THAT(target.type(), testing::Eq(ElementType::Unknown));
     renderer.draw(document);
-    Renderer emptyRenderer;
+    Renderer emptyRenderer(TestRendererOptions());
     emptyRenderer.draw(empty);
     editor::tests::CompareBitmapToBitmap(
         NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(emptyRenderer.takeSnapshot()),
@@ -6539,7 +6541,7 @@ TEST(RendererPublicApiTest, NamespaceAttributeChangesReprojectExistingGeometry) 
     ASSERT_THAT(restored.diagnostic, testing::Eq(std::nullopt));
     EXPECT_THAT(target.type(), testing::Eq(ElementType::G));
     renderer.draw(document);
-    Renderer greenRenderer;
+    Renderer greenRenderer(TestRendererOptions());
     greenRenderer.draw(green);
     editor::tests::CompareBitmapToBitmap(
         NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(greenRenderer.takeSnapshot()),
@@ -6555,13 +6557,13 @@ TEST(RendererPublicApiTest, ForeignNamespaceStylesheetStopsApplyingItsRules) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'><rect width='16' height='12' "
       "fill='green'/></svg>");
   SVGElement sheet = *document.querySelector("#sheet");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto result = document.setElementAttribute(sheet, "xmlns", "http://example.test/foreign");
   ASSERT_THAT(result.applied, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   renderer.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(green);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6579,17 +6581,17 @@ TEST(RendererPublicApiTest, ForeignNamespaceAnimationStopsApplyingItsOverride) {
   SVGDocument red = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'><rect width='16' height='12' "
       "fill='red'/></svg>");
-  Renderer greenRenderer;
+  Renderer greenRenderer(TestRendererOptions());
   greenRenderer.draw(green);
   const RendererBitmap greenBitmap = NormalizeSnapshot(greenRenderer.takeSnapshot());
-  Renderer redRenderer;
+  Renderer redRenderer(TestRendererOptions());
   redRenderer.draw(red);
   const RendererBitmap redBitmap = NormalizeSnapshot(redRenderer.takeSnapshot());
 
   // Anti-vacuity: the SVG-namespace animation applies before the edit.
   SVGElement animation = *document.querySelector("#animation");
   document.setTime(1.0);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), redBitmap,
                                        "svg_namespace_animation_applies",
@@ -6625,13 +6627,13 @@ TEST(RendererPublicApiTest, ForeignGradientStopIsExcludedAfterNamespaceEdit) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'><rect width='16' height='12' "
       "fill='green'/></svg>");
   SVGElement stop = *document.querySelector("#stop");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto result = document.setElementAttribute(stop, "xmlns", "http://example.test/foreign");
   ASSERT_THAT(result.applied, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   renderer.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(green);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6655,11 +6657,11 @@ TEST(RendererPublicApiTest, NamespaceSourceValueEditUpdatesMembership) {
   ASSERT_THAT(result.applied, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   EXPECT_THAT(document.querySelector("#target")->type(), testing::Eq(ElementType::Unknown));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   SVGDocument empty =
       ParseDocument("<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'/>");
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(empty);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6676,7 +6678,7 @@ TEST(RendererPublicApiTest, NamespaceFlipPreservesDescendantOverrideAndMaskBehav
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'><rect width='16' height='12' "
       "fill='green'/></svg>");
   SVGElement mask = *document.querySelector("#mask");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto foreign = document.setElementAttribute(mask, "xmlns", "http://example.test/foreign");
   ASSERT_THAT(foreign.applied, testing::IsTrue());
@@ -6687,7 +6689,7 @@ TEST(RendererPublicApiTest, NamespaceFlipPreservesDescendantOverrideAndMaskBehav
   ASSERT_THAT(restored.diagnostic, testing::Eq(std::nullopt));
   EXPECT_THAT(mask.type(), testing::Eq(ElementType::Mask));
   renderer.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(green);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6700,7 +6702,7 @@ TEST(RendererPublicApiTest, ForeignReferencedGradientDoesNotKeepCachedInheritanc
       "<defs><linearGradient id='base'><stop stop-color='green'/></linearGradient>"
       "<linearGradient id='derived' href='#base'/></defs>"
       "<rect width='16' height='12' fill='url(#derived) red'/></svg>");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto result = document.setElementAttribute(*document.querySelector("#base"), "xmlns",
                                                    "http://example.test/foreign");
@@ -6713,7 +6715,7 @@ TEST(RendererPublicApiTest, ForeignReferencedGradientDoesNotKeepCachedInheritanc
       "<stop stop-color='green'/></linearGradient>"
       "<linearGradient id='derived' href='#base'/></defs>"
       "<rect width='16' height='12' fill='url(#derived) red'/></svg>");
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(empty);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6727,14 +6729,14 @@ TEST(RendererPublicApiTest, ForeignTextSpanDoesNotContributeGlyphsAfterNamespace
   SVGDocument expectedDocument = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='32'>"
       "<text x='2' y='24' font-size='20'>AC</text></svg>");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto result = document.setElementAttribute(*document.querySelector("#span"), "xmlns",
                                                    "http://example.test/foreign");
   ASSERT_THAT(result.applied, testing::IsTrue());
   ASSERT_THAT(result.diagnostic, testing::Eq(std::nullopt));
   renderer.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(expectedDocument);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6747,7 +6749,7 @@ TEST(RendererPublicApiTest, ForeignComponentTransferFunctionDoesNotAffectChannel
       "<filter id='f' color-interpolation-filters='sRGB'><feComponentTransfer>"
       "<feFuncR id='function' type='linear' slope='0'/></feComponentTransfer></filter>"
       "<rect width='16' height='12' fill='red' filter='url(#f)'/></svg>");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto filter = document.querySelector("#f");
   ASSERT_THAT(filter, testing::Ne(std::nullopt));
@@ -6763,7 +6765,7 @@ TEST(RendererPublicApiTest, ForeignComponentTransferFunctionDoesNotAffectChannel
   SVGDocument expectedDocument = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'><rect width='16' height='12' "
       "fill='red'/></svg>");
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(expectedDocument);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6775,7 +6777,7 @@ TEST(RendererPublicApiTest, ForeignClipChildDoesNotContributeRetainedGeometry) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'>"
       "<clipPath id='clip'><rect id='shape' width='8' height='12'/></clipPath>"
       "<rect width='16' height='12' fill='green' clip-path='url(#clip)'/></svg>");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto shape = document.querySelector("#shape");
   ASSERT_THAT(shape, testing::Ne(std::nullopt));
@@ -6787,7 +6789,7 @@ TEST(RendererPublicApiTest, ForeignClipChildDoesNotContributeRetainedGeometry) {
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'>"
       "<clipPath id='clip'/><rect width='16' height='12' fill='green' "
       "clip-path='url(#clip)'/></svg>");
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(empty);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6803,7 +6805,7 @@ TEST(RendererPublicApiTest, RebindingForeignRectangleBuildsRenderableGeometry) {
   const auto shape = owner.firstChild();
   ASSERT_THAT(shape, testing::Ne(std::nullopt));
   EXPECT_THAT(shape->type(), testing::Eq(ElementType::Unknown));
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const auto result = document.setElementAttribute(owner, xml::XMLQualifiedNameRef("xmlns", "x"),
                                                    "http://www.w3.org/2000/svg");
@@ -6815,7 +6817,7 @@ TEST(RendererPublicApiTest, RebindingForeignRectangleBuildsRenderableGeometry) {
   SVGDocument expectedDocument = ParseDocument(
       "<svg xmlns='http://www.w3.org/2000/svg' width='16' height='12'>"
       "<rect width='16' height='12' fill='green'/></svg>");
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(expectedDocument);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -6876,7 +6878,7 @@ TEST(RendererPublicApiTest, IncrementallyBuiltElementsRenderLikeAFreshParse) {
   for (const EditCase& editCase : cases) {
     SCOPED_TRACE(editCase.name);
     SVGDocument document = ParseDocument(editCase.source);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
 
     const xml::ApplySourceEditResult result = editCase.edit(document);
@@ -6887,7 +6889,7 @@ TEST(RendererPublicApiTest, IncrementallyBuiltElementsRenderLikeAFreshParse) {
     renderer.draw(document);
     const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
     SVGDocument reparsed = ParseDocument(document.source());
-    Renderer reparsedRenderer;
+    Renderer reparsedRenderer(TestRendererOptions());
     reparsedRenderer.draw(reparsed);
     const RendererBitmap expected = NormalizeSnapshot(reparsedRenderer.takeSnapshot());
     EXPECT_THAT(PixelAt(expected, 4, 6), ElementsAre(255, 0, 0, 255));
@@ -6917,7 +6919,7 @@ TEST(RendererPublicApiTest, SnapshotReportsAndReturnsStraightAlpha) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
 
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
@@ -6970,7 +6972,7 @@ TEST(RendererPublicApiTest, ContextOwnedFontManagerSurvivesRendererLifecycle) {
   }
 
   {
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     EXPECT_GT(contextManager.loadedFontBytes(), 0u);
     EXPECT_EQ(contextManager.loadedFontBytes(), peerManager.loadedFontBytes());
@@ -7005,7 +7007,7 @@ TEST(RendererPublicApiTest, AtlasTilesKeepTheirOwnDocumentsGeometry) {
       {&rightHalf, Vector2i(16, 0)},
   }};
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   const RendererBitmap atlas =
       NormalizeSnapshot(RenderDocumentsToAtlasBitmap(renderer, placements, Vector2i(32, 16)));
   ASSERT_EQ(atlas.dimensions, Vector2i(32, 16));
@@ -7024,7 +7026,7 @@ TEST(RendererPublicApiTest, IncrementalStyleInvalidationMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer incrementalRenderer;
+  Renderer incrementalRenderer(TestRendererOptions());
   incrementalRenderer.draw(incrementalDocument);
 
   auto target = incrementalDocument.querySelector("#target");
@@ -7041,7 +7043,7 @@ TEST(RendererPublicApiTest, IncrementalStyleInvalidationMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer fullRenderer;
+  Renderer fullRenderer(TestRendererOptions());
   fullRenderer.draw(fullDocument);
   const RendererBitmap fullSnapshot = NormalizeSnapshot(fullRenderer.takeSnapshot());
   ASSERT_FALSE(fullSnapshot.empty());
@@ -7069,7 +7071,7 @@ TEST(RendererPublicApiTest, TextUsesDocumentTransformForGlyphPlacement) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
 
   const RendererBitmap snapshot = renderer.takeSnapshot();
@@ -7098,7 +7100,7 @@ TEST(RendererPublicApiTest, DoubleDrawWithoutMutationProducesSameOutput) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap firstSnapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(firstSnapshot.empty());
@@ -7284,7 +7286,7 @@ TEST(RendererPublicApiTest, RendererInterfaceDefaultMethodsRejectUnsupportedText
 }
 
 TEST(RendererPublicApiTest, TakePremultipliedSnapshotPreservesPremultipliedPixels) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.beginFrame(RenderViewport{
       .size = Vector2d(8.0, 8.0),
       .devicePixelRatio = 1.0,
@@ -7328,7 +7330,7 @@ TEST(RendererPublicApiTest, DrawBitmapAppliesImageParamsOpacity) {
     source.pixels[i + 3u] = 255;
   }
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.beginFrame(RenderViewport{
       .size = Vector2d(8.0, 8.0),
       .devicePixelRatio = 1.0,
@@ -7354,7 +7356,7 @@ TEST(RendererPublicApiTest, DrawBitmapAppliesImageParamsOpacity) {
 }
 
 TEST(RendererPublicApiTest, FacadeForwardsFrameStateAndPrimitiveCalls) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.beginFrame(RenderViewport{
       .size = Vector2d(16.0, 16.0),
       .devicePixelRatio = 1.0,
@@ -7449,9 +7451,9 @@ void ExpectSpecifiedConvolveNormalization(const DefaultConvolveDivisorCase& para
       ParseDocument(std::string("<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'>"
                                 "<rect width='4' height='4' ") +
                     params.referencePaint + "/></svg>");
-  RendererT actual;
+  RendererT actual(TestRendererOptions());
   actual.draw(document);
-  RendererT expected;
+  RendererT expected(TestRendererOptions());
   expected.draw(reference);
   editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(actual.takeSnapshot()),
                                        NormalizeSnapshot(expected.takeSnapshot()), params.name,
@@ -7575,9 +7577,9 @@ TEST(RendererPublicApiTest, ReorderedZeroSumConvolveUsesFallbackDivisor) {
   };
   SVGDocument document = ParseDocument(makeSource(""));
   SVGDocument reference = ParseDocument(makeSource("divisor='1'"));
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(actual.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -7600,9 +7602,9 @@ TEST(RendererPublicApiTest, DecimalZeroSumConvolveUsesFallbackDivisor) {
   };
   SVGDocument document = ParseDocument(makeSource(""));
   SVGDocument reference = ParseDocument(makeSource("divisor='1'"));
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   editor::tests::CompareBitmapToBitmap(
       NormalizeSnapshot(actual.takeSnapshot()), NormalizeSnapshot(expected.takeSnapshot()),
@@ -7619,7 +7621,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandInlineAmountTailPreservesPriorFil
         <rect x="2" y="1" width="4" height="2" fill="red"
           style="filter: opacity(0); filter: brightness(1 2)"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(actual.empty(), testing::IsFalse());
@@ -7631,7 +7633,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandInlineAmountTailPreservesPriorFil
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
         <rect width="8" height="4" fill="blue"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -7652,7 +7654,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandInvalidStyleHuePreservesPresentat
         <rect x="2" y="1" width="4" height="2" fill="red" filter="opacity(0)"
           style="filter: hue-rotate(90deg 180deg)"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(actual.empty(), testing::IsFalse());
@@ -7664,7 +7666,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandInvalidStyleHuePreservesPresentat
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
         <rect width="8" height="4" fill="blue"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -7685,7 +7687,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandStylesheetTailRejectsWholeFilterC
         <style>#tile { filter: opacity(0); filter: brightness(1) opacity(50% bogus); }</style>
         <rect id="tile" x="2" y="1" width="4" height="2" fill="red"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(actual.empty(), testing::IsFalse());
@@ -7697,7 +7699,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandStylesheetTailRejectsWholeFilterC
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="4">
         <rect width="8" height="4" fill="blue"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -7719,7 +7721,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandValidOmittedValuesReplacePriorFil
           style="filter: opacity(0);
                  filter: brightness() contrast() opacity() saturate() hue-rotate()"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(actual.empty(), testing::IsFalse());
@@ -7732,7 +7734,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandValidOmittedValuesReplacePriorFil
         <rect width="8" height="4" fill="blue"/>
         <rect x="2" y="1" width="4" height="2" fill="red"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -7755,7 +7757,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandValidSingleValuesReplacePriorFilt
                  filter: brightness( /* legal */ 1 ) contrast(100%) grayscale(0) invert(0%)
                          opacity(100%) saturate(1) sepia(0) hue-rotate( 0deg )"/>
       </svg>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap actual = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(actual.empty(), testing::IsFalse());
@@ -7768,7 +7770,7 @@ TEST(RendererPublicApiTest, FilterSingleOperandValidSingleValuesReplacePriorFilt
         <rect width="8" height="4" fill="blue"/>
         <rect x="2" y="1" width="4" height="2" fill="red"/>
       </svg>)svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_THAT(expected.empty(), testing::IsFalse());
@@ -7812,7 +7814,7 @@ TEST(RendererPublicApiTest, RejectedFilterSuppressesItsSubtreeAndRestoresParent)
 }
 
 TEST(RendererPublicApiTest, FacadeRejectsNonFiniteAndOutOfRangeFrameDimensionsBeforeCasting) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   constexpr double kInfinity = std::numeric_limits<double>::infinity();
   constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
@@ -7830,7 +7832,7 @@ TEST(RendererPublicApiTest, FacadeRejectsNonFiniteAndOutOfRangeFrameDimensionsBe
 }
 
 TEST(RendererPublicApiTest, PatternTileRejectsUnsafeDimensionsWithoutChangingFrameState) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.beginFrame(RenderViewport{
       .size = Vector2d(16.0, 16.0),
       .devicePixelRatio = 1.0,
@@ -7898,7 +7900,7 @@ TEST(RendererPublicApiTest, ResolvedClipCopyAssignmentCopiesClipState) {
 }
 
 TEST(RendererPublicApiTest, DrawBitmapHonorsPaddedRows) {
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   RenderViewport viewport;
   viewport.size = Vector2d(2, 2);
   viewport.devicePixelRatio = 1.0;
@@ -7943,7 +7945,7 @@ TEST(RendererPublicApiTest, PixelatedAndCrispEdgesUseDistinctNonIntegerScaling) 
   };
 
   const auto render = [&](ImageRendering imageRendering) {
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.beginFrame(RenderViewport{.size = Vector2d(5, 5), .devicePixelRatio = 1.0});
     ImageParams params;
     params.targetRect = Box2d::FromXYWH(0.0, 0.0, 5.0, 5.0);
@@ -8073,7 +8075,7 @@ TEST(RendererPublicApiTest, TripleDrawWithoutMutationStaysStable) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snap1 = NormalizeSnapshot(renderer.takeSnapshot());
 
@@ -8093,7 +8095,7 @@ TEST(RendererPublicApiTest, ChangeFillColorInvalidatesAndProducesNewOutput) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap before = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(before.empty());
@@ -8118,7 +8120,7 @@ TEST(RendererPublicApiTest, ChangeOpacityAttributeInvalidates) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap before = NormalizeSnapshot(renderer.takeSnapshot());
 
@@ -8141,7 +8143,7 @@ TEST(RendererPublicApiTest, MutationThenNoMutationUsesCache) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
 
   // Initial render.
   renderer.draw(document);
@@ -8169,7 +8171,7 @@ TEST(RendererPublicApiTest, SetStyleAttributeInvalidates) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap before = NormalizeSnapshot(renderer.takeSnapshot());
 
@@ -8192,7 +8194,7 @@ TEST(RendererPublicApiTest, SetStyleAttributeMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer r1;
+  Renderer r1(TestRendererOptions());
   r1.draw(doc1);
 
   auto elem = doc1.querySelector("#r");
@@ -8207,7 +8209,7 @@ TEST(RendererPublicApiTest, SetStyleAttributeMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer r2;
+  Renderer r2(TestRendererOptions());
   r2.draw(doc2);
   const RendererBitmap full = NormalizeSnapshot(r2.takeSnapshot());
 
@@ -8223,7 +8225,7 @@ TEST(RendererPublicApiTest, AppendChildInvalidates) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap before = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(before.empty());
@@ -8250,7 +8252,7 @@ TEST(RendererPublicApiTest, RemoveChildInvalidates) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap before = NormalizeSnapshot(renderer.takeSnapshot());
 
@@ -8274,7 +8276,7 @@ TEST(RendererPublicApiTest, AppendChildMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer r1;
+  Renderer r1(TestRendererOptions());
   r1.draw(doc1);
 
   SVGRectElement rect = SVGRectElement::Create(doc1);
@@ -8292,7 +8294,7 @@ TEST(RendererPublicApiTest, AppendChildMatchesFullRender) {
       </svg>
     )svg");
 
-  Renderer r2;
+  Renderer r2(TestRendererOptions());
   r2.draw(doc2);
   const RendererBitmap full = NormalizeSnapshot(r2.takeSnapshot());
 
@@ -8317,7 +8319,7 @@ void ExpectIncrementalMatchesFullRender(std::string_view initialSource,
                                         const std::function<void(SVGDocument&)>& mutate,
                                         std::string_view finalSource) {
   SVGDocument incrementalDocument = ParseDocument(initialSource);
-  Renderer incrementalRenderer;
+  Renderer incrementalRenderer(TestRendererOptions());
   incrementalRenderer.draw(incrementalDocument);
   mutate(incrementalDocument);
   incrementalRenderer.draw(incrementalDocument);
@@ -8325,13 +8327,13 @@ void ExpectIncrementalMatchesFullRender(std::string_view initialSource,
   ASSERT_FALSE(incremental.empty());
 
   SVGDocument fullDocument = ParseDocument(finalSource);
-  Renderer fullRenderer;
+  Renderer fullRenderer(TestRendererOptions());
   fullRenderer.draw(fullDocument);
   const RendererBitmap full = NormalizeSnapshot(fullRenderer.takeSnapshot());
   ASSERT_FALSE(full.empty());
 
   SVGDocument initialDocument = ParseDocument(initialSource);
-  Renderer initialRenderer;
+  Renderer initialRenderer(TestRendererOptions());
   initialRenderer.draw(initialDocument);
   const RendererBitmap initial = NormalizeSnapshot(initialRenderer.takeSnapshot());
   ASSERT_FALSE(initial.empty());
@@ -8702,7 +8704,7 @@ TEST(RendererPublicApiTest, TransformChangeOnAnimatedDocumentMatchesFullRender) 
 
   SVGDocument incrementalDocument = ParseDocumentWithExperimental(kInitialSource);
   incrementalDocument.setTime(1.5);
-  Renderer incrementalRenderer;
+  Renderer incrementalRenderer(TestRendererOptions());
   incrementalRenderer.draw(incrementalDocument);
 
   auto target = incrementalDocument.querySelector("#r");
@@ -8715,7 +8717,7 @@ TEST(RendererPublicApiTest, TransformChangeOnAnimatedDocumentMatchesFullRender) 
 
   SVGDocument fullDocument = ParseDocumentWithExperimental(kFinalSource);
   fullDocument.setTime(1.5);
-  Renderer fullRenderer;
+  Renderer fullRenderer(TestRendererOptions());
   fullRenderer.draw(fullDocument);
   const RendererBitmap full = NormalizeSnapshot(fullRenderer.takeSnapshot());
   ASSERT_FALSE(full.empty());
@@ -8725,7 +8727,7 @@ TEST(RendererPublicApiTest, TransformChangeOnAnimatedDocumentMatchesFullRender) 
   // this test exists to protect.
   SVGDocument beforeAnimationDocument = ParseDocumentWithExperimental(kFinalSource);
   beforeAnimationDocument.setTime(0.0);
-  Renderer beforeAnimationRenderer;
+  Renderer beforeAnimationRenderer(TestRendererOptions());
   beforeAnimationRenderer.draw(beforeAnimationDocument);
   const RendererBitmap beforeAnimation = NormalizeSnapshot(beforeAnimationRenderer.takeSnapshot());
   ASSERT_FALSE(beforeAnimation.empty());
@@ -8743,7 +8745,7 @@ TEST(RendererPublicApiTest, MultipleSequentialMutationsAccumulate) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap initial = NormalizeSnapshot(renderer.takeSnapshot());
 
@@ -8782,7 +8784,7 @@ TEST(RendererPublicApiTest, StrokeRenderingOnRect) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_EQ(renderer.width(), 50);
   EXPECT_EQ(renderer.height(), 50);
@@ -8813,12 +8815,12 @@ TEST(RendererPublicApiTest, StrokeDasharrayDiffersFromSolid) {
       </svg>
     )svg";
 
-  Renderer rSolid;
+  Renderer rSolid(TestRendererOptions());
   SVGDocument docSolid = ParseDocument(solidSvg);
   rSolid.draw(docSolid);
   const RendererBitmap snapSolid = NormalizeSnapshot(rSolid.takeSnapshot());
 
-  Renderer rDashed;
+  Renderer rDashed(TestRendererOptions());
   SVGDocument docDashed = ParseDocument(dashedSvg);
   rDashed.draw(docDashed);
   const RendererBitmap snapDashed = NormalizeSnapshot(rDashed.takeSnapshot());
@@ -8838,7 +8840,7 @@ TEST(RendererPublicApiTest, ShapeOpacity) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -8858,7 +8860,7 @@ TEST(RendererPublicApiTest, FillOpacityAndStrokeOpacity) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -8887,7 +8889,7 @@ TEST(RendererPublicApiTest, MarkerRendering) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_EQ(renderer.width(), 80);
   EXPECT_EQ(renderer.height(), 40);
@@ -8917,7 +8919,7 @@ TEST(RendererPublicApiTest, RecursiveMarkerStopsAtOneLevel) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -8948,7 +8950,7 @@ TEST(RendererPublicApiTest, RecursiveMarkerCycleEdgesRemainStableAcrossHostMarke
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -8973,7 +8975,7 @@ TEST(RendererPublicApiTest, UseElementRendering) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -8998,7 +9000,7 @@ TEST(RendererPublicApiTest, NestedGroupTransforms) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9026,7 +9028,7 @@ TEST(RendererPublicApiTest, ViewBoxScaling) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_EQ(renderer.width(), 50);
   EXPECT_EQ(renderer.height(), 50);
@@ -9055,7 +9057,7 @@ TEST(RendererPublicApiTest, SymbolWithUse) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9078,7 +9080,7 @@ TEST(RendererPublicApiTest, CssClassStyling) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9095,7 +9097,7 @@ TEST(RendererPublicApiTest, InlineStyleOverridesAttribute) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9125,7 +9127,7 @@ TEST(RendererPublicApiTest, MultipleLinearGradients) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9153,7 +9155,7 @@ TEST(RendererPublicApiTest, RadialGradient) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9181,7 +9183,7 @@ TEST(RendererPublicApiTest, ImageElementDataUri) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9200,7 +9202,7 @@ TEST(RendererPublicApiTest, EmptyDocumentProducesValidOutput) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_EQ(renderer.width(), 30);
   EXPECT_EQ(renderer.height(), 30);
@@ -9222,7 +9224,7 @@ TEST(RendererPublicApiTest, CircleElement) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9244,7 +9246,7 @@ TEST(RendererPublicApiTest, EllipseElement) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9268,7 +9270,7 @@ TEST(RendererPublicApiTest, PatternFill) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9295,7 +9297,7 @@ TEST(RendererPublicApiTest, ClipPathCropsContent) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9315,7 +9317,7 @@ TEST(RendererPublicApiTest, TransformedClipChildFlatControl) {
       <rect x="12" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(snapshot.empty(), testing::IsFalse());
@@ -9344,9 +9346,9 @@ TEST(RendererPublicApiTest, TransformedClipChildCarriesNestedUserSpace) {
       <rect x="12" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9380,9 +9382,9 @@ TEST(RendererPublicApiTest, TransformedClipDefinitionComposesBeforeChild) {
       <rect x="14" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9415,9 +9417,9 @@ TEST(RendererPublicApiTest, TransformedClipElementCarriesNestedUserSpace) {
       <rect x="12" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9450,9 +9452,9 @@ TEST(RendererPublicApiTest, TransformedClipNestedObjectBoxPreservation) {
       <rect x="8" y="8" width="16" height="16" fill="#204060"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9485,9 +9487,9 @@ TEST(RendererPublicApiTest, TransformedClipChildCarriesNestedObjectBox) {
       <rect x="12" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9516,9 +9518,9 @@ TEST(RendererPublicApiTest, ClipPathSelfUnitObjectBoxPreservesIdentity) {
       <rect width="32" height="32" fill="blue"/>
     </svg>
   )svg");
-  Renderer actual;
+  Renderer actual(TestRendererOptions());
   actual.draw(document);
-  Renderer expected;
+  Renderer expected(TestRendererOptions());
   expected.draw(reference);
   const RendererBitmap actualSnapshot = NormalizeSnapshot(actual.takeSnapshot());
   const RendererBitmap expectedSnapshot = NormalizeSnapshot(expected.takeSnapshot());
@@ -9543,7 +9545,7 @@ RendererBitmap RenderNestedClipSiblingFixture(std::string_view nestedDefinitions
     <rect width="32" height="16" fill="#204060" clip-path="url(#outer)"/>
   </svg>)svg";
   SVGDocument document = ParseDocument(source);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -9554,7 +9556,7 @@ RendererBitmap RenderNestedClipSiblingReference() {
       <rect x="2" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -9562,7 +9564,7 @@ RendererBitmap RenderNestedClipSiblingReference() {
 RendererBitmap RenderNestedClipEmptyReference() {
   SVGDocument document =
       ParseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16"/>)svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -9764,7 +9766,7 @@ TEST(RendererPublicApiTest, NestedClipPathDiamondDagRendersBothBranches) {
       <rect x="20" y="4" width="6" height="8" fill="#204060"/>
     </svg>
   )svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDoc);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   editor::tests::CompareBitmapToBitmap(actual, expected, "nested_clip_diamond_dag",
@@ -9785,7 +9787,7 @@ TEST(RendererPublicApiTest, NestedClipPathLongChainFailsClosedWithoutQuadraticCo
 
   SVGDocument document = ParseDocument(source);
   RecursionGuard::ScopedStatsForTesting stats;
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   EXPECT_EQ(stats.stats().copiedEntries, 0u);
   // Acyclic <clipPath> collection stops at kMaxClipPathDepth (64) and fails closed instead of
@@ -9814,7 +9816,7 @@ TEST(RendererPublicApiTest, MaskElement) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9844,7 +9846,7 @@ TEST(RendererPublicApiTest, MaskTypeAlphaUsesAlphaChannel) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -9867,7 +9869,7 @@ TEST(RendererPublicApiTest, RotatedMaskRegionClipsInLocalCoordinatesAndRestoresS
       <rect x="20" y="4" width="4" height="8" fill="blue" />
     </svg>
   )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(snapshot.empty(), testing::IsFalse());
@@ -9896,7 +9898,7 @@ TEST(RendererPublicApiTest, RotatedMaskRegionPreservesNestedMasksAndParentClips)
       <rect x="20" y="4" width="4" height="8" fill="blue" />
     </svg>
   )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(snapshot.empty(), testing::IsFalse());
@@ -9920,7 +9922,7 @@ TEST(RendererPublicApiTest, RotatedMaskRegionClipsBitmapMaskContent) {
       </g>
     </svg>
   )svg");
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_THAT(snapshot.empty(), testing::IsFalse());
@@ -9949,7 +9951,7 @@ TEST(RendererPublicApiTest, RotatedMaskRegionCoverageIsIndependentOfContentRepre
       </svg>
     )svg";
     SVGDocument document = ParseDocument(svg);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     snapshots[i] = NormalizeSnapshot(renderer.takeSnapshot());
     ASSERT_THAT(snapshots[i].empty(), testing::IsFalse());
@@ -9981,7 +9983,7 @@ RendererBitmap RenderRotatedMaskContent(std::string_view maskContent) {
     </svg>
   )svg";
   SVGDocument document = ParseDocument(source);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
 }
@@ -10052,7 +10054,7 @@ TEST(RendererPublicApiTest, MaskCompositeAppliesParentClipOnceAndRestoresSibling
         </svg>
       )svg";
       SVGDocument document = ParseDocument(source);
-      Renderer renderer;
+      Renderer renderer(TestRendererOptions());
       renderer.draw(document);
       snapshots[masked] = NormalizeSnapshot(renderer.takeSnapshot());
     }
@@ -10082,7 +10084,7 @@ TEST(RendererPublicApiTest, LinearRgbMaskConvertsStraightColorBeforeApplyingAlph
         <rect x="32" width="8" height="8" fill="white" mask="url(#auto)" />
       </svg>
     )svg");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     if (replaySnapshot) {
       RendererDriver driver(renderer);
       const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
@@ -10117,7 +10119,7 @@ TEST(RendererPublicApiTest, LinearRgbMaskUsesTransferToeAndChromaticLuminance) {
         <rect x="8" width="8" height="8" fill="white" mask="url(#chromatic)" />
       </svg>
     )svg");
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     if (replaySnapshot) {
       RendererDriver driver(renderer);
       const RenderSnapshot commands = driver.captureRenderSnapshot(document);
@@ -10144,7 +10146,7 @@ TEST(RendererPublicApiTest, MixBlendModeIsolatedLayer) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10162,7 +10164,7 @@ TEST(RendererPublicApiTest, VisibilityHidden) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10182,7 +10184,7 @@ TEST(RendererPublicApiTest, DisplayNone) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10206,7 +10208,7 @@ TEST(RendererPublicApiTest, GradientWithTransform) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10226,7 +10228,7 @@ TEST(RendererPublicApiTest, PathElement) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10251,7 +10253,7 @@ TEST(RendererPublicApiTest, GradientUserSpaceOnUse) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10274,7 +10276,7 @@ TEST(RendererPublicApiTest, StrokeOnPath) {
       </svg>
     )svg");
 
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap snapshot = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(snapshot.empty());
@@ -10354,7 +10356,7 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
   for (const ContextPaintEditCase& testCase : cases) {
     SCOPED_TRACE(testCase.name);
     SVGDocument warmDoc = ParseDocument(buildSvg(testCase, testCase.initialPaint));
-    Renderer warmRenderer;
+    Renderer warmRenderer(TestRendererOptions());
     warmRenderer.draw(warmDoc);
     warmRenderer.draw(warmDoc);
     const RendererBitmap beforeEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
@@ -10370,7 +10372,7 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
     EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Ne(PixelAt(beforeEdit, 88, 24)));
 
     SVGDocument freshDoc = ParseDocument(buildSvg(testCase, testCase.updatedPaint));
-    Renderer freshRenderer;
+    Renderer freshRenderer(TestRendererOptions());
     freshRenderer.draw(freshDoc);
 
     std::string caseName = "warm_marker_";
@@ -10409,7 +10411,7 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
     };
 
     SVGDocument warmDoc = ParseDocument(buildLineSvg("url(#p)"));
-    Renderer warmRenderer;
+    Renderer warmRenderer(TestRendererOptions());
     warmRenderer.draw(warmDoc);
     warmRenderer.draw(warmDoc);
     const RendererBitmap beforeEdit = NormalizeSnapshot(warmRenderer.takeSnapshot());
@@ -10425,7 +10427,7 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
     EXPECT_THAT(PixelAt(afterEdit, 88, 24), testing::Ne(PixelAt(beforeEdit, 88, 24)));
 
     SVGDocument freshDoc = ParseDocument(buildLineSvg("url(#q)"));
-    Renderer freshRenderer;
+    Renderer freshRenderer(TestRendererOptions());
     freshRenderer.draw(freshDoc);
 
     editor::tests::CompareBitmapToBitmap(afterEdit, freshRenderer.takeSnapshot(),
@@ -10437,7 +10439,7 @@ TEST(RendererPublicApiTest, WarmRendererUpdatesSharedMarkerContextPaintAfterEdit
 TEST(RendererPublicApiTest, NegativeStrokeWidthPresentationAttributeRendersAsInitialOnePx) {
   const auto renderSvg = [](std::string_view svg) {
     SVGDocument document = ParseDocument(svg);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     return NormalizeSnapshot(renderer.takeSnapshot());
   };
@@ -10517,7 +10519,7 @@ TEST(RendererPublicApiTests, CssTransformFunctionListMatchesSvgAttributeOrder) {
           </g>
         </svg>)svg");
     SVGDocument document = ParseDocument(source);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     return NormalizeSnapshot(renderer.takeSnapshot());
   };
@@ -10539,7 +10541,7 @@ TEST(RendererPublicApiTests, CssTransformFunctionListMatchesSvgAttributeOrder) {
 TEST(RendererPublicApiTest, ChildDeclaredValuePrecedesHigherSpecificityParent) {
   const auto renderSvg = [](std::string_view svg) {
     SVGDocument document = ParseDocument(svg);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     return NormalizeSnapshot(renderer.takeSnapshot());
   };
@@ -10603,7 +10605,7 @@ TEST(RendererPublicApiTest, RenderElementResolvesUnitBearingStrokeWidth) {
     SVGDocument document = ParseDocument(svg);
     const std::optional<SVGElement> target = document.querySelector("#target");
     EXPECT_TRUE(target.has_value());
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     return NormalizeSnapshot(renderer.renderElement(*target, Vector2i(80, 80)).bitmap());
   };
 
@@ -10629,7 +10631,7 @@ TEST(RendererPublicApiTest, RenderElementResolvesUnitBearingStrokeWidth) {
 TEST(RendererPublicApiTest, NegativeStrokeDasharrayCssDoesNotOverwriteValidDashedStroke) {
   const auto renderSvg = [](std::string_view svg) {
     SVGDocument document = ParseDocument(svg);
-    Renderer renderer;
+    Renderer renderer(TestRendererOptions());
     renderer.draw(document);
     return NormalizeSnapshot(renderer.takeSnapshot());
   };
@@ -10694,7 +10696,7 @@ TEST(RendererPublicApiTest, CustomEntityNearStartOfLargeSvgRendersGreen) {
   largeSvg += " -->\n</svg>\n";
 
   SVGDocument document = ParseDocument(largeSvg);
-  Renderer renderer;
+  Renderer renderer(TestRendererOptions());
   renderer.draw(document);
   const RendererBitmap bitmap = NormalizeSnapshot(renderer.takeSnapshot());
   ASSERT_FALSE(bitmap.empty());
@@ -10704,7 +10706,7 @@ TEST(RendererPublicApiTest, CustomEntityNearStartOfLargeSvgRendersGreen) {
         <rect width="16" height="16" fill="green"/>
       </svg>
     )svg");
-  Renderer expectedRenderer;
+  Renderer expectedRenderer(TestRendererOptions());
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expectedBitmap = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   ASSERT_FALSE(expectedBitmap.empty());
