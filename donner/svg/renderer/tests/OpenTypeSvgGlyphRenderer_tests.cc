@@ -27,6 +27,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1869,8 +1870,11 @@ TEST(OpenTypeSvgGlyphRendererTest, HostStrokeChangeDoesNotLeakIntoLaterDraws) {
 
 /// A glyph 5 document whose clip path has \p outerCount rects, each clipped by a clip path of
 /// \p innerCount rects, so its clip expands to `outerCount * (innerCount + 1)` records.
+/// \p glyphAttributes can use that clip through one of \p definitions instead.
 std::string ClipFanOutGlyph(std::size_t outerCount, std::size_t innerCount,
-                            std::string_view groupAttributes = "") {
+                            std::string_view groupAttributes = "",
+                            std::string_view definitions = "",
+                            std::string_view glyphAttributes = R"svg(clip-path="url(#outer)")svg") {
   std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
       <clipPath id="single"><rect x="0" y="-2048" width="2048" height="2048"/></clipPath>
       <clipPath id="inner">)svg";
@@ -1881,41 +1885,65 @@ std::string ClipFanOutGlyph(std::size_t outerCount, std::size_t innerCount,
   for (std::size_t i = 0; i < outerCount; ++i) {
     source += R"svg(<rect y="-2048" width="2048" height="2048" clip-path="url(#inner)"/>)svg";
   }
-  source += "</clipPath></defs><g " + std::string(groupAttributes) + R"svg(>
-      <rect id="glyph5" x="0" y="-2048" width="2048" height="2048" clip-path="url(#outer)"/>
-    </g></svg>)svg";
-  return source;
+  source += "</clipPath>" + std::string(definitions) + "</defs><g " + std::string(groupAttributes);
+  source += R"svg(><rect id="glyph5" x="0" y="-2048" width="2048" height="2048" )svg";
+  source += glyphAttributes;
+  return source + "/></g></svg>";
+}
+
+struct GlyphScanMeasurement {
+  SVGDocument document;                 ///< The prepared document.
+  EntityHandle glyph;                   ///< Its `#glyph5` element.
+  RendererDriver::SecurityStats stats;  ///< Work of one scan of that element.
+  bool unknown = false;                 ///< Whether the scan could not bound it.
+};
+
+/// Scan the element `#glyph5` of \p source as glyph resolution does.
+GlyphScanMeasurement MeasureGlyphScan(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  GlyphScanMeasurement measured{.document = std::move(parsed.result())};
+  RendererUtils::prepareDocumentForRendering(measured.document, /*verbose=*/false, warnings);
+  const std::optional<SVGElement> glyph = measured.document.querySelector("#glyph5");
+  if (!glyph) {
+    ADD_FAILURE() << "Glyph document has no #glyph5";
+    return measured;
+  }
+  measured.glyph = glyph->entityHandle();
+  std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
+      measured.document.registry(), measured.glyph.entity(), measured.glyph.entity(),
+      measured.unknown, &measured.stats);
+  return measured;
+}
+
+auto IsEligible(bool eligible) {
+  return testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, eligible);
 }
 
 struct ClipFanOutMeasurement {
   std::size_t flattenedCount = 0;  ///< Records the glyph's clip expands to.
+  std::size_t geometryBytes = 0;   ///< Bytes drawing charges to copy those records.
   std::size_t expandedCount = 0;   ///< Records expanded while measuring.
   bool unknown = false;
 };
 
-/// Measure the element `#glyph5` of \p source as glyph resolution does.
 ClipFanOutMeasurement MeasureClipFanOut(std::string_view source) {
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(source, warnings);
-  EXPECT_THAT(parsed, NoParseError());
-  SVGDocument document = std::move(parsed.result());
-  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
-  const std::optional<SVGElement> glyph = document.querySelector("#glyph5");
-  if (!glyph) {
-    ADD_FAILURE() << "Clip fan-out document has no #glyph5";
-    return {};
-  }
-  const EntityHandle handle = glyph->entityHandle();
-  const auto* clip = handle.try_get<components::ComputedClipPathsComponent>();
+  const GlyphScanMeasurement scan = MeasureGlyphScan(source);
+  const auto* clip =
+      scan.glyph ? scan.glyph.try_get<components::ComputedClipPathsComponent>() : nullptr;
   if (clip == nullptr) {
     ADD_FAILURE() << "Clip fan-out glyph has no computed clip";
     return {};
   }
-  RendererDriver::SecurityStats stats;
-  ClipFanOutMeasurement measured{.flattenedCount = clip->flattenedCount()};
-  std::ignore = RendererDriver::ComputeScaleInvariantRangeBounds(
-      document.registry(), handle.entity(), handle.entity(), measured.unknown, &stats);
-  measured.expandedCount = stats.clipBoundsPathsExpanded;
+  ClipFanOutMeasurement measured{.flattenedCount = clip->flattenedCount(),
+                                 .expandedCount = scan.stats.clipBoundsPathsExpanded,
+                                 .unknown = scan.unknown};
+  if (measured.flattenedCount <= RendererDriver::kMaximumClipGeometryPaths) {
+    clip->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
+      measured.geometryBytes += sizeof(ClipPathShape) + path.path->retainedBytes().value_or(0);
+    });
+  }
   return measured;
 }
 
@@ -1955,6 +1983,108 @@ TEST(OpenTypeSvgGlyphRendererTest, MillionsOfClipRecordsAreRefusedWithoutExpansi
   EXPECT_THAT(
       ResolveGlyphSource(source),
       testing::Field("eligible", &OpenTypeSvgGlyphResolution::eligible, testing::IsFalse()));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipGeometryPastTheDrawLimitIsIneligible) {
+  // Each of the clip's shapes is clipped by one shared path of thousands of commands.
+  const auto sharedPathClip = [](std::size_t count) {
+    std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>
+        <clipPath id="long"><path d="M0 0)svg";
+    for (int i = 0; i < 4096; ++i) {
+      source += "H1024V-1024";
+    }
+    source += R"svg(Z"/></clipPath><clipPath id="outer">)svg";
+    for (std::size_t i = 0; i < count; ++i) {
+      source += R"svg(<rect y="-2048" width="2048" height="2048" clip-path="url(#long)"/>)svg";
+    }
+    return source + R"svg(</clipPath></defs>
+        <rect id="glyph5" y="-2048" width="2048" height="2048" clip-path="url(#outer)"/></svg>)svg";
+  };
+  constexpr std::size_t kMaximumBytes = RendererDriver::kClipGeometryCopyLimits.bytes;
+  const std::size_t bytesPerShape = MeasureClipFanOut(sharedPathClip(1)).geometryBytes;
+  ASSERT_THAT(bytesPerShape, testing::Gt(kMaximumBytes / 512));
+  const std::size_t fits = kMaximumBytes / bytesPerShape;
+
+  EXPECT_THAT(MeasureClipFanOut(sharedPathClip(fits)),
+              ClipFanOutMeasurementIs(2 * fits, 2 * fits, false));
+  EXPECT_THAT(ResolveGlyphSource(sharedPathClip(fits)), IsEligible(true));
+
+  // Still fewer records than the record limit.
+  ASSERT_THAT(2 * (fits + 1), testing::Le(RendererDriver::kMaximumClipGeometryPaths));
+  EXPECT_THAT(MeasureClipFanOut(sharedPathClip(fits + 1)),
+              ClipFanOutMeasurementIs(2 * (fits + 1), 0, true));
+  EXPECT_THAT(ResolveGlyphSource(sharedPathClip(fits + 1)), IsEligible(false));
+}
+
+/// A glyph 5 document with \p levels nested masks of four rects each. Each rect is masked by the
+/// next level, and those of the last level carry \p leafAttributes.
+std::string NestedMaskGlyph(int levels, std::string_view leafAttributes = "",
+                            std::string_view definitions = "") {
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg"><defs>)svg";
+  source += definitions;
+  for (int level = 1; level <= levels; ++level) {
+    source += "<mask id=\"mask" + std::to_string(level) + "\">";
+    const std::string attributes = level == levels
+                                       ? std::string(leafAttributes)
+                                       : "mask=\"url(#mask" + std::to_string(level + 1) + ")\"";
+    for (int i = 0; i < 4; ++i) {
+      source +=
+          R"svg(<rect y="-1024" width="1024" height="1024" fill="white" )svg" + attributes + "/>";
+    }
+    source += "</mask>";
+  }
+  return source + R"svg(</defs>
+      <rect id="glyph5" y="-1024" width="1024" height="1024" mask="url(#mask1)"/></svg>)svg";
+}
+
+auto GlyphScanIs(testing::Matcher<std::size_t> instancesReached, bool unknown) {
+  return testing::AllOf(
+      testing::Field(
+          "stats", &GlyphScanMeasurement::stats,
+          testing::Field("boundsInstancesReached",
+                         &RendererDriver::SecurityStats::boundsInstancesReached, instancesReached)),
+      testing::Field("unknown", &GlyphScanMeasurement::unknown, unknown));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, NestedMasksPastTheScanLimitAreIneligible) {
+  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(6)), GlyphScanIs(9271, false));
+  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(6)), IsEligible(true));
+
+  EXPECT_THAT(
+      MeasureGlyphScan(NestedMaskGlyph(7)),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
+  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(7)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, SkippedContentCountsTowardTheScanLimit) {
+  std::string pattern =
+      R"svg(<pattern id="tile" width="1" height="1" patternUnits="userSpaceOnUse">)svg";
+  for (int i = 0; i < 64; ++i) {
+    pattern += R"svg(<rect width="1" height="1"/>)svg";
+  }
+  pattern += "</pattern>";
+  constexpr std::string_view kTiled = R"svg(style="fill: url(#tile)")svg";
+
+  EXPECT_THAT(MeasureGlyphScan(NestedMaskGlyph(4, kTiled, pattern)), GlyphScanIs(6651, false));
+  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(4, kTiled, pattern)), IsEligible(true));
+
+  EXPECT_THAT(
+      MeasureGlyphScan(NestedMaskGlyph(5, kTiled, pattern)),
+      GlyphScanIs(testing::Le(components::ShadowTreeResourceBudget::kMaximumGeneratedEntities),
+                  true));
+  EXPECT_THAT(ResolveGlyphSource(NestedMaskGlyph(5, kTiled, pattern)), IsEligible(false));
+}
+
+TEST(OpenTypeSvgGlyphRendererTest, ClipPastTheLimitInsideMaskContentIsIneligible) {
+  const auto maskedGlyph = [](std::size_t innerCount) {
+    return ClipFanOutGlyph(32, innerCount, "",
+                           R"svg(<mask id="mask"><rect y="-2048" width="2048" height="2048"
+                               fill="white" clip-path="url(#outer)"/></mask>)svg",
+                           R"svg(mask="url(#mask)")svg");
+  };
+  EXPECT_THAT(ResolveGlyphSource(maskedGlyph(31)), IsEligible(true));
+  EXPECT_THAT(ResolveGlyphSource(maskedGlyph(32)), IsEligible(false));
 }
 
 }  // namespace
