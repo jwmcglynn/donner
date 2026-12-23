@@ -18,6 +18,12 @@ namespace donner::geode {
 namespace {
 
 TEST(GeodeDriverCacheTest, TheDriverKeepsItsCacheInThePrivateDirectory) {
+  // The launcher script leaves the test unchanged under the same condition.
+  if (const char* disable = std::getenv("MESA_SHADER_CACHE_DISABLE");
+      disable != nullptr && *disable != '\0') {
+    GTEST_SKIP() << "The caller set MESA_SHADER_CACHE_DISABLE, so there is no private cache";
+  }
+
   const char* directory = std::getenv("MESA_SHADER_CACHE_DIR");
   std::error_code error;
   if (directory == nullptr && (access("/dev/shm", W_OK | X_OK) != 0 ||
