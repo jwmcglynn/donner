@@ -70,26 +70,66 @@ TEST(DocumentAccessLockTests, WaitingReaderAndWriterExcludeEachOther) {
   EXPECT_THAT(writerOverlaps, testing::Eq(0));
 }
 
-/// @test A reader and a writer that only try the lock are never inside together.
+/// @test A reader and a writer that only try the lock are never inside together, and each gets in
+/// when the other is out.
 TEST(DocumentAccessLockTests, TryingReaderAndWriterExcludeEachOther) {
   DocumentAccessLock lock;
   Occupancy occupancy;
   int readerOverlaps = 0;
   int writerOverlaps = 0;
+  const auto tryRead = [&] {
+    if (!lock.tryLockRead()) {
+      return false;
+    }
+    readerOverlaps += Overlaps(occupancy.reader, occupancy.writer) ? 1 : 0;
+    lock.unlockRead();
+    return true;
+  };
+  const auto tryWrite = [&] {
+    if (!lock.tryLockWrite()) {
+      return false;
+    }
+    writerOverlaps += Overlaps(occupancy.writer, occupancy.reader) ? 1 : 0;
+    lock.unlockWrite();
+    return true;
+  };
 
-  OnTwoThreads(
-      [&] {
-        if (lock.tryLockRead()) {
-          readerOverlaps += Overlaps(occupancy.reader, occupancy.writer) ? 1 : 0;
-          lock.unlockRead();
-        }
-      },
-      [&] {
-        if (lock.tryLockWrite()) {
-          writerOverlaps += Overlaps(occupancy.writer, occupancy.reader) ? 1 : 0;
-          lock.unlockWrite();
-        }
-      });
+  EXPECT_TRUE(tryRead());
+  EXPECT_TRUE(tryWrite());
+  OnTwoThreads(tryRead, tryWrite);
+  EXPECT_TRUE(tryRead());
+  EXPECT_TRUE(tryWrite());
+
+  EXPECT_THAT(readerOverlaps, testing::Eq(0));
+  EXPECT_THAT(writerOverlaps, testing::Eq(0));
+}
+
+/// @test A reader that arrives while another reader upgrades to the write lock is never inside
+/// together with it.
+TEST(DocumentAccessLockTests, UpgradeWhileReaderEnters) {
+  DocumentAccessLock lock;
+  Occupancy occupancy;
+  int readerOverlaps = 0;
+  int writerOverlaps = 0;
+  const auto read = [&] {
+    lock.lockRead();
+    readerOverlaps += Overlaps(occupancy.reader, occupancy.writer) ? 1 : 0;
+    lock.unlockRead();
+  };
+  const auto tryUpgrade = [&]() DONNER_NO_THREAD_SAFETY_ANALYSIS {
+    lock.lockRead();
+    if (!lock.tryUpgradeReadToWrite()) {
+      lock.unlockRead();
+      return false;
+    }
+    writerOverlaps += Overlaps(occupancy.writer, occupancy.reader) ? 1 : 0;
+    lock.unlockWrite();
+    return true;
+  };
+
+  EXPECT_TRUE(tryUpgrade());
+  OnTwoThreads(read, tryUpgrade);
+  EXPECT_TRUE(tryUpgrade());
 
   EXPECT_THAT(readerOverlaps, testing::Eq(0));
   EXPECT_THAT(writerOverlaps, testing::Eq(0));
