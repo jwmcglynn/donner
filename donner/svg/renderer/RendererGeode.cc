@@ -12888,6 +12888,13 @@ RendererBitmap RendererGeodeTextureSnapshot::readTexture(std::shared_ptr<geode::
     device->readbackCaptureCancellations_.fetch_add(1, std::memory_order_relaxed);
   } else if (control.status == ReadbackMapStatus::TimedOut) {
     device->recordSnapshotCaptureTimeout();
+  } else if (!bitmap.empty()) {
+    geode::GeodeDevice::LogWaitPastProductionLimit(
+        "snapshot",
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() -
+                                                              captureStart),
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - captureStart),
+        geode::kReadbackMapTimeout);
   }
   return bitmap;
 }

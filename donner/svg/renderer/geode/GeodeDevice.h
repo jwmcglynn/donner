@@ -368,6 +368,18 @@ public:
   void markDeviceLostAfterWaitTimeout(GpuWaitSite site, std::chrono::milliseconds elapsed,
                                       const char* reason) const;
 
+  /// Logs a completed wait that took longer than the production limit while a test had raised it,
+  /// so test logs show how often the GPU stalls. Production might have given up on it: a limit on
+  /// time without progress also lets a long wait finish while the queue keeps moving, and that wait
+  /// is logged too. Logs nothing while the limit is the production one.
+  /// @param site Which wait it was, for the log.
+  /// @param waited Time the completed wait took.
+  /// @param limit Limit the wait ran with.
+  /// @param productionLimit Limit the wait has unless a test raises it.
+  static void LogWaitPastProductionLimit(const char* site, std::chrono::milliseconds waited,
+                                         std::chrono::milliseconds limit,
+                                         std::chrono::milliseconds productionLimit);
+
   /// Readback timing, completion, loss, cancellation, and resource counters.
   struct ReadbackStats {
     /// Readback buffer-map waits run since the last consume, including waits that were cancelled

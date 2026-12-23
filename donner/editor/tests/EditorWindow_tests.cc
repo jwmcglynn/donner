@@ -1721,6 +1721,49 @@ TEST(EditorWindowTest, LongerTestBoundsOutlastAStallLongerThanTheProductionBound
               Rgba(testing::Le(3), testing::Le(3), Near(255, 3), testing::Eq(255)));
 }
 
+// INVARIANT: A wait that finishes after the production limit, under a limit a test raised, leaves
+// one line with its site and time. A normal wait leaves none, and neither does a long one whose
+// limit no test raised.
+TEST(EditorWindowTest, OnlyALongWaitUnderARaisedLimitIsLogged) {
+  constexpr const char* kLine = "GPU wait outlasted the production limit";
+  EditorWindow window(StalledReadbackWindowOptions());
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  window.geodeFramebufferDevice()->setDefaultQueueIdleStallBoundForTesting(tests::kHangGuard);
+  window.setFramebufferReadbackBudgetForTesting(tests::kHangGuard);
+
+  testing::internal::CaptureStderr();
+  const auto frameStart = std::chrono::steady_clock::now();
+  window.beginFrame();
+  const svg::RendererBitmap normal = window.endFrameAndReadPixels();
+  const auto frameTime = std::chrono::steady_clock::now() - frameStart;
+  const std::string normalLog = testing::internal::GetCapturedStderr();
+  EXPECT_THAT(normal.empty(), testing::IsFalse());
+  if (frameTime < geode::kDefaultGpuWaitTimeout) {  // A busy host can stall this frame too.
+    EXPECT_THAT(normalLog, testing::Not(testing::HasSubstr(kLine)));
+  }
+
+  HiddenCompletions stall(window);
+  std::thread releaser([&] {
+    stall.releaseAfterFirstWait(geode::kDefaultGpuWaitTimeout + std::chrono::seconds(1));
+  });
+  testing::internal::CaptureStderr();
+  window.beginFrame();
+  const svg::RendererBitmap delayed = window.endFrameAndReadPixels();
+  const std::string delayedLog = testing::internal::GetCapturedStderr();
+  stall.release();
+  releaser.join();
+  EXPECT_THAT(delayed.empty(), testing::IsFalse());
+  EXPECT_THAT(delayedLog,
+              testing::ContainsRegex(std::string(kLine) +
+                                     ": editor readback, ([5-9]|[0-9][0-9])[0-9][0-9][0-9] ms"));
+
+  constexpr std::chrono::milliseconds kProduction = geode::kDefaultGpuWaitTimeout;
+  testing::internal::CaptureStderr();
+  geode::GeodeDevice::LogWaitPastProductionLimit("unraised", 2 * kProduction, kProduction,
+                                                 kProduction);
+  EXPECT_THAT(testing::internal::GetCapturedStderr(), testing::IsEmpty());
+}
+
 // INVARIANT: A test window gives its devices the bound for tests, which shrinks as the run nears
 // its timeout, so it is compared with the bound just before and just after the window is made.
 TEST(EditorWindowTest, ATestWindowGivesItsDevicesTheBoundForTests) {

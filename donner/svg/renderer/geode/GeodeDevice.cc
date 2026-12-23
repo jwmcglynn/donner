@@ -432,6 +432,8 @@ GpuWaitResult GeodeDevice::waitForQueueSerial(uint64_t serial,
                                               std::chrono::milliseconds stallBound) const {
   const gpu::SerialWaitResult wait = runtimeDevice_->waitForSerialUnlessStalled(serial, stallBound);
   if (wait.end == gpu::SerialWaitEnd::Completed) {
+    LogWaitPastProductionLimit("queue idle", wait.waited, defaultQueueIdleStallBound(),
+                               kDefaultGpuWaitTimeout);
     return GpuWaitResult::Complete;
   }
   if (isDeviceLost()) {
@@ -445,6 +447,15 @@ GpuWaitResult GeodeDevice::waitForQueueSerial(uint64_t serial,
           ? "GPU queue made no progress within the bounded wait deadline"
           : "GPU queue failed before the requested submission completed");
   return GpuWaitResult::TimedOut;
+}
+
+void GeodeDevice::LogWaitPastProductionLimit(const char* site, std::chrono::milliseconds waited,
+                                             std::chrono::milliseconds limit,
+                                             std::chrono::milliseconds productionLimit) {
+  if (limit > productionLimit && waited > productionLimit) {
+    std::fprintf(stderr, "[Geode] GPU wait outlasted the production limit: %s, %d ms\n", site,
+                 static_cast<int>(waited.count()));
+  }
 }
 
 void GeodeDevice::recordReadback(bool usedTimedWaitAny, int pollIterations) {

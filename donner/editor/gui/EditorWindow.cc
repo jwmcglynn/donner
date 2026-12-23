@@ -3168,6 +3168,10 @@ void EditorWindow::readFrameReadback(const gpu::Buffer& buffer, uint64_t byteSiz
         "editor surface readback map made no progress within the bound");
   } else if (outcome == gpu::MapWaitOutcome::Ready) {
     const auto readbackStart = std::chrono::steady_clock::now();
+    geode::GeodeDevice::LogWaitPastProductionLimit(
+        "editor readback",
+        std::chrono::duration_cast<std::chrono::milliseconds>(readbackStart - waitStart),
+        wgpuState_->readbackBudget, geode::kDefaultGpuWaitTimeout);
     const gpu::Result<std::span<const uint8_t>> mapped = device.mappedBytes(mapping.result());
     if (mapped.hasResult()) {
       CopyMappedSurfaceToBitmap(mapped.result().data(), width, height, bytesPerRow,
