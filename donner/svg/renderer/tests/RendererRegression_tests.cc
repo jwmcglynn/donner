@@ -1883,7 +1883,7 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
   if (!IsTextBuiltIn()) {
     GTEST_SKIP() << "Requires built-in text support";
   }
-  const auto render = [](std::string_view style, std::string_view word) {
+  const auto makeDocument = [](std::string_view style, std::string_view word) {
     SVGDocument document = instantiateSubtree(
         std::string(R"svg(<text x="120" y="64" text-anchor="middle" font-family="Roboto Flex"
                                 font-size="48" style=")svg") +
@@ -1891,26 +1891,23 @@ TEST_F(RendererRegressionTests, FontVariationSettingsWidthAndOpticalSizingApplyT
         {}, Vector2i(240, 96));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts" / "case-scoped" /
                                                        "text" / "font-variation-settings");
+    return document;
+  };
+  const auto render = [&](std::string_view style, std::string_view word) {
+    SVGDocument document = makeDocument(style, word);
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
-  const auto horizontalInkSpan = [](const RendererBitmap& bitmap) {
-    int minX = bitmap.dimensions.x;
-    int maxX = -1;
-    for (int y = 0; y < bitmap.dimensions.y; ++y) {
-      for (int x = 0; x < bitmap.dimensions.x; ++x) {
-        if (PixelAt(bitmap, x, y)[3] > 32) {
-          minX = std::min(minX, x);
-          maxX = std::max(maxX, x);
-        }
-      }
-    }
-    return maxX >= minX ? (maxX - minX + 1) : 0;
+  const auto textLength = [&](std::string_view style) {
+    SVGDocument document = makeDocument(style, "Wide");
+    return document.querySelector("text")->cast<SVGTextElement>().getComputedTextLength();
   };
 
-  const RendererBitmap narrow = render("font-variation-settings: 'wdth' 25", "Wide");
-  const RendererBitmap wide = render("font-variation-settings: 'wdth' 151", "Wide");
-  EXPECT_THAT(horizontalInkSpan(narrow), testing::Gt(20));
-  EXPECT_THAT(horizontalInkSpan(wide), testing::Gt(horizontalInkSpan(narrow) + 40));
+  constexpr std::string_view kNarrow = "font-variation-settings: 'wdth' 25";
+  constexpr std::string_view kWide = "font-variation-settings: 'wdth' 151";
+  EXPECT_THAT(textLength(kNarrow), testing::Gt(20.0));
+  EXPECT_THAT(textLength(kWide), testing::Gt(textLength(kNarrow) + 40.0));
+  ExpectBitmapsDiffer(render(kNarrow, "Wide"), render(kWide, "Wide"),
+                      "font_variation_settings_width_changes_glyphs");
 
   const RendererBitmap autoOptical = render("font-optical-sizing: auto", "Display");
   const RendererBitmap explicitOptical =
