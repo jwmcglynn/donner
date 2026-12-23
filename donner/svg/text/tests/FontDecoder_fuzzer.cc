@@ -86,6 +86,31 @@ std::vector<uint8_t> MutateSmallCapsSeed(std::span<const uint8_t> mutations) {
   return bytes;
 }
 
+/// The variable fixture with each four-byte group of \p mutations (a table selector, a big-endian
+/// position modulo the table size, and an XOR mask) applied inside its variation, GDEF and GPOS
+/// tables only, so the face keeps loading and mutations reach those readers.
+std::vector<uint8_t> MutateVariableSeed(std::span<const uint8_t> mutations) {
+  static const std::vector<uint8_t> seed = [] {
+    std::ifstream file(Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/"
+                                                      "case-scoped/text/font-variation-settings/"
+                                                      "RobotoFlex.subset.ttf"),
+                       std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>());
+  }();
+  constexpr std::array<const char*, 6> kTables = {"GPOS", "GDEF", "HVAR", "avar", "fvar", "gvar"};
+  std::vector<uint8_t> bytes = seed;
+  for (size_t i = 0; i + 4 <= mutations.size(); i += 4) {
+    const auto table = fonts::FindSfntTable(seed, kTables[mutations[i] % kTables.size()]);
+    if (table && !table->empty()) {
+      const size_t offset = static_cast<size_t>(table->data() - seed.data());
+      const size_t position = ((size_t{mutations[i + 1]} << 8) | mutations[i + 2]) % table->size();
+      bytes[offset + position] ^= mutations[i + 3];
+    }
+  }
+  return bytes;
+}
+
 std::vector<uint8_t> MakeSfnt(std::vector<TableSpec> tables, uint32_t magic = 0x00010000) {
   const size_t directorySize = 12 + tables.size() * 16;
   std::vector<uint8_t> result(directorySize, 0);
@@ -329,6 +354,26 @@ void ExerciseBitmapAdmission(const TextBackend& backend, FontHandle font, int gl
   (void)backend.bitmapGlyph(font, glyphIndex, scale, *metrics, metrics->rgbaBytes);
 }
 
+/// Shapes, measures, kerns and decodes at one variation instance, with one layout allowance.
+void ExerciseVariations(const FuzzTextBackend& backend, FontHandle font, int outlineGlyph,
+                        const FontVariationSettings& variations) {
+  constexpr std::string_view kText = "AVz";
+  TextBackend::VariationWork layout;
+  for (const bool vertical : {false, true}) {
+    const TextBackend::ShapedRun shaped = backend.shapeRunWithVariations(
+        font, 16.0f, kText, 0, kText.size(), vertical, TextOrientation::Upright,
+        FontVariant::Normal, false, {variations, &layout});
+    for (const TextBackend::ShapedGlyph& glyph : shaped.glyphs) {
+      (void)backend.variableGlyphOutlineComplexity(font, glyph.glyphIndex, variations);
+      (void)backend.glyphOutlineWithVariations(font, glyph.glyphIndex, 1.0f, true, variations);
+    }
+  }
+  (void)backend.crossSpanKernWithVariations(font, 16.0f, font, 16.0f, 'A', 'V', false,
+                                            TextOrientation::Mixed, nullptr, {variations, &layout});
+  (void)backend.variableGlyphOutlineComplexity(font, outlineGlyph, variations);
+  (void)backend.glyphOutlineWithVariations(font, outlineGlyph, 1.0f, true, variations);
+}
+
 void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle font,
                         int outlineGlyph = 0) {
   FuzzTextBackend backend(fontManager, registry);
@@ -352,6 +397,8 @@ void ExerciseLoadedFont(FontManager& fontManager, Registry& registry, FontHandle
   (void)variations.set(0x77676874u, 100.0);
   (void)DecodeVariableTrueTypeOutline(fontManager, font, outlineGlyph, 1.0f, variations);
   (void)VariableHorizontalAdvanceDelta(fontManager, font, outlineGlyph, variations);
+  (void)CoherentVariablePairAdvanceAdjustment(fontManager, font, 0, outlineGlyph, variations);
+  ExerciseVariations(backend, font, outlineGlyph, variations);
 
   constexpr std::string_view kText = "Az\xF0\x9F\x98\x81";
   (void)backend.shapeRun(font, 16.0f, kText, 0, kText.size(), false, FontVariant::SmallCaps, false);
@@ -413,6 +460,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // 'G' selects the trusted small-caps face with the remaining bytes as GSUB mutations; the
   // unmutated seed must report its smcp feature.
   const bool isTrustedSmallCapsSeed = size >= 1 && data[0] == 'G';
+  // 'V' selects the variable face with the remaining bytes as mutations of its variation tables.
+  if (size >= 1 && data[0] == 'V') {
+    const std::vector<uint8_t> bytes =
+        MutateVariableSeed(std::span<const uint8_t>(data, size).subspan(1));
+    // The simple tier reads only trusted faces; the full tier bounds untrusted ones.
+    for (const FontDataTrust variableTrust : {FontDataTrust::Trusted, FontDataTrust::Untrusted}) {
+      Registry registry;
+      FontManager fontManager(registry);
+      if (const FontHandle font = fontManager.loadFontData(bytes, variableTrust)) {
+        ExerciseLoadedFont(fontManager, registry, font, 1);
+      }
+    }
+    return 0;
+  }
   const bool isTrustedSmallCapsOracle = isTrustedSmallCapsSeed && isStructuredSeed;
   if (isTrustedSmallCapsSeed) {
     structured.bytes = MutateSmallCapsSeed(std::span<const uint8_t>(data, size).subspan(1));
