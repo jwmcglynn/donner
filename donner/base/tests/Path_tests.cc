@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <sstream>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/tests/BaseTestUtils.h"
 
 namespace donner {
 
@@ -3642,6 +3644,63 @@ TEST(Path, StrokeToFillCurveBoundaryOverridesSkipSubpathsWithoutCurves) {
   EXPECT_TRUE(filled.isInside({5, 20}));
   EXPECT_TRUE(filled.isInside({19, 24}));
   EXPECT_FALSE(filled.isInside({5, 10}));
+}
+
+TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidth) {
+  // An ellipse is smooth at its start point, so no join may stick out there.
+  const std::array<Vector2d, 6> radii = {
+      {{0.1, 0.1}, {1, 1}, {1, 0.5}, {10, 10}, {10, 5}, {100, 50}}};
+  for (const Vector2d& radius : radii) {
+    for (const double width : {6.0, 40.0}) {
+      SCOPED_TRACE(testing::Message() << "radius " << radius << " width " << width);
+      StrokeStyle style;
+      style.width = width;
+      const Path filled = PathBuilder()
+                              .addEllipse(Box2d(-radius, radius))
+                              .build()
+                              .strokeToFill(style, kFlattenTolerance);
+
+      const Vector2d edge = radius + Vector2d(width, width) * 0.5;
+      EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
+    }
+  }
+}
+
+TEST(Path, StrokeToFillClosedCurveKeepsCornerAtStart) {
+  // One curve that leaves its start point to the right and comes back to it upward.
+  const Path path =
+      PathBuilder().moveTo({0, 0}).curveTo({30, 0}, {0, 30}, {0, 0}).closePath().build();
+  StrokeStyle style;
+  style.width = 4.0;
+  style.join = LineJoin::Miter;
+
+  const Path mitered = path.strokeToFill(style, kFlattenTolerance);
+  EXPECT_THAT(mitered.bounds().topLeft, Vector2dNear(Vector2d(-2, -2), 1e-9));
+  EXPECT_TRUE(mitered.isInside({-1.9, -1.9}));
+
+  style.join = LineJoin::Bevel;
+  EXPECT_FALSE(path.strokeToFill(style, kFlattenTolerance).isInside({-1.9, -1.9}));
+}
+
+TEST(Path, StrokeToFillClosesEachCurvedSubpathSmoothly) {
+  const Path path = PathBuilder()
+                        .moveTo({-50, -50})
+                        .moveTo({0, -60})
+                        .lineTo({1, -60})
+                        .addCircle({0, 0}, 1)
+                        .addRect(Box2d({0, 60}, {1, 61}))
+                        .addCircle({200, 0}, 1)
+                        .build();
+  StrokeStyle style;
+  style.width = 40.0;
+
+  const Path filled = path.strokeToFill(style, kFlattenTolerance);
+
+  // Both circles end 21 from their center. isInside() also accepts points within 0.1 of the edge.
+  EXPECT_TRUE(filled.isInside({20.8, 0}));
+  EXPECT_FALSE(filled.isInside({21.2, 0}));
+  EXPECT_TRUE(filled.isInside({220.8, 0}));
+  EXPECT_FALSE(filled.isInside({221.2, 0}));
 }
 
 TEST(Path, StrokeToFillQuadWithControlAtEndUsesChordExitTangent) {

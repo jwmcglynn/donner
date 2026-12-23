@@ -13303,5 +13303,24 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, WideStrokeOfSmallCircleHasNoSpikeWhereThePathCloses) {
+  for (const std::string_view shape :
+       {R"(<circle cx="32" cy="32" r="1")", R"(<ellipse cx="32" cy="32" rx="1" ry="0.5")"}) {
+    SCOPED_TRACE(shape);
+    const RendererBitmap bitmap = RenderFullSvgDocument64(
+        std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)") +
+        std::string(shape) + R"( stroke="black" stroke-width="40"/></svg>)");
+
+    // The stroke covers x = 11 to x = 53.
+    EXPECT_THAT(PixelAt(bitmap, 54, 32), testing::ElementsAre(0, 0, 0, 0))
+        << "rendered bitmap: " << WriteBitmapToTestOutputs(bitmap, "small_circle_wide_stroke");
+    // tiny-skia strokes the curves itself and leaves a hole in the middle of so wide a stroke,
+    // which is a defect of its own.
+    if (ActiveRendererBackend() == RendererBackend::Geode) {
+      EXPECT_THAT(CountOpaqueInRow(bitmap, 32), testing::Eq(42));
+    }
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
