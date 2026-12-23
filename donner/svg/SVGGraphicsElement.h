@@ -119,7 +119,8 @@ public:
    * `transform`, so it maps into the user space that viewport element is placed in. When the
    * nearest viewport is the outermost \ref xml_svg (or this is the outermost \ref xml_svg), the
    * result maps into canvas coordinates and equals \ref getScreenCTM. That includes the outermost
-   * element's `transform`, as the SVG 2 text for `getCTM()` specifies.
+   * element's `transform`, \ref SVGSVGElement::currentScale and \ref
+   * SVGSVGElement::currentTranslate, as the SVG 2 text for `getCTM()` specifies.
    *
    * Viewport-establishing ancestors are \ref xml_svg and \ref xml_symbol. A `<symbol>` in the
    * document tree has no viewport size of its own, so it ends the walk without contributing a
@@ -146,7 +147,8 @@ public:
    * SVG DOM `getScreenCTM()` method. Donner renders a standalone document, so "screen" is the
    * pixel grid of the rendered canvas (see \ref SVGDocument::setCanvasSize). The result includes
    * every ancestor transform and viewport mapping, and the outermost \ref xml_svg element's
-   * `viewBox` fit and `transform`; it equals \ref elementFromWorld composed with \ref
+   * `viewBox` fit, `transform`, \ref SVGSVGElement::currentScale and \ref
+   * SVGSVGElement::currentTranslate; it equals \ref elementFromWorld composed with \ref
    * SVGDocument::canvasFromDocumentTransform for rendered elements, except that for a \ref xml_use
    * it leaves out the `x` and `y` attributes, and that a chain that overflows is zero scale, as for
    * \ref getCTM.

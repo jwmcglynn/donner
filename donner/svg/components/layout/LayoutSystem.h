@@ -149,8 +149,8 @@ public:
 
   /**
    * Try to compute the canvas-from-document transform, returning `std::nullopt` if the root
-   * `<svg>` element's `transform` or its composition with the root `viewBox` transform overflowed
-   * to a non-finite matrix.
+   * `<svg>` element's `transform` or its composition with the root `viewBox` transform and the
+   * document's zoom and pan overflowed to a non-finite matrix.
    *
    * @param registry ECS registry.
    */
@@ -159,7 +159,8 @@ public:
   /**
    * Get the transform that maps viewBox-space points to canvas-scaled output
    * space, baking in the root `preserveAspectRatio` fit followed by the root
-   * `<svg>` element's own `transform` (SVG 2 section 8.6). Despite the previous
+   * `<svg>` element's own `transform` (SVG 2 section 8.6) and the document's zoom
+   * and pan (\ref SVGSVGElement::setCurrentScale). Despite the previous
    * `getDocumentFromCanvasTransform` name, this is a `canvasFromDocument`
    * transform (input = document/viewBox, output = canvas).
    *

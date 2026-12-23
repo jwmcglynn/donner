@@ -9,6 +9,7 @@
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SizedElementAttributes.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -194,6 +195,56 @@ void SVGSVGElement::setHeight(std::optional<Lengthd> value) {
       [this]() { components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/true); });
   details::SetSizedElementLength(handle_, mutation.access(), &SizedElementProperties::height,
                                  value);
+}
+
+double SVGSVGElement::currentScale() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const auto& context = handle_.registry()->ctx().get<components::SVGDocumentContext>();
+  return context.rootEntity == handle_.entity() ? context.currentScale : 1.0;
+}
+
+void SVGSVGElement::setCurrentScale(double scale) {
+  if (std::isfinite(scale)) {
+    setZoomAndPan(scale, std::nullopt);
+  }
+}
+
+Vector2d SVGSVGElement::currentTranslate() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const auto& context = handle_.registry()->ctx().get<components::SVGDocumentContext>();
+  return context.rootEntity == handle_.entity() ? context.currentTranslate : Vector2d();
+}
+
+void SVGSVGElement::setCurrentTranslate(const Vector2d& translate) {
+  if (IsFinite(translate)) {
+    setZoomAndPan(std::nullopt, translate);
+  }
+}
+
+void SVGSVGElement::setZoomAndPan(std::optional<double> scale, std::optional<Vector2d> translate) {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto& context = handle_.registry()->ctx().get<components::SVGDocumentContext>();
+  if (context.rootEntity != handle_.entity()) {
+    mutation.cancel();
+    return;
+  }
+
+  const double newScale = scale.value_or(context.currentScale);
+  const Vector2d newTranslate = translate.value_or(context.currentTranslate);
+  // `Vector2d` compares with a tolerance, which would drop a small pan.
+  if (newScale == context.currentScale && newTranslate.x == context.currentTranslate.x &&
+      newTranslate.y == context.currentTranslate.y) {
+    mutation.cancel();
+    return;
+  }
+
+  context.currentScale = newScale;
+  context.currentTranslate = newTranslate;
+  components::LayoutSystem().invalidate(handle_, /*viewportChanged=*/false);
+  // Everything on the canvas moves or scales, which the dirty flags of the root do not say.
+  if (auto* renderState = handle_.registry()->ctx().find<components::RenderTreeState>()) {
+    renderState->needsFullRebuild = true;
+  }
 }
 
 std::optional<SVGElement> SVGSVGElement::getElementById(std::string_view id) const {

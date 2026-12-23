@@ -80,6 +80,26 @@ donner_multi_transitioned_test(
 )
 
 donner_cc_test(
+    name = "zoom_and_pan_tests",
+    srcs = ["ZoomAndPan_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "texture_hand_out_queue_tests",
     srcs = ["TextureHandOutQueue_tests.cc"],
     deps = [

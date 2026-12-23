@@ -320,7 +320,8 @@ public:
       layoutSystem = registry_.ctx().get<LayoutSystem*>();
     }
 
-    rootViewBoxTransform_ = layoutSystem ? layoutSystem->getRootViewBoxTransform(registry)
+    clipViewportFromDocumentWorld_ = layoutSystem
+                                         ? layoutSystem->getRootViewBoxTransform(registry)
                                          : LayoutSystem().getRootViewBoxTransform(registry);
     const std::optional<Transform2d> maybeCanvasFromDocument =
         layoutSystem ? layoutSystem->tryGetCanvasFromDocumentTransform(registry)
@@ -336,6 +337,22 @@ public:
       const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
       userLanguages_ = documentContext.userLanguages;
       supportedExtensions_ = documentContext.supportedExtensions;
+
+      // Zoom and pan move the root's content, but not the viewport that clips it. They apply after
+      // the root's own transform, which moves both, so take that one out again.
+      if (documentContext.hasZoomOrPan()) {
+        const EntityHandle root(registry_, documentContext.rootEntity);
+        const Transform2d canvasFromClipViewport =
+            root.all_of<TransformComponent>() ? LayoutSystem().getEntityFromParentTransform(root)
+                                              : Transform2d();
+        const Transform2d clipViewportFromCanvas = canvasFromClipViewport.inverse();
+        const Transform2d clipViewportFromDocumentWorld =
+            canvasFromDocumentWorldTransform_ * clipViewportFromCanvas;
+        // Not finite if the root's transform has no usable inverse.
+        if (isFiniteClipTransform(clipViewportFromDocumentWorld)) {
+          clipViewportFromDocumentWorld_ = clipViewportFromDocumentWorld;
+        }
+      }
     }
 
     if (verbose_) {
@@ -443,7 +460,7 @@ public:
     // viewport's own user space so each renderer can use its actual surface transform.
     const Transform2d viewportFromContent =
         treeEntity == registry_.ctx().get<SVGDocumentContext>().rootEntity
-            ? rootViewBoxTransform_
+            ? clipViewportFromDocumentWorld_
             : LayoutSystem().getEntityContentFromEntityTransform(
                   EntityHandle(registry_, treeEntity));
     return viewportFromContent.determinant() != 0.0
@@ -2257,10 +2274,12 @@ private:
   /// values.
   ContextPaintServers contextPaintServers_;
 
-  /// Root `<svg>` viewBox-to-viewport transform (without any root `<svg>` `transform`).
-  Transform2d rootViewBoxTransform_;
+  /// Transform from the SVG document viewBox space to the viewport that clips the root `<svg>`: the
+  /// viewBox fit and the document's zoom and pan, without any root `<svg>` `transform`.
+  Transform2d clipViewportFromDocumentWorld_;
 
-  /// Transform from the SVG document viewBox space to the canvas (viewBox fit * root transform).
+  /// Transform from the SVG document viewBox space to the canvas (viewBox fit * root transform
+  /// * zoom and pan).
   Transform2d canvasFromDocumentWorldTransform_;
   bool canvasTransformValid_ = true;
 

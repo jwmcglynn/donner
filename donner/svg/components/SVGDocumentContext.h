@@ -108,6 +108,19 @@ public:
   /// is drawn inside another one. When unset, they use \ref canvasSize.
   std::optional<Vector2d> mediaViewport;
 
+  /// Zoom factor of the document, from \ref SVGSVGElement::setCurrentScale on the outermost `svg`.
+  double currentScale = 1.0;
+
+  /// Pan offset of the document in canvas coordinates, applied after \ref currentScale. From \ref
+  /// SVGSVGElement::setCurrentTranslate on the outermost `svg`.
+  Vector2d currentTranslate;
+
+  /// Returns true if \ref currentScale and \ref currentTranslate change anything. This is exact,
+  /// unlike the comparison operator of `Vector2d`.
+  bool hasZoomOrPan() const {
+    return currentScale != 1.0 || currentTranslate.x != 0.0 || currentTranslate.y != 0.0;
+  }
+
   /// Current document time in seconds, advanced by \ref SVGDocument::setTime(). Used by the
   /// animation system to evaluate animation state.
   double documentTime = 0.0;

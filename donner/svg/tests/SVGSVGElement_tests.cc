@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string>
@@ -12,6 +13,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGCircleElement.h"  // For a negative cast test.
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGUseElement.h"
@@ -1523,6 +1525,114 @@ TEST(SVGSVGElementTests, RectangleQueriesFollowEdits) {
 
   svg.removeChild(nested);
   EXPECT_THAT(Ids(nested.getIntersectionList(Rect(0, 0, 100, 100))), IsEmpty());
+}
+
+TEST(SVGSVGElementTests, ZoomAndPanDefaultsAndSetters) {
+  SVGDocument document = parseSvg(R"(<svg xmlns="http://www.w3.org/2000/svg" />)");
+  SVGSVGElement svg = document.svgElement();
+  EXPECT_THAT(svg.currentScale(), Eq(1.0));
+  EXPECT_THAT(svg.currentTranslate(), Eq(Vector2d()));
+
+  svg.setCurrentScale(2.5);
+  svg.setCurrentTranslate(Vector2d(3, -4));
+  EXPECT_THAT(svg.currentScale(), Eq(2.5));
+  EXPECT_THAT(svg.currentTranslate(), Eq(Vector2d(3, -4)));
+  EXPECT_THAT(document.svgElement().currentScale(), Eq(2.5));
+  EXPECT_THAT(svg.getAttribute("transform"), Eq(std::nullopt));
+
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  svg.setCurrentScale(kInfinity);
+  svg.setCurrentScale(std::numeric_limits<double>::quiet_NaN());
+  svg.setCurrentTranslate(Vector2d(kInfinity, 0));
+  svg.setCurrentTranslate(Vector2d(0, std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_THAT(svg.currentScale(), Eq(2.5));
+  EXPECT_THAT(svg.currentTranslate(), Eq(Vector2d(3, -4)));
+
+  const std::uint64_t revision = document.handle()->revision();
+  svg.setCurrentScale(2.5);
+  svg.setCurrentTranslate(Vector2d(3, -4));
+  EXPECT_THAT(document.handle()->revision(), Eq(revision)) << "Nothing changed";
+}
+
+/// A zoom that overflows the matrix collapses the document to a point.
+TEST(SVGSVGElementTests, ZoomThatOverflowsTheMatrix) {
+  SVGDocument document = parseSvg(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50" />)");
+  document.svgElement().setCurrentScale(std::numeric_limits<double>::max());
+  EXPECT_THAT(document.canvasFromDocumentTransform(), TransformEq(Transform2d::Scale(0)));
+}
+
+/// The matrices of the document include its zoom and pan, outside the root's own `transform`, and
+/// the values that describe the content alone do not.
+TEST(SVGSVGElementTests, ZoomAndPanInMatrices) {
+  SVGDocument document = parseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 50 50"
+         transform="translate(10 0)">
+      <svg x="5" y="5" width="20" height="20"><rect id="r" x="1" width="4" height="4" /></svg>
+    </svg>)svg");
+  SVGSVGElement svg = document.svgElement();
+  const SVGGraphicsElement rect = Find(document, "#r").cast<SVGGraphicsElement>();
+  const Transform2d documentFromRect = rect.elementFromWorld();
+  const std::optional<Transform2d> viewportFromRect = rect.getCTM();
+  ASSERT_THAT(viewportFromRect, Ne(std::nullopt));
+
+  svg.setCurrentScale(3);
+  svg.setCurrentTranslate(Vector2d(7, 9));
+
+  const Transform2d canvasFromDocument = Transform2d::Scale(2) * Transform2d::Translate(10, 0) *
+                                         Transform2d::Scale(3) * Transform2d::Translate(7, 9);
+  EXPECT_THAT(document.canvasFromDocumentTransform(), TransformEq(canvasFromDocument));
+  EXPECT_THAT(svg.getCTM(), Optional(TransformEq(canvasFromDocument)));
+  EXPECT_THAT(svg.getScreenCTM(), Optional(TransformEq(canvasFromDocument)));
+  EXPECT_THAT(rect.getScreenCTM(),
+              Optional(TransformEq(Transform2d::Translate(5, 5) * canvasFromDocument)));
+
+  EXPECT_THAT(rect.getCTM(), Optional(TransformEq(*viewportFromRect)));
+  EXPECT_THAT(rect.elementFromWorld(), TransformEq(documentFromRect));
+  EXPECT_THAT(svg.transform(), TransformEq(Transform2d::Translate(10, 0)));
+  EXPECT_THAT(document.canvasSize(), Eq(Vector2i(100, 100)));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(12, 10, 1, 1))), ElementsAre("r"));
+}
+
+TEST(SVGSVGElementTests, ZoomAndPanIgnoredOnOtherSvgElements) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><svg id="nested" /></svg>)");
+  document.svgElement().setCurrentScale(2);
+  document.svgElement().setCurrentTranslate(Vector2d(1, 2));
+  const Transform2d canvasFromDocument = document.canvasFromDocumentTransform();
+
+  for (SVGSVGElement svg :
+       {Find(document, "#nested").cast<SVGSVGElement>(), SVGSVGElement::Create(document)}) {
+    svg.setCurrentScale(5);
+    svg.setCurrentTranslate(Vector2d(6, 7));
+    EXPECT_THAT(svg.currentScale(), Eq(1.0));
+    EXPECT_THAT(svg.currentTranslate(), Eq(Vector2d()));
+  }
+  EXPECT_THAT(document.svgElement().currentScale(), Eq(2.0));
+  EXPECT_THAT(document.canvasFromDocumentTransform(), TransformEq(canvasFromDocument));
+}
+
+/// A canvas point converted to the document finds what is drawn there.
+TEST(SVGSVGElementTests, ZoomAndPanMoveHitTesting) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" x="10" y="10" width="10" height="10" />
+    </svg>)");
+  SVGSVGElement svg = document.svgElement();
+  svg.setCurrentScale(2);
+  svg.setCurrentTranslate(Vector2d(30, 0));
+
+  // The rectangle is drawn from (50, 20) to (70, 40).
+  DonnerController controller(document);
+  const Transform2d documentFromCanvas = document.canvasFromDocumentTransform().inverse();
+  const auto hitIdAt = [&](const Vector2d& canvasPoint) -> std::optional<RcString> {
+    const auto hit = controller.findIntersecting(documentFromCanvas.transformPosition(canvasPoint));
+    return hit ? std::make_optional(hit->id()) : std::nullopt;
+  };
+  EXPECT_THAT(hitIdAt(Vector2d(52, 22)), Optional(Eq("r")));
+  EXPECT_THAT(hitIdAt(Vector2d(68, 38)), Optional(Eq("r")));
+  EXPECT_THAT(hitIdAt(Vector2d(15, 15)), Eq(std::nullopt));
+  EXPECT_THAT(hitIdAt(Vector2d(72, 38)), Eq(std::nullopt));
 }
 
 }  // namespace donner::svg
