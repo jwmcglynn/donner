@@ -305,6 +305,80 @@ INSTANTIATE_TEST_SUITE_P(
                    Text(R"(x<tspan fill="red">b</tspan><tspan fill="red">d</tspan>y)"), false}),
     [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
 
+/// Replaces the first occurrence of \p from in the source.
+void EditSource(SVGDocument& document, std::string_view from, std::string_view to) {
+  const std::size_t start = document.source().find(from);
+  const xml::ApplySourceEditResult result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + from.size())},
+      .replacement = to,
+      .sourceVersion = document.sourceVersion(),
+  });
+  EXPECT_THAT(result.applied, testing::IsTrue());
+  EXPECT_THAT(result.diagnostic, testing::Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SourceEdits, MixedContentTextChange,
+    testing::Values(
+        ChangeCase{"edit", std::string(kMixedText),
+                   [](SVGDocument& document) { EditSource(document, "you", "yes"); },
+                   Text(R"(Hel<tspan fill="red">lo</tspan> yes)")},
+        ChangeCase{"second_edit", std::string(kMixedText),
+                   [](SVGDocument& document) {
+                     EditSource(document, "you", "yes");
+                     EditSource(document, "yes", "yet");
+                   },
+                   Text(R"(Hel<tspan fill="red">lo</tspan> yet)")},
+        ChangeCase{"edit_after_comment", Text("Hel<!-- c -->lo"),
+                   [](SVGDocument& document) { EditSource(document, "lo<", "p<"); }, Text("Help")},
+        ChangeCase{"edit_before_cdata", Text("Hel<![CDATA[lo]]>"),
+                   [](SVGDocument& document) { EditSource(document, "Hel", "Jel"); },
+                   Text("Jello")},
+        ChangeCase{"second_edit_after_comment", Text("Hel<!-- c -->lo"),
+                   [](SVGDocument& document) {
+                     EditSource(document, "lo<", "p<");
+                     EditSource(document, "p<", "m<");
+                   },
+                   Text("Helm")},
+        ChangeCase{"edit_into_comment_only", Text("<!-- c -->"),
+                   [](SVGDocument& document) { EditSource(document, "-->", "-->ab"); }, Text("ab")},
+        ChangeCase{"edit_nested_span_twice", kNestedSpans,
+                   [](SVGDocument& document) {
+                     EditSource(document, ">b<", ">x<");
+                     EditSource(document, ">x<", ">y<");
+                   },
+                   Text(R"(a<tspan fill="red">y<tspan fill="blue">c</tspan>d</tspan>e)")},
+        ChangeCase{"set_namespace", std::string(kMixedText),
+                   [](SVGDocument& document) {
+                     document.svgElement().setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"),
+                                                        "urn:x");
+                   },
+                   std::string(kMixedText)},
+        ChangeCase{"edit_in_namespace", std::string(kMixedText),
+                   [](SVGDocument& document) {
+                     EditSource(document, "<text ", R"(<text xmlns:x="urn:x" )");
+                   },
+                   std::string(kMixedText)},
+        ChangeCase{"edit_in_namespace_after_comment", Text("Hel<!-- c -->lo"),
+                   [](SVGDocument& document) {
+                     EditSource(document, "<text ", R"(<text xmlns:x="urn:x" )");
+                   },
+                   Text("Hello")},
+        ChangeCase{"set_text_then_namespace", kTwoSpans,
+                   [](SVGDocument& document) {
+                     SVGTextElement text = Get(document, "#t").cast<SVGTextElement>();
+                     text.setTextContent("x");
+                     text.setAttribute(xml::XMLQualifiedNameRef("xmlns", "x"), "urn:x");
+                   },
+                   Text(R"(x<tspan fill="red">b</tspan><tspan fill="red">d</tspan>)"), false},
+        ChangeCase{"delete_child_after_edit", std::string(kMixedText),
+                   [](SVGDocument& document) {
+                     EditSource(document, "you", "yes");
+                     document.removeElement(Get(document, "tspan"));
+                   },
+                   Text("Hel yes")}),
+    [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
+
 TEST(MixedContentText, KeepsOrderAfterMove) {
   const std::string source = Svg(std::string(kMixedText) + R"(<g id="dest"/>)");
   {

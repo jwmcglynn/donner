@@ -316,6 +316,29 @@ std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
   };
 }
 
+/**
+ * Returns true if \p edit lies in the value of \p element at \p valueRange, and that value is all
+ * text of the element. A comment or CDATA section can split the text, and the value then covers
+ * only one part of it.
+ */
+bool CanEditElementValue(const XMLNode& element, std::string_view source,
+                         SourceEditRange valueRange, SourceEditRange edit) {
+  if (!ContainsEditRange(valueRange, edit)) {
+    return false;
+  }
+
+  const std::optional<SourceRange> location = element.getNodeLocation();
+  if (!location.has_value() || !location->start.offset.has_value() ||
+      !location->end.offset.has_value()) {
+    return true;
+  }
+
+  const std::optional<std::size_t> start = FindOpeningTagEnd(source, *location->start.offset);
+  const std::optional<std::size_t> end = FindClosingTagStart(source, *location->end.offset);
+  return !start.has_value() || !end.has_value() ||
+         ContainsEditRange(valueRange, SourceEditRange{.start = *start, .end = *end});
+}
+
 std::optional<TextNodeEdit> GetTextNodeEdit(const XMLDocument& document, SourceEditRange range) {
   if (document.source().empty() || range.start >= document.source().size()) {
     return std::nullopt;
@@ -392,7 +415,7 @@ std::optional<TextNodeEdit> GetTextNodeEdit(const XMLDocument& document, SourceE
     };
   }
 
-  if (!ContainsEditRange(*valueRange, range)) {
+  if (!CanEditElementValue(*node, document.source(), *valueRange, range)) {
     return std::nullopt;
   }
 
