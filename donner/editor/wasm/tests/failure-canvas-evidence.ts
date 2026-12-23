@@ -469,6 +469,7 @@ export async function captureFailureCanvasEvidence(
         nowMs: performance.now(),
         rasterPhases: w.__donnerRasterWorkPhases ?? null,
         sampleThumbnails: w.__donnerSampleThumbnailStats ?? null,
+        layerThumbnails: w.__donnerLayerThumbnailStats ?? null,
         frameLoop: w.__donnerFrameLoopStats ?? null,
         presentationQueue: w.__donnerPresentationQueueStats ?? null,
         hostFrames: w.__donnerHostFrameTiming ?? null,

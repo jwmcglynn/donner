@@ -60,6 +60,7 @@ import {
   latencyGateMode,
   runCompletionCheck,
 } from "./latency-gates.mjs";
+import { expectLayerThumbnailsToSettle } from "./layer-thumbnail-settle";
 import {
   heldFastPathResultCount,
   heldMaskedDragShapeFailures,
@@ -843,10 +844,9 @@ test(
           }).toEqual(
             expect.objectContaining({ pending: false, active: false, resultReady: false }),
           );
-          await expect.poll(async () => (await snapshot(page)).layerThumbnails?.deferredCount, {
-            timeout: 15000,
+          await expectLayerThumbnailsToSettle(page, {
             message: "warm input must start after layer previews settle",
-          }).toBe(0);
+          });
         }
         const before = await snapshot(page);
         const latencies: number[] = [];
@@ -1251,14 +1251,9 @@ test(
         "donner-splash",
       );
       await waitForSplashDisplayed(page);
-      await expect.poll(async () => {
-        const layerThumbnails = (await snapshot(page)).layerThumbnails;
-        return layerThumbnails !== undefined && layerThumbnails.rowCount > 0
-          && layerThumbnails.deferredCount === 0;
-      }, {
-        timeout: 20000,
+      await expectLayerThumbnailsToSettle(page, {
         message: "deferred layer thumbnails must populate and finish before checking parked idle",
-      }).toBe(true);
+      });
       await waitForResourceIdle(page);
       const baseline = monitoredMemory();
       const idleFrames = (await snapshot(page)).frameLoop!.renderedFrames;
