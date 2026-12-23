@@ -1052,6 +1052,60 @@ TEST(RendererPublicApiTest, ExternalUsesOfOneSymbolUseTheirOwnVariables) {
   }
 }
 
+// SVG 2 section 5.5: an instance holds a copy of an inner `<use>`, so that `<use>` still gives the
+// external symbol its viewport.
+TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceKeepsItsSize) {
+  struct Case {
+    std::string_view description;
+    std::string_view host;
+    std::string_view expected;
+  };
+  constexpr std::string_view kSquare = R"svg(<rect width="16" height="16" fill="blue"/>)svg";
+  const Case cases[] = {
+      {"use of a use",
+       R"svg(<defs><use id="e" href="external.svg#s" width="16" height="16"/></defs>
+         <use href="#e"/>)svg",
+       kSquare},
+      {"use of a group",
+       R"svg(<defs><g id="e"><use href="external.svg#s" width="16" height="16"/></g></defs>
+         <use href="#e"/>)svg",
+       kSquare},
+      {"pattern content",
+       R"svg(<defs><pattern id="p" patternUnits="userSpaceOnUse" width="64" height="32">
+           <use href="external.svg#s" width="16" height="16"/></pattern></defs>
+         <rect width="64" height="32" fill="url(#p)"/>)svg",
+       kSquare},
+      {"font-relative size of each instance",
+       R"svg(<defs><use id="e" href="external.svg#s" width="2em" height="2em"/></defs>
+         <use href="#e" font-size="4"/><use href="#e" x="32" font-size="10"/>)svg",
+       R"svg(<rect width="8" height="8" fill="blue"/>
+         <rect x="32" width="20" height="20" fill="blue"/>)svg"},
+      {"variable of each instance",
+       R"svg(<defs><use id="e" href="external.svg#s" width="var(--w)" height="var(--w)"/></defs>
+         <use href="#e" style="--w: 8"/><use href="#e" x="32" style="--w: 20"/>)svg",
+       R"svg(<rect width="8" height="8" fill="blue"/>
+         <rect x="32" width="20" height="20" fill="blue"/>)svg"},
+  };
+  const auto document = [](std::string_view content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32">)svg" +
+           std::string(content) + "</svg>";
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    const ExternalUseRenderResult actual = RenderExternalUse(
+        document(testCase.host),
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 2 2">
+          <rect width="2" height="2" fill="blue"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+    SVGDocument expectedDocument = ParseDocument(document(testCase.expected));
+    Renderer expectedRenderer;
+    expectedRenderer.draw(expectedDocument);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, NormalizeSnapshot(expectedRenderer.takeSnapshot()),
+        "external_use_inside_another_instance", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseExplicitAndContextPaintOverrideInheritedFill) {
   const ExternalUseRenderResult actual = RenderExternalUse(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">

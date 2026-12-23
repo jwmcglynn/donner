@@ -261,6 +261,12 @@ SizedElementProperties InstanceSizeProperties(EntityHandle lightEntity, EntityHa
   return properties;
 }
 
+/// The element that a shadow entity copies, or \p entity itself.
+EntityHandle LightElement(EntityHandle entity) {
+  const auto* shadow = entity.try_get<ShadowEntityComponent>();
+  return shadow ? EntityHandle(*entity.registry(), shadow->lightEntity) : entity;
+}
+
 /// The occurrence of \p useEntity that \p instance belongs to. In a same-document instance, that is
 /// the tree parent. An external instance is the referenced element, in another registry.
 EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
@@ -2008,8 +2014,10 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
 
   const FontMetrics fontMetrics = resolveFontMetrics(registry, shadowEntity, Box2d());
 
-  // Must be sized elements
-  const auto* parentSizedElement = useEntity.try_get<SizedElementComponent>();
+  // Must be sized elements. An external `<use>` inside another instance is a copy, whose size
+  // attributes are on the original.
+  const EntityHandle lightUse = LightElement(useEntity);
+  const auto* parentSizedElement = lightUse.try_get<SizedElementComponent>();
   const auto* targetSizedElement = registry.try_get<SizedElementComponent>(symbolEntity);
   if (!parentSizedElement || !targetSizedElement) {
     return false;
@@ -2031,8 +2039,7 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   SizedElementProperties properties =
       InstanceSizeProperties(EntityHandle(registry, symbolEntity), instance);
   const EntityHandle occurrence = UseOccurrence(useEntity, instance);
-  const SizedElementProperties parentProperties =
-      InstanceSizeProperties(useEntity, occurrence);
+  const SizedElementProperties parentProperties = InstanceSizeProperties(lightUse, occurrence);
 
   const FontMetrics useFontMetrics =
       resolveFontMetrics(*occurrence.registry(), occurrence.entity(), Box2d());
