@@ -839,6 +839,24 @@ TEST(SVGDocument, EmptySelectorSourceSetterReplacesMaterializedRawText) {
   }
 }
 
+TEST(SVGDocument, PathLengthQueryAfterRemovingReferencedPaintContent) {
+  for (const std::string_view removed : {"pattern", "mask", "marker", "defs"}) {
+    SCOPED_TRACE(removed);
+    SVGDocument document = ParseSVG(
+        R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>)x"
+        R"x(<pattern id="p" width="4" height="4"><rect width="2" height="2"/></pattern>)x"
+        R"x(<mask id="m"><rect width="9" height="9"/></mask>)x"
+        R"x(<marker id="k"><rect width="2" height="2"/></marker></defs>)x"
+        R"x(<path d="M0 0H5V6" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x");
+    Renderer renderer;
+    renderer.draw(document);
+    const Entity source = document.querySelector(removed)->unsafeEntityHandle().entity();
+    document.querySelector(removed)->remove();
+    ASSERT_FALSE(document.unsafeRegistry().valid(source));
+    EXPECT_EQ(document.querySelector("path")->cast<SVGPathElement>().computedPathLength(), 11);
+  }
+}
+
 /// Whole-document invalidation observed after a typed text edit on a built render tree.
 struct TextEditInvalidation {
   bool fullRebuild = false;
