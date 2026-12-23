@@ -82,7 +82,8 @@ public:
   /// and `TextEngine` (with `FontMetricsProvider`) are installed on \p registry.
   static void ensureDocumentFontsPrepared(Registry& registry);
 
-  /// Install a \ref FontMetricsProvider backed by \p engine onto \p registry's context.
+  /// Install a \ref FontMetricsProvider backed by \p engine onto \p registry's context. The first
+  /// one discards the layout that was computed without fonts.
   /// Must be called after `registry.ctx().emplace<TextEngine>(...)` returns so `registry.ctx()`
   /// is never re-entered during `emplace`.
   static void installFontMetricsProvider(Registry& registry, TextEngine& engine);

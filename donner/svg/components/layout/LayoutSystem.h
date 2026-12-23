@@ -72,6 +72,9 @@ public:
   /// Refresh styles and retire stale cached layout once for public pre-render queries.
   static void preparePendingLayoutForPublicQuery(Registry& registry);
 
+  /// Discard cached sizes, viewports and transforms, so that they are computed again when needed.
+  static void discardComputedLayout(Registry& registry);
+
   /**
    * Calculate the intrinsic aspect ratio per
    * https://svgwg.org/svg2-draft/coords.html#SizingSVGInCSS, which defines how content is scaled to

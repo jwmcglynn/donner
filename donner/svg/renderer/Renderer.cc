@@ -29,6 +29,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/core/NonScalingStroke.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -926,6 +927,10 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   SVGDocument document = element.ownerDocument();
   DocumentWriteAccess access = document.writeAccess();
   Registry& registry = document.registry();
+  // Text bounds load fonts, which discards layout. Do it before the state is saved and prepared.
+  if (!registry.ctx().contains<FontMetricsProvider>()) {
+    TextEngine::ensureDocumentFontsPrepared(registry);
+  }
   ScopedRenderInvalidationRestore restoreInvalidation(registry);
 
   ParseWarningSink warnings;

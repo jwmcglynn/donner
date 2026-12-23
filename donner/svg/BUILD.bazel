@@ -33,6 +33,8 @@ _SVG_ELEMENT_FASTBUILD_COPTS = select({
 donner_cc_library(
     name = "svg_element_impl",
     srcs = [
+        "ComputedGeometryQuery.cc",
+        "ComputedGeometryQuery.h",
         "DonnerController.cc",
         "ElementFactory.cc",
         "FilterAttributes.cc",
