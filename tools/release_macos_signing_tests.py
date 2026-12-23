@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import unittest
 from unittest import mock
 import zipfile
 
+from tools import release_candidate as candidate
 from tools import release_macos_signing as signing
 
 
@@ -21,14 +23,10 @@ class SigningTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.team = "ABCDEFGHIJ"
-        self.digest = "a" * 64
-        self.assets = [
-            {"name": signing.ARCHIVE, "id": 1, "size": 100, "digest": "sha256:" + self.digest},
-            {"name": signing.ARCHIVE + ".sha256", "id": 2, "size": 97,
-             "digest": "sha256:" + "b" * 64},
-        ]
-        self.release = {"tag_name": "v0.8.0", "draft": False, "immutable": False,
-                        "id": 10, "assets": self.assets}
+        self.commit = "c" * 40
+        self.original = b"original ZIP"
+        self.selection = signing.Selection("v0.8.1", self.commit, 77, 2,
+                                           hashlib.sha256(self.original).hexdigest())
         self.signature = ("TeamIdentifier=" + self.team + "\n"
                           "Authority=Developer ID Application: Example (" + self.team + ")\n"
                           "Authority=Developer ID Certification Authority\n"
@@ -36,30 +34,157 @@ class SigningTest(unittest.TestCase):
                           "CodeDirectory v=20500 size=99 flags=0x10000(runtime) hashes=1+7\n"
                           "Timestamp=Oct 25, 2026 at 12:00:00\n")
 
-    def test_inputs_reject_ref_injection_and_abbreviated_identities(self):
-        signing.check_inputs("v0.8.0", "a" * 40, self.digest)
-        for tag in ("main", "v0.8.0/../../main", "v0.8.0;echo", "v0.8.0\n", "v0.8.0-rc1"):
-            with self.subTest(tag=tag), self.assertRaises(ValueError):
-                signing.check_inputs(tag, "a" * 40, self.digest)
-        for commit, digest in (("a" * 7, self.digest), ("a" * 40, "b" * 63)):
-            with self.subTest(commit=commit), self.assertRaises(ValueError):
-                signing.check_inputs("v0.8.0", commit, digest)
+    def test_selection_accepts_only_an_allowlisted_release_and_full_identities(self):
+        self.assertEqual(signing.RELEASES, {"v0.8.1": ("refs/heads/release/v0.8.1", False)})
+        self.assertEqual(self.selection.ref, "refs/heads/release/v0.8.1")
+        good = ("v0.8.1", self.commit, 77, 2, "a" * 64)
+        cases = [(0, value) for value in ("main", "v0.8.0", "v0.8.2", "v0.9.0", "v0.8.1\n",
+                                          "v0.8.1;echo", "v0.8.1/../../main", "v0.8.1-rc1", "")]
+        cases += [(1, "c" * 7), (1, "C" * 40), (1, "c" * 40 + "\n"), (2, 0), (2, True), (3, 0),
+                  (4, "a" * 63), (4, "A" * 64), (4, "a" * 64 + "\n")]
+        for index, value in cases:
+            with self.subTest(index=index, value=value), self.assertRaises(ValueError):
+                signing.Selection(*(value if i == index else item for i, item in enumerate(good)))
 
-    def test_release_asset_selection_rejects_changed_missing_duplicate_or_oversized_assets(self):
-        self.assertEqual(set(signing.release_assets(self.release, "v0.8.0", self.digest)),
-                         {signing.ARCHIVE, signing.ARCHIVE + ".sha256"})
-        changes = [{"tag_name": "v0.9.0"}, {"draft": True}, {"immutable": True},
-                   {"assets": self.assets[:1]}, {"assets": self.assets + self.assets}]
-        for change in changes:
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                signing.release_assets({**self.release, **change}, "v0.8.0", self.digest)
-        for field, value in (("id", True), ("id", -1), ("size", 0),
-                             ("size", signing.native.MAX_ARCHIVE_BYTES + 1),
-                             ("digest", "sha256:" + "c" * 64)):
-            release = copy.deepcopy(self.release)
-            release["assets"][0][field] = value
-            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
-                signing.release_assets(release, "v0.8.0", self.digest)
+    def prepare(self, *, run=None, artifact=None, original=None, checksum=None, extra=None,
+                attested=("refs/heads/release/v0.8.1", None), selection=None):
+        """Run `prepare` on a retained preflight package served by a fake GitHub."""
+        original = original or self.original
+        digest = hashlib.sha256(original).hexdigest()
+        files = {name: b"x" for name in signing.native.NAMES}
+        files[signing.ARCHIVE] = original
+        files[signing.ARCHIVE + ".sha256"] = (checksum or f"{digest}  {signing.ARCHIVE}\n").encode()
+        files.update(extra or {})
+        stored = self.root / "stored.zip"
+        with zipfile.ZipFile(stored, "w") as archive:
+            for name, data in files.items():
+                archive.writestr(name, data)
+        source = {"head_branch": "release/v0.8.1", "head_sha": self.commit}
+        run = {"id": 77, "run_attempt": 2, "path": ".github/workflows/bcr_preflight.yml",
+               "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
+               "repository": {"full_name": signing.REPOSITORY}, **source, **(run or {})}
+        name = f"donner-editor-darwin-arm64-{self.commit}-2"
+        artifact = {"id": 88, "name": name, "expired": False, "workflow_run": {"id": 77, **source},
+                    "digest": "sha256:" + hashlib.sha256(stored.read_bytes()).hexdigest(),
+                    **(artifact or {})}
+
+        def api(path):
+            if path == "actions/runs/77/attempts/2":
+                return run
+            self.assertEqual(path, f"actions/runs/77/artifacts?per_page=100&name={name}")
+            return {"artifacts": [artifact]}
+
+        def platform(*args, **kwargs):
+            self.commands.append(args)
+            named = {flag: args[args.index(flag) + 1] for flag in args if flag.startswith("--s")}
+            if (named["--source-ref"], named["--source-digest"]) != (attested[0], attested[1] or self.commit):
+                raise ValueError("attestation names another source")
+            return "[]"
+
+        self.commands = []
+        work = Path(tempfile.mkdtemp(dir=self.root)) / "work"
+        with mock.patch.object(signing, "api", side_effect=api), \
+             mock.patch.object(signing, "run", side_effect=platform), \
+             mock.patch.object(candidate, "_download_artifact",
+                               side_effect=lambda _, path: path.write_bytes(stored.read_bytes())), \
+             mock.patch.object(signing, "extract", return_value={"LICENSE": {}}), \
+             mock.patch.object(signing.native, "_check_embedded_build_info") as identity, \
+             mock.patch.object(signing.native, "validate_native") as native, \
+             mock.patch.dict(os.environ, {"GITHUB_SHA": "e" * 40, "GITHUB_RUN_ID": "5",
+                                          "GITHUB_RUN_ATTEMPT": "1"}):
+            signing.prepare(work, selection or self.selection)
+        identity.assert_called_once_with(work / "original" / signing.ARCHIVE,
+                                         f"0.8.1\n{self.commit}\n".encode())
+        native.assert_called_once()
+        return work
+
+    def test_prepare_binds_the_receipt_to_the_attested_preflight_package(self):
+        work = self.prepare()
+        receipt = json.loads((work / "original/receipt.json").read_text())
+        signing.check_receipt(receipt, self.selection)
+        self.assertEqual(receipt["preflight"], {"run_id": 77, "attempt": 2, "artifact_id": 88})
+        self.assertEqual((work / "original" / signing.ARCHIVE).read_bytes(), self.original)
+        (command,) = self.commands
+        self.assertEqual(command[:4], ("gh", "attestation", "verify",
+                                       str(work / "original" / signing.ARCHIVE)))
+        self.assertIn("--deny-self-hosted-runners", command)
+        for flag, value in (("--repo", signing.REPOSITORY), ("--source-digest", self.commit),
+                            ("--source-ref", "refs/heads/release/v0.8.1"),
+                            ("--signer-workflow",
+                             signing.REPOSITORY + "/.github/workflows/bcr_preflight.yml")):
+            self.assertEqual(command[command.index(flag) + 1], value)
+
+    def test_prepare_refuses_another_run_commit_branch_or_result(self):
+        for change in ({"head_branch": "main"}, {"head_branch": "release/v0.8.2"}, {"head_sha": "d" * 40},
+                       {"event": "pull_request"}, {"path": ".github/workflows/main.yml"},
+                       {"conclusion": "failure"}, {"status": "in_progress"}, {"run_attempt": 1}, {"id": 78},
+                       {"repository": {"full_name": "someone/donner"}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "preflight attempt"):
+                self.prepare(run=change)
+        for change in ({"expired": True}, {"name": "other"}, {"workflow_run": {"id": 77}},
+                       {"workflow_run": {"id": 1, "head_sha": self.commit}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "retain exactly one"):
+                self.prepare(artifact=change)
+        for attested in (("refs/heads/main", None), ("refs/heads/release/v0.8.1", "d" * 40)):
+            with self.subTest(attested=attested), self.assertRaisesRegex(ValueError, "another source"):
+                self.prepare(attested=attested)
+
+    def test_prepare_refuses_changed_bytes_and_unexpected_files(self):
+        with self.assertRaisesRegex(ValueError, "approved digest"):
+            self.prepare(original=b"other ZIP")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            self.prepare(checksum="f" * 64 + "  " + signing.ARCHIVE + "\n")
+        with self.assertRaisesRegex(ValueError, "GitHub digest"):
+            self.prepare(artifact={"digest": "sha256:" + "f" * 64})
+        with self.assertRaisesRegex(ValueError, "file set"):
+            self.prepare(extra={"extra": b"x"})
+
+    def test_the_allowlist_entry_alone_selects_the_bundle_layout(self):
+        for external in (False, True):
+            entry = signing.Release("refs/heads/x", external_resources=external)
+            with mock.patch.dict(signing.RELEASES, {"v0.8.1": entry}), \
+                 mock.patch.object(signing.native, "inspect_archive") as inspect:
+                signing.inspect(Path("editor.zip"), "v0.8.1")
+            inspect.assert_called_once_with(Path("editor.zip"), external_resources=external)
+
+    def receipt(self, **changes):
+        return {"tag": "v0.8.1", "source_commit": self.commit, "source_ref": "refs/heads/release/v0.8.1",
+                "preflight": {"run_id": 77, "attempt": 2, "artifact_id": 88},
+                "original_sha256": self.selection.digest, **changes}
+
+    def test_receipt_for_another_original_is_refused(self):
+        signing.check_receipt(self.receipt(), self.selection)
+        for change in ({"tag": "v0.8.0"}, {"source_commit": "d" * 40}, {"source_ref": "refs/heads/main"},
+                       {"original_sha256": "f" * 64}, {"preflight": {"run_id": 78, "attempt": 2}},
+                       {"preflight": {"run_id": 77, "attempt": 1}}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "another original"):
+                signing.check_receipt(self.receipt(**change), self.selection)
+
+    def test_isolated_verification_refuses_the_original_and_other_receipts(self):
+        def verify(data=b"signed ZIP", sidecar=None, inventory=None, **changes):
+            work = Path(tempfile.mkdtemp(dir=self.root))
+            digest = hashlib.sha256(data).hexdigest()
+            (work / signing.ARCHIVE).write_bytes(data)
+            (work / (signing.ARCHIVE + ".sha256")).write_text(
+                f"{sidecar or digest}  {signing.ARCHIVE}\n")
+            (work / "receipt.json").write_text(json.dumps(self.receipt(
+                archive_sha256=digest, original_files={}, files={}, team_id=self.team, **changes)))
+            with mock.patch.object(signing, "extract", return_value=inventory or {}), \
+                 mock.patch.object(signing, "verify_signed") as signature, \
+                 mock.patch.object(signing.native, "_check_embedded_build_info"), \
+                 mock.patch.object(signing.native, "_check_entrypoint"):
+                signing.verify_artifact(work, self.selection)
+            signature.assert_called_once_with(mock.ANY, self.team, notarized=True)
+            signing.check_verification(work)
+        verify()
+        with self.assertRaisesRegex(ValueError, "unsigned original"):
+            verify(self.original)
+        with self.assertRaisesRegex(ValueError, "another original"):
+            verify(original_sha256="f" * 64)
+        with self.assertRaisesRegex(ValueError, "checksum file"):
+            verify(sidecar="f" * 64)
+        with self.assertRaisesRegex(ValueError, "inventory differs from receipt"):
+            verify(inventory={"LICENSE": {}})
 
     def test_wrong_team_adhoc_missing_timestamp_and_missing_runtime_are_rejected(self):
         signing.check_signature(self.signature, self.team)
@@ -107,7 +232,7 @@ class SigningTest(unittest.TestCase):
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
             archive.writestr(entry, "bad")
         with self.assertRaises(ValueError):
-            signing.extract(source, self.root / "expanded")
+            signing.extract(source, self.root / "expanded", "v0.8.1")
         self.assertFalse((self.root / "expanded").exists())
         self.assertFalse((self.root / "outside").exists())
 
@@ -201,26 +326,6 @@ class SigningTest(unittest.TestCase):
             platform.assert_not_called()
         self.assertEqual(json.loads((self.root / "notary-status.json").read_text()),
                          {"id": request_id, "status": "Unknown"})
-
-    def test_backfill_rejects_recreated_assets_other_releases_and_record_changes(self):
-        policy = signing.BACKFILL
-        release = {**self.release, "id": policy["release_id"], "body": policy["candidate_record"]}
-        assets = {a["name"]: dict(a) for a in self.assets}
-        assets[signing.ARCHIVE]["id"] = policy["archive_id"]
-        assets[signing.ARCHIVE + ".sha256"]["id"] = policy["checksum_id"]
-        assets[signing.ARCHIVE + ".sha256"]["digest"] = "sha256:" + policy["checksum_sha256"]
-        args = (policy["tag"], policy["commit"], policy["archive_sha256"])
-        signing.check_backfill(release, assets, *args)
-        for change in ({"id": policy["release_id"] + 1}, {"body": ""},
-                       {"body": policy["candidate_record"] + "\n" + policy["candidate_record"]}):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                signing.check_backfill({**release, **change}, assets, *args)
-        changed = copy.deepcopy(assets)
-        changed[signing.ARCHIVE]["id"] += 1
-        with self.assertRaises(ValueError):
-            signing.check_backfill(release, changed, *args)
-        with self.assertRaises(ValueError):
-            signing.check_backfill(release, assets, "v0.9.0", args[1], args[2])
 
     def test_attestation_rejects_different_bytes_than_the_verifier_checked(self):
         (self.root / signing.ARCHIVE).write_bytes(b"signed package")

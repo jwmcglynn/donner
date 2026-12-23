@@ -3,6 +3,7 @@
 import json
 import struct
 import unittest
+import zipfile
 
 from tools import bcr_preflight, release_candidate
 
@@ -333,6 +334,24 @@ class MacosEditorPackageTest(unittest.TestCase):
                 self._extra_entry(name)
                 with self.assertRaises(ValueError):
                     self.native.inspect_archive(path)
+
+    def test_a_bundle_without_external_resources_needs_an_explicit_choice(self):
+        self.package()
+        path = self.output / self.native.ARCHIVE
+        with self.assertRaisesRegex(ValueError, "unexpected external resources"):
+            self.native.inspect_archive(path, external_resources=False)
+        original = zipfile.ZipFile(path)
+        entries = [(item, original.read(item)) for item in original.infolist()
+                   if not item.filename.startswith(self.native.RESOURCE_ROOT)]
+        original.close()
+        path.unlink()
+        with zipfile.ZipFile(path, "x") as archive:
+            for item, data in entries:
+                archive.writestr(item, data)
+        with self.assertRaisesRegex(ValueError, "missing required"):
+            self.native.inspect_archive(path)
+        self.assertEqual(set(self.native.inspect_archive(path, external_resources=False)),
+                         {item.filename for item, _ in entries})
 
     def test_link_and_special_modes_are_refused(self):
         self.package()

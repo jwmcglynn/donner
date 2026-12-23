@@ -197,6 +197,10 @@ decision, and no step builds, deletes or replaces published bytes or edits the c
       release audit, extract it and manually launch and render artwork with that application.
       The producer's invalid-option loader check is not GUI/render qualification. Record actual
       macOS compatibility and quarantine behavior; the app is ad-hoc signed, not Developer ID
-      signed or notarized. Do not claim notarization or bypass platform security checks.
+      signed or notarized. Do not claim notarization or bypass platform security checks. For a
+      release that is [signed before publication](../release_candidate.md#SignedReleasePublication),
+      do this with the signed ZIP and record both SHA-256 values and the signing run and attempt.
 - [ ] After publication, confirm the release's editor ZIP and sidecar bytes match the candidate.
-      Release must upload the already verified ZIP without rebuilding or repackaging it.
+      Release must upload the already verified ZIP without rebuilding or repackaging it. For a
+      release signed before publication, confirm instead that the ZIP matches the signed digest, that
+      its receipt names the candidate's ZIP, and that no Release run started for the tag.

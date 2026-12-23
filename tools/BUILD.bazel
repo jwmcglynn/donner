@@ -919,14 +919,43 @@ py_library(
 py_library(
     name = "release_macos_signing",
     srcs = ["release_macos_signing.py"],
-    deps = [":release_macos_editor"],
+    deps = [
+        ":release_candidate",
+        ":release_macos_editor",
+    ],
+)
+
+py_library(
+    name = "release_signed_publication",
+    srcs = ["release_signed_publication.py"],
+    deps = [
+        ":bcr_release",
+        ":release_artifact_publisher",
+        ":release_candidate",
+        ":release_macos_editor",
+        ":release_macos_signing",
+    ],
+)
+
+py_test(
+    name = "release_signed_publication_tests",
+    size = "small",
+    srcs = ["release_signed_publication_tests.py"],
+    deps = [
+        ":release_candidate",
+        ":release_macos_signing",
+        ":release_signed_publication",
+    ],
 )
 
 py_test(
     name = "release_macos_signing_tests",
     size = "small",
     srcs = ["release_macos_signing_tests.py"],
-    deps = [":release_macos_signing"],
+    deps = [
+        ":release_candidate",
+        ":release_macos_signing",
+    ],
 )
 
 py_library(

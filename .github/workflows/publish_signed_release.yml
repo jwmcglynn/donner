@@ -1,0 +1,115 @@
+name: Publish signed release
+
+env:
+  DO_NOT_TRACK: "1"
+  ASPECT_TOOLS_TELEMETRY: "-all"
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_COMMIT: ${{ inputs.commit }}
+  RECORD_RUN: ${{ inputs.record_run }}
+  RECORD_SHA256: ${{ inputs.record_sha256 }}
+  SIGNING_RUN: ${{ inputs.signing_run }}
+  SIGNED_ZIP_SHA256: ${{ inputs.signed_zip_sha256 }}
+  RELEASE_TEXT: ${{ inputs.release_text }}
+
+# Publishes a release whose editor ZIP sign_macos_release.yml signed beforehand, so the unsigned ZIP
+# never reaches the release page. Every other release is published by hand and uses release.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag in the signing allowlist
+        required: true
+        type: string
+      commit:
+        description: Full release source commit
+        required: true
+        type: string
+      record_run:
+        description: Release Candidate RUN_ID/ATTEMPT that wrote the record
+        required: true
+        type: string
+      record_sha256:
+        description: SHA-256 of the candidate record
+        required: true
+        type: string
+      signing_run:
+        description: Sign macOS release editor RUN_ID/ATTEMPT
+        required: true
+        type: string
+      signed_zip_sha256:
+        description: SHA-256 of the signed editor ZIP
+        required: true
+        type: string
+      release_text:
+        description: Reviewed release text without the candidate record line
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-signed-release
+  cancel-in-progress: false
+
+jobs:
+  # Runs the release commit's own tools, so it holds no write access and no secret.
+  verify:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: refs/tags/${{ inputs.tag }}
+          path: release
+      - name: Verify the candidate and the signed editor, then stage the release files
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B -m tools.release_signed_publication verify --release-root release
+          --work "$RUNNER_TEMP/publication"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/publication/assets/
+          if-no-files-found: error
+          retention-days: 90
+          compression-level: 0
+
+  # Runs only main's code. Any failure before the last write leaves a draft or nothing.
+  publish:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-release-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets
+      - name: Create the complete draft, check it and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET_MANIFEST: ${{ needs.verify.outputs.manifest }}
+        run: python3 -B -m tools.release_signed_publication publish --work "$RUNNER_TEMP/assets"

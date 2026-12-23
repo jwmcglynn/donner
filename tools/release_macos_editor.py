@@ -91,7 +91,7 @@ def _check_prefix_case(name: str, prefixes: dict) -> None:
             raise ValueError("native editor ZIP has case-colliding directories")
 
 
-def _admit_members(archive: zipfile.ZipFile) -> dict:
+def _admit_members(archive: zipfile.ZipFile, required: set[str]) -> dict:
     files, prefixes = {}, {}
     folded = set()
     total = 0
@@ -108,7 +108,7 @@ def _admit_members(archive: zipfile.ZipFile) -> dict:
         if total > MAX_TOTAL_BYTES:
             raise ValueError("native editor ZIP exceeds its expanded size limit")
         files[item.filename] = {"mode": mode, "size": item.file_size}
-    if not REQUIRED <= files.keys():
+    if not required <= files.keys():
         raise ValueError("native editor ZIP is missing required app or license files")
     for name in files:
         if any(str(parent).casefold() in folded for parent in PurePosixPath(name).parents):
@@ -143,18 +143,26 @@ def _check_resources(archive: zipfile.ZipFile, files: dict) -> None:
         raise ValueError("native editor resource manifest must not be empty")
 
 
-def inspect_archive(path: Path) -> dict:
-    """Validate bounded ZIP contents and return each retained file's digest and mode."""
+def inspect_archive(path: Path, *, external_resources: bool = True) -> dict:
+    """Validate bounded ZIP contents and return each retained file's digest and mode.
+
+    v0.8 editors embed their resources in the executable. `external_resources=False` selects that
+    layout, which must then have no external resource at all.
+    """
     if path.is_symlink() or not path.is_file() or not 22 <= path.stat().st_size <= MAX_ARCHIVE_BYTES:
         raise ValueError("native editor ZIP is missing, linked, empty or too large")
     _check_zip_directory(path)
     with zipfile.ZipFile(path) as archive:
-        files = _admit_members(archive)
+        files = _admit_members(
+            archive, REQUIRED if external_resources else REQUIRED - {RESOURCE_MANIFEST})
         for name, record in files.items():
             record["sha256"] = _member_digest(archive, name, record["size"])
         if files["Donner SVG Editor.app/Contents/MacOS/Donner"]["mode"] != 0o755:
             raise ValueError("native editor executable has lost its executable mode")
-        _check_resources(archive, files)
+        if external_resources:
+            _check_resources(archive, files)
+        elif any(name.startswith(RESOURCE_ROOT) for name in files):
+            raise ValueError("native editor ZIP has unexpected external resources")
         if files["Donner SVG Editor.app/Contents/Info.plist"]["size"] > MAX_CONTROL_BYTES:
             raise ValueError("native editor Info.plist is too large")
     return files

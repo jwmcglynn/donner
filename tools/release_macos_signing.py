@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Create a notarized derivative of an exact published editor ZIP without publishing it."""
+"""Create a notarized derivative of an exact retained preflight editor ZIP without publishing it."""
 
 from __future__ import annotations
 
 import argparse
 import base64
 from contextlib import contextmanager
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -14,23 +15,24 @@ import secrets
 import shutil
 import subprocess
 import sys
+from typing import NamedTuple
 import zipfile
 
+from tools import release_candidate
 from tools import release_macos_editor as native
 
 REPOSITORY = "jwmcglynn/donner"
 ARCHIVE = native.ARCHIVE
-BACKFILL = {
-    "tag": "v0.8.0",
-    "commit": "ebf35396d995d9df1d700ffa5913d876cc8dfdcf",
-    "release_id": 421423815,
-    "archive_id": 667858064,
-    "checksum_id": 667858113,
-    "archive_sha256": "fb9aff3d7656fd9362a7e74fe1855ede63ac283560c019b4c1fd4fbc31198e0c",
-    "checksum_sha256": "557e995c9ac0d7f26332d8bdc6f3625f08e44ecc6b57abcd0ab2be3513ac9b9e",
-    "candidate_record": "Release-Candidate-Record: 39882883140/1 "
-                        "sha256:9efb9bc0829a392e8835766a6f24d3eb320989a055cc737735065d5d9d9ab1c1",
-}
+PREFLIGHT_WORKFLOW = ".github/workflows/bcr_preflight.yml"
+
+
+class Release(NamedTuple):
+    ref: str  # The one ref this release's preflight, record and signing input come from.
+    external_resources: bool  # False: the bundle must embed its resources, as v0.8 editors do.
+
+
+# The releases that may be signed before publication. A later release needs its own reviewed entry.
+RELEASES = {"v0.8.1": Release("refs/heads/release/v0.8.1", external_resources=False)}
 SECRET_NAMES = ("MACOS_CERTIFICATE_BASE64", "MACOS_CERTIFICATE_PASSWORD", "APPLE_ID",
                 "APPLE_APP_SPECIFIC_PASSWORD", "APPLE_TEAM_ID")
 
@@ -109,60 +111,100 @@ def api(path: str) -> dict:
     return value
 
 
-def check_inputs(tag: str, commit: str, digest: str) -> None:
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
-        raise ValueError("a stable release tag is required")
-    if not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise ValueError("a full release source commit is required")
-    if not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise ValueError("the expected existing ZIP SHA-256 is required")
+@dataclass(frozen=True)
+class Selection:
+    """The one retained preflight editor ZIP that a maintainer chose to sign."""
+
+    tag: str
+    commit: str
+    run_id: int
+    attempt: int
+    digest: str
+
+    def __post_init__(self):
+        if self.tag not in RELEASES:
+            raise ValueError("release tag is not in the signing allowlist")
+        if not re.fullmatch(r"[0-9a-f]{40}", self.commit):
+            raise ValueError("a full release source commit is required")
+        if any(type(value) is not int or value <= 0 for value in (self.run_id, self.attempt)):
+            raise ValueError("a preflight run ID and attempt are required")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.digest):
+            raise ValueError("the expected original ZIP SHA-256 is required")
+
+    @property
+    def ref(self) -> str:
+        return RELEASES[self.tag].ref
+
+    @property
+    def build_info(self) -> bytes:
+        return f"{self.tag[1:]}\n{self.commit}\n".encode()
 
 
-def release_assets(release: dict, tag: str, digest: str) -> dict:
-    if release.get("tag_name") != tag or release.get("draft") or release.get("immutable"):
-        raise ValueError("release identity or mutability differs from the requested release")
-    selected = {}
-    for name in (ARCHIVE, ARCHIVE + ".sha256"):
-        matches = [a for a in release.get("assets", []) if a.get("name") == name]
-        if len(matches) != 1:
-            raise ValueError("release must contain exactly one editor ZIP and checksum")
-        asset = matches[0]
-        limit = native.MAX_ARCHIVE_BYTES if name == ARCHIVE else 1024
-        if (type(asset.get("id")) is not int or asset["id"] <= 0
-                or type(asset.get("size")) is not int or not 0 < asset["size"] <= limit
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}", asset.get("digest", ""))):
-            raise ValueError("release asset has invalid identity, size or digest")
-        selected[name] = {key: asset[key] for key in ("id", "name", "size", "digest")}
-    if selected[ARCHIVE]["digest"] != "sha256:" + digest:
-        raise ValueError("existing ZIP does not match the approved digest")
-    return selected
+def successful_run(run_id: int, attempt: int, workflow: str, branch: str, label: str) -> dict:
+    """Return one successful, manually dispatched attempt of `workflow` on `branch`."""
+    run = api(f"actions/runs/{run_id}/attempts/{attempt}")
+    if (run.get("id") != run_id or run.get("run_attempt") != attempt or run.get("path") != workflow
+            or run.get("event") != "workflow_dispatch" or run.get("status") != "completed"
+            or run.get("conclusion") != "success" or run.get("head_branch") != branch
+            or run.get("repository", {}).get("full_name") != REPOSITORY):
+        raise ValueError(f"the named run is not a successful {label} attempt")
+    return run
 
 
-def check_backfill(release: dict, assets: dict, tag: str, commit: str, digest: str) -> None:
-    expected = (BACKFILL["tag"], BACKFILL["commit"], BACKFILL["archive_sha256"])
-    if (tag, commit, digest) != expected or release.get("id") != BACKFILL["release_id"]:
-        raise ValueError("only the source-pinned release backfill is authorized")
-    if (assets[ARCHIVE]["id"] != BACKFILL["archive_id"]
-            or assets[ARCHIVE + ".sha256"]["id"] != BACKFILL["checksum_id"]
-            or assets[ARCHIVE + ".sha256"]["digest"] != "sha256:" + BACKFILL["checksum_sha256"]):
-        raise ValueError("published asset identities differ from the reviewed backfill")
-    records = re.findall(r"(?m)^Release-Candidate-Record:.*$", release.get("body", ""))
-    if records != [BACKFILL["candidate_record"]]:
-        raise ValueError("release candidate record selection changed")
+def fetch_artifact(run: dict, name: str, names: set[str], archive: Path, output: Path) -> tuple[int, dict]:
+    """Extract the run's one artifact with exactly these files; return its ID and file digests."""
+    listing = api(f"actions/runs/{run['id']}/artifacts?per_page=100&name={name}")
+    matches = [item for item in listing.get("artifacts", []) if item.get("name") == name
+               and item.get("expired") is False and type(item.get("id")) is int
+               and item.get("workflow_run", {}).get("id") == run["id"]
+               and item["workflow_run"].get("head_sha") == run["head_sha"]]
+    if len(matches) != 1:
+        raise ValueError(f"the run must retain exactly one {name} artifact")
+    release_candidate._download_checked(
+        matches[0]["id"], release_candidate._artifact_digest(matches[0], name), archive,
+        release_candidate._download_artifact, name)
+    files = release_candidate._zip_inventory(archive)
+    if set(files) != names:
+        raise ValueError(f"the {name} artifact file set differs from its contract")
+    release_candidate._extract_verified(archive, files, output)
+    return matches[0]["id"], files
 
 
-def download(asset: dict, destination: Path) -> None:
-    endpoint = f"repos/{REPOSITORY}/releases/assets/{asset['id']}"
-    with destination.open("xb") as output:
-        subprocess.run(["gh", "api", endpoint, "-H", "Accept: application/octet-stream"],
-                       stdout=output, check=True, timeout=120)
-    if (destination.stat().st_size != asset["size"]
-            or "sha256:" + native.release_cli.digest(destination) != asset["digest"]):
-        raise ValueError("downloaded release bytes differ from the selected asset")
+def check_sidecar(directory: Path, digest: str) -> None:
+    if (directory / (ARCHIVE + ".sha256")).read_bytes() != f"{digest}  {ARCHIVE}\n".encode():
+        raise ValueError("the checksum file does not match the ZIP")
 
 
-def extract(archive: Path, destination: Path) -> dict:
-    files = native.inspect_archive(archive)
+def fetch(work: Path, selection: Selection) -> tuple[int, str]:
+    """Download the attested preflight package to `work/original`; return its ID and attestation."""
+    if work.exists():
+        raise ValueError("signing work directory must be new")
+    work.mkdir(parents=True)
+    original = work / "original"
+    preflight = successful_run(selection.run_id, selection.attempt, PREFLIGHT_WORKFLOW,
+                               selection.ref.removeprefix("refs/heads/"), "preflight")
+    if preflight.get("head_sha") != selection.commit:
+        raise ValueError("the preflight attempt built another commit")
+    artifact_id, files = fetch_artifact(
+        preflight, f"donner-editor-darwin-arm64-{selection.commit}-{selection.attempt}",
+        set(native.NAMES), work / "package.zip", original)
+    if files[ARCHIVE] != selection.digest:
+        raise ValueError("the retained ZIP does not match the approved digest")
+    check_sidecar(original, selection.digest)
+    attestation = run("gh", "attestation", "verify", str(original / ARCHIVE),
+                      "--repo", REPOSITORY, "--signer-workflow", f"{REPOSITORY}/{PREFLIGHT_WORKFLOW}",
+                      "--source-digest", selection.commit, "--source-ref", selection.ref,
+                      "--deny-self-hosted-runners", "--format", "json")
+    return artifact_id, attestation
+
+
+def inspect(archive: Path, tag: str) -> dict:
+    """Return the ZIP's checked inventory, whose bundle layout must be the one `tag` shipped."""
+    return native.inspect_archive(archive, external_resources=RELEASES[tag].external_resources)
+
+
+def extract(archive: Path, destination: Path, tag: str) -> dict:
+    files = inspect(archive, tag)
     destination.mkdir()
     with zipfile.ZipFile(archive) as source:
         for name, record in files.items():
@@ -174,38 +216,34 @@ def extract(archive: Path, destination: Path) -> dict:
     return files
 
 
-def prepare(work: Path, tag: str, commit: str, digest: str) -> None:
-    check_inputs(tag, commit, digest)
-    if work.exists():
-        raise ValueError("signing work directory must be new")
-    work.mkdir(parents=True)
+def prepare(work: Path, selection: Selection) -> None:
+    artifact_id, attestation = fetch(work, selection)
     original = work / "original"
-    original.mkdir()
-    release = api("releases/tags/" + tag)
-    assets = release_assets(release, tag, digest)
-    check_backfill(release, assets, tag, commit, digest)
-    if api("commits/" + tag).get("sha") != commit:
-        raise ValueError("release tag does not resolve to the requested source")
-    for name, asset in assets.items():
-        download(asset, original / name)
-    if (original / (ARCHIVE + ".sha256")).read_text() != f"{digest}  {ARCHIVE}\n":
-        raise ValueError("published checksum does not match the original ZIP")
-    attestation = run("gh", "attestation", "verify", str(original / ARCHIVE),
-                      "--repo", REPOSITORY, "--signer-workflow",
-                      REPOSITORY + "/.github/workflows/bcr_preflight.yml",
-                      "--source-digest", commit, "--source-ref", "refs/heads/main",
-                      "--deny-self-hosted-runners", "--format", "json")
     (original / "attestation.json").write_text(attestation)
-    files = extract(original / ARCHIVE, work / "bundle")
-    native._check_embedded_build_info(original / ARCHIVE, f"{tag[1:]}\n{commit}\n".encode())
+    files = extract(original / ARCHIVE, work / "bundle", selection.tag)
+    native._check_embedded_build_info(original / ARCHIVE, selection.build_info)
     native.validate_native(work / "bundle" / native.BUNDLE)
-    receipt = {"schema": 1, "repository": REPOSITORY, "tag": tag, "source_commit": commit,
-               "release_id": release["id"], "candidate_record": BACKFILL["candidate_record"],
-               "original_assets": assets,
+    receipt = {"schema": 2, "repository": REPOSITORY, "tag": selection.tag,
+               "source_commit": selection.commit, "source_ref": selection.ref,
+               "preflight": {"run_id": selection.run_id, "attempt": selection.attempt,
+                             "artifact_id": artifact_id},
+               "original_sha256": selection.digest,
                "original_files": files, "workflow_commit": os.environ["GITHUB_SHA"],
                "run_id": os.environ["GITHUB_RUN_ID"],
                "run_attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
     (original / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+
+
+def check_receipt(receipt: dict, selection: Selection) -> None:
+    """Require the receipt of a derivative of exactly the selected original."""
+    preflight = receipt.get("preflight", {})
+    if ((receipt.get("tag"), receipt.get("source_commit"), receipt.get("source_ref"),
+         preflight.get("run_id"), preflight.get("attempt"), receipt.get("original_sha256"))
+            != (selection.tag, selection.commit, selection.ref, selection.run_id, selection.attempt,
+                selection.digest)):
+        raise ValueError("the signing receipt names another original")
+    if receipt.get("archive_sha256") == selection.digest:
+        raise ValueError("the unsigned original cannot stand in for the signed ZIP")
 
 
 def check_signature(text: str, team: str) -> None:
@@ -372,7 +410,7 @@ def finish(work: Path, receipt: dict, team: str, identity: str) -> None:
     output.mkdir()
     app = work / "bundle" / native.BUNDLE
     native._write_zip(app, work / "bundle/LICENSE", work / "bundle/NOTICE.txt", output / ARCHIVE)
-    files = extract(output / ARCHIVE, work / "roundtrip")
+    files = extract(output / ARCHIVE, work / "roundtrip", receipt["tag"])
     check_resources(receipt["original_files"], files)
     restored = work / "roundtrip" / native.BUNDLE
     verify_signed(restored, team, notarized=True)
@@ -386,7 +424,7 @@ def finish(work: Path, receipt: dict, team: str, identity: str) -> None:
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
 
 
-def verify_artifact(work: Path) -> None:
+def verify_artifact(work: Path, selection: Selection) -> None:
     """Exercise signed bytes only on a separate runner without signing or attestation access."""
     archive, receipt_path = work / ARCHIVE, work / "receipt.json"
     receipt_digest = native.release_cli.digest(receipt_path)
@@ -394,19 +432,17 @@ def verify_artifact(work: Path) -> None:
     checksum_digest = native.release_cli.digest(checksum_path)
     receipt = json.loads(receipt_path.read_text())
     digest = native.release_cli.digest(archive)
-    if digest != receipt["archive_sha256"] or receipt["source_commit"] != BACKFILL["commit"]:
+    if digest != receipt["archive_sha256"]:
         raise ValueError("signed artifact does not match its derivation receipt")
-    if receipt["candidate_record"] != BACKFILL["candidate_record"]:
-        raise ValueError("signed artifact names a different source candidate")
-    if (work / (ARCHIVE + ".sha256")).read_text() != f"{digest}  {ARCHIVE}\n":
-        raise ValueError("signed checksum file differs from the verified ZIP")
-    files = extract(archive, work / "verified-bundle")
+    check_receipt(receipt, selection)
+    check_sidecar(work, digest)
+    files = extract(archive, work / "verified-bundle", selection.tag)
     if files != receipt["files"]:
         raise ValueError("signed archive inventory differs from receipt")
     check_resources(receipt["original_files"], files)
     app = work / "verified-bundle" / native.BUNDLE
     verify_signed(app, receipt["team_id"], notarized=True)
-    native._check_embedded_build_info(archive, (BACKFILL["tag"][1:] + "\n" + BACKFILL["commit"] + "\n").encode())
+    native._check_embedded_build_info(archive, selection.build_info)
     native._check_entrypoint(app, environment={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                                              "HOME": str(work / "verified-bundle"),
                                              "TMPDIR": str(work / "verified-bundle")})
@@ -432,17 +468,25 @@ def check_verification(work: Path) -> None:
 def main() -> None:
     global DIAGNOSTIC_PATH
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "sign", "verify", "check-verification"))
+    parser.add_argument("operation", choices=("fetch", "prepare", "sign", "verify",
+                                                "check-verification"))
     parser.add_argument("--work", type=Path, required=True)
+    for name in ("tag", "commit", "preflight-run", "zip-sha256"):
+        parser.add_argument("--" + name, default="")
     args = parser.parse_args()
     work = args.work.resolve()
+    if args.operation in ("fetch", "prepare", "verify"):
+        run_id, attempt = release_candidate._run_reference(args.preflight_run, "preflight run")
+        selection = Selection(args.tag, args.commit, run_id, attempt, args.zip_sha256)
     DIAGNOSTIC_PATH = work / "signing-errors.json"
-    if args.operation == "prepare":
-        prepare(work, BACKFILL["tag"], BACKFILL["commit"], BACKFILL["archive_sha256"])
+    if args.operation == "fetch":
+        fetch(work, selection)
+    elif args.operation == "prepare":
+        prepare(work, selection)
     elif args.operation == "sign":
         sign(work)
     elif args.operation == "verify":
-        verify_artifact(work)
+        verify_artifact(work, selection)
     else:
         check_verification(work)
 
@@ -450,5 +494,8 @@ def main() -> None:
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
-        raise SystemExit("Editor signing failed; inspect retained validation and notarization evidence.") from None
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
+        # Only `sign` holds secrets, so every other operation may name the check that failed.
+        reason = f" ({error})" if isinstance(error, ValueError) and "sign" not in sys.argv[1:2] else ""
+        raise SystemExit("Editor signing failed; inspect retained validation and notarization "
+                         "evidence." + reason) from None

@@ -228,6 +228,7 @@ The `Release` workflow then:
    four `.sha256` files through the write-once publisher. Candidate records, provenance,
    generated locks and NOTICE sidecars stay in the retained Actions artifacts and are still
    verified before upload. The editor ZIP includes its licenses. No artifact is rebuilt or repackaged.
+   A release that is [signed before publication](#SignedReleasePublication) does not use this workflow.
 
 A missing, ambiguous, expired, mismatched or rewritten record fails the release before any upload.
 The docs site and BCR fork preparation are published by their own manually dispatched workflows;
@@ -309,7 +310,8 @@ invalid-option exit before window creation. Archive validation rejects traversal
 special files, duplicate/case-colliding names, missing required files and entries exceeding its
 file-count, per-file, archive or expanded-byte limits.
 
-The existing signature is **ad hoc**: this package is not Developer ID signed or notarized.
+The preflight signature is **ad hoc**: this package is not Developer ID signed or notarized.
+[Signing before publication](#SignedReleasePublication) makes a separate derivative with its own digest.
 Gatekeeper may prevent opening a downloaded copy. The loader check does not qualify GUI startup
 or rendering. Before approving a release, the release checklist requires a maintainer to launch
 and render from the exact retained ZIP, recording its SHA-256 in the release audit. Candidate
@@ -342,37 +344,62 @@ its executable UUID before using the originating symbols.
 Ordinary Bazel builds leave outputs in their normal configured tree. Local symbol preparation is
 an explicit operation described in [Native delivery diagnostics](building.md#NativeDeliveryDiagnostics).
 
-## Developer ID signing of a published editor ZIP
+## Developer ID signing before publication {#SignedReleasePublication}
 
-`sign_macos_release.yml` prepares a signed derivative without changing the release. Dispatch it
-from `main`. The helper pins the reviewed v0.8.0 release ID, tag, source commit, candidate-record
-selection and original ZIP/checksum asset IDs and hashes in trusted source. It accepts no alternate
-release or caller-supplied digest. The `donner-notarization` environment requires a maintainer's approval. Its secrets are
-`MACOS_CERTIFICATE_BASE64` (the exported PKCS#12 identity), `MACOS_CERTIFICATE_PASSWORD`,
-`APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`.
+A release named in the `RELEASES` allowlist of `tools/release_macos_signing.py`, currently v0.8.1,
+is signed before it is published, so the ad-hoc signed ZIP never reaches the release page. Both
+workflows run only from `main` and only by hand.
 
-Before importing credentials, the job verifies the release asset IDs, sizes and digests, the tag's
-resolved commit, the ZIP's hosted BCR Preflight attestation, embedded build identity and existing
-ad-hoc signature. It retains the original ZIP, checksum and input receipt in an Actions artifact. Signing uses an isolated temporary
-keychain, Developer ID, secure timestamps and hardened runtime. The Apple submission ID is saved
-before waiting; rejected or timed-out submissions retain a status receipt for investigation without
-blind resubmission. Credential files and the temporary keychain are removed before the signing job
-ends. A separate read-only job runs the app's loader check with a minimal environment; it receives neither Apple
-credentials nor attestation permissions. A third job binds that verification to the exact signed
-bytes before attesting them.
+`sign_macos_release.yml` takes the release tag, the full source commit, the BCR Preflight run and
+attempt, and the SHA-256 of the unsigned ZIP. It needs neither the tag nor a candidate record. The
+allowlist entry, not an input, fixes the release branch and the bundle layout.
 
-The signed ZIP retains its original filename and bundled licenses. Verification extracts it again,
-checks resource preservation, signatures, the stapled ticket and Gatekeeper acceptance, and exercises
-the invalid-option loader check. The signed ZIP, checksum, derivation receipt and verification receive workflow attestations.
-Only the signed ZIP and its checksum belong on the public release; receipts and Apple diagnostics
-remain in Actions artifacts. A successful signing run does not publish anything or qualify the GUI.
+1. A job without secrets downloads the retained preflight package by run and attempt. It checks the
+   run, the ZIP digest, the checksum file and the BCR Preflight attestation for that commit and
+   branch, then verifies provenance with the release commit's own tools.
+2. The signing job repeats those checks with `main`'s code only, checks the embedded build identity
+   and the ad-hoc signature, and keeps the original package in an Actions artifact. The
+   `donner-notarization` environment requires a maintainer's approval. Its secrets are
+   `MACOS_CERTIFICATE_BASE64` (the exported PKCS#12 identity), `MACOS_CERTIFICATE_PASSWORD`,
+   `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD` and `APPLE_TEAM_ID`.
+3. Signing uses an isolated temporary keychain, Developer ID, secure timestamps and hardened runtime.
+   The Apple submission ID is saved before waiting; rejected or timed-out submissions keep a status
+   receipt and are not resubmitted. Credential files and the keychain are removed before the job ends.
+4. A separate read-only job verifies the signed ZIP and runs the app's loader check with a minimal
+   environment. A third job binds that verification to the exact bytes before attesting them.
 
-Replacement of an existing release asset is a separate maintainer operation. Preserve the original
-bytes and input receipt, verify the signing workflow's attestation and exact run/attempt, and test the
-app from the signed ZIP before replacement. Recheck the release ID, tag commit and original asset
-IDs/digests immediately before replacing only the editor ZIP and checksum under their original names.
-Download both replacements to verify their final bytes. Record the signing run and receipt digest in
-the release audit; the old candidate record continues to describe the original preflight bytes, not
-the signed derivative. Keep the source archive and tag unchanged. If replacement is interrupted,
-reconcile the two actual assets against the retained original and signed hashes before continuing or
-restoring the originals. Do not use the ordinary no-overwrite publisher to bypass these checks.
+The signed ZIP keeps its filename and licenses. Its receipt records the tag, commit, preflight run
+and attempt, and original digest. A maintainer then opens and renders with that exact ZIP. Signing
+publishes nothing and does not qualify the GUI.
+
+`publish_signed_release.yml` publishes the release once the tag exists. It takes the tag and commit,
+the candidate record's run, attempt and digest, the signing run and attempt, the SHA-256 of the
+signed ZIP, and the release text without a record line.
+
+1. A job without write access runs every check that Release runs, with the tag's own tools. It then
+   verifies the signed package's attestations and receipt, and requires the receipt's original
+   digest to equal the ZIP digest in the candidate record.
+2. A second job, which runs only `main`'s code, adds the record line, creates a draft, uploads the
+   eight files, reads all eight digests back and checks the tag again. Only then does it publish.
+
+Dispatch it with the text from a file. `-F` reads the file; `-f` would send its name.
+
+```sh
+gh workflow run publish_signed_release.yml --ref main -f tag=vX.Y.Z -f commit=COMMIT \
+  -f record_run=RUN/ATTEMPT -f record_sha256=DIGEST -f signing_run=RUN/ATTEMPT \
+  -f signed_zip_sha256=DIGEST -F release_text=@FILE
+```
+
+Any failure before publication leaves a draft or nothing. The workflow refuses to run while a draft
+exists for the tag. Inspect and delete the draft, then start a new run. Rerunning only the failed
+jobs does not work, because each attempt reads its own artifacts. The same holds for signing.
+
+Do not publish a draft by hand. GitHub starts no workflow for a release that a workflow's own token
+publishes, but one published by a person starts Release at the tag, and Release knows only the
+unsigned ZIP. Its uploader refuses to replace an asset that has another digest, so a draft that
+already holds the signed ZIP keeps it and that run fails. An incomplete draft without the editor ZIP
+would receive the unsigned one. The workflow therefore uploads the editor ZIP first.
+
+The candidate record continues to describe the ad-hoc signed ZIP. The release therefore carries two
+identities for the editor: the recorded original, and the signed derivative whose receipt names it.
+Receipts and Apple diagnostics stay in Actions artifacts.
