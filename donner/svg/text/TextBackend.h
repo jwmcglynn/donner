@@ -7,6 +7,7 @@
 #include <optional>
 #include <ostream>
 #include <span>
+#include <unordered_map>
 
 #include "donner/base/Path.h"
 #include "donner/svg/core/FontVariant.h"
@@ -239,6 +240,8 @@ public:
 
   // ── Shaping ───────────────────────────────────────────────────
 
+  struct VariationRequest;
+
   /// A single shaped glyph with advance and cluster info.
   struct ShapedGlyph {
     int glyphIndex = 0;          ///< Backend-specific glyph ID.
@@ -302,7 +305,7 @@ public:
                                            size_t byteLength, bool isVertical,
                                            TextOrientation textOrientation, FontVariant fontVariant,
                                            bool forceLogicalOrder,
-                                           const FontVariationSettings& variations) const {
+                                           const VariationRequest& variations) const {
     (void)variations;
     return shapeRun(font, fontSizePx, spanText, byteOffset, byteLength, isVertical, textOrientation,
                     fontVariant, forceLogicalOrder);
@@ -314,7 +317,7 @@ public:
                                                     size_t byteLength, bool isVertical,
                                                     TextOrientation textOrientation,
                                                     FontVariant fontVariant, bool forceLogicalOrder,
-                                                    const FontVariationSettings& variations) const {
+                                                    const VariationRequest& variations) const {
     (void)variations;
     return shapeRunNoKerning(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                              textOrientation, fontVariant, forceLogicalOrder);
@@ -405,6 +408,68 @@ public:
     mutable std::optional<uint32_t> simpleUnicodeScript;
   };
 
+  /// Work that one text layout spends on variable glyphs, with the metrics it already measured.
+  ///
+  /// All shaping and kerning calls of a layout share one object. A glyph or pair then costs work
+  /// once for each face, coordinates and size, and many short runs cannot each take a new
+  /// allowance.
+  class VariationWork {
+  public:
+    /// Adjustments measured for one face at one set of coordinates.
+    struct Instance {
+      /// Horizontal advance values by glyph, or nullopt for a glyph kept at its default.
+      std::unordered_map<int, std::optional<double>> advances;
+      /// Pair adjustments by (left << 32 | right), or nullopt for a default adjustment.
+      std::unordered_map<std::uint64_t, std::optional<double>> pairs;
+    };
+
+    /// Find or create the measurements for one instance. References stay valid for this object's
+    /// lifetime.
+    /// @param font Face the glyphs belong to.
+    /// @param applied Coordinates that the face can apply.
+    /// @param size Backend-defined size identity, or zero for size-independent measurements.
+    Instance& instance(FontHandle font, const FontVariationSettings& applied,
+                       std::int64_t size = 0) {
+      return instances_[Key{font, applied, size}];
+    }
+
+    /// Outline allowance for the layout. Its byte and call counts are not used.
+    ShapingContext::WorkBudget budget{0, 0};
+
+  private:
+    struct Key {
+      FontHandle font;
+      FontVariationSettings applied;
+      std::int64_t size = 0;
+
+      bool operator==(const Key& other) const {
+        return font == other.font && applied == other.applied && size == other.size;
+      }
+    };
+    struct KeyHash {
+      std::size_t operator()(const Key& key) const {
+        const std::uint64_t face = static_cast<std::uint32_t>(key.font.entity());
+        return static_cast<std::size_t>(
+            (key.applied.digest() ^ face ^ (static_cast<std::uint64_t>(key.size) << 20u)) *
+            1099511628211ull);
+      }
+    };
+    std::unordered_map<Key, Instance, KeyHash> instances_;
+  };
+
+  /// Variation coordinates for one shaping or kerning call.
+  struct VariationRequest {
+    /// Request \p settings, optionally charging the work to a layout.
+    /// @param settings Effective coordinates; must outlive the call.
+    /// @param layout Work shared by the layout, or null to give this call its own allowance.
+    // NOLINTNEXTLINE(google-explicit-constructor): A plain settings list is a complete request.
+    VariationRequest(const FontVariationSettings& settings, VariationWork* layout = nullptr)
+        : settings(settings), layout(layout) {}
+
+    const FontVariationSettings& settings;  ///< Effective coordinates.
+    VariationWork* layout = nullptr;        ///< Work shared by the layout, when there is one.
+  };
+
   /// Whether the actual script and language of this range can use native small caps.
   virtual bool hasSmallCapsFeatureForRun(FontHandle font, std::string_view /*text*/,
                                          size_t /*offset*/, size_t /*length*/, bool /*vertical*/,
@@ -458,7 +523,7 @@ public:
   virtual ShapedRun shapeRunInContextWithVariations(
       FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
       size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
-      FontVariant fontVariant, bool kerning, const FontVariationSettings& variations) const {
+      FontVariant fontVariant, bool kerning, const VariationRequest& variations) const {
     (void)variations;
     return shapeRunInContext(font, fontSizePx, spanText, context, byteOffset, byteLength,
                              isVertical, textOrientation, fontVariant, kerning);
@@ -495,7 +560,7 @@ public:
                                              uint32_t previousCodepoint, uint32_t currentCodepoint,
                                              bool vertical, TextOrientation orientation,
                                              const ShapingContext* context,
-                                             const FontVariationSettings& variations) const {
+                                             const VariationRequest& variations) const {
     (void)variations;
     return context
                ? crossSpanKern(previousFont, previousSize, currentFont, currentSize,

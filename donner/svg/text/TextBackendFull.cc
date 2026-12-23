@@ -1258,7 +1258,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunInContext(
 TextBackend::ShapedRun TextBackendFull::shapeRunWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+    bool forceLogicalOrder, const VariationRequest& variations) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, true, forceLogicalOrder, nullptr, &variations);
 }
@@ -1266,7 +1266,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunWithVariations(
 TextBackend::ShapedRun TextBackendFull::shapeRunNoKerningWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+    bool forceLogicalOrder, const VariationRequest& variations) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, false, forceLogicalOrder, nullptr, &variations);
 }
@@ -1274,7 +1274,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunNoKerningWithVariations(
 TextBackend::ShapedRun TextBackendFull::shapeRunInContextWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
     size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
-    FontVariant fontVariant, bool kerning, const FontVariationSettings& variations) const {
+    FontVariant fontVariant, bool kerning, const VariationRequest& variations) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, kerning, false, &context, &variations);
 }
@@ -1890,7 +1890,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
     bool enableKerning, bool forceLogicalOrder, const ShapingContext* context,
-    const FontVariationSettings* variations) const {
+    const VariationRequest* variations) const {
   if (!AdmitContextualShaping(context, byteLength)) {
     return {};
   }
@@ -1909,7 +1909,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   if (!entry) {
     return {};
   }
-  VariationGuard variationGuard(entry, variations);
+  VariationGuard variationGuard(entry, variations ? &variations->settings : nullptr);
   hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);
@@ -2026,7 +2026,7 @@ double TextBackendFull::crossSpanKernWithVariations(FontHandle previousFont, flo
                                                     uint32_t currentCodepoint, bool vertical,
                                                     TextOrientation orientation,
                                                     const ShapingContext* context,
-                                                    const FontVariationSettings& variations) const {
+                                                    const VariationRequest& variations) const {
   return crossSpanKernImpl(previousFont, previousSize, currentFont, currentSize, previousCodepoint,
                            currentCodepoint, vertical, orientation, context, &variations);
 }
@@ -2036,7 +2036,7 @@ double TextBackendFull::crossSpanKernImpl(FontHandle prevFont, float prevSizePx,
                                           uint32_t curCodepoint, bool isVertical,
                                           TextOrientation textOrientation,
                                           const ShapingContext* context,
-                                          const FontVariationSettings* variations) const {
+                                          const VariationRequest* variations) const {
   if (!ValidKerningFaces(fontManager_, prevFont, curFont, curSizePx)) {
     return 0.0;
   }
@@ -2044,7 +2044,7 @@ double TextBackendFull::crossSpanKernImpl(FontHandle prevFont, float prevSizePx,
   if (!entry) {
     return 0.0;
   }
-  VariationGuard variationGuard(entry, variations);
+  VariationGuard variationGuard(entry, variations ? &variations->settings : nullptr);
   hb_font_t* hbFont = entry->font;
 
   FT_Face ftFace = hb_ft_font_get_ft_face(hbFont);

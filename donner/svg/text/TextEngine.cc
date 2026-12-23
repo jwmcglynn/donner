@@ -5798,11 +5798,13 @@ bool BackwardShapedGroups(const TextBackend::ShapedRun& shaped);
 /// take the first fallback face that can, as CSS per-character font fallback does.
 class ChunkShaper {
 public:
-  ChunkShaper(const TextBackend& backend, const TextRun& run, std::string_view text, bool vertical,
-              TextOrientation orientation, FontVariant variant, FontSynthesisSmallCaps synthesis,
-              bool kerning, const ClusterFallback& fallback, NormalBidiPlan* bidi = nullptr,
+  ChunkShaper(const TextBackend& backend, TextBackend::VariationWork& variationWork,
+              const TextRun& run, std::string_view text, bool vertical, TextOrientation orientation,
+              FontVariant variant, FontSynthesisSmallCaps synthesis, bool kerning,
+              const ClusterFallback& fallback, NormalBidiPlan* bidi = nullptr,
               size_t sourceSpan = 0, std::array<uint32_t, 3> languageTags = {})
       : backend_(backend),
+        variationWork_(variationWork),
         run_(run),
         text_(text),
         vertical_(vertical),
@@ -5986,7 +5988,7 @@ private:
     if (context) {
       auto shaped = backend_.shapeRunInContextWithVariations(
           font, run_.usedFontSizePx, input, *context, start, length, vertical_, orientation,
-          variant, kerning_, run_.fontVariationSettings);
+          variant, kerning_, {run_.fontVariationSettings, &variationWork_});
       if (bidi_) {
         if (shaped.glyphs.size() > length * 8u) {
           bidi_->reject();
@@ -6002,12 +6004,13 @@ private:
       }
       return shaped;
     }
-    return kerning_ ? backend_.shapeRunWithVariations(
-                          font, run_.usedFontSizePx, text_, chunk.byteStart, length, vertical_,
-                          orientation, variant, false, run_.fontVariationSettings)
-                    : backend_.shapeRunNoKerningWithVariations(
-                          font, run_.usedFontSizePx, text_, chunk.byteStart, length, vertical_,
-                          orientation, variant, false, run_.fontVariationSettings);
+    return kerning_
+               ? backend_.shapeRunWithVariations(font, run_.usedFontSizePx, text_, chunk.byteStart,
+                                                 length, vertical_, orientation, variant, false,
+                                                 {run_.fontVariationSettings, &variationWork_})
+               : backend_.shapeRunNoKerningWithVariations(
+                     font, run_.usedFontSizePx, text_, chunk.byteStart, length, vertical_,
+                     orientation, variant, false, {run_.fontVariationSettings, &variationWork_});
   }
 
   /// The face for a cluster whose primary glyphs include `.notdef`. Repeated clusters reuse the
@@ -6080,6 +6083,7 @@ private:
   }
 
   const TextBackend& backend_;
+  TextBackend::VariationWork& variationWork_;
   const TextRun& run_;
   std::string_view text_;
   bool vertical_;
@@ -7617,6 +7621,12 @@ public:
     applyFinalAdjustments();
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
     reportFallbackWork();
+    if (variationWork_.budget.rejected) {
+      if (resourceRejected_) {
+        *resourceRejected_ = true;
+      }
+      return {};
+    }
     return std::move(runs_);
   }
 
@@ -8051,9 +8061,9 @@ private:
                                    span.fontWeight,
                                    static_cast<int>(span.fontStyle),
                                    static_cast<int>(span.fontStretch)};
-    const ChunkShaper shaper(backend_, state.run, state.text, state.vertical, state.orientation,
-                             span.fontVariant, span.fontSynthesisSmallCaps, state.fontKerning,
-                             fallback,
+    const ChunkShaper shaper(backend_, variationWork_, state.run, state.text, state.vertical,
+                             state.orientation, span.fontVariant, span.fontSynthesisSmallCaps,
+                             state.fontKerning, fallback,
                              normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
                              spanIndex, span.openTypeLanguageTags);
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
@@ -8148,7 +8158,7 @@ private:
                   state.previousChunkFont, state.previousChunkFontSizePx,
                   state.shaping.chunks[chunkIndex].drawingFace(0, state.font), state.fontSizePx,
                   state.previousChunkCodepoint, firstCodepoint, state.vertical, state.orientation,
-                  nullptr, state.previousChunkVariations)
+                  nullptr, {state.previousChunkVariations, &variationWork_})
             : 0.0;
     return {value, true};
   }
@@ -8192,7 +8202,7 @@ private:
         compatible ? backend_.crossSpanKernWithVariations(
                          previousSpanFont_, previousSpanFontSizePx_, firstFace, state.fontSizePx,
                          previousSpanCodepoint_, firstCodepoint, state.vertical, state.orientation,
-                         nullptr, previousSpanVariations_)
+                         nullptr, {previousSpanVariations_, &variationWork_})
                    : 0.0;
     return {value, true};
   }
@@ -9098,7 +9108,7 @@ private:
         priorSource.codepoint, source.codepoint, isVertical(params_.writingMode),
         text_.spans[item.run].textOrientation,
         &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
-        runs_[prior.run].fontVariationSettings);
+        {runs_[prior.run].fontVariationSettings, &variationWork_});
   }
 
   void rotateBidiMark(TextGlyph& glyph, const BidiPlacement& item,
@@ -9712,8 +9722,8 @@ private:
     }
 
     const TextSpan& span = *state.span;
-    const ChunkShaper combinedShaper(backend_, state.run, combinedText, state.vertical,
-                                     state.orientation, span.fontVariant,
+    const ChunkShaper combinedShaper(backend_, variationWork_, state.run, combinedText,
+                                     state.vertical, state.orientation, span.fontVariant,
                                      span.fontSynthesisSmallCaps, state.fontKerning, fallback,
                                      nullptr, spanIndex, span.openTypeLanguageTags);
     std::vector<FontHandle> combinedFaces;
@@ -9799,6 +9809,8 @@ private:
   std::vector<InlineDisplacement> inlineDisplacements_;
   AnchorExclusions anchorExclusions_;
   std::vector<RunPenExtent> runExtents_;
+  /// Shared by every shaping and kerning call, including the const kerning helpers.
+  mutable TextBackend::VariationWork variationWork_;
   bool wrapped_ = false;
   bool* resourceRejected_ = nullptr;
   std::size_t* fallbackCoverageEntries_ = nullptr;

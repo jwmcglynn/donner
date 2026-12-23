@@ -74,20 +74,17 @@ public:
                                    size_t byteOffset, size_t byteLength, bool isVertical,
                                    TextOrientation textOrientation, FontVariant fontVariant,
                                    bool forceLogicalOrder,
-                                   const FontVariationSettings& variations) const override;
+                                   const VariationRequest& variations) const override;
   ShapedRun shapeRunNoKerningWithVariations(FontHandle font, float fontSizePx,
                                             std::string_view spanText, size_t byteOffset,
                                             size_t byteLength, bool isVertical,
                                             TextOrientation textOrientation,
                                             FontVariant fontVariant, bool forceLogicalOrder,
-                                            const FontVariationSettings& variations) const override;
-  ShapedRun shapeRunInContextWithVariations(FontHandle font, float fontSizePx,
-                                            std::string_view spanText,
-                                            const ShapingContext& context, size_t byteOffset,
-                                            size_t byteLength, bool isVertical,
-                                            TextOrientation textOrientation,
-                                            FontVariant fontVariant, bool kerning,
-                                            const FontVariationSettings& variations) const override;
+                                            const VariationRequest& variations) const override;
+  ShapedRun shapeRunInContextWithVariations(
+      FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
+      size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
+      FontVariant fontVariant, bool kerning, const VariationRequest& variations) const override;
   double crossSpanKern(FontHandle prevFont, float prevSizePx, FontHandle curFont, float curSizePx,
                        uint32_t prevCodepoint, uint32_t curCodepoint,
                        bool isVertical) const override;
@@ -104,7 +101,7 @@ public:
                                      uint32_t previousCodepoint, uint32_t currentCodepoint,
                                      bool vertical, TextOrientation orientation,
                                      const ShapingContext* context,
-                                     const FontVariationSettings& variations) const override;
+                                     const VariationRequest& variations) const override;
 
 private:
   ShapedRun shapeRunImpl(FontHandle font, float fontSizePx, std::string_view spanText,
@@ -112,7 +109,7 @@ private:
                          TextOrientation textOrientation, FontVariant fontVariant,
                          bool enableKerning, bool forceLogicalOrder, bool backward = false,
                          const ShapingContext* context = nullptr,
-                         const FontVariationSettings* variations = nullptr) const;
+                         const VariationRequest* variations = nullptr) const;
 
   const stbtt_fontinfo* getFontInfo(FontHandle font) const;
 

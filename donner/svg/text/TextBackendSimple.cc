@@ -865,7 +865,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunInContext(
 TextBackend::ShapedRun TextBackendSimple::shapeRunWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+    bool forceLogicalOrder, const VariationRequest& variations) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, true, forceLogicalOrder, false, nullptr,
                       &variations);
@@ -874,7 +874,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunWithVariations(
 TextBackend::ShapedRun TextBackendSimple::shapeRunNoKerningWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
-    bool forceLogicalOrder, const FontVariationSettings& variations) const {
+    bool forceLogicalOrder, const VariationRequest& variations) const {
   return shapeRunImpl(font, fontSizePx, spanText, byteOffset, byteLength, isVertical,
                       textOrientation, fontVariant, false, forceLogicalOrder, false, nullptr,
                       &variations);
@@ -883,7 +883,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunNoKerningWithVariations(
 TextBackend::ShapedRun TextBackendSimple::shapeRunInContextWithVariations(
     FontHandle font, float fontSizePx, std::string_view spanText, const ShapingContext& context,
     size_t byteOffset, size_t byteLength, bool isVertical, TextOrientation textOrientation,
-    FontVariant fontVariant, bool kerning, const FontVariationSettings& variations) const {
+    FontVariant fontVariant, bool kerning, const VariationRequest& variations) const {
   if (context.work &&
       !(fontVariant == FontVariant::SmallCaps ? AdmitSimpleSmallCapsScript(context, byteLength)
                                               : context.work->consume(byteLength))) {
@@ -905,16 +905,27 @@ bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
          (orientation == TextOrientation::Mixed && codepoint < 0x2E80);
 }
 
-/// Returns the pair adjustment in horizontal or sideways-vertical text.
+/// Charges the budget once for each distinct variable glyph before measuring it.
 class VariableShapingAdmission {
 public:
   VariableShapingAdmission(const FontManager& manager, FontHandle font,
-                           const FontVariationSettings& variations,
-                           TextBackend::ShapingContext::WorkBudget& work)
-      : manager_(manager), font_(font), variations_(variations), work_(work) {}
+                           const TextBackend::VariationRequest& request,
+                           TextBackend::ShapingContext::WorkBudget& callWork)
+      : manager_(manager),
+        font_(font),
+        variations_(request.settings),
+        work_(request.layout ? request.layout->budget : callWork),
+        instance_(request.layout ? request.layout->instance(
+                                       font, AppliedFontVariations(manager, font, request.settings))
+                                 : callInstance_) {}
+  VariableShapingAdmission(const VariableShapingAdmission&) = delete;
+  VariableShapingAdmission& operator=(const VariableShapingAdmission&) = delete;
+
+  /// Whether the call or its layout ran out of work, which invalidates the whole result.
+  bool rejected() const { return work_.rejected; }
 
   std::optional<double> horizontalAdvanceDelta(int glyphIndex) {
-    const auto [found, inserted] = glyphs_.try_emplace(glyphIndex);
+    const auto [found, inserted] = instance_.advances.try_emplace(glyphIndex);
     if (!inserted) {
       return found->second;
     }
@@ -932,7 +943,7 @@ public:
     const std::uint64_t key =
         (static_cast<std::uint64_t>(static_cast<std::uint32_t>(leftGlyph)) << 32u) |
         static_cast<std::uint32_t>(rightGlyph);
-    const auto [found, inserted] = pairs_.try_emplace(key);
+    const auto [found, inserted] = instance_.pairs.try_emplace(key);
     if (!inserted) {
       return found->second;
     }
@@ -949,21 +960,17 @@ private:
   FontHandle font_;
   const FontVariationSettings& variations_;
   TextBackend::ShapingContext::WorkBudget& work_;
-  std::unordered_map<int, std::optional<double>> glyphs_;
-  std::unordered_map<std::uint64_t, std::optional<double>> pairs_;
+  TextBackend::VariationWork::Instance callInstance_;  //!< Used without a layout.
+  TextBackend::VariationWork::Instance& instance_;
 };
 
-std::optional<VariableShapingAdmission> CreateVariableShapingAdmission(
-    const FontManager& manager, FontHandle font, const FontVariationSettings* variations,
-    const TextBackend::ShapingContext* context,
-    TextBackend::ShapingContext::WorkBudget& localWork) {
-  if (!variations) {
-    return std::nullopt;
-  }
-  auto& work = context && context->work ? *context->work : localWork;
-  return std::optional<VariableShapingAdmission>(std::in_place, manager, font, *variations, work);
+/// The budget for a call that has no layout.
+TextBackend::ShapingContext::WorkBudget& SelectCallWork(
+    const TextBackend::ShapingContext* context, TextBackend::ShapingContext::WorkBudget& fallback) {
+  return context && context->work ? *context->work : fallback;
 }
 
+/// Returns the pair adjustment in design units, at the variable instance when it is available.
 double SimplePairAdjustment(const stbtt_fontinfo* info, int previousGlyph, int glyphIndex,
                             VariableShapingAdmission* variations) {
   const int defaultAdjustment = stbtt_GetGlyphKernAdvance(info, previousGlyph, glyphIndex);
@@ -1484,14 +1491,13 @@ TextBackend::ShapedRun ShapeSimpleRun(SimpleScalarSequence& sequence,
 TextBackend::ShapedRun FinalizeSimpleShapedRun(
     const FontManager& manager, FontHandle font, const SimpleShapingMetrics& metrics,
     std::string_view text, size_t offset, size_t length, const TextBackend::ShapingContext* context,
-    const TextBackend::ShapingContext::WorkBudget& localWork, TextBackend::ShapedRun result) {
-  const auto& variableWork = context && context->work ? *context->work : localWork;
-  if (variableWork.rejected) {
+    const TextBackend::ShapingContext::WorkBudget& callWork, TextBackend::ShapedRun result) {
+  if (callWork.rejected || (metrics.variations && metrics.variations->rejected())) {
     return {};
   }
   ResolveJoinedColorGlyphs(manager, font, metrics, text, text.substr(offset, length), context,
                            result);
-  return variableWork.rejected ? TextBackend::ShapedRun{} : std::move(result);
+  return callWork.rejected ? TextBackend::ShapedRun{} : std::move(result);
 }
 
 }  // namespace
@@ -1500,7 +1506,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(
     FontHandle font, float fontSizePx, std::string_view spanText, size_t byteOffset,
     size_t byteLength, bool isVertical, TextOrientation textOrientation, FontVariant fontVariant,
     bool enableKerning, bool /*forceLogicalOrder*/, bool backward, const ShapingContext* context,
-    const FontVariationSettings* variations) const {
+    const VariationRequest* variations) const {
   if (!ValidSimpleShapingRange(fontSizePx, spanText, byteOffset, byteLength)) {
     return {};
   }
@@ -1517,8 +1523,12 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(
     return {};
   }
   TextBackend::ShapingContext::WorkBudget localVariableWork{0, 0};
-  auto variationAdmission =
-      CreateVariableShapingAdmission(fontManager_, font, variations, context, localVariableWork);
+  auto& callWork = SelectCallWork(context, localVariableWork);
+  std::optional<VariableShapingAdmission> variationAdmission;
+  // A static face has nothing to measure.
+  if (variations && fontManager_.sfntTable(font, "fvar")) {
+    variationAdmission.emplace(fontManager_, font, *variations, callWork);
+  }
   const SimpleShapingMetrics metrics{
       info,
       scale,
@@ -1533,7 +1543,7 @@ TextBackend::ShapedRun TextBackendSimple::shapeRunImpl(
   SimpleScalarSequence sequence(spanText, byteOffset, byteLength, backward);
   ShapedRun result = ShapeSimpleRun(sequence, metrics, isVertical, textOrientation, backward);
   return FinalizeSimpleShapedRun(fontManager_, font, metrics, spanText, byteOffset, byteLength,
-                                 context, localVariableWork, std::move(result));
+                                 context, callWork, std::move(result));
 }
 
 double TextBackendSimple::crossSpanKern(FontHandle previousFont, float previousSize,
@@ -1597,11 +1607,13 @@ double TextBackendSimple::crossSpanKern(FontHandle prevFont, float prevSizePx, F
   return OrientSimplePairAdjustment(adjustment, scale, isVertical, textOrientation, curCodepoint);
 }
 
-double TextBackendSimple::crossSpanKernWithVariations(
-    FontHandle previousFont, float previousSize, FontHandle currentFont, float currentSize,
-    uint32_t previousCodepoint, uint32_t currentCodepoint, bool vertical,
-    TextOrientation orientation, const ShapingContext* context,
-    const FontVariationSettings& variations) const {
+double TextBackendSimple::crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
+                                                      FontHandle currentFont, float currentSize,
+                                                      uint32_t previousCodepoint,
+                                                      uint32_t currentCodepoint, bool vertical,
+                                                      TextOrientation orientation,
+                                                      const ShapingContext* context,
+                                                      const VariationRequest& variations) const {
 #ifdef DONNER_TEXT_ENABLED
   if (context && context->rightToLeft.value_or(false)) {
     previousCodepoint = BidiParagraph::Mirror(previousCodepoint);
@@ -1620,9 +1632,12 @@ double TextBackendSimple::crossSpanKernWithVariations(
   const int previousGlyph = stbtt_FindGlyphIndex(info, static_cast<int>(previousCodepoint));
   const int currentGlyph = stbtt_FindGlyphIndex(info, static_cast<int>(currentCodepoint));
   TextBackend::ShapingContext::WorkBudget localVariableWork{0, 0};
-  auto& variableWork = context && context->work ? *context->work : localVariableWork;
-  VariableShapingAdmission admission(fontManager_, previousFont, variations, variableWork);
+  VariableShapingAdmission admission(fontManager_, previousFont, variations,
+                                     SelectCallWork(context, localVariableWork));
   const double adjustment = SimplePairAdjustment(info, previousGlyph, currentGlyph, &admission);
+  if (admission.rejected()) {
+    return 0.0;
+  }
   return OrientSimplePairAdjustment(adjustment, scaleForPixelHeight(previousFont, previousSize),
                                     vertical, orientation, currentCodepoint);
 }

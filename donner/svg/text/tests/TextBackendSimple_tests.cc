@@ -1448,6 +1448,49 @@ TEST_F(TextBackendSimpleTest, DistinctVariableGlyphsRejectAtAggregateShapingWork
   EXPECT_THAT(varied.glyphs, testing::IsEmpty());
 }
 
+TEST_F(TextBackendSimpleTest, LayoutChargesEachVariableGlyphOnceAcrossCalls) {
+  const FontHandle font = loadFont(LoadVariableFontFixture());
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  FontVariationSettings settings;
+  ASSERT_THAT(settings.set(0x77676874u, 700.0), testing::IsTrue());
+  const auto shape = [&](std::string_view text, TextBackend::VariationWork* layout) {
+    // Each call has its own context, as each bidirectional or line-breaking fragment does.
+    TextBackend::ShapingContext::WorkBudget calls{4096, 64};
+    TextBackend::ShapingContext context{0, text.size()};
+    context.work = &calls;
+    auto run = backend_.shapeRunInContextWithVariations(
+        font, 40.0f, text, context, 0, text.size(), false, TextOrientation::Mixed,
+        FontVariant::Normal, /*kerning=*/true, {settings, layout});
+    EXPECT_THAT(calls.rejected, testing::IsFalse());
+    return run;
+  };
+  const auto reference = shape("a", nullptr);
+  ASSERT_THAT(reference.glyphs, SizeIs(1));
+  const auto complexity =
+      backend_.variableGlyphOutlineComplexity(font, reference.glyphs[0].glyphIndex, settings);
+  ASSERT_THAT(complexity, testing::Optional(_));
+
+  TextBackend::VariationWork layout;
+  layout.budget.glyphOutlineVertices = complexity->maximumVertices;
+  layout.budget.glyphOutlineWork = complexity->work;
+  EXPECT_THAT(shape("a", &layout).glyphs, SizeIs(1));
+  EXPECT_THAT(layout.budget.glyphOutlineWork, Eq(0u));
+  const auto repeated = shape("aa", &layout);
+  ASSERT_THAT(repeated.glyphs, SizeIs(2));
+  EXPECT_THAT(repeated.glyphs[0].xAdvance, DoubleEq(reference.glyphs[0].xAdvance));
+  EXPECT_THAT(layout.budget.rejected, testing::IsFalse());
+
+  // The allowance is spent, so neither a new shaping call nor a kerning call gets another one.
+  EXPECT_THAT(shape("b", &layout).glyphs, testing::IsEmpty());
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+  layout.budget.rejected = false;
+  EXPECT_THAT(
+      backend_.crossSpanKernWithVariations(font, 40.0f, font, 40.0f, 'r', 'a', false,
+                                           TextOrientation::Mixed, nullptr, {settings, &layout}),
+      DoubleEq(0.0));
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+}
+
 TEST_F(TextBackendSimpleTest, VariableGposPairFallsBackWhenHvarCannotKeepTheInstanceCoherent) {
   std::vector<uint8_t> bytes = LoadVariableFontFixture();
   const auto hvar = FindSfntTableOffset(bytes, "HVAR");
