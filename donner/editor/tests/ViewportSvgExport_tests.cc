@@ -1655,6 +1655,27 @@ TEST(ViewportSvgExportTest, MeetCropUsesOriginalUniformScaleWithoutLetterbox) {
                                "viewport_export_meet_crop");
 }
 
+/// The pane shows the animated viewport, so the export crops and scales against it. The authored
+/// viewBox does not contain the visible region here.
+TEST(ViewportSvgExportTest, CropFollowsTheAnimatedRootViewport) {
+  SVGDocument doc = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" "
+      "viewBox=\"0 0 10 10\">"
+      "<set attributeName=\"viewBox\" to=\"0 0 100 100\" dur=\"2s\"/>"
+      "<set attributeName=\"preserveAspectRatio\" to=\"none\" dur=\"2s\"/>"
+      "<rect x=\"50\" y=\"50\" width=\"20\" height=\"20\"/></svg>");
+  doc.setTime(1.0);
+  svg::Renderer renderer;
+  renderer.draw(doc);
+
+  const ViewportState viewport = MakeViewport(1.0, Vector2d(50.0, 50.0), Vector2d::Zero(),
+                                              Vector2d::Zero(), Vector2d(20.0, 20.0));
+  const Result<std::string, std::string> result = ExportViewportAsSvg(
+      doc, viewport, Recti(Vector2i(0, 0), Vector2i(20, 20)), ViewportExportOptions{});
+  ASSERT_TRUE(result.ok()) << result.error;
+  EXPECT_THAT(result.value, HasSubstr("width=\"40\" height=\"20\" viewBox=\"50 50 20 20\""));
+}
+
 TEST(ViewportSvgExportTest, NoneCropRetainsIndependentRootScale) {
   constexpr std::string_view kArtwork =
       "<rect width=\"400\" height=\"400\" fill=\"#e6e6e6\"/>"
