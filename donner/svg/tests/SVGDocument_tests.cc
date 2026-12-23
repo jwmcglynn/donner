@@ -857,6 +857,34 @@ TEST(SVGDocument, PathLengthQueryAfterRemovingReferencedPaintContent) {
   }
 }
 
+/// Draws a document where an `:empty` rule matches a circle, removes the circle, and returns the
+/// document before its next frame. The circle is in a group that \p use has an instance of.
+SVGDocument RemoveInstancedCircle(std::string_view use) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>circle:empty { stroke-width: 7 }</style>"
+               R"(<g id="group"><circle r="3"/><rect width="5" height="6"/></g>)" +
+               std::string(use) + "</svg>");
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity circle = document.querySelector("circle")->unsafeEntityHandle().entity();
+  document.querySelector("circle")->remove();
+  EXPECT_FALSE(document.unsafeRegistry().valid(circle));
+  return document;
+}
+
+// The instance keeps its copy of the removed circle until the next frame. Both queries style the
+// instance before that.
+TEST(SVGDocument, TextQueryAfterRemovingInstancedEmptyElement) {
+  SVGDocument document = RemoveInstancedCircle(R"(<text y="9">a<use href="#group"/></text>)");
+  std::ignore = document.querySelector("text")->cast<SVGTextElement>().inkBoundingBox();
+}
+
+TEST(SVGDocument, PathLengthQueryAfterRemovingInstancedEmptyElement) {
+  SVGDocument document = RemoveInstancedCircle(R"(<use href="#group"/>)");
+  EXPECT_EQ(document.querySelector("rect")->cast<SVGRectElement>().computedPathLength(), 22);
+}
+
 /// Whole-document invalidation observed after a typed text edit on a built render tree.
 struct TextEditInvalidation {
   bool fullRebuild = false;
