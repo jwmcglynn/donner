@@ -3595,6 +3595,32 @@ TEST(EditorControlAgentToolsTest, AnimateRigBoneSolveIkKeyframesAndMultiFrameRen
   EXPECT_NE(hash0, hash1);
 }
 
+/// The reported document viewBox is the one in the last rendered frame.
+TEST(EditorControlAgentToolsTest, SummaryReportsTheAnimatedViewBox) {
+  EditorControlSession session;
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+        <set attributeName="viewBox" to="0 0 100 100" dur="2s"/>
+        <rect x="50" y="50" width="20" height="20"/></svg>)svg";
+  ASSERT_FALSE(session
+                   .handleToolCall("document", json{{"op", "load_svg"},
+                                                    {"svg_source", source},
+                                                    {"canvas_width", 100},
+                                                    {"canvas_height", 100},
+                                                    {"render_after_load", false}})
+                   .isError);
+  const auto viewBoxWidthAt = [&session](double seconds) {
+    const ToolCallResult frame = session.handleToolCall(
+        "render", json{{"times_seconds", json::array({seconds})}, {"include_image", false}});
+    EXPECT_FALSE(frame.isError) << frame.body.dump(2);
+    const ToolCallResult summary = session.handleToolCall("inspect", json{{"op", "summary"}});
+    EXPECT_FALSE(summary.isError) << summary.body.dump(2);
+    return summary.body.at("document_view_box").at("size").at("x").get<double>();
+  };
+  EXPECT_EQ(viewBoxWidthAt(1.0), 100.0);
+  EXPECT_EQ(viewBoxWidthAt(3.0), 10.0);
+}
+
 TEST(EditorControlAgentToolsTest, RenderPixelmatchDiffAttributesWorstTileContributors) {
   const std::filesystem::path tempDir =
       std::filesystem::temp_directory_path() / "donner_mcp_render_diff_test";

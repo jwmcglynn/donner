@@ -31,6 +31,7 @@
 #include "donner/editor/TracyWrapper.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/compositor/CompositorController.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -185,7 +186,7 @@ EditorRasterViewport EffectiveRasterViewportForRequest(svg::SVGDocument& documen
   EditorRasterViewport fallback;
   fallback.outputSizePx = document.canvasSize();
   fallback.semanticCanvasSizePx = fallback.outputSizePx;
-  if (const std::optional<Box2d> viewBox = document.svgElement().viewBox()) {
+  if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document)) {
     fallback.documentRect = *viewBox;
   } else {
     fallback.documentRect = Box2d::FromXYWH(0.0, 0.0, static_cast<double>(fallback.outputSizePx.x),
@@ -2624,8 +2625,6 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
   syncPromotionsForRequest(request, desiredEntities, desiredKind, interactionPromotion);
 
   const Vector2i semanticCanvasSize = requestDocument.canvasSize();
-  const Box2d documentViewBox = requestDocument.svgElement().viewBox().value_or(Box2d::FromXYWH(
-      0, 0, static_cast<double>(semanticCanvasSize.x), static_cast<double>(semanticCanvasSize.y)));
   const Vector2i outputCanvasSize = rasterViewport.outputSizePx;
   const svg::RenderViewport viewport{
       .size = Vector2d(outputCanvasSize.x, outputCanvasSize.y),
@@ -2658,6 +2657,12 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
       compositor_ != nullptr && !desiredEntities.empty() &&
       compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
 
+  // Tile offsets are relative to the document origin that the capture records, so both read the
+  // viewBox that this render presented.
+  const Box2d documentViewBox =
+      svg::internal::PresentedRootViewBox(requestDocument)
+          .value_or(Box2d::FromXYWH(0, 0, static_cast<double>(semanticCanvasSize.x),
+                                    static_cast<double>(semanticCanvasSize.y)));
   const auto captured = CapturePresentationForRequest(request, requestDocument, compositorEntities_,
                                                       desiredPromotionCoverageComplete);
   releaseDocumentAccess();

@@ -19,7 +19,8 @@ void ComputedGradientComponent::inheritAttributesFrom(EntityHandle handle, Entit
 
   // This lets <linearGradient> and <radialGradient> elements inherit shared attributes from each
   // other
-  const GradientComponent& gradient = handle.get<GradientComponent>();
+  const GradientComponent gradient =
+      PresentedGradientComponent(*handle.registry(), handle.entity());
   if (gradient.gradientUnits) {
     gradientUnits = gradient.gradientUnits.value();
   }

@@ -4,19 +4,33 @@
 #include <utility>
 
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/SVGClipPathElement.h"
+#include "donner/svg/SVGFEGaussianBlurElement.h"
 #include "donner/svg/SVGFEOffsetElement.h"
+#include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGLineElement.h"
+#include "donner/svg/SVGLinearGradientElement.h"
+#include "donner/svg/SVGMarkerElement.h"
+#include "donner/svg/SVGMaskElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGPolygonElement.h"
 #include "donner/svg/SVGPolylineElement.h"
+#include "donner/svg/SVGRadialGradientElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/SVGStopElement.h"
 #include "donner/svg/SVGSymbolElement.h"
+#include "donner/svg/SVGTSpanElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/SVGViewElement.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
@@ -860,6 +874,598 @@ TEST(RendererAnimation, AnimatedSizedGeometryRespectsImportantStylesAndTypedMuta
   EXPECT_EQ(rootAnimated.canvasSize(), Vector2i(32, 10));
   EXPECT_THAT(rootAnimated.svgElement().width(),
               testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+}
+
+namespace {
+
+constexpr PreserveAspectRatio kMinMeetAspectRatio{PreserveAspectRatio::Align::XMinYMin,
+                                                  PreserveAspectRatio::MeetOrSlice::Meet};
+
+void ExpectAuthoredPaintGetters(SVGDocument& document) {
+  const auto pattern = document.querySelector("#pat")->cast<SVGPatternElement>();
+  EXPECT_THAT(pattern.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(pattern.y(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(pattern.width(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(pattern.height(), testing::Optional(LengthIs(5.0, Lengthd::Unit::None)));
+  EXPECT_EQ(pattern.patternUnits(), PatternUnits::UserSpaceOnUse);
+  EXPECT_EQ(pattern.patternContentUnits(), PatternContentUnits::ObjectBoundingBox);
+  EXPECT_THAT(pattern.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 10, 10))));
+  EXPECT_THAT(pattern.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+
+  const auto mask = document.querySelector("#msk")->cast<SVGMaskElement>();
+  EXPECT_THAT(mask.x(), testing::Optional(LengthIs(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.y(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.width(), testing::Optional(LengthIs(12.0, Lengthd::Unit::None)));
+  EXPECT_THAT(mask.height(), testing::Optional(LengthIs(14.0, Lengthd::Unit::None)));
+  EXPECT_EQ(mask.maskUnits(), MaskUnits::UserSpaceOnUse);
+  EXPECT_EQ(mask.maskContentUnits(), MaskContentUnits::ObjectBoundingBox);
+
+  const auto linear = document.querySelector("#lg")->cast<SVGLinearGradientElement>();
+  EXPECT_THAT(linear.x1(), testing::Optional(LengthIs(10.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(linear.y1(), testing::Optional(LengthIs(20.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(linear.x2(), testing::Optional(LengthIs(80.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(linear.y2(), testing::Optional(LengthIs(90.0, Lengthd::Unit::Percent)));
+  EXPECT_EQ(linear.gradientUnits(), GradientUnits::ObjectBoundingBox);
+  EXPECT_EQ(linear.spreadMethod(), GradientSpreadMethod::Pad);
+
+  const auto stop = document.querySelector("#stp")->cast<SVGStopElement>();
+  EXPECT_FLOAT_EQ(stop.offset(), 0.25f);
+
+  const auto radial = document.querySelector("#rg")->cast<SVGRadialGradientElement>();
+  EXPECT_THAT(radial.cx(), testing::Optional(LengthIs(40.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(radial.cy(), testing::Optional(LengthIs(45.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(radial.r(), testing::Optional(LengthIs(50.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(radial.fx(), testing::Optional(LengthIs(30.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(radial.fy(), testing::Optional(LengthIs(35.0, Lengthd::Unit::Percent)));
+  EXPECT_THAT(radial.fr(), testing::Optional(LengthIs(5.0, Lengthd::Unit::Percent)));
+  EXPECT_EQ(radial.gradientUnits(), GradientUnits::ObjectBoundingBox);
+  EXPECT_EQ(radial.spreadMethod(), GradientSpreadMethod::Pad);
+}
+
+void ExpectAuthoredFilterGetters(SVGDocument& document) {
+  const auto filter = document.querySelector("#flt")->cast<SVGFilterElement>();
+  EXPECT_THAT(filter.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(filter.y(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(filter.width(), LengthIs(12.0, Lengthd::Unit::None));
+  EXPECT_THAT(filter.height(), LengthIs(14.0, Lengthd::Unit::None));
+  EXPECT_EQ(filter.filterUnits(), FilterUnits::UserSpaceOnUse);
+  EXPECT_EQ(filter.primitiveUnits(), PrimitiveUnits::ObjectBoundingBox);
+
+  const auto feOffset = document.querySelector("#feoff")->cast<SVGFEOffsetElement>();
+  EXPECT_THAT(feOffset.x(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(feOffset.y(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(feOffset.width(), LengthIs(8.0, Lengthd::Unit::None));
+  EXPECT_THAT(feOffset.height(), LengthIs(9.0, Lengthd::Unit::None));
+  EXPECT_THAT(feOffset.result(), testing::Optional(testing::Eq(RcString("baseOff"))));
+  EXPECT_DOUBLE_EQ(feOffset.dx(), 1.0);
+  EXPECT_DOUBLE_EQ(feOffset.dy(), 2.0);
+
+  const auto feBlur = document.querySelector("#feblur")->cast<SVGFEGaussianBlurElement>();
+  EXPECT_THAT(feBlur.result(), testing::Optional(testing::Eq(RcString("baseBlur"))));
+  EXPECT_DOUBLE_EQ(feBlur.stdDeviationX(), 1.0);
+  EXPECT_DOUBLE_EQ(feBlur.stdDeviationY(), 2.0);
+}
+
+void ExpectAuthoredViewportAndMarkerGetters(SVGDocument& document) {
+  const auto symbol = document.querySelector("#sym")->cast<SVGSymbolElement>();
+  EXPECT_THAT(symbol.refX(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(symbol.refY(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_THAT(symbol.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 10, 10))));
+  EXPECT_THAT(symbol.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+
+  const auto marker = document.querySelector("#mrk")->cast<SVGMarkerElement>();
+  EXPECT_THAT(marker.markerWidth(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(marker.markerHeight(), LengthIs(5.0, Lengthd::Unit::None));
+  EXPECT_THAT(marker.refX(), LengthIs(1.0, Lengthd::Unit::None));
+  EXPECT_THAT(marker.refY(), LengthIs(2.0, Lengthd::Unit::None));
+  EXPECT_EQ(marker.markerUnits(), MarkerUnits::StrokeWidth);
+  EXPECT_THAT(marker.orient(), testing::Eq(MarkerOrient::Auto()));
+  EXPECT_THAT(marker.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 8, 8))));
+  EXPECT_THAT(marker.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+
+  const auto clipPath = document.querySelector("#clp")->cast<SVGClipPathElement>();
+  EXPECT_EQ(clipPath.clipPathUnits(), ClipPathUnits::UserSpaceOnUse);
+
+  const auto view = document.querySelector("#vw")->cast<SVGViewElement>();
+  EXPECT_THAT(view.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 10, 10))));
+  EXPECT_THAT(view.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+
+  const auto image = document.querySelector("#img")->cast<SVGImageElement>();
+  EXPECT_THAT(image.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+
+  const auto nestedSvg = document.querySelector("#subsvg")->cast<SVGSVGElement>();
+  EXPECT_THAT(nestedSvg.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 8, 8))));
+  EXPECT_THAT(nestedSvg.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+}
+
+void ExpectAuthoredTextAndGeometryGetters(SVGDocument& document) {
+  const auto path = document.querySelector("#pth")->cast<SVGPathElement>();
+  EXPECT_THAT(path.pathLength(), testing::Optional(testing::DoubleEq(120.0)));
+
+  const auto text = document.querySelector("#txt")->cast<SVGTextElement>();
+  EXPECT_THAT(text.x(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.xList(), testing::ElementsAre(LengthIs(2.0, Lengthd::Unit::None),
+                                                 LengthIs(6.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.y(), testing::Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.yList(), testing::ElementsAre(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.dx(), testing::Optional(LengthIs(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.dxList(), testing::ElementsAre(LengthIs(1.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.dy(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.dyList(), testing::ElementsAre(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(text.rotate(), testing::Optional(testing::DoubleEq(15.0)));
+  EXPECT_THAT(text.rotateList(), testing::ElementsAre(testing::DoubleEq(15.0)));
+  EXPECT_THAT(text.textLength(), testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+  EXPECT_EQ(text.lengthAdjust(), LengthAdjust::Spacing);
+
+  const auto tspan = document.querySelector("#tsp")->cast<SVGTSpanElement>();
+  EXPECT_THAT(tspan.dx(), testing::Optional(LengthIs(3.0, Lengthd::Unit::None)));
+  EXPECT_THAT(tspan.textLength(), testing::Optional(LengthIs(10.0, Lengthd::Unit::None)));
+  EXPECT_EQ(tspan.lengthAdjust(), LengthAdjust::Spacing);
+
+  const auto textPath = document.querySelector("#tp")->cast<SVGTextPathElement>();
+  EXPECT_THAT(textPath.startOffset(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+}
+
+void ExpectAllAuthoredAnimationAttributeGetters(SVGDocument& document, std::string_view phase) {
+  SCOPED_TRACE(phase);
+  ExpectAuthoredPaintGetters(document);
+  ExpectAuthoredFilterGetters(document);
+  ExpectAuthoredViewportAndMarkerGetters(document);
+  ExpectAuthoredTextAndGeometryGetters(document);
+}
+
+}  // namespace
+
+TEST(RendererAnimation, AuthoredAnimationAttributeGettersPreserveBaseValuesAcrossRenders) {
+  auto document = parseAnimated(R"svg(
+    <defs>
+      <pattern id="pat" x="1" y="2" width="4" height="5" patternUnits="userSpaceOnUse"
+               patternContentUnits="objectBoundingBox" viewBox="0 0 10 10"
+               preserveAspectRatio="xMinYMin meet">
+        <rect width="4" height="4" fill="black"/>
+        <set attributeName="x" to="6" dur="2s"/>
+        <set attributeName="y" to="7" dur="2s"/>
+        <set attributeName="width" to="8" dur="2s"/>
+        <set attributeName="height" to="9" dur="2s"/>
+        <set attributeName="patternUnits" to="objectBoundingBox" dur="2s"/>
+        <set attributeName="patternContentUnits" to="userSpaceOnUse" dur="2s"/>
+        <set attributeName="viewBox" to="0 0 20 20" dur="2s"/>
+        <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+      </pattern>
+      <mask id="msk" x="1" y="2" width="12" height="14" maskUnits="userSpaceOnUse"
+            maskContentUnits="objectBoundingBox">
+        <rect width="1" height="1" fill="white"/>
+        <set attributeName="x" to="3" dur="2s"/>
+        <set attributeName="y" to="4" dur="2s"/>
+        <set attributeName="width" to="8" dur="2s"/>
+        <set attributeName="height" to="10" dur="2s"/>
+        <set attributeName="maskUnits" to="objectBoundingBox" dur="2s"/>
+        <set attributeName="maskContentUnits" to="userSpaceOnUse" dur="2s"/>
+      </mask>
+      <filter id="flt" x="1" y="2" width="12" height="14" filterUnits="userSpaceOnUse"
+              primitiveUnits="objectBoundingBox">
+        <set attributeName="x" to="3" dur="2s"/>
+        <set attributeName="y" to="4" dur="2s"/>
+        <set attributeName="width" to="8" dur="2s"/>
+        <set attributeName="height" to="10" dur="2s"/>
+        <set attributeName="filterUnits" to="objectBoundingBox" dur="2s"/>
+        <set attributeName="primitiveUnits" to="userSpaceOnUse" dur="2s"/>
+        <feOffset id="feoff" x="1" y="2" width="8" height="9" dx="1" dy="2" result="baseOff">
+          <set attributeName="x" to="3" dur="2s"/>
+          <set attributeName="y" to="4" dur="2s"/>
+          <set attributeName="width" to="10" dur="2s"/>
+          <set attributeName="height" to="11" dur="2s"/>
+          <set attributeName="dx" to="5" dur="2s"/>
+          <set attributeName="dy" to="6" dur="2s"/>
+          <set attributeName="result" to="animOff" dur="2s"/>
+        </feOffset>
+        <feGaussianBlur id="feblur" stdDeviation="1 2" result="baseBlur">
+          <set attributeName="stdDeviation" to="4 5" dur="2s"/>
+          <set attributeName="result" to="animBlur" dur="2s"/>
+        </feGaussianBlur>
+      </filter>
+      <linearGradient id="lg" x1="10%" y1="20%" x2="80%" y2="90%"
+                      gradientUnits="objectBoundingBox" spreadMethod="pad">
+        <set attributeName="x1" to="0%" dur="2s"/>
+        <set attributeName="y1" to="0%" dur="2s"/>
+        <set attributeName="x2" to="100%" dur="2s"/>
+        <set attributeName="y2" to="100%" dur="2s"/>
+        <set attributeName="gradientUnits" to="userSpaceOnUse" dur="2s"/>
+        <set attributeName="spreadMethod" to="reflect" dur="2s"/>
+        <stop id="stp" offset="25%" stop-color="black">
+          <set attributeName="offset" to="75%" dur="2s"/>
+        </stop>
+      </linearGradient>
+      <radialGradient id="rg" cx="40%" cy="45%" r="50%" fx="30%" fy="35%" fr="5%"
+                      gradientUnits="objectBoundingBox" spreadMethod="pad">
+        <set attributeName="cx" to="60%" dur="2s"/>
+        <set attributeName="cy" to="65%" dur="2s"/>
+        <set attributeName="r" to="70%" dur="2s"/>
+        <set attributeName="fx" to="20%" dur="2s"/>
+        <set attributeName="fy" to="25%" dur="2s"/>
+        <set attributeName="fr" to="15%" dur="2s"/>
+        <set attributeName="gradientUnits" to="userSpaceOnUse" dur="2s"/>
+        <set attributeName="spreadMethod" to="repeat" dur="2s"/>
+        <stop offset="0%" stop-color="black"/>
+      </radialGradient>
+      <symbol id="sym" refX="1" refY="2" viewBox="0 0 10 10"
+              preserveAspectRatio="xMinYMin meet">
+        <rect width="4" height="4" fill="black"/>
+        <set attributeName="refX" to="5" dur="2s"/>
+        <set attributeName="refY" to="6" dur="2s"/>
+        <set attributeName="viewBox" to="0 0 20 20" dur="2s"/>
+        <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+      </symbol>
+      <marker id="mrk" markerWidth="4" markerHeight="5" refX="1" refY="2"
+              markerUnits="strokeWidth" orient="auto" viewBox="0 0 8 8"
+              preserveAspectRatio="xMinYMin meet">
+        <rect width="2" height="2" fill="black"/>
+        <set attributeName="markerWidth" to="8" dur="2s"/>
+        <set attributeName="markerHeight" to="9" dur="2s"/>
+        <set attributeName="refX" to="3" dur="2s"/>
+        <set attributeName="refY" to="4" dur="2s"/>
+        <set attributeName="markerUnits" to="userSpaceOnUse" dur="2s"/>
+        <set attributeName="orient" to="90deg" dur="2s"/>
+        <set attributeName="viewBox" to="0 0 16 16" dur="2s"/>
+        <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+      </marker>
+      <clipPath id="clp" clipPathUnits="userSpaceOnUse">
+        <rect width="1" height="1"/>
+        <set attributeName="clipPathUnits" to="objectBoundingBox" dur="2s"/>
+      </clipPath>
+    </defs>
+    <view id="vw" viewBox="0 0 10 10" preserveAspectRatio="xMinYMin meet">
+      <set attributeName="viewBox" to="0 0 20 20" dur="2s"/>
+      <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+    </view>
+    <image id="img" width="8" height="8" preserveAspectRatio="xMinYMin meet">
+      <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+    </image>
+    <svg id="subsvg" width="8" height="8" viewBox="0 0 8 8"
+         preserveAspectRatio="xMinYMin meet">
+      <rect width="4" height="4" fill="url(#pat)"/>
+      <set attributeName="viewBox" to="0 0 4 4" dur="2s"/>
+      <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+    </svg>
+    <path id="pth" d="M0 4H12" stroke="url(#lg)" pathLength="120" marker-end="url(#mrk)"
+          clip-path="url(#clp)" mask="url(#msk)">
+      <set attributeName="pathLength" to="60" dur="2s"/>
+    </path>
+    <rect width="4" height="4" fill="url(#rg)" filter="url(#flt)"/>
+    <use href="#sym" width="4" height="4"/>
+    <text id="txt" x="2 6" y="10" dx="1" dy="2" rotate="15" textLength="20"
+          lengthAdjust="spacing">AB<set attributeName="x" to="4 12" dur="2s"/><set
+          attributeName="y" to="14" dur="2s"/><set attributeName="dx" to="2" dur="2s"/><set
+          attributeName="dy" to="3" dur="2s"/><set attributeName="rotate" to="45" dur="2s"/><set
+          attributeName="textLength" to="40" dur="2s"/><set attributeName="lengthAdjust"
+          to="spacingAndGlyphs" dur="2s"/><tspan id="tsp" dx="3" textLength="10"
+          lengthAdjust="spacing">C<set attributeName="dx" to="6" dur="2s"/><set
+          attributeName="textLength" to="18" dur="2s"/><set attributeName="lengthAdjust"
+          to="spacingAndGlyphs" dur="2s"/></tspan></text>
+    <text><textPath id="tp" href="#pth" startOffset="2">D<set attributeName="startOffset"
+          to="8" dur="2s"/></textPath></text>
+  )svg");
+
+  ExpectAllAuthoredAnimationAttributeGetters(document, "before first render");
+
+  document.setTime(1.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  ExpectAllAuthoredAnimationAttributeGetters(document, "after active render at t=1s");
+
+  document.setTime(3.0);
+  ExpectAllAuthoredAnimationAttributeGetters(document, "after setTime(3s) before next render");
+
+  (void)RenderDocumentWithActiveBackend(document);
+  ExpectAllAuthoredAnimationAttributeGetters(document, "after render past interval at t=3s");
+}
+
+namespace {
+
+void VerifyAnimatedViewportSymbolAndPathLength() {
+  auto viewportDoc = parseAnimated(R"svg(
+    <svg id="vp" width="16" height="8" viewBox="0 0 16 8" preserveAspectRatio="xMinYMin meet">
+      <rect id="child" x="2" y="2" width="4" height="4" fill="black"/>
+      <set attributeName="viewBox" to="0 0 8 8" dur="2s"/>
+      <set attributeName="preserveAspectRatio" to="none" dur="2s"/>
+    </svg>)svg");
+  const auto vp = viewportDoc.querySelector("#vp")->cast<SVGSVGElement>();
+  const auto child = viewportDoc.querySelector("#child")->cast<SVGRectElement>();
+
+  viewportDoc.setTime(1.0);
+  auto expectedStretched =
+      parseAnimated(R"svg(<rect x="4" y="2" width="8" height="4" fill="black"/>)svg");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(viewportDoc),
+                                       RenderDocumentWithActiveBackend(expectedStretched),
+                                       "animated-viewbox-par-active",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(vp.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 16, 8))));
+  EXPECT_THAT(vp.preserveAspectRatio(), testing::Eq(kMinMeetAspectRatio));
+  EXPECT_THAT(child.elementFromWorld().transformPosition(Vector2d(2.0, 2.0)),
+              testing::Eq(Vector2d(4.0, 2.0)));
+
+  auto symbolDoc = parseAnimated(R"svg(
+    <defs>
+      <symbol id="sym" viewBox="0 0 8 8" refX="0" refY="0">
+        <rect x="4" y="4" width="4" height="4" fill="black"/>
+        <set attributeName="refX" to="4" dur="2s"/>
+        <set attributeName="refY" to="4" dur="2s"/>
+      </symbol>
+    </defs>
+    <use href="#sym" x="2" y="2" width="8" height="8"/>)svg");
+  const auto sym = symbolDoc.querySelector("#sym")->cast<SVGSymbolElement>();
+  symbolDoc.setTime(1.0);
+  auto expectedSymbol =
+      parseAnimated(R"svg(<rect x="2" y="2" width="4" height="4" fill="black"/>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(symbolDoc), RenderDocumentWithActiveBackend(expectedSymbol),
+      "animated-symbol-refxy-active", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(sym.refX(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(sym.refY(), LengthIs(0.0, Lengthd::Unit::None));
+
+  auto pathDoc = parseAnimated(R"svg(
+    <path id="p" d="M0 8H16" stroke="black" stroke-width="4" stroke-dasharray="4 4"
+          pathLength="16">
+      <set attributeName="pathLength" to="8" dur="2s"/>
+    </path>)svg");
+  const auto path = pathDoc.querySelector("#p")->cast<SVGPathElement>();
+  pathDoc.setTime(1.0);
+  auto expectedDash =
+      parseAnimated(R"svg(<rect x="0" y="6" width="8" height="4" fill="black"/>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(pathDoc), RenderDocumentWithActiveBackend(expectedDash),
+      "animated-pathlength-active", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(path.pathLength(), testing::Optional(testing::DoubleEq(16.0)));
+  EXPECT_DOUBLE_EQ(path.computedPathLength(), 16.0);
+  EXPECT_THAT(path.getPointAtLength(10.0), testing::Optional(testing::Eq(Vector2d(10.0, 8.0))));
+  EXPECT_TRUE(path.isPointInStroke(Vector2d(6.0, 8.0)));
+  EXPECT_FALSE(path.isPointInStroke(Vector2d(10.0, 8.0)));
+}
+
+void VerifyAnimatedPaintMaskClipAndMarker() {
+  auto patternDoc = parseAnimated(R"svg(
+    <defs>
+      <pattern id="pat" x="0" y="0" width="16" height="16" patternUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="4" height="16" fill="black"/>
+        <set attributeName="x" to="6" dur="2s"/>
+      </pattern>
+    </defs>
+    <rect width="16" height="16" fill="url(#pat)"/>)svg");
+  const auto pattern = patternDoc.querySelector("#pat")->cast<SVGPatternElement>();
+  patternDoc.setTime(1.0);
+  auto expectedPattern =
+      parseAnimated(R"svg(<rect x="6" y="0" width="4" height="16" fill="black"/>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(patternDoc), RenderDocumentWithActiveBackend(expectedPattern),
+      "animated-pattern-x-active", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(pattern.x(), LengthIs(0.0, Lengthd::Unit::None));
+
+  auto gradientDoc = parseAnimated(R"svg(
+    <defs>
+      <linearGradient id="lg" x1="0" y1="0" x2="4" y2="0" gradientUnits="userSpaceOnUse">
+        <set attributeName="x1" to="4" dur="2s"/>
+        <set attributeName="x2" to="12" dur="2s"/>
+        <stop id="s0" offset="0" stop-color="white"/>
+        <stop id="s1" offset="0.25" stop-color="black">
+          <set attributeName="offset" to="0.75" dur="2s"/>
+        </stop>
+      </linearGradient>
+      <radialGradient id="rg" cx="4" cy="4" r="2" gradientUnits="userSpaceOnUse">
+        <set attributeName="cx" to="10" dur="2s"/>
+        <set attributeName="cy" to="10" dur="2s"/>
+        <set attributeName="r" to="6" dur="2s"/>
+        <stop offset="0" stop-color="black"/>
+        <stop offset="1" stop-color="white"/>
+      </radialGradient>
+    </defs>
+    <rect x="0" y="0" width="16" height="8" fill="url(#lg)"/>
+    <rect x="0" y="8" width="16" height="8" fill="url(#rg)"/>)svg");
+  const auto linear = gradientDoc.querySelector("#lg")->cast<SVGLinearGradientElement>();
+  const auto radial = gradientDoc.querySelector("#rg")->cast<SVGRadialGradientElement>();
+  const auto stop = gradientDoc.querySelector("#s1")->cast<SVGStopElement>();
+  gradientDoc.setTime(1.0);
+  auto expectedGradient = parseAnimated(R"svg(
+    <defs>
+      <linearGradient id="lg" x1="4" y1="0" x2="12" y2="0" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="white"/>
+        <stop offset="0.75" stop-color="black"/>
+      </linearGradient>
+      <radialGradient id="rg" cx="10" cy="10" r="6" gradientUnits="userSpaceOnUse">
+        <stop offset="0" stop-color="black"/>
+        <stop offset="1" stop-color="white"/>
+      </radialGradient>
+    </defs>
+    <rect x="0" y="0" width="16" height="8" fill="url(#lg)"/>
+    <rect x="0" y="8" width="16" height="8" fill="url(#rg)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(gradientDoc),
+                                       RenderDocumentWithActiveBackend(expectedGradient),
+                                       "animated-gradients-active",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(linear.x1(), testing::Optional(LengthIs(0.0, Lengthd::Unit::None)));
+  EXPECT_THAT(linear.x2(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(radial.cx(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(radial.cy(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(radial.r(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_FLOAT_EQ(stop.offset(), 0.25f);
+
+  auto maskClipMarkerDoc = parseAnimated(R"svg(
+    <defs>
+      <mask id="msk" x="0" y="0" width="4" height="16" maskUnits="userSpaceOnUse"
+            maskContentUnits="userSpaceOnUse">
+        <rect width="16" height="16" fill="white"/>
+        <set attributeName="width" to="12" dur="2s"/>
+      </mask>
+      <clipPath id="clp" clipPathUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="1" height="1"/>
+        <set attributeName="clipPathUnits" to="objectBoundingBox" dur="2s"/>
+      </clipPath>
+      <marker id="mrk" markerUnits="userSpaceOnUse" markerWidth="2" markerHeight="2"
+              refX="0" refY="0" orient="0deg">
+        <rect width="4" height="4" fill="black"/>
+        <set attributeName="markerWidth" to="4" dur="2s"/>
+        <set attributeName="markerHeight" to="4" dur="2s"/>
+      </marker>
+    </defs>
+    <rect id="masked" width="16" height="16" fill="black" mask="url(#msk)"
+          clip-path="url(#clp)"/>
+    <path id="marked" d="M2 2H6" marker-end="url(#mrk)"/>)svg");
+  const auto mask = maskClipMarkerDoc.querySelector("#msk")->cast<SVGMaskElement>();
+  const auto clipPath = maskClipMarkerDoc.querySelector("#clp")->cast<SVGClipPathElement>();
+  const auto marker = maskClipMarkerDoc.querySelector("#mrk")->cast<SVGMarkerElement>();
+  const auto marked = maskClipMarkerDoc.querySelector("#marked")->cast<SVGPathElement>();
+  maskClipMarkerDoc.setTime(1.0);
+  auto expectedMaskClipMarker = parseAnimated(R"svg(
+    <rect x="0" y="0" width="12" height="16" fill="black"/>)svg");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(maskClipMarkerDoc),
+                                       RenderDocumentWithActiveBackend(expectedMaskClipMarker),
+                                       "animated-mask-clip-marker-active",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(mask.width(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_EQ(clipPath.clipPathUnits(), ClipPathUnits::UserSpaceOnUse);
+  EXPECT_THAT(marker.markerWidth(), LengthIs(2.0, Lengthd::Unit::None));
+  const Box2d markedBBox =
+      marked.getBBox({.fill = true, .stroke = false, .markers = true, .clipped = false});
+  EXPECT_THAT(markedBBox, testing::Eq(Box2d(Vector2d(2.0, 2.0), Vector2d(10.0, 6.0))));
+  EXPECT_THAT(marker.markerWidth(), LengthIs(2.0, Lengthd::Unit::None));
+}
+
+void VerifyAnimatedFilterAndTextIfSupported() {
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    auto filterDoc = parseAnimated(R"svg(
+      <defs>
+        <filter id="flt" x="0" y="0" width="4" height="16" filterUnits="userSpaceOnUse">
+          <set attributeName="width" to="16" dur="2s"/>
+          <feOffset id="off" dx="0" dy="0">
+            <set attributeName="dx" to="6" dur="2s"/>
+          </feOffset>
+        </filter>
+      </defs>
+      <rect x="0" y="0" width="6" height="16" fill="black" filter="url(#flt)"/>)svg");
+    const auto filter = filterDoc.querySelector("#flt")->cast<SVGFilterElement>();
+    const auto feOffset = filterDoc.querySelector("#off")->cast<SVGFEOffsetElement>();
+    filterDoc.setTime(1.0);
+    auto expectedFilter =
+        parseAnimated(R"svg(<rect x="6" y="0" width="6" height="16" fill="black"/>)svg");
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(filterDoc), RenderDocumentWithActiveBackend(expectedFilter),
+        "animated-filter-offset-active", editor::tests::PixelmatchIdentityParams());
+    EXPECT_THAT(filter.width(), LengthIs(4.0, Lengthd::Unit::None));
+    EXPECT_DOUBLE_EQ(feOffset.dx(), 0.0);
+  }
+
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+    auto textDoc = parseAnimated(R"svg(
+      <defs><path id="guide" d="M0 10H32"/></defs>
+      <text id="txt" x="2" y="12" rotate="10" textLength="20">AB<set attributeName="x" to="6" dur="2s"/><set attributeName="rotate" to="45" dur="2s"/><set attributeName="textLength" to="40" dur="2s"/></text>
+      <text><textPath id="tp" href="#guide" startOffset="2">C<set attributeName="startOffset" to="10" dur="2s"/></textPath></text>)svg");
+    const auto text = textDoc.querySelector("#txt")->cast<SVGTextElement>();
+    const auto textPath = textDoc.querySelector("#tp")->cast<SVGTextPathElement>();
+    textDoc.setTime(1.0);
+    auto expectedTextDoc = parseAnimated(R"svg(
+      <defs><path id="guide" d="M0 10H32"/></defs>
+      <text x="6" y="12" rotate="45" textLength="40">AB</text>
+      <text><textPath href="#guide" startOffset="10">C</textPath></text>)svg");
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithActiveBackend(textDoc), RenderDocumentWithActiveBackend(expectedTextDoc),
+        "animated-text-and-textpath-active", editor::tests::PixelmatchIdentityParams());
+    EXPECT_NEAR(ValueOrTestFailure(text.getStartPositionOfChar(0)).x, 6.0, 1e-3);
+    EXPECT_GT(ValueOrTestFailure(text.getStartPositionOfChar(1)).x, 30.0);
+    EXPECT_NEAR(ValueOrTestFailure(text.getRotationOfChar(0)), 45.0, 1e-3);
+    EXPECT_GT(ValueOrTestFailure(textPath.getStartPositionOfChar(0)).x, 9.0);
+    EXPECT_THAT(text.x(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+    EXPECT_THAT(text.rotate(), testing::Optional(testing::DoubleEq(10.0)));
+    EXPECT_THAT(text.textLength(), testing::Optional(LengthIs(20.0, Lengthd::Unit::None)));
+    EXPECT_THAT(textPath.startOffset(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  }
+}
+
+}  // namespace
+
+TEST(RendererAnimation, AnimatedAttributesDriveRenderingAndQueriesWhilePreservingAuthoredGetters) {
+  VerifyAnimatedViewportSymbolAndPathLength();
+  VerifyAnimatedPaintMaskClipAndMarker();
+  VerifyAnimatedFilterAndTextIfSupported();
+}
+
+TEST(RendererAnimation, MutationsDuringActiveAttributeAnimationUpdateAuthoredBaseCleanly) {
+  auto document = parseAnimated(R"svg(
+    <defs>
+      <pattern id="pat" x="0" y="0" width="16" height="16" patternUnits="userSpaceOnUse">
+        <rect x="0" y="0" width="4" height="16" fill="black"/>
+        <set attributeName="x" to="4" dur="2s"/>
+      </pattern>
+      <linearGradient id="lg" x1="2" x2="12" gradientUnits="userSpaceOnUse">
+        <set attributeName="x1" to="0" dur="2s"/>
+        <set attributeName="x2" to="16" dur="2s"/>
+        <stop offset="0" stop-color="black"/>
+      </linearGradient>
+    </defs>
+    <svg id="vp" width="16" height="16" viewBox="0 0 8 8">
+      <rect width="16" height="16" fill="url(#pat)"/>
+      <set attributeName="viewBox" to="0 0 4 4" dur="2s"/>
+    </svg>
+    <path id="pth" d="M0 2H16" stroke="url(#lg)" stroke-width="2" pathLength="100">
+      <set attributeName="pathLength" to="50" dur="2s"/>
+    </path>)svg");
+
+  auto pattern = document.querySelector("#pat")->cast<SVGPatternElement>();
+  auto linear = document.querySelector("#lg")->cast<SVGLinearGradientElement>();
+  auto vp = document.querySelector("#vp")->cast<SVGSVGElement>();
+  auto path = document.querySelector("#pth")->cast<SVGPathElement>();
+
+  document.setTime(1.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(pattern.x(), LengthIs(0.0, Lengthd::Unit::None));
+  EXPECT_THAT(linear.x1(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  EXPECT_THAT(linear.x2(), testing::Optional(LengthIs(12.0, Lengthd::Unit::None)));
+  EXPECT_THAT(vp.viewBox(), testing::Optional(testing::Eq(Box2d::FromXYWH(0, 0, 8, 8))));
+  EXPECT_THAT(path.pathLength(), testing::Optional(testing::DoubleEq(100.0)));
+
+  pattern.setX(Lengthd(10.0));
+  linear.setAttribute("x1", "4");
+  linear.setX2(Lengthd(14.0));
+  vp.removeAttribute("viewBox");
+  path.removeAttribute("pathLength");
+
+  EXPECT_THAT(pattern.x(), LengthIs(10.0, Lengthd::Unit::None));
+  EXPECT_THAT(linear.x1(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(linear.x2(), testing::Optional(LengthIs(14.0, Lengthd::Unit::None)));
+  EXPECT_THAT(vp.viewBox(), testing::Eq(std::nullopt));
+  EXPECT_THAT(path.pathLength(), testing::Eq(std::nullopt));
+
+  document.setTime(3.0);
+  auto expectedAfter = parseAnimated(R"svg(
+    <rect x="10" y="0" width="4" height="16" fill="black"/>
+    <path d="M0 2H16" stroke="black" stroke-width="2"/>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expectedAfter),
+      "mutated-authored-base-after-animation", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(pattern.x(), LengthIs(10.0, Lengthd::Unit::None));
+  EXPECT_THAT(linear.x1(), testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
+  EXPECT_THAT(linear.x2(), testing::Optional(LengthIs(14.0, Lengthd::Unit::None)));
+  EXPECT_THAT(vp.viewBox(), testing::Eq(std::nullopt));
+  EXPECT_THAT(path.pathLength(), testing::Eq(std::nullopt));
+}
+
+TEST(RendererAnimation, TextPathPositionAnimationKeepsAuthoredValueAndAcceptsEdits) {
+  // Text on a path ignores x, so an animation of it changes nothing, including the getter.
+  auto document = parseAnimated(R"svg(
+    <defs><path id="guide" d="M0 10H32"/></defs>
+    <text><textPath id="tp" href="#guide" x="2">C<set attributeName="x" to="9"
+          dur="2s"/></textPath></text>)svg");
+  auto textPath = document.querySelector("#tp")->cast<SVGTextPathElement>();
+
+  document.setTime(1.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(textPath.x(), testing::Optional(LengthIs(2.0, Lengthd::Unit::None)));
+
+  textPath.setAttribute("x", "5");
+  EXPECT_THAT(textPath.x(), testing::Optional(LengthIs(5.0, Lengthd::Unit::None)));
+  textPath.removeAttribute("x");
+  EXPECT_THAT(textPath.x(), testing::Eq(std::nullopt));
+
+  document.setTime(3.0);
+  (void)RenderDocumentWithActiveBackend(document);
+  EXPECT_THAT(textPath.x(), testing::Eq(std::nullopt));
 }
 
 TEST(RendererAnimation, AnimatedNestedSvgAndUseWidthIgnoreCssSizingIncludingImportant) {

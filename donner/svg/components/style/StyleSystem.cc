@@ -3175,9 +3175,9 @@ FontMetrics ReadOnlyRootSizingMetrics(const PropertyRegistry* properties,
 }
 
 std::optional<double> ReadOnlyRootAspect(const Registry& registry, Entity root) {
-  const auto* viewBox = registry.try_get<ViewBoxComponent>(root);
-  return viewBox && viewBox->viewBox && viewBox->viewBox->height() > 0.0
-             ? std::make_optional(viewBox->viewBox->width() / viewBox->viewBox->height())
+  const std::optional<Box2d> viewBox = PresentedViewBox(registry, root);
+  return viewBox && viewBox->height() > 0.0
+             ? std::make_optional(viewBox->width() / viewBox->height())
              : std::nullopt;
 }
 
@@ -3211,10 +3211,8 @@ std::optional<Vector2d> ResolveAutomaticViewportSize(const Registry& registry,
   }
   const Box2d canvas = Box2d::WithSize(Vector2i(512, 512));
   const FontMetrics metrics = ReadOnlyRootSizingMetrics(properties, canvas);
-  const auto* preserve = registry.try_get<PreserveAspectRatioComponent>(root);
-  return ResolveDefiniteRootSize(
-      size, canvas, metrics, ReadOnlyRootAspect(registry, root),
-      preserve ? preserve->preserveAspectRatio : PreserveAspectRatio::Default());
+  return ResolveDefiniteRootSize(size, canvas, metrics, ReadOnlyRootAspect(registry, root),
+                                 PresentedPreserveAspectRatio(registry, root));
 }
 
 struct RootFontEvalContext {

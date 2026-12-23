@@ -3,6 +3,7 @@
 
 #include <optional>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
 #include "donner/svg/core/LengthAdjust.h"
@@ -31,5 +32,26 @@ struct TextComponent {
   /// glyphs themselves.
   LengthAdjust lengthAdjust = LengthAdjust::Default;
 };
+
+/**
+ * Active SMIL animation override for a text content element's `lengthAdjust` attribute. An animated
+ * `textLength` depends on where the text is used, so the text engine samples it during layout.
+ */
+struct AnimatedTextComponent {
+  std::optional<LengthAdjust> lengthAdjust;  ///< Animated `lengthAdjust` override, if active.
+};
+
+/**
+ * Return the presented `lengthAdjust` for \p entity, overlaying any active
+ * \ref AnimatedTextComponent override onto \ref TextComponent.
+ */
+inline LengthAdjust PresentedLengthAdjust(const Registry& registry, Entity entity) {
+  if (const auto* animated = registry.try_get<AnimatedTextComponent>(entity);
+      animated && animated->lengthAdjust.has_value()) {
+    return *animated->lengthAdjust;
+  }
+  const auto* base = registry.try_get<TextComponent>(entity);
+  return base ? base->lengthAdjust : LengthAdjust::Default;
+}
 
 }  // namespace donner::svg::components

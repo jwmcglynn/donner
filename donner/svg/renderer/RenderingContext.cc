@@ -2081,9 +2081,9 @@ public:
     // was recursion and we treat the reference as invalid.
     if (auto resolvedRef = reference->resolve(*dataHandle.registry());
         resolvedRef && IsValidClipPath(resolvedRef->handle)) {
-      return ResolvedClipPath{resolvedRef.value(),
-                              resolvedRef->handle.get<ClipPathComponent>().clipPathUnits.value_or(
-                                  ClipPathUnits::Default)};
+      return ResolvedClipPath{
+          resolvedRef.value(),
+          PresentedClipPathUnits(*resolvedRef->handle.registry(), resolvedRef->handle.entity())};
     }
 
     return ResolvedClipPath{ResolvedReference{EntityHandle()}, ClipPathUnits::Default};
@@ -2135,8 +2135,10 @@ public:
     activeMaskElements_.insert(maskElement);
     auto subtree = instantiateOffscreenSubtree(shadowTreeHost, ShadowBranchType::OffscreenMask);
     activeMaskElements_.erase(maskElement);
-    return ResolvedMask{resolvedRef.value(), std::move(subtree),
-                        resolvedRef->handle.get<MaskComponent>().maskContentUnits};
+    return ResolvedMask{
+        resolvedRef.value(), std::move(subtree),
+        PresentedMaskComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
+            ->maskContentUnits};
   }
 
   std::optional<ResolvedMarkerLengths> resolveMarkerLengths(EntityHandle dataHandle,
@@ -2204,9 +2206,11 @@ public:
     auto subtree = instantiateOffscreenSubtree(shadowTreeHost, branchType);
     activeMarkerStack_.pop_back();
     activeMarkerElements_.erase(markerElement);
-    return ResolvedMarker{resolvedRef.value(), std::move(subtree),
-                          resolvedRef->handle.get<MarkerComponent>().markerUnits,
-                          resolveMarkerLengths(dataHandle, resolvedRef->handle)};
+    return ResolvedMarker{
+        resolvedRef.value(), std::move(subtree),
+        PresentedMarkerComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
+            ->markerUnits,
+        resolveMarkerLengths(dataHandle, resolvedRef->handle)};
   }
 
   ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,

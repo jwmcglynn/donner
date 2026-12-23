@@ -1,9 +1,10 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <vector>
 
-#include "donner/base/EcsRegistry_fwd.h"
+#include "donner/base/EcsRegistry.h"
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/graph/Reference.h"
 
@@ -29,6 +30,31 @@ struct GradientComponent {
   /// inherit from.
   std::optional<Reference> href;
 };
+
+/**
+ * Active SMIL animation overrides for shared gradient attributes (`gradientUnits`, `spreadMethod`).
+ */
+struct AnimatedGradientComponent {
+  std::optional<GradientUnits> gradientUnits;        ///< Animated `gradientUnits`, if active.
+  std::optional<GradientSpreadMethod> spreadMethod;  ///< Animated `spreadMethod`, if active.
+};
+
+/**
+ * Return the base \ref GradientComponent for \p entity overlaid with any active
+ * \ref AnimatedGradientComponent values.
+ */
+inline GradientComponent PresentedGradientComponent(const Registry& registry, Entity entity) {
+  GradientComponent result = registry.get<GradientComponent>(entity);
+  if (const auto* animated = registry.try_get<AnimatedGradientComponent>(entity)) {
+    if (animated->gradientUnits) {
+      result.gradientUnits = animated->gradientUnits;
+    }
+    if (animated->spreadMethod) {
+      result.spreadMethod = animated->spreadMethod;
+    }
+  }
+  return result;
+}
 
 /**
  * Created by \ref PaintSystem during render tree instantiation.

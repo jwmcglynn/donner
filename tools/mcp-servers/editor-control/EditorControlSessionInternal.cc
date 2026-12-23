@@ -29,6 +29,7 @@
 #include "donner/editor/ToolDescriptor.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "nlohmann/json.hpp"
@@ -399,9 +400,7 @@ bool ReadOptionalDouble(const json& arguments, std::string_view key, double fall
 }
 
 Box2d DocumentViewBoxOr(const svg::SVGDocument& document, const Box2d& fallback) {
-  return document.withReadAccess([&document, &fallback](svg::DocumentReadAccess&) {
-    return document.svgElement().viewBox().value_or(fallback);
-  });
+  return svg::internal::PresentedRootViewBox(document).value_or(fallback);
 }
 
 bool ReadCaptureOptions(const json& arguments, bool includeFinalFrameDefault,

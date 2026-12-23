@@ -35,3 +35,22 @@ donner_cc_library(
     ],
     variant_neutral = False,
 )
+
+donner_cc_library(
+    name = "presented_root_viewport",
+    srcs = ["PresentedRootViewport.cc"],
+    hdrs = ["PresentedRootViewport.h"],
+    visibility = [
+        "//donner/editor:__pkg__",
+        "//tools/mcp-servers/editor-control:__pkg__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components/layout:components",
+        "//donner/svg/core",
+    ],
+    variant_neutral = False,
+)

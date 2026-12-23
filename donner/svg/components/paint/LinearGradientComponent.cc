@@ -19,7 +19,8 @@ void ComputedLinearGradientComponent::inheritAttributes(EntityHandle handle, Ent
   }
 
   // Then override with the current entity.
-  const auto& linearGradient = handle.get<LinearGradientComponent>();
+  const auto linearGradient =
+      *PresentedLinearGradientComponent(*handle.registry(), handle.entity());
   if (linearGradient.x1) {
     x1 = linearGradient.x1.value();
   }

@@ -23,6 +23,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/core/PreserveAspectRatio.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1653,6 +1654,135 @@ TEST(ViewportSvgExportTest, MeetCropUsesOriginalUniformScaleWithoutLetterbox) {
       std::string(kArtwork) + "</svg>";
   tests::CompareBitmapToBitmap(RenderSvg(result.value), RenderSvg(expectedSource),
                                "viewport_export_meet_crop");
+}
+
+/// The pane shows the animated viewport, so the export crops and scales against it. The authored
+/// viewBox does not contain the visible region here.
+TEST(ViewportSvgExportTest, CropFollowsTheAnimatedRootViewport) {
+  SVGDocument doc = ParseOrDie(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" "
+      "viewBox=\"0 0 10 10\">"
+      "<set attributeName=\"viewBox\" to=\"0 0 100 100\" dur=\"2s\"/>"
+      "<set attributeName=\"preserveAspectRatio\" to=\"none\" dur=\"2s\"/>"
+      "<rect x=\"50\" y=\"50\" width=\"20\" height=\"20\"/></svg>");
+  doc.setTime(1.0);
+  svg::Renderer renderer;
+  renderer.draw(doc);
+
+  const ViewportState viewport = MakeViewport(1.0, Vector2d(50.0, 50.0), Vector2d::Zero(),
+                                              Vector2d::Zero(), Vector2d(20.0, 20.0));
+  const Result<std::string, std::string> result = ExportViewportAsSvg(
+      doc, viewport, Recti(Vector2i(0, 0), Vector2i(20, 20)), ViewportExportOptions{});
+  ASSERT_TRUE(result.ok()) << result.error;
+  EXPECT_THAT(result.value, HasSubstr("width=\"40\" height=\"20\" viewBox=\"50 50 20 20\""));
+  EXPECT_THAT(result.value, HasSubstr(" preserveAspectRatio=\"none\""));
+  tests::CompareBitmapToBitmap(
+      RenderSvg(result.value),
+      RenderSvg("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+                "<rect width=\"40\" height=\"20\"/></svg>"),
+      "viewport_export_animated_none_crop", tests::PixelmatchIdentityParams());
+}
+
+/// An export of the whole document places the artwork where the frame shows it, so it writes the
+/// animated `preserveAspectRatio` in place of the authored one, and only while that applies.
+TEST(ViewportSvgExportTest, ExportWritesTheAnimatedPreserveAspectRatioOnlyWhenItApplies) {
+  const auto documentWith = [](std::string_view attribute, std::string_view animation) {
+    return ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" "
+        "viewBox=\"0 0 100 100\"" +
+        std::string(attribute) + ">" + std::string(animation) +
+        "<rect x=\"10\" y=\"10\" width=\"50\" height=\"80\" fill=\"red\"/></svg>");
+  };
+  const auto exportDocument = [](const SVGDocument& doc) {
+    const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
+                                                Vector2d::Zero(), Vector2d(100.0, 100.0));
+    const Result<std::string, std::string> result = ExportViewportAsSvg(
+        doc, viewport, Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
+    EXPECT_TRUE(result.ok()) << result.error;
+    return result.value;
+  };
+  constexpr std::string_view kAnimation =
+      "<set attributeName=\"preserveAspectRatio\" to=\"xMaxYMax slice\" dur=\"2s\"/>"
+      "<set attributeName=\"preserveAspectRatio\" to=\"xMaxYMax\" begin=\"2s\" dur=\"2s\"/>";
+
+  for (const std::string_view authored : {"", " preserveAspectRatio=\"xMinYMin\""}) {
+    SCOPED_TRACE(authored);
+    SVGDocument doc = documentWith(authored, kAnimation);
+    svg::Renderer renderer;
+    const auto verifyFrameAt = [&](double time, const std::string& attribute, const char* label) {
+      SCOPED_TRACE(label);
+      doc.setTime(time);
+      renderer.draw(doc);
+      const std::string exported = exportDocument(doc);
+      const std::string rootTag = exported.substr(0, exported.find("<defs>"));
+      EXPECT_THAT(rootTag, HasSubstr(attribute));
+      EXPECT_EQ(rootTag.find("preserveAspectRatio"), rootTag.rfind("preserveAspectRatio"));
+      tests::CompareBitmapToBitmap(RenderSvg(exported), renderer.takeSnapshot(), label,
+                                   tests::PixelmatchIdentityParams());
+    };
+    verifyFrameAt(1.0, " preserveAspectRatio=\"xMaxYMax slice\"", "viewport_export_animated_slice");
+    verifyFrameAt(3.0, " preserveAspectRatio=\"xMaxYMax meet\"", "viewport_export_animated_meet");
+    verifyFrameAt(5.0, std::string(authored), "viewport_export_after_animation");
+
+    // Neither a finished animation nor a document without one adds or rewrites the attribute.
+    const std::string withoutAnimation = exportDocument(documentWith(authored, ""));
+    if (authored.empty()) {
+      EXPECT_THAT(withoutAnimation, Not(HasSubstr("preserveAspectRatio")));
+    } else {
+      EXPECT_THAT(withoutAnimation, HasSubstr(authored));
+    }
+    const std::string finished = exportDocument(doc);
+    EXPECT_EQ(finished.substr(0, finished.find("<defs>")),
+              withoutAnimation.substr(0, withoutAnimation.find("<defs>")));
+  }
+}
+
+/// Every alignment keeps its value when an animated one is exported and parsed again.
+TEST(ViewportSvgExportTest, AnimatedPreserveAspectRatioRoundTripsThroughTheExport) {
+  using PreserveAspectRatio = svg::PreserveAspectRatio;
+  using Align = PreserveAspectRatio::Align;
+  using MeetOrSlice = PreserveAspectRatio::MeetOrSlice;
+  const auto documentWith = [](const std::string& authored, const std::string& animated) {
+    return ParseOrDie(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"100\" "
+        "viewBox=\"0 0 100 100\" preserveAspectRatio=\"" +
+        authored + "\"><set attributeName=\"preserveAspectRatio\" to=\"" + animated +
+        "\" dur=\"2s\"/></svg>");
+  };
+  const auto verifyRoundTrip = [&](const std::string& authored, const std::string& text,
+                                   const PreserveAspectRatio& expected) {
+    SCOPED_TRACE(text);
+    SVGDocument doc = documentWith(authored, text);
+    doc.setTime(1.0);
+    svg::Renderer renderer;
+    renderer.draw(doc);
+    const ViewportState viewport = MakeViewport(1.0, Vector2d::Zero(), Vector2d::Zero(),
+                                                Vector2d::Zero(), Vector2d(100.0, 100.0));
+    const Result<std::string, std::string> result = ExportViewportAsSvg(
+        doc, viewport, Recti(Vector2i(0, 0), Vector2i(100, 100)), ViewportExportOptions{});
+    ASSERT_TRUE(result.ok()) << result.error;
+    EXPECT_THAT(result.value, HasSubstr(" preserveAspectRatio=\"" + text + "\">"));
+    EXPECT_EQ(ParseOrDie(result.value).svgElement().preserveAspectRatio(), expected);
+  };
+
+  struct AlignCase {
+    std::string_view text;
+    Align align;
+  };
+  for (const AlignCase& alignCase :
+       {AlignCase{"xMinYMin", Align::XMinYMin}, AlignCase{"xMidYMin", Align::XMidYMin},
+        AlignCase{"xMaxYMin", Align::XMaxYMin}, AlignCase{"xMinYMid", Align::XMinYMid},
+        AlignCase{"xMidYMid", Align::XMidYMid}, AlignCase{"xMaxYMid", Align::XMaxYMid},
+        AlignCase{"xMinYMax", Align::XMinYMax}, AlignCase{"xMidYMax", Align::XMidYMax},
+        AlignCase{"xMaxYMax", Align::XMaxYMax}}) {
+    const std::string align(alignCase.text);
+    verifyRoundTrip("none", align + " meet",
+                    PreserveAspectRatio{alignCase.align, MeetOrSlice::Meet});
+    verifyRoundTrip("none", align + " slice",
+                    PreserveAspectRatio{alignCase.align, MeetOrSlice::Slice});
+  }
+  // `none` ignores meet or slice, so the export writes the keyword alone.
+  verifyRoundTrip("xMinYMin", "none", PreserveAspectRatio::None());
 }
 
 TEST(ViewportSvgExportTest, NoneCropRetainsIndependentRootScale) {

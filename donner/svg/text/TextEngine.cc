@@ -447,7 +447,7 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.textLength = textComp.textLength;
-  params.lengthAdjust = textComp.lengthAdjust;
+  params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
   // SVG2 inline-size: resolve the length to pixels in the inline (X) axis. A value <= 0 means no
   // wrapping area. inline-size is non-inherited and applies to the <text> root, so it is read from
@@ -1227,7 +1227,7 @@ void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent
     return;
   }
   span.textLength = component->textLength;
-  span.lengthAdjust = component->lengthAdjust;
+  span.lengthAdjust = components::PresentedLengthAdjust(registry, span.sourceEntity);
 }
 
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
@@ -2441,7 +2441,7 @@ private:
     }
     if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
       scope.authoredTarget = component->textLength;
-      scope.adjust = component->lengthAdjust;
+      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
     }
     scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
     hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
@@ -5708,8 +5708,9 @@ private:
       if (!depth) {
         return std::nullopt;
       }
-      const auto* component = registry_.try_get<components::TextComponent>(owner);
-      const bool scaling = component && component->lengthAdjust == LengthAdjust::SpacingAndGlyphs;
+      const bool scaling =
+          registry_.all_of<components::TextComponent>(owner) &&
+          components::PresentedLengthAdjust(registry_, owner) == LengthAdjust::SpacingAndGlyphs;
       owners.push_back(
           {range.begin, range.end, scaling,
            positions.potentialBacktracking(spans[range.begin].first, spans[range.end - 1].end),

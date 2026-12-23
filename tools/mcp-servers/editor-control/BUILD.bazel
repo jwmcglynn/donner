@@ -62,6 +62,7 @@ cc_library(
         "//donner/editor/repro:repro_file",
         "//donner/svg",
         "//donner/svg/compositor",
+        "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/internal:rendering_diagnostics",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",

@@ -40,7 +40,6 @@
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
-#include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
@@ -160,12 +159,6 @@ bool PresentationValueMatches(const Value& current, const Value& applied) {
   return current == applied;
 }
 
-template <typename Value, std::size_t Size>
-bool PresentationValueMatches(const SmallVector<Value, Size>& current,
-                              const SmallVector<Value, Size>& applied) {
-  return std::equal(current.begin(), current.end(), applied.begin(), applied.end());
-}
-
 template <typename Value, PropertyCascade Cascade>
 bool PresentationValueMatches(const Property<Value, Cascade>& current,
                               const Property<Value, Cascade>& applied) {
@@ -252,6 +245,31 @@ UTILS_NOINLINE BackupPlan PlanAttributeBackup(Registry& registry, Entity entity,
 
 UTILS_NOINLINE bool ReserveAttributeBackupBudget(Registry& registry, std::size_t retainedBytes) {
   return registry.ctx().get<AnimationResourceBudget>().reserveOutput(retainedBytes);
+}
+
+template <typename BaseComponent, typename AnimatedComponent, typename Field>
+UTILS_NOINLINE bool SetSeparatedField(Registry& registry, Entity entity,
+                                      Field AnimatedComponent::* field,
+                                      std::type_identity_t<Field> applied) {
+  if (!registry.all_of<BaseComponent>(entity)) {
+    return false;
+  }
+  if (!ReserveAttributeBackupBudget(registry, RetainedValueBytes(applied))) {
+    return true;
+  }
+  registry.get_or_emplace<AnimatedComponent>(entity).*field = std::move(applied);
+  return true;
+}
+
+template <typename AnimatedComponent, typename Field>
+UTILS_NOINLINE bool EmplaceSeparatedField(Registry& registry, Entity entity,
+                                          Field AnimatedComponent::* field,
+                                          std::type_identity_t<Field> applied) {
+  if (!ReserveAttributeBackupBudget(registry, RetainedValueBytes(applied))) {
+    return true;
+  }
+  registry.get_or_emplace<AnimatedComponent>(entity).*field = std::move(applied);
+  return true;
 }
 
 UTILS_NOINLINE void CommitAttributeBackup(Registry& registry, Entity entity,
@@ -353,15 +371,17 @@ UTILS_NOINLINE bool ApplyNamedField(Registry& registry, Entity entity, std::stri
 
 bool ApplyLinearGradientLength(Registry& registry, Entity entity, std::string_view name,
                                Lengthd length) {
-  using Field = std::optional<Lengthd> LinearGradientComponent::*;
+  using Field = std::optional<Lengthd> AnimatedLinearGradientComponent::*;
   static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"x1", &LinearGradientComponent::x1},
-      {"y1", &LinearGradientComponent::y1},
-      {"x2", &LinearGradientComponent::x2},
-      {"y2", &LinearGradientComponent::y2},
+      {"x1", &AnimatedLinearGradientComponent::x1},
+      {"y1", &AnimatedLinearGradientComponent::y1},
+      {"x2", &AnimatedLinearGradientComponent::x2},
+      {"y2", &AnimatedLinearGradientComponent::y2},
   };
   for (const auto& [fieldName, field] : fields) {
-    if (fieldName == name && SimpleField(registry, entity, name, field, length)) {
+    if (fieldName == name &&
+        SetSeparatedField<LinearGradientComponent, AnimatedLinearGradientComponent>(
+            registry, entity, field, length)) {
       return true;
     }
   }
@@ -370,14 +390,16 @@ bool ApplyLinearGradientLength(Registry& registry, Entity entity, std::string_vi
 
 bool ApplyRadialGradientLength(Registry& registry, Entity entity, std::string_view name,
                                Lengthd length) {
-  using Field = std::optional<Lengthd> RadialGradientComponent::*;
+  using Field = std::optional<Lengthd> AnimatedRadialGradientComponent::*;
   static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"cx", &RadialGradientComponent::cx}, {"cy", &RadialGradientComponent::cy},
-      {"r", &RadialGradientComponent::r},   {"fx", &RadialGradientComponent::fx},
-      {"fy", &RadialGradientComponent::fy}, {"fr", &RadialGradientComponent::fr},
+      {"cx", &AnimatedRadialGradientComponent::cx}, {"cy", &AnimatedRadialGradientComponent::cy},
+      {"r", &AnimatedRadialGradientComponent::r},   {"fx", &AnimatedRadialGradientComponent::fx},
+      {"fy", &AnimatedRadialGradientComponent::fy}, {"fr", &AnimatedRadialGradientComponent::fr},
   };
   for (const auto& [fieldName, field] : fields) {
-    if (fieldName == name && SimpleField(registry, entity, name, field, length)) {
+    if (fieldName == name &&
+        SetSeparatedField<RadialGradientComponent, AnimatedRadialGradientComponent>(
+            registry, entity, field, length)) {
       return true;
     }
   }
@@ -399,9 +421,30 @@ UTILS_NOINLINE bool ApplyGradientLength(Registry& registry, Entity entity, std::
 
 UTILS_NOINLINE bool ApplyFilterNumber(Registry& registry, Entity entity, std::string_view name,
                                       double value) {
+  if (name == "dx" && SetSeparatedField<FEOffsetComponent, AnimatedFEOffsetComponent>(
+                          registry, entity, &AnimatedFEOffsetComponent::dx, value)) {
+    return true;
+  }
+  if (name == "dy" && SetSeparatedField<FEOffsetComponent, AnimatedFEOffsetComponent>(
+                          registry, entity, &AnimatedFEOffsetComponent::dy, value)) {
+    return true;
+  }
   return VisitAnimationNumberAttribute(registry, entity, name, [&](auto&, auto field) {
     (void)SimpleField(registry, entity, name, field, value);
   });
+}
+
+bool ApplyGaussianBlurDeviation(Registry& registry, Entity entity, Vector2d value) {
+  if (!registry.all_of<FEGaussianBlurComponent>(entity)) {
+    return false;
+  }
+  if (!ReserveAttributeBackupBudget(registry, sizeof(Vector2d))) {
+    return true;
+  }
+  auto& animated = registry.get_or_emplace<AnimatedFEGaussianBlurComponent>(entity);
+  animated.stdDeviationX = value.x;
+  animated.stdDeviationY = value.y;
+  return true;
 }
 
 template <typename Component>
@@ -597,20 +640,23 @@ bool ApplyFilterEdgeMode(Registry& registry, Entity entity, std::string_view nam
   }
   using Convolve = FEConvolveMatrixComponent::EdgeMode;
   using Blur = FEGaussianBlurComponent::EdgeMode;
-  if (value == "none") {
-    return SimpleField(registry, entity, name, &FEConvolveMatrixComponent::edgeMode,
-                       Convolve::None) ||
-           SimpleField(registry, entity, name, &FEGaussianBlurComponent::edgeMode, Blur::None);
-  }
-  if (value == "duplicate") {
-    return SimpleField(registry, entity, name, &FEConvolveMatrixComponent::edgeMode,
-                       Convolve::Duplicate) ||
-           SimpleField(registry, entity, name, &FEGaussianBlurComponent::edgeMode, Blur::Duplicate);
-  }
-  if (value == "wrap") {
-    return SimpleField(registry, entity, name, &FEConvolveMatrixComponent::edgeMode,
-                       Convolve::Wrap) ||
-           SimpleField(registry, entity, name, &FEGaussianBlurComponent::edgeMode, Blur::Wrap);
+  struct EdgeModeEntry {
+    std::string_view keyword;
+    Convolve convolve;
+    Blur blur;
+  };
+  static constexpr EdgeModeEntry entries[] = {
+      {"none", Convolve::None, Blur::None},
+      {"duplicate", Convolve::Duplicate, Blur::Duplicate},
+      {"wrap", Convolve::Wrap, Blur::Wrap},
+  };
+  for (const auto& entry : entries) {
+    if (entry.keyword == value) {
+      return SimpleField(registry, entity, name, &FEConvolveMatrixComponent::edgeMode,
+                         entry.convolve) ||
+             SetSeparatedField<FEGaussianBlurComponent, AnimatedFEGaussianBlurComponent>(
+                 registry, entity, &AnimatedFEGaussianBlurComponent::edgeMode, entry.blur);
+    }
   }
   return true;
 }
@@ -638,12 +684,14 @@ bool ApplyFilterChannel(Registry& registry, Entity entity, std::string_view name
   return true;
 }
 
+bool IsFilterReferenceAttribute(std::string_view name) {
+  return name == "in" || name == "in2" || name == "result";
+}
+
 bool ApplyFilterReference(Registry& registry, Entity entity, std::string_view name,
                           std::string_view value) {
-  if (name != "in" && name != "in2" && name != "result") {
-    return false;
-  }
-  if (!registry.any_of<FilterPrimitiveComponent, FEMergeNodeComponent>(entity)) {
+  if (!IsFilterReferenceAttribute(name) ||
+      !registry.any_of<FilterPrimitiveComponent, FEMergeNodeComponent>(entity)) {
     return false;
   }
   auto* restoration = registry.ctx().find<AttributeRestoreContext>();
@@ -652,13 +700,16 @@ bool ApplyFilterReference(Registry& registry, Entity entity, std::string_view na
     return true;
   }
   if (name == "result") {
-    return SimpleField(registry, entity, name, &FilterPrimitiveComponent::result, RcString(value));
+    return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
+        registry, entity, &AnimatedFilterPrimitiveComponent::result, RcString(value));
   }
   const auto input = FilterInput::FromAttribute(value);
   if (name == "in2") {
-    return SimpleField(registry, entity, name, &FilterPrimitiveComponent::in2, input);
+    return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
+        registry, entity, &AnimatedFilterPrimitiveComponent::in2, input);
   }
-  return SimpleField(registry, entity, name, &FilterPrimitiveComponent::in, input) ||
+  return SetSeparatedField<FilterPrimitiveComponent, AnimatedFilterPrimitiveComponent>(
+             registry, entity, &AnimatedFilterPrimitiveComponent::in, input) ||
          SimpleField(registry, entity, name, &FEMergeNodeComponent::in, input);
 }
 
@@ -762,20 +813,20 @@ bool ApplyFilterType(Registry& registry, Entity entity, std::string_view name,
   return ApplyTurbulenceType(registry, entity, name, value);
 }
 
-bool ApplyGradientUnits(Registry& registry, Entity entity, std::string_view name,
-                        std::string_view value) {
+bool ApplyGradientUnits(Registry& registry, Entity entity, std::string_view value) {
   if (!registry.all_of<GradientComponent>(entity)) {
     return false;
   }
-  static constexpr std::pair<std::string_view, GradientUnits> values[] = {
-      {"userSpaceOnUse", GradientUnits::UserSpaceOnUse},
-      {"objectBoundingBox", GradientUnits::ObjectBoundingBox},
-  };
-  return ApplyNamedField(registry, entity, name, &GradientComponent::gradientUnits, value, values);
+  if (value == "userSpaceOnUse" || value == "objectBoundingBox") {
+    return SetSeparatedField<GradientComponent, AnimatedGradientComponent>(
+        registry, entity, &AnimatedGradientComponent::gradientUnits,
+        value == "userSpaceOnUse" ? GradientUnits::UserSpaceOnUse
+                                  : GradientUnits::ObjectBoundingBox);
+  }
+  return true;
 }
 
-bool ApplyGradientSpreadMethod(Registry& registry, Entity entity, std::string_view name,
-                               std::string_view value) {
+bool ApplyGradientSpreadMethod(Registry& registry, Entity entity, std::string_view value) {
   if (!registry.all_of<GradientComponent>(entity)) {
     return false;
   }
@@ -784,7 +835,13 @@ bool ApplyGradientSpreadMethod(Registry& registry, Entity entity, std::string_vi
       {"reflect", GradientSpreadMethod::Reflect},
       {"repeat", GradientSpreadMethod::Repeat},
   };
-  return ApplyNamedField(registry, entity, name, &GradientComponent::spreadMethod, value, values);
+  for (const auto& [candidate, parsed] : values) {
+    if (candidate == value) {
+      return SetSeparatedField<GradientComponent, AnimatedGradientComponent>(
+          registry, entity, &AnimatedGradientComponent::spreadMethod, parsed);
+    }
+  }
+  return true;
 }
 
 bool ApplyBlendMode(Registry& registry, Entity entity, std::string_view name,
@@ -823,10 +880,10 @@ UTILS_NOINLINE bool ApplyDiscreteAttribute(Registry& registry, Entity entity, st
     return ApplyFilterType(registry, entity, name, value);
   }
   if (name == "gradientUnits") {
-    return ApplyGradientUnits(registry, entity, name, value);
+    return ApplyGradientUnits(registry, entity, value);
   }
   if (name == "spreadMethod") {
-    return ApplyGradientSpreadMethod(registry, entity, name, value);
+    return ApplyGradientSpreadMethod(registry, entity, value);
   }
   if (name == "mode") {
     return ApplyBlendMode(registry, entity, name, value);
@@ -834,59 +891,31 @@ UTILS_NOINLINE bool ApplyDiscreteAttribute(Registry& registry, Entity entity, st
   return false;
 }
 
-template <typename Component>
+template <typename BaseComponent, typename AnimatedComponent>
 bool ApplyRegionLength(Registry& registry, Entity entity, std::string_view name, Lengthd value) {
-  if (name == "x") {
-    return SimpleField(registry, entity, name, &Component::x, value);
-  }
-  if (name == "y") {
-    return SimpleField(registry, entity, name, &Component::y, value);
-  }
-  if (name == "width") {
-    return SimpleField(registry, entity, name, &Component::width, value);
-  }
-  if (name == "height") {
-    return SimpleField(registry, entity, name, &Component::height, value);
+  using Field = std::optional<Lengthd> AnimatedComponent::*;
+  static constexpr std::pair<std::string_view, Field> fields[] = {
+      {"x", &AnimatedComponent::x},
+      {"y", &AnimatedComponent::y},
+      {"width", &AnimatedComponent::width},
+      {"height", &AnimatedComponent::height},
+  };
+  for (const auto& [fieldName, field] : fields) {
+    if (fieldName == name) {
+      return SetSeparatedField<BaseComponent, AnimatedComponent>(registry, entity, field, value);
+    }
   }
   return false;
 }
 
 bool ApplyPatternLength(Registry& registry, Entity entity, std::string_view name, Lengthd value) {
-  auto* pattern = registry.try_get<PatternComponent>(entity);
-  if (!pattern) {
-    return false;
-  }
-  using Field = Property<Lengthd> SizedElementProperties::*;
-  static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"x", &SizedElementProperties::x},
-      {"y", &SizedElementProperties::y},
-      {"width", &SizedElementProperties::width},
-      {"height", &SizedElementProperties::height}};
-  for (const auto& [fieldName, field] : fields) {
-    if (fieldName != name) {
-      continue;
-    }
-    auto animated = pattern->sizeProperties.*field;
-    animated.substitute(value);
-    animated.specificity = registry.ctx().contains<AttributeRestoreContext>()
-                               ? css::Specificity()
-                               : css::Specificity::Animation();
-    return OverrideField<PatternComponent>(
-        registry, entity, name, animated,
-        [field](const PatternComponent& component) -> const auto& {
-          return component.sizeProperties.*field;
-        },
-        [field](PatternComponent& component, const auto& value) {
-          component.sizeProperties.*field = value;
-        });
-  }
-  return false;
+  return ApplyRegionLength<PatternComponent, AnimatedPatternComponent>(registry, entity, name,
+                                                                       value);
 }
 
 UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::string_view name,
                                       std::string_view value) {
-  static constexpr std::array<std::string_view, 5> attributes = {"x", "y", "width", "height",
-                                                                 "textLength"};
+  static constexpr std::array<std::string_view, 4> attributes = {"x", "y", "width", "height"};
   if (std::find(attributes.begin(), attributes.end(), name) == attributes.end()) {
     return false;
   }
@@ -895,96 +924,59 @@ UTILS_NOINLINE bool ApplyLayoutLength(Registry& registry, Entity entity, std::st
     return false;
   }
   const Lengthd length = lengths->front();
-  if (name == "textLength") {
-    return SimpleField(registry, entity, name, &TextComponent::textLength, length);
-  }
-  return ApplyRegionLength<MaskComponent>(registry, entity, name, length) ||
-         ApplyRegionLength<FilterComponent>(registry, entity, name, length) ||
-         ApplyRegionLength<FilterPrimitiveComponent>(registry, entity, name, length) ||
+  return ApplyRegionLength<MaskComponent, AnimatedMaskComponent>(registry, entity, name, length) ||
+         ApplyRegionLength<FilterComponent, AnimatedFilterComponent>(registry, entity, name,
+                                                                     length) ||
          ApplyPatternLength(registry, entity, name, length);
 }
 
-UTILS_NOINLINE bool ApplyTextPosition(Registry& registry, Entity entity, std::string_view name,
-                                      std::string_view value) {
-  if (!registry.all_of<TextPositioningComponent>(entity)) {
-    return false;
+bool ApplyTextLengthAdjust(Registry& registry, Entity entity, std::string_view value) {
+  if (value == "spacing" || value == "spacingAndGlyphs") {
+    return SetSeparatedField<TextComponent, AnimatedTextComponent>(
+        registry, entity, &AnimatedTextComponent::lengthAdjust,
+        value == "spacing" ? LengthAdjust::Spacing : LengthAdjust::SpacingAndGlyphs);
   }
-  if (name == "rotate") {
-    const auto numbers = AnimationNumbers(value);
-    if (numbers) {
-      SmallVector<double, 1> list;
-      for (double number : *numbers) {
-        list.push_back(number);
-      }
-      (void)SimpleField(registry, entity, name, &TextPositioningComponent::rotateDegrees, list);
-    }
-    return true;
-  }
-  using Field = SmallVector<Lengthd, 1> TextPositioningComponent::*;
-  static constexpr std::pair<std::string_view, Field> fields[] = {
-      {"x", &TextPositioningComponent::x},
-      {"y", &TextPositioningComponent::y},
-      {"dx", &TextPositioningComponent::dx},
-      {"dy", &TextPositioningComponent::dy}};
-  for (const auto& [fieldName, field] : fields) {
-    if (fieldName != name) {
-      continue;
-    }
-    const auto lengths = ParseAnimationLengths(value);
-    if (lengths) {
-      SmallVector<Lengthd, 1> list;
-      for (Lengthd length : *lengths) {
-        list.push_back(length);
-      }
-      (void)SimpleField(registry, entity, name, field, list);
-    }
-    return true;
-  }
-  return false;
+  return true;
 }
 
 UTILS_NOINLINE bool ApplyLayoutEnumeration(Registry& registry, Entity entity, std::string_view name,
                                            std::string_view value) {
   if (name == "lengthAdjust") {
-    if (value == "spacing") {
-      return SimpleField(registry, entity, name, &TextComponent::lengthAdjust,
-                         LengthAdjust::Spacing);
-    }
-    if (value == "spacingAndGlyphs") {
-      return SimpleField(registry, entity, name, &TextComponent::lengthAdjust,
-                         LengthAdjust::SpacingAndGlyphs);
-    }
-    return true;
+    return ApplyTextLengthAdjust(registry, entity, value);
   }
   if (value != "userSpaceOnUse" && value != "objectBoundingBox") {
     return false;
   }
   const bool user = value == "userSpaceOnUse";
   if (name == "patternUnits") {
-    return SimpleField(registry, entity, name, &PatternComponent::patternUnits,
-                       user ? PatternUnits::UserSpaceOnUse : PatternUnits::ObjectBoundingBox);
+    return SetSeparatedField<PatternComponent, AnimatedPatternComponent>(
+        registry, entity, &AnimatedPatternComponent::patternUnits,
+        user ? PatternUnits::UserSpaceOnUse : PatternUnits::ObjectBoundingBox);
   }
   if (name == "patternContentUnits") {
-    return SimpleField(
-        registry, entity, name, &PatternComponent::patternContentUnits,
+    return SetSeparatedField<PatternComponent, AnimatedPatternComponent>(
+        registry, entity, &AnimatedPatternComponent::patternContentUnits,
         user ? PatternContentUnits::UserSpaceOnUse : PatternContentUnits::ObjectBoundingBox);
   }
   if (name == "filterUnits") {
-    return SimpleField(registry, entity, name, &FilterComponent::filterUnits,
-                       user ? FilterUnits::UserSpaceOnUse : FilterUnits::ObjectBoundingBox);
+    return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
+        registry, entity, &AnimatedFilterComponent::filterUnits,
+        user ? FilterUnits::UserSpaceOnUse : FilterUnits::ObjectBoundingBox);
   }
   if (name == "primitiveUnits") {
-    return SimpleField(registry, entity, name, &FilterComponent::primitiveUnits,
-                       user ? PrimitiveUnits::UserSpaceOnUse : PrimitiveUnits::ObjectBoundingBox);
+    return SetSeparatedField<FilterComponent, AnimatedFilterComponent>(
+        registry, entity, &AnimatedFilterComponent::primitiveUnits,
+        user ? PrimitiveUnits::UserSpaceOnUse : PrimitiveUnits::ObjectBoundingBox);
   }
   return false;
 }
 
-template <typename Component>
+template <typename BaseComponent, typename AnimatedComponent>
 bool ApplyReferenceLength(
     Registry& registry, Entity entity, std::string_view name, std::string_view value,
-    std::initializer_list<std::pair<std::string_view, Lengthd Component::*>> fields) {
-  if (!registry.all_of<Component>(entity)) {
+    std::initializer_list<std::pair<std::string_view, std::optional<Lengthd> AnimatedComponent::*>>
+        fields) {
+  if (!registry.all_of<BaseComponent>(entity)) {
     return false;
   }
   for (const auto& [fieldName, field] : fields) {
@@ -992,7 +984,7 @@ bool ApplyReferenceLength(
       continue;
     }
     if (const auto length = ParseAnimationLength(name, value)) {
-      (void)SimpleField(registry, entity, name, field, *length);
+      (void)SetSeparatedField<BaseComponent, AnimatedComponent>(registry, entity, field, *length);
     }
     return true;
   }
@@ -1001,43 +993,48 @@ bool ApplyReferenceLength(
 
 UTILS_NOINLINE bool ApplyViewportReferenceLength(Registry& registry, Entity entity,
                                                  std::string_view name, std::string_view value) {
-  return ApplyReferenceLength<MarkerComponent>(registry, entity, name, value,
-                                               {{"markerWidth", &MarkerComponent::markerWidth},
-                                                {"markerHeight", &MarkerComponent::markerHeight},
-                                                {"refX", &MarkerComponent::refX},
-                                                {"refY", &MarkerComponent::refY}}) ||
-         ApplyReferenceLength<SymbolComponent>(
-             registry, entity, name, value,
-             {{"refX", &SymbolComponent::refX}, {"refY", &SymbolComponent::refY}});
+  return ApplyReferenceLength<SymbolComponent, AnimatedSymbolComponent>(
+      registry, entity, name, value,
+      {{"refX", &AnimatedSymbolComponent::refX}, {"refY", &AnimatedSymbolComponent::refY}});
+}
+
+bool ApplyMarkerUnits(Registry& registry, Entity entity, std::string_view value) {
+  if (value != "strokeWidth" && value != "userSpaceOnUse") {
+    return false;
+  }
+  return SetSeparatedField<MarkerComponent, AnimatedMarkerComponent>(
+      registry, entity, &AnimatedMarkerComponent::markerUnits,
+      value == "strokeWidth" ? MarkerUnits::StrokeWidth : MarkerUnits::UserSpaceOnUse);
+}
+
+bool ApplyMarkerOrientValue(Registry& registry, Entity entity, std::string_view value) {
+  if (!registry.all_of<MarkerComponent>(entity)) {
+    return false;
+  }
+  if (value == "auto" || value == "auto-start-reverse") {
+    return SetSeparatedField<MarkerComponent, AnimatedMarkerComponent>(
+        registry, entity, &AnimatedMarkerComponent::orient,
+        value == "auto" ? MarkerOrient::Auto() : MarkerOrient::AutoStartReverse());
+  }
+  const auto tokens = css::parser::ValueParser::Parse(value);
+  if (tokens.size() == 1) {
+    const auto angle =
+        parser::ParseAngle(tokens.front(), parser::AngleParseOptions::AllowNumbersInDegrees);
+    if (angle.hasResult() && std::isfinite(angle.result())) {
+      return SetSeparatedField<MarkerComponent, AnimatedMarkerComponent>(
+          registry, entity, &AnimatedMarkerComponent::orient,
+          MarkerOrient::AngleRadians(angle.result()));
+    }
+  }
+  return true;
 }
 
 UTILS_NOINLINE bool ApplyMarkerOrientation(Registry& registry, Entity entity, std::string_view name,
                                            std::string_view value) {
   if (name == "markerUnits") {
-    if (value == "strokeWidth" || value == "userSpaceOnUse") {
-      return SimpleField(
-          registry, entity, name, &MarkerComponent::markerUnits,
-          value == "strokeWidth" ? MarkerUnits::StrokeWidth : MarkerUnits::UserSpaceOnUse);
-    }
-    return false;
+    return ApplyMarkerUnits(registry, entity, value);
   }
-  if (name != "orient" || !registry.all_of<MarkerComponent>(entity)) {
-    return false;
-  }
-  if (value == "auto" || value == "auto-start-reverse") {
-    return SimpleField(registry, entity, name, &MarkerComponent::orient,
-                       value == "auto" ? MarkerOrient::Auto() : MarkerOrient::AutoStartReverse());
-  }
-  auto tokens = css::parser::ValueParser::Parse(value);
-  if (tokens.size() == 1) {
-    auto angle =
-        parser::ParseAngle(tokens.front(), parser::AngleParseOptions::AllowNumbersInDegrees);
-    if (angle.hasResult() && std::isfinite(angle.result())) {
-      return SimpleField(registry, entity, name, &MarkerComponent::orient,
-                         MarkerOrient::AngleRadians(angle.result()));
-    }
-  }
-  return true;
+  return name == "orient" && ApplyMarkerOrientValue(registry, entity, value);
 }
 
 bool ApplyMaskOrClipUnits(Registry& registry, Entity entity, std::string_view name,
@@ -1047,28 +1044,21 @@ bool ApplyMaskOrClipUnits(Registry& registry, Entity entity, std::string_view na
   }
   const bool user = value == "userSpaceOnUse";
   if (name == "maskUnits") {
-    return SimpleField(registry, entity, name, &MaskComponent::maskUnits,
-                       user ? MaskUnits::UserSpaceOnUse : MaskUnits::ObjectBoundingBox);
+    return SetSeparatedField<MaskComponent, AnimatedMaskComponent>(
+        registry, entity, &AnimatedMaskComponent::maskUnits,
+        user ? MaskUnits::UserSpaceOnUse : MaskUnits::ObjectBoundingBox);
   }
   if (name == "maskContentUnits") {
-    return SimpleField(
-        registry, entity, name, &MaskComponent::maskContentUnits,
+    return SetSeparatedField<MaskComponent, AnimatedMaskComponent>(
+        registry, entity, &AnimatedMaskComponent::maskContentUnits,
         user ? MaskContentUnits::UserSpaceOnUse : MaskContentUnits::ObjectBoundingBox);
   }
   if (name == "clipPathUnits") {
-    return SimpleField(registry, entity, name, &ClipPathComponent::clipPathUnits,
-                       user ? ClipPathUnits::UserSpaceOnUse : ClipPathUnits::ObjectBoundingBox);
+    return SetSeparatedField<ClipPathComponent, AnimatedClipPathComponent>(
+        registry, entity, &AnimatedClipPathComponent::clipPathUnits,
+        user ? ClipPathUnits::UserSpaceOnUse : ClipPathUnits::ObjectBoundingBox);
   }
   return false;
-}
-
-bool ApplyTextPathStartOffset(Registry& registry, Entity entity, std::string_view name,
-                              std::string_view value) {
-  const auto lengths = ParseAnimationLengths(value);
-  if (!lengths || lengths->size() != 1) {
-    return false;
-  }
-  return SimpleField(registry, entity, name, &TextPathComponent::startOffset, lengths->front());
 }
 
 bool ApplyTextPathSide(Registry& registry, Entity entity, std::string_view name,
@@ -1102,9 +1092,6 @@ bool ApplyTextPathAttribute(Registry& registry, Entity entity, std::string_view 
                             std::string_view value) {
   if (!registry.all_of<TextPathComponent>(entity)) {
     return false;
-  }
-  if (name == "startOffset") {
-    return ApplyTextPathStartOffset(registry, entity, name, value);
   }
   if (name == "side") {
     return ApplyTextPathSide(registry, entity, name, value);
@@ -1145,7 +1132,8 @@ bool IsViewBoxTarget(ElementType type) {
     case ElementType::SVG:
     case ElementType::Symbol:
     case ElementType::Marker:
-    case ElementType::Pattern: return true;
+    case ElementType::Pattern:
+    case ElementType::View: return true;
     default: return false;
   }
 }
@@ -1163,35 +1151,48 @@ bool IsGeometryTarget(ElementType type) {
   }
 }
 
+bool ApplyViewBoxOverride(Registry& registry, Entity entity, ElementType type,
+                          std::string_view value) {
+  if (!IsViewBoxTarget(type)) {
+    return false;
+  }
+  const auto parsed = parser::ViewBoxParser::Parse(value);
+  if (parsed.hasResult()) {
+    (void)EmplaceSeparatedField(registry, entity, &AnimatedViewBoxComponent::viewBox,
+                                parsed.result());
+  }
+  return true;
+}
+
+bool ApplyPreserveAspectRatioOverride(Registry& registry, Entity entity, ElementType type,
+                                      std::string_view name, std::string_view value) {
+  const auto parsed = parser::PreserveAspectRatioParser::Parse(value);
+  if (parsed.hasError()) {
+    return true;
+  }
+  if (type == ElementType::FeImage) {
+    return SimpleField(registry, entity, name, &FEImageComponent::preserveAspectRatio,
+                       parsed.result());
+  }
+  if (IsViewBoxTarget(type) || type == ElementType::Image) {
+    return EmplaceSeparatedField(registry, entity,
+                                 &AnimatedPreserveAspectRatioComponent::preserveAspectRatio,
+                                 parsed.result());
+  }
+  return false;
+}
+
 bool ApplyViewportGeometry(Registry& registry, Entity entity, std::string_view name,
                            std::string_view value) {
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   if (!type) {
     return false;
   }
-  if (name == "viewBox" && IsViewBoxTarget(type->type())) {
-    auto parsed = parser::ViewBoxParser::Parse(value);
-    if (parsed.hasResult()) {
-      (void)SimpleField(registry, entity, name, &ViewBoxComponent::viewBox, parsed.result(), true);
-    }
-    return true;
+  if (name == "viewBox") {
+    return ApplyViewBoxOverride(registry, entity, type->type(), value);
   }
-  if (name != "preserveAspectRatio") {
-    return false;
-  }
-  const auto parsed = parser::PreserveAspectRatioParser::Parse(value);
-  if (parsed.hasError()) {
-    return true;
-  }
-  if (type->type() == ElementType::FeImage) {
-    return SimpleField(registry, entity, name, &FEImageComponent::preserveAspectRatio,
-                       parsed.result());
-  }
-  if (IsViewBoxTarget(type->type()) || type->type() == ElementType::Image) {
-    return SimpleField(registry, entity, name, &PreserveAspectRatioComponent::preserveAspectRatio,
-                       parsed.result(), true);
-  }
-  return false;
+  return name == "preserveAspectRatio" &&
+         ApplyPreserveAspectRatioOverride(registry, entity, type->type(), name, value);
 }
 
 bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view name,
@@ -1202,15 +1203,15 @@ bool ApplyPathCalibration(Registry& registry, Entity entity, std::string_view na
   }
   const auto number = Number(value);
   if (number && *number >= 0) {
-    return SimpleField(registry, entity, name, &PathLengthComponent::value, *number, true);
+    // ApplyAnimationAttributes invalidates the text on these paths once, after all overrides.
+    (void)EmplaceSeparatedField(registry, entity, &AnimatedPathLengthComponent::value, *number);
   }
   return true;
 }
 
 UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std::string_view name,
                                          std::string_view value) {
-  if (ApplyTextPosition(registry, entity, name, value) ||
-      ApplyLayoutLength(registry, entity, name, value) ||
+  if (ApplyLayoutLength(registry, entity, name, value) ||
       ApplyLayoutEnumeration(registry, entity, name, value)) {
     return true;
   }
@@ -1223,6 +1224,50 @@ UTILS_NOINLINE bool ApplyLayoutAttribute(Registry& registry, Entity entity, std:
          ApplyTextPathGeometry(registry, entity, name, value) ||
          ApplyViewportGeometry(registry, entity, name, value) ||
          ApplyPathCalibration(registry, entity, name, value);
+}
+
+bool IsValidNonNegativePair(const Vector2d& pair) {
+  return std::isfinite(pair.x) && std::isfinite(pair.y) && pair.x >= 0.0 && pair.y >= 0.0;
+}
+
+bool ApplyStdDeviation(Registry& registry, Entity entity, std::string_view name,
+                       std::string_view value) {
+  if (name != "stdDeviation") {
+    return false;
+  }
+  const auto parsed = parser::Number2dParser::Parse(value);
+  if (!parsed.hasResult() || parsed.result().consumedChars != value.size()) {
+    return true;
+  }
+  const Vector2d deviation(parsed.result().numberX, parsed.result().numberY);
+  if (!IsValidNonNegativePair(deviation)) {
+    return true;
+  }
+  if (!ApplyGaussianBlurDeviation(registry, entity, deviation)) {
+    (void)ApplyDeviation<FEDropShadowComponent>(registry, entity, name, deviation);
+  }
+  return true;
+}
+
+bool ApplyStopOffset(Registry& registry, Entity entity, std::string_view name,
+                     std::string_view value) {
+  if (name != "offset" || !registry.all_of<StopComponent>(entity)) {
+    return false;
+  }
+  donner::parser::LengthParser::Options options;
+  options.unitOptional = true;
+  options.limitUnitToPercentage = true;
+  const auto parsed = donner::parser::LengthParser::Parse(value, options);
+  if (parsed.hasResult() && parsed.result().consumedChars == value.size()) {
+    const auto length = parsed.result().length;
+    const auto offset = static_cast<float>(std::clamp(
+        length.unit == Lengthd::Unit::Percent ? length.value / 100 : length.value, 0.0, 1.0));
+    if (SetSeparatedField<StopComponent, AnimatedStopComponent>(
+            registry, entity, &AnimatedStopComponent::offset, offset)) {
+      registry.remove<ComputedStopComponent>(entity);
+    }
+  }
+  return true;
 }
 
 void ApplyAttribute(Registry& registry, Entity entity, std::string_view name,
@@ -1239,40 +1284,95 @@ void ApplyAttribute(Registry& registry, Entity entity, std::string_view name,
       ApplyFilterPair(registry, entity, name, value)) {
     return;
   }
-  if (ApplyGradientLength(registry, entity, name, value)) {
-    return;
-  }
-  if (name == "stdDeviation") {
-    const auto parsed = parser::Number2dParser::Parse(value);
-    if (parsed.hasResult() && parsed.result().consumedChars == value.size() &&
-        std::isfinite(parsed.result().numberX) && std::isfinite(parsed.result().numberY) &&
-        parsed.result().numberX >= 0 && parsed.result().numberY >= 0) {
-      if (!ApplyDeviation<FEGaussianBlurComponent>(
-              registry, entity, name, Vector2d(parsed.result().numberX, parsed.result().numberY))) {
-        (void)ApplyDeviation<FEDropShadowComponent>(
-            registry, entity, name, Vector2d(parsed.result().numberX, parsed.result().numberY));
-      }
-    }
-    return;
-  }
-  if (name == "offset" && registry.all_of<StopComponent>(entity)) {
-    donner::parser::LengthParser::Options options;
-    options.unitOptional = true;
-    options.limitUnitToPercentage = true;
-    const auto parsed = donner::parser::LengthParser::Parse(value, options);
-    if (parsed.hasResult() && parsed.result().consumedChars == value.size()) {
-      const auto length = parsed.result().length;
-      const auto offset = static_cast<float>(std::clamp(
-          length.unit == Lengthd::Unit::Percent ? length.value / 100 : length.value, 0.0, 1.0));
-      (void)OverrideField<StopComponent>(
-          registry, entity, name, offset,
-          [](const StopComponent& component) { return component.properties.offset; },
-          [](StopComponent& component, float value) { component.properties.offset = value; });
-    }
+  if (ApplyGradientLength(registry, entity, name, value) ||
+      ApplyStdDeviation(registry, entity, name, value) ||
+      ApplyStopOffset(registry, entity, name, value)) {
     return;
   }
   if (auto number = Number(value)) {
     (void)ApplyFilterNumber(registry, entity, name, *number);
+  }
+}
+
+void InvalidateAllTextPaths(Registry& registry) {
+  for (const Entity textPath : registry.view<TextPathComponent>()) {
+    InvalidateAnimatedText(registry, textPath);
+  }
+}
+
+template <typename AnimatedComponent>
+void ClearAnimatedComponentPool(Registry& registry, bool viewportChanged = false) {
+  for (const Entity entity : registry.view<AnimatedComponent>()) {
+    LayoutSystem().invalidate(EntityHandle(registry, entity), viewportChanged);
+    InvalidateAnimatedText(registry, entity);
+  }
+  registry.clear<AnimatedComponent>();
+}
+
+void ClearAnimatedStopPool(Registry& registry) {
+  for (const Entity entity : registry.view<AnimatedStopComponent>()) {
+    registry.remove<ComputedStopComponent>(entity);
+  }
+  registry.clear<AnimatedStopComponent>();
+}
+
+void ClearAnimatedPathLengthPool(Registry& registry) {
+  const bool anyPathLengths = !registry.view<AnimatedPathLengthComponent>().empty();
+  ClearAnimatedComponentPool<AnimatedPathLengthComponent>(registry);
+  if (anyPathLengths) {
+    InvalidateAllTextPaths(registry);
+  }
+}
+
+void ClearAllSeparatedAnimationAttributes(Registry& registry) {
+  ClearAnimatedPathLengthPool(registry);
+  ClearAnimatedComponentPool<AnimatedPreserveAspectRatioComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedViewBoxComponent>(registry, /*viewportChanged=*/true);
+  ClearAnimatedComponentPool<AnimatedSymbolComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedPatternComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedGradientComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedLinearGradientComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedRadialGradientComponent>(registry);
+  ClearAnimatedStopPool(registry);
+  ClearAnimatedComponentPool<AnimatedMaskComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedClipPathComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedMarkerComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedFilterComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedFilterPrimitiveComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedFEGaussianBlurComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedFEOffsetComponent>(registry);
+  ClearAnimatedComponentPool<AnimatedTextComponent>(registry);
+}
+
+void ClearEntitySeparatedAnimationAttributes(Registry& registry, Entity entity) {
+  const bool hadViewBox = registry.all_of<AnimatedViewBoxComponent>(entity);
+  const bool hadPathLength = registry.all_of<AnimatedPathLengthComponent>(entity);
+  const bool hadStop = registry.all_of<AnimatedStopComponent>(entity);
+  const bool hadAny =
+      registry.any_of<AnimatedPathLengthComponent, AnimatedPreserveAspectRatioComponent,
+                      AnimatedViewBoxComponent, AnimatedSymbolComponent, AnimatedPatternComponent,
+                      AnimatedGradientComponent, AnimatedLinearGradientComponent,
+                      AnimatedRadialGradientComponent, AnimatedStopComponent, AnimatedMaskComponent,
+                      AnimatedClipPathComponent, AnimatedMarkerComponent, AnimatedFilterComponent,
+                      AnimatedFilterPrimitiveComponent, AnimatedFEGaussianBlurComponent,
+                      AnimatedFEOffsetComponent, AnimatedTextComponent>(entity);
+  if (!hadAny) {
+    return;
+  }
+  registry.remove<AnimatedPathLengthComponent, AnimatedPreserveAspectRatioComponent,
+                  AnimatedViewBoxComponent, AnimatedSymbolComponent, AnimatedPatternComponent,
+                  AnimatedGradientComponent, AnimatedLinearGradientComponent,
+                  AnimatedRadialGradientComponent, AnimatedStopComponent, AnimatedMaskComponent,
+                  AnimatedClipPathComponent, AnimatedMarkerComponent, AnimatedFilterComponent,
+                  AnimatedFilterPrimitiveComponent, AnimatedFEGaussianBlurComponent,
+                  AnimatedFEOffsetComponent, AnimatedTextComponent>(entity);
+  if (hadStop) {
+    registry.remove<ComputedStopComponent>(entity);
+  }
+  LayoutSystem().invalidate(EntityHandle(registry, entity), hadViewBox);
+  InvalidateAnimatedText(registry, entity);
+  if (hadPathLength) {
+    InvalidateAllTextPaths(registry);
   }
 }
 
@@ -1306,17 +1406,7 @@ void RestoreAttributeBackup(Registry& registry, Entity entity,
   InvalidateAnimatedText(registry, entity);
 }
 
-}  // namespace
-
-void RestoreAnimationAttributes(Registry& registry, Entity target) {
-  std::vector<ChangedAttribute> changed;
-  if (target != entt::null) {
-    RestoreAttributeBackup(registry, target, changed);
-  } else {
-    for (auto entity : registry.view<AnimationAttributeBackup>()) {
-      RestoreAttributeBackup(registry, entity, changed);
-    }
-  }
+void ReapplyChangedBackups(Registry& registry, const std::vector<ChangedAttribute>& changed) {
   if (changed.empty()) {
     return;
   }
@@ -1332,7 +1422,24 @@ void RestoreAnimationAttributes(Registry& registry, Entity target) {
   registry.ctx().erase<AttributeRestoreContext>();
 }
 
+}  // namespace
+
+void RestoreAnimationAttributes(Registry& registry, Entity target) {
+  std::vector<ChangedAttribute> changed;
+  if (target != entt::null) {
+    ClearEntitySeparatedAnimationAttributes(registry, target);
+    RestoreAttributeBackup(registry, target, changed);
+  } else {
+    ClearAllSeparatedAnimationAttributes(registry);
+    for (auto entity : registry.view<AnimationAttributeBackup>()) {
+      RestoreAttributeBackup(registry, entity, changed);
+    }
+  }
+  ReapplyChangedBackups(registry, changed);
+}
+
 bool ApplyAnimationAttributes(Registry& registry) {
+  ClearAllSeparatedAnimationAttributes(registry);
   for (auto [entity, values] : registry.view<AnimatedValuesComponent>().each()) {
     for (const auto& [name, value] : values.overrides) {
       ApplyAttribute(registry, entity, name, value);
@@ -1340,6 +1447,11 @@ bool ApplyAnimationAttributes(Registry& registry) {
         return false;
       }
     }
+  }
+  // Only values that the budget accepted are stored, and the pool was empty before the loop. A
+  // rejected preparation clears the pool, which invalidates the same text.
+  if (!registry.view<AnimatedPathLengthComponent>().empty()) {
+    InvalidateAllTextPaths(registry);
   }
   return true;
 }

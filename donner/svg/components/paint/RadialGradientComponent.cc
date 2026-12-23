@@ -19,7 +19,8 @@ void ComputedRadialGradientComponent::inheritAttributes(EntityHandle handle, Ent
   }
 
   // Then override with the current entity.
-  const auto& radialGradient = handle.get<RadialGradientComponent>();
+  const auto radialGradient =
+      *PresentedRadialGradientComponent(*handle.registry(), handle.entity());
   if (radialGradient.cx) {
     cx = radialGradient.cx.value();
   }

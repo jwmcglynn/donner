@@ -15,8 +15,10 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/ScopedRenderInvalidationRestore.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -95,8 +97,11 @@ std::optional<Box2d> IntersectBoxes(const Box2d& lhs, const Box2d& rhs) {
   return Box2d(Vector2d(left, top), Vector2d(right, bottom));
 }
 
-std::optional<Box2d> RootViewBoxCanvasBounds(SVGDocument& document, Registry& registry) {
-  const std::optional<Box2d> viewBox = document.svgElement().viewBox();
+/// Canvas-space bounds of the root viewBox that the frame shows. This includes an animated viewBox,
+/// as the canvas transform does.
+std::optional<Box2d> RootViewBoxCanvasBounds(Registry& registry) {
+  const std::optional<Box2d> viewBox = components::PresentedViewBox(
+      registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity);
   if (!viewBox.has_value()) {
     return std::nullopt;
   }
@@ -892,8 +897,7 @@ SubtreeRenderSpan ResolveSubtreeRenderSpan(Registry& registry,
 /// Canvas-space crop of an element image of @p span: its content bounds within the root viewBox,
 /// and for an image of the root the canvas whose background it paints, which the root viewport
 /// does not clip. Empty when the image has nothing to show or its content bounds are not finite.
-std::optional<Box2d> ElementImageCropBounds(SVGDocument& document, Registry& registry,
-                                            const SubtreeRenderSpan& span) {
+std::optional<Box2d> ElementImageCropBounds(Registry& registry, const SubtreeRenderSpan& span) {
   const std::optional<Box2d> backgroundBounds =
       RendererDriver::CanvasBackgroundRect(registry, span.firstEntity);
   std::optional<Box2d> contentBounds;
@@ -902,7 +906,7 @@ std::optional<Box2d> ElementImageCropBounds(SVGDocument& document, Registry& reg
       return std::nullopt;
     }
     contentBounds = *span.worldBounds;
-    if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(document, registry)) {
+    if (const std::optional<Box2d> rootCanvasBounds = RootViewBoxCanvasBounds(registry)) {
       contentBounds = IntersectBoxes(*contentBounds, *rootCanvasBounds);
     }
   }
@@ -942,7 +946,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   if (span.firstEntity == entt::null || span.lastEntity == entt::null) {
     return RendererImage{};
   }
-  const std::optional<Box2d> cropBounds = ElementImageCropBounds(document, registry, span);
+  const std::optional<Box2d> cropBounds = ElementImageCropBounds(registry, span);
   if (!cropBounds.has_value()) {
     return RendererImage{};
   }

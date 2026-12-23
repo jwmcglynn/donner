@@ -6,6 +6,7 @@
 #include "donner/editor/SelectionAabb.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
@@ -442,7 +443,8 @@ std::shared_ptr<const CapturedPresentation> CapturedPresentation::Capture(
   auto snapshot = std::shared_ptr<CapturedPresentation>(new CapturedPresentation());
   snapshot->independentlyMovable_.insert(independentlyMovable.begin(), independentlyMovable.end());
   snapshot->canvasSize_ = document.canvasSize();
-  snapshot->documentOrigin_ = document.svgElement().viewBox().value_or(Box2d()).topLeft;
+  snapshot->documentOrigin_ =
+      svg::internal::PresentedRootViewBox(document).value_or(Box2d()).topLeft;
   if (!snapshot->captureSelected(document, selection, livePath)) {
     return nullptr;
   }

@@ -1,6 +1,7 @@
 #include "donner/svg/SVGDocument.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -42,10 +43,20 @@
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
+#include "donner/svg/components/paint/ClipPathComponent.h"
+#include "donner/svg/components/paint/GradientComponent.h"
+#include "donner/svg/components/paint/LinearGradientComponent.h"
+#include "donner/svg/components/paint/MarkerComponent.h"
+#include "donner/svg/components/paint/MaskComponent.h"
+#include "donner/svg/components/paint/PatternComponent.h"
+#include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -56,6 +67,7 @@
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
+#include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
@@ -1130,22 +1142,140 @@ bool IsLineCoordinate(const SVGElement& element, const xml::XMLQualifiedNameRef&
          (name.name == "x1" || name.name == "y1" || name.name == "x2" || name.name == "y2");
 }
 
-/// Whether \p name on \p element stores its SMIL animation override in a dedicated presentation
-/// component rather than mutating the authored typed component in place. Edits during playback
-/// update the authored typed component immediately instead of waiting for animation teardown.
+bool IsSeparatedViewBoxElementType(ElementType type) {
+  switch (type) {
+    case ElementType::SVG:
+    case ElementType::Symbol:
+    case ElementType::Marker:
+    case ElementType::Pattern:
+    case ElementType::View: return true;
+    default: return false;
+  }
+}
+
+bool IsSeparatedGeometryElementType(ElementType type) {
+  switch (type) {
+    case ElementType::Circle:
+    case ElementType::Ellipse:
+    case ElementType::Rect:
+    case ElementType::Line:
+    case ElementType::Polyline:
+    case ElementType::Polygon:
+    case ElementType::Path: return true;
+    default: return false;
+  }
+}
+
+template <std::size_t N>
+bool MatchesAttributeName(std::string_view name,
+                          const std::array<std::string_view, N>& candidates) {
+  return std::find(candidates.begin(), candidates.end(), name) != candidates.end();
+}
+
+bool IsSeparatedBoxLengthName(std::string_view name) {
+  return MatchesAttributeName(name, std::array<std::string_view, 4>{"x", "y", "width", "height"});
+}
+
+bool IsSeparatedViewportOrGeometryAttribute(ElementType type, EntityHandle handle,
+                                            std::string_view name) {
+  if (name == "points") {
+    return type == ElementType::Polygon || type == ElementType::Polyline;
+  }
+  if (name == "pathLength") {
+    return IsSeparatedGeometryElementType(type);
+  }
+  if (name == "viewBox") {
+    return IsSeparatedViewBoxElementType(type);
+  }
+  if (name == "preserveAspectRatio") {
+    return IsSeparatedViewBoxElementType(type) || type == ElementType::Image;
+  }
+  return IsSeparatedBoxLengthName(name) &&
+         handle.any_of<components::SizedElementComponent, components::PatternComponent,
+                       components::MaskComponent, components::FilterComponent>();
+}
+
+bool IsSeparatedGradientOrPaintAttribute(EntityHandle handle, std::string_view name) {
+  if (handle.all_of<components::LinearGradientComponent>() &&
+      MatchesAttributeName(name, std::array<std::string_view, 4>{"x1", "y1", "x2", "y2"})) {
+    return true;
+  }
+  if (handle.all_of<components::RadialGradientComponent>() &&
+      MatchesAttributeName(name,
+                           std::array<std::string_view, 6>{"cx", "cy", "r", "fx", "fy", "fr"})) {
+    return true;
+  }
+  if (handle.all_of<components::GradientComponent>() &&
+      MatchesAttributeName(name,
+                           std::array<std::string_view, 2>{"gradientUnits", "spreadMethod"})) {
+    return true;
+  }
+  return (handle.all_of<components::StopComponent>() && name == "offset") ||
+         (handle.all_of<components::ClipPathComponent>() && name == "clipPathUnits");
+}
+
+bool IsSeparatedContainerOrMarkerAttribute(EntityHandle handle, std::string_view name) {
+  if (handle.all_of<components::PatternComponent>() &&
+      MatchesAttributeName(
+          name, std::array<std::string_view, 2>{"patternUnits", "patternContentUnits"})) {
+    return true;
+  }
+  if (handle.all_of<components::MaskComponent>() &&
+      MatchesAttributeName(name,
+                           std::array<std::string_view, 2>{"maskUnits", "maskContentUnits"})) {
+    return true;
+  }
+  if (handle.all_of<components::SymbolComponent>() &&
+      MatchesAttributeName(name, std::array<std::string_view, 2>{"refX", "refY"})) {
+    return true;
+  }
+  return handle.all_of<components::MarkerComponent>() &&
+         MatchesAttributeName(name, std::array<std::string_view, 2>{"markerUnits", "orient"});
+}
+
+bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
+  if (handle.all_of<components::FilterComponent>() &&
+      MatchesAttributeName(name,
+                           std::array<std::string_view, 2>{"filterUnits", "primitiveUnits"})) {
+    return true;
+  }
+  if (handle.all_of<components::FilterPrimitiveComponent>() &&
+      MatchesAttributeName(name, std::array<std::string_view, 3>{"result", "in", "in2"})) {
+    return true;
+  }
+  return (handle.all_of<components::FEGaussianBlurComponent>() &&
+          MatchesAttributeName(name,
+                               std::array<std::string_view, 2>{"stdDeviation", "edgeMode"})) ||
+         (handle.all_of<components::FEOffsetComponent>() &&
+          MatchesAttributeName(name, std::array<std::string_view, 2>{"dx", "dy"}));
+}
+
+bool IsSeparatedTextAttribute(EntityHandle handle, std::string_view name) {
+  if (handle.all_of<components::TextComponent>() && name == "lengthAdjust") {
+    return true;
+  }
+  // Text on a path ignores the positioning attributes, so an animation of one stores no value.
+  return handle.all_of<components::TextPathComponent>() &&
+         MatchesAttributeName(name,
+                              std::array<std::string_view, 5>{"x", "y", "dx", "dy", "rotate"});
+}
+
+/// Whether an active SMIL animation of \p name on \p element leaves the authored typed component
+/// alone, because its override is stored in a dedicated presentation component or has no effect.
+/// Edits during playback update the authored typed component immediately instead of waiting for
+/// animation teardown. Attributes sampled for each use, such as a marker's `refX`, need no entry:
+/// they are never stored as an override.
 bool UsesSeparatedAnimationGeometry(const SVGElement& element,
                                     const xml::XMLQualifiedNameRef& name) {
   if (!name.namespacePrefix.empty()) {
     return false;
   }
-  const ElementType type = element.type();
-  if (name.name == "points") {
-    return type == ElementType::Polygon || type == ElementType::Polyline;
-  }
-  if (type == ElementType::Symbol) {
-    return name.name == "x" || name.name == "y" || name.name == "width" || name.name == "height";
-  }
-  return false;
+  const EntityHandle handle = element.entityHandle();
+  return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
+         IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
+         IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
+         IsSeparatedFilterAttribute(handle, name.name) ||
+         IsSeparatedTextAttribute(handle, name.name);
 }
 
 /// Whether an edit of \p name may change typed state the generic attribute projection does not
@@ -1193,6 +1323,25 @@ std::optional<components::TypedAttributeEdit> InvokeTypedAttributeReapplier(
   return std::nullopt;
 }
 
+/// Gives a `<pattern>` tile length edited while an animation overrides it the precedence of an
+/// attribute, below author rules. The attribute parser stores it through the typed setter, whose
+/// override precedence is meant for values set from C++.
+void DemoteEditedPatternLength(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
+  const auto* animated = handle.try_get<components::AnimatedValuesComponent>();
+  auto* pattern = handle.try_get<components::PatternComponent>();
+  if (!pattern || !animated || !animated->overrides.contains(name.toString())) {
+    return;
+  }
+  using Properties = components::SizedElementProperties;
+  for (const auto field :
+       {&Properties::x, &Properties::y, &Properties::width, &Properties::height}) {
+    auto& property = pattern->sizeProperties.*field;
+    if (property.name == std::string_view(name.name)) {
+      property.specificity = css::Specificity();
+    }
+  }
+}
+
 /**
  * Re-derives the typed state of an element's attribute after it was set or removed, with the same
  * per-element-type attribute parser that built the document, so that the element's type-specific
@@ -1230,6 +1379,7 @@ std::optional<ParseDiagnostic> ReapplyTypedAttribute(std::string_view source,
   if (!edit->typed) {
     return std::nullopt;
   }
+  DemoteEditedPatternLength(element.entityHandle(), name);
   if (filterFamily) {
     DropComputedFilterGraph(registry, element);
   }

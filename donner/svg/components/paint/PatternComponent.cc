@@ -6,7 +6,7 @@
 namespace donner::svg::components {
 
 void ComputedPatternComponent::inheritAttributesFrom(EntityHandle handle, EntityHandle base) {
-  const PatternComponent& pattern = handle.get<PatternComponent>();
+  const PatternComponent pattern = PresentedPatternComponent(*handle.registry(), handle.entity());
 
   if (base) {
     if (auto* computedBase = base.try_get<ComputedPatternComponent>()) {

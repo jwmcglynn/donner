@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <optional>
 #include <string_view>
@@ -11,6 +12,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/tasks/TaskScheduler.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -129,6 +131,92 @@ TEST(RenderWorkerInlineTests, RequestRenderCompletesSynchronouslyInSingleThreade
   EXPECT_FALSE(worker.hasUnpolledResult());
   EXPECT_TRUE(worker.isFontResourceAdoptionSafe());
   EXPECT_THAT(worker.pollResult(), Eq(std::nullopt));
+}
+
+/// A document whose root viewBox is `10 10 20 20` for the first two seconds, then `0 0 40 40`.
+svg::SVGDocument ParseAnimatedViewBoxDocument() {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = svg::parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">)"
+      R"(<set attributeName="viewBox" to="10 10 20 20" dur="2s"/>)"
+      R"(<rect width="40" height="40" fill="#2060e0"/></svg>)",
+      warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  svg::SVGDocument document = std::move(parsed.result());
+  document.setCanvasSize(40, 40);
+  return document;
+}
+
+/// Matches a tile that starts at the captured document origin and has the document size.
+testing::Matcher<const RenderResult::CompositedTile&> CoversDocument(const Vector2d& sizeDoc) {
+  return testing::AllOf(
+      Field("canvasOffsetDoc", &RenderResult::CompositedTile::canvasOffsetDoc,
+            Eq(Vector2d::Zero())),
+      Field("bitmapDimsDoc", &RenderResult::CompositedTile::bitmapDimsDoc, Eq(sizeDoc)));
+}
+
+/// Without an explicit viewport the raster covers the presented viewBox, so its tile and the
+/// captured document origin use that viewBox and not the authored one.
+TEST(RenderWorkerInlineTests, DefaultViewportFollowsTheAnimatedViewBox) {
+  svg::SVGDocument document = ParseAnimatedViewBoxDocument();
+  svg::Renderer renderer({.threading = svg::RendererThreading::Serial});
+  RenderWorker worker({.mode = RenderThreadMode::Inline});
+  std::uint64_t version = 0;
+  const auto renderAt = [&](double time) {
+    document.setTime(time);
+    renderer.draw(document);
+    RenderRequest request(renderer, document);
+    request.version = ++version;
+    request.captureCpuSnapshot = true;
+    worker.requestRender(request);
+    return worker.pollResult();
+  };
+
+  const std::optional<RenderResult> animated = renderAt(1.0);
+  ASSERT_THAT(animated, Optional(testing::_));
+  ASSERT_THAT(animated->capturedPresentation, testing::NotNull());
+  EXPECT_THAT(animated->capturedPresentation->documentOrigin(), Eq(Vector2d(10.0, 10.0)));
+  ASSERT_THAT(animated->compositedPreview, Optional(testing::_));
+  EXPECT_THAT(animated->compositedPreview->tiles,
+              testing::ElementsAre(CoversDocument(Vector2d(20.0, 20.0))));
+
+  const std::optional<RenderResult> ended = renderAt(3.0);
+  ASSERT_THAT(ended, Optional(testing::_));
+  ASSERT_THAT(ended->capturedPresentation, testing::NotNull());
+  EXPECT_THAT(ended->capturedPresentation->documentOrigin(), Eq(Vector2d::Zero()));
+  ASSERT_THAT(ended->compositedPreview, Optional(testing::_));
+  EXPECT_THAT(ended->compositedPreview->tiles,
+              testing::ElementsAre(CoversDocument(Vector2d(40.0, 40.0))));
+}
+
+/// The first frame at a new time changes the presented viewBox. The tile offset and the captured
+/// origin must use the same one, because the presenter adds them.
+TEST(RenderWorkerInlineTests, TileOffsetAndCapturedOriginAgreeWhenTheViewBoxChanges) {
+  svg::SVGDocument document = ParseAnimatedViewBoxDocument();
+  svg::Renderer renderer({.threading = svg::RendererThreading::Serial});
+  RenderWorker worker({.mode = RenderThreadMode::Inline});
+  document.setTime(3.0);
+  renderer.draw(document);
+
+  document.setTime(1.0);
+  RenderRequest request(renderer, document);
+  request.version = 1u;
+  request.captureCpuSnapshot = true;
+  request.rasterViewport.documentRect = Box2d::FromXYWH(10.0, 10.0, 20.0, 20.0);
+  request.rasterViewport.outputSizePx = Vector2i(40, 40);
+  request.rasterViewport.semanticCanvasSizePx = Vector2i(40, 40);
+  request.rasterViewport.outputFromDocument =
+      Transform2d::Translate(Vector2d(-10.0, -10.0)) * Transform2d::Scale(Vector2d(2.0, 2.0));
+  worker.requestRender(request);
+
+  const std::optional<RenderResult> result = worker.pollResult();
+  ASSERT_THAT(result, Optional(testing::_));
+  ASSERT_THAT(result->capturedPresentation, testing::NotNull());
+  ASSERT_THAT(result->compositedPreview, Optional(testing::_));
+  ASSERT_THAT(result->compositedPreview->tiles, testing::SizeIs(1));
+  EXPECT_THAT(result->compositedPreview->tiles.front().canvasOffsetDoc +
+                  result->capturedPresentation->documentOrigin(),
+              Eq(Vector2d(10.0, 10.0)));
 }
 
 TEST(RenderWorkerInlineTests, HoldFramesBehindKeepsUnpolledResultStaged) {

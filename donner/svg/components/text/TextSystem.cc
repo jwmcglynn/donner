@@ -299,12 +299,7 @@ std::optional<double> resolveTargetPathLength(EntityHandle targetHandle) {
       style && style->properties() && style->properties()->pathLength.isSpecified()) {
     return style->properties()->pathLength.get();
   }
-  if (const auto* pathLength = targetHandle.try_get<PathLengthComponent>()) {
-    if (pathLength->value >= 0.0) {
-      return pathLength->value;
-    }
-  }
-  return std::nullopt;
+  return PresentedPathLength(*targetHandle.registry(), targetHandle.entity());
 }
 
 /// Scales a non-percentage `startOffset` by `actualLength / authoredPathLength` per SVG 2 §9.6.2.

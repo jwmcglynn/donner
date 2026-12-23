@@ -113,11 +113,7 @@ Vector2i RoundSize(Vector2d size) {
 }
 
 PreserveAspectRatio GetPreserveAspectRatio(EntityHandle entity) {
-  if (const auto* preserveAspectRatioComponent = entity.try_get<PreserveAspectRatioComponent>()) {
-    return preserveAspectRatioComponent->preserveAspectRatio;
-  }
-
-  return PreserveAspectRatio::Default();
+  return PresentedPreserveAspectRatio(*entity.registry(), entity.entity());
 }
 
 bool AppendSvgTransformFunction(std::string& text, const css::Function& function) {
@@ -270,10 +266,8 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
 
   const auto* shadow = registry.try_get<ShadowEntityComponent>(currentEntity);
   const Entity lightEntity = shadow ? shadow->lightEntity : currentEntity;
-  const auto* newViewBox = registry.try_get<ViewBoxComponent>(lightEntity);
-
-  if (newViewBox && newViewBox->viewBox) {
-    return newViewBox->viewBox.value();
+  if (const std::optional<Box2d> presentedViewBox = PresentedViewBox(registry, lightEntity)) {
+    return *presentedViewBox;
   }
 
   if (const auto* shadowSized =
@@ -281,7 +275,7 @@ Box2d GetViewBoxInternal(Registry& registry, Entity rootEntity, std::optional<Bo
     return Box2d::WithSize(shadowSized->bounds.size());
   }
 
-  if (newViewBox && lightEntity != rootEntity &&
+  if (registry.all_of<ViewBoxComponent>(lightEntity) && lightEntity != rootEntity &&
       registry.all_of<SizedElementComponent>(lightEntity)) {
     const EntityHandle handle(registry, currentEntity);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -340,10 +334,10 @@ Vector2d DefaultSizedElementExtent(EntityHandle entity, const SizedElementProper
   }
 
   Vector2d size = inheritedViewBox.size();
-  if (const auto* viewBox = entity.try_get<ViewBoxComponent>()) {
+  if (const std::optional<Box2d> viewBox = PresentedViewBox(*entity.registry(), entity.entity())) {
     const bool isSvg = IsElementType(entity, ElementType::SVG);
-    if (!isSvg && !properties.width.get() && !properties.height.get() && viewBox->viewBox) {
-      size = viewBox->viewBox->size();
+    if (!isSvg && !properties.width.get() && !properties.height.get()) {
+      size = viewBox->size();
     }
   }
   return size;
@@ -408,8 +402,8 @@ std::optional<double> ResolveSvgIntrinsicAspectRatio(EntityHandle root,
       return ratio;
     }
   }
-  if (const auto* viewBox = root.try_get<ViewBoxComponent>(); viewBox && viewBox->viewBox) {
-    return ValidAspectRatio(viewBox->viewBox->width(), viewBox->viewBox->height());
+  if (const std::optional<Box2d> viewBox = PresentedViewBox(*root.registry(), root.entity())) {
+    return ValidAspectRatio(viewBox->width(), viewBox->height());
   }
   return std::nullopt;
 }
@@ -819,10 +813,10 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
   // TODO(svg views): Do not handle "2. If an SVG View is active", this feature is not supported.
 
   // > 3. If the 'viewBox' on the 'svg' element is correctly specified:
-  if (const auto* viewBox = entity.try_get<ViewBoxComponent>(); viewBox && viewBox->viewBox) {
+  if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity())) {
     // > 1. let viewBox be the viewBox defined by the 'viewBox' attribute on the 'svg' element
     // > 2. return viewBox.width / viewBox.height
-    return viewBox->viewBox->size().x / viewBox->viewBox->size().y;
+    return viewBox->size().x / viewBox->size().y;
   }
 
   // > 4. return null
@@ -875,11 +869,7 @@ Box2d LayoutSystem::getViewBox(EntityHandle entity) {
 }
 
 bool LayoutSystem::overridesViewBox(EntityHandle entity) const {
-  if (const auto* viewBoxComponent = entity.try_get<ViewBoxComponent>()) {
-    return viewBoxComponent->viewBox.has_value();
-  }
-
-  return false;
+  return PresentedViewBox(*entity.registry(), entity.entity()).has_value();
 }
 
 static bool IsCleanRenderTreeForCachedCanvasSize(const Registry& registry) {
@@ -1073,6 +1063,41 @@ Transform2d ComputeShadowEntityContentTransform(LayoutSystem& layoutSystem, Enti
   return layoutSystem.getEntityContentFromEntityTransform(lightEntity);
 }
 
+Transform2d ComputeShadowSizedInstanceTransform(
+    LayoutSystem& layoutSystem, EntityHandle entity,
+    const ComputedShadowSizedElementComponent& computedShadowSizedElement) {
+  const auto* shadowEntity = entity.try_get<ShadowEntityComponent>();
+  EntityHandle lightEntity(*entity.registry(),
+                           shadowEntity ? shadowEntity->lightEntity : entity.entity());
+
+  // If there is no viewBox there is no scaling, but the instance viewport's origin (the
+  // `x`/`y` attributes on the referenced `<svg>`/`<symbol>`) still offsets the content.
+  if (!layoutSystem.overridesViewBox(lightEntity)) {
+    return Transform2d::Translate(computedShadowSizedElement.bounds.topLeft);
+  }
+
+  const PreserveAspectRatio preserveAspectRatio = GetPreserveAspectRatio(lightEntity);
+  const Box2d viewBox = layoutSystem.getViewBox(lightEntity);
+  const Transform2d elementContentFromViewBox =
+      preserveAspectRatio.elementContentFromViewBoxTransform(computedShadowSizedElement.bounds,
+                                                             viewBox);
+
+  if (const auto symbolComponent =
+          PresentedSymbolComponent(*lightEntity.registry(), lightEntity.entity())) {
+    // refX/refY resolve against the symbol's viewBox; percentages (and the
+    // left/center/right / top/center/bottom keywords, which the parser maps to percentages)
+    // use the viewBox width/height as the basis.
+    const FontMetrics fontMetrics =
+        LayoutSystem::resolveFontMetrics(*entity.registry(), entity.entity(), viewBox);
+    const double refXPixels =
+        symbolComponent->refX.toPixels(viewBox, fontMetrics, Lengthd::Extent::X);
+    const double refYPixels =
+        symbolComponent->refY.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y);
+    return Transform2d::Translate(-refXPixels, -refYPixels) * elementContentFromViewBox;
+  }
+  return elementContentFromViewBox;
+}
+
 }  // namespace
 
 Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entity) {
@@ -1082,40 +1107,7 @@ Transform2d LayoutSystem::getEntityContentFromEntityTransform(EntityHandle entit
   if (const auto* computedShadowSizedElement =
           entity.try_get<ComputedShadowSizedElementComponent>();
       UTILS_PREDICT_FALSE(computedShadowSizedElement != nullptr)) {
-    const auto* shadowEntity = entity.try_get<ShadowEntityComponent>();
-    EntityHandle lightEntity(*entity.registry(),
-                             shadowEntity ? shadowEntity->lightEntity : entity.entity());
-
-    // If there is no viewBox there is no scaling, but the instance viewport's origin (the
-    // `x`/`y` attributes on the referenced `<svg>`/`<symbol>`) still offsets the content.
-    if (!overridesViewBox(lightEntity)) {
-      return Transform2d::Translate(computedShadowSizedElement->bounds.topLeft);
-    }
-
-    const PreserveAspectRatio& preserveAspectRatio = GetPreserveAspectRatio(lightEntity);
-
-    const Box2d viewBox = getViewBox(lightEntity);
-    const Transform2d elementContentFromViewBox =
-        preserveAspectRatio.elementContentFromViewBoxTransform(computedShadowSizedElement->bounds,
-                                                               viewBox);
-
-    if (const auto* symbolComponent = lightEntity.try_get<SymbolComponent>()) {
-      // refX/refY resolve against the symbol's viewBox; percentages (and the
-      // left/center/right / top/center/bottom keywords, which the parser maps to percentages)
-      // use the viewBox width/height as the basis.
-      const FontMetrics fontMetrics =
-          resolveFontMetrics(*entity.registry(), entity.entity(), viewBox);
-      const double refXPixels =
-          symbolComponent->refX.toPixels(viewBox, fontMetrics, Lengthd::Extent::X);
-      const double refYPixels =
-          symbolComponent->refY.toPixels(viewBox, fontMetrics, Lengthd::Extent::Y);
-      const Transform2d symbolContentFromElementContent =
-          Transform2d::Translate(-refXPixels, -refYPixels);
-
-      return symbolContentFromElementContent * elementContentFromViewBox;
-    } else {
-      return elementContentFromViewBox;
-    }
+    return ComputeShadowSizedInstanceTransform(*this, entity, *computedShadowSizedElement);
   } else if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
     return ComputeShadowEntityContentTransform(*this, entity, *shadow);
   } else if (entity.all_of<SizedElementComponent>() &&
@@ -1488,9 +1480,9 @@ Transform2d LayoutSystem::elementContentFromViewBoxTransform(
     EntityHandle entity, const ComputedSizedElementComponent& computedSizedElement) const {
   const PreserveAspectRatio& preserveAspectRatio = GetPreserveAspectRatio(entity);
   // If this entity also has a viewBox, it defines a viewport.
-  if (const auto* viewBox = entity.try_get<ViewBoxComponent>()) {
-    return preserveAspectRatio.elementContentFromViewBoxTransform(computedSizedElement.bounds,
-                                                                  viewBox->viewBox);
+  if (entity.any_of<ViewBoxComponent, AnimatedViewBoxComponent>()) {
+    return preserveAspectRatio.elementContentFromViewBoxTransform(
+        computedSizedElement.bounds, PresentedViewBox(*entity.registry(), entity.entity()));
   } else if (PlacesContentInUserSpace(entity)) {
     // Images compute their transform based on the image's intrinsic size, not the viewBox, and
     // foreignObject content is not rendered.
@@ -1872,12 +1864,12 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   // as if its natural dimensions were given as the specified size."
   //
   // > 2. Otherwise, its size is resolved as a contain constraint against the default object size.
-  const ViewBoxComponent& viewBox = root.get<ViewBoxComponent>();
-  if (!viewBox.viewBox) {
+  const std::optional<Box2d> viewBox = PresentedViewBox(registry, root.entity());
+  if (!viewBox) {
     return maybeCanvasSize.value_or(Vector2i(kDefaultWidth, kDefaultHeight));
   }
 
-  const Vector2d viewBoxSize = viewBox.viewBox->size();
+  const Vector2d viewBoxSize = viewBox->size();
 
   // If there's no canvas size, there's no scaling to do, so we can directly return the rounded
   // viewBox.
@@ -1893,7 +1885,7 @@ Vector2d LayoutSystem::calculateRawDocumentSize(Registry& registry, bool allowMu
   // translation (the centering offset for a non-square viewBox), inflating the reported size - e.g.
   // a 200x100 viewBox in a 500x500 canvas would report 500x375 instead of the correct 500x250.
   const Transform2d contentFromViewBox = preserveAspectRatio.elementContentFromViewBoxTransform(
-      Box2d(Vector2d(), canvasSize), viewBox.viewBox);
+      Box2d(Vector2d(), canvasSize), viewBox);
 
   return contentFromViewBox.transformVector(viewBoxSize);
 }

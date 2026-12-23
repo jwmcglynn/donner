@@ -24,6 +24,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/internal/PresentedRootViewport.h"
 
 namespace donner::editor {
 
@@ -193,6 +194,35 @@ struct RootTag {
   std::size_t bodyEnd = 0;         ///< Byte offset of the root closing tag.
   bool locationsResolved = false;  ///< True once the offsets above resolved from the tree.
 };
+
+/// Serialize \p value as the text of a `preserveAspectRatio` attribute.
+std::string PreserveAspectRatioText(const svg::PreserveAspectRatio& value) {
+  // In the order of svg::PreserveAspectRatio::Align.
+  static constexpr std::array<std::string_view, 10> kAlignNames = {
+      "none",     "xMinYMin", "xMidYMin", "xMaxYMin", "xMinYMid",
+      "xMidYMid", "xMaxYMid", "xMinYMax", "xMidYMax", "xMaxYMax"};
+  if (value.align == svg::PreserveAspectRatio::Align::None) {
+    return "none";
+  }
+  const std::string_view scaling =
+      value.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet ? " meet" : " slice";
+  return std::string(kAlignNames[static_cast<std::size_t>(value.align)]) + std::string(scaling);
+}
+
+/// When an animation presents another `preserveAspectRatio` than the \p authored one, store the
+/// \p presented value in the exported root \p attributes. Otherwise they stay as authored.
+void ReplaceAnimatedAspectRatio(std::vector<Attribute>& attributes,
+                                const svg::PreserveAspectRatio& authored,
+                                const svg::PreserveAspectRatio& presented) {
+  if (presented == authored) {
+    return;
+  }
+  auto attribute = std::ranges::find(attributes, "preserveAspectRatio", &Attribute::name);
+  if (attribute == attributes.end()) {
+    attribute = attributes.insert(attribute, Attribute{.name = "preserveAspectRatio", .value = {}});
+  }
+  attribute->value = PreserveAspectRatioText(presented);
+}
 
 /// Find the document's root `<svg>` element: the first top-level element with local
 /// name `svg`, matching `SVGParser`'s own root check (which additionally enforces the
@@ -625,7 +655,7 @@ Result<std::string, std::string> ExportViewportAsSvg(
   if (!rootNode.has_value()) {
     return ResultType::Err("Viewport export could not find the root <svg> element in the source.");
   }
-  const RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
+  RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
   if (!rootTag.locationsResolved) {
     return ResultType::Err(
         "Viewport export could not resolve the source locations of the root <svg> element.");
@@ -653,8 +683,10 @@ Result<std::string, std::string> ExportViewportAsSvg(
     [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
     const svg::SVGSVGElement root = doc.svgElement();
     intrinsicSize = IntrinsicRootSize(root);
-    rootViewBox = root.viewBox();
-    rootAspectRatio = root.preserveAspectRatio();
+    // The pane shows the presented viewport, so crop and scale against an animated one.
+    rootViewBox = svg::internal::PresentedRootViewBox(doc);
+    rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
+    ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
   }
   Box2d originalBounds = documentViewportBox;
   if (rootViewBox && HasUsableBounds(*rootViewBox)) {

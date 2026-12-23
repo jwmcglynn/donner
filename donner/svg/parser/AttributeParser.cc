@@ -37,7 +37,9 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/filter/FilterUnits.h"
+#include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/MarkerComponent.h"
+#include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/core/MaskUnits.h"
@@ -2490,6 +2492,34 @@ bool IsRemovedUseSizeAttribute(const SVGElement& element, const XMLQualifiedName
   return editedName.name == "width" || editedName.name == "height";
 }
 
+/// Unsets the field of a removed `<pattern>` or gradient attribute. The typed setters can only
+/// store a specified value, which would hide a matching stylesheet rule or the `href` template.
+void ClearRemovedPaintServerAttribute(EntityHandle handle, const XMLQualifiedNameRef& name) {
+  if (!name.namespacePrefix.empty()) {
+    return;
+  }
+  if (auto* pattern = handle.try_get<components::PatternComponent>()) {
+    using Properties = components::SizedElementProperties;
+    for (const auto field :
+         {&Properties::x, &Properties::y, &Properties::width, &Properties::height}) {
+      if ((pattern->sizeProperties.*field).name == std::string_view(name.name)) {
+        (pattern->sizeProperties.*field).clear();
+      }
+    }
+    if (name.name == "patternUnits") {
+      pattern->patternUnits.reset();
+    } else if (name.name == "patternContentUnits") {
+      pattern->patternContentUnits.reset();
+    }
+  } else if (auto* gradient = handle.try_get<components::GradientComponent>()) {
+    if (name.name == "gradientUnits") {
+      gradient->gradientUnits.reset();
+    } else if (name.name == "spreadMethod") {
+      gradient->spreadMethod.reset();
+    }
+  }
+}
+
 }  // namespace
 
 components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
@@ -2521,6 +2551,9 @@ components::TypedAttributeEdit AttributeParser::ReapplyTypedAttribute(
   // A name the type-specific parser does not recognize reaches the common attribute path, which
   // the typed-only mode records instead of applying; such an edit changes no typed state.
   const bool typed = !context.takeCommonAttributeFallThrough();
+  if (typed && !editedValue.has_value()) {
+    ClearRemovedPaintServerAttribute(handle, editedName);
+  }
   // Warnings past this point come from reapplying the other link, not from the edited value.
   const std::size_t editedWarningsEnd = context.warnings().size();
   if (typed && IsHrefAttribute(editedName)) {

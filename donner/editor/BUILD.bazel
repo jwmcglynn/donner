@@ -155,6 +155,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/internal:presented_root_viewport",
     ],
 )
 
@@ -639,6 +640,7 @@ donner_cc_library(
         ":overlay_renderer",
         ":presentation_pose",
         "//donner/svg",
+        "//donner/svg/internal:presented_root_viewport",
     ],
 )
 
@@ -679,6 +681,7 @@ donner_cc_library(
         "//donner/base/tasks:task_scheduler",
         "//donner/svg",
         "//donner/svg/compositor",
+        "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
@@ -1491,6 +1494,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/editor/gui:editor_window",
         "//donner/svg",
+        "//donner/svg/internal:presented_root_viewport",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_interface",
         "//donner/svg/resources:font_catalog",

@@ -1,6 +1,10 @@
 #pragma once
 /// @file
 
+#include <optional>
+#include <utility>
+
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/svg/core/MarkerOrient.h"
 #include "donner/svg/core/MarkerUnits.h"
@@ -26,5 +30,39 @@ struct MarkerComponent {
   MarkerUnits markerUnits =
       MarkerUnits::Default;  //!< Coordinate system for marker attributes and contents.
 };
+
+/**
+ * Active SMIL animation overrides for a \ref xml_marker element's orientation and unit attributes.
+ * Animated `markerWidth`, `markerHeight`, `refX` and `refY` depend on the element that uses the
+ * marker, so they are sampled for each use; see \ref ResolvedMarkerLengths.
+ */
+struct AnimatedMarkerComponent {
+  std::optional<MarkerOrient> orient;      ///< Animated `orient` override, if active.
+  std::optional<MarkerUnits> markerUnits;  ///< Animated `markerUnits` override, if active.
+
+  /// Return \p base overlaid with any active animated marker attributes.
+  MarkerComponent applyTo(MarkerComponent base) const {
+    base.orient = orient.value_or(base.orient);
+    base.markerUnits = markerUnits.value_or(base.markerUnits);
+    return base;
+  }
+};
+
+/**
+ * Return the base \ref MarkerComponent for \p entity overlaid with any active
+ * \ref AnimatedMarkerComponent values.
+ */
+inline std::optional<MarkerComponent> PresentedMarkerComponent(const Registry& registry,
+                                                               Entity entity) {
+  const auto* base = registry.try_get<MarkerComponent>(entity);
+  if (!base) {
+    return std::nullopt;
+  }
+  MarkerComponent result = *base;
+  if (const auto* animated = registry.try_get<AnimatedMarkerComponent>(entity)) {
+    result = animated->applyTo(std::move(result));
+  }
+  return result;
+}
 
 }  // namespace donner::svg::components

@@ -904,6 +904,26 @@ TEST(EditorShellInternalTest, ResolveDocumentViewBoxUsesViewBoxIntrinsicSizeAndD
             Box2d::FromXYWH(0.0, 0.0, 512.0, 512.0));
 }
 
+/// The stage shows the part of the document that the frame shows, so it follows an animated viewBox
+/// and returns to the authored one after the animation.
+TEST(EditorShellInternalTest, ResolveDocumentViewBoxFollowsTheAnimatedViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 10 10">
+        <set attributeName="viewBox" to="20 20 80 80" dur="2s"/>
+        <rect width="100" height="100"/></svg>)svg"));
+  svg::SVGDocument& document = app.document().document();
+  svg::Renderer renderer;
+
+  document.setTime(1.0);
+  renderer.draw(document);
+  EXPECT_EQ(internal::ResolveDocumentViewBox(document), Box2d::FromXYWH(20.0, 20.0, 80.0, 80.0));
+
+  document.setTime(3.0);
+  renderer.draw(document);
+  EXPECT_EQ(internal::ResolveDocumentViewBox(document), Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0));
+}
+
 TEST(EditorShellInternalTest, ResolveDocumentViewBoxIgnoresCommittedRasterCanvasSize) {
   // INVARIANT: Hold the authored dimensions fixed while changing the raster canvas. Reading
   // back the committed raster dimensions would feed zoom and DPR into the next viewport size.

@@ -622,16 +622,18 @@ std::optional<filter_primitive::LightSource> FindLightSource(const Registry& reg
 
 void AppendPrimitive(const PrimitiveBuildContext& context,
                      const FEGaussianBlurComponent& component) {
+  const FEGaussianBlurComponent presented =
+      PresentedFEGaussianBlurComponent(context.registry, context.entity).value_or(component);
   context.effects.emplace_back(FilterEffect::Blur{
-      .stdDeviationX = Lengthd(component.stdDeviationX),
-      .stdDeviationY = Lengthd(component.stdDeviationY),
+      .stdDeviationX = Lengthd(presented.stdDeviationX),
+      .stdDeviationY = Lengthd(presented.stdDeviationY),
   });
 
   context.graph.nodes.push_back(makeFilterNode(
       filter_primitive::GaussianBlur{
-          .stdDeviationX = component.stdDeviationX,
-          .stdDeviationY = component.stdDeviationY,
-          .edgeMode = static_cast<filter_primitive::GaussianBlur::EdgeMode>(component.edgeMode),
+          .stdDeviationX = presented.stdDeviationX,
+          .stdDeviationY = presented.stdDeviationY,
+          .edgeMode = static_cast<filter_primitive::GaussianBlur::EdgeMode>(presented.edgeMode),
       },
       context.attributes, context.colorInterpolation));
 }
@@ -643,10 +645,12 @@ void AppendPrimitive(const PrimitiveBuildContext& context, const FEFloodComponen
 }
 
 void AppendPrimitive(const PrimitiveBuildContext& context, const FEOffsetComponent& component) {
+  const FEOffsetComponent presented =
+      PresentedFEOffsetComponent(context.registry, context.entity).value_or(component);
   context.graph.nodes.push_back(makeFilterNode(
       filter_primitive::Offset{
-          .dx = component.dx,
-          .dy = component.dy,
+          .dx = presented.dx,
+          .dy = presented.dy,
       },
       context.attributes, context.colorInterpolation));
 }
@@ -867,6 +871,43 @@ void AppendPrimitiveNode(const PrimitiveBuildContext& context) {
   }
 }
 
+struct ResolvedFilterAttributes {
+  Lengthd x = Lengthd(-10.0, Lengthd::Unit::Percent);
+  Lengthd y = Lengthd(-10.0, Lengthd::Unit::Percent);
+  Lengthd width = Lengthd(120.0, Lengthd::Unit::Percent);
+  Lengthd height = Lengthd(120.0, Lengthd::Unit::Percent);
+  FilterUnits filterUnits = FilterUnits::Default;
+  PrimitiveUnits primitiveUnits = PrimitiveUnits::Default;
+  ColorInterpolationFilters colorInterpolationFilters = ColorInterpolationFilters::Default;
+};
+
+ResolvedFilterAttributes ResolveFilterInheritanceAttributes(
+    const Registry& registry, const std::vector<EntityHandle>& inheritanceChain) {
+  ResolvedFilterAttributes resolved;
+  for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
+    const FilterComponent current = PresentedFilterComponent(registry, it->entity());
+    resolved.x = current.x.value_or(resolved.x);
+    resolved.y = current.y.value_or(resolved.y);
+    resolved.width = current.width.value_or(resolved.width);
+    resolved.height = current.height.value_or(resolved.height);
+    resolved.filterUnits = current.filterUnits.value_or(resolved.filterUnits);
+    resolved.primitiveUnits = current.primitiveUnits.value_or(resolved.primitiveUnits);
+    resolved.colorInterpolationFilters =
+        current.colorInterpolationFilters.value_or(resolved.colorInterpolationFilters);
+  }
+  return resolved;
+}
+
+EntityHandle ResolveFilterPrimitiveSource(const Registry& registry, EntityHandle handle,
+                                          const std::vector<EntityHandle>& inheritanceChain) {
+  for (EntityHandle candidate : inheritanceChain) {
+    if (hasFilterPrimitiveChildren(registry, candidate)) {
+      return candidate;
+    }
+  }
+  return handle;
+}
+
 }  // namespace
 
 void FilterSystem::createComputedFilter(EntityHandle handle, const FilterComponent& component,
@@ -882,37 +923,10 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
     return;
   }
 
-  EntityHandle primitiveSource;
-  for (EntityHandle candidate : inheritanceChain) {
-    if (hasFilterPrimitiveChildren(registry, candidate)) {
-      primitiveSource = candidate;
-      break;
-    }
-  }
-
-  if (!primitiveSource.valid()) {
-    primitiveSource = handle;
-  }
-
-  Lengthd computedX(-10.0, Lengthd::Unit::Percent);
-  Lengthd computedY(-10.0, Lengthd::Unit::Percent);
-  Lengthd computedWidth(120.0, Lengthd::Unit::Percent);
-  Lengthd computedHeight(120.0, Lengthd::Unit::Percent);
-  FilterUnits computedFilterUnits = FilterUnits::Default;
-  PrimitiveUnits computedPrimitiveUnits = PrimitiveUnits::Default;
-  ColorInterpolationFilters computedColorInterpolationFilters = ColorInterpolationFilters::Default;
-
-  for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
-    const FilterComponent& current = it->get<FilterComponent>();
-    computedX = current.x.value_or(computedX);
-    computedY = current.y.value_or(computedY);
-    computedWidth = current.width.value_or(computedWidth);
-    computedHeight = current.height.value_or(computedHeight);
-    computedFilterUnits = current.filterUnits.value_or(computedFilterUnits);
-    computedPrimitiveUnits = current.primitiveUnits.value_or(computedPrimitiveUnits);
-    computedColorInterpolationFilters =
-        current.colorInterpolationFilters.value_or(computedColorInterpolationFilters);
-  }
+  const EntityHandle primitiveSource =
+      ResolveFilterPrimitiveSource(registry, handle, inheritanceChain);
+  const ResolvedFilterAttributes resolved =
+      ResolveFilterInheritanceAttributes(registry, inheritanceChain);
 
   std::vector<FilterEffect> effectChain;
   FilterGraph filterGraph;
@@ -922,10 +936,10 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
       primitiveSource.get<donner::components::TreeComponent>();
   for (auto cur = tree.firstChild(); cur != entt::null;
        cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {
-    const auto* primitive = ActiveFilterComponent<FilterPrimitiveComponent>(registry, cur);
-    if (!primitive) {
+    if (!ActiveFilterComponent<FilterPrimitiveComponent>(registry, cur)) {
       continue;
     }
+    const FilterPrimitiveComponent primitive = *PresentedFilterPrimitiveComponent(registry, cur);
 
     // Resolve per-primitive color-interpolation-filters (overrides filter-level default).
     const auto primitiveCIF = resolveColorInterpolationFilters(registry, cur);
@@ -939,7 +953,7 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
     const std::size_t previousNodeCount = filterGraph.nodes.size();
     std::optional<std::string_view> limitExceeded;
     // Determine which filter primitive we have.
-    AppendPrimitiveNode({registry, cur, filterGraph, effectChain, *primitive, primitiveCIF,
+    AppendPrimitiveNode({registry, cur, filterGraph, effectChain, primitive, primitiveCIF,
                          computedBudget, warningSink, limitExceeded});
     if (limitExceeded) {
       RejectFilterOverLimit(handle, *limitExceeded, warningSink);
@@ -949,8 +963,8 @@ void FilterSystem::createComputedFilter(EntityHandle handle, const FilterCompone
   }
 
   StoreComputedFilter(handle, computedBudget, std::move(effectChain), std::move(filterGraph),
-                      computedX, computedY, computedWidth, computedHeight, computedFilterUnits,
-                      computedPrimitiveUnits, computedColorInterpolationFilters);
+                      resolved.x, resolved.y, resolved.width, resolved.height, resolved.filterUnits,
+                      resolved.primitiveUnits, resolved.colorInterpolationFilters);
 }
 
 void FilterSystem::instantiateAllComputedComponents(Registry& registry,
