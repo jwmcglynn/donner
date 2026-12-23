@@ -662,6 +662,10 @@ public:
   // Hit testing
   // ---------------------------------------------------------------------------
 
+  /// Distance outside a stroke that still hits it for a pointer, in document units.
+  /// @param pixelsPerDocUnit Viewport scale that converts the tolerance from screen pixels.
+  [[nodiscard]] static double StrokeHitToleranceDocument(double pixelsPerDocUnit);
+
   /// Find the topmost geometry element at the given document-space point,
   /// or `std::nullopt` if no element is hit. Coordinates are in the SVG
   /// canvas space (the same space as the root `<svg>` viewBox). A stroke is also hit from a few

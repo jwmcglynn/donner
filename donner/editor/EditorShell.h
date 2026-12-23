@@ -1364,6 +1364,9 @@ private:
   /// capture.
   void updateToolLivePreviewTarget();
   void openRenderPaneContextMenu(const Vector2d& documentPoint);
+  /// Pixels per document unit for pointer hit tests. Lower than the visual scale on touch layouts,
+  /// so that a finger gets a larger hit region.
+  [[nodiscard]] double pointerHitTestScale() const;
   void renderRenderPaneContextMenu();
   [[nodiscard]] bool beginRenderPaneContextMenu();
   [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceOffset(std::size_t sourceOffset) const;

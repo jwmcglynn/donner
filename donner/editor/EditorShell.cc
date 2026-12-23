@@ -6680,11 +6680,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
     return interactionController_.viewport().screenToDocument(
         Vector2d(screenPoint.x, screenPoint.y));
   };
-  // INVARIANT: Increase only the touch hit region. Changing the visual scale would enlarge
-  // the same handles on touch displays.
-  const double pointerHitTestPixelsPerDocUnit =
-      interactionController_.viewport().pixelsPerDocUnit() /
-      (adaptiveUiLayout_.compactTouch() ? 2.0 : 1.0);
+  const double pointerHitTestPixelsPerDocUnit = pointerHitTestScale();
 
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Right, /*repeat=*/false)) {
     handleRenderPaneRightClick(previewAllowsEditing(canvasHovered),
@@ -8253,7 +8249,7 @@ void EditorShell::refreshXrayCandidates(const Vector2d& point, bool sameScene) {
     xray_ = {};
     return;
   }
-  const auto hits = app_.xrayHits(point, interactionController_.viewport().pixelsPerDocUnit());
+  const auto hits = app_.xrayHits(point, pointerHitTestScale());
   if (!sameScene ||
       !std::ranges::equal(hits, xray_.candidates, {}, std::identity{}, &XrayCandidate::element)) {
     xray_.candidates.clear();
@@ -11258,13 +11254,20 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   return true;
 }
 
+double EditorShell::pointerHitTestScale() const {
+  // INVARIANT: Increase only the touch hit region. Changing the visual scale would enlarge
+  // the same handles on touch displays.
+  return interactionController_.viewport().pixelsPerDocUnit() /
+         (adaptiveUiLayout_.compactTouch() ? 2.0 : 1.0);
+}
+
 void EditorShell::openRenderPaneContextMenu(const Vector2d& documentPoint) {
   renderContextMenuDocumentPoint_ = documentPoint;
   renderContextMenuHitElement_.reset();
 
   if (app_.hasDocument() && !renderCoordinator_.renderWorker().isBusy()) {
     if (std::optional<svg::SVGGraphicsElement> hit =
-            app_.hitTest(documentPoint, interactionController_.viewport().pixelsPerDocUnit())) {
+            app_.hitTest(documentPoint, pointerHitTestScale())) {
       renderContextMenuHitElement_ = *hit;
     }
   }

@@ -3398,11 +3398,11 @@ namespace {
 /// Distance outside a stroke's painted edge that still selects it, in logical (screen) pixels.
 constexpr double kStrokeHitScreenTolerance = 2.0;
 
-double StrokeHitToleranceDocument(double pixelsPerDocUnit) {
+}  // namespace
+
+double EditorApp::StrokeHitToleranceDocument(double pixelsPerDocUnit) {
   return kStrokeHitScreenTolerance / std::max(pixelsPerDocUnit, 0.000001);
 }
-
-}  // namespace
 
 std::optional<svg::SVGGraphicsElement> EditorApp::hitTest(const Vector2d& documentPoint,
                                                           double pixelsPerDocUnit) {

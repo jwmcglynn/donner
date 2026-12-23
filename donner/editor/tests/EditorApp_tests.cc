@@ -411,6 +411,25 @@ TEST(EditorAppTest, HitTestKeepsThinLinesSelectableAtEveryZoom) {
   EXPECT_THAT(idAt(101.0, 1.0), testing::IsEmpty());
 }
 
+TEST(EditorAppTest, HitTestReachesTheToleranceAroundAGentleCurveAtEveryZoom) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <path id="curve" d="M 20 40 C 45 44.5 95 44.5 120 40" fill="none" stroke="black"
+            stroke-width="1"/>
+    </svg>)svg"));
+  // The stroke's lowest painted point is (70, 43.875).
+  constexpr double kPaintedEdge = 43.875;
+  for (const double pixelsPerDocUnit : {0.25, 1.0, 4.0}) {
+    SCOPED_TRACE(pixelsPerDocUnit);
+    const double tolerance = 2.0 / pixelsPerDocUnit;
+    EXPECT_THAT(app.hitTest(Vector2d(70, kPaintedEdge + tolerance * 0.95), pixelsPerDocUnit),
+                testing::Ne(std::nullopt));
+    EXPECT_THAT(app.hitTest(Vector2d(70, kPaintedEdge + tolerance * 1.05), pixelsPerDocUnit),
+                testing::Eq(std::nullopt));
+  }
+}
+
 TEST(EditorAppTest, EditingHitTestOverUseContentSelectsTheUseElement) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
