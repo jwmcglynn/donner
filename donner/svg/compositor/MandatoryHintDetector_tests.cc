@@ -238,11 +238,14 @@ TEST(MandatoryHintDetectorTest, FilterOnlyScopeSkipsFilterUnderInlineIsolationAn
       << "A filter under an inline isolation ancestor must not be extracted in FilterOnly scope";
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filtered));
 
-  // The same topology under the default All scope promotes (the ancestor is
-  // itself promoted, so the group's isolation is not broken by extraction).
+  // Under the default All scope, only the isolation ancestor promotes; promoting
+  // the child too would composite the filtered subtree a second time outside the
+  // ancestor group.
   MandatoryHintDetector allScopeDetector;
   allScopeDetector.reconcile(registry);
-  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(filtered));
+  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(group));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filtered));
+  EXPECT_EQ(allScopeDetector.stats().hintsPublished, 1u);
 }
 
 TEST(MandatoryHintDetectorTest, ReconcileIsIdempotent) {
@@ -403,6 +406,45 @@ TEST(MandatoryHintDetectorTest, ContentDrawnForAnElementIsNotPromoted) {
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(maskContentFirst));
   EXPECT_FALSE(registry.all_of<CompositorHintComponent>(maskContentLast));
   EXPECT_EQ(detector.stats().hintsPublished, 1u);
+}
+
+TEST(MandatoryHintDetectorTest, AllScopeSkipsQualifyingDescendantsUnderIsolatedAncestor) {
+  // An ancestor with `isolatedLayer` (e.g. `<svg style="opacity: 0.5">` or `<g opacity="0.5">`)
+  // rasterizes its entire subtree in one `drawEntityRange` pass. Promoting qualifying descendants
+  // (`clip-path` -> `isolatedLayer`, `mask`, or `filter`) into their own layers would composite
+  // them a second time on top of the ancestor layer without the ancestor's opacity or blend mode.
+  Registry registry;
+  MandatoryHintDetector detector(MandatoryHintScope::All);
+
+  const Entity isolatedRoot = makeTreeEntity(registry, entt::null);
+  registry.emplace<RenderingInstanceComponent>(isolatedRoot).isolatedLayer = true;
+
+  const Entity clippedChild = makeTreeEntity(registry, isolatedRoot);
+  auto& clippedInstance = registry.emplace<RenderingInstanceComponent>(clippedChild);
+  clippedInstance.isolatedLayer = true;
+  clippedInstance.clipPath = components::ResolvedClipPath{};
+
+  const Entity maskedChild = makeTreeEntity(registry, isolatedRoot);
+  auto& maskedInstance = registry.emplace<RenderingInstanceComponent>(maskedChild);
+  maskedInstance.isolatedLayer = true;
+  maskedInstance.mask = components::ResolvedMask{ResolvedReference{EntityHandle()}, std::nullopt,
+                                                 MaskContentUnits::Default};
+
+  const Entity filteredChild = makeTreeEntity(registry, isolatedRoot);
+  auto& filteredInstance = registry.emplace<RenderingInstanceComponent>(filteredChild);
+  filteredInstance.isolatedLayer = true;
+  filteredInstance.resolvedFilter.emplace(std::vector<FilterEffect>{});
+
+  detector.reconcile(registry);
+
+  EXPECT_TRUE(registry.all_of<CompositorHintComponent>(isolatedRoot));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(clippedChild));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(maskedChild));
+  EXPECT_FALSE(registry.all_of<CompositorHintComponent>(filteredChild));
+  EXPECT_THAT(detector.stats(),
+              testing::AllOf(
+                  testing::Field("hintsPublished", &MandatoryHintDetectorStats::hintsPublished, 1u),
+                  testing::Field("hintsActive", &MandatoryHintDetectorStats::hintsActive, 1u)));
 }
 
 }  // namespace donner::svg::compositor

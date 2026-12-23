@@ -1,5 +1,6 @@
 #include "donner/svg/compositor/ComplexityBucketer.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <vector>
@@ -564,6 +565,40 @@ TEST(ComplexityBucketerDocumentTest, ParsedDocumentBucketsTopLevelSubtreesInDraw
     EXPECT_EQ(countBucketHints(bg), 0u);
     EXPECT_EQ(countBucketHints(tail), 0u);
   }
+}
+
+TEST_F(ComplexityBucketerTest, RootWithCompositingContextProducesNoChildBuckets) {
+  // When the document root itself establishes an isolated/clipped/masked/filtered compositing
+  // group (e.g. `<svg style="opacity: 0.5">`), bucketing top-level children would either double-
+  // paint them over the promoted root layer or split the root's inline compositing group.
+  const Entity root = makeInstance();
+  const Entity filteredChild = makeInstance();
+  const Entity maskedChild = makeInstance();
+  setSubtreeEnd(root, maskedChild);
+
+  registry_.get<RenderingInstanceComponent>(filteredChild).resolvedFilter =
+      components::ResolvedFilterEffect{std::vector<FilterEffect>{}};
+  registry_.get<RenderingInstanceComponent>(maskedChild).mask = components::ResolvedMask{
+      ResolvedReference{EntityHandle()}, std::nullopt, MaskContentUnits::Default};
+
+  ComplexityBucketer bucketer;
+  reconcileInDrawOrder(bucketer);
+  ASSERT_EQ(bucketer.stats().bucketsActive, 2u);
+
+  // Turning the root into an isolated layer (e.g. root opacity < 1) must drop all child buckets.
+  registry_.get<RenderingInstanceComponent>(root).isolatedLayer = true;
+  reconcileInDrawOrder(bucketer);
+
+  EXPECT_THAT(
+      bucketer.stats(),
+      testing::AllOf(
+          testing::Field("candidatesConsidered", &ComplexityBucketerStats::candidatesConsidered,
+                         0u),
+          testing::Field("bucketsPublished", &ComplexityBucketerStats::bucketsPublished, 0u),
+          testing::Field("bucketsDropped", &ComplexityBucketerStats::bucketsDropped, 2u),
+          testing::Field("bucketsActive", &ComplexityBucketerStats::bucketsActive, 0u)));
+  EXPECT_EQ(countHints(filteredChild, HintSource::ComplexityBucket), 0u);
+  EXPECT_EQ(countHints(maskedChild, HintSource::ComplexityBucket), 0u);
 }
 
 }  // namespace donner::svg::compositor
