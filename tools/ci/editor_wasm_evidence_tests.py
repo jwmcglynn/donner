@@ -102,28 +102,31 @@ class HostedEvidenceTest(unittest.TestCase):
             stage([json.dumps(event)], self.root, self.destination, complete=False)
 
     def test_budget_report_captures_renderer_editor_and_asyncify_lines(self):
-        label = "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"
-        self.assertIn(label, BUDGETS)
-        event = self.event(label)
-        log = self.root / "config/testlogs/donner/editor/wasm/hosted_wasm_geode_package_size_tests_report/test.log"
-        log.write_text(
-            "unrelated log line\n"
-            "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100\n"
-            "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100\n"
-            "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100\n"
-            "editor-other-payload-budget metric=wasm_raw actual=700 limit=800 delta=-100\n"
-        )
-        captured = io.StringIO()
-        with contextlib.redirect_stdout(captured):
-            stage([json.dumps(event)], self.root, self.destination, complete=False)
-        self.assertEqual(
-            captured.getvalue().splitlines(),
-            [
-                "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100",
-                "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100",
-                "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100",
-            ],
-        )
+        for suffix in ("", "_report"):
+            with self.subTest(suffix=suffix):
+                name = "hosted_wasm_geode_package_size_tests" + suffix
+                label = "//donner/editor/wasm:" + name
+                self.assertIn(label, BUDGETS)
+                event = self.event(label)
+                log = self.root / "config/testlogs/donner/editor/wasm" / name / "test.log"
+                log.write_text(
+                    "unrelated log line\n"
+                    "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100\n"
+                    "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100\n"
+                    "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100\n"
+                    "editor-other-payload-budget metric=wasm_raw actual=700 limit=800 delta=-100\n"
+                )
+                captured = io.StringIO()
+                with contextlib.redirect_stdout(captured):
+                    stage([json.dumps(event)], self.root, self.destination, complete=False)
+                self.assertEqual(
+                    captured.getvalue().splitlines(),
+                    [
+                        "renderer-payload-budget metric=wasm_raw actual=100 limit=200 delta=-100",
+                        "editor-payload-budget metric=wasm_raw actual=300 limit=400 delta=-100",
+                        "editor-asyncify-payload-budget metric=wasm_raw actual=500 limit=600 delta=-100",
+                    ],
+                )
 
     def _layout_event(self, label, rel_log, rel_archive=None, *, status="PASSED",
                       run=1, shard=1, attempt=1, cases=3):

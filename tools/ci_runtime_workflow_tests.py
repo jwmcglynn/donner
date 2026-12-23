@@ -23,6 +23,7 @@ from tools.ci import lane_view
 from tools.ci import lanes
 
 
+# TODO(#3326): CI reports the byte ceilings in these tables instead of enforcing them.
 # The editor Wasm payload ceilings CI enforces. Changing one means editing the size test's
 # arguments and this table together, so a widened ceiling is always a reviewed change.
 ENFORCED_PAYLOAD_CEILINGS = {

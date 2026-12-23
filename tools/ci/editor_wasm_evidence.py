@@ -19,8 +19,11 @@ from verify_unified_tests import (
 PACKAGE = "//donner/editor/wasm/tests:"
 HOSTED = {PACKAGE + "hosted_" + name for name in HOSTED_EDITOR_BROWSER_NAMES}
 RESIDENCY = {PACKAGE + "hosted_chromium_editor_startup_test", PACKAGE + "hosted_firefox_editor_compatibility_test"}
-BUDGETS = {"//donner/svg/renderer/wasm:hosted_wasm_size_tests_report",
-           "//donner/editor/wasm:hosted_wasm_geode_package_size_tests_report"}
+# Both variants of each size test. Main pushes run the `_report` ones and other events the plain ones.
+BUDGETS = {target + suffix
+           for target in ("//donner/svg/renderer/wasm:hosted_wasm_size_tests",
+                          "//donner/editor/wasm:hosted_wasm_geode_package_size_tests")
+           for suffix in ("", "_report")}
 SUMMARY_LINE_RE = re.compile(r"^(renderer|editor(?:-asyncify)?)-payload-budget ")
 _SHARD_RUN_COUNTS_RE = re.compile(
     r"(?:shard_(?P<shard>[1-9]\d*)_of_(?P<shards>[1-9]\d*)"
