@@ -1185,6 +1185,28 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "renderer_animation_filter_base_tests",
+    srcs = ["RendererAnimationFilterBase_tests.cc"],
+    opens_gpu_device = True,
+    # Each case renders several frames and authored references.
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "geode",
+    ],
+    deps = [
+        ":image_comparison_test_fixture",
+        ":renderer_test_utils",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/tests:parser_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "renderer_animation_presentation_tests",
     srcs = [
         "RendererAnimationCoordinateContext_tests.cc",
