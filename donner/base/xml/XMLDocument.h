@@ -314,7 +314,9 @@ public:
    * Remove a source-backed XML node through this document.
    *
    * This applies the source removal through \ref XMLSourceStore, detaches \p node from the live XML
-   * tree, and emits an \ref XMLMutation::Kind::NodeRemoved mutation.
+   * tree, and emits an \ref XMLMutation::Kind::NodeRemoved mutation. Text, comments and processing
+   * instructions that are in the element's source but not in its tree are added to the detached
+   * tree, so that inserting the element again writes them.
    *
    * @param node Node to remove.
    */
@@ -327,7 +329,8 @@ public:
    * ancestor are filtered out. All surviving nodes are removed from \ref XMLSourceStore in one
    * \ref XMLSourceStore::removeRanges call, their source locations are cleared recursively, each
    * surviving node is detached from the live XML tree, and an \ref XMLMutation::Kind::NodeRemoved
-   * mutation is emitted per surviving node.
+   * mutation is emitted per surviving node. The detached trees get their missing text back as in
+   * \ref removeNode.
    *
    * @param nodes Nodes to remove.
    */

@@ -22,6 +22,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/DonnerController.h"
@@ -4332,6 +4333,463 @@ TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
   const SVGElement child = document.querySelector("#g")->firstChild().value();
   EXPECT_THAT(child, IsElement(rect));
   EXPECT_EQ(child.type(), ElementType::Unknown);
+}
+
+/// A change to `#e`, a child of `#from`, and the content of the root element that must follow.
+struct KeptTextCase {
+  std::string_view name;                     ///< Test name suffix.
+  std::string_view content;                  ///< Content of `#e`, including its own tag.
+  std::string_view expected;                 ///< `#e` in the source afterwards.
+  std::function<void(SVGDocument&)> change;  ///< Change that ends with `#e` in `#to`.
+
+  friend void PrintTo(const KeptTextCase& testCase, std::ostream* os) { *os << testCase.name; }
+};
+
+SVGElement ElementById(SVGDocument& document, std::string_view id) {
+  return document.querySelector("#" + std::string(id)).value();
+}
+
+/// Remove `#e` and insert it into `#to`.
+void RemoveAndInsert(SVGDocument& document) {
+  SVGElement element = ElementById(document, "e");
+  element.remove();
+  ElementById(document, "to").appendChild(element);
+}
+
+class SVGDocumentKeptTextTest : public testing::TestWithParam<KeptTextCase> {};
+
+TEST_P(SVGDocumentKeptTextTest, SourceHasAllText) {
+  const auto source = [](std::string_view from, std::string_view to) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"from\">" + std::string(from) +
+           "</g><g id=\"to\">" + std::string(to) + "</g></svg>";
+  };
+  SVGDocument document = ParseSVG(source(GetParam().content, ""));
+
+  GetParam().change(document);
+
+  EXPECT_THAT(document.source(), Eq(source("", GetParam().expected)));
+}
+
+constexpr std::string_view kMixedText =
+    R"(<text id="e">One<tspan id="s">two</tspan>three<tspan>four</tspan>five</text>)";
+
+INSTANTIATE_TEST_SUITE_P(
+    Insertions, SVGDocumentKeptTextTest,
+    testing::Values(
+        KeptTextCase{"mixed_text", kMixedText, kMixedText, RemoveAndInsert},
+        KeptTextCase{"two_moves", kMixedText, kMixedText,
+                     [](SVGDocument& document) {
+                       RemoveAndInsert(document);
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"cdata_and_entities", R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)",
+                     R"(<text id="e">a &lt; b<![CDATA[c < d]]></text>)", RemoveAndInsert},
+        KeptTextCase{
+            "text_path", R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)",
+            R"(<text id="e">a<textPath href="#p">b<tspan/>c</textPath>d</text>)", RemoveAndInsert},
+        KeptTextCase{"metadata", R"(<metadata id="e">a<x>b</x>c</metadata>)",
+                     R"(<metadata id="e">a<x>b</x>c</metadata>)", RemoveAndInsert},
+        KeptTextCase{"title_in_group", R"(<g id="e">x<title>a</title><desc>b</desc></g>)",
+                     R"(<g id="e">x<title>a</title><desc>b</desc></g>)", RemoveAndInsert},
+        KeptTextCase{"style_cdata", R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)",
+                     R"(<style id="e">a{}<![CDATA[g > a{}]]></style>)", RemoveAndInsert},
+        KeptTextCase{"style_comment", R"(<style id="e">a{}<!--x-->g{}</style>)",
+                     R"(<style id="e">a{}<!--x-->g{}</style>)", RemoveAndInsert},
+        KeptTextCase{"style_of_other_type", R"(<style id="e" type="text/plain">a{}</style>)",
+                     R"(<style id="e" type="text/plain">a{}</style>)", RemoveAndInsert},
+        KeptTextCase{"style_type_changed_after_text", "", R"(<style type="text/plain">a{}</style>)",
+                     [](SVGDocument& document) {
+                       SVGStyleElement style = SVGStyleElement::Create(document);
+                       style.setContents("a{}");
+                       style.setAttribute("type", "text/plain");
+                       ElementById(document, "to").appendChild(style);
+                     }},
+        KeptTextCase{"comments", R"(<text id="e">a<!--x-->b<tspan/><?p q?>c</text>)",
+                     R"(<text id="e">a<!--x-->b<tspan/><?p q?>c</text>)", RemoveAndInsert},
+        KeptTextCase{"edited_unknown_element", R"(<g id="e"><x>old</x></g>)",
+                     R"(<g id="e"><x>new</x></g>)",
+                     [](SVGDocument& document) {
+                       (void)ReplaceInSource(document, "old", "new");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"text_edited_to_comment", R"(<g id="e">old<rect/></g>)",
+                     R"(<g id="e"><!--old--><rect/></g>)",
+                     [](SVGDocument& document) {
+                       (void)ReplaceInSource(document, "old", "<!--old-->");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"remove_elements", kMixedText, kMixedText,
+                     [](SVGDocument& document) {
+                       const SVGElement element = ElementById(document, "e");
+                       document.removeElements(std::array{element});
+                       ElementById(document, "to").appendChild(element);
+                     }},
+        KeptTextCase{"changed_while_removed", kMixedText,
+                     R"(<text id="e">One<tspan id="s">new &amp; more</tspan>three)"
+                     R"(<tspan>four</tspan>five!</text>)",
+                     [](SVGDocument& document) {
+                       SVGElement element = ElementById(document, "e");
+                       SVGElement span = ElementById(document, "s");
+                       element.remove();
+                       span.cast<SVGTSpanElement>().setTextContent("new & more");
+                       element.cast<SVGTextElement>().appendText("!");
+                       ElementById(document, "to").appendChild(element);
+                     }},
+        KeptTextCase{"changed_before_removal", kMixedText,
+                     R"(<text id="e">new<tspan id="s"/><tspan/></text>)",
+                     [](SVGDocument& document) {
+                       SVGElement element = ElementById(document, "e");
+                       for (SVGElement span : element.querySelectorAll("tspan")) {
+                         span.cast<SVGTSpanElement>().setTextContent("");
+                       }
+                       element.cast<SVGTextElement>().setTextContent("new");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"new_elements", "",
+                     R"(<text>One<tspan>two</tspan>three</text><title>name</title>)"
+                     R"(<style>a{}</style>)",
+                     [](SVGDocument& document) {
+                       SVGTextElement text = SVGTextElement::Create(document);
+                       SVGTSpanElement span = SVGTSpanElement::Create(document);
+                       text.appendText("One");
+                       span.setTextContent("two");
+                       text.appendChild(span);
+                       text.appendText("three");
+                       SVGTitleElement title = SVGTitleElement::Create(document);
+                       title.setTextContent("name");
+                       SVGStyleElement style = SVGStyleElement::Create(document);
+                       style.setContents("a{}");
+                       SVGElement to = ElementById(document, "to");
+                       to.appendChild(text);
+                       to.appendChild(title);
+                       to.appendChild(style);
+                     }},
+        KeptTextCase{"from_created_parent", "", "<text>a</text>",
+                     [](SVGDocument& document) {
+                       SVGGElement group = SVGGElement::Create(document);
+                       SVGTextElement text = SVGTextElement::Create(document);
+                       text.setTextContent("a");
+                       group.appendChild(text);
+                       ElementById(document, "to").appendChild(text);
+                     }},
+        KeptTextCase{"changed_in_created_parent", R"(<text id="e">a</text>)",
+                     R"(<text id="e">a!</text>)",
+                     [](SVGDocument& document) {
+                       SVGGElement group = SVGGElement::Create(document);
+                       SVGElement element = ElementById(document, "e");
+                       element.remove();
+                       group.appendChild(element);
+                       element.cast<SVGTextElement>().appendText("!");
+                       ElementById(document, "to").appendChild(element);
+                     }},
+        KeptTextCase{"deleted_in_source", kMixedText, kMixedText,
+                     [](SVGDocument& document) {
+                       SVGElement element = ElementById(document, "e");
+                       (void)ReplaceInSource(document, kMixedText, "");
+                       ElementById(document, "to").appendChild(element);
+                     }},
+        KeptTextCase{"replaced_after_invalid_sibling",
+                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
+                     R"(<g id="e"><rect fill="%"/><text id="s">new</text></g>)",
+                     [](SVGDocument& document) {
+                       ElementById(document, "s").cast<SVGTextElement>().setTextContent("dom");
+                       (void)ReplaceInSource(document, R"(<rect/><text id="s">old</text>)",
+                                             R"(<rect fill="%"/><text id="s">new</text>)");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"text_deleted_in_source", R"(<text id="e">old</text>)", R"(<text id="e"/>)",
+                     [](SVGDocument& document) {
+                       (void)ReplaceInSource(document, "old", "");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"changed_text_deleted_in_source", R"(<text id="e">old</text>)",
+                     R"(<text id="e"/>)",
+                     [](SVGDocument& document) {
+                       ElementById(document, "e").cast<SVGTextElement>().setTextContent("dom");
+                       (void)ReplaceInSource(document, "old", "");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"changed_text_deleted_with_span_edit", R"(<text id="e">old</text>)",
+                     R"(<text id="e"/>)",
+                     [](SVGDocument& document) {
+                       SVGElement element = ElementById(document, "e");
+                       element.cast<SVGTextElement>().setTextContent("dom");
+                       (void)document.replaceElementTextSpans(
+                           element, std::array{xml::XMLTextSpanEdit{
+                                        .startOffset = 0, .endOffset = 3, .replacement = ""}});
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"text_deleted_next_to_changed_child",
+                     R"(<text id="e">old<tspan id="s">b</tspan></text>)",
+                     R"(<text id="e"><tspan id="s">dom</tspan></text>)",
+                     [](SVGDocument& document) {
+                       RemoveAndInsert(document);
+                       ElementById(document, "s").cast<SVGTSpanElement>().setTextContent("dom");
+                       (void)ReplaceInSource(document, "old", "");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"text_deleted_after_invalid_sibling",
+                     R"(<g id="e"><rect/><text id="s">old</text></g>)",
+                     R"(<g id="e"><rect fill="%"/><text id="s"/></g>)",
+                     [](SVGDocument& document) {
+                       (void)ReplaceInSource(document, R"(<rect/><text id="s">old</text>)",
+                                             R"(<rect fill="%"/><text id="s"></text>)");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"title_replaced_in_other_namespace",
+                     R"(<g id="e" xmlns="urn:x"><title id="s">old</title></g>)",
+                     R"(<g id="e" xmlns="urn:x"><title id="s"/></g>)",
+                     [](SVGDocument& document) {
+                       (void)ReplaceInSource(document, R"(<title id="s">old</title>)",
+                                             R"(<title id="s"></title>)");
+                       RemoveAndInsert(document);
+                     }},
+        KeptTextCase{"text_xml_cannot_represent", "", "<text/>",
+                     [](SVGDocument& document) {
+                       SVGTextElement text = SVGTextElement::Create(document);
+                       text.setTextContent("\x01");
+                       ElementById(document, "to").appendChild(text);
+                     }}),
+    [](const testing::TestParamInfo<KeptTextCase>& info) { return std::string(info.param.name); });
+
+/// When a new element gets its content, and where it is inserted.
+enum class CreatedContentOrder { SetThenInsert, InsertThenSet, SetThenInsertInNewGroup };
+
+/// An element type and the setter that gives a new element its content.
+struct CreatedContentCase {
+  std::string_view name;     ///< Test name prefix.
+  std::string_view content;  ///< Content to set.
+  std::string_view source;   ///< Source of the element with that content.
+  /// Creates the element, sets its content and inserts it. Returns its `textContent`.
+  std::function<RcString(SVGDocument&, std::string_view, CreatedContentOrder)> insert;
+
+  friend void PrintTo(const CreatedContentCase& testCase, std::ostream* os) {
+    *os << testCase.name;
+  }
+};
+
+/// Returns a \ref CreatedContentCase::insert function for \p T, which uses \p setter.
+template <typename T>
+auto InsertCreated(void (T::*setter)(std::string_view)) {
+  return [setter](SVGDocument& document, std::string_view content, CreatedContentOrder order) {
+    T element = T::Create(document);
+    if (order != CreatedContentOrder::InsertThenSet) {
+      (element.*setter)(content);
+    }
+    if (order == CreatedContentOrder::SetThenInsertInNewGroup) {
+      SVGGElement group = SVGGElement::Create(document);
+      group.appendChild(element);
+      document.svgElement().appendChild(group);
+    } else {
+      document.svgElement().appendChild(element);
+    }
+    if (order == CreatedContentOrder::InsertThenSet) {
+      (element.*setter)(content);
+    }
+    return element.textContent();
+  };
+}
+
+class SVGDocumentCreatedContentTest
+    : public testing::TestWithParam<std::tuple<CreatedContentCase, CreatedContentOrder>> {};
+
+TEST_P(SVGDocumentCreatedContentTest, ContentIsKept) {
+  const auto& [testCase, order] = GetParam();
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)");
+
+  EXPECT_THAT(testCase.insert(document, testCase.content, order), Eq(testCase.content));
+
+  // Content that is set after the insertion is not written to the source.
+  if (order != CreatedContentOrder::InsertThenSet) {
+    EXPECT_THAT(document.source(), testing::HasSubstr(testCase.source));
+  }
+  const bool isStyle = testCase.source.starts_with("<style>");
+  EXPECT_THAT(ElementById(document, "r").getComputedStyle().fill.get(),
+              Optional(PaintServer(
+                  PaintServer::Solid(css::Color(css::RGBA(0, isStyle ? 0xFF : 0, 0, 0xFF))))));
+}
+
+std::string CreatedContentTestName(
+    const testing::TestParamInfo<SVGDocumentCreatedContentTest::ParamType>& info) {
+  constexpr std::array<std::string_view, 3> kOrders{"_set_then_insert", "_insert_then_set",
+                                                    "_set_then_insert_in_new_group"};
+  return std::string(std::get<0>(info.param).name)
+      .append(kOrders[static_cast<std::size_t>(std::get<1>(info.param))]);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    NewElements, SVGDocumentCreatedContentTest,
+    testing::Combine(
+        testing::Values(CreatedContentCase{"style_contents", "rect { fill: lime }",
+                                           "<style>rect { fill: lime }</style>",
+                                           InsertCreated(&SVGStyleElement::setContents)},
+                        CreatedContentCase{"style_text_content", "rect { fill: lime }",
+                                           "<style>rect { fill: lime }</style>",
+                                           InsertCreated(&SVGStyleElement::setTextContent)},
+                        CreatedContentCase{
+                            "text", "hello", "<text>hello</text>",
+                            InsertCreated<SVGTextElement>(&SVGTextElement::setTextContent)},
+                        CreatedContentCase{"title", "hello", "<title>hello</title>",
+                                           InsertCreated(&SVGTitleElement::setTextContent)},
+                        CreatedContentCase{"desc", "hello", "<desc>hello</desc>",
+                                           InsertCreated(&SVGDescElement::setTextContent)},
+                        CreatedContentCase{"metadata", "hello", "<metadata>hello</metadata>",
+                                           InsertCreated(&SVGMetadataElement::setTextContent)}),
+        testing::Values(CreatedContentOrder::SetThenInsert, CreatedContentOrder::InsertThenSet,
+                        CreatedContentOrder::SetThenInsertInNewGroup)),
+    CreatedContentTestName);
+
+TEST(SVGDocument, NamespaceEditKeepsAllStyleRules) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><style>rect{opacity:.2}<!--x-->)"
+      R"(<![CDATA[rect{stroke-width:3}]]></style><rect/></g></svg>)");
+
+  ASSERT_THAT(
+      ReplaceInSource(document, "<g id", R"(<g xmlns:x="http://example.test/x" id)").diagnostic,
+      Eq(std::nullopt));
+
+  const SVGElement rect = document.querySelector("rect").value();
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
+}
+
+TEST(SVGDocument, RemovedAndInsertedStyleKeepsAllRules) {
+  auto document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><style>rect{opacity:.2}<!--x-->)"
+               R"(<![CDATA[rect{stroke-width:3}]]></style><rect/></svg>)");
+  SVGElement style = document.querySelector("style").value();
+
+  style.remove();
+  document.svgElement().appendChild(style);
+
+  const SVGElement rect = document.querySelector("rect").value();
+  EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.2));
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Lengthd(3)));
+}
+
+TEST(SVGDocument, NamespaceEditKeepsStyleEditedOutsideTheSvgNamespace) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><style>rect{opacity:.2}</style></g>"
+      "<rect/></svg>");
+  ASSERT_THAT(ReplaceInSource(document, "<g id", "<g xmlns='urn:x' id").diagnostic,
+              Eq(std::nullopt));
+  ASSERT_THAT(ReplaceInSource(document, ".2", ".7").diagnostic, Eq(std::nullopt));
+  ASSERT_THAT(ReplaceInSource(document, "<g xmlns='urn:x' id", "<g id").diagnostic,
+              Eq(std::nullopt));
+
+  EXPECT_THAT(document.querySelector("rect")->getComputedStyle().opacity.get(), Optional(.7));
+}
+
+// Handles to children stay connected to the document, so the subtree must not be rebuilt.
+TEST(SVGDocument, RemovedAndInsertedElementKeepsItsChildren) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'>\n  <!--c-->\n  <rect/>a<!--d-->b</g>"
+      "<g id='to'/></svg>");
+  SVGElement rect = document.querySelector("rect").value();
+
+  RemoveAndInsert(document);
+
+  EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
+  rect.setAttribute("width", "4");
+  EXPECT_THAT(document.source(),
+              testing::HasSubstr("<g id='to'><g id=\"e\">\n  <!--c-->\n  <rect width=\"4\"/>"
+                                 "a<!--d-->b</g></g>"));
+  // The text is in the tree again, so the record of what the parser took out must be gone.
+  EXPECT_THAT(xml::XMLNode::TryCast(ElementById(document, "e").entityHandle())
+                  .value()
+                  .projectedTextChildren(),
+              testing::IsEmpty());
+}
+
+TEST(SVGDocument, RemovedElementKeepsTextThatExceedsTheProjectionLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 2;
+  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/>)"
+                           R"(<text id="e">a<tspan/>b<tspan/>c</text></svg>)",
+                           options);
+
+  RemoveAndInsert(document);
+
+  EXPECT_THAT(document.source(), testing::HasSubstr("a<tspan/>b<tspan/>c</text>"));
+}
+
+// Text nodes count toward the tree-node limit. Whitespace, and then all text, is left out so that
+// the insertion still succeeds.
+TEST(SVGDocument, RemovedElementCanBeInsertedAtTheTreeNodeLimit) {
+  const auto insertedWithLimit = [](std::uint64_t limit) {
+    auto document = ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'>\n<rect/>x<rect/>\n</g>"
+        "<g id='to'></g></svg>");
+    document.registry()
+        .ctx()
+        .get<xml::components::XMLDocumentContext>()
+        .maximumSourceEditTreeNodes = limit;
+    RemoveAndInsert(document);
+    return std::string(document.source());
+  };
+
+  EXPECT_THAT(insertedWithLimit(9), testing::HasSubstr(">\n<rect/>x<rect/>\n</g></g>"));
+  EXPECT_THAT(insertedWithLimit(7), testing::HasSubstr("><rect/>x<rect/></g></g>"));
+  EXPECT_THAT(insertedWithLimit(6), testing::HasSubstr("><rect/><rect/></g></g>"));
+}
+
+TEST(SVGDocument, RemoveSeveralElementsKeepsTheirText) {
+  auto document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a<tspan>b</tspan></text>)"
+               R"(<g id="to"></g><title>c</title></svg>)");
+  const std::array elements{document.querySelector("title").value(),
+                            document.querySelector("text").value()};
+  document.removeElements(elements);
+  for (const SVGElement& element : elements) {
+    ElementById(document, "to").appendChild(element);
+  }
+
+  EXPECT_THAT(document.source(),
+              Eq(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"><title>c</title>)"
+                 R"(<text>a<tspan>b</tspan></text></g></svg>)"));
+}
+
+TEST(SVGDocument, RevertedInsertionKeepsTextOfTheElement) {
+  auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"></g></svg>)");
+  const std::string original(document.source());
+  SVGTextElement text = SVGTextElement::Create(document);
+  text.setTextContent("a");
+  const xml::ApplySourceEditResult inserted =
+      document.insertElement(ElementById(document, "to"), text);
+  ASSERT_THAT(inserted.sourceDeltas, testing::SizeIs(1));
+
+  const std::array<SVGElement, 1> elements{text};
+  ASSERT_TRUE(document.revertElementInsertions(elements, inserted.sourceDeltas).applied);
+  EXPECT_THAT(document.source(), Eq(original));
+
+  ElementById(document, "to").appendChild(text);
+  EXPECT_THAT(document.source(), testing::HasSubstr("<text>a</text>"));
+}
+
+TEST(SVGDocument, RemovedElementKeepsTextWithEntities) {
+  auto document =
+      ParseSVG(R"(<!DOCTYPE svg [<!ENTITY n "World">]><svg xmlns="http://www.w3.org/2000/svg">)"
+               R"(<text id="e">Hello &n;</text><g id="to"/></svg>)");
+
+  RemoveAndInsert(document);
+
+  EXPECT_THAT(ElementById(document, "e").cast<SVGTextElement>().textContent(), Eq("Hello World"));
+  EXPECT_THAT(document.source(), testing::HasSubstr(">Hello World</text>"));
+}
+
+TEST(SVGDocument, ChangedTextDoesNotBlockInsertionAtTheTreeNodeLimit) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"/><text id="e">a</text></svg>)");
+  document.registry().ctx().get<xml::components::XMLDocumentContext>().maximumSourceEditTreeNodes =
+      3;
+  SVGElement element = ElementById(document, "e");
+  element.remove();
+  element.cast<SVGTextElement>().setTextContent("b");
+
+  ElementById(document, "to").appendChild(element);
+
+  EXPECT_THAT(document.source(), testing::HasSubstr(R"(<text id="e"/></g>)"));
 }
 
 }  // namespace donner::svg

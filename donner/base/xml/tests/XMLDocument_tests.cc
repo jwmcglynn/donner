@@ -4848,6 +4848,18 @@ TEST_F(XMLDocumentTests, RemoveNodeClearsDescendantSourceLocations) {
   EXPECT_FALSE(rect.getAttributeSourceLocation("fill").has_value());
 }
 
+TEST_F(XMLDocumentTests, RemoveNodeKeepsTextNodesInTheRemovedElement) {
+  XMLDocument doc = ParseDocument("<svg><g>a<!--c--><b/>d</g></svg>");
+  XMLNode group = doc.root().firstChild()->firstChild().value();
+  const XMLNode first = group.firstChild().value();
+  const XMLNode last = group.lastChild().value();
+
+  ASSERT_TRUE(doc.removeNode(group).applied);
+
+  EXPECT_TRUE(group.firstChild() == first);
+  EXPECT_TRUE(group.lastChild() == last);
+}
+
 TEST_F(XMLDocumentTests, RemoveAttributeRemovesLeadingWhitespaceBeforeAttribute) {
   XMLDocument doc = ParseDocument("<svg><rect\n  fill=\"red\" stroke=\"blue\"/></svg>");
   XMLNode rect = doc.root().firstChild()->firstChild().value();

@@ -1352,6 +1352,34 @@ std::vector<XMLNode::ProjectedTextChild> XMLNode::projectedTextChildren() const 
   return result;
 }
 
+void XMLNode::replaceDirectText(std::span<const DirectTextPiece> pieces) {
+  std::vector<XMLNode> oldText;
+  std::vector<XMLNode> elements;
+  for (std::optional<XMLNode> child = firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == Type::Element) {
+      elements.push_back(*child);
+    } else if (child->type() == Type::Data || child->type() == Type::CData) {
+      oldText.push_back(*child);
+    }
+  }
+  for (XMLNode& text : oldText) {
+    text.remove();
+  }
+
+  Registry& registry = *handle_.registry();
+  if (registry.view<XMLNodeTypeComponent>().size() + pieces.size() >
+      registry.ctx().get<XMLDocumentContext>().maximumSourceEditTreeNodes) {
+    return;
+  }
+  for (const DirectTextPiece& piece : pieces) {
+    const XMLNode text(EntityHandle(registry, CreateEntity(registry, Type::Data)));
+    text.handle_.emplace<components::XMLValueComponent>().value = piece.value;
+    insertBefore(text, piece.elementsBefore < elements.size()
+                           ? std::make_optional(elements[piece.elementsBefore])
+                           : std::nullopt);
+  }
+}
+
 std::optional<FileOffset> XMLNode::sourceStartOffset() const {
   if (const auto* offset = handle_.try_get<SourceOffsetComponent>()) {
     return ResolveStartOffset(*offset, GetSourceStore(handle_));

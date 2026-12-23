@@ -104,13 +104,14 @@ bool HasRawTextChildren(EntityHandle parent) {
 }  // namespace
 
 void RejectSelectorContentProjection(EntityHandle parent) {
+  parent.remove<TextChangedInDomTag>();
   if (RetainedText(parent)) {
     parent.get_or_emplace<SelectorRejectedTextTag>();
   }
 }
 
 void AcceptSelectorTextValueProjection(EntityHandle parent) {
-  parent.remove<SelectorRejectedTextTag, ProjectedNonWhitespaceTextTag>();
+  parent.remove<SelectorRejectedTextTag, ProjectedNonWhitespaceTextTag, TextChangedInDomTag>();
 }
 
 void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparsed) {
@@ -126,6 +127,7 @@ void CompleteSelectorContentProjection(EntityHandle parent, bool contentsReparse
 void ResetSelectorTextContent(EntityHandle parent) {
   parent.remove<ProjectedNonWhitespaceTextTag, SelectorRawTextAuthorityTag,
                 SelectorRejectedTextTag>();
+  parent.emplace_or_replace<TextChangedInDomTag>();
   const auto node = xml::XMLNode::TryCast(parent);
   if (!node) {
     return;
@@ -140,6 +142,7 @@ void ResetSelectorTextContent(EntityHandle parent) {
 }
 
 void RecordAppendedSelectorText(EntityHandle parent, std::string_view text) {
+  parent.emplace_or_replace<TextChangedInDomTag>();
   if (parent.all_of<SelectorRawTextAuthorityTag>() && !IsIgnorableText(RcString(text), nullptr)) {
     parent.get_or_emplace<ProjectedNonWhitespaceTextTag>();
   }

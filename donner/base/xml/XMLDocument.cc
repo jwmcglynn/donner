@@ -10,8 +10,10 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLIncrementalParser.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLTokenType.h"
 #include "donner/base/xml/XMLTokenizer.h"
@@ -2167,29 +2169,31 @@ bool SyncSourceLocationsFromParsedByPosition(XMLNode& target, const XMLNode& par
   return true;
 }
 
+/// Create a node in \p document with the type, name and value of \p parsedNode.
+XMLNode CreateNodeLike(XMLDocument& document, const XMLNode& parsedNode) {
+  switch (parsedNode.type()) {
+    case XMLNode::Type::Element: return XMLNode::CreateElementNode(document, parsedNode.tagName());
+    case XMLNode::Type::Data:
+      return XMLNode::CreateDataNode(document, parsedNode.value().value_or(RcString("")));
+    case XMLNode::Type::CData:
+      return XMLNode::CreateCDataNode(document, parsedNode.value().value_or(RcString("")));
+    case XMLNode::Type::Comment:
+      return XMLNode::CreateCommentNode(document, parsedNode.value().value_or(RcString("")));
+    case XMLNode::Type::DocType:
+      return XMLNode::CreateDocTypeNode(document, parsedNode.value().value_or(RcString("")));
+    case XMLNode::Type::ProcessingInstruction:
+      return XMLNode::CreateProcessingInstructionNode(document, parsedNode.tagName().name,
+                                                      parsedNode.value().value_or(RcString("")));
+    case XMLNode::Type::XMLDeclaration: return XMLNode::CreateXMLDeclarationNode(document);
+    case XMLNode::Type::Document: break;
+  }
+
+  UTILS_UNREACHABLE();
+}
+
 XMLNode CloneParsedNodeInto(XMLDocument& document, const XMLNode& parsedNode,
                             std::size_t sourceOffsetBase) {
-  XMLNode clone = [&]() {
-    switch (parsedNode.type()) {
-      case XMLNode::Type::Element:
-        return XMLNode::CreateElementNode(document, parsedNode.tagName());
-      case XMLNode::Type::Data:
-        return XMLNode::CreateDataNode(document, parsedNode.value().value_or(RcString("")));
-      case XMLNode::Type::CData:
-        return XMLNode::CreateCDataNode(document, parsedNode.value().value_or(RcString("")));
-      case XMLNode::Type::Comment:
-        return XMLNode::CreateCommentNode(document, parsedNode.value().value_or(RcString("")));
-      case XMLNode::Type::DocType:
-        return XMLNode::CreateDocTypeNode(document, parsedNode.value().value_or(RcString("")));
-      case XMLNode::Type::ProcessingInstruction:
-        return XMLNode::CreateProcessingInstructionNode(document, parsedNode.tagName().name,
-                                                        parsedNode.value().value_or(RcString("")));
-      case XMLNode::Type::XMLDeclaration: return XMLNode::CreateXMLDeclarationNode(document);
-      case XMLNode::Type::Document: break;
-    }
-
-    UTILS_UNREACHABLE();
-  }();
+  XMLNode clone = CreateNodeLike(document, parsedNode);
 
   SyncNodeFromParsed(document, clone, parsedNode, sourceOffsetBase);
   return clone;
@@ -2388,6 +2392,113 @@ ParseResult<StructuralReparse> ParseStructuralSubtree(XMLDocument& document, con
     return *diagnostic;
   }
   return StructuralReparse{std::move(parsed.result()), *parsedNode, syncByPosition};
+}
+
+std::vector<XMLNode> ChildNodes(const XMLNode& parent) {
+  std::vector<XMLNode> children;
+  for (std::optional<XMLNode> child = parent.firstChild(); child; child = child->nextSibling()) {
+    children.push_back(*child);
+  }
+  return children;
+}
+
+bool IsElement(const XMLNode& node) {
+  return node.type() == XMLNode::Type::Element;
+}
+
+bool IsWhitespaceText(const XMLNode& node) {
+  return node.type() == XMLNode::Type::Data &&
+         StringUtils::TrimWhitespace(std::string_view(node.value().value_or(RcString()))).empty();
+}
+
+/// The source of \p node, which is about to be removed, or an empty string if its contents cannot
+/// be read from that alone: entities from the document type declaration would not be resolved.
+std::string RemovedElementSource(const XMLDocument& document, const XMLNode& node) {
+  const std::optional<SourceRange> location = node.getNodeLocation();
+  const std::optional<SourceEditRange> range =
+      location.has_value() ? ResolveEditRange(*location, document.source()) : std::nullopt;
+  if (!IsElement(node) || !range.has_value() ||
+      node.entityHandle()
+          .registry()
+          ->ctx()
+          .get<XMLDocumentContext>()
+          .declaredDoctypeInternalSubset) {
+    return "";
+  }
+  return std::string(document.source().substr(range->start, range->end - range->start));
+}
+
+std::uint64_t CountNonElements(const XMLNode& parent, bool withWhitespace) {
+  std::uint64_t count = 0;
+  for (const XMLNode& child : ChildNodes(parent)) {
+    if (IsElement(child)) {
+      count += CountNonElements(child, withWhitespace);
+    } else if (withWhitespace || !IsWhitespaceText(child)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/// Give \p element the text and comments of \p parsed, between the same child elements. Nodes that
+/// are already there stay.
+void CopyNonElements(XMLDocument& document, XMLNode element, const XMLNode& parsed,
+                     bool withWhitespace) {
+  const std::vector<XMLNode> parsedChildren = ChildNodes(parsed);
+  if (std::ranges::count_if(ChildNodes(element), IsElement) !=
+      std::ranges::count_if(parsedChildren, IsElement)) {
+    return;
+  }
+  element.entityHandle().emplace_or_replace<components::TextReadFromSourceTag>();
+
+  std::optional<XMLNode> next = element.firstChild();
+  const auto removeOutdatedNodes = [&next] {
+    while (next.has_value() && !IsElement(*next)) {
+      XMLNode outdated = *next;
+      next = outdated.nextSibling();
+      outdated.remove();
+    }
+  };
+  for (const XMLNode& child : parsedChildren) {
+    if (IsElement(child)) {
+      removeOutdatedNodes();
+      CopyNonElements(document, *next, child, withWhitespace);
+      next = next->nextSibling();
+    } else if (next.has_value() && next->type() == child.type() && next->value() == child.value()) {
+      next = next->nextSibling();
+    } else if (withWhitespace || !IsWhitespaceText(child)) {
+      element.insertBefore(CreateNodeLike(document, child), next);
+    }
+  }
+  removeOutdatedNodes();
+}
+
+/// Put the text and comments that a consumer such as the SVG parser took out of the tree back into
+/// \p node, which was removed, by parsing its former \p source. If the tree-node limit does not
+/// allow all of them, whitespace is left out first, then everything.
+void RestoreRemovedContents(XMLDocument& document, const XMLNode& node, std::string_view source) {
+  if (source.empty()) {
+    return;
+  }
+  ParseResult<XMLDocument> removed = XMLIncrementalParser::ParseElement(
+      source, IncrementalReparseOptions(document, source.size()));
+  if (removed.hasError()) {
+    return;
+  }
+  const std::optional<XMLNode> parsed = SingleMatchingElement(removed.result(), node.tagName());
+  if (!parsed.has_value()) {
+    return;
+  }
+  const std::uint64_t limit =
+      document.registry().ctx().get<XMLDocumentContext>().maximumSourceEditTreeNodes;
+  const std::uint64_t liveNodes =
+      document.registry().view<components::XMLNodeTypeComponent>().size();
+  for (const bool withWhitespace : {true, false}) {
+    if (liveNodes + CountNonElements(*parsed, withWhitespace) <= limit) {
+      CopyNonElements(document, node, *parsed, withWhitespace);
+      return;
+    }
+  }
 }
 
 /// Tree limits for replacing \p node with \p parsedNode under a renamed tag. The replaced
@@ -4042,6 +4153,8 @@ ApplySourceEditResult XMLDocument::removeNode(XMLNode node) {
     return result;
   }
 
+  const std::string contents = RemovedElementSource(*this, node);
+
   std::optional<XMLSourceDelta> delta = store->replace(
       removalRange->start, removalRange->end - removalRange->start, std::string_view());
   if (!delta.has_value()) {
@@ -4054,6 +4167,7 @@ ApplySourceEditResult XMLDocument::removeNode(XMLNode node) {
   result.sourceDeltas.push_back(*delta);
 
   ClearSourceLocationsRecursive(node);
+  RestoreRemovedContents(*this, node, contents);
   node.remove();
   result.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::NodeRemoved,
@@ -4165,8 +4279,10 @@ ApplySourceEditResult XMLDocument::removeNodes(std::span<const XMLNode> nodes) {
 
   std::vector<SourceEditRange> ranges;
   ranges.reserve(surviving->size());
+  std::vector<std::string> contents;
   for (const internal::PendingNodeRemoval& entry : *surviving) {
     ranges.push_back(entry.range);
+    contents.push_back(RemovedElementSource(*this, entry.node));
   }
 
   std::optional<std::vector<XMLSourceDelta>> deltas = store->removeRanges(ranges);
@@ -4179,8 +4295,10 @@ ApplySourceEditResult XMLDocument::removeNodes(std::span<const XMLNode> nodes) {
   result.applied = true;
   result.sourceDeltas = std::move(*deltas);
   result.mutations.reserve(surviving->size());
-  for (internal::PendingNodeRemoval& entry : *surviving) {
+  for (std::size_t i = 0; i < surviving->size(); ++i) {
+    internal::PendingNodeRemoval& entry = (*surviving)[i];
     ClearSourceLocationsRecursive(entry.node);
+    RestoreRemovedContents(*this, entry.node, contents[i]);
     entry.node.remove();
     result.mutations.push_back(XMLMutation{
         .kind = XMLMutation::Kind::NodeRemoved,
@@ -4267,6 +4385,7 @@ bool InsertedNodesLieInRegions(std::string_view source,
 bool RevertNodeInsertion(XMLDocument& document, XMLSourceStore& store,
                          const XMLDocument::NodeInsertion& entry, ApplySourceEditResult& result) {
   XMLNode node = entry.node;
+  const std::string contents = RemovedElementSource(document, node);
   std::optional<XMLSourceDelta> delta =
       store.replace(entry.insertion.offset, entry.insertion.insertedLength, std::string_view());
   if (!delta.has_value()) {
@@ -4279,6 +4398,7 @@ bool RevertNodeInsertion(XMLDocument& document, XMLSourceStore& store,
   step.scope = ReparseScope::ElementSubtree;
   step.sourceDeltas.push_back(*delta);
   ClearSourceLocationsRecursive(node);
+  RestoreRemovedContents(document, node, contents);
   node.remove();
   step.mutations.push_back(XMLMutation{
       .kind = XMLMutation::Kind::NodeRemoved,

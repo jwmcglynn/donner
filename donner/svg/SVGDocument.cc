@@ -11,11 +11,13 @@
 
 #include "donner/base/Utils.h"
 #include "donner/base/element/ElementTraversalGenerators.h"
+#include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLSourceStore.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
 #include "donner/css/parser/SelectorParser.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
@@ -23,6 +25,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -453,6 +456,100 @@ SourceRange FallbackRange() {
   return SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)};
 }
 
+/// The direct text that \p element stores, split at its child elements, or std::nullopt if it does
+/// not store any. An element that does not record where its text was returns one piece.
+std::optional<std::vector<RcString>> StoredDirectText(EntityHandle element) {
+  if (const auto* text = element.try_get<components::TextComponent>()) {
+    std::vector<RcString> pieces;
+    std::size_t begin = 0;
+    components::ForAllChildrenSplittingText(element, [&](EntityHandle child) {
+      const std::size_t end = components::FirstChunkAfterChild(*text, child, begin);
+      pieces.push_back(components::JoinTextChunks(*text, begin, end));
+      begin = end;
+    });
+    pieces.push_back(components::JoinTextChunks(*text, begin, text->textChunks.size()));
+    return pieces;
+  }
+  if (const auto* text = element.try_get<components::DescriptiveTextComponent>()) {
+    return std::vector<RcString>{text->text};
+  }
+  if (const auto* style = element.try_get<components::StylesheetComponent>();
+      style != nullptr && !style->isUserAgentStylesheet &&
+      // The parser stores no text for other types, but the type can change after the text was set.
+      (style->isCssType() || element.all_of<components::TextChangedInDomTag>())) {
+    return std::vector<RcString>{style->text};
+  }
+  return std::nullopt;
+}
+
+/// Whether the stored text of \p node is newer than the text in its XML tree, or the only copy.
+bool StoredTextIsCurrent(const xml::XMLNode& node) {
+  if (node.entityHandle().all_of<components::TextChangedInDomTag>()) {
+    return true;
+  }
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      return false;
+    }
+  }
+  return !node.entityHandle()
+              .any_of<components::SelectorRejectedTextTag,
+                      xml::components::TextReadFromSourceTag>();
+}
+
+/**
+ * Write stored text that the XML tree of the detached element \p node and its descendants does not
+ * have, so that an insertion into the source includes it.
+ */
+void WriteDomTextToXML(xml::XMLNode node) {
+  if (const std::optional<std::vector<RcString>> stored = StoredDirectText(node.entityHandle());
+      stored && StoredTextIsCurrent(node)) {
+    std::vector<xml::XMLNode::DirectTextPiece> pieces;
+    for (std::size_t i = 0; i < stored->size(); ++i) {
+      // Text that XML cannot represent would make the whole insertion fail.
+      if (!(*stored)[i].empty() && xml::EscapeTextContent((*stored)[i]).has_value()) {
+        pieces.push_back({.value = (*stored)[i], .elementsBefore = i});
+      }
+    }
+    node.replaceDirectText(pieces);
+  }
+
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Element) {
+      WriteDomTextToXML(*child);
+    }
+  }
+}
+
+/// The contents of \p node are in the source, which now decides its text. Projecting them can stop
+/// at an error, so clear the tags for the whole subtree first.
+void ForgetDomTextChanges(const xml::XMLNode& node) {
+  node.entityHandle()
+      .remove<components::TextChangedInDomTag, xml::components::TextReadFromSourceTag>();
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    ForgetDomTextChanges(*child);
+  }
+}
+
+/// A source edit can change the text of an element and still fail, without a mutation that projects
+/// the new text.
+void ForgetDomTextChangesAfterFailedEdit(const xml::ApplySourceEditResult& result) {
+  if (!result.diagnostic || (result.scope != xml::ReparseScope::TextNode &&
+                             result.scope != xml::ReparseScope::ElementSubtree)) {
+    return;
+  }
+  for (const xml::XMLMutation& mutation : result.mutations) {
+    if (mutation.kind == xml::XMLMutation::Kind::SourceDiagnosticChanged) {
+      const std::optional<xml::XMLNode> element = NodeValueMutationElement(mutation);
+      if (element && result.scope == xml::ReparseScope::TextNode) {
+        element->entityHandle().remove<components::TextChangedInDomTag>();
+      } else if (element) {
+        ForgetDomTextChanges(*element);
+      }
+    }
+  }
+}
+
 xml::XMLNode EnsureXMLSubtreeForSVGElement(xml::XMLDocument& document, const SVGElement& element) {
   std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
   const bool createMissingDescendants = !node.has_value();
@@ -650,7 +747,7 @@ ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node
 
         AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
       }
-    } else {
+    } else if (child->type() == xml::XMLNode::Type::Element) {
       return ParseDiagnostic::Error(
           "Unexpected <style> element contents",
           child->getNodeLocation().value_or(node.getNodeLocation().value_or(
@@ -786,7 +883,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
                                                     std::span<const xml::XMLSourceDelta> deltas,
                                                     bool* narrowed) {
   if (!handle.all_of<components::ElementTypeComponent>() ||
-      handle.get<components::ElementTypeComponent>().type() != ElementType::Style) {
+      handle.get<components::ElementTypeComponent>().parsedType() != ElementType::Style) {
     return std::nullopt;
   }
 
@@ -2075,6 +2172,7 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     result = xmlDocument().applySourceEdit(intent);
+    ForgetDomTextChangesAfterFailedEdit(result);
     applyXMLMutations(result, true);
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
@@ -2163,6 +2261,9 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
         // The insertion reads the element's children after it detaches them.
         DetachedNodeCollectionDeferral collectionDeferral =
             documentState_->deferDetachedNodeCollection();
+        if (!insertedNode.getNodeLocation().has_value()) {
+          WriteDomTextToXML(insertedNode);
+        }
         result = document.insertNode(*parentNode, insertedNode, referenceNode);
         applyXMLMutations(result);
       }
@@ -2309,16 +2410,17 @@ void PartitionXmlAndNonXmlElements(std::span<const SVGElement> elements,
  *
  * @param handle Entity of \p node.
  * @param node XML element to project.
- * @param textChanged False to keep the text that an element already has. The tree does not hold the
- *   text of a parsed element, so the text can only be read again after a reparse.
+ * @param contentsChanged False to keep the text and rules that an element already has. The tree
+ *   does not hold all of a parsed element's text, so they can only be read again after a reparse.
  */
 std::optional<ParseDiagnostic> ProjectTextAndStyleContents(EntityHandle handle,
                                                            const xml::XMLNode& node,
-                                                           bool textChanged) {
-  if (textChanged) {
-    if (std::optional<ParseDiagnostic> diagnostic = ProjectTextContents(handle, node)) {
-      return diagnostic;
-    }
+                                                           bool contentsChanged) {
+  if (!contentsChanged) {
+    return std::nullopt;
+  }
+  if (std::optional<ParseDiagnostic> diagnostic = ProjectTextContents(handle, node)) {
+    return diagnostic;
   }
   return ProjectStyleContents(handle, node);
 }
@@ -2464,6 +2566,7 @@ xml::ApplySourceEditResult SVGDocument::replaceElementTextSpans(
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     result = xmlDocument().replaceElementTextSpans(*elementNode, edits);
+    ForgetDomTextChangesAfterFailedEdit(result);
     applyXMLMutations(result, /*sourceEdit=*/true);
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
@@ -2561,6 +2664,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
   }
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
+    ForgetDomTextChanges(mutation.node);
     if (std::optional<ParseDiagnostic> diagnostic =
             projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
       return diagnostic;
@@ -2579,6 +2683,7 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
     return applyAttributeXMLMutation(mutation, handle);
   }
   if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
+    ForgetDomTextChanges(mutation.node);
     if (std::optional<ParseDiagnostic> diagnostic =
             projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
       return diagnostic;

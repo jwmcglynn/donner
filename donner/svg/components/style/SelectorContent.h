@@ -23,6 +23,9 @@ struct SelectorRawTextAuthorityTag {};
 /// A rejected source projection leaves retained typed text authoritative.
 struct SelectorRejectedTextTag {};
 
+/// The stored text was changed through the DOM, so it is newer than the element's source.
+struct TextChangedInDomTag {};
+
 /**
  * Preserve the last accepted typed text when source projection rejects its replacement.
  * @param parent Element whose source content projection failed.

@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -587,6 +588,21 @@ public:
   /// Return current projected-out text snapshots, ordered by source. They remain valid even
   /// after the original node is collected. Tree/value mutations invalidate matching provenance.
   [[nodiscard]] std::vector<ProjectedTextChild> projectedTextChildren() const;
+
+  /// One piece of the direct text of an element, see \ref replaceDirectText.
+  struct DirectTextPiece {
+    RcString value;                  ///< Decoded text.
+    std::size_t elementsBefore = 0;  ///< Number of child elements before this piece.
+  };
+
+  /**
+   * Replace the text and CDATA children of this element. Other children stay where they are. The
+   * new text is left out if it would exceed the tree-node limit of the document.
+   *
+   * @param pieces New text in document order. A piece is inserted directly before the child element
+   *   that follows it.
+   */
+  void replaceDirectText(std::span<const DirectTextPiece> pieces);
 
   /**
    * Get the source offset of where this node starts in the XML document source (if this node was
