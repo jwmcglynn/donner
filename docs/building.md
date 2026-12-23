@@ -477,13 +477,32 @@ there still fails fast.
 
 **Runner images and hermeticity.** Hosted Linux builds with the runner image's autoconfigured clang
 and system headers. Those files are not Bazel action inputs, so a runner image update changes no
-cache key. The action therefore sets `--remote_instance_name` to the runner image and version, and
-an entry is reused only on the image that produced it. After an image update the first runs on the
-new image start cold. The macOS lanes select the first installed approved version/build from
-`tools/ci_macos_xcode.txt` and partition the remote cache by that actual tuple. The selector also
-exports a public toolchain identity that `.bazelrc` includes in action, host-action and test
-keys, so disk and Actions caches cannot reuse outputs across approved Xcodes even when the
-remote cache is unavailable. Test results also remain per lane because they depend on its GPU.
+cache key. The action therefore sets `--remote_instance_name` from the runner image and version plus
+a SHA-256 digest of the installed build-input Debian packages (compilers, linkers, C/C++ runtimes,
+libc and kernel headers, the shell, Python, Git, CMake and the basic command-line tools that actions
+run, and the graphics, windowing, font and compression packages the workflows install), and exports
+`DONNER_LINUX_PACKAGES_SHA256` to build, host-tool and test environments.
+Package updates that change headers or linkers without changing the image version invalidate both
+the remote partition and restored disk-cache entries, while differences in unrelated preinstalled
+runner packages do not split the partition across runners of the same image. After an image or
+build-package update the first runs on the new tuple start cold.
+
+The package set is a list of name patterns in the action, not a trace of the files that actions
+open. A package outside it can still change an action's result without changing any key: a library
+that a listed tool loads, a Python module installed as a system package, or a header package that is
+present on the image but that no workflow installs. Within one image version such a difference can
+therefore reuse a stale result. Tools that are not Debian packages, such as those under `/usr/local`,
+are covered only by the image version. When a build starts to read another system package, add its
+name to the pattern; a policy test fails when a BuildBuddy workflow job installs an apt package the
+pattern does not cover, except the X server helpers `xvfb` and `xauth`, which only uncached tests
+use. The action fails the job, rather than continuing with a partial key, when the inventory cannot
+be read, is empty, too large or malformed, or matches no package.
+
+The macOS lanes select the first installed approved version/build from `tools/ci_macos_xcode.txt`
+and partition the remote cache by that actual tuple. The selector also exports a public toolchain
+identity that `.bazelrc` includes in action, host-action and test keys, so disk and Actions caches
+cannot reuse outputs across approved Xcodes even when the remote cache is unavailable. Test results
+also remain per lane because they depend on its GPU.
 
 `tools/ci_select_macos_xcode.sh` uses LaunchServices, as Bazel's Xcode locator does. Only a missing
 preferred version permits fallback; probe errors, multiple installations claiming the same
