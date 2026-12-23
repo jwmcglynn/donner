@@ -296,13 +296,13 @@ TEST(FontVariationProfile, LimitsFontWideMetrics) {
 }
 
 TEST(FontVariationProfile, LimitsStoreSize) {
-  // One region takes 24 bytes. Each subtable takes 44 bytes and one for each item.
+  // One region of one axis takes 40 bytes. Each subtable takes 44 bytes and one for each item.
   const auto profile = [](std::size_t lastItems) {
     std::vector<Subtable> subtables(63, {.items = 65535});
     subtables.push_back({.items = lastItems});
     return Profile({Fvar(1), Hvar(Store(1, 1, subtables))});
   };
-  constexpr std::size_t kLastItems = 4 * 1024 * 1024 - 24 - 64 * 44 - 63 * 65535;
+  constexpr std::size_t kLastItems = 4 * 1024 * 1024 - 40 - 64 * 44 - 63 * 65535;
   EXPECT_THAT(profile(kLastItems).canVary, testing::IsTrue());
   EXPECT_THAT(profile(kLastItems + 1).canVary, testing::IsFalse());
 }
@@ -483,9 +483,9 @@ TEST(FontVariationProfile, LimitsOutlineStoreSize) {
 
 TEST(FontVariationProfile, FindsOutlineStoreOffsetInEachIntegerForm) {
   // A store that is over the limit shows that the offset was found.
-  std::vector<Subtable> shared = {{.rowRegions = 500}};
+  std::vector<Subtable> shared = {{.rowRegions = 500, .items = 10}};
   shared.resize(100, {.shared = true});
-  const Bytes within = Store(1, 500, {{.rowRegions = 500}});
+  const Bytes within = Store(1, 500, {{.rowRegions = 500, .items = 10}});
   const Bytes over = Store(1, 500, shared);
   struct Form {
     Bytes dictionary;

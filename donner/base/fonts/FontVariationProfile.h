@@ -27,8 +27,8 @@ inline constexpr std::size_t kMaximumNamedInstanceSteps = 65536;
 /// Maximum bytes that loading the variation stores and index maps of one font may allocate.
 inline constexpr std::size_t kMaximumVariationStoreBytes = 4 * 1024 * 1024;
 
-/// Maximum size of loaded variation stores and index maps relative to the font. A store grows at
-/// most four times when it is loaded, unless its subtables share data.
+/// Maximum size of loaded variation stores and index maps relative to the font. Deltas keep their
+/// size when they are loaded. Regions and index maps grow more, but are a small part of a font.
 inline constexpr std::size_t kMaximumVariationStoreGrowth = 4;
 
 /// Maximum steps to evaluate the `FeatureVariations` of `GSUB` and `GPOS`, which happens for each

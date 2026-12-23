@@ -86,6 +86,7 @@ std::optional<std::uint32_t> ReadRegionCount(const TableReader& table, std::size
 /// Reads the store at \p offset, or returns nullopt when it is missing or malformed.
 std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
                                    std::uint32_t axisCount) {
+  constexpr std::uint64_t kRegionBytes = 16;
   constexpr std::uint64_t kRegionAxisBytes = 24;
   if (offset == 0 || table.u16(offset) != 1u) {
     return std::nullopt;
@@ -101,7 +102,7 @@ std::optional<StoreCost> ReadStore(const TableReader& table, std::size_t offset,
   }
   StoreCost cost;
   cost.regionSteps = std::uint64_t{*regionCount} * axisCount;
-  cost.bytes = cost.regionSteps * kRegionAxisBytes;
+  cost.bytes = *regionCount * kRegionBytes + cost.regionSteps * kRegionAxisBytes;
   for (std::size_t index = 0; index < subtables; ++index) {
     const auto subtable = table.u32(offset + 8 + index * 4);
     if (!subtable || !AddSubtable(table, offset + *subtable, *regionCount, cost)) {
