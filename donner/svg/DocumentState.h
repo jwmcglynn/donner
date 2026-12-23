@@ -43,15 +43,23 @@ class DetachedNodeCollectionDeferral;
 class DocumentMutationBatch;
 class DocumentWriteAccess;
 
-/// Lightweight reader/writer gate for document access.
+/**
+ * Lightweight reader/writer gate for document access.
+ *
+ * An entering reader counts itself and then checks for a writer, and a leaving reader uncounts
+ * itself and then checks for a writer to wake. A writer announces itself and then checks for
+ * readers. These operations are sequentially consistent so that at least one side sees the other.
+ * With weaker ordering a reader and a writer can enter together, or a writer can sleep forever
+ * waiting for a reader that has already left.
+ */
 class DONNER_CAPABILITY("mutex") DocumentAccessLock {
 public:
   /// Acquire shared read access.
   void lockRead() DONNER_ACQUIRE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     while (true) {
       waitForWriterToLeave();
-      activeReaders_.fetch_add(1, std::memory_order_acquire);
-      if (!writerPendingOrActive_.load(std::memory_order_acquire)) {
+      activeReaders_.fetch_add(1, std::memory_order_seq_cst);
+      if (!writerPendingOrActive_.load(std::memory_order_seq_cst)) {
         return;
       }
 
@@ -65,8 +73,8 @@ public:
       return false;
     }
 
-    activeReaders_.fetch_add(1, std::memory_order_acquire);
-    if (!writerPendingOrActive_.load(std::memory_order_acquire)) {
+    activeReaders_.fetch_add(1, std::memory_order_seq_cst);
+    if (!writerPendingOrActive_.load(std::memory_order_seq_cst)) {
       return true;
     }
 
@@ -76,9 +84,9 @@ public:
 
   /// Release shared read access.
   void unlockRead() DONNER_RELEASE_SHARED() DONNER_NO_THREAD_SAFETY_ANALYSIS {
-    const std::uint32_t previous = activeReaders_.fetch_sub(1, std::memory_order_release);
+    const std::uint32_t previous = activeReaders_.fetch_sub(1, std::memory_order_seq_cst);
     assert(previous > 0 && "DocumentAccessLock read underflow");
-    if (previous == 1 && writerPendingOrActive_.load(std::memory_order_acquire)) {
+    if (previous == 1 && writerPendingOrActive_.load(std::memory_order_seq_cst)) {
       notifyWaiters();
     }
   }
@@ -86,12 +94,12 @@ public:
   /// Acquire exclusive write access.
   void lockWrite() DONNER_ACQUIRE() DONNER_NO_THREAD_SAFETY_ANALYSIS {
     writerMutex_.lock();
-    writerPendingOrActive_.store(true, std::memory_order_release);
+    writerPendingOrActive_.store(true, std::memory_order_seq_cst);
 #if DONNER_THREADING_ENABLED
-    if (activeReaders_.load(std::memory_order_acquire) != 0) {
+    if (activeReaders_.load(std::memory_order_seq_cst) != 0) {
       std::unique_lock<donner::Mutex> lock(waitMutex_);
       waitCondition_.wait(lock,
-                          [this]() { return activeReaders_.load(std::memory_order_acquire) == 0; });
+                          [this]() { return activeReaders_.load(std::memory_order_seq_cst) == 0; });
     }
 #else
     assert(activeReaders_.load(std::memory_order_acquire) == 0 &&
@@ -105,8 +113,8 @@ public:
       return false;
     }
 
-    writerPendingOrActive_.store(true, std::memory_order_release);
-    if (activeReaders_.load(std::memory_order_acquire) != 0) {
+    writerPendingOrActive_.store(true, std::memory_order_seq_cst);
+    if (activeReaders_.load(std::memory_order_seq_cst) != 0) {
       writerPendingOrActive_.store(false, std::memory_order_release);
       notifyWaiters();
       writerMutex_.unlock();
