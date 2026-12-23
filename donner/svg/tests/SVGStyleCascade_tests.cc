@@ -25,6 +25,7 @@
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -76,6 +77,24 @@ std::string RectFile(std::string_view stylesheet) {
          "<rect id=\"r\" class=\"c\" width=\"16\" height=\"16\"/></svg><!-- after -->";
 }
 
+/// A 16x16 file that shows the file \p inner as an image.
+std::string ImageFile(std::string_view inner) {
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
+         "<image width=\"16\" height=\"16\" href=\"data:image/svg+xml;base64," +
+         EncodeBase64Data(
+             std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size())) +
+         "\"/></svg>";
+}
+
+/// A 16x16 file with \p stylesheet and an instance of a rect that covers it. The rect itself is
+/// outside the file's bounds.
+std::string UseFile(std::string_view stylesheet) {
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><style>" +
+         std::string(stylesheet) +
+         "</style><rect id=\"r\" x=\"16\" width=\"16\" height=\"16\"/>"
+         "<use href=\"#r\" x=\"-16\"/></svg>";
+}
+
 const RGBA kRed(255, 0, 0, 255);
 const RGBA kBlack(0, 0, 0, 255);
 
@@ -98,15 +117,8 @@ TEST(SVGStyleCascadeTests, NotDefinedPseudoClassRenders) {
 }
 
 TEST(SVGStyleCascadeTests, DefinedPseudoClassInEmbeddedImageRenders) {
-  const std::string inner = RectFile(":defined { fill: red }");
-  const std::string outer =
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">"
-      "<image width=\"16\" height=\"16\" href=\"data:image/svg+xml;base64," +
-      EncodeBase64Data(
-          std::span(reinterpret_cast<const std::uint8_t*>(inner.data()), inner.size())) +
-      "\"/></svg>";
-  editor::tests::CompareBitmapToBitmap(RenderFile(outer), SolidBitmap(kRed),
-                                       "defined_in_embedded_image",
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(":defined { fill: red }"))),
+                                       SolidBitmap(kRed), "defined_in_embedded_image",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
@@ -129,7 +141,124 @@ TEST(SVGStyleCascadeTests, DefinedPseudoClassDoesNotMatchRawXmlElement) {
               Optional(testing::Eq(Lengthd(3, Lengthd::Unit::None))));
 }
 
-// The cascade also styles the document node and the nodes before the root element. Rules whose
+/// The initial value of `stroke-width`.
+const Lengthd kInitialWidth(1);
+
+/// The computed `stroke-width` of the root element of \p document and of its only rect.
+std::vector<std::optional<Lengthd>> RootAndRectStrokeWidth(SVGDocument& document) {
+  std::vector<std::optional<Lengthd>> widths = {
+      document.svgElement().getComputedStyle().strokeWidth.get()};
+  if (const std::optional<SVGElement> rect = document.querySelector("rect")) {
+    widths.push_back(rect->getComputedStyle().strokeWidth.get());
+  }
+  return widths;
+}
+
+/// The `font-size` that the root element of a document with \p stylesheet computes to.
+std::optional<Lengthd> RootFontSize(std::string_view stylesheet) {
+  SVGDocument document =
+      instantiateSubtree("<style>" + std::string(stylesheet) + "</style><rect/>");
+  return document.svgElement().getComputedStyle().fontSize.get();
+}
+
+// Each rule excludes every element in the document, so only a node that is not an element can match
+// it. The document node would then pass its value on to the root element and to the rect.
+TEST(SVGStyleCascadeTests, RulesDoNotMatchTheDocumentNode) {
+  constexpr std::string_view kSelectors[] = {
+      "*",
+      "*|*",
+      ":root",
+      ":first-child",
+      ":last-child",
+      ":only-child",
+      ":first-of-type",
+      ":last-of-type",
+      ":only-of-type",
+      ":not(.missing)",
+      ":not(:defined)",
+      ":is(:root, .missing)",
+      ":where(:root)",
+      ":has(rect)",
+      ":has(> svg)",
+  };
+  for (const std::string_view selector : kSelectors) {
+    SCOPED_TRACE(selector);
+    SVGDocument document =
+        instantiateSubtree("<style><![CDATA[" + std::string(selector) +
+                           ":not(svg):not(style):not(rect) { stroke-width: 7 }]]></style><rect/>");
+    EXPECT_THAT(RootAndRectStrokeWidth(document), testing::Each(Optional(kInitialWidth)));
+  }
+}
+
+TEST(SVGStyleCascadeTests, RootElementFontSizeIsRelativeToTheInitialValue) {
+  const std::optional<Lengthd> expected(Lengthd(24, Lengthd::Unit::Px));
+  EXPECT_THAT(RootFontSize("svg { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize("* { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize(":root { font-size: 2em }"), testing::Eq(expected));
+  EXPECT_THAT(RootFontSize(":root { font-size: 200% }"), testing::Eq(expected));
+}
+
+TEST(SVGStyleCascadeTests, RootElementInheritsInitialValues) {
+  SVGDocument document = instantiateSubtree(R"svg(
+    <style>
+      :not(svg):not(style):not(rect) { opacity: 0.25; --width: 7 }
+      svg { opacity: inherit; stroke-width: var(--width, 3) }
+    </style>
+    <rect/>
+  )svg");
+  EXPECT_THAT(document.svgElement().getComputedStyle().opacity.get(), Optional(testing::Eq(1.0)));
+  EXPECT_THAT(document.svgElement().getComputedStyle().strokeWidth.get(),
+              Optional(testing::Eq(Lengthd(3))));
+  const std::optional<SVGElement> rect = document.querySelector("rect");
+  ASSERT_THAT(rect, Optional(testing::_));
+  std::ignore = rect->getComputedStyle();
+  EXPECT_THAT(FindCustomPropertyDeclaration(*rect, "--width"), testing::Eq(std::nullopt));
+}
+
+TEST(SVGStyleCascadeTests, RuleThatExcludesEveryElementDoesNotPaint) {
+  constexpr std::string_view kStylesheet = ":not(svg):not(style):not(rect):not(use) { fill: red }";
+  editor::tests::CompareBitmapToBitmap(RenderFile(RectFile(kStylesheet)), SolidBitmap(kBlack),
+                                       "excludes_every_element",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(kStylesheet))),
+                                       SolidBitmap(kBlack), "excludes_every_element_in_image",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(UseFile(kStylesheet)), SolidBitmap(kBlack),
+                                       "excludes_every_element_in_use",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, RootPseudoClassMatchesOnlyTheRootOfEachDocument) {
+  editor::tests::CompareBitmapToBitmap(RenderFile(ImageFile(RectFile(":root { fill: red }"))),
+                                       SolidBitmap(kRed), "root_of_image",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(RenderFile(UseFile("rect:root { fill: red }")),
+                                       SolidBitmap(kBlack), "root_of_use_instance",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(SVGStyleCascadeTests, StylesheetEditDoesNotMatchTheDocumentNode) {
+  SVGDocument document = instantiateSubtree("<style>.missing { stroke-width: 7 }</style><rect/>");
+  Renderer renderer;
+  renderer.draw(document);
+  const components::StyleCascadeMetrics& metrics =
+      document.unsafeRegistry().ctx().get<components::StyleCascadeMetrics>();
+  const std::uint64_t cascadedBefore = metrics.counters.elementsCascaded;
+
+  const std::string_view oldSelector = ".missing";
+  const std::size_t start = document.source().find(oldSelector);
+  const auto result = document.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + oldSelector.size())},
+      .replacement = ":not(svg):not(style):not(rect)",
+      .sourceVersion = document.sourceVersion(),
+  });
+  ASSERT_TRUE(result.applied);
+  renderer.draw(document);
+  EXPECT_THAT(metrics.counters.elementsCascaded - cascadedBefore, testing::Eq(0u));
+  EXPECT_THAT(RootAndRectStrokeWidth(document), testing::Each(Optional(kInitialWidth)));
+}
+
+// The file has a comment, a processing instruction and text around its elements. Rules whose
 // selector does not parse are dropped, so this checks that the rest are safe to match, not what
 // they match.
 TEST(SVGStyleCascadeTests, SelectorFormsRenderWithNodesThatAreNotElements) {
