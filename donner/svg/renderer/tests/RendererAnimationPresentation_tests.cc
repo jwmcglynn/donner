@@ -1686,6 +1686,32 @@ TEST(RendererAnimationPresentation, TextPathOffsetAnimatesAndRestores) {
   EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, base);
 }
 
+TEST(RendererAnimationPresentation, AnimatedPathLengthsMoveTextOnEveryPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto documentWith = [](std::string_view pathLength, std::string_view animation) {
+    return ParsePresentation(
+        "<defs><path id='a' d='M0 7H16' pathLength='" + std::string(pathLength) +
+        "'/><path id='b' d='M0 15H16' pathLength='" + std::string(pathLength) +
+        "'/></defs><text font-size='8'><textPath href='#a' startOffset='8'>H</textPath></text>"
+        "<text font-size='8'><textPath href='#b' startOffset='8'>H</textPath></text>" +
+        std::string(animation));
+  };
+  auto document = documentWith("16",
+                               "<set href='#a' attributeName='pathLength' to='64' dur='1s'/>"
+                               "<set href='#b' attributeName='pathLength' to='64' dur='1s'/>");
+  auto expected = documentWith("64", "");
+
+  // The first frame caches the layout of both texts before either path length changes.
+  document.setTime(2);
+  const auto base = RendererTestUtils::renderToAsciiImage(document).generated;
+  document.setTime(0.5);
+  const auto animated = RendererTestUtils::renderToAsciiImage(document).generated;
+  EXPECT_EQ(animated, RendererTestUtils::renderToAsciiImage(expected).generated);
+  EXPECT_NE(animated, base);
+  document.setTime(2);
+  EXPECT_EQ(RendererTestUtils::renderToAsciiImage(document).generated, base);
+}
+
 TEST(RendererAnimationPresentation, TextPathKeywordGettersKeepTheAuthoredValue) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto keepsAuthoredValues = testing::AllOf(
