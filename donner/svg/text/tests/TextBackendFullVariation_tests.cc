@@ -23,13 +23,17 @@
 namespace donner::svg {
 namespace {
 
-std::vector<uint8_t> LoadVariableFontFixture() {
-  const std::string path = Runfiles::instance().Rlocation(
-      "third_party/resvg-test-suite/fonts/case-scoped/text/font-variation-settings/"
-      "RobotoFlex.subset.ttf");
-  std::ifstream file(path, std::ios::binary);
-  return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
-                              std::istreambuf_iterator<char>());
+/// The variable fixture. It is read once, because the helpers below look up many tables in it.
+const std::vector<uint8_t>& LoadVariableFontFixture() {
+  static const std::vector<uint8_t> data = [] {
+    const std::string path = Runfiles::instance().Rlocation(
+        "third_party/resvg-test-suite/fonts/case-scoped/text/font-variation-settings/"
+        "RobotoFlex.subset.ttf");
+    std::ifstream file(path, std::ios::binary);
+    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
+                                std::istreambuf_iterator<char>());
+  }();
+  return data;
 }
 
 void AppendBE16(std::vector<uint8_t>* bytes, uint32_t value) {
@@ -56,7 +60,7 @@ struct Table {
 };
 
 std::vector<uint8_t> FixtureTable(std::string_view tag) {
-  const std::vector<uint8_t> source = LoadVariableFontFixture();
+  const std::vector<uint8_t>& source = LoadVariableFontFixture();
   for (std::size_t record = 12; record < 12 + ReadBE(source, 4, 2) * 16; record += 16) {
     if (std::equal(tag.begin(), tag.end(), source.begin() + record)) {
       const auto begin = source.begin() + ReadBE(source, record + 8, 4);
@@ -69,7 +73,7 @@ std::vector<uint8_t> FixtureTable(std::string_view tag) {
 /// Copies the variable fixture without `HVAR`, so that advances need a glyph load too, and with the
 /// given tables added or instead of its own.
 std::vector<uint8_t> FixtureWithTables(std::vector<Table> tables) {
-  const std::vector<uint8_t> source = LoadVariableFontFixture();
+  const std::vector<uint8_t>& source = LoadVariableFontFixture();
   tables.push_back({"HVAR", {}});
   const std::size_t count = ReadBE(source, 4, 2);
   for (std::size_t index = 0; index < count; ++index) {
@@ -164,7 +168,7 @@ std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCo
   }
   data.resize((data.size() + 3) & ~std::size_t{3}, 0);
 
-  const std::vector<uint8_t> source = LoadVariableFontFixture();
+  const std::vector<uint8_t>& source = LoadVariableFontFixture();
   std::size_t glyphCount = 0;
   for (std::size_t record = 12; record < 12 + ReadBE(source, 4, 2) * 16; record += 16) {
     if (std::memcmp(source.data() + record, "maxp", 4) == 0) {
@@ -957,7 +961,7 @@ TEST_F(UntrustedVariationWork, EmptyMetricsVariationsLeaveTheFontVariable) {
 }
 
 TEST_F(UntrustedVariationWork, OrdinaryVariableFontMatchesItsTrustedCopy) {
-  const std::vector<uint8_t> data = LoadVariableFontFixture();
+  const std::vector<uint8_t>& data = LoadVariableFontFixture();
   const FontHandle trusted = manager_.loadFontData(data, FontDataTrust::Trusted);
   const FontHandle untrusted = manager_.loadFontData(data, FontDataTrust::Untrusted);
   ASSERT_THAT(static_cast<bool>(trusted), testing::IsTrue());
