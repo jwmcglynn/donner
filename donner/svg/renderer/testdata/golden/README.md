@@ -1241,6 +1241,20 @@ Independent evidence: `CircleClipPath.DefaultAndStrokeBoxIncludeStrokeGeometry` 
 `CircleClipPath.ViewBoxUsesNearestSvgViewport` compare each clip with an explicit `<circle>` clip
 path of the expected radius.
 
+### `painting/stroke-linejoin/miter-clip`
+
+`donner-miter-clip.png` (500x500). SVG 2 lists `miter`, `round` and `bevel` for `stroke-linejoin`,
+so `miter-clip` is invalid and the green path takes the initial `miter` join. Its corner exceeds the
+authored `stroke-miterlimit` of 2, so the join falls back to a bevel, and the black `miter` path
+drawn over the same outline covers it. The vendored PNG clips the green join at the miter limit
+instead, which leaves a green tip past the black bevel; it differs from Donner by 222 pixels.
+Geode differs from the golden by 0 pixels.
+
+Independent evidence: `RendererRegressionTests.ReferenceContractUnlistedJoinsAreIgnored` requires a
+`miter-clip` declaration to leave the earlier declaration, the inherited value or the initial miter
+join in effect, and `MiterJoinMatchesTipOrBevelPolygon` compares a miter join on each side of its
+limit with the polygon of its outline.
+
 ### `structure/svg/no-size`
 
 `donner-no-size.png` (500x500). Disposition: API policy. The root `svg` has no `width`, `height`
@@ -1353,6 +1367,7 @@ the ink of "Text" to equal the exact area of its outline, computed in the test f
 | `donner-one-invalid-url-in-list.png` | `383d16d1523001752ac353ce8875e1b900a1efa3561eb95fab9fb1d7a0ad598a` |
 | `donner-circle-shorthand-with-stroke-box.png` | `5bddc6ef292d0970c3571dead6e4d6a7b9588329d86183c633a7632f9915c3a3` |
 | `donner-circle-shorthand-with-view-box.png` | `bc60330d7e98ea0a01d40667ba2802d78b9a89e297d555431cffb11ac2fef1c3` |
+| `donner-miter-clip.png` | `b3e811b251d2cafc1f258dcf557169a51cbc0e403d070b55951a739636fabc59` |
 | `donner-no-size.png` | `d999792b03ca8bb92b6bf440e030ea9f2b1ff803c0bd1567e34ebf45844c9d2a` |
 | `donner-xlink-to-an-external-file.png` | `400dc754087e84efd15a428ad9671bcc34f808eccd147cb59231bd4bcba41565` |
 | `donner-font-simple-case.png` | `f4a40c7b0fe7dbc476eda3ce0fff92a35a00a38249b14dafa22625ba1120473c` |
@@ -1975,6 +1990,7 @@ PNGs") and `resvg-complex-transform.png`, which an independent model reproduces 
 | `donner-invalid-FuncIRI.png` | `e1409e0b459dfb962a6c6a38ffe82fdaa57a4435a016696fb85ff0555558a50f` | Donner renderings of disputed rows |
 | `donner-japanese-with-tb.png` | `f750e889461dea59c46ceb3945aac85f06ff5baa312ad7fb5b9300dc5e291812` | Donner-rendered references |
 | `donner-marker-text-coverage.png` | `5ae503d2088e3029f1a70b61e61dd3e0d4b641b873ce2419eba41e5c9fb7b606` | Polygon coverage at text markers |
+| `donner-miter-clip.png` | `b3e811b251d2cafc1f258dcf557169a51cbc0e403d070b55951a739636fabc59` | Donner renderings of disputed rows |
 | `donner-mixed-languages-with-tb.png` | `b3cd1778a62622798def3373bd7fe7c4e2188f9ba48a85a2c91129fbeb88eda7` | Donner-rendered references |
 | `donner-named-value-without-a-parent.png` | `65f5aa8f898bdb0f1586dd47b3db48ab830af39fe0cee350a8b01ac27e499e16` | Donner renderings of `text/font-size/named-value` and `named-value-without-a-parent` |
 | `donner-named-value.png` | `52f758743a31018c94d2b16df37bdd4e8cf5c1b59237358a18c5f8e5f6234c12` | Donner renderings of `text/font-size/named-value` and `named-value-without-a-parent` |

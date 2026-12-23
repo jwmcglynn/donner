@@ -1041,6 +1041,12 @@ INSTANTIATE_TEST_SUITE_P(
                     {"arcs.svg",
                      UbMarker("SVG 2 does not list the arcs join, so the declaration is invalid "
                               "and the initial miter join applies (#1186)")},
+                    {"miter-clip.svg",
+                     Params::WithGoldenOverride(
+                         "donner/svg/renderer/testdata/golden/donner-miter-clip.png",
+                         kDefaultThreshold,
+                         "Reference disagreement: SVG 2 does not list the miter-clip join, so the "
+                         "declaration is invalid and the initial miter join applies")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);

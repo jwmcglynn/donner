@@ -50,6 +50,7 @@ import {
 import { retakeFlatCapture } from "./flat-capture-retake.mjs";
 import { waitForAppliedPointer } from "./gesture-streams";
 import { echoGpuSessionConsole } from "./gpu-session-console";
+import { expectLayerThumbnailsToSettle } from "./layer-thumbnail-settle";
 import { sampleThumbnailLaneQuiescent } from "./sample-thumbnail-quiescence.mjs";
 import { expectSampleThumbnailsToSettle } from "./sample-thumbnail-settle";
 import {
@@ -2286,23 +2287,9 @@ async function expectGeodeSplashPostLoad(
   bounds: { x: number; y: number; width: number; height: number },
 ) {
   try {
-    await expect.poll(async () => {
-      const state = await page.evaluate(() => ({
-        thumbnails: window.__donnerLayerThumbnailStats,
-        interaction: window.__donnerInteractionStats,
-        frames: window.__donnerMainLoopRenderedFrames,
-      }));
-      console.log(`geode-post-load ${JSON.stringify(state)}`);
-      return Boolean(
-        state.thumbnails && state.thumbnails.rowCount > 1
-          && state.thumbnails.deferredCount === 0
-          && state.thumbnails.textureSnapshotCount > 0,
-      );
-    }, {
+    await expectLayerThumbnailsToSettle(page, {
       message: "Geode splash finishes its post-load layer previews without hanging",
-      timeout: 10000,
-      intervals: [100, 250, 500],
-    }).toBe(true);
+    });
     for (let step = 0; step < 5; ++step) {
       const x = bounds.x + 400 + step * 10;
       const y = bounds.y + 200;
@@ -3925,6 +3912,8 @@ test("wasm editor renders layer panel previews after loading a document", async 
 });
 
 test("wasm editor drains thumbnails for default-expanded Splash layers", async ({ page }) => {
+  // The panel draws one of its 153 rows per frame, which a loaded host can stretch past 30 s.
+  test.slow();
   const fatalMessages = await openEditor(page, { wgpuReadbackStats: kBackend === "geode" });
   const canvas = page.locator("canvas#canvas");
   const bounds = await canvas.boundingBox();
@@ -3935,26 +3924,9 @@ test("wasm editor drains thumbnails for default-expanded Splash layers", async (
 
   await page.mouse.click(bounds.x + bounds.width * 0.25, bounds.y + 282);
   await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash");
-  await expect
-    .poll(async () => {
-      const stats = await page.evaluate(() => window.__donnerLayerThumbnailStats);
-      if (
-        !stats || stats.rowCount <= 1 || stats.deferredCount !== 0
-        || stats.textureSnapshotCount !== stats.rowCount
-        || stats.textureCount < stats.textureSnapshotCount
-      ) {
-        return 0;
-      }
-      return stats.rowCount;
-    }, {
-      message: "expected the initially visible Splash layers to finish their thumbnail batch",
-      timeout: 20000,
-      intervals: [16, 25, 50, 100],
-    })
-    .toBeGreaterThan(1);
-  const initialRowCount = await page.evaluate(
-    () => window.__donnerLayerThumbnailStats?.rowCount || 0,
-  );
+  const initialRowCount = await expectLayerThumbnailsToSettle(page, {
+    message: "expected the initially visible Splash layers to finish their thumbnail batch",
+  });
   // Sunburst is expanded initially. Collapse and reopen that same semantic row so this journey
   // still covers incremental nested-row admission under the current default expansion policy.
   const sunburstDisclosure = {
@@ -3970,22 +3942,10 @@ test("wasm editor drains thumbnails for default-expanded Splash layers", async (
     })
     .toBeLessThan(initialRowCount);
   await page.mouse.click(sunburstDisclosure.x, sunburstDisclosure.y);
-  await expect
-    .poll(async () => {
-      const stats = await page.evaluate(() => window.__donnerLayerThumbnailStats);
-      return Boolean(
-        stats
-          && stats.rowCount === initialRowCount
-          && stats.deferredCount === 0
-          && stats.textureSnapshotCount === stats.rowCount
-          && stats.textureCount >= stats.textureSnapshotCount,
-      );
-    }, {
-      message: "expected reopening Sunburst to restore every nested thumbnail texture",
-      timeout: 20000,
-      intervals: [16, 25, 50, 100],
-    })
-    .toBe(true);
+  await expectLayerThumbnailsToSettle(page, {
+    message: "expected reopening Sunburst to restore every nested thumbnail texture",
+    rows: initialRowCount,
+  });
 
   if (kBackend === "geode") {
     const request = await requestWgpuDiagnostic(page);
@@ -4015,29 +3975,11 @@ test("Firefox renders every visible Splash layer thumbnail", async ({ browserNam
 
   await page.mouse.click(bounds.x + bounds.width * 0.25, bounds.y + 282);
   await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash");
-  await expect
-    .poll(async () => {
-      return page.evaluate(() => {
-        const stats = window.__donnerLayerThumbnailStats;
-        return Boolean(
-          stats
-            && stats.rowCount > 1
-            && stats.deferredCount === 0
-            && stats.renderedCount + stats.reusedCount === stats.rowCount,
-        );
-      });
-    }, {
-      message: "expected Firefox to publish every initially visible Splash thumbnail",
-      timeout: 20000,
-      intervals: [16, 25, 50, 100],
-    })
-    .toBe(true);
+  await expectLayerThumbnailsToSettle(page, {
+    message: "expected Firefox to publish every initially visible Splash thumbnail",
+  });
   const settledStats = await page.evaluate(() => window.__donnerLayerThumbnailStats);
   expect(settledStats?.bitmapCount).toBe(0);
-  expect(settledStats?.textureSnapshotCount).toBe(settledStats?.rowCount);
-  expect(settledStats?.textureCount).toBeGreaterThanOrEqual(
-    settledStats?.textureSnapshotCount || 0,
-  );
 
   // The 40 px Edit/Preview dock sits above the Layers panel. Keep the probes inside
   // the same named thumbnail rows after that dock shifts the panel down.
@@ -5910,14 +5852,11 @@ test.describe("Retina Geode splash", () => {
       "data-active-sample-id",
       "geode-splash",
     );
-    await expect.poll(() =>
-      page.evaluate(() => ({
-        count: window.__donnerLayerThumbnailStats?.rowCount,
-        pending: window.__donnerLayerThumbnailStats?.deferredCount,
-        textures: window.__donnerLayerThumbnailStats?.textureSnapshotCount,
-        lost: window.__donnerWorkerStats?.deviceLost,
-      })), { message: "Retina Geode completes every layer preview" })
-      .toEqual({ count: 15, pending: 0, textures: 15, lost: false });
+    await expectLayerThumbnailsToSettle(page, {
+      message: "Retina Geode completes every layer preview",
+      rows: 15,
+    });
+    expect(await page.evaluate(() => window.__donnerWorkerStats?.deviceLost)).toBe(false);
     await page.mouse.click(bounds.x + 16, bounds.y + 180);
     await expect.poll(() =>
       page.evaluate(() => window.__donnerViewportStats?.paneX ?? 0),

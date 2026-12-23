@@ -267,7 +267,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         namespace URI (1 to 2 days). `attr:dur@animate, animateMotion, animateTransform, set` in
         [animation](../spec_audit/animation.md); `feat:xml-names/xlink-namespace-matching` in
         [xml_data_formats](../spec_audit/xml_data_formats.md).
-  - [x] Remove the `arcs` value of `stroke-linejoin`. `val:stroke-linejoin/arcs` in
+  - [x] Remove the `arcs` and `miter-clip` values of `stroke-linejoin`. `val:stroke-linejoin/arcs`
+        and `val:stroke-linejoin/miter-clip` in
         [painting_properties](../spec_audit/painting_properties.md).
 - [ ] **Milestone 3: Donner SVG suite coverage (20 to 33 days)**
   - [ ] Author the 14 P1 case groups listed under [Test Suite Work](#test-suite-work) (5 to 8 days).
@@ -276,8 +277,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
   - [ ] Promote the existing unit and renderer-golden scenes for `vector-effect`, `pathLength`,
         `inline-size`, `white-space`, basic-shape clip paths and `fr` to portable SVG and PNG pairs
         (3 to 5 days).
-  - [ ] Decide the open reference conflicts RC1, RC2 and RC6 and add their cited cases (1 to 2
-        days).
+  - [ ] Decide the open reference conflicts RC2 and RC6 and add their cited cases (1 to 2 days).
   - [ ] Add the per-ledger "Tests to create" items as each milestone reaches their rows. No separate
         range: each is counted in the item that fixes its row.
 - [ ] **Milestone 4: CSS engine (30 to 52 days)**
@@ -1285,7 +1285,6 @@ needs a keep-as-extension or remove decision; none changes the rendering of conf
 
 | Behavior                                     | Donner does                                                                                                                           | Rows                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stroke-linejoin: miter-clip`                | Implemented on both renderers. A CR-strict agent ignores the declaration.                                                             | `val:stroke-linejoin/miter-clip` in [painting_properties](../spec_audit/painting_properties.md)                                                                                                                                                                                                                                                                   |
 | Removed `dominant-baseline` keywords         | `use-script` and `reset-size` act as `auto`; `no-change` copies the parent; `text-before-edge` and `text-after-edge` are accepted.    | `prop:dominant-baseline`, `val:dominant-baseline/use-script`, `val:dominant-baseline/no-change`, `val:dominant-baseline/reset-size` in [text_layout](../spec_audit/text_layout.md); the same three values plus `val:dominant-baseline/text-before-edge`, `val:dominant-baseline/text-after-edge` in [text_font_properties](../spec_audit/text_font_properties.md) |
 | Removed `alignment-baseline` keywords        | `auto`, `before-edge`, `after-edge` and `hanging` are accepted and mapped.                                                            | `val:alignment-baseline/auto`, `val:alignment-baseline/before-edge`, `val:alignment-baseline/after-edge` in [text_layout](../spec_audit/text_layout.md) and in [text_font_properties](../spec_audit/text_font_properties.md); `val:alignment-baseline/hanging` in [text_font_properties](../spec_audit/text_font_properties.md)                                   |
 | `baseline-shift: baseline`                   | Accepted.                                                                                                                             | `val:baseline-shift/baseline` in [text_layout](../spec_audit/text_layout.md) and in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                 |
@@ -1340,7 +1339,6 @@ name.
 | `FilterSystemTest.FilterOverPrimitiveLimitIsRejectedWithoutTruncation`, `RendererRegressionTests.FilterPrimitiveLimitRefusesElementOverTheLimit`                                                                                                                                                                                                                                                                                                                                                          | A filter over the primitive limit hides the element.                                                   | `feat:filter-effects-1/implementation-limits` in [filters_core](../spec_audit/filters_core.md)                                                                                                                                               |
 | `FilterGraphExecutorTest.AccountsForTurbulenceOctaveWork`, `FilterGraphExecutorTest.GaussianBlurExpandsDefaultPrimitiveSubregion`                                                                                                                                                                                                                                                                                                                                                                         | The octave budget; the expanded blur subregion.                                                        | `val:numOctaves/large`, `feat:filter-effects-1/gaussian-blur-default-subregion` in [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)                                                                               |
 | `SVGAnimateElement.ZeroDurationNoEffect`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | A zero `dur` has no effect instead of being ignored.                                                   | `attr:dur@animate, animateMotion, animateTransform, set` in [animation](../spec_audit/animation.md)                                                                                                                                          |
-| `RendererRegressionTests.MiterClipMatchesClippedJoinPolygon`, `RendererDriverTest.MiterClipRangeBoundsIncludeTheClippedTip`, `RendererDriverTest.MiterClipRangeBoundsIncludeDiagonalReversalCorners`, `PropertyRegistry.AdditionalKeywordProperties`, `EditorAppTest.MiterClipMarqueeIncludesTheClippedTip`, `RenderElementToBitmapTest.MiterClipThumbnailIncludesTheClippedTipExtent`, `SelectionAabbTest.MiterClipSelectionBoundsIncludeTheClippedTip`; resvg `painting/stroke-linejoin/miter-clip.svg` | The removed `miter-clip` join is parsed and drawn (RC1).                                               | `val:stroke-linejoin/miter-clip` in [painting_properties](../spec_audit/painting_properties.md)                                                                                                                                              |
 | `RenderingContextTest.TextPathHitTestUsesTransformedGlyphBounds`                                                                                                                                                                                                                                                                                                                                                                                                                                          | Text hits on the ink box.                                                                              | `feat:svg2/interact-hit-text-character-cells` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)                                                                                                                 |
 | `DonnerControllerTest.NestedLinksResolveToInnermost`                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A nested link resolves to the inner link.                                                              | `feat:svg2/interact-a-nested-links-inert` in [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)                                                                                                                     |
 | `SVGParser.XLinkAttributeUnderAnotherPrefixWarnsThatItIsNotInterpreted`                                                                                                                                                                                                                                                                                                                                                                                                                                   | XLink under another prefix is not interpreted.                                                         | `feat:xml-names/xlink-namespace-matching` in [xml_data_formats](../spec_audit/xml_data_formats.md)                                                                                                                                           |
@@ -1386,7 +1384,7 @@ P2 groups (TC13, TC64 and TC121) already have a case, which leaves 34 to author.
 | structure/image (embedded)     | 0  | 3  | 1  | SVG image sizing; `href` precedence.                                                                 |
 | shapes                         | 2  | 3  | 1  | `pathLength` on paths and on every basic shape; zero-length closed subpath caps.                     |
 | geometry                       | 2  | 4  | 1  | `d` and `cx`, `cy`, `r`, `width`, `height` as CSS properties; `transform-box`; `non-scaling-stroke`. |
-| painting                       | 1  | 4  | 1  | Marker `refX` keywords; `miter-clip` treated as invalid; `linearRGB` gradients.                      |
+| painting                       | 1  | 4  | 1  | Marker `refX` keywords; `linearRGB` gradients.                                                       |
 | paint-servers                  | 0  | 2  | 1  | `fr` edge cases with cited references; transparent stops.                                            |
 | text                           | 3  | 6  | 3  | `inline-size` wrapping; `white-space`; `textPath` on basic shapes; `text-overflow`.                  |
 | masking                        | 1  | 1  | 0  | `clip-path` basic shapes; the `fill-box` reference box.                                              |
@@ -1433,13 +1431,13 @@ registration cross-check rows whose tests belong to the owning ledger.
 
 ### Reference conflicts
 
-The upstream resvg fixture stays unchanged in each case. RC1, RC2 and RC6 are open and need a Donner
-case or a policy decision with a cited rationale; the others are settled. Details are in the
-coverage ledger.
+The upstream resvg fixture stays unchanged in each case. RC2 and RC6 are open and need a Donner case
+or a policy decision with a cited rationale; the others are settled. Details are in the coverage
+ledger.
 
-- **RC1 (open).** `painting/stroke-linejoin/miter-clip.svg` shows the clipped miter. The CR removed
-  `miter-clip`, so the declaration is invalid. Donner passes the case because it implements the
-  removed value (`val:stroke-linejoin/miter-clip` in
+- **RC1 (settled).** `painting/stroke-linejoin/miter-clip.svg` shows the clipped miter. The CR
+  removed `miter-clip`, so the declaration is invalid. Donner ignores it and compares the case with
+  its own golden (`val:stroke-linejoin/miter-clip` in
   [painting_properties](../spec_audit/painting_properties.md)).
 - **RC2 (open).** The two `non-presentational-attribute.svg` cases expect SVG 1.1 to ignore `height`
   in `style`. In the CR it is a CSS property. Donner runs both without comparing.
@@ -1621,8 +1619,6 @@ Decisions the ledgers surface for the maintainer:
   closed subpaths (`feat:svg2/marker-orient-closed-subpath` in
   [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md)) and the legacy
   keywords in the legacy table: follow the CR and add Donner cases, or keep the reference behavior?
-- **Removed join.** Does `miter-clip` stay as a documented extension
-  (`val:stroke-linejoin/miter-clip` in [painting_properties](../spec_audit/painting_properties.md))?
 - **Nested `svg` isolation.** Follow the CR (always an isolated group) or Compositing 1
   (`feat:svg2-render/svg-element-is-isolated-group` in
   [color_compositing](../spec_audit/color_compositing.md))?

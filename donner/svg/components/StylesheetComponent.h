@@ -163,7 +163,7 @@ struct StylesheetComponent {
 
   /// Font faces contributed by this active CSS sheet, including imported ones.
   std::span<const css::FontFace> cascadeFontFaces() const UTILS_LIFETIME_BOUND {
-    if (!isCssType()) {
+    if (!isActive()) {
       return {};
     }
     return combinedFontFaces.empty() ? stylesheet.fontFaces()
@@ -188,6 +188,13 @@ struct StylesheetComponent {
   bool isCssType() const { return type.empty() || type.equalsIgnoreCase("text/css"); }
 
   /**
+   * Returns true if this stylesheet takes part in the cascade: its rules, font faces, imports and
+   * selector dependencies apply. Use \ref isCssType instead to ask whether \ref text is CSS, for
+   * example before parsing it or mapping its rules to the document source.
+   */
+  bool isActive() const { return isCssType(); }
+
+  /**
    * Returns true if this stylesheet contains an attribute selector that could match an attribute
    * with the given local name, meaning writing that attribute can change which elements the
    * stylesheet matches.
@@ -199,7 +206,7 @@ struct StylesheetComponent {
    * @param localName Attribute local name, compared case-insensitively to over-approximate.
    */
   bool usesAttributeInSelector(std::string_view localName) const {
-    if (!isCssType()) {
+    if (!isActive()) {
       return false;
     }
     return dependencySummary.usesAttribute(localName);

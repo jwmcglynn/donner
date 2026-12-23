@@ -9,6 +9,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -18,6 +19,7 @@
 #include "donner/base/tasks/TaskScope.h"
 #include "donner/base/tests/StallGuard.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -1284,6 +1286,30 @@ TEST(StyleParallel, DeepSelectorAndDeclarationUseTheUnchangedSerialCascade) {
       EXPECT_EQ(candidate.traces, 0u);
     }
     ExpectSame(serial, candidate);
+  }
+}
+
+TEST(StyleParallel, InactiveSheetWithADeepSelectorStaysEligibleForScheduling) {
+  std::string source = SiblingScene(1050);
+  source.insert(source.find("<g id="),
+                "<style id='deep'>.leaf:is(:is(:is(:is(:is(.leaf))))) { fill: blue; }</style>");
+  for (const auto& [type, scheduled] :
+       {std::pair<std::string_view, std::uint64_t>{"text/plain", 1}, {"text/css", 0}}) {
+    SCOPED_TRACE(type);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    ASSERT_FALSE(parsed.hasError());
+    auto doc = std::move(parsed).result();
+    const auto element = doc.querySelector("#deep");
+    ASSERT_THAT(element, testing::Optional(testing::_));
+    element->cast<SVGStyleElement>().setType(type);
+    tasks::TaskScheduler scheduler({.workerCount = 2});
+    StyleSystem().computeAllStyles(doc.registry(), warnings,
+                                   StyleSystem::FullRestyle::DiscardAndRecompute, &scheduler);
+    if constexpr (kNativeStyleStackAdmission) {
+      EXPECT_THAT(doc.registry().ctx().get<StyleCascadeMetrics>().scheduledPasses,
+                  testing::Eq(scheduled));
+    }
   }
 }
 

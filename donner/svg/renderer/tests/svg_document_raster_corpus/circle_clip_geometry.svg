@@ -4,7 +4,7 @@
     <clipPath id="nested"><rect width="64" height="64" clip-path="circle(45% at center) view-box"/></clipPath>
   </defs>
   <g clip-path="circle(farthest-side at right 4px bottom 6px) fill-box">
-    <path d="M4 30L24 4L44 30" fill="orange" stroke="navy" stroke-width="5" stroke-linejoin="miter-clip"/>
+    <path d="M4 30L24 4L44 30" fill="orange" stroke="navy" stroke-width="5" stroke-linejoin="miter"/>
   </g>
   <use href="#shape" x="8" y="32" font-size="10"/>
   <use href="#shape" x="36" y="32" font-size="6"/>

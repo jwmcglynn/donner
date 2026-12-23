@@ -402,6 +402,10 @@ unverified hypotheses; it never authorizes changing references, thresholds or sk
 
 The resvg test suite (`//donner/svg/renderer/tests:resvg_test_suite`) provides comprehensive SVG validation.
 
+`//donner/svg/renderer/tests:wpt_svg_reftests_default_text` (also `_max` and `_geode`) runs the script-free
+web-platform-tests SVG reference tests. When a fix makes a listed test identical to its reference, the test fails until
+you remove its entry from `KnownFailures()` or `GeodeKnownFailures()` in `wpt_svg_reftests.cc`.
+
 ### Test-Driven Development
 
 Identify relevant resvg tests before implementing a feature, use them as acceptance criteria, and triage failures per [README_resvg_test_suite.md](donner/svg/renderer/tests/README_resvg_test_suite.md#triaging-test-failures).

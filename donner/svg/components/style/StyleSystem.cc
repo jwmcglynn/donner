@@ -123,7 +123,7 @@ void SynchronizeStylesheetFonts(ResourceManagerContext& resources, Registry& reg
 
 bool IsActiveAuthorStylesheet(const Registry& registry, Entity entity,
                               const StylesheetComponent& stylesheet) {
-  return HasSvgNamespace(registry, entity) && stylesheet.isCssType() &&
+  return HasSvgNamespace(registry, entity) && stylesheet.isActive() &&
          !stylesheet.isUserAgentStylesheet && !stylesheet.sourceMap.empty();
 }
 
@@ -140,7 +140,7 @@ bool IsSelectorSubject(const Registry& registry, Entity dataEntity) {
 
 bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent& stylesheet,
                             Entity stylesheetEntity, Entity dataEntity) {
-  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isCssType() ||
+  if (!HasSvgNamespace(registry, stylesheetEntity) || !stylesheet.isActive() ||
       !IsSelectorSubject(registry, dataEntity)) {
     return false;
   }
@@ -4716,7 +4716,7 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
 namespace {
 
 bool HasPotentialLayeredFonts(const StylesheetComponent& sheet) {
-  if (!sheet.isCssType() || sheet.isUserAgentStylesheet || sheet.cascadeFontFaces().empty()) {
+  if (!sheet.isActive() || sheet.isUserAgentStylesheet || sheet.cascadeFontFaces().empty()) {
     return false;
   }
   return sheet.stylesheet.layers() ||
@@ -4799,7 +4799,7 @@ void UpdateLayeredFontOrder(Registry& registry, ResourceManagerContext& resource
   StylesheetFontOrder order(resources);
   const auto add = [&](Entity entity) {
     const auto& sheet = registry.get<StylesheetComponent>(entity);
-    if (sheet.isCssType() && HasSvgNamespace(registry, entity)) {
+    if (sheet.isActive() && HasSvgNamespace(registry, entity)) {
       AddStylesheetFontLayers(order, sheet, activeLayers);
     }
   };
@@ -5184,7 +5184,7 @@ std::uint8_t StyleSystem::styleEditDependencies(const Registry& registry,
   std::uint8_t relations = 0;
   for (auto view = registry.view<const StylesheetComponent>(); auto entity : view) {
     const auto& sheet = view.get<const StylesheetComponent>(entity);
-    if (!HasSvgNamespace(registry, entity) || !sheet.isCssType()) {
+    if (!HasSvgNamespace(registry, entity) || !sheet.isActive()) {
       continue;
     }
     const auto& summary = sheet.dependencySummary;

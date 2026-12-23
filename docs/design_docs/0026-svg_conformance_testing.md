@@ -39,8 +39,11 @@ scenarios exercise animation and no-JavaScript interactivity with semantic and p
 | resvg base                 | Complete pinned upstream SVG/PNG corpus                                      | Shared C++ GoogleTest/pixelmatch harness                                    |
 | SVG2 extensions            | Minimal SVG/PNG pairs with specification assertion and oracle provenance     | Same native harness                                                         |
 | Native scenarios           | SVG plus controlled time/input and state assertions; PNG samples when useful | C++ production document APIs, no JavaScript                                 |
-| Curated W3C/WPT cases      | Selected licensed PNG cases or suitable SVG reftests                         | Add only when the existing lanes cannot express the assertion adequately    |
+| WPT reference tests        | Script-free SVG reftests from `third_party/web-platform-tests/`              | `//donner/svg/renderer/tests:wpt_svg_reftests_*`                            |
 | Scripted browser/DOM cases | Original harness-dependent WPT tests                                         | Separate future scripting integration; not a dependency of native scenarios |
+
+WPT follows the editor's draft and browser behavior, so a few of its tests contradict the SVG 2
+Candidate Recommendation or test features that it does not contain. Donner follows the CR there.
 
 For SVG reference tests, rendering both sides through the same engine can expose relative differences,
 but shared implementation bugs can make both outputs wrong. Preserve the assertion and independent
@@ -57,7 +60,8 @@ conformance also includes scripting and other required surfaces.
 - [ ] Complete the static base and extension milestones in [0057](0057-donner_svg2_test_suite.md).
 - [ ] Audit all SVG2 chapters, tables, algorithms, and IDL members with linked evidence.
 - [ ] Connect native scenarios to the animation implementation and production input APIs.
-- [ ] Add targeted W3C/WPT cases only for reviewed coverage gaps with clear licensing and oracles.
+- [x] Run the script-free WPT SVG reference tests. `KnownFailures()` in
+      `donner/svg/renderer/tests/wpt_svg_reftests.cc` gives the reason for each test that does not match.
 - [ ] Qualify the broader release profile and publish exact limitations with the tested revision.
 
 The next step is the native suite and failure-triage integration. Its implementation checklist has

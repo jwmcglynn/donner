@@ -1171,7 +1171,6 @@ ParseResult<StrokeLinecap> ParseStrokeLinecap(std::span<const css::ComponentValu
 
 constexpr std::pair<std::string_view, StrokeLinejoin> kStrokeLinejoinKeywords[] = {
     {"miter", StrokeLinejoin::Miter},
-    {"miter-clip", StrokeLinejoin::MiterClip},
     {"round", StrokeLinejoin::Round},
     {"bevel", StrokeLinejoin::Bevel},
 };

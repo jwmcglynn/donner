@@ -759,6 +759,29 @@
       "max_pixels": 0
     },
     {
+      "id": "miter-clip",
+      "paths": [
+        "painting/stroke-linejoin/miter-clip.svg"
+      ],
+      "kinds": [
+        "shared_golden"
+      ],
+      "classification": "reference-disagreement",
+      "disposition": "Compare with the initial miter join, which falls back to a bevel at the authored miter limit.",
+      "evidence": [
+        "donner/svg/renderer/testdata/golden/README.md",
+        "donner/svg/renderer/tests/RendererRegression_tests.cc",
+        "https://www.w3.org/TR/SVG2/painting.html#StrokeLinejoinProperty"
+      ],
+      "removal_criteria": "Switch to the adjacent image if it draws the corner without a clipped miter tip.",
+      "reference_provenance": "Donner rendering; the archived image clips the miter at the limit.",
+      "max_threshold": 0.02,
+      "max_pixels": 100,
+      "references": {
+        "shared_golden": "donner/svg/renderer/testdata/golden/donner-miter-clip.png"
+      }
+    },
+    {
       "id": "stroked-text-gradient",
       "paths": [
         "painting/stroke/linear-gradient-on-text.svg",

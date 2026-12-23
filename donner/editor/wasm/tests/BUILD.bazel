@@ -244,6 +244,8 @@ playwright_bin.playwright_test(
         "gpu-image-transfer-comparison.ts",
         "gpu-session-console.ts",
         "latency-gates.mjs",
+        "layer-thumbnail-progress.mjs",
+        "layer-thumbnail-settle.ts",
         "masked-drag-counters.mjs",
         "package.json",
         "package-identity.mjs",
@@ -375,6 +377,8 @@ filegroup(
         "flat-capture-retake.mjs",
         "gesture-streams.ts",
         "gpu-session-console.ts",
+        "layer-thumbnail-progress.mjs",
+        "layer-thumbnail-settle.ts",
         "sample-thumbnail-quiescence.mjs",
         "sample-thumbnail-settle.ts",
         "startup-phases.mjs",
@@ -1313,6 +1317,8 @@ playwright_bin.playwright_test(
         "flat-capture-retake.mjs",
         "gesture-streams.ts",
         "gpu-session-console.ts",
+        "layer-thumbnail-progress.mjs",
+        "layer-thumbnail-settle.ts",
         "package.json",
         "package-identity.mjs",
         "pipeline-compile-readiness.mjs",
@@ -1392,6 +1398,8 @@ playwright_bin.playwright_test(
         "flat-capture-retake.mjs",
         "gesture-streams.ts",
         "gpu-session-console.ts",
+        "layer-thumbnail-progress.mjs",
+        "layer-thumbnail-settle.ts",
         "package.json",
         "package-identity.mjs",
         "pipeline-compile-readiness.mjs",
@@ -1440,6 +1448,15 @@ js_test(
     copy_data_to_bin = False,
     data = ["flat-capture-retake.mjs"],
     entry_point = "flat-capture-retake.spec.mjs",
+    node_options = ["--test"],
+)
+
+js_test(
+    name = "layer_thumbnail_progress_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = ["layer-thumbnail-progress.mjs"],
+    entry_point = "layer-thumbnail-progress.spec.mjs",
     node_options = ["--test"],
 )
 

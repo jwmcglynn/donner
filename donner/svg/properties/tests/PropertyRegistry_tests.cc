@@ -1984,7 +1984,6 @@ TEST(PropertyRegistry, AdditionalKeywordProperties) {
   {
     const std::pair<const char*, StrokeLinejoin> cases[] = {
         {"miter", StrokeLinejoin::Miter},
-        {"miter-clip", StrokeLinejoin::MiterClip},
         {"round", StrokeLinejoin::Round},
         {"bevel", StrokeLinejoin::Bevel},
     };
@@ -2028,9 +2027,12 @@ TEST(PropertyRegistry, InvalidVerticalGlyphAliasPreservesEarlierDeclaration) {
 }
 
 TEST(PropertyRegistry, InvalidStrokeLinejoinPreservesEarlierDeclaration) {
-  PropertyRegistry registry;
-  registry.parseStyle("stroke-linejoin: round; stroke-linejoin: arcs");
-  EXPECT_THAT(registry.strokeLinejoin.get(), Optional(StrokeLinejoin::Round));
+  for (const char* invalid : {"arcs", "miter-clip"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle(std::string("stroke-linejoin: round; stroke-linejoin: ") + invalid);
+    EXPECT_THAT(registry.strokeLinejoin.get(), Optional(StrokeLinejoin::Round));
+  }
 }
 
 TEST(PropertyRegistry, DisplayAnchorVisibilityOverflowAndPointerEventsErrors) {

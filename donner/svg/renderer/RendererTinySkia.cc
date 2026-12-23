@@ -494,8 +494,7 @@ std::vector<tiny_skia::Path> JoinTinyPathsByChunk(std::span<const tiny_skia::Pat
  */
 bool TinyStrokeMayReachTarget(const tiny_skia::Path& glyph, const tiny_skia::Stroke& stroke,
                               const tiny_skia::Transform& transform, float width, float height) {
-  const bool miter = stroke.lineJoin == tiny_skia::LineJoin::Miter ||
-                     stroke.lineJoin == tiny_skia::LineJoin::MiterClip;
+  const bool miter = stroke.lineJoin == tiny_skia::LineJoin::Miter;
   const float joinReach = miter ? std::max(stroke.miterLimit, 1.0f) : 1.0f;
   const float capReach =
       stroke.lineCap == tiny_skia::LineCap::Square ? std::numbers::sqrt2_v<float> : 1.0f;
@@ -765,7 +764,6 @@ tiny_skia::LineCap toTinyLineCap(StrokeLinecap lineCap) {
 tiny_skia::LineJoin toTinyLineJoin(StrokeLinejoin lineJoin) {
   switch (lineJoin) {
     case StrokeLinejoin::Miter: return tiny_skia::LineJoin::Miter;
-    case StrokeLinejoin::MiterClip: return tiny_skia::LineJoin::MiterClip;
     case StrokeLinejoin::Round: return tiny_skia::LineJoin::Round;
     case StrokeLinejoin::Bevel: return tiny_skia::LineJoin::Bevel;
   }

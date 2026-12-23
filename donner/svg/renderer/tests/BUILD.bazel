@@ -2569,6 +2569,53 @@ donner_variant_cc_test(
     shard_count = 8,
 )
 
+donner_cc_test(
+    name = "wpt_svg_reftests_impl",
+    srcs = ["wpt_svg_reftests.cc"],
+    data = ["//third_party/web-platform-tests:svg_reftests"],
+    tags = ["manual"],
+    deps = [
+        ":image_comparison_test_fixture",
+        ":renderer_test_backend",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/resources:sandboxed_file_resource_loader",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_variant_cc_test(
+    name = "wpt_svg_reftests",
+    # Each test renders two 800x600 pages. In one process the suite takes longer than 60 s.
+    size = "medium",
+    dep = ":wpt_svg_reftests_impl",
+    named_variants = [
+        {
+            "name": "default_text",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "false",
+        },
+        {
+            "name": "max",
+            "backend": "tiny_skia",
+            "text": "true",
+            "text_full": "true",
+        },
+        {
+            "name": "geode",
+            "backend": "geode",
+            "text": "true",
+            "text_full": "false",
+            "args": ["--gtest_filter=-*_TinyGolden"],
+        },
+    ],
+    opens_gpu_device = True,
+    remote_parallel_ci = True,
+    shard_count = 8,
+)
+
 # Full-graph CI exercises both disjoint sets in the full shaping tier. The affected
 # planner omits the nontext half when the default tier covers those cases.
 [donner_multi_transitioned_test(
@@ -2687,6 +2734,24 @@ configured_dependency_audit_test(
     tags = ["manual"],
     target = ":resvg_test_suite_wgpu_reference_linux",
     target_compatible_with = ["@platforms//os:linux"],
+)
+
+donner_cc_fuzzer(
+    name = "document_edit_query_fuzzer",
+    testonly = True,
+    srcs = ["DocumentEditQuery_fuzzer.cc"],
+    corpus = "document_edit_query_corpus",
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    # Each input prepares a document several times, so it runs only 10 to 15 inputs per second.
+    # In 90 s it found one of the bugs it was written for in 4 of 16 runs, in 300 s in 13 of 16.
+    soak_seconds = 300,
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource_test_fixture",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/renderer",
+    ],
 )
 
 donner_cc_fuzzer(

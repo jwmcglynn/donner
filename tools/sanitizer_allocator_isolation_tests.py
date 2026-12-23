@@ -1,7 +1,8 @@
 """Exercises the Sanitizers workflow's test commands.
 
 Runs each step's script against a recording Bazel stand-in to check that replacement allocators
-stay out of the sanitizer lanes, and that a red phase never skips a later one.
+stay out of the sanitizer lanes, that the parts of a lane together run every test once, and that a
+red phase never skips a later one.
 """
 
 import ast
@@ -43,6 +44,32 @@ def _test_steps(job):
     return [step for step in _steps(job) if "bazelisk test" in step]
 
 
+def _parts(job):
+    """The values of each `matrix.include` entry of a job."""
+    block = re.search(r"(?m)^        include:\n((?:          .*\n)+)", job).group(1)
+    return [dict(re.findall(r"(?m)^(?:- |  )(\w+): (.*)$", re.sub(r"(?m)^ {10}", "", entry)))
+            for entry in re.split(r"(?m)^(?=          - )", block) if entry]
+
+
+def _step_parts(job, step):
+    """The parts of a job that run a step."""
+    only = re.search(r"(?m)^        if: .*&& matrix\.part == '([\w-]+)' }}$", step)
+    return [part for part in _parts(job) if not only or part["part"] == only.group(1)]
+
+
+def partition_problems(job):
+    """Ways the parts of a lane could together miss part of //donner/...
+
+    Whatever one command of a lane leaves out, another command of that lane must select.
+    """
+    phases = [value.split() for part in _parts(job) for key, value in part.items() if key != "part"]
+    selected = [pattern for phase in phases for pattern in phase if not pattern.startswith("-")]
+    problems = [] if selected.count("//donner/...") == 1 else ["no single part selects //donner/..."]
+    return problems + ["%s is left out of the whole lane" % pattern[1:]
+                       for phase in phases for pattern in phase
+                       if pattern.startswith("-") and pattern[1:] not in selected]
+
+
 def later_step_problems(workflow):
     """How a red test step could skip a later test step of its job.
 
@@ -64,11 +91,13 @@ def later_step_problems(workflow):
             problems.append("%s: '%s' has no id for later steps to test"
                             % (job_name, _step_name(steps[0])))
             continue
-        required = ("        if: ${{ !cancelled() && steps.%s.outcome != 'skipped' }}\n"
-                    % first.group(1))
+        # A step may name the one part that runs it.
+        required = re.compile(
+            r"(?m)^        if: \$\{\{ !cancelled\(\) && steps\.%s\.outcome != 'skipped'"
+            r"(?: && matrix\.part == '[\w-]+')? }}$" % re.escape(first.group(1)))
         problems.extend("%s: '%s' does not run after a red '%s'"
                         % (job_name, _step_name(step), _step_name(steps[0]))
-                        for step in steps[1:] if required not in step)
+                        for step in steps[1:] if not required.search(step))
     return problems
 
 
@@ -109,8 +138,8 @@ class SanitizerWorkflowFixture(unittest.TestCase):
         )
         cls.executables.write_python_entry("bazelisk", cls.fixture_bin / "bazelisk_fixture.py")
 
-    def _run_step(self, name, failing=()):
-        """(exit code, Bazel test commands) of one step's script.
+    def _run_step(self, name, part, failing=()):
+        """(exit code, Bazel test commands) of one step's script in one part of its job.
 
         `failing` holds the 1-based positions of the test commands that report failed tests.
         """
@@ -134,6 +163,9 @@ class SanitizerWorkflowFixture(unittest.TestCase):
                                QUERY_SUITES=json.dumps(query_suites), RUNNER_TEMP=str(root),
                                FAIL_TEST_COMMANDS=",".join(str(position) for position in failing))
             environment["PATH"] = str(self.fixture_bin) + os.pathsep + environment["PATH"]
+            environment.update(
+                (variable, part[key]) for variable, key in
+                re.findall(r"(?m)^          (\w+): \$\{\{ matrix\.(\w+) }}$", step))
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", script],
                 env=environment,
@@ -149,9 +181,13 @@ class SanitizerWorkflowFixture(unittest.TestCase):
             return result.returncode, [command for command in commands if command[0] == "test"]
 
     def _commands(self, sanitizer):
-        status, commands = self._run_step(f"Test //donner/... with {sanitizer}")
-        self.assertEqual(status, 0)
-        return commands
+        """The test commands of every part of one sanitizer's lane."""
+        lane = []
+        for part in _parts(_jobs(self.workflow)[sanitizer.lower()]):
+            status, commands = self._run_step(f"Test //donner/... with {sanitizer}", part)
+            self.assertEqual(status, 0)
+            lane += commands
+        return lane
 
     @classmethod
     def _expand_suite(cls, label):
@@ -227,10 +263,39 @@ class SanitizerAllocatorIsolationTest(SanitizerWorkflowFixture):
                         f"{sanitizer} must retain its allocator when running {target}",
                     )
 
-    def test_regular_parser_and_gpu_tests_remain_selected(self):
+    def test_a_part_leaves_out_only_what_another_command_of_its_lane_selects(self):
+        for name in ("asan", "ubsan"):
+            job = _jobs(self.workflow)[name]
+            self.assertEqual(partition_problems(job), [], name)
+            whole = "            targets: //donner/... "
+            self.assertEqual(job.count(whole), 1, name)
+            weakened = {
+                "extra exclusion": (whole + "-//donner/css/... ",
+                                    "//donner/css/... is left out of the whole lane"),
+                "narrower part": ("            targets: //donner/svg/... ",
+                                  "no single part selects //donner/..."),
+            }
+            for case, (targets, expected) in weakened.items():
+                with self.subTest(job=name, case=case):
+                    self.assertEqual(partition_problems(job.replace(whole, targets)), [expected])
+
+    def test_the_parts_of_a_lane_together_run_each_test_once(self):
+        targets = (
+            "//donner:threading_symbol_check_test",
+            "//donner/editor/tests:editor_shell_tests",
+            "//donner/gpu:gpu_tests",
+            "//donner/svg/parser:parser_tests",
+            "//donner/svg/renderer:geode_excludes_tiny_skia_audit",
+            "//donner/svg/renderer/geode:geo_encoder_tests",
+            "//donner/svg/renderer/testsuite:sibling_with_the_same_prefix",
+            "//donner/svg/renderer/tests:renderer_geode_golden_tests",
+            "//donner/svg/renderer/tests:renderer_geode_tests",
+            "//donner/svg/renderer/tests:resvg_test_suite_geode",
+            "//donner/svg/renderer/tests/qualification:nested_package_tests",
+        )
         for sanitizer in ("ASan", "UBSan"):
             commands = self._commands(sanitizer)
-            for target in ("//donner/svg/parser:parser_tests", "//donner/gpu:gpu_tests"):
+            for target in targets:
                 with self.subTest(sanitizer=sanitizer, target=target):
                     self.assertEqual(sum(self._selects(command, target) for command in commands), 1)
 
@@ -240,26 +305,34 @@ class SanitizerPhaseContinuationTest(SanitizerWorkflowFixture):
 
     def test_every_phase_of_a_step_runs_when_another_one_is_red(self):
         phases = 0
-        for job_name, job in _jobs(self.workflow).items():
-            for step in _test_steps(job):
-                name = _step_name(step)
-                status, green = self._run_step(name)
-                self.assertEqual(status, 0, name)
-                phases += len(green)
-                positions = range(1, len(green) + 1)
-                for failing in sorted({(position,) for position in positions} | {tuple(positions)}):
-                    with self.subTest(job=job_name, step=name, failing=failing):
-                        status, commands = self._run_step(name, failing)
-                        self.assertEqual(commands, green)
-                        self.assertEqual(status, TESTS_FAILED)
-        # ASan: the leak-checked suite and the no-leak suites. UBSan: the suite and three corpora.
-        self.assertEqual(phases, 6)
+        runs = [(job_name, part, _step_name(step)) for job_name, job in _jobs(self.workflow).items()
+                for step in _test_steps(job) for part in _step_parts(job, step)]
+        for job_name, part, name in runs:
+            status, green = self._run_step(name, part)
+            self.assertEqual(status, 0, name)
+            phases += len(green)
+            positions = range(1, len(green) + 1)
+            for failing in sorted({(position,) for position in positions} | {tuple(positions)}):
+                with self.subTest(job=job_name, part=part["part"], step=name, failing=failing):
+                    status, commands = self._run_step(name, part, failing)
+                    self.assertEqual(commands, green)
+                    self.assertEqual(status, TESTS_FAILED)
+        # Each part of ASan: leak-checked and no-leak tests. Each part of UBSan: its tests. The three
+        # UBSan corpora run in one part.
+        self.assertEqual(phases, 9)
+
+    def test_a_red_part_does_not_cancel_the_other_part(self):
+        for job_name in ("asan", "ubsan"):
+            job = _jobs(self.workflow)[job_name]
+            self.assertIn("      fail-fast: false\n", job, job_name)
+            self.assertEqual([part["part"] for part in _parts(job)], ["renderer-tests", "other"])
 
     def test_later_test_steps_run_after_a_red_step(self):
         self.assertEqual(later_step_problems(self.workflow), [])
 
     def test_weakened_step_conditions_are_rejected(self):
-        condition = "        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' }}\n"
+        condition = ("        if: ${{ !cancelled() && steps.ubsan.outcome != 'skipped' "
+                     "&& matrix.part == 'other' }}\n")
         self.assertEqual(self.workflow.count(condition), 1)
         replay = "'Replay untrusted-input fuzzer corpora with UBSan' does not run after a red"
         weakened = {
