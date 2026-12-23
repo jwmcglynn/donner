@@ -29,6 +29,7 @@ exports_files(
         "rules.bzl",
         "ci_xcode.bzl",
         "performance.bzl",
+        "private_driver_cache.sh",
     ],
     visibility = ["//visibility:public"],
 )
@@ -243,6 +244,13 @@ py_test(
     size = "small",
     srcs = ["sanitizer_runtime_provenance_tests.py"],
     data = [":rules.bzl"],
+)
+
+py_test(
+    name = "private_driver_cache_tests",
+    size = "small",
+    srcs = ["private_driver_cache_tests.py"],
+    data = [":private_driver_cache.sh"],
 )
 
 py_test(

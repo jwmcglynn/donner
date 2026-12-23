@@ -1,5 +1,6 @@
 load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test", "donner_multi_transitioned_test")
 load("//build_defs:visibility.bzl", "donner_internal_visibility")
+load(":vulkan_driver_test.bzl", "vulkan_driver_test")
 
 # The Vulkan solid-fill test renders the shared solid-fill scene through
 # donner::gpu + the emitted SPIR-V and compares it against an independent
@@ -29,7 +30,7 @@ donner_cc_test(
 
 # Device-level regressions for the resource-state wiring: what the backend emits and what it
 # leaves in the tracker when work fails. Needs a real device, so Linux only.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_resource_state_device_tests",
     srcs = ["VulkanResourceStateDevice_tests.cc"],
     env = {
@@ -127,7 +128,7 @@ donner_multi_transitioned_test(
 # in 8-bit unorm, so there is no cross-driver quantization freedom to control
 # for - running on whatever driver the host exposes covers the real hardware
 # path a pinned software driver never would.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_color_matrix_tests",
     # 174 cases across three suites, 65 s of test time measured on a software-rasterizer
     # lane, so the implicit "small" this used to take is wrong by construction: that
@@ -262,7 +263,7 @@ donner_cc_test(
 # Deliberately carries no executor-routing properties, for the reason spelled out
 # on the solid-fill wrapper above: a property naming a worker class the execution
 # pool does not offer queues the action forever instead of failing.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_sub_rectangle_copy_tests",
     srcs = ["VulkanSubRectangleCopy_tests.cc"],
     env = {
@@ -280,7 +281,7 @@ donner_cc_test(
 
 # Vulkan writeTexture destination-origin conformance: one rectangle uploaded at a nonzero origin,
 # compared against the shared expected image so the untouched texels around it are checked too.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_sub_rectangle_upload_tests",
     srcs = ["VulkanSubRectangleUpload_tests.cc"],
     env = {
@@ -312,7 +313,7 @@ donner_cc_library(
     ],
 )
 
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_buffer_writes_tests",
     srcs = ["VulkanBufferWrites_tests.cc"],
     env = {
@@ -340,7 +341,7 @@ donner_cc_test(
 # an index range the encoder refuses before any command buffer exists. Like the
 # compute test this compares against a host-computed image whose edges are all
 # pixel-aligned, so no driver is pinned.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_indexed_draw_tests",
     srcs = ["VulkanIndexedDraw_tests.cc"],
     env = {
@@ -387,7 +388,7 @@ donner_cc_test(
 
 # Host buffer mapping on Vulkan: readiness against the submission serial, range bounds, and the
 # fail-closed paths for a released mapping and a destroyed buffer.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_buffer_mapping_tests",
     srcs = ["VulkanBufferMapping_tests.cc"],
     env = {
@@ -407,7 +408,7 @@ donner_cc_test(
 
 # Device loss on Vulkan: the loss condition a device shares with the other devices over its root,
 # a driver-reported loss declared to that root, and waits and mappings that end on it.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_device_loss_tests",
     srcs = ["VulkanDeviceLoss_tests.cc"],
     env = {
@@ -438,7 +439,7 @@ donner_cc_test(
     ],
 )
 
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_queue_progress_tests",
     srcs = ["VulkanQueueProgress_tests.cc"],
     env = {
@@ -456,7 +457,7 @@ donner_cc_test(
 
 # Texture views on Vulkan: which views get a native image view, and that binding one without it
 # stays refused.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_texture_view_tests",
     srcs = ["VulkanTextureView_tests.cc"],
     env = {
@@ -474,7 +475,7 @@ donner_cc_test(
 
 # A second runtime device over one native Vulkan root registers the producer's image without
 # taking ownership of it. Linux-only because it opens a real Vulkan device.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_texture_registration_tests",
     srcs = ["VulkanTextureRegistration_tests.cc"],
     env = {
@@ -491,7 +492,7 @@ donner_cc_test(
     ],
 )
 
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_ui_renderer_tests",
     srcs = ["VulkanUiRenderer_tests.cc"],
     env = {
@@ -512,7 +513,7 @@ donner_cc_test(
 # surface hooks. Headless because presentation is the part of the runtime a machine with no display
 # cannot otherwise exercise, and the part whose synchronization is easiest to get wrong; a loader
 # without VK_EXT_headless_surface skips, naming it.
-donner_cc_test(
+vulkan_driver_test(
     name = "vulkan_surface_tests",
     srcs = ["VulkanSurface_tests.cc"],
     env = {

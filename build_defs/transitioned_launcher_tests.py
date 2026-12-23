@@ -39,17 +39,26 @@ def _extract_launcher_template():
     raise AssertionError("Unable to extract launcher template from build_defs/rules.bzl")
 
 
+def _launcher_constant(name):
+    tree = ast.parse(_runfile("build_defs/rules.bzl").read_text(encoding="utf-8"))
+    return next(ast.literal_eval(node.value) for node in tree.body
+                if isinstance(node, ast.Assign) and node.targets[0].id == name)
+
+
 def _write_executable(path, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
 
-def _render_launcher(template, root, logical_impl="_donner_transitioned/pkg/target"):
+def _render_launcher(template, root, logical_impl="_donner_transitioned/pkg/target",
+                     find_driver_cache="", through_driver_cache=""):
     launcher_path = root / "launcher.sh"
     rendered = template.format(
         logical_impl=logical_impl,
         logical_symbolizer="",
+        find_driver_cache=find_driver_cache,
+        through_driver_cache=through_driver_cache,
         fixed_args="",
     )
     _write_executable(launcher_path, rendered)
@@ -142,6 +151,33 @@ class TransitionedLauncherTest(unittest.TestCase):
                     stdout, _ = process.communicate()
                     self.assertEqual(process.returncode, status)
                     self.assertEqual(stdout.strip(), str(process.pid))
+
+    def test_runs_the_program_through_the_driver_cache_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            launcher = _render_launcher(
+                self.template, root, find_driver_cache=_launcher_constant("_FIND_DRIVER_CACHE"),
+                through_driver_cache=_launcher_constant("_THROUGH_DRIVER_CACHE"))
+            runfiles = root / "runfiles"
+            impl = runfiles / "_donner_transitioned/pkg/target"
+            _write_executable(impl, '#!/usr/bin/env bash\necho "${CACHED:-no} $*"\n')
+            script = runfiles / "_donner_private_driver_cache.sh"
+            _write_executable(script, '#!/usr/bin/env bash\nCACHED=yes exec "$@"\n')
+            manifest = root / "MANIFEST"
+            manifest.write_text(f"_donner_transitioned/pkg/target {impl}\n"
+                                f"_donner_private_driver_cache.sh {script}\n", encoding="utf-8")
+
+            def run(name, value):
+                env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), name: str(value)}
+                result = subprocess.run([str(launcher), "a b", "c"], env=env,
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(0, result.returncode, result.stderr)
+                return result.stdout
+
+            self.assertEqual("yes a b c\n", run("RUNFILES_DIR", runfiles))
+            self.assertEqual("yes a b c\n", run("RUNFILES_MANIFEST_FILE", manifest))
+            script.unlink()
+            self.assertEqual("no a b c\n", run("RUNFILES_DIR", runfiles))
 
 
 if __name__ == "__main__":
