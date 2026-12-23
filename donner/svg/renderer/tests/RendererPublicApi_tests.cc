@@ -721,6 +721,59 @@ TEST(RendererPublicApiTest, ExternalUseMediaQueriesUseTheHostViewport) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
+  constexpr std::string_view kThemed =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><style>"
+      "rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: blue } }</style>"
+      "<rect id='r' width='8' height='8'/></svg>";
+  const std::string filteredDocument =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+      "<filter id='f' x='0' y='0' width='1' height='1'><feImage href='" +
+      SvgDataUrl(kThemed) + "'/></filter><rect width='8' height='8' filter='url(#f)'/></svg>";
+  struct Case {
+    std::string_view label;
+    std::string host;  //!< A document without conditional rules of its own.
+    bool usesFilter = false;
+  };
+  const Case cases[] = {
+      {"image", SvgImageDocument(SvgDataUrl(kThemed))},
+      {"external use",
+       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"
+       "<use href='external.svg#r'/></svg>"},
+      {"feImage", filteredDocument, true},
+      {"feImage in an image", SvgImageDocument(SvgDataUrl(filteredDocument)), true},
+  };
+  for (const Case& testCase : cases) {
+    if (testCase.usesFilter &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    SCOPED_TRACE(testCase.label);
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<ExternalUseResourceLoader>(kThemed);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(testCase.host, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    ASSERT_FALSE(parsed.hasError());
+    SVGDocument document = std::move(parsed.result());
+    Renderer renderer;
+    const auto centerPixel = [&] {
+      renderer.draw(document);
+      return PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4);
+    };
+    EXPECT_THAT(centerPixel(), test::Rgba(255, 0, 0, 255));
+    EXPECT_FALSE(document.hasPendingRenderInvalidation());
+
+    document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+    EXPECT_TRUE(document.hasPendingRenderInvalidation());
+    EXPECT_THAT(centerPixel(), test::Rgba(0, 0, 255, 255));
+
+    document.setMediaSettings({});
+    EXPECT_TRUE(document.hasPendingRenderInvalidation());
+    EXPECT_THAT(centerPixel(), test::Rgba(255, 0, 0, 255));
+  }
+}
+
 TEST(RendererPublicApiTest, SecureDataImagesRenderThroughNestedSvgDocuments) {
   const RendererBitmap expected = AnalyticRedImage();
   for (const ProcessingMode mode : {ProcessingMode::DynamicInteractive,

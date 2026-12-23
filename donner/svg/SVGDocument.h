@@ -588,9 +588,11 @@ public:
    * in `@media` and `@import` rules and the `media` attribute of \ref xml_style. Images and
    * external documents that this document draws use the same settings.
    *
-   * If this changes which stylesheet rules apply, the document is restyled on the next render.
+   * If the settings differ from the current ones, the document is restyled and drawn again on the
+   * next render, without being parsed again.
    *
-   * @param settings Media settings.
+   * @param settings Media settings. A resolution that is not greater than zero, or is NaN, is
+   *   replaced by the default, 1.
    */
   void setMediaSettings(const css::MediaSettings& settings);
 

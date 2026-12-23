@@ -23,7 +23,8 @@ enum class ColorScheme : std::uint8_t {
 struct MediaSettings {
   MediaType mediaType = MediaType::Screen;       ///< Output media type.
   ColorScheme colorScheme = ColorScheme::Light;  ///< Preferred color scheme.
-  /// Device pixels per CSS pixel, matched by the `resolution` media feature.
+  /// Device pixels per CSS pixel, matched by the `resolution` media feature. Greater than zero;
+  /// infinity matches `infinite`, for output such as vector graphics.
   double resolution = 1.0;
 
   /// Equality operator.

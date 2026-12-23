@@ -264,11 +264,11 @@ TEST(SVGDocument, MediaSettingsChooseStylesheetRules) {
   EXPECT_THAT(strokeWidth(), isPx(1));
 }
 
-TEST(SVGDocument, MediaSettingsOnlyInvalidateWhenARuleSwitches) {
+TEST(SVGDocument, MediaSettingsInvalidateOnlyWhenTheyDiffer) {
+  // No rule of the document itself depends on the settings, but a document it draws could.
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
-      <style>rect { fill: red } @media print { rect { fill: green } }</style>
-      <rect width="10" height="10"/>
+      <image width="10" height="10" href="external.svg"/>
     </svg>)svg");
   auto& renderState = EnsureRenderTreeState(document.registry());
   renderState.hasBeenBuilt = true;
@@ -277,13 +277,23 @@ TEST(SVGDocument, MediaSettingsOnlyInvalidateWhenARuleSwitches) {
   document.registry().clear<components::DirtyFlagsComponent>();
   const std::uint64_t revision = document.handle()->revision();
 
-  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark, .resolution = 3.0});
+  document.setMediaSettings({});
   EXPECT_FALSE(document.hasPendingRenderInvalidation());
   EXPECT_EQ(document.handle()->revision(), revision);
 
-  document.setMediaSettings({.mediaType = css::MediaType::Print});
+  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
   EXPECT_TRUE(document.hasPendingRenderInvalidation());
   EXPECT_GT(document.handle()->revision(), revision);
+}
+
+TEST(SVGDocument, MediaSettingsReplaceAnInvalidResolution) {
+  auto document = ParseSVG(R"svg(<svg xmlns="http://www.w3.org/2000/svg"/>)svg");
+  for (const double resolution : {0.0, -2.0, std::numeric_limits<double>::quiet_NaN()}) {
+    SCOPED_TRACE(resolution);
+    document.setMediaSettings({.resolution = 2.0});
+    document.setMediaSettings({.resolution = resolution});
+    EXPECT_THAT(document.mediaSettings(), testing::Eq(css::MediaSettings()));
+  }
 }
 
 TEST(SVGDocument, SetTimeNoOpDoesNotInvalidateBuiltRenderTree) {

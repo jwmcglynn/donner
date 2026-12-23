@@ -7719,6 +7719,7 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .windowSize = targetSize,
         .userToPixelScale = filterGraph.userToPixelScale,
         .preserveAspectRatio = imageNode->preserveAspectRatio,
+        .media = components::DocumentMediaEnvironment(registry).settings,
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
@@ -7886,6 +7887,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .sourceUserFromPixel = *imageNode.fragmentUserFromPixel,
       .userToPixelScale = filterGraph.userToPixelScale,
       .preserveAspectRatio = imageNode.preserveAspectRatio,
+      .media = components::DocumentMediaEnvironment(registry).settings,
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
   };

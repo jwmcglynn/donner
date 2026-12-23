@@ -1599,9 +1599,19 @@ void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   const auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
-  if (!components::RenderingContext(registry).setMedia(settings, documentContext.mediaViewport)) {
-    mutation.cancel();
+  css::MediaSettings usedSettings = settings;
+  if (!(usedSettings.resolution > 0.0)) {
+    usedSettings.resolution = css::MediaSettings().resolution;
   }
+  if (documentContext.mediaSettings == usedSettings) {
+    mutation.cancel();
+    return;
+  }
+  // The images and external documents drawn by this one can depend on the settings even if its own
+  // stylesheets do not.
+  components::RenderingContext renderingContext(registry);
+  renderingContext.setMedia(usedSettings, documentContext.mediaViewport);
+  renderingContext.invalidateRenderTree();
 }
 
 css::MediaSettings SVGDocument::mediaSettings() const {
