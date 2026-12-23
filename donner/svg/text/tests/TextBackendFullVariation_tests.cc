@@ -883,7 +883,7 @@ TEST_F(UntrustedVariationWork, FontOverALimitDrawsItsDefaultInstance) {
 
 TEST_F(UntrustedVariationWork, LayoutTablesVaryWithinTheLimits) {
   const LayoutGlyphs glyphs = layoutGlyphs();
-  const FontHandle font = loadWithLayout(glyphs, {.regions = 128});
+  const FontHandle font = loadWithLayout(glyphs, {.regions = 64});
   ASSERT_THAT(manager_.variationProfile(font).canVary, testing::IsTrue());
   EXPECT_THAT(glyphIndices(shape(font, "e", regular_, nullptr)),
               testing::ElementsAre(glyphs.varied));
@@ -900,7 +900,7 @@ TEST_F(UntrustedVariationWork, LayoutTablesOverALimitKeepTheirOtherData) {
   const LayoutGlyphs glyphs = layoutGlyphs();
   const FontHandle within = loadWithLayout(glyphs, {});
   for (const LayoutOptions& options :
-       {LayoutOptions{.regions = 129}, LayoutOptions{.conditions = 1023}}) {
+       {LayoutOptions{.regions = 65}, LayoutOptions{.conditions = 1023}}) {
     SCOPED_TRACE(testing::Message()
                  << options.regions << " regions, " << options.conditions << " conditions");
     const FontHandle over = loadWithLayout(glyphs, options);

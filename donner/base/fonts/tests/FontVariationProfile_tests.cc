@@ -392,11 +392,11 @@ TEST(FontVariationProfile, CountsNestedConditionsEachTimeTheyAreEvaluated) {
 TEST(FontVariationProfile, LimitsLayoutRegions) {
   EXPECT_THAT(Profile({Fvar(32), Gdef(Store(32, 64, {{}}))}).canVary, testing::IsTrue());
   EXPECT_THAT(Profile({Fvar(32), Gdef(Store(32, 65, {{}}))}).canVary, testing::IsFalse());
-  const auto within = Profile({Fvar(1), Gdef(Store(1, 129, {{.rowRegions = 128}}))});
+  const auto within = Profile({Fvar(1), Gdef(Store(1, 65, {{.rowRegions = 64}}))});
   EXPECT_THAT(within.canVary, testing::IsTrue());
-  EXPECT_THAT(within.positionRegions, testing::Eq(128u));
-  EXPECT_THAT(within.shapingSteps, testing::Eq(129u));
-  const auto over = Profile({Fvar(1), Gdef(Store(1, 129, {{.rowRegions = 129}}))});
+  EXPECT_THAT(within.positionRegions, testing::Eq(64u));
+  EXPECT_THAT(within.shapingSteps, testing::Eq(65u));
+  const auto over = Profile({Fvar(1), Gdef(Store(1, 65, {{.rowRegions = 65}}))});
   EXPECT_THAT(over.canVary, testing::IsFalse());
   EXPECT_THAT(over.field("GDEF", kStoreField), testing::Eq(0u));
   EXPECT_THAT(over.field("GDEF", 4) >> 16, testing::Eq(0x1234u));

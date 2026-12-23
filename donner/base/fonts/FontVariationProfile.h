@@ -44,7 +44,7 @@ inline constexpr std::size_t kMaximumFeatureVariationPlans = 256;
 inline constexpr std::size_t kMaximumLayoutRegionSteps = 2048;
 
 /// Maximum regions that adjust one `GPOS` value.
-inline constexpr std::size_t kMaximumLayoutRowRegions = 128;
+inline constexpr std::size_t kMaximumLayoutRowRegions = 64;
 
 /// Font-wide variation data of a document font, checked before a text library reads it.
 struct FontVariationProfile {
