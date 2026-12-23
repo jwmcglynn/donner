@@ -3,9 +3,11 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <limits>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -63,6 +65,15 @@ SubDocumentCache::ParseCallback MakeProductionSvgParseCallback(int& parseCount) 
     }
     return result.result().handle();
   };
+}
+
+/// A file with \p count `<view>` elements, with the ids `v0`, `v1` and so on.
+std::string SvgWithViews(int count) {
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'>";
+  for (int i = 0; i < count; ++i) {
+    source += "<view id='v" + std::to_string(i) + "' viewBox='0 0 4 4'/>";
+  }
+  return source + "</svg>";
 }
 
 constexpr std::string_view kTinyPngDataUrl =
@@ -1390,6 +1401,134 @@ TEST_F(ResourceManagerContextTest, LoadResourcesLoadsSvgSubDocument) {
   EXPECT_TRUE(registry_.all_of<LoadedSVGImageComponent>(imageEntity));
   EXPECT_FALSE(registry_.all_of<LoadedImageComponent>(imageEntity));
   EXPECT_FALSE(warnings.hasWarnings());
+}
+
+/// Views of one file are separate documents that share one fetch, and every other fragment shares
+/// the plain document.
+TEST_F(ResourceManagerContextTest, ImageViewsShareOneFetch) {
+  int fetches = 0;
+  auto loader = std::make_unique<TestResourceLoader>([&fetches]() { ++fetches; });
+  const std::string source = SvgWithViews(2);
+  loader->addFile("sprites.svg", {source.begin(), source.end()});
+  setResourceLoader(std::move(loader));
+  int parses = 0;
+  setSvgParseCallback(MakeProductionSvgParseCallback(parses));
+
+  const std::array images = {
+      addImage("sprites.svg#v0"),   addImage("sprites.svg#v1"),      addImage("sprites.svg"),
+      addImage("sprites.svg#%760"), addImage("sprites.svg#missing"),
+  };
+  ParseWarningSink warnings;
+  resourceManager_->loadResources(warnings);
+  EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
+
+  std::vector<SVGDocumentHandle> documents;
+  for (const Entity image : images) {
+    SCOPED_TRACE(registry_.get<ImageComponent>(image).href);
+    const auto* loaded = registry_.try_get<LoadedSVGImageComponent>(image);
+    ASSERT_THAT(loaded, testing::NotNull());
+    documents.push_back(loaded->subDocument);
+  }
+  std::vector<RcString> views;
+  std::vector<std::ptrdiff_t> firstUses;  // Index of the first image that shows the same document.
+  for (const SVGDocumentHandle& document : documents) {
+    views.push_back(SVGDocument::CreateFromHandle(document).currentView());
+    firstUses.push_back(std::ranges::find(documents, document) - documents.begin());
+  }
+  EXPECT_THAT(views, testing::ElementsAre("v0", "v1", "", "v0", ""));
+  EXPECT_THAT(firstUses, testing::ElementsAre(0, 1, 2, 0, 2));
+  EXPECT_EQ(fetches, 1);
+  EXPECT_EQ(parses, 3);
+}
+
+/// Thousands of views of one file stay inside the limits for sub-documents, and views past them
+/// neither parse nor charge the file's bytes again.
+TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstSubDocumentLimits) {
+  constexpr int kViews = 3000;
+  constexpr std::size_t kMaximumDocuments = 8;
+  registry_.ctx().emplace<SubDocumentCache>(
+      SubDocumentCache::Limits{.maximumDocuments = kMaximumDocuments});
+  auto loader = std::make_unique<TestResourceLoader>();
+  const std::string source = SvgWithViews(kViews);
+  loader->addFile("sprites.svg", {source.begin(), source.end()});
+  setResourceLoader(std::move(loader));
+  int parses = 0;
+  setSvgParseCallback(MakeProductionSvgParseCallback(parses));
+  for (int i = 0; i < kViews; ++i) {
+    addImage("sprites.svg#v" + std::to_string(i));
+  }
+
+  const std::size_t bytesBefore = resourceManager_->remainingResourceBytes_;
+  ParseWarningSink warnings;
+  resourceManager_->loadResources(warnings);
+
+  const auto& cache = registry_.ctx().get<SubDocumentCache>();
+  EXPECT_EQ(cache.size(), kMaximumDocuments);
+  EXPECT_EQ(cache.securityStats().parseAttempts, kMaximumDocuments);
+  EXPECT_EQ(parses, static_cast<int>(kMaximumDocuments));
+  // One document is the plain file. The first refused view still reads the file.
+  EXPECT_EQ(registry_.view<LoadedSVGImageComponent>().size(), kMaximumDocuments - 1);
+  EXPECT_EQ(bytesBefore - resourceManager_->remainingResourceBytes_,
+            source.size() * kMaximumDocuments);
+
+  // The refused views do not take the plain file or the loaded views with them.
+  const Entity firstLoaded = *registry_.view<LoadedSVGImageComponent>().begin();
+  const RcString loadedHref = registry_.get<ImageComponent>(firstLoaded).href;
+  const Entity plain = addImage("sprites.svg");
+  const Entity loadedView = addImage(loadedHref);
+  resourceManager_->loadResources(warnings);
+  EXPECT_EQ(registry_.view<LoadedSVGImageComponent>().size(), kMaximumDocuments + 1);
+  EXPECT_THAT(registry_.try_get<LoadedSVGImageComponent>(plain), testing::NotNull());
+  EXPECT_THAT(registry_.try_get<LoadedSVGImageComponent>(loadedView), testing::NotNull());
+}
+
+/// Running out of the resource budget for one view leaves the loaded documents of the file usable.
+TEST(ResourceManagerContextAggregateBudgetTest, ImageViewPastBudgetKeepsLoadedDocuments) {
+  const std::string source = SvgWithViews(3);
+  Registry registry;
+  auto& resourceManager =
+      registry.ctx().emplace<ResourceManagerContext>(registry, source.size() + 1);
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("sprites.svg", {source.begin(), source.end()});
+  resourceManager.setResourceLoader(std::move(loader));
+  int parses = 0;
+  resourceManager.setSvgParseCallback(MakeProductionSvgParseCallback(parses));
+  std::vector<std::string_view> loadedHrefs;
+  for (const std::string_view href :
+       {"sprites.svg#v0", "sprites.svg#v1", "sprites.svg#v0", "sprites.svg", "sprites.svg#v1"}) {
+    const Entity image = registry.create();
+    registry.emplace<ImageComponent>(image, ImageComponent{RcString(href)});
+    ParseWarningSink warnings;
+    resourceManager.loadResources(warnings);
+    if (registry.all_of<LoadedSVGImageComponent>(image)) {
+      loadedHrefs.push_back(href);
+    }
+  }
+
+  EXPECT_THAT(loadedHrefs, testing::ElementsAre("sprites.svg#v0", "sprites.svg#v0", "sprites.svg"));
+  EXPECT_EQ(parses, 2);
+}
+
+/// The same limit on retained size applies to views.
+TEST_F(ResourceManagerContextTest, ImageViewsCountAgainstEntityLimit) {
+  const std::string source = SvgWithViews(100);
+  registry_.ctx().emplace<SubDocumentCache>(
+      SubDocumentCache::Limits{.maximumAggregateEntities = 350});
+  auto loader = std::make_unique<TestResourceLoader>();
+  loader->addFile("sprites.svg", {source.begin(), source.end()});
+  setResourceLoader(std::move(loader));
+  int parses = 0;
+  setSvgParseCallback(MakeProductionSvgParseCallback(parses));
+  for (int i = 0; i < 20; ++i) {
+    addImage("sprites.svg#v" + std::to_string(i));
+  }
+
+  ParseWarningSink warnings;
+  resourceManager_->loadResources(warnings);
+  const auto& stats = registry_.ctx().get<SubDocumentCache>().securityStats();
+  EXPECT_TRUE(stats.rejected);
+  EXPECT_LE(stats.entities, 350u);
+  EXPECT_LE(parses, 4);
 }
 
 TEST_F(ResourceManagerContextTest, LoadResourcesSvgWithoutParseCallbackWarns) {

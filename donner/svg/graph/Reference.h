@@ -99,6 +99,15 @@ struct Reference {
   std::string_view fragment() const UTILS_LIFETIME_BOUND;
 
   /**
+   * Returns the \ref fragment component with its percent-encoded bytes decoded, for comparing with
+   * an element ID.
+   *
+   * @return The decoded fragment, or an empty string when there is none or when the reference or
+   *   the decoded text is not safe to look up, see \ref hasSafeRepresentation.
+   */
+  RcString decodedFragment() const;
+
+  /**
    * Attempts to resolve the reference as a same-document reference using the provided registry.
    * Only handles fragment-only references (`#id`). For external references, use \ref isExternal()
    * and load the external document separately.

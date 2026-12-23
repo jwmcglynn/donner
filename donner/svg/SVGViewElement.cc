@@ -3,6 +3,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 
 namespace donner::svg {
@@ -19,7 +20,7 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
 }
 
 void SVGViewElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
 }
@@ -31,7 +32,7 @@ std::optional<Box2d> SVGViewElement::viewBox() const {
 }
 
 void SVGViewElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
       preserveAspectRatio;

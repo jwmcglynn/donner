@@ -46,6 +46,27 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "current_view",
+    srcs = [
+        "CurrentView.cc",
+    ],
+    hdrs = [
+        "CurrentView.h",
+    ],
+    visibility = [
+        "//donner/svg:__subpackages__",
+    ],
+    deps = [
+        ":attached_id_lookup",
+        ":element_type_component",
+        ":node_lifetime_component",
+        ":svg_document_context",
+        "//donner/base",
+        "//donner/base/xml/components",
+    ],
+)
+
+donner_cc_library(
     name = "node_lifetime_component",
     hdrs = [
         "NodeLifetimeComponent.h",
@@ -109,6 +130,7 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     deps = [
+        ":current_view",
         ":document_resource_family_budget",
         ":element_type_component",
         ":node_lifetime_component",

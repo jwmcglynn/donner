@@ -9,8 +9,10 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -112,6 +114,24 @@ DetachedNodeState* FindDetachedNodeState(Registry& registry) {
   return context != nullptr ? &context->detachedNodeState() : nullptr;
 }
 
+/// Resolve the document's current view again if an element in \p root has its ID, after the subtree
+/// was attached or detached.
+void UpdateCurrentViewInSubtree(EntityHandle root) {
+  Registry& registry = *root.registry();
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  if (context == nullptr || context->currentViewId.empty()) {
+    return;
+  }
+  bool found = false;
+  ForSubtreeInclusive(root, [&](EntityHandle node) {
+    const auto* id = node.try_get<IdComponent>();
+    found = found || (id != nullptr && id->id() == context->currentViewId);
+  });
+  if (found) {
+    UpdateCurrentView(registry, context->currentViewId);
+  }
+}
+
 void MarkAttachedSubtree(EntityHandle root) {
   DetachedNodeState* detachedNodeState = FindDetachedNodeState(*root.registry());
   ForSubtreeInclusive(root, [detachedNodeState](EntityHandle node) {
@@ -125,6 +145,7 @@ void MarkAttachedSubtree(EntityHandle root) {
     }
     lifetime.markAttached();
   });
+  UpdateCurrentViewInSubtree(root);
 }
 
 void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
@@ -140,6 +161,7 @@ void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
     }
     lifetime.markDetached(detachedRoot);
   });
+  UpdateCurrentViewInSubtree(root);
 }
 
 void MarkDetachedSubtree(EntityHandle root) {

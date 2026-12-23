@@ -1166,6 +1166,27 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "view_fragment_tests",
+    srcs = ["ViewFragment_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/resources:resource_loader_interface",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "reference_invalidation_tests",
     srcs = ["ReferenceInvalidation_tests.cc"],
     opens_gpu_device = True,

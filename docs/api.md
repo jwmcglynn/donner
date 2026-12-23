@@ -316,6 +316,10 @@ The output size comes from the \ref donner::svg::SVGDocument. It is detected fro
 - \ref donner::svg::SVGDocument::setCanvasSize()
 - \ref donner::svg::SVGDocument::useAutomaticCanvasSize()
 
+A document is displayed through one of its `<view>` elements after
+\ref donner::svg::SVGDocument::setCurrentView(), which takes the ID of the view. An `<image>` or
+`<feImage>` that references an SVG file selects a view with a fragment, as in `sprites.svg#left`.
+
 ### Hit testing and link interaction
 
 The \ref donner::svg::DonnerController class provides geometry-aware spatial queries on top of the

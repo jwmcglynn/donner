@@ -26,6 +26,7 @@
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
@@ -882,7 +883,14 @@ void SVGElement::setId(std::string_view id) {
   handle_.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
       *handle_.registry(), xml::XMLQualifiedName("id"), RcString(id));
   markNeedsFullStyleRecompute(handle_);
+  components::UpdateCurrentView(*handle_.registry(), previousId);
+  components::UpdateCurrentView(*handle_.registry(), RcString(id));
   if (previousId != id) {
+    const RcString& currentViewId =
+        handle_.registry()->ctx().get<components::SVGDocumentContext>().currentViewId;
+    if (!currentViewId.empty() && (currentViewId == previousId || currentViewId == id)) {
+      components::LayoutSystem().invalidateCanvasTransform(*handle_.registry());
+    }
     auto& state = getRenderTreeState(handle_);
     if (!previousId.empty()) {
       state.changedIds.insert(std::move(previousId));

@@ -622,6 +622,30 @@ public:
   Transform2d canvasFromDocumentTransform() const;
 
   /**
+   * Display the document through one of its \ref xml_view elements, as a URL with a fragment such
+   * as `file.svg#left` does. The `viewBox` and `preserveAspectRatio` that the view specifies
+   * replace those of the root `<svg>` for rendering, hit testing and coordinate queries. The root's
+   * attributes, as returned by \ref SVGSVGElement::viewBox, do not change.
+   *
+   * The ID is resolved whenever the document is laid out, so adding, editing, renaming or removing
+   * the view takes effect without calling this again. While the ID names no `<view>`, the
+   * document's own view is displayed.
+   *
+   * @see https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers
+   *
+   * @param id ID of the view, without the `#` and percent-decoded. Empty selects the document's own
+   *   view.
+   */
+  void setCurrentView(std::string_view id);
+
+  /// Display the document's own view, undoing \ref setCurrentView.
+  void clearCurrentView() { setCurrentView(std::string_view()); }
+
+  /// Get the ID passed to \ref setCurrentView, or an empty string if none is selected. The ID may
+  /// name no `<view>`.
+  RcString currentView() const;
+
+  /**
    * Set the user's preferred languages, in priority order, used to evaluate the `systemLanguage`
    * conditional processing attribute (on \ref xml_switch children and on renderable elements).
    *

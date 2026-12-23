@@ -259,12 +259,21 @@ public:
 
   /**
    * Invalidate cached state for the current entity, such as the computed viewBox and
-   * entity-from-world transform.
+   * entity-from-world transform. Invalidating the document's current view also invalidates the root
+   * `<svg>`, which takes its viewport attributes from it.
    *
    * @param entity Current entity.
    * @param viewportChanged Also invalidate descendant viewport-dependent layout caches.
    */
   void invalidate(EntityHandle entity, bool viewportChanged = false);
+
+  /**
+   * Invalidate the document after a change to how it is placed on the canvas other than an edit of
+   * the root element, including rasters retained for parts of it.
+   *
+   * @param registry ECS registry.
+   */
+  void invalidateCanvasTransform(Registry& registry);
 
   /**
    * Drop the cached absolute transforms of \p entity and its descendants, which depend on where

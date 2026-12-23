@@ -14,6 +14,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/ElementType.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
@@ -858,9 +859,9 @@ std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
     }
   }
 
-  // TODO(svg views): Do not handle "2. If an SVG View is active", this feature is not supported.
-
+  // > 2. If an SVG View is active:
   // > 3. If the 'viewBox' on the 'svg' element is correctly specified:
+  // The presented viewBox is the one of the active view when that has one.
   if (const std::optional<Box2d> viewBox = PresentedViewBox(registry, entity.entity())) {
     // > 1. let viewBox be the viewBox defined by the 'viewBox' attribute on the 'svg' element
     // > 2. return viewBox.width / viewBox.height
@@ -1522,6 +1523,21 @@ void LayoutSystem::invalidate(EntityHandle entity, bool viewportChanged) {
   entity.get_or_emplace<components::DirtyFlagsComponent>().mark(
       components::DirtyFlagsComponent::Layout | components::DirtyFlagsComponent::Transform |
       components::DirtyFlagsComponent::WorldTransform);
+
+  if (const auto* context = registry.ctx().find<SVGDocumentContext>();
+      context && context->rootEntity != entity.entity() &&
+      ViewOverridingRoot(registry, context->rootEntity) == entity.entity()) {
+    invalidateCanvasTransform(registry);
+  }
+}
+
+void LayoutSystem::invalidateCanvasTransform(Registry& registry) {
+  invalidate(EntityHandle(registry, registry.ctx().get<SVGDocumentContext>().rootEntity),
+             /*viewportChanged=*/true);
+  // Everything on the canvas moves or scales, which the dirty flags of the root do not say.
+  if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
+    renderState->needsFullRebuild = true;
+  }
 }
 
 Transform2d LayoutSystem::elementContentFromViewBoxTransform(

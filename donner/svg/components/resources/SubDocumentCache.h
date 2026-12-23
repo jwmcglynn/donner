@@ -97,6 +97,9 @@ public:
    */
   std::optional<SVGDocumentHandle> get(const RcString& resolvedUrl) const;
 
+  /// Return true if a document is cached for the URL, without checking whether it may be used.
+  bool contains(const RcString& resolvedUrl) const { return cache_.contains(resolvedUrl); }
+
   /// Record a failed fetch or parse so the URL is not retried.
   void rememberFailure(const RcString& resolvedUrl);
 

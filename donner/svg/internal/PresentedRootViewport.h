@@ -15,19 +15,20 @@ namespace donner::svg::internal {
 
 /**
  * Return the `viewBox` of the document root as the last prepared frame shows it, including a SMIL
- * animation of the attribute. `SVGSVGElement::viewBox()` returns the authored value instead.
+ * animation of the attribute and the document's current view. `SVGSVGElement::viewBox()` returns
+ * the authored value instead.
  *
  * Code that places, crops or measures rendered output uses this value, because the document
- * transform includes the animation. Code that edits the document uses the authored value.
+ * transform includes both. Code that edits the document uses the authored value.
  *
  * @param document Document to read.
- * @return The presented viewBox, or `std::nullopt` when the root has none.
+ * @return The presented viewBox, or `std::nullopt` when neither the root nor the view has one.
  */
 std::optional<Box2d> PresentedRootViewBox(const SVGDocument& document);
 
 /**
  * Return the `preserveAspectRatio` of the document root as the last prepared frame shows it,
- * including a SMIL animation of the attribute.
+ * including a SMIL animation of the attribute and the document's current view.
  *
  * @param document Document to read.
  */

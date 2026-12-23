@@ -23,6 +23,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
@@ -1543,6 +1544,25 @@ double SVGDocument::currentTime() const {
 Transform2d SVGDocument::canvasFromDocumentTransform() const {
   DocumentReadAccess access = documentState_->read();
   return components::LayoutSystem().getCanvasFromDocumentTransform(access.registry());
+}
+
+void SVGDocument::setCurrentView(std::string_view id) {
+  DocumentMutationBatch mutation(*documentState_, true);
+  DocumentWriteAccess& access = mutation.access();
+  Registry& registry = access.registry();
+  auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
+  if (documentContext.currentViewId == id) {
+    mutation.cancel();
+    return;
+  }
+  documentContext.currentViewId = RcString(id);
+  components::UpdateCurrentView(registry, documentContext.currentViewId);
+  components::LayoutSystem().invalidateCanvasTransform(registry);
+}
+
+RcString SVGDocument::currentView() const {
+  DocumentReadAccess access = documentState_->read();
+  return access.registry().ctx().get<components::SVGDocumentContext>().currentViewId;
 }
 
 void SVGDocument::setUserLanguages(std::vector<RcString> languages) {

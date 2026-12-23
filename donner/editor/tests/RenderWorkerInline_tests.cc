@@ -349,6 +349,36 @@ TEST(RenderWorkerInlineTests, FirstRenderUsesTheViewBoxOfItsTime) {
   }
 }
 
+/// The first render after the time or the current view changes uses the viewBox of the view, no
+/// matter if an animation changes the root's viewBox or the view's.
+TEST(RenderWorkerInlineTests, FirstRenderUsesTheViewBoxOfTheCurrentView) {
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"",
+                            std::string(kSetViewBox) +
+                                "<view id=\"fixed\" viewBox=\"0 0 30 30\"/>"
+                                "<view id=\"animated\" viewBox=\"0 0 40 40\">"
+                                "<set attributeName=\"viewBox\" to=\"0 0 25 25\" begin=\"1s\"/>"
+                                "</view>");
+    const auto verifyFirstRender = [&](const std::string& viewBox, const std::string& label) {
+      ExpectShowsViewBox(playback.render(testCase.viewport), viewBox, testCase.viewport,
+                         "first_render_" + label + "_" + testCase.label);
+    };
+    playback.document().setCurrentView("fixed");
+    verifyFirstRender("0 0 30 30", "fixed_view");
+    playback.document().setTime(2.0);
+    verifyFirstRender("0 0 30 30", "fixed_view_animated_root");
+    playback.document().setCurrentView("animated");
+    verifyFirstRender("0 0 25 25", "animated_view");
+    playback.document().setTime(0.0);
+    verifyFirstRender("0 0 40 40", "animated_view_before");
+    playback.document().setTime(2.0);
+    verifyFirstRender("0 0 25 25", "animated_view_after");
+    playback.document().clearCurrentView();
+    verifyFirstRender("0 0 20 20", "no_view");
+  }
+}
+
 /// Without an explicit viewport, the first render after the root width changes has the new size.
 TEST(RenderWorkerInlineTests, FirstRenderUsesTheRootWidthOfItsTime) {
   WorkerPlayback playback("viewBox=\"0 0 40 40\"",

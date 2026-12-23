@@ -48,7 +48,13 @@ Entity FindAttachedEntityById(Registry& registry, const RcString& id) {
     return mappedEntity;
   }
 
-  return FindAttachedEntityByIdInSubtree(registry, context->rootEntity, id);
+  return FindFirstAttachedEntityById(registry, id);
+}
+
+Entity FindFirstAttachedEntityById(Registry& registry, const RcString& id) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr ? FindAttachedEntityByIdInSubtree(registry, context->rootEntity, id)
+                            : Entity(entt::null);
 }
 
 }  // namespace donner::svg::components
