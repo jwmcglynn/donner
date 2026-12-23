@@ -1364,8 +1364,8 @@ def donner_cc_fuzzer(
         replay also takes 10 s or more; seed corpus replay, the process's warm-up, is held only
         to this hang guard.
       soak_seconds: Time of `{name}_soak` under `--config=fuzz-soak`, seed replay included. Raise
-        it, to at most 90 s so that a hang still fits the test timeout, for a fuzzer that runs few
-        inputs per second.
+        it, to at most 300 s, for a fuzzer that runs few inputs per second. Above 90 s the soak
+        gets a longer test timeout, so that a hang still fits it.
       tags: Additional Bazel tags used to select configuration-specific corpus and soak lanes.
       full_text_only: Keep the corpus, raw binary, and soak on the full-text configuration.
       extra_soak_tags: Tags applied only to the generated soak test.
@@ -1386,8 +1386,8 @@ def donner_cc_fuzzer(
     ci_darwin_targets()
     if per_input_timeout_seconds <= 0:
         fail("per_input_timeout_seconds must be positive")
-    if soak_seconds <= 0 or soak_seconds > 90:
-        fail("soak_seconds must be from 1 to 90")
+    if soak_seconds <= 0 or soak_seconds > 300:
+        fail("soak_seconds must be from 1 to 300")
 
     if not (corpus.startswith("//") or corpus.startswith(":")):
         corpus_name = name + "_corpus"
@@ -1475,8 +1475,9 @@ def donner_cc_fuzzer(
         # 1.5x the per-input timeout before libFuzzer reports it, so a hang must
         # still fail as a hang rather than as a Bazel test timeout. Replaying a reported
         # slow unit can add up to the same again plus the launcher's 5 s report grace,
-        # which still fits: at most 90 s + 2 x 90 s + 5 s under `--config=asan-fuzzer`.
-        timeout = "moderate",
+        # which still fits under `--config=asan-fuzzer`: at most 90 s + 2 x 90 s + 5 s in the
+        # 300 s of "moderate", and 300 s + 2 x 90 s + 5 s in the 900 s of "long".
+        timeout = "long" if soak_seconds > 90 else "moderate",
         runtime_data = select({
             "@platforms//os:macos": ["@llvm_toolchain//:linker-components-aarch64-darwin"],
             "//conditions:default": [],
