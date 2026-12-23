@@ -140,6 +140,20 @@ Transform2d SVGGraphicsElement::elementFromWorld() const {
   return components::LayoutSystem().getEntityFromWorldTransform(handle_);
 }
 
+std::optional<Transform2d> SVGGraphicsElement::getCTM() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  return components::LayoutSystem().getNearestViewportFromEntityTransform(handle_);
+}
+
+std::optional<Transform2d> SVGGraphicsElement::getScreenCTM() const {
+  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  restoreStandaloneState();
+  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  return components::LayoutSystem().getCanvasFromEntityTransform(handle_);
+}
+
 Box2d SVGGraphicsElement::getBBox(const SVGBoundingBoxOptions& options) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();

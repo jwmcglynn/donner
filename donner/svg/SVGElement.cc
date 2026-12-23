@@ -1311,6 +1311,44 @@ std::optional<SVGElement> SVGElement::nextSibling(css::SelectorTraversalBudget* 
   return std::nullopt;
 }
 
+namespace {
+
+/// Return the nearest ancestor of \p handle whose element type satisfies \p matches.
+template <typename Predicate>
+std::optional<EntityHandle> NearestAncestorElement(EntityHandle handle, Predicate matches) {
+  Registry& registry = *handle.registry();
+  for (Entity current = registry.get<donner::components::TreeComponent>(handle.entity()).parent();
+       current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* type = registry.try_get<components::ElementTypeComponent>(current);
+    if (type != nullptr && matches(type->type())) {
+      return EntityHandle(registry, current);
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<SVGElement> SVGElement::ownerSVGElement() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  if (std::optional<EntityHandle> owner = NearestAncestorElement(
+          handle_.resolve(), [](ElementType type) { return type == ElementType::SVG; })) {
+    return SVGElement(*owner);
+  }
+  return std::nullopt;
+}
+
+std::optional<SVGElement> SVGElement::viewportElement() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  const std::optional<EntityHandle> viewport =
+      NearestAncestorElement(handle_.resolve(), &components::LayoutSystem::establishesViewport);
+  if (viewport) {
+    return SVGElement(*viewport);
+  }
+  return std::nullopt;
+}
+
 void SVGElement::insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   SVGDocument document = ownerDocument();

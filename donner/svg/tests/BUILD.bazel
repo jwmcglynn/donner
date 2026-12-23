@@ -83,6 +83,7 @@ donner_cc_test(
         "SVGFilterPrimitiveWrapper_tests.cc",
         "SVGForeignObjectElement_tests.cc",
         "SVGGeometryElement_tests.cc",
+        "SVGGraphicsElement_tests.cc",
         "SVGHeader_tests.cc",
         "SVGImageElement_tests.cc",
         "SVGInvalidation_tests.cc",
