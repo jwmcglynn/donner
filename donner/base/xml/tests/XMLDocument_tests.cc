@@ -106,6 +106,15 @@ MATCHER_P(DiagnosticReasonContains, needle, "") {
   return reason.find(std::string(needle)) != std::string::npos;
 }
 
+/// Matches an \ref ApplySourceEditResult whose operation was fully applied.
+MATCHER(WasApplied, "") {
+  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
+  if (arg.diagnostic.has_value()) {
+    *result_listener << ", diagnostic " << *arg.diagnostic;
+  }
+  return arg.applied;
+}
+
 std::vector<XMLMutation::Kind> MutationKinds(const ApplySourceEditResult& result) {
   std::vector<XMLMutation::Kind> kinds;
   kinds.reserve(result.mutations.size());
@@ -6562,7 +6571,8 @@ TEST_F(XMLDocumentTests, ApplySourceEditKeepsSiblingOfElementDeletedInMalformedP
   ASSERT_THAT(ReplaceFirst(doc, "<%", "").diagnostic, Eq(std::nullopt));
 
   const std::map<std::string, XMLNode> after = NamedElements(doc);
-  EXPECT_THAT(after, testing::ElementsAre(testing::Pair("b", IsNode(kept))));
+  ASSERT_THAT(Names(after), testing::ElementsAre("b"));
+  EXPECT_THAT(after.at("b"), IsNode(kept));
 }
 
 // Kept children need no new nodes or attributes, so the limits count only what the edit adds.
@@ -6579,12 +6589,12 @@ TEST_F(XMLDocumentTests, ApplySourceEditLimitsCountOnlyAddedNodes) {
     XMLDocument doc = ParseDocument(kSource, options);
 
     const ApplySourceEditResult accepted = InsertBefore(doc, "</svg>", R"(<r n="c"/>)");
-    EXPECT_TRUE(accepted.applied);
+    EXPECT_THAT(accepted, WasApplied());
     EXPECT_THAT(accepted.diagnostic, Eq(std::nullopt));
     const std::string source(doc.source());
 
     const ApplySourceEditResult refused = InsertBefore(doc, "</svg>", R"(<r n="d"/>)");
-    EXPECT_FALSE(refused.applied);
+    EXPECT_THAT(refused, testing::Not(WasApplied()));
     EXPECT_THAT(refused,
                 DiagnosticReasonContains(limitNodes ? "tree-node limit" : "total-attribute limit"));
     EXPECT_EQ(doc.source(), source);

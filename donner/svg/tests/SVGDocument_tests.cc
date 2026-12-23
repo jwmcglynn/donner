@@ -3894,8 +3894,9 @@ TEST(SVGDocument, SourceInsertionKeepsSiblingElementsAndRestylesThem) {
   EXPECT_THAT(document.querySelector("rect"), Optional(IsElement(rect)));
   EXPECT_THAT(document.querySelector("ellipse"), Optional(IsElement(ellipse)));
   EXPECT_THAT(rect.getComputedStyle().opacity.get(), Optional(.6));
-  EXPECT_EQ(rect.cast<SVGRectElement>().width(), Lengthd(4));
-  EXPECT_EQ(rect.cast<SVGGraphicsElement>().transform(), Transform2d::Translate(Vector2d(3, 0)));
+  EXPECT_THAT(rect.cast<SVGRectElement>().width(), LengthIs(4.0, Lengthd::Unit::None));
+  EXPECT_THAT(rect.cast<SVGGraphicsElement>().transform(),
+              Eq(Transform2d::Translate(Vector2d(3, 0))));
 
   ASSERT_THAT(ReplaceInSource(document, "<circle/>", "<rect/>").diagnostic, Eq(std::nullopt));
 
