@@ -3726,7 +3726,7 @@ color_compositing	feat:image-formats/gif	legacy	low	S	yes
 color_compositing	feat:image-formats/decode-limits	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewport-model	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-viewport-from-attributes	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-initial-viewport-css-sizing	divergent	low	S	no
+transforms_coordinates	feat:svg2/coords-initial-viewport-css-sizing	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-viewport-unitless-is-px	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-initial-coordinate-system	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-px-real-world-size	conformant	-	-	yes
