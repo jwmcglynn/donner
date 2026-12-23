@@ -358,6 +358,7 @@ struct FontManager::LoadedFontComponent {
   fonts::SfntFont sfnt;
   std::string actualFamily;  // Owning storage with capacity charged to the font budget.
   FontDataTrust trust = FontDataTrust::Untrusted;
+  fonts::FontVariationProfile variations;
   std::optional<FontFaceRequest> providerRequest;
   bool genericSans = false;
   bool immutableCatalog = false;
@@ -1547,6 +1548,12 @@ bool FontManager::isImmutableCatalogFont(FontHandle handle) const {
   return font && font->immutableCatalog;
 }
 
+fonts::FontVariationProfile FontManager::variationProfile(FontHandle handle) const {
+  const auto* font =
+      isValidHandle(handle) ? registry_.try_get<LoadedFontComponent>(handle.entity()) : nullptr;
+  return font ? font->variations : fonts::FontVariationProfile();
+}
+
 bool FontManager::isTrustedFont(FontHandle handle) const {
   if (!isValidHandle(handle)) {
     return false;
@@ -1758,6 +1765,9 @@ bool FontManager::storeLoadedFont(Entity entity, LoadedFontComponent font,
   const std::shared_ptr<FontBudgetState> budgetState = budgetStateForWrite();
   const size_t rawBytes = font.fontData().size();
   const size_t indexBytes = font.sfnt.retainedBytes();
+  if (font.trust == FontDataTrust::Untrusted) {
+    font.variations = fonts::ProfileFontVariations(font.fontData(), font.sfnt);
+  }
   font.actualFamily = ActualFontFamily(font.fontData());
   const size_t familyCapacity = font.actualFamily.empty() ? 0 : font.actualFamily.capacity();
   if (familyCapacity >= budgetState->maximumBytes) {
