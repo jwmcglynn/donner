@@ -306,6 +306,25 @@ test("editor graph browser projects retain the committed overlay snapshot names"
   }
 });
 
+test("editor graph browser projects write the test.xml Bazel asks for", () => {
+  const print = 'JSON.stringify(require("./playwright.editor-ci.config.js").reporter.filter(([name]) => name === "junit"))';
+  for (const [xml, expected] of [["/out/test.xml", [["junit", { outputFile: "/out/test.xml" }]]], ["", []]]) {
+    const junit = execFileSync(process.execPath, ["-p", print], {
+      cwd: testDirectory,
+      env: {
+        ...process.env,
+        DONNER_EDITOR_BROWSER_PROJECT: "chromium-default",
+        DONNER_WASM_TEST_SERVER: path.join(testDirectory, "remote-webserver.mjs"),
+        DONNER_WASM_PACKAGE_DIR: testDirectory,
+        TEST_TMPDIR: process.env.TEST_TMPDIR || tmpdir(),
+        XML_OUTPUT_FILE: xml,
+      },
+      encoding: "utf8",
+    });
+    assert.deepEqual(JSON.parse(junit), expected);
+  }
+});
+
 function assertCommonBrowserLane({ lane, laneName, specFiles }) {
   assert.ok(laneName, "every browser lane must be named");
   assert.ok(specFiles.length > 0, `${laneName} must run a named spec`);
