@@ -11158,6 +11158,7 @@ TEST_F(RendererRegressionTests, UseMeasurementsNearFamilyLimitDoNotAffectRenderi
       bool fits;
     };
     for (const Case& testCase : {
+             Case{"nothing", 0, false},
              Case{"part of the styles", styles / 2, false},
              Case{"the first paths and part of the styles", paths / 2 + styles / 2, false},
              Case{"the styles and part of the paths", styles + paths / 2, false},
@@ -11180,6 +11181,8 @@ TEST_F(RendererRegressionTests, UseMeasurementsNearFamilyLimitDoNotAffectRenderi
       measuredFamily->release(FamilyBudget::Kind::ParsedPayload, occupied);
       if (testCase.fits) {
         EXPECT_THAT(box, BoxEq(Vector2d(0, 0), Vector2d(16, 16)));
+      } else if (testCase.available == 0) {
+        EXPECT_THAT(box, BoxEq(Vector2d(0, 0), Vector2d(0, 0))) << "the query was not refused";
       }
       EXPECT_THAT(measuredFamily->securityStats().rejected, testing::IsFalse());
       EXPECT_THAT(measuredFamily->totalRetainedBytes(),

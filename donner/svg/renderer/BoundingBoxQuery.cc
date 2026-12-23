@@ -160,8 +160,8 @@ private:
  * The `use` instances one query creates. They are removed when the query ends, and they draw on
  * budgets of their own, so a query is bounded like one frame and does not depend on earlier frames
  * or queries. The document's budgets are replaced only while instances are created or removed:
- * whatever else a query computes, such as text outlines, stays in the document and is charged to
- * it.
+ * whatever else a query computes stays in the document and is charged to it, such as the outlines
+ * of text outside the instances. Text inside an instance is measured without keeping its outlines.
  */
 class UseExpansions {
 public:
