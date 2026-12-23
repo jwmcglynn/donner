@@ -81,8 +81,9 @@ struct PreparedOpenTypeSvgGlyph {
  * and its own fixed resource budget, within \ref OpenTypeSvgGlyphLimits. A document is ineligible
  * when it is malformed or over a bound, has no element for the glyph, contains an element the
  * OpenType SVG profile forbids or an `image` element, or holds ink the measurement cannot bound:
- * a filter, marker geometry, a stroke that does not scale with its geometry, or clip geometry past
- * the limit drawing accepts. Nothing is ever removed from a document to make it eligible.
+ * a filter, marker geometry, a stroke that does not scale with its geometry, clip geometry past
+ * the limits drawing accepts, or more content than one scan may reach. Nothing is ever removed from
+ * a document to make it eligible.
  *
  * @param hostRegistry Registry of the document that owns the text.
  * @param fontManager Font source.

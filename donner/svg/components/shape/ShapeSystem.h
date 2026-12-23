@@ -149,8 +149,10 @@ public:
    * Get the bounds for the given entity in the entity's local space, if it has a shape component.
    *
    * @param handle Entity handle to get the bounds for
+   * @param budget Optional work budget. No value is returned once it rejects.
    */
-  std::optional<Box2d> getShapeBounds(EntityHandle handle);
+  std::optional<Box2d> getShapeBounds(EntityHandle handle,
+                                      CircleClipGeometryBudget* budget = nullptr);
 
   /**
    * Collect the geometry \ref getShapeBounds bounds, placed in a measurement space, so that its

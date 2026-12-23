@@ -59,6 +59,7 @@
 #include "donner/svg/components/shadow/ShadowBranch.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/shape/StrokeGeometry.h"
@@ -472,7 +473,10 @@ const TextEngine* ObjectBoxTextEngine(Registry& registry, EntityHandle handle) {
 /// ShapeSystem covers path-backed elements and their path-backed descendants, but text geometry
 /// is produced by TextEngine instead of ComputedPathComponent. Falling back to an empty shape box
 /// for text collapses objectBoundingBox filter regions to zero and clips the entire filter output.
-std::optional<Box2d> RenderingObjectBoundingBox(Registry& registry, EntityHandle handle) {
+/// @p shapeBudget, when given, bounds the work of measuring shape geometry.
+std::optional<Box2d> RenderingObjectBoundingBox(
+    Registry& registry, EntityHandle handle,
+    components::CircleClipGeometryBudget* shapeBudget = nullptr) {
 #ifdef DONNER_TEXT_ENABLED
   if (const TextEngine* textEngine = ObjectBoxTextEngine(registry, handle)) {
     return textEngine->computedObjectBoundingBox(handle);
@@ -481,7 +485,7 @@ std::optional<Box2d> RenderingObjectBoundingBox(Registry& registry, EntityHandle
   (void)registry;
 #endif
 
-  return components::ShapeSystem().getShapeBounds(handle);
+  return components::ShapeSystem().getShapeBounds(handle, shapeBudget);
 }
 
 /// Collect the geometry \ref RenderingObjectBoundingBox bounds into @p collector, placed in a
@@ -1471,6 +1475,34 @@ PaintParams toPaintParams(Registry& registry,
   return paint;
 }
 
+/// Charge the flattened records of \p clipPaths and the geometry they name to \p budget, stopping
+/// at the first charge that does not fit.
+[[nodiscard]] bool ReserveClipGeometry(const components::ComputedClipPathsComponent& clipPaths,
+                                       RendererTextMaterializationBudget& budget,
+                                       RendererDriver::SecurityStats* securityStats) {
+  const std::size_t shapeCount = clipPaths.flattenedCount();
+  if (shapeCount > std::numeric_limits<std::size_t>::max() / sizeof(ClipPathShape) ||
+      !budget.reserve({.bytes = shapeCount * sizeof(ClipPathShape), .decodeWork = shapeCount})) {
+    return false;
+  }
+  return clipPaths.forEachClipPath(
+      [&](const components::ComputedClipPathsComponent::ClipPath& path) -> bool {
+        if (securityStats) {
+          ++securityStats->clipGeometryPathsPreflighted;
+        }
+        const std::size_t commands = path.path->commands().size();
+        const std::size_t points = path.path->points().size();
+        const std::optional<std::size_t> retainedBytes = path.path->retainedBytes();
+        return retainedBytes.has_value() &&
+               commands <= std::numeric_limits<std::size_t>::max() - points &&
+               budget.reserve({.uniqueOutlines = 1,
+                               .commands = commands,
+                               .points = points,
+                               .bytes = *retainedBytes,
+                               .decodeWork = commands + points});
+      });
+}
+
 ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instance,
                             const components::ComputedStyleComponent& style, Registry& registry,
                             RendererTextMaterializationBudget& copyBudget,
@@ -1491,36 +1523,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     }
 
     RendererTextMaterializationBudget candidateBudget = copyBudget;
-    const std::size_t shapeCount = clipPaths->flattenedCount();
-    const bool shapeStorageFits =
-        shapeCount <= std::numeric_limits<std::size_t>::max() / sizeof(ClipPathShape) &&
-        candidateBudget.reserve(
-            {.bytes = shapeCount * sizeof(ClipPathShape), .decodeWork = shapeCount});
-    bool geometryFits = shapeStorageFits;
-    if (geometryFits) {
-      clipPaths->forEachClipPath(
-          [&](const components::ComputedClipPathsComponent::ClipPath& path) -> bool {
-            if (securityStats) {
-              ++securityStats->clipGeometryPathsPreflighted;
-            }
-            const std::size_t commands = path.path->commands().size();
-            const std::size_t points = path.path->points().size();
-            const std::optional<std::size_t> retainedBytes = path.path->retainedBytes();
-            if (!retainedBytes.has_value() ||
-                commands > std::numeric_limits<std::size_t>::max() - points ||
-                !candidateBudget.reserve({.uniqueOutlines = 1,
-                                          .commands = commands,
-                                          .points = points,
-                                          .bytes = *retainedBytes,
-                                          .decodeWork = commands + points})) {
-              geometryFits = false;
-              return false;
-            }
-            return true;
-          });
-    }
-
-    if (!geometryFits) {
+    if (!ReserveClipGeometry(*clipPaths, candidateBudget, securityStats)) {
       copyBudget.reject();
       if (securityStats) {
         securityStats->clipGeometryCopyRejected = true;
@@ -1531,7 +1534,7 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
 
     copyBudget = std::move(candidateBudget);
     clip.sourceEntity = instance.styleHandle(registry);
-    clip.clipPaths.reserve(shapeCount);
+    clip.clipPaths.reserve(clipPaths->flattenedCount());
     clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
       ClipPathShape shape;
       shape.path = *path.path;
@@ -4118,7 +4121,7 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
   // The same stroke reach the viewport cull uses: square caps, miter-like joins and host-space
   // widths all reach past half the stroke width.
   const std::optional<Box2d> canvas = StrokedDeviceBox(
-      path.spline.bounds(), style, instance.resolvedStroke,
+      path.localBounds(), style, instance.resolvedStroke,
       style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0,
       strokeMode, instance.worldFromEntityTransform, surfaceFromCanvas);
   if (!canvas.has_value()) {
@@ -4382,49 +4385,58 @@ private:
   bool failed_ = false;
 };
 
-/// Bound an instance's `clip-path`, charging its flattened records to \p remainingClipPaths before
-/// expanding them. The result is unknown when they do not fit, and has no bounds when the clip
-/// hides everything.
-ScannedRangeBounds ComputeInstanceClipPathBounds(
-    Registry& registry, const components::RenderingInstanceComponent& instance,
-    const Transform2d& surfaceFromEntity, std::size_t& remainingClipPaths,
-    RendererDriver::SecurityStats* securityStats) {
-  const auto* computed =
-      instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
-  if (computed == nullptr || computed->empty()) {
-    return {};
-  }
-  const std::size_t clipPathCount = computed->flattenedCount();
-  if (clipPathCount > remainingClipPaths) {
-    return {.bounds = std::nullopt, .unknown = true};
-  }
-  remainingClipPaths -= clipPathCount;
-  Transform2d clipUnitsFromShape;
-  if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
-    const std::optional<Box2d> objectBounds =
-        RenderingObjectBoundingBox(registry, instance.styleHandle(registry));
-    if (!objectBounds.has_value() || objectBounds->isEmpty()) {
-      return {};
+/// The work of one bounds scan, counting everything it reaches more than once. Once any limit
+/// refuses a charge, the scan's result is unknown.
+class RangeBoundsScanBudget {
+public:
+  explicit RangeBoundsScanBudget(RendererDriver::SecurityStats* securityStats)
+      : securityStats_(securityStats) {}
+
+  /// Charge one instance scanned or skipped.
+  [[nodiscard]] bool reserveInstance() {
+    if (!shapeWork_.reserve(kInstanceWork)) {
+      return false;
     }
-    clipUnitsFromShape =
-        Transform2d::Scale(objectBounds->size()) * Transform2d::Translate(objectBounds->topLeft);
+    if (securityStats_ != nullptr) {
+      ++securityStats_->boundsInstancesReached;
+    }
+    return true;
   }
-  const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
-      computed->flattenedClipPaths();
-  if (securityStats != nullptr) {
-    securityStats->clipBoundsPathsExpanded += flattenedClipPaths.size();
+
+  /// Charge \p clipPaths what drawing charges for it, before it is expanded.
+  [[nodiscard]] bool reserveClip(const components::ComputedClipPathsComponent& clipPaths) {
+    if (!ReserveClipGeometry(clipPaths, clipGeometry_, /*securityStats=*/nullptr)) {
+      clipGeometry_.reject();
+      return false;
+    }
+    if (securityStats_ != nullptr) {
+      securityStats_->clipBoundsPathsExpanded += clipPaths.flattenedCount();
+    }
+    return true;
   }
-  return {
-      .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
-                    .evaluate(),
-      .unknown = false};
-}
+
+  /// Budget charged for measuring object bounding boxes.
+  components::CircleClipGeometryBudget* shapeWork() { return &shapeWork_; }
+
+  /// Whether any charge was refused.
+  [[nodiscard]] bool rejected() const { return shapeWork_.rejected || clipGeometry_.rejected(); }
+
+private:
+  /// A scan reaches at most as many instances as reference expansion may generate.
+  static constexpr std::size_t kInstanceWork =
+      components::CircleClipGeometryBudget::kMaximumWork /
+      components::ShadowTreeResourceBudget::kMaximumGeneratedEntities;
+
+  RendererDriver::SecurityStats* securityStats_;
+  components::CircleClipGeometryBudget shapeWork_;
+  RendererTextMaterializationBudget clipGeometry_{RendererDriver::kClipGeometryCopyLimits};
+};
 
 class ScaleInvariantBoundsScanner {
 public:
   ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities,
                               RendererDriver::SecurityStats* securityStats)
-      : registry_(registry), entities_(entities), securityStats_(securityStats) {
+      : registry_(registry), entities_(entities), budget_(securityStats) {
     indexByEntity_.reserve(entities.size());
     for (std::size_t i = 0; i < entities.size(); ++i) {
       indexByEntity_.emplace(entities[i], i);
@@ -4437,19 +4449,24 @@ public:
       return {};
     }
     std::size_t cursor = found->second;
-    return scanSubtreeRange(cursor, lastEntity, Transform2d(), /*depth=*/0);
+    const ScannedRangeBounds scanned =
+        scanSubtreeRange(cursor, lastEntity, Transform2d(), /*depth=*/0);
+    if (budget_.rejected()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    return scanned;
   }
 
 private:
   static constexpr int kMaximumMaskBoundsDepth = 64;
 
   void skipOwnOffscreenContent(std::size_t& cursor,
-                               const components::RenderingInstanceComponent& instance) const {
+                               const components::RenderingInstanceComponent& instance) {
     int lastOffscreenOrder = DrawnContentLastDrawOrder(registry_, instance);
     while (cursor < entities_.size()) {
       const auto& nextInstance =
           registry_.get<components::RenderingInstanceComponent>(entities_[cursor]);
-      if (nextInstance.drawOrder > lastOffscreenOrder) {
+      if (nextInstance.drawOrder > lastOffscreenOrder || !budget_.reserveInstance()) {
         break;
       }
       lastOffscreenOrder =
@@ -4458,19 +4475,53 @@ private:
     }
   }
 
-  void skipSubtreeThroughEntity(std::size_t& cursor, Entity subtreeLastEntity) const {
+  void skipSubtreeThroughEntity(std::size_t& cursor, Entity subtreeLastEntity) {
     const int maxOrder = DrawOrderOrLast(registry_, subtreeLastEntity);
     bool reachedEnd = false;
     while (!reachedEnd && cursor < entities_.size()) {
       const Entity current = entities_[cursor];
       const auto& currentInstance = registry_.get<components::RenderingInstanceComponent>(current);
-      if (currentInstance.drawOrder > maxOrder) {
+      if (currentInstance.drawOrder > maxOrder || !budget_.reserveInstance()) {
         break;
       }
       reachedEnd = current == subtreeLastEntity;
       ++cursor;
       skipOwnOffscreenContent(cursor, currentInstance);
     }
+  }
+
+  std::optional<Box2d> objectBounds(const components::RenderingInstanceComponent& instance) {
+    return RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_),
+                                      budget_.shapeWork());
+  }
+
+  /// Bound an instance's `clip-path`. The result is unknown when the clip is past a limit, and has
+  /// no bounds when it hides everything.
+  ScannedRangeBounds evaluateClipPathBounds(const components::RenderingInstanceComponent& instance,
+                                            const Transform2d& surfaceFromEntity) {
+    const auto* computed =
+        instance.styleHandle(registry_).try_get<components::ComputedClipPathsComponent>();
+    if (computed == nullptr || computed->empty()) {
+      return {};
+    }
+    if (!budget_.reserveClip(*computed)) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    Transform2d clipUnitsFromShape;
+    if (instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox) {
+      const std::optional<Box2d> clippedBox = objectBounds(instance);
+      if (!clippedBox.has_value() || clippedBox->isEmpty()) {
+        return {.bounds = std::nullopt, .unknown = budget_.rejected()};
+      }
+      clipUnitsFromShape =
+          Transform2d::Scale(clippedBox->size()) * Transform2d::Translate(clippedBox->topLeft);
+    }
+    const std::vector<components::ComputedClipPathsComponent::ClipPath> flattenedClipPaths =
+        computed->flattenedClipPaths();
+    return {
+        .bounds = ClipPathBoundsEvaluator(flattenedClipPaths, clipUnitsFromShape, surfaceFromEntity)
+                      .evaluate(),
+        .unknown = false};
   }
 
   ScannedRangeBounds evaluateMaskBounds(const components::RenderingInstanceComponent& instance,
@@ -4485,12 +4536,12 @@ private:
     if (maskFirst == indexByEntity_.end()) {
       return {};
     }
-    const Box2d shapeLocalBounds =
-        RenderingObjectBoundingBox(registry_, instance.styleHandle(registry_)).value_or(Box2d());
+    std::optional<Box2d> measuredBox;
     Transform2d surfaceFromMaskContent = surfaceFromEntity;
     if (maskComponent->maskContentUnits == MaskContentUnits::ObjectBoundingBox) {
-      const Transform2d entityFromMaskContent = Transform2d::Scale(shapeLocalBounds.size()) *
-                                                Transform2d::Translate(shapeLocalBounds.topLeft);
+      measuredBox = objectBounds(instance).value_or(Box2d());
+      const Transform2d entityFromMaskContent =
+          Transform2d::Scale(measuredBox->size()) * Transform2d::Translate(measuredBox->topLeft);
       surfaceFromMaskContent = entityFromMaskContent * surfaceFromEntity;
     }
     std::size_t maskCursor = maskFirst->second;
@@ -4500,6 +4551,8 @@ private:
     if (maskContent.unknown) {
       return {.bounds = std::nullopt, .unknown = true};
     }
+    const Box2d shapeLocalBounds =
+        measuredBox ? *measuredBox : objectBounds(instance).value_or(Box2d());
     if (shapeLocalBounds.isEmpty()) {
       return {};
     }
@@ -4544,8 +4597,7 @@ private:
           subtreeBounds, TransformPositiveBox(surfaceFromEntity, *instance.clipRect));
     }
     if (instance.hasClipPath()) {
-      const ScannedRangeBounds clipBounds = ComputeInstanceClipPathBounds(
-          registry_, instance, surfaceFromEntity, remainingClipPaths_, securityStats_);
+      const ScannedRangeBounds clipBounds = evaluateClipPathBounds(instance, surfaceFromEntity);
       if (clipBounds.unknown) {
         return {.bounds = std::nullopt, .unknown = true};
       }
@@ -4645,6 +4697,9 @@ private:
       if (instance.drawOrder > maxMainDrawOrder) {
         break;
       }
+      if (!budget_.reserveInstance()) {
+        return {.bounds = std::nullopt, .unknown = true};
+      }
       reachedRangeEnd = entity == lastMainEntity;
       ++cursor;
       skipOwnOffscreenContent(cursor, instance);
@@ -4664,10 +4719,8 @@ private:
 
   Registry& registry_;
   std::span<const Entity> entities_;
-  RendererDriver::SecurityStats* securityStats_;
+  RangeBoundsScanBudget budget_;
   std::unordered_map<Entity, std::size_t> indexByEntity_;
-  /// Shared by the whole scan: drawing the range is refused past the same total.
-  std::size_t remainingClipPaths_ = RendererDriver::kMaximumClipGeometryPaths;
 };
 
 }  // namespace
