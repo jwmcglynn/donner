@@ -4106,13 +4106,16 @@ protected:
   }
 
   /// Opens the document without visible artwork, records it, then shows the rectangle.
-  void openThenShow(std::string_view targetBody = "/>") {
+  /// @param targetBody Ends the rectangle's start tag, which may get more attributes.
+  /// @param beforeTarget Goes before the rectangle, such as the start tag of a group.
+  void openThenShow(std::string_view targetBody = "/>", std::string_view beforeTarget = "") {
     open(std::format(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
   <clipPath id="away"><rect x="100" y="60" width="10" height="10"/></clipPath>
-  <rect id="target" x="10" y="12" width="40" height="24" fill="#ff00ff" {}{}
+  <filter id="shift"><feOffset dx="0" dy="0"/></filter>
+  {}<rect id="target" x="10" y="12" width="40" height="24" fill="#ff00ff" {}{}
 </svg>
 )svg",
-                     kNoRendering, targetBody));
+                     beforeTarget, kNoRendering, targetBody));
     if (IsSkipped() || HasFatalFailure()) {
       return;
     }
@@ -4255,8 +4258,72 @@ TEST_F(EditorShellEmptyFrameTest, DocumentWithoutElementsPresentsItsPage) {
   expectPresented(empty, "undisplayed_element");
 }
 
-TEST_F(EditorShellEmptyFrameTest, ZoomedViewWithoutArtworkPresentsItsPage) {
-  openThenShow();
+/// Ordinary artwork outside the canvas. Drawn before a layer, it leaves the compositor without any
+/// tile to draw once the layer is outside too. The root element alone would get a transparent tile.
+constexpr std::string_view kArtworkOutside = R"(<rect x="-900" width="10" height="10"/>)";
+
+/// How the rectangle is painted: alone, or in a compositor layer of its own.
+struct TargetLayer {
+  std::string_view name;
+  std::string_view targetBody = "/>";
+  std::string_view beforeTarget = "";
+
+  friend std::ostream& operator<<(std::ostream& os, const TargetLayer& layer) {
+    return os << layer.name;
+  }
+};
+
+class EditorShellLayeredEmptyFrameTest : public EditorShellEmptyFrameTest,
+                                         public testing::WithParamInterface<TargetLayer> {
+protected:
+  void openThenShowLayer() { openThenShow(GetParam().targetBody, GetParam().beforeTarget); }
+};
+
+constexpr TargetLayer kTargetLayers[] = {
+    {"NoLayer"},
+    {"Opacity", R"(opacity="0.5"/>)", kArtworkOutside},
+    {"Filter", R"attr(filter="url(#shift)"/>)attr", kArtworkOutside},
+    {"IsolatedGroup", "/></g>",
+     R"(<rect x="-900" width="10" height="10"/><g style="isolation: isolate">)"},
+    // The layer is the only drawn content.
+    {"OnlyAnOpacityGroup", "/></g>", R"(<g opacity="0.5">)"},
+};
+
+INSTANTIATE_TEST_SUITE_P(Layers, EditorShellLayeredEmptyFrameTest, testing::ValuesIn(kTargetLayers),
+                         [](const testing::TestParamInfo<TargetLayer>& testInfo) {
+                           return std::string(testInfo.param.name);
+                         });
+
+TEST_P(EditorShellLayeredEmptyFrameTest, MoveOffTheCanvasClearsTheOldFrame) {
+  openThenShowLayer();
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="10" y="12")", R"(x="5000" y="12")"));
+  settle();
+  expectPresented(blank_, "moved_away");
+  expectNoRetries();
+
+  ASSERT_NO_FATAL_FAILURE(replaceSource(R"(x="5000" y="12")", R"(x="10" y="12")"));
+  settle();
+  expectPresented(shown_, "moved_back");
+}
+
+TEST_F(EditorShellEmptyFrameTest, DeletingTheLastChildOfASelectedGroupClearsTheOldFrame) {
+  openThenShow("/></g>", std::format(R"({}<g id="group">)", kArtworkOutside));
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  app().setSelection(app().document().document().querySelector("#group").value());
+  settle();
+  ASSERT_NO_FATAL_FAILURE(replaceSource(kShownTarget, "<!-- -->"));
+  settle();
+  expectPresented(blank_, "group_without_children");
+  expectNoRetries();
+}
+
+TEST_P(EditorShellLayeredEmptyFrameTest, ZoomedViewWithoutArtworkPresentsItsPage) {
+  openThenShowLayer();
   if (IsSkipped() || HasFatalFailure()) {
     return;
   }
