@@ -1,0 +1,30 @@
+"""web-platform-tests: the script-free SVG reference tests.
+
+Vendored from https://github.com/web-platform-tests/wpt at commit
+146d8da75992b51c71af28aedcd679e6bb26761c (3-Clause BSD; see LICENSE.md). The files are
+byte-identical to upstream and keep their upstream paths.
+
+This is a subset of upstream's `svg/` directory: each `.svg` test there that names an `.svg`
+reference with `rel="match"`, where neither file uses scripts or HTML elements, plus the files those
+tests and references load. The Ahem font is in the public domain.
+
+Two things are left out:
+
+- `svg/import/woffs/FreeSans.woff`, because of its GPL license. Tests that name it use the fallback
+  font in both the test and its reference.
+- `svg/embedded/image-large-bitmap.svg` and its reference. Their image decodes to more than the 64 MiB
+  that Donner allows for one image, so both sides would be blank.
+"""
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["LICENSE.md"])
+
+filegroup(
+    name = "svg_reftests",
+    srcs = glob([
+        "fonts/**",
+        "images/**",
+        "svg/**",
+    ]),
+)
