@@ -153,6 +153,11 @@ void RecordDiscardedSelectorText(EntityHandle parent, const xml::XMLNode& node) 
 }
 
 bool IsSelectorEmpty(Registry& registry, Entity dataEntity, css::SelectorTraversalBudget* budget) {
+  if (!registry.valid(dataEntity)) {
+    // A shadow entity refers to its light element until the shadow tree is rebuilt, even if the
+    // light element was destroyed in the meantime.
+    return false;
+  }
   const EntityHandle data(registry, dataEntity);
   if (data.all_of<ProjectedNonWhitespaceTextTag>()) {
     return false;

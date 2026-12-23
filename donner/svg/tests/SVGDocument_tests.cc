@@ -544,6 +544,44 @@ TEST(SVGDocument, EmptySelectorSourceSetterReplacesMaterializedRawText) {
   }
 }
 
+// The instance keeps its copy of the removed circle until the next frame, and the text query styles
+// the instance before that.
+TEST(SVGDocument, TextQueryAfterRemovingInstancedEmptyElement) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)"
+               "<style>circle:empty { stroke-width: 7 }</style>"
+               R"(<g id="group"><circle r="3"/><rect width="5" height="6"/></g>)"
+               R"(<text y="9">a<use href="#group"/></text></svg>)");
+  Renderer renderer;
+  renderer.draw(document);
+  const Entity circle = document.querySelector("circle")->unsafeEntityHandle().entity();
+  document.querySelector("circle")->remove();
+  ASSERT_FALSE(document.unsafeRegistry().valid(circle));
+  EXPECT_FALSE(document.querySelector("text")->cast<SVGTextElement>().inkBoundingBox().isEmpty());
+}
+
+// The instance of a removed shape's pattern outlives the shape, so the next frame styles it.
+TEST(SVGDocument, DrawAfterRemovingShapeAndItsPaintContent) {
+  for (const std::string_view removed : {"pattern", "mask", "marker"}) {
+    SCOPED_TRACE(removed);
+    SVGDocument document = ParseSVG(
+        R"x(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">)x"
+        "<style>rect:empty { stroke-width: 2 }</style>"
+        R"x(<pattern id="p" width="4" height="4"><rect width="2" height="2"/></pattern>)x"
+        R"x(<mask id="m"><rect width="9" height="9"/></mask>)x"
+        R"x(<marker id="k"><rect width="2" height="2"/></marker>)x"
+        R"x(<path d="M0 0H5V6" fill="url(#p)" mask="url(#m)" marker-start="url(#k)"/></svg>)x");
+    Renderer renderer;
+    renderer.draw(document);
+    document.querySelector("path")->remove();
+    const Entity source = document.querySelector(removed)->unsafeEntityHandle().entity();
+    document.querySelector(removed)->remove();
+    ASSERT_FALSE(document.unsafeRegistry().valid(source));
+    renderer.draw(document);
+    EXPECT_FALSE(renderer.takeSnapshot().empty());
+  }
+}
+
 /// Whole-document invalidation observed after a typed text edit on a built render tree.
 struct TextEditInvalidation {
   bool fullRebuild = false;
