@@ -86,31 +86,6 @@ std::vector<uint8_t> MutateSmallCapsSeed(std::span<const uint8_t> mutations) {
   return bytes;
 }
 
-/// The variable fixture with each four-byte group of \p mutations (a table selector, a big-endian
-/// position modulo the table size, and an XOR mask) applied inside its variation, GDEF and GPOS
-/// tables only, so the face keeps loading and mutations reach those readers.
-std::vector<uint8_t> MutateVariableSeed(std::span<const uint8_t> mutations) {
-  static const std::vector<uint8_t> seed = [] {
-    std::ifstream file(Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/"
-                                                      "case-scoped/text/font-variation-settings/"
-                                                      "RobotoFlex.subset.ttf"),
-                       std::ios::binary);
-    return std::vector<uint8_t>(std::istreambuf_iterator<char>(file),
-                                std::istreambuf_iterator<char>());
-  }();
-  constexpr std::array<const char*, 6> kTables = {"GPOS", "GDEF", "HVAR", "avar", "fvar", "gvar"};
-  std::vector<uint8_t> bytes = seed;
-  for (size_t i = 0; i + 4 <= mutations.size(); i += 4) {
-    const auto table = fonts::FindSfntTable(seed, kTables[mutations[i] % kTables.size()]);
-    if (table && !table->empty()) {
-      const size_t offset = static_cast<size_t>(table->data() - seed.data());
-      const size_t position = ((size_t{mutations[i + 1]} << 8) | mutations[i + 2]) % table->size();
-      bytes[offset + position] ^= mutations[i + 3];
-    }
-  }
-  return bytes;
-}
-
 std::vector<uint8_t> MakeSfnt(std::vector<TableSpec> tables, uint32_t magic = 0x00010000) {
   const size_t directorySize = 12 + tables.size() * 16;
   std::vector<uint8_t> result(directorySize, 0);
@@ -133,6 +108,57 @@ std::vector<uint8_t> MakeSfnt(std::vector<TableSpec> tables, uint32_t magic = 0x
     dataOffset += tables[i].bytes.size();
   }
   return result;
+}
+
+/// The variable fixture with a `cvt ` table and a `cvar` table that varies it.
+std::vector<uint8_t> MakeVariableSeed() {
+  std::ifstream file(Runfiles::instance().Rlocation("third_party/resvg-test-suite/fonts/"
+                                                    "case-scoped/text/font-variation-settings/"
+                                                    "RobotoFlex.subset.ttf"),
+                     std::ios::binary);
+  const std::vector<uint8_t> source((std::istreambuf_iterator<char>(file)),
+                                    std::istreambuf_iterator<char>());
+  constexpr std::array<std::string_view, 17> kTables = {
+      "GDEF", "GPOS", "GSUB", "HVAR", "MVAR", "OS/2", "avar", "cmap", "fvar",
+      "glyf", "gvar", "head", "hhea", "hmtx", "loca", "maxp", "post"};
+  constexpr size_t kAxisCount = 13;
+  constexpr size_t kPeakSize = kAxisCount * 2;
+  std::vector<uint8_t> cvar(12 + kPeakSize, 0);
+  WriteBe16(&cvar, 0, 1);
+  WriteBe16(&cvar, 4, 1);  // One tuple.
+  WriteBe16(&cvar, 6, static_cast<uint16_t>(cvar.size()));
+  WriteBe16(&cvar, 8, 4);
+  WriteBe16(&cvar, 10, 0xa000);  // Embedded peak and own point list.
+  WriteBe16(&cvar, 14, 0xc000);  // The lightest weight.
+  cvar.insert(cvar.end(), {0, 1, 16, 16});
+  std::vector<TableSpec> tables = {{"cvar", std::move(cvar)}, {"cvt ", {0, 100, 0, 100}}};
+  for (const std::string_view tag : kTables) {
+    if (const auto table = fonts::FindSfntTable(source, tag)) {
+      tables.push_back({tag, std::vector<uint8_t>(table->begin(), table->end())});
+    }
+  }
+  std::sort(tables.begin(), tables.end(),
+            [](const TableSpec& a, const TableSpec& b) { return a.tag < b.tag; });
+  return MakeSfnt(std::move(tables));
+}
+
+/// The variable fixture with each four-byte group of \p mutations (a table selector, a big-endian
+/// position modulo the table size, and an XOR mask) applied inside its variation, GDEF and GPOS
+/// tables only, so the face keeps loading and mutations reach those readers.
+std::vector<uint8_t> MutateVariableSeed(std::span<const uint8_t> mutations) {
+  static const std::vector<uint8_t> seed = MakeVariableSeed();
+  constexpr std::array<const char*, 8> kTables = {"GPOS", "GDEF", "HVAR", "avar",
+                                                  "fvar", "gvar", "MVAR", "cvar"};
+  std::vector<uint8_t> bytes = seed;
+  for (size_t i = 0; i + 4 <= mutations.size(); i += 4) {
+    const auto table = fonts::FindSfntTable(seed, kTables[mutations[i] % kTables.size()]);
+    if (table && !table->empty()) {
+      const size_t offset = static_cast<size_t>(table->data() - seed.data());
+      const size_t position = ((size_t{mutations[i + 1]} << 8) | mutations[i + 2]) % table->size();
+      bytes[offset + position] ^= mutations[i + 3];
+    }
+  }
+  return bytes;
 }
 
 std::vector<uint8_t> CompoundGlyph(std::span<const uint16_t> dependencies) {

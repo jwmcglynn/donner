@@ -8,6 +8,7 @@
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -47,26 +48,37 @@ uint32_t ReadBE(const std::vector<uint8_t>& bytes, std::size_t offset, std::size
   return result;
 }
 
-/// Copies the variable fixture without `HVAR`, so that advances need a glyph load too, and with the
-/// given table instead of its own.
-std::vector<uint8_t> FixtureWithTable(const char* tag, const std::vector<uint8_t>& replacement) {
+struct Table {
+  std::string tag;
+  std::vector<uint8_t> data;  ///< Empty to leave the table out.
+};
+
+std::vector<uint8_t> FixtureTable(std::string_view tag) {
   const std::vector<uint8_t> source = LoadVariableFontFixture();
-  struct Table {
-    std::string tag;
-    std::vector<uint8_t> data;
-  };
-  std::vector<Table> tables = {{tag, replacement}};
+  for (std::size_t record = 12; record < 12 + ReadBE(source, 4, 2) * 16; record += 16) {
+    if (std::equal(tag.begin(), tag.end(), source.begin() + record)) {
+      const auto begin = source.begin() + ReadBE(source, record + 8, 4);
+      return {begin, begin + ReadBE(source, record + 12, 4)};
+    }
+  }
+  return {};
+}
+
+/// Copies the variable fixture without `HVAR`, so that advances need a glyph load too, and with the
+/// given tables added or instead of its own.
+std::vector<uint8_t> FixtureWithTables(std::vector<Table> tables) {
+  const std::vector<uint8_t> source = LoadVariableFontFixture();
+  tables.push_back({"HVAR", {}});
   const std::size_t count = ReadBE(source, 4, 2);
   for (std::size_t index = 0; index < count; ++index) {
     const std::size_t record = 12 + index * 16;
     const std::string name(source.begin() + record, source.begin() + record + 4);
-    const std::size_t offset = ReadBE(source, record + 8, 4);
-    if (name != "HVAR" && name != tag) {
-      tables.push_back(
-          {name, std::vector<uint8_t>(source.begin() + offset,
-                                      source.begin() + offset + ReadBE(source, record + 12, 4))});
+    if (std::none_of(tables.begin(), tables.end(),
+                     [&](const Table& table) { return table.tag == name; })) {
+      tables.push_back({name, FixtureTable(name)});
     }
   }
+  std::erase_if(tables, [](const Table& table) { return table.data.empty(); });
   std::sort(tables.begin(), tables.end(),
             [](const Table& a, const Table& b) { return a.tag < b.tag; });
   std::vector<uint8_t> font = {0, 1, 0, 0};
@@ -105,6 +117,8 @@ struct TupleOptions {
   std::optional<WeightRegion> region;
   /// Whether each tuple moves the glyph by one unit instead of applying zero deltas.
   bool moveGlyph = false;
+  /// Whether each tuple names its own point list instead of using the shared one.
+  bool privatePoints = false;
 };
 
 /// `gvar` in which each given glyph has \p tupleCount tuples. Each applies a shared list of
@@ -113,12 +127,12 @@ std::vector<uint8_t> GvarWithTuples(std::vector<int> glyphs, std::size_t tupleCo
                                     const TupleOptions& options = {}) {
   const std::size_t headerSize = options.region ? 4 + kAxisCount * 6 : 4;
   std::vector<uint8_t> data;
-  AppendBE16(&data, static_cast<uint32_t>(0x8000 | tupleCount));  // Tuples share point numbers.
+  AppendBE16(&data, static_cast<uint32_t>((options.privatePoints ? 0 : 0x8000) | tupleCount));
   AppendBE16(&data, static_cast<uint32_t>(4 + tupleCount * headerSize));  // Data offset.
   for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
     AppendBE16(&data, 0);  // Data size, so every tuple reads the same deltas.
     if (!options.region) {
-      AppendBE16(&data, 0);  // Shared tuple 0.
+      AppendBE16(&data, options.privatePoints ? 0x2000 : 0);  // Shared tuple 0.
       continue;
     }
     AppendBE16(&data, 0xc000);  // Embedded peak and intermediate region.
@@ -192,6 +206,90 @@ void NarrowWeightAxis(std::vector<uint8_t>* font) {
       std::copy(range.begin(), range.end(), font->begin() + axis + 4);
     }
   }
+}
+
+/// `MVAR` with \p valueCount values that each read \p regionCount regions of every axis.
+std::vector<uint8_t> MvarWithWork(std::size_t valueCount, std::size_t regionCount) {
+  std::vector<uint8_t> table;
+  AppendBE32(&table, 0x00010000);
+  AppendBE16(&table, 0);
+  AppendBE16(&table, 8);  // Value record size.
+  AppendBE16(&table, static_cast<uint32_t>(valueCount));
+  AppendBE16(&table, static_cast<uint32_t>(12 + valueCount * 8));  // Store offset.
+  for (std::size_t value = 0; value < valueCount; ++value) {
+    AppendBE32(&table, 0x78686774);  // xhgt
+    AppendBE32(&table, 0);           // Subtable 0, row 0.
+  }
+  const std::size_t regionList = 12;
+  const std::size_t data = regionList + 4 + regionCount * kAxisCount * 6;
+  AppendBE16(&table, 1);
+  AppendBE32(&table, static_cast<uint32_t>(regionList));
+  AppendBE16(&table, 1);
+  AppendBE32(&table, static_cast<uint32_t>(data));
+  AppendBE16(&table, kAxisCount);
+  AppendBE16(&table, static_cast<uint32_t>(regionCount));
+  table.resize(table.size() + regionCount * kAxisCount * 6, 0);
+  AppendBE16(&table, 1);  // One row of byte deltas.
+  AppendBE16(&table, 0);
+  AppendBE16(&table, static_cast<uint32_t>(regionCount));
+  for (std::size_t region = 0; region < regionCount; ++region) {
+    AppendBE16(&table, static_cast<uint32_t>(region));
+  }
+  table.resize(table.size() + regionCount, 0);
+  return table;
+}
+
+/// `cvar` with \p tupleCount tuples that each add 64 to four control values above the default
+/// weight.
+std::vector<uint8_t> CvarWithTuples(std::size_t tupleCount) {
+  const std::vector<uint8_t> deltas = {0, 0x03, 64, 64, 64, 64};  // Every value, four bytes.
+  std::vector<uint8_t> table;
+  AppendBE32(&table, 0x00010000);
+  AppendBE16(&table, static_cast<uint32_t>(tupleCount));
+  AppendBE16(&table, static_cast<uint32_t>(8 + tupleCount * (4 + kAxisCount * 2)));
+  for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
+    AppendBE16(&table, static_cast<uint32_t>(deltas.size()));
+    AppendBE16(&table, 0xa000);  // Embedded peak and own point list.
+    for (std::size_t axis = 0; axis < kAxisCount; ++axis) {
+      AppendBE16(&table, axis == kWeightAxis ? 0x4000 : 0);
+    }
+  }
+  for (std::size_t tuple = 0; tuple < tupleCount; ++tuple) {
+    table.insert(table.end(), deltas.begin(), deltas.end());
+  }
+  return table;
+}
+
+/// `glyf` and `loca` of the fixture with \p glyph replaced by one component, \p component.
+std::vector<Table> GlyphsWithComposite(int glyph, int component) {
+  const std::vector<uint8_t> glyf = FixtureTable("glyf");
+  const std::vector<uint8_t> loca = FixtureTable("loca");
+  const std::size_t entry = ReadBE(FixtureTable("head"), 50, 2) == 0 ? 2 : 4;
+  const auto offset = [&](std::size_t index) {
+    return ReadBE(loca, index * entry, entry) * (entry == 2 ? 2u : 1u);
+  };
+  Table newGlyf{"glyf", {}};
+  Table newLoca{"loca", {}};
+  for (std::size_t index = 0; index < loca.size() / entry; ++index) {
+    const auto begin = static_cast<uint32_t>(newGlyf.data.size());
+    entry == 2 ? AppendBE16(&newLoca.data, begin / 2) : AppendBE32(&newLoca.data, begin);
+    if (index == loca.size() / entry - 1) {
+      break;
+    }
+    if (static_cast<int>(index) == glyph) {
+      const std::size_t component16 = static_cast<std::size_t>(component);
+      AppendBE16(&newGlyf.data, 0xffff);
+      newGlyf.data.insert(newGlyf.data.end(), glyf.begin() + offset(component16) + 2,
+                          glyf.begin() + offset(component16) + 10);  // The component's bounds.
+      AppendBE16(&newGlyf.data, 0x0002);  // Last component, byte offsets.
+      AppendBE16(&newGlyf.data, static_cast<uint32_t>(component));
+      AppendBE16(&newGlyf.data, 0);
+    } else {
+      newGlyf.data.insert(newGlyf.data.end(), glyf.begin() + offset(index),
+                          glyf.begin() + offset(index + 1));
+    }
+  }
+  return {std::move(newGlyf), std::move(newLoca)};
 }
 
 FontVariationSettings OneVariation(uint32_t tag, double value) {
@@ -328,7 +426,7 @@ class UntrustedVariationWork : public testing::Test {
 protected:
   /// Loads the fixture with \p tupleCount tuples on `a` and `b`.
   FontHandle load(std::size_t tupleCount, const TupleOptions& options = {},
-                  bool narrowWeightAxis = false) {
+                  bool narrowWeightAxis = false, const std::vector<Table>& extraTables = {}) {
     const FontHandle plain =
         manager_.loadFontData(LoadVariableFontFixture(), FontDataTrust::Trusted);
     const auto run = backend_.shapeRun(plain, 40.0f, "ab", 0, 2, false, FontVariant::Normal, false);
@@ -337,8 +435,10 @@ protected:
       return {};
     }
     glyph_ = run.glyphs[0].glyphIndex;
-    std::vector<uint8_t> data = FixtureWithTable(
-        "gvar", GvarWithTuples({glyph_, run.glyphs[1].glyphIndex}, tupleCount, options));
+    other_ = run.glyphs[1].glyphIndex;
+    std::vector<Table> tables = extraTables;
+    tables.push_back({"gvar", GvarWithTuples({glyph_, other_}, tupleCount, options)});
+    std::vector<uint8_t> data = FixtureWithTables(std::move(tables));
     if (narrowWeightAxis) {
       NarrowWeightAxis(&data);
     }
@@ -359,6 +459,7 @@ protected:
   FontManager manager_{registry_};
   TextBackendFull backend_{manager_, registry_};
   int glyph_ = 0;
+  int other_ = 0;
   const FontVariationSettings regular_ = OneVariation(kWeightTag, 400.0);
   const FontVariationSettings bold_ = OneVariation(kWeightTag, 700.0);
 };
@@ -444,6 +545,150 @@ TEST_F(UntrustedVariationWork, LayoutLoadsEachGlyphOnceAndSharesItsAllowance) {
   EXPECT_THAT(shape(font, "b", bold_, &layout).glyphs, testing::IsEmpty());
   EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
   EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(1u));
+}
+
+TEST_F(UntrustedVariationWork, CompositeGlyphIncludesItsComponent) {
+  ASSERT_THAT(static_cast<bool>(load(/*tupleCount=*/1)), testing::IsTrue());
+  const int component = glyph_;
+  const int composite = other_;
+  const auto loadComposite = [&](std::size_t tupleCount) {
+    std::vector<Table> tables = GlyphsWithComposite(composite, component);
+    tables.push_back({"gvar", GvarWithTuples({component}, tupleCount)});
+    return manager_.loadFontData(FixtureWithTables(std::move(tables)), FontDataTrust::Untrusted);
+  };
+  const FontHandle within = loadComposite(32);
+  const FontHandle over = loadComposite(300);
+  ASSERT_THAT(static_cast<bool>(within), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(over), testing::IsTrue());
+  const auto complexity = backend_.variableGlyphOutlineComplexity(within, composite, bold_);
+  ASSERT_THAT(complexity, testing::Optional(testing::_));
+  EXPECT_THAT(complexity->work, testing::Gt(fonts::kMaximumGlyphOutlineWork / 2));
+  EXPECT_THAT(shape(within, "b", bold_, nullptr).glyphs, testing::SizeIs(1));
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(1u));
+
+  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(over, composite, bold_),
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(shape(over, "b", bold_, nullptr).glyphs, testing::IsEmpty());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(1u));
+}
+
+TEST_F(UntrustedVariationWork, PrivatePointListsCountForEachTuple) {
+  const FontHandle within = load(/*tupleCount=*/32, {.privatePoints = true});
+  const FontHandle over = load(/*tupleCount=*/300, {.privatePoints = true});
+  ASSERT_THAT(static_cast<bool>(within), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(over), testing::IsTrue());
+  const auto complexity = backend_.variableGlyphOutlineComplexity(within, glyph_, bold_);
+  ASSERT_THAT(complexity, testing::Optional(testing::_));
+  EXPECT_THAT(complexity->work, testing::Gt(fonts::kMaximumGlyphOutlineWork / 2));
+  EXPECT_THAT(shape(over, "a", bold_, nullptr).glyphs, testing::IsEmpty());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(0u));
+}
+
+TEST_F(UntrustedVariationWork, VerticalMetricsShareTheAllowance) {
+  const auto shapeVertical = [&](FontHandle font, TextBackend::VariationWork* layout) {
+    return backend_.shapeRunWithVariations(font, 40.0f, "a", 0, 1, true, TextOrientation::Upright,
+                                           FontVariant::Normal, false, {bold_, layout});
+  };
+  const FontHandle ordinary = load(/*tupleCount=*/1);
+  const FontHandle heavy = load(/*tupleCount=*/32);
+  ASSERT_THAT(static_cast<bool>(ordinary), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(heavy), testing::IsTrue());
+  TextBackend::VariationWork layout;
+  EXPECT_THAT(shapeVertical(ordinary, &layout).glyphs, testing::SizeIs(1));
+  const std::size_t loads = backend_.variableGlyphLoadsForTesting();
+  // The vertical origin and advance are separate loads, which a layout makes once.
+  EXPECT_THAT(loads, testing::Ge(2u));
+  EXPECT_THAT(shapeVertical(ordinary, &layout).glyphs, testing::SizeIs(1));
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(loads));
+
+  // One load of this glyph takes more than half of the allowance.
+  TextBackend::VariationWork heavyLayout;
+  EXPECT_THAT(shapeVertical(heavy, &heavyLayout).glyphs, testing::IsEmpty());
+  EXPECT_THAT(heavyLayout.budget.rejected, testing::IsTrue());
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(loads + 1));
+}
+
+TEST_F(UntrustedVariationWork, GlyphExtentsShareTheAllowance) {
+  // Without `GPOS`, HarfBuzz places a combining mark from the extents of its base.
+  const FontHandle font = load(/*tupleCount=*/32, {}, false, {{"GPOS", {}}});
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  TextBackend::VariationWork plain;
+  EXPECT_THAT(shape(font, "a", bold_, &plain).glyphs, testing::SizeIs(1));
+  EXPECT_THAT(plain.budget.rejected, testing::IsFalse());
+  TextBackend::VariationWork marked;
+  EXPECT_THAT(shape(font, "a\u0301", bold_, &marked).glyphs, testing::IsEmpty());
+  EXPECT_THAT(marked.budget.rejected, testing::IsTrue());
+}
+
+TEST_F(UntrustedVariationWork, DocumentFontSkipsHintingControlValues) {
+  std::vector<uint8_t> controlValues;
+  for (int value = 0; value < 4; ++value) {
+    AppendBE16(&controlValues, 100);
+  }
+  const std::vector<uint8_t> with =
+      FixtureWithTables({{"cvt ", controlValues}, {"cvar", CvarWithTuples(1000)}});
+  const std::vector<uint8_t> without = FixtureWithTables({});
+  const FontHandle trusted = manager_.loadFontData(with, FontDataTrust::Trusted);
+  const FontHandle document = manager_.loadFontData(with, FontDataTrust::Untrusted);
+  const FontHandle plain = manager_.loadFontData(without, FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(trusted), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(document), testing::IsTrue());
+  ASSERT_THAT(static_cast<bool>(plain), testing::IsTrue());
+  EXPECT_THAT(backend_.appliesControlValueVariationsForTesting(trusted), testing::IsTrue());
+  EXPECT_THAT(backend_.appliesControlValueVariationsForTesting(document), testing::IsFalse());
+
+  const auto expected = shape(trusted, "Variable", bold_, nullptr);
+  const auto regular = shape(document, "Variable", regular_, nullptr);
+  ASSERT_THAT(expected.glyphs, testing::SizeIs(8));
+  EXPECT_THAT(RunAdvance(regular), testing::Not(testing::DoubleEq(RunAdvance(expected))));
+  const float scale = backend_.scaleForEmToPixels(trusted, 40.0f);
+  for (const FontHandle font : {document, plain}) {
+    EXPECT_THAT(RunAdvance(shape(font, "Variable", bold_, nullptr)),
+                testing::DoubleEq(RunAdvance(expected)));
+    for (const auto& glyph : expected.glyphs) {
+      EXPECT_THAT(
+          backend_.glyphOutlineWithVariations(font, glyph.glyphIndex, scale, true, bold_).points(),
+          testing::ElementsAreArray(
+              backend_.glyphOutlineWithVariations(trusted, glyph.glyphIndex, scale, true, bold_)
+                  .points()));
+    }
+  }
+}
+
+TEST_F(UntrustedVariationWork, CoordinateChangesShareTheAllowance) {
+  // Each change reads 60 values of 1,000 regions, about a twentieth of the allowance.
+  const FontHandle font = manager_.loadFontData(
+      FixtureWithTables({{"MVAR", MvarWithWork(60, 1000)}}), FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  constexpr std::size_t kChange = 60u * 1000u * kAxisCount;
+  const int glyph = shape(font, "a", regular_, nullptr).glyphs.at(0).glyphIndex;
+  EXPECT_THAT(backend_.variableGlyphOutlineComplexity(font, glyph, bold_)->work,
+              testing::Gt(2 * kChange));
+
+  const std::size_t before = backend_.coordinateChangeWorkForTesting(font);
+  TextBackend::VariationWork layout;
+  EXPECT_THAT(shape(font, "a", bold_, &layout).glyphs, testing::SizeIs(1));
+  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Ge(before + 2 * kChange));
+  for (int call = 0; call < 50; ++call) {
+    (void)shape(font, "a", bold_, &layout);
+    (void)backend_.crossSpanKernWithVariations(font, 40.0f, font, 40.0f, 'a', 'b', false,
+                                               TextOrientation::Mixed, nullptr, {bold_, &layout});
+  }
+  EXPECT_THAT(layout.budget.rejected, testing::IsTrue());
+  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font),
+              testing::Le(before + fonts::kMaximumGlyphOutlineWork));
+}
+
+TEST_F(UntrustedVariationWork, FaceOverTheChangeLimitKeepsItsDefaultInstance) {
+  const FontHandle font = manager_.loadFontData(
+      FixtureWithTables({{"MVAR", MvarWithWork(2000, 1000)}}), FontDataTrust::Untrusted);
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  const auto regular = shape(font, "Variable", regular_, nullptr);
+  const auto bold = shape(font, "Variable", bold_, nullptr);
+  ASSERT_THAT(bold.glyphs, testing::SizeIs(8));
+  EXPECT_THAT(RunAdvance(bold), testing::DoubleEq(RunAdvance(regular)));
+  EXPECT_THAT(backend_.coordinateChangeWorkForTesting(font), testing::Eq(0u));
+  EXPECT_THAT(backend_.variableGlyphLoadsForTesting(), testing::Eq(0u));
 }
 
 TEST_F(UntrustedVariationWork, OrdinaryVariableFontMatchesItsTrustedCopy) {

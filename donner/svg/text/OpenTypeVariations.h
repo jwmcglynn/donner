@@ -79,6 +79,22 @@ std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineC
     const FontManager& manager, FontHandle font, int glyphIndex,
     const FontVariationSettings& settings);
 
+/// Work FreeType does with a face's font-wide variation tables.
+struct FontVariationWork {
+  /// Work for each change of coordinates: mapping them through `avar` and adjusting the font-wide
+  /// metrics that `MVAR` lists.
+  std::size_t coordinateChange = 0;
+  /// Work to adjust the metrics of one glyph from `HVAR` and `VVAR`.
+  std::size_t glyphMetrics = 0;
+};
+
+/// Measure the font-wide variation work of a face from its tables, independently of coordinates.
+///
+/// Returns nullopt when loading the tables or one change of coordinates exceeds
+/// \ref fonts::kMaximumGlyphOutlineWork, or when the tables cannot be read.
+std::optional<FontVariationWork> MeasureFontVariationWork(const FontManager& manager,
+                                                          FontHandle font);
+
 /// Return the work FreeType does to apply `gvar` data while it loads one glyph, including every
 /// component of a composite glyph.
 ///
@@ -87,8 +103,10 @@ std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineC
 /// @param font Validated TrueType face.
 /// @param glyphIndex Glyph to load.
 /// @param normalized The face's current normalized 16.16 coordinates, one for each axis.
+/// @param metricsWork \ref FontVariationWork::glyphMetrics, added for the glyph and each component.
 std::optional<std::size_t> VariableGlyphLoadWork(const FontManager& manager, FontHandle font,
                                                  int glyphIndex,
-                                                 std::span<const std::int32_t> normalized);
+                                                 std::span<const std::int32_t> normalized,
+                                                 std::size_t metricsWork);
 
 }  // namespace donner::svg

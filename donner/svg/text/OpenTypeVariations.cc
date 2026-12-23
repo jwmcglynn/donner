@@ -1839,14 +1839,117 @@ std::optional<SimpleGlyph> DecodeVariableTrueTypeGlyph(const FontManager& manage
   return glyph;
 }
 
+/// Work to apply one row of each subtable of an ItemVariationStore, counting every region and axis.
+///
+/// The list is empty for a store that FreeType does not accept. Returns nullopt when the store
+/// cannot be read or when loading it, which copies each subtable, exceeds the work limit.
+std::optional<std::vector<std::uint64_t>> StoreRowWork(const Reader& table, std::size_t store) {
+  const auto format = table.u16(store);
+  const auto regionList = table.u32(store + 2);
+  const auto subtables = table.u16(store + 6);
+  if (AnyTrue(!format, !regionList, !subtables)) {
+    return std::nullopt;
+  }
+  if (*format != 1) {
+    return std::vector<std::uint64_t>();
+  }
+  const auto axes = table.u16(store + *regionList);
+  const auto regions = table.u16(store + *regionList + 2);
+  if (!axes || !regions) {
+    return std::nullopt;
+  }
+  std::uint64_t loaded = std::uint64_t{*axes} * *regions;
+  std::vector<std::uint64_t> rows;
+  for (std::size_t index = 0; index < *subtables; ++index) {
+    const auto offset = table.u32(store + 8 + index * 4);
+    const auto header = offset ? table.span(store + *offset, 6) : std::nullopt;
+    if (!header) {
+      return std::nullopt;
+    }
+    const Reader data(*header);
+    const std::uint64_t words = data.u16(2).value_or(0);
+    const std::uint64_t rowRegions = data.u16(4).value_or(0);
+    const std::uint64_t rowSize = ((words & 0x7fff) + rowRegions) * ((words & 0x8000) ? 2 : 1);
+    loaded += rowRegions + data.u16(0).value_or(0) * rowSize + 1;
+    if (loaded > fonts::kMaximumGlyphOutlineWork) {
+      return std::nullopt;
+    }
+    rows.push_back(rowRegions * (std::uint64_t{*axes} + 1));
+  }
+  return rows;
+}
+
+std::uint64_t LargestRowWork(const std::vector<std::uint64_t>& rows) {
+  return rows.empty() ? 0 : *std::max_element(rows.begin(), rows.end());
+}
+
+/// Work to map every axis through `avar`, including the store of a version 2 table.
+std::optional<std::uint64_t> AvarWork(std::optional<std::span<const uint8_t>> table) {
+  const Reader avar(table.value_or(std::span<const uint8_t>()));
+  const std::uint64_t axes = avar.u16(6).value_or(0);
+  std::size_t cursor = 8;
+  std::uint64_t work = 0;
+  for (std::uint64_t axis = 0; axis < axes; ++axis) {
+    const std::size_t mappings = avar.u16(cursor).value_or(0);
+    work += mappings;
+    cursor += 2 + mappings * 4;
+  }
+  const std::uint32_t store = avar.u16(0) == 2 ? avar.u32(cursor + 4).value_or(0) : 0;
+  if (store == 0) {
+    return work;
+  }
+  const auto rows = StoreRowWork(avar, store);
+  return rows ? std::optional(work + axes * LargestRowWork(*rows)) : std::nullopt;
+}
+
+/// Work to adjust every font-wide metric that `MVAR` lists.
+std::optional<std::uint64_t> MvarWork(std::optional<std::span<const uint8_t>> table) {
+  if (!table) {
+    return 0;
+  }
+  const Reader mvar(*table);
+  const auto count = mvar.u16(8);
+  const auto store = mvar.u16(10);
+  const auto rows = store ? StoreRowWork(mvar, *store) : std::nullopt;
+  if (!count || !rows) {
+    return std::nullopt;
+  }
+  std::uint64_t work = 0;
+  for (std::size_t value = 0; value < *count; ++value) {
+    // FreeType reads consecutive eight-byte records whatever record size the table declares.
+    const auto outer = mvar.u16(12 + value * 8 + 4);
+    if (!outer) {
+      return std::nullopt;
+    }
+    work += *outer < rows->size() ? (*rows)[*outer] : 0;
+  }
+  return work;
+}
+
+/// Largest work to adjust one glyph's metrics from an `HVAR` or `VVAR` table.
+std::optional<std::uint64_t> GlyphMetricsWork(std::optional<std::span<const uint8_t>> table) {
+  if (!table) {
+    return 0;
+  }
+  const Reader metrics(*table);
+  const auto store = metrics.u32(4);
+  const auto rows = store ? StoreRowWork(metrics, *store) : std::nullopt;
+  return rows ? std::optional(LargestRowWork(*rows)) : std::nullopt;
+}
+
 /// Measures the `gvar` work of a FreeType glyph load. It follows FreeType's rules for which tuples
 /// are active, so a tuple that FreeType would apply is never left out.
 class GlyphLoadWork {
 public:
   GlyphLoadWork(const Reader& gvar, const GvarHeader& header, std::span<const uint8_t> glyf,
                 std::span<const uint8_t> loca, std::span<const uint8_t> head,
-                std::span<const std::int32_t> normalized)
-      : gvar_(gvar), header_(header), glyf_(glyf), loca_(loca), head_(head) {
+                std::span<const std::int32_t> normalized, std::size_t metricsWork)
+      : gvar_(gvar),
+        header_(header),
+        glyf_(glyf),
+        loca_(loca),
+        head_(head),
+        metricsWork_(metricsWork) {
     for (const std::int32_t coordinate : normalized) {
       coordinates_.push_back(coordinate / 65536.0);
     }
@@ -1869,10 +1972,11 @@ private:
     std::vector<uint32_t> components;
     const auto points = readPoints(*range, components);
     const auto own = points ? tupleWork(glyphIndex, *points) : std::nullopt;
-    if (!own) {
+    if (!own || *own > fonts::kMaximumGlyphOutlineWork ||
+        metricsWork_ > fonts::kMaximumGlyphOutlineWork - *own) {
       return std::nullopt;
     }
-    std::size_t total = *own;
+    std::size_t total = *own + metricsWork_;
     for (const uint32_t component : components) {
       const auto work = measureGlyph(component, depth + 1);
       if (!work || *work >= fonts::kMaximumGlyphOutlineWork - total) {
@@ -2009,6 +2113,7 @@ private:
   std::vector<double> coordinates_;
   std::unordered_map<uint32_t, std::size_t> measured_;
   GvarWork visited_;
+  std::size_t metricsWork_ = 0;
 };
 
 std::optional<double> VariableHorizontalAdvanceDeltaForInstance(const FontManager& manager,
@@ -2163,9 +2268,24 @@ std::optional<FontManager::GlyphOutlineComplexity> CoherentVariableGlyphOutlineC
   return VariableGlyphOutlineComplexityForInstance(manager, font, glyphIndex, *instance);
 }
 
+std::optional<FontVariationWork> MeasureFontVariationWork(const FontManager& manager,
+                                                          FontHandle font) {
+  const auto change = AvarWork(manager.sfntTable(font, "avar"));
+  const auto fontMetrics = MvarWork(manager.sfntTable(font, "MVAR"));
+  const auto horizontal = GlyphMetricsWork(manager.sfntTable(font, "HVAR"));
+  const auto vertical = GlyphMetricsWork(manager.sfntTable(font, "VVAR"));
+  if (AnyTrue(!change, !fontMetrics, !horizontal, !vertical) ||
+      *change + *fontMetrics > fonts::kMaximumGlyphOutlineWork) {
+    return std::nullopt;
+  }
+  return FontVariationWork{.coordinateChange = static_cast<std::size_t>(*change + *fontMetrics),
+                           .glyphMetrics = static_cast<std::size_t>(*horizontal + *vertical)};
+}
+
 std::optional<std::size_t> VariableGlyphLoadWork(const FontManager& manager, FontHandle font,
                                                  int glyphIndex,
-                                                 std::span<const std::int32_t> normalized) {
+                                                 std::span<const std::int32_t> normalized,
+                                                 std::size_t metricsWork) {
   const auto gvarTable = manager.sfntTable(font, "gvar");
   if (!gvarTable) {
     return 0;
@@ -2178,7 +2298,7 @@ std::optional<std::size_t> VariableGlyphLoadWork(const FontManager& manager, Fon
   if (AnyTrue(glyphIndex < 0, !glyf, !loca, !head, !header)) {
     return std::nullopt;
   }
-  return GlyphLoadWork(gvar, *header, *glyf, *loca, *head, normalized)
+  return GlyphLoadWork(gvar, *header, *glyf, *loca, *head, normalized, metricsWork)
       .measure(static_cast<uint32_t>(glyphIndex));
 }
 
