@@ -2163,8 +2163,14 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
       xml::XMLDocument document = xmlDocument();
       xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
       const std::optional<SVGElement> oldParent = element.parentElement();
-      result = document.insertNode(*parentNode, insertedNode, referenceNode);
-      applyXMLMutations(result);
+      {
+        // The insertion reads the element's children after it detaches them.
+        DetachedNodeCollectionDeferral collectionDeferral =
+            documentState_->deferDetachedNodeCollection();
+        result = document.insertNode(*parentNode, insertedNode, referenceNode);
+        applyXMLMutations(result);
+      }
+      components::NodeLifetimeCollector::Collect(documentState_->registry());
 
       if (result.applied) {
         if (oldParent.has_value() && *oldParent != parent) {
