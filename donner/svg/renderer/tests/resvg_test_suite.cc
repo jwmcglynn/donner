@@ -1039,8 +1039,8 @@ INSTANTIATE_TEST_SUITE_P(
                 "painting/stroke-linejoin",
                 {
                     {"arcs.svg",
-                     UbMarker("Not impl: the SVG Strokes draft arcs join, which SVG 2 does not "
-                              "list; Donner draws the documented miter fallback (#1186)")},
+                     UbMarker("SVG 2 does not list the arcs join, so the declaration is invalid "
+                              "and the initial miter join applies (#1186)")},
                 })),
             ValuesIn(ActiveComparisonModes())),
     TestNameFromFilename);

@@ -1924,15 +1924,22 @@ TEST_F(RendererRegressionTests, ReferenceContractUnsizedRootUsesCallerCanvasWith
   EXPECT_EQ(PixelAt(actual, 32, 32)[3], 0);
 }
 
-TEST_F(RendererRegressionTests, ReferenceContractArcsUsesDocumentedMiterFallback) {
-  const auto render = [](std::string_view join) {
-    return RenderReferenceContract(std::string(R"svg(<path d="M12 52 Q12 8 48 12 Q24 32 36 52"
-      fill="none" stroke="green" stroke-width="5" stroke-linejoin=")svg") +
-                                   std::string(join) + R"svg("/>)svg");
+TEST_F(RendererRegressionTests, ReferenceContractInvalidArcsJoinIsIgnored) {
+  const auto render = [](std::string_view groupJoin, std::string_view pathAttributes) {
+    return RenderReferenceContract(std::string("<g stroke-linejoin=\"") + std::string(groupJoin) +
+                                   R"svg("><path d="M12 52 Q12 8 48 12 Q24 32 36 52"
+      fill="none" stroke="green" stroke-width="5" )svg" +
+                                   std::string(pathAttributes) + "/></g>");
   };
-  const auto actual = render("arcs");
-  ExpectVisibleBitmap(actual, "arcs_fallback_visible");
-  ExpectBitmapsIdentical(actual, render("miter"), "arcs_documented_miter_fallback");
+  const RendererBitmap round = render("round", "");
+  ExpectVisibleBitmap(round, "invalid_arcs_round_visible");
+
+  editor::tests::CompareBitmapToBitmap(
+      render("miter", R"(style="stroke-linejoin: round; stroke-linejoin: arcs")"), round,
+      "invalid_arcs_keeps_earlier_declaration", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(render("round", R"(style="stroke-linejoin: arcs")"), round,
+                                       "invalid_arcs_declaration_inherits",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 RendererBitmap RenderCssFilterContract(std::string_view filter, bool style = false) {

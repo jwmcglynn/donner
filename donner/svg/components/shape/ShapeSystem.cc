@@ -162,7 +162,6 @@ LineJoin ToLineJoin(StrokeLinejoin join) {
     case StrokeLinejoin::MiterClip: return LineJoin::MiterClip;
     case StrokeLinejoin::Round: return LineJoin::Round;
     case StrokeLinejoin::Bevel: return LineJoin::Bevel;
-    case StrokeLinejoin::Arcs: return LineJoin::Miter;
   }
   return LineJoin::Miter;
 }

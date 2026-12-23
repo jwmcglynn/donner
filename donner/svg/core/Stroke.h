@@ -50,9 +50,6 @@ enum class StrokeLinejoin : uint8_t {
   Round,      ///< The corners of the stroke are rounded off using an arc of a circle with a radius
               ///< equal to the half of the stroke width.
   Bevel,      ///< A triangular shape is used to fill the area between the two stroked segments.
-  Arcs  ///< Similar to miter join, but uses an elliptical arc to join the segments, creating a
-        ///< smoother joint than miter join when the angle is acute. It is only used for large
-        ///< angles where a miter join would be too sharp.
 };
 
 /**
@@ -64,7 +61,6 @@ inline std::ostream& operator<<(std::ostream& os, StrokeLinejoin value) {
     case StrokeLinejoin::MiterClip: return os << "miter-clip";
     case StrokeLinejoin::Round: return os << "round";
     case StrokeLinejoin::Bevel: return os << "bevel";
-    case StrokeLinejoin::Arcs: return os << "arcs";
   }
 
   UTILS_UNREACHABLE();  // LCOV_EXCL_LINE

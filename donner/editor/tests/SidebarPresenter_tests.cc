@@ -4751,44 +4751,55 @@ TEST_F(SidebarPresenterImGuiTest, WidthSpriteProviderMapsOnlyItsValidTextureArea
   EXPECT_FALSE(app.canUndo());
 }
 
-TEST_F(SidebarPresenterImGuiTest, AuthoredRareJoinsKeepTheCompatibilityNoticeUntilChanged) {
-  for (const auto& [join, notice] : std::array<std::pair<std::string_view, std::string_view>, 2>{
-           {{"miter-clip", "Miter clip*"}, {"arcs", "Arcs*"}}}) {
-    SCOPED_TRACE(join);
-    const std::string source =
-        "<svg xmlns=\"http://www.w3.org/2000/svg\"><path id=\"target\" d=\"M0 0L30 0L30 30\" "
-        "stroke=\"black\" stroke-linejoin=\"" +
-        std::string(join) + "\"/></svg>";
-    EditorApp app;
-    SidebarPresenter presenter;
-    ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
-    constexpr char kWindow[] = "##authored_join_notice";
-    constexpr float kHeight = 900.0f;
-    InspectorFrameCapture capture;
-    EXPECT_FALSE(RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {},
-                                      &capture));
-    EXPECT_THAT(capture.text, HasSubstr(std::string(notice)));
-    EXPECT_EQ(app.document().document().source(), source);
-    EXPECT_FALSE(app.canUndo());
-    EXPECT_TRUE(presenter.strokeMiterLimitVisibleForTesting());
-    const auto round = presenter.strokeJoinRectForTesting(2);
-    ASSERT_TRUE(round.has_value());
-    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), false, kHeight);
-    RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), true, kHeight);
-    EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), false, kHeight));
-    ASSERT_TRUE(app.flushFrame());
-    presenter.refreshSnapshot(app);
-    RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {}, &capture);
-    ASSERT_THAT(capture.text, HasSubstr("STROKE"));
-    EXPECT_THAT(capture.text, Not(HasSubstr(std::string(notice))));
-    EXPECT_FALSE(presenter.strokeMiterLimitVisibleForTesting());
-    EXPECT_EQ(app.document().document().querySelector("#target")->getAttribute("style"),
-              "stroke-linejoin: round");
-    EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
-    app.undo();
-    app.flushFrame();
-    EXPECT_EQ(app.document().document().source(), source);
-  }
+TEST_F(SidebarPresenterImGuiTest, AuthoredMiterClipJoinKeepsTheCompatibilityNoticeUntilChanged) {
+  const std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><path id=\"target\" d=\"M0 0L30 0L30 30\" "
+      "stroke=\"black\" stroke-linejoin=\"miter-clip\"/></svg>";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
+  constexpr char kWindow[] = "##authored_join_notice";
+  constexpr float kHeight = 900.0f;
+  InspectorFrameCapture capture;
+  EXPECT_FALSE(
+      RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {}, &capture));
+  EXPECT_THAT(capture.text, HasSubstr("Miter clip*"));
+  EXPECT_EQ(app.document().document().source(), source);
+  EXPECT_FALSE(app.canUndo());
+  EXPECT_TRUE(presenter.strokeMiterLimitVisibleForTesting());
+  const auto round = presenter.strokeJoinRectForTesting(2);
+  ASSERT_TRUE(round.has_value());
+  RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), false, kHeight);
+  RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), true, kHeight);
+  EXPECT_TRUE(RenderInspectorFrame(presenter, &app, kWindow, RectCenter(*round), false, kHeight));
+  ASSERT_TRUE(app.flushFrame());
+  presenter.refreshSnapshot(app);
+  RenderInspectorFrame(presenter, &app, kWindow, ImVec2(-1, -1), false, kHeight, {}, &capture);
+  ASSERT_THAT(capture.text, HasSubstr("STROKE"));
+  EXPECT_THAT(capture.text, Not(HasSubstr("Miter clip*")));
+  EXPECT_FALSE(presenter.strokeMiterLimitVisibleForTesting());
+  EXPECT_EQ(app.document().document().querySelector("#target")->getAttribute("style"),
+            "stroke-linejoin: round");
+  EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+  app.undo();
+  app.flushFrame();
+  EXPECT_EQ(app.document().document().source(), source);
+}
+
+TEST_F(SidebarPresenterImGuiTest, InvalidJoinShowsMiterWithoutACompatibilityNotice) {
+  const std::string source =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><path id=\"target\" d=\"M0 0L30 0L30 30\" "
+      "stroke=\"black\" stroke-linejoin=\"arcs\"/></svg>";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
+  InspectorFrameCapture capture;
+  RenderInspectorFrame(presenter, &app, "##invalid_join_notice", ImVec2(-1, -1), false, 900.0f, {},
+                       &capture);
+  ASSERT_THAT(capture.text, HasSubstr("STROKE"));
+  EXPECT_THAT(capture.text, Not(HasSubstr("Arcs")));
+  EXPECT_TRUE(presenter.strokeMiterLimitVisibleForTesting());
+  EXPECT_EQ(app.document().document().source(), source);
 }
 
 }  // namespace

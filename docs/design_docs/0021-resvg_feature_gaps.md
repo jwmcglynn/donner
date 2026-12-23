@@ -352,8 +352,8 @@ bounded construction.
 
 This is support for the existing parsed join value and the geometry described in the
 [SVG Strokes draft](https://www.w3.org/TR/svg-strokes/#StrokeLinejoinProperty), not a claim that all
-experimental stroke joins are implemented. `arcs` retains its miter fallback and remains a separate
-reference/feature qualification case.
+experimental stroke joins are implemented. The draft's `arcs` value is not supported: SVG 2 does not
+list it, so a declaration that uses it is invalid and is ignored.
 
 ## Masked bugs behind inflated CPU thresholds
 
@@ -767,7 +767,7 @@ widened.
 | `radialGradient/negative-r`                    | Negative outer radius is invalid and applies no paint. UB marker reference.                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `fill/rgb-int-int-int`                         | Space-separated RGB is supported CSS Color 4 syntax and matches the equivalent hex color. UB marker reference.                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `fill/valid-FuncIRI-with-a-fallback-ICC-color` | The obsolete SVG 1.1 `icc-color()` paint grammar is unsupported. Invalid CSS declarations are rejected, preserving inherited paint; the historical reference expects a gradient. `Params::DeprecatedInSVG2` (removed in SVG 2): rendered, not compared.                                                                                                                                                                                                                                                                   |
-| `stroke-linejoin/arcs`                         | The SVG Strokes draft join is not implemented; Donner retains its documented miter fallback. The reference is the UB marker, not an arcs rendering.                                                                                                                                                                                                                                                                                                                                                                       |
+| `stroke-linejoin/arcs`                         | SVG 2 does not list the `arcs` join, so the declaration is invalid and the initial miter join applies. The reference is the UB marker, not an arcs rendering.                                                                                                                                                                                                                                                                                                                                                             |
 | `stroke-linejoin/miter-clip`                   | Separate Geode/editor parity repair and ordinary reference restoration: [#2057](https://github.com/jwmcglynn/donner/pull/2057).                                                                                                                                                                                                                                                                                                                                                                                           |
 | `svg/no-size`                                  | An unsized root has no intrinsic size, and SVG 2 leaves its initial viewport to the host; Donner's API gives it the caller canvas (512x512 by default) at one user unit per px. The reference shows the 200-unit artwork in a 200-unit viewport at 2.5x. API policy: compares against a Donner golden; the caller-canvas contract has an independent assertion.                                                                                                                                                                                                                                                                                          |
 | `font/simple-case`                             | The PNG and its golden are 400x400, the canvas the harness takes from the golden. SVG 2 lists no `font` presentation attribute, so the `font` attribute is ignored and the case draws the initial 12px serif text. The vendored PNG applies the attribute as SVG 1.1 did and synthesizes bold over Noto Sans Italic. Compares against a Donner golden (#1167).                                                                                                                                                                                |
@@ -785,9 +785,8 @@ visible sibling artwork and a valid zero-radius last-stop control. Both backends
 radii before solid-color shortcuts, including single-stop gradients and an outer radius within the
 CPU near-zero tolerance. [CSS Color 4](https://www.w3.org/TR/css-color-4/#rgb-functions) defines the
 RGB syntax; [SVG 2 paint grammar](https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint) does not
-include the old `icc-color()` suffix. The `arcs`, unitless font shorthand, caller canvas and
-zero-radius controls are explicitly project compatibility contracts, not claims of broader SVG 2
-conformance.
+include the old `icc-color()` suffix. The unitless font shorthand, caller canvas and zero-radius
+controls are explicitly project compatibility contracts, not claims of broader SVG 2 conformance.
 
 The focused regression targets are `renderer_regression_tests`, `renderer_regression_tests_geode`
 and `renderer_regression_tests_text_full`. The corpus targets are `resvg_test_suite_default_text`,

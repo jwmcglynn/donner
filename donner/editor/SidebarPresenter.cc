@@ -542,11 +542,11 @@ std::optional<FillRuleIcon> RenderFillRuleButtons(
 }
 
 void RenderRareJoinNote(int join, const EditorTheme& theme) {
-  if (join != 1 && join != 4) {
+  if (join != 1) {
     return;
   }
   ImGui::SameLine(0.0f, theme.space1);
-  ImGui::TextDisabled("%s", join == 1 ? "Miter clip*" : "Arcs*");
+  ImGui::TextDisabled("Miter clip*");
   if (ImGui::IsItemHovered()) {
     ImGui::SetTooltip("Authored join renders as miter; choose a visible style to change it");
   }
@@ -1974,8 +1974,8 @@ bool SidebarPresenter::renderStrokeJoinRow(const StrokeRenderContext& context) {
   const float rowStartX = context.rowStartX;
   const bool canMutate = context.canMutate;
   bool queuedMutation = false;
-  constexpr std::array<const char*, 5> kJoins = {"miter", "miter-clip", "round", "bevel", "arcs"};
-  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 4);
+  constexpr std::array<const char*, 4> kJoins = {"miter", "miter-clip", "round", "bevel"};
+  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 3);
   StrokeRowLabel("Join", rowStartX, theme);
   strokeJoinRects_.fill(std::nullopt);
   ImGui::PushID("stroke_joins");
@@ -1989,7 +1989,7 @@ bool SidebarPresenter::renderStrokeJoinRow(const StrokeRenderContext& context) {
     }
     ImGui::PushID(index);
     if (RenderIconChoice("##choice", kJoins[index], StrokeChoiceIcon(kJoinIcons[position]),
-                         join == index || (index == 0 && (join == 1 || join == 4)), theme,
+                         join == index || (index == 0 && join == 1), theme,
                          context.iconTextureProvider, &strokeJoinRects_[index]) &&
         canMutate) {
       queuedMutation =
@@ -2008,11 +2008,11 @@ bool SidebarPresenter::renderStrokeMiterRow(const StrokeRenderContext& context) 
   const EditorTheme& theme = context.theme;
   const float rowStartX = context.rowStartX;
   bool queuedMutation = false;
-  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 4);
+  const int join = std::clamp(inspectorSnapshot_.strokeLinejoin, 0, 3);
   strokeMiterLimitRect_.reset();
   strokeMiterIncrementRect_.reset();
   strokeMiterDecrementRect_.reset();
-  if (join == 0 || join == 1 || join == 4) {
+  if (join == 0 || join == 1) {
     StrokeRowLabel("Limit", rowStartX, theme);
     double miterlimit = inspectorSnapshot_.strokeMiterlimit;
     ImGui::SetNextItemWidth(90.0f);

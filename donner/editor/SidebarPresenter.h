@@ -274,8 +274,7 @@ public:
   }
   /// Whether the miter limit is shown for the selected join style.
   [[nodiscard]] bool strokeMiterLimitVisibleForTesting() const {
-    return inspectorSnapshot_.strokeLinejoin == 0 || inspectorSnapshot_.strokeLinejoin == 1 ||
-           inspectorSnapshot_.strokeLinejoin == 4;
+    return inspectorSnapshot_.strokeLinejoin == 0 || inspectorSnapshot_.strokeLinejoin == 1;
   }
   /// Last rendered sharp-join limit field, absent for rounded/beveled joins.
   [[nodiscard]] std::optional<Box2d> strokeMiterLimitRectForTesting() const {
@@ -738,7 +737,7 @@ private:
   std::array<std::optional<Box2d>, 8> strokeWidthPresetRects_;
   std::array<std::optional<Box2d>, 2> fillRuleRects_;
   std::array<std::optional<Box2d>, 3> strokeCapRects_;
-  std::array<std::optional<Box2d>, 5> strokeJoinRects_;
+  std::array<std::optional<Box2d>, 4> strokeJoinRects_;
   std::optional<Box2d> strokeDashToggleRect_;
   std::optional<Box2d> strokeDashPreviewRect_;
   std::array<std::optional<Box2d>, 3> strokeDashPresetRects_;

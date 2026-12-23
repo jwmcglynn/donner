@@ -768,7 +768,6 @@ tiny_skia::LineJoin toTinyLineJoin(StrokeLinejoin lineJoin) {
     case StrokeLinejoin::MiterClip: return tiny_skia::LineJoin::MiterClip;
     case StrokeLinejoin::Round: return tiny_skia::LineJoin::Round;
     case StrokeLinejoin::Bevel: return tiny_skia::LineJoin::Bevel;
-    case StrokeLinejoin::Arcs: return tiny_skia::LineJoin::Miter;
   }
 
   UTILS_UNREACHABLE();

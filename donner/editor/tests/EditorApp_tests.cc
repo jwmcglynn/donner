@@ -2278,8 +2278,8 @@ TEST(EditorAppTest, HitTestRectCoversStrokeCapAndJoinVariants) {
                  stroke="black" stroke-width="8" stroke-linejoin="round"/>
            <path id="bevel-join" d="M 140 10 L 160 30 L 180 10" fill="none"
                  stroke="black" stroke-width="8" stroke-linejoin="bevel"/>
-           <path id="arcs-join" d="M 140 35 L 160 55 L 180 35" fill="none"
-                 stroke="black" stroke-width="8" stroke-linejoin="arcs"/>
+           <path id="miter-join" d="M 140 35 L 160 55 L 180 35" fill="none"
+                 stroke="black" stroke-width="8" stroke-linejoin="miter"/>
          </svg>)svg"));
 
   std::vector<std::string> hitIds;
@@ -2289,7 +2289,7 @@ TEST(EditorAppTest, HitTestRectCoversStrokeCapAndJoinVariants) {
   }
 
   EXPECT_THAT(hitIds, ::testing::UnorderedElementsAre("round-cap", "square-cap", "miter-clip-join",
-                                                      "round-join", "bevel-join", "arcs-join"));
+                                                      "round-join", "bevel-join", "miter-join"));
 }
 
 TEST(EditorAppTest, HitTestRectSelectsTextRootNotXmlTextNodeChildren) {

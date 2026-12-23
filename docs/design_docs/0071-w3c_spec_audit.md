@@ -34,14 +34,14 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,025 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 2,026 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 279   | The code was read and matches; no test asserts it.                     |
 | `partial`             | 534   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 160   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 711   | Not implemented.                                                       |
 | `not-applicable`      | 356   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 44    | The text is unclear, or two normative texts conflict.                  |
-| `legacy`              | 32    | Donner implements something the CR or the dependent TR removed.        |
+| `legacy`              | 31    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
 [Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,405
@@ -201,7 +201,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:css-color-4/color-property-hsl-storage`, `prop:color`,
         `feat:css-color-4/non-rgba-storage-paths` in
         [color_compositing](../spec_audit/color_compositing.md).
-- [ ] **Milestone 2: remaining small defects with visible effect (18 to 32 days)**
+- [ ] **Milestone 2: remaining small defects with visible effect (17.5 to 31 days)**
   - [ ] Clipping and masking correctness: `clip-rule` on the referencing element must not change the
         clip; apply the bounding-box mapping after the child transform for
         `clipPathUnits="objectBoundingBox"`; ignore `display`, `opacity` and `filter` on the `mask`
@@ -267,7 +267,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         namespace URI (1 to 2 days). `attr:dur@animate, animateMotion, animateTransform, set` in
         [animation](../spec_audit/animation.md); `feat:xml-names/xlink-namespace-matching` in
         [xml_data_formats](../spec_audit/xml_data_formats.md).
-  - [ ] Remove the `arcs` value of `stroke-linejoin` (0.5 to 1 day). `val:stroke-linejoin/arcs` in
+  - [x] Remove the `arcs` value of `stroke-linejoin`. `val:stroke-linejoin/arcs` in
         [painting_properties](../spec_audit/painting_properties.md).
 - [ ] **Milestone 3: Donner SVG suite coverage (20 to 33 days)**
   - [ ] Author the 14 P1 case groups listed under [Test Suite Work](#test-suite-work) (5 to 8 days).
@@ -471,7 +471,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         `feat:woff1/*`, `feat:woff2/reserved-field` in
         [text_font_properties](../spec_audit/text_font_properties.md).
 
-The open milestones sum to roughly 230 to 414 engineer-days, and Milestone 2 is under a tenth of
+The open milestones sum to roughly 230 to 413 engineer-days, and Milestone 2 is under a tenth of
 that. Of the three high-impact defects, conditional rules close in Milestone 4; generic font
 families and the rest of `@font-face` close in Milestone 8.
 
@@ -539,7 +539,7 @@ Per ledger:
 | [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)   | 151   | 101          | 0                     | 18        | 15          | 7         | 2                | 6                | 2        | 0                    | 1      | 39    |
 | [animation](../spec_audit/animation.md)                                       | 145   | 101          | 7                     | 20        | 2           | 8         | 6                | 1                | 0        | 0                    | 4      | 26    |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
-| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 139          | 12                    | 19        | 3           | 9         | 4                | 3                | 2        | 0                    | 1      | 30    |
+| [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 140          | 12                    | 19        | 3           | 9         | 4                | 3                | 1        | 0                    | 1      | 30    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 146          | 8                     | 113       | 7           | 254       | 23               | 1                | 14       | 2                    | 61     | 311   |
 | [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 170          | 92                    | 18        | 10          | 61        | 20               | 2                | 2        | 1                    | 9      | 79    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 160          | 14                    | 58        | 17          | 76        | 30               | 0                | 0        | 2                    | 10     | 139   |
@@ -547,7 +547,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 141          | 26                    | 22        | 6           | 17        | 38               | 4                | 0        | 0                    | 4      | 41    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 64           | 5                     | 32        | 30          | 19        | 10               | 2                | 0        | 0                    | 5      | 76    |
-| **Total**                                                                     | 4,141 | 2,025        | 279                   | 534       | 160         | 711       | 356              | 44               | 32       | 6                    | 137    | 1,262 |
+| **Total**                                                                     | 4,141 | 2,026        | 279                   | 534       | 160         | 711       | 356              | 44               | 31       | 6                    | 137    | 1,262 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -562,8 +562,8 @@ Per ledger:
 | ---- | ----- | --- | --- | -- |
 | Rows | 1,032 | 267 | 100 | 6  |
 
-562 of these 1,405 rows have a test that touches the area; 843 have none. Of the 2,304 rows in the
-two conformant classes, 2,025 name an asserting test and 279 do not.
+562 of these 1,405 rows have a test that touches the area; 843 have none. Of the 2,305 rows in the
+two conformant classes, 2,026 name an asserting test and 279 do not.
 
 ## Audit Method
 
@@ -605,7 +605,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,025 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,026 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -973,13 +973,13 @@ accessibility tree; the 60 event handler attributes are not applicable without a
 
 ### Painting properties
 
-Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 139 `conformant`, 12
+Ledger: [painting_properties](../spec_audit/painting_properties.md). 191 rows: 140 `conformant`, 12
 `conformant-untested`, 19 `partial`, 3 `divergent`, 9 `missing`, 4 `not-applicable`, 3
-`spec-ambiguity`, 2 `legacy`.
+`spec-ambiguity`, 1 `legacy`.
 
 The paint grammar including `context-fill` and `context-stroke`, fill rules, stroke width, caps,
 joins, miter limit and dashing on shapes and text, inheritance, `paint-order`, the marker
-properties, `image-rendering` and `non-scaling-stroke` on paths are conformant: 82 of 112 value rows
+properties, `image-rendering` and `non-scaling-stroke` on paths are conformant: 83 of 112 value rows
 and 37 of 55 feature rows have asserting tests.
 
 | Key                                                                                                                                                     | Class            | Impact | Size   | Gap                                                                                                                                |
@@ -1280,13 +1280,12 @@ Conflicts that the ledgers record on rows of another class:
 
 ### Legacy behavior
 
-All 32 `legacy` rows: things Donner implements that the CR or the dependent TR removed. `arcs` is to
-be removed, in Milestone 2. Each other row needs a keep-as-extension or remove decision; none
-changes the rendering of conforming content.
+All 31 `legacy` rows: things Donner implements that the CR or the dependent TR removed. Each row
+needs a keep-as-extension or remove decision; none changes the rendering of conforming content.
 
 | Behavior                                     | Donner does                                                                                                                           | Rows                                                                                                                                                                                                                                                                                                                                                              |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `stroke-linejoin: miter-clip` and `arcs`     | `miter-clip` is implemented on both renderers; `arcs` is accepted and mapped to `miter`. A CR-strict agent ignores both declarations. | `val:stroke-linejoin/miter-clip`, `val:stroke-linejoin/arcs` in [painting_properties](../spec_audit/painting_properties.md)                                                                                                                                                                                                                                       |
+| `stroke-linejoin: miter-clip`                | Implemented on both renderers. A CR-strict agent ignores the declaration.                                                             | `val:stroke-linejoin/miter-clip` in [painting_properties](../spec_audit/painting_properties.md)                                                                                                                                                                                                                                                                   |
 | Removed `dominant-baseline` keywords         | `use-script` and `reset-size` act as `auto`; `no-change` copies the parent; `text-before-edge` and `text-after-edge` are accepted.    | `prop:dominant-baseline`, `val:dominant-baseline/use-script`, `val:dominant-baseline/no-change`, `val:dominant-baseline/reset-size` in [text_layout](../spec_audit/text_layout.md); the same three values plus `val:dominant-baseline/text-before-edge`, `val:dominant-baseline/text-after-edge` in [text_font_properties](../spec_audit/text_font_properties.md) |
 | Removed `alignment-baseline` keywords        | `auto`, `before-edge`, `after-edge` and `hanging` are accepted and mapped.                                                            | `val:alignment-baseline/auto`, `val:alignment-baseline/before-edge`, `val:alignment-baseline/after-edge` in [text_layout](../spec_audit/text_layout.md) and in [text_font_properties](../spec_audit/text_font_properties.md); `val:alignment-baseline/hanging` in [text_font_properties](../spec_audit/text_font_properties.md)                                   |
 | `baseline-shift: baseline`                   | Accepted.                                                                                                                             | `val:baseline-shift/baseline` in [text_layout](../spec_audit/text_layout.md) and in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                 |

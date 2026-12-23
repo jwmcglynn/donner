@@ -47,7 +47,6 @@ TEST(StrokeLinejoinTest, OstreamOutput) {
   EXPECT_THAT(StrokeLinejoin::MiterClip, ToStringIs("miter-clip"));
   EXPECT_THAT(StrokeLinejoin::Round, ToStringIs("round"));
   EXPECT_THAT(StrokeLinejoin::Bevel, ToStringIs("bevel"));
-  EXPECT_THAT(StrokeLinejoin::Arcs, ToStringIs("arcs"));
 }
 
 /// @test Default construction yields an empty StrokeDasharray.

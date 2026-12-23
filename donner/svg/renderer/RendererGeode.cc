@@ -458,14 +458,13 @@ LineCap toLineCap(StrokeLinecap cap) {
 }
 
 /// Convert an SVG stroke-linejoin enum to the donner::LineJoin used by
-/// Path::strokeToFill. Arcs retain the same miter fallback as the tiny-skia backend.
+/// Path::strokeToFill.
 LineJoin toLineJoin(StrokeLinejoin join) {
   switch (join) {
     case StrokeLinejoin::Miter: return LineJoin::Miter;
     case StrokeLinejoin::MiterClip: return LineJoin::MiterClip;
     case StrokeLinejoin::Round: return LineJoin::Round;
     case StrokeLinejoin::Bevel: return LineJoin::Bevel;
-    case StrokeLinejoin::Arcs: return LineJoin::Miter;
   }
   return LineJoin::Miter;
 }
