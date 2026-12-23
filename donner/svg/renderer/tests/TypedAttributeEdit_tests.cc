@@ -746,6 +746,31 @@ TEST_P(TypedAttributeEditScopeTest, InvalidValueIsReportedAndCanBeReplaced) {
   expectMatches("12", "valid-value-after-invalid");
 }
 
+// An invalid value set while an animation overrides the attribute does not show until the animation
+// ends. The initial value then applies.
+TEST_P(TypedAttributeEditScopeTest, InvalidValueDuringAnimationAppliesAfterIt) {
+  const std::string rect = "<rect id='p' height='8' fill='blue'";
+  std::optional<SVGDocument> document =
+      Parse(rect + " width='4'><set attributeName='width' to='12' dur='2s'/></rect>", GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  const auto expectMatches = [&](const std::string& attribute, std::string_view label) {
+    std::optional<SVGDocument> fresh = Parse(rect + attribute + "/>", GetParam());
+    ASSERT_THAT(fresh, Optional(testing::_));
+    editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                         RenderDocumentWithActiveBackend(*fresh), label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  document->setTime(1);
+  expectMatches(" width='12'", "animated");
+
+  SVGElement target = document->querySelector("#p").value();
+  EXPECT_THAT(document->setElementAttribute(target, "width", "abc").diagnostic,
+              Optional(testing::_));
+  expectMatches(" width='12'", "invalid-value-while-animated");
+  document->setTime(3);
+  expectMatches(" width='abc'", "invalid-value-after-animation");
+}
+
 // An edit re-derives only the edited attribute: values set through the typed setters, most of
 // which do not write attributes, survive, and the element keeps its identity with no subtree or
 // document reparse.

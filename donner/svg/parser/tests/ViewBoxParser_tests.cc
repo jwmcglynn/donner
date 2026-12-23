@@ -43,6 +43,8 @@ TEST(ViewBoxParser, SurroundingWhitespace) {
   EXPECT_THAT(ViewBoxParser::Parse(",0 0 1 1"),
               ParseErrorIs("Failed to parse number: Unexpected character"));
   EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1 ,"), ParseErrorIs("Expected end of string"));
+  // Vertical tab is not CSS white space.
+  EXPECT_THAT(ViewBoxParser::Parse("0 0 1 1\v"), ParseErrorIs("Expected end of string"));
 }
 
 TEST(ViewBoxParser, ExtraData) {

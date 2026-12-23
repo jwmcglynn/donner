@@ -189,6 +189,7 @@ donner_cc_test(
         ":parser_core",
         ":parser_details",
         "//donner/base:base_test_utils",
+        "//donner/base/xml",
         "//donner/base/xml/components",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/animation:components",

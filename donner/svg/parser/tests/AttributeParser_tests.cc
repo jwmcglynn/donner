@@ -9,12 +9,15 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "donner/base/Length.h"
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGClipPathElement.h"
@@ -666,6 +669,30 @@ TEST(AttributeParserTest, SurroundingWhitespace) {
   EXPECT_THAT(textPath.side, testing::Eq(components::TextPathSide::Right));
   EXPECT_THAT(textPath.spacing, testing::Eq(components::TextPathSpacing::Auto));
   EXPECT_THAT(textPath.startOffset, testing::Optional(Lengthd(5)));
+}
+
+/// @test Vertical tab is not CSS white space. XML text cannot hold one, so it only arrives in a
+/// document that was built from nodes.
+TEST(AttributeParserTest, SurroundingVerticalTabIsInvalid) {
+  xml::XMLDocument tree;
+  auto svg = xml::XMLNode::CreateElementNode(tree, "svg");
+  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  svg.setAttribute("viewBox", "0 0 1 1\v");
+  tree.root().appendChild(svg);
+  auto gradient = xml::XMLNode::CreateElementNode(tree, "linearGradient");
+  gradient.setAttribute("id", "linear");
+  gradient.setAttribute("x1", "1\v");
+  gradient.setAttribute("gradientUnits", "userSpaceOnUse\v");
+  svg.appendChild(gradient);
+
+  ParseWarningSink warnings;
+  auto maybeDocument = SVGParser::ParseXMLDocument(std::move(tree), warnings);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  SVGDocument document = std::move(maybeDocument).result();
+  EXPECT_THAT(document.svgElement().viewBox(), testing::Eq(std::nullopt));
+  auto linear = QueryElement<SVGLinearGradientElement>(document, "#linear");
+  EXPECT_THAT(linear.x1(), testing::Eq(std::nullopt));
+  EXPECT_THAT(linear.gradientUnits(), testing::Eq(GradientUnits::ObjectBoundingBox));
 }
 
 TEST(AttributeParserTest, SvgViewBox) {

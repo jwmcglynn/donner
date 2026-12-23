@@ -139,6 +139,46 @@ TEST(SVGTextElementTests, SetAttributeRejectsInvalidPositioningLists) {
   EXPECT_THAT(text->rotateList(), testing::IsEmpty());
 }
 
+/// @test Math functions are valid list entries, in parsed markup and after an edit. The spaces and
+/// commas inside them do not separate entries.
+TEST(SVGTextElementTests, MathFunctionsInPositioningLists) {
+  constexpr std::pair<std::string_view, std::string_view> kAttributes[] = {
+      {"x", "calc(10px + 5px) 3"},
+      {"y", "calc(20px)"},
+      {"dx", "max(1px, 4px), calc(2 * (1 + 2))"},
+      {"dy", "1calc(2)"},
+      {"rotate", "calc(45),min(20, 10) calc(1)2"},
+  };
+  for (const std::string_view element : {"text", "tspan", "a", "textPath"}) {
+    SCOPED_TRACE(element);
+    const std::string open = "<text><" + std::string(element) + " id=\"target\"";
+    const std::string close = ">ABC</" + std::string(element) + "></text>";
+    std::string attributes;
+    for (const auto& [name, value] : kAttributes) {
+      attributes += " " + std::string(name) + "=\"" + std::string(value) + "\"";
+    }
+    SVGDocument document = instantiateSubtree(open + attributes + close, kExperimentalOptions);
+    SVGDocument edited = instantiateSubtree(open + close, kExperimentalOptions);
+    SVGElement target = edited.querySelector("#target").value();
+    for (const auto& [name, value] : kAttributes) {
+      EXPECT_THAT(edited.setElementAttribute(target, name, value).diagnostic.has_value(),
+                  testing::Eq(name == "dy"))
+          << name;
+    }
+
+    for (const SVGElement& result : {document.querySelector("#target").value(), target}) {
+      const auto& positioning = result.entityHandle().get<components::TextPositioningComponent>();
+      EXPECT_THAT(positioning.x, testing::ElementsAre(LengthIs(15.0, Lengthd::Unit::Px),
+                                                      LengthIs(3.0, Lengthd::Unit::None)));
+      EXPECT_THAT(positioning.y, testing::ElementsAre(LengthIs(20.0, Lengthd::Unit::Px)));
+      EXPECT_THAT(positioning.dx, testing::ElementsAre(LengthIs(4.0, Lengthd::Unit::Px),
+                                                       LengthIs(6.0, Lengthd::Unit::None)));
+      EXPECT_THAT(positioning.dy, testing::IsEmpty());
+      EXPECT_THAT(positioning.rotateDegrees, testing::ElementsAre(45.0, 10.0, 1.0, 2.0));
+    }
+  }
+}
+
 /// @test One invalid entry makes the whole attribute invalid, in parsed markup and after an edit.
 TEST(SVGTextElementTests, InvalidEntryInvalidatesPositioningList) {
   for (const std::string_view element : {"text", "tspan", "a", "textPath"}) {

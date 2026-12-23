@@ -27,6 +27,9 @@ TEST(PreserveAspectRatioParser, SurroundingWhitespace) {
               ParseResultIs(PreserveAspectRatio{Align::XMinYMax, MeetOrSlice::Meet}));
   EXPECT_THAT(PreserveAspectRatioParser::Parse(" xMinYMax "),
               ParseResultIs(PreserveAspectRatio{Align::XMinYMax, MeetOrSlice::Meet}));
+  // Vertical tab is not CSS white space.
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice \v"),
+              ParseErrorIs("End of attribute expected"));
 }
 
 TEST(PreserveAspectRatioParser, BadToken) {
