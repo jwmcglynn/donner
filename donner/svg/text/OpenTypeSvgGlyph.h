@@ -48,6 +48,10 @@ struct OpenTypeSvgGlyphResolution {
   /// Conservative ink bounds in design units, y down with the baseline at zero, for a host that
   /// supplies a fill and no stroke. No value when the glyph element draws nothing.
   std::optional<Box2d> inkBounds;
+  /// Conservative ink bounds in design units, y down with the baseline at zero, when the host also
+  /// supplies a stroke so `context-stroke` can paint. No value when the glyph element draws
+  /// nothing.
+  std::optional<Box2d> strokedInkBounds;
   /// Encoded plus decoded document bytes this resolution examined, whether or not it succeeded.
   std::size_t workBytes = 0;
 };
