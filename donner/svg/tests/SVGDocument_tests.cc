@@ -928,6 +928,79 @@ TEST(SVGDocument, TransformOfInstanceOfRemovedElement) {
       TransformEq(Transform2d::Translate(1, 2)));
 }
 
+/// A document with a group that \p user refers to. The group has a `<wrapper>` element with
+/// \p contents, either parsed or created through the XML node API without an SVG element type.
+SVGDocument WrapperInReferencedContent(std::string_view user, std::string_view contents, bool raw) {
+  const std::string inner(contents);
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><defs>)"
+               R"(<g id="group"><rect width="5" height="6" fill="red"/>)" +
+               (raw ? "<g id=\"wrapped\">" + inner + "</g>" : "<wrapper>" + inner + "</wrapper>") +
+               R"(</g><pattern id="p" width="9" height="9" patternUnits="userSpaceOnUse">)"
+               R"(<use href="#group"/></pattern></defs>)" +
+               std::string(user) + "</svg>");
+  if (raw) {
+    xml::XMLDocument xmlDocument = document.xmlDocument();
+    xml::XMLNode group =
+        xml::XMLNode::TryCast(document.querySelector("#group")->unsafeEntityHandle()).value();
+    xml::XMLNode wrapped =
+        xml::XMLNode::TryCast(document.querySelector("#wrapped")->unsafeEntityHandle()).value();
+    xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "wrapper");
+    group.insertBefore(wrapper, wrapped);
+    while (const auto child = wrapped.firstChild()) {
+      wrapper.appendChild(*child);
+    }
+    wrapped.remove();
+  }
+  return document;
+}
+
+// An element without an SVG element type has no transform. Like a parsed unknown element, it and
+// its contents are not drawn, and the rest of the referenced content is.
+TEST(SVGDocument, ReferencedContentWithRawXmlElement) {
+  struct User {
+    std::string_view markup;
+    Box2d bounds;
+  };
+  const User users[] = {
+      {R"(<use id="user" href="#group" x="3" y="4"/>)", Box2d({3, 4}, {8, 10})},
+      {R"x(<use id="user" href="#group" transform="translate(3 4)"/>)x", Box2d({0, 0}, {5, 6})},
+      {R"x(<rect id="user" width="18" height="18" fill="url(#p)"/>)x", Box2d({0, 0}, {18, 18})},
+  };
+  const auto draw = [](SVGDocument& document) {
+    Renderer renderer;
+    renderer.draw(document);
+    return renderer.takeSnapshot();
+  };
+  SVGDocument blank =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"/>)");
+  const RendererBitmap blankBitmap = draw(blank);
+  auto anyDifference = editor::tests::PixelmatchIdentityParams();
+  anyDifference.maxMismatchedPixels = std::numeric_limits<int>::max();
+
+  for (const User& user : users) {
+    for (const std::string_view contents : {"", R"(<circle cx="8" cy="8" r="3" fill="blue"/>)"}) {
+      SCOPED_TRACE(testing::Message() << user.markup << " contents " << contents);
+      SVGDocument document = WrapperInReferencedContent(user.markup, contents, /*raw=*/true);
+      SVGDocument parsed = WrapperInReferencedContent(user.markup, contents, /*raw=*/false);
+      EXPECT_THAT(document.querySelector("#user")->cast<SVGGraphicsElement>().getBBox(),
+                  Eq(user.bounds));
+      EXPECT_THAT(DonnerController(document).findIntersecting(Vector2d(4, 5)),
+                  Optional(ElementIdEq("user")));
+
+      const RendererBitmap actual = draw(document);
+      int drawnPixels = 0;
+      editor::tests::CompareBitmapToBitmap(actual, blankBitmap,
+                                           "raw_xml_element_in_referenced_content_not_blank",
+                                           anyDifference, &drawnPixels);
+      EXPECT_GT(drawnPixels, 0);
+      editor::tests::CompareBitmapToBitmap(actual, draw(parsed),
+                                           "raw_xml_element_in_referenced_content",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Number of instances whose light element was destroyed.
 int CountStaleInstances(SVGDocument& document) {
   Registry& registry = document.unsafeRegistry();
