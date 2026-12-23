@@ -39,6 +39,7 @@
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/MarkerOrient.h"
@@ -121,99 +122,121 @@ struct ClipRegion {
   OptionalBox bounds;
 };
 
-/// Replaces a resource budget in the registry context, and puts the previous one back at the end of
-/// the scope.
-template <typename Budget>
-class ScopedBudget {
+/// Exchanges a registry context object with a held one, and exchanges them back at the end of the
+/// scope. Either may be missing.
+template <typename T>
+class ScopedContextSwap {
 public:
-  ScopedBudget(Registry& registry, Budget budget) : registry_(registry) {
-    if (auto* existing = registry_.ctx().find<Budget>()) {
-      previous_.emplace(std::move(*existing));
-      registry_.ctx().erase<Budget>();
-    }
-    registry_.ctx().emplace<Budget>(std::move(budget));
+  ScopedContextSwap(Registry& registry, std::optional<T>& held) : registry_(registry), held_(held) {
+    swap();
   }
 
-  ~ScopedBudget() {
-    registry_.ctx().erase<Budget>();
-    if (previous_) {
-      registry_.ctx().emplace<Budget>(std::move(*previous_));
-    }
-  }
+  ~ScopedContextSwap() { swap(); }
 
-  ScopedBudget(const ScopedBudget&) = delete;
-  ScopedBudget& operator=(const ScopedBudget&) = delete;
+  ScopedContextSwap(const ScopedContextSwap&) = delete;
+  ScopedContextSwap& operator=(const ScopedContextSwap&) = delete;
 
 private:
+  void swap() {
+    std::optional<T> installed;
+    if (T* existing = registry_.ctx().find<T>()) {
+      installed.emplace(std::move(*existing));
+      registry_.ctx().erase<T>();
+    }
+    if (held_) {
+      registry_.ctx().emplace<T>(std::move(*held_));
+      held_.reset();
+    }
+    if (installed) {
+      held_.emplace(std::move(*installed));
+    }
+  }
+
   Registry& registry_;
-  std::optional<Budget> previous_;
+  std::optional<T>& held_;
 };
 
 /**
  * The `use` instances one query creates. They are removed when the query ends, and they draw on
- * budgets of their own: a query is bounded like one frame, does not depend on earlier frames or
- * queries, and leaves nothing charged to the next frame.
+ * budgets of their own, so a query is bounded like one frame and does not depend on earlier frames
+ * or queries. The document's budgets are replaced only while instances are created or removed:
+ * whatever else a query computes, such as text outlines, stays in the document and is charged to
+ * it.
  */
-struct UseExpansions {
-  explicit UseExpansions(Registry& registry)
-      : registry(registry),
-        shadowBudget(registry, ShadowTreeResourceBudget()),
-        styleBudget(registry, StyleResourceBudget(StyleLimits(registry), Family(registry))),
-        geometryBudget(registry, GeometryPreparationResourceBudget(Family(registry),
-                                                                   GeometryLimits(registry))) {
+class UseExpansions {
+public:
+  explicit UseExpansions(Registry& registry) : registry_(registry) {
+    const std::shared_ptr<DocumentResourceFamilyBudget> family = RemainingFamilyBudget(registry);
+    const auto* style = registry.ctx().find<StyleResourceBudget>();
+    styleBudget_.emplace(style ? style->limits() : StyleResourceBudget::Limits(), family);
+    const auto* geometry = registry.ctx().find<GeometryPreparationResourceBudget>();
+    geometryBudget_.emplace(
+        family, geometry ? geometry->limits() : GeometryPreparationResourceBudget::Limits());
     if (const auto* animation = registry.ctx().find<AnimationResourceBudget>()) {
-      AnimationResourceBudget budget = *animation;
-      budget.resetContextualWork();
-      animationBudget.emplace(registry, std::move(budget));
+      animationBudget_ = *animation;
+      animationBudget_->resetContextualWork();
     }
   }
 
   ~UseExpansions() {
-    for (auto& [use, instance] : instances) {
-      ShadowTreeSystem().teardown(registry, instance);
-    }
+    withBudgets([this] {
+      for (auto& [use, instance] : instances_) {
+        ShadowTreeSystem().teardown(registry_, instance);
+      }
+    });
   }
 
   UseExpansions(const UseExpansions&) = delete;
   UseExpansions& operator=(const UseExpansions&) = delete;
 
-  static std::shared_ptr<DocumentResourceFamilyBudget> Family(const Registry& registry) {
-    const auto* family = registry.ctx().find<DocumentResourceFamilyContext>();
-    return family ? family->budget : nullptr;
+  /// Creates the instance of \p use by calling \p create with an empty shadow tree, unless this
+  /// query already did.
+  template <typename Create>
+  void instantiate(Entity use, const Create& create) {
+    const auto [it, inserted] = instances_.try_emplace(use);
+    if (inserted) {
+      withBudgets([&] { create(it->second); });
+    }
   }
 
-  /// The bytes of \p kind the document family can still admit, at most \p limit. Staying below the
-  /// family's limit keeps a refused query from latching the refusal for the whole document.
-  static std::size_t Available(const Registry& registry, DocumentResourceFamilyBudget::Kind kind,
-                               std::size_t limit) {
-    const std::shared_ptr<DocumentResourceFamilyBudget> family = Family(registry);
-    return family ? std::min(limit, family->availableBytes(kind)) : limit;
+private:
+  /// A budget with what the document family has left. A refusal is permanent for the budget it
+  /// happens in, so a query must not reserve from the family itself.
+  static std::shared_ptr<DocumentResourceFamilyBudget> RemainingFamilyBudget(
+      const Registry& registry) {
+    const auto* context = registry.ctx().find<DocumentResourceFamilyContext>();
+    if (!context || !context->budget) {
+      return nullptr;
+    }
+    using Kind = DocumentResourceFamilyBudget::Kind;
+    const DocumentResourceFamilyBudget& family = *context->budget;
+    DocumentResourceFamilyBudget::Limits limits = family.limits();
+    limits.computedStyleBytes = family.availableBytes(Kind::ComputedStyle);
+    limits.geometryBytes = family.availableBytes(Kind::Geometry);
+    limits.maximumTotalRetainedBytes -=
+        std::min(limits.maximumTotalRetainedBytes, family.totalRetainedBytes());
+    return std::make_shared<DocumentResourceFamilyBudget>(limits);
   }
 
-  static StyleResourceBudget::Limits StyleLimits(const Registry& registry) {
-    const auto* budget = registry.ctx().find<StyleResourceBudget>();
-    StyleResourceBudget::Limits limits = budget ? budget->limits() : StyleResourceBudget::Limits();
-    limits.complexPropertyBytes = Available(
-        registry, DocumentResourceFamilyBudget::Kind::ComputedStyle, limits.complexPropertyBytes);
-    return limits;
+  /// Runs \p callback with this query's budgets in place of the document's. The cache of matched
+  /// styles is replaced too, because it would keep styles charged to this query.
+  template <typename Callback>
+  void withBudgets(const Callback& callback) {
+    const ScopedContextSwap shadow(registry_, shadowBudget_);
+    const ScopedContextSwap style(registry_, styleBudget_);
+    const ScopedContextSwap styleCache(registry_, styleCache_);
+    const ScopedContextSwap geometry(registry_, geometryBudget_);
+    const ScopedContextSwap animation(registry_, animationBudget_);
+    callback();
   }
 
-  static GeometryPreparationResourceBudget::Limits GeometryLimits(const Registry& registry) {
-    const auto* budget = registry.ctx().find<GeometryPreparationResourceBudget>();
-    GeometryPreparationResourceBudget::Limits limits =
-        budget ? budget->limits() : GeometryPreparationResourceBudget::Limits();
-    limits.maximumBytes =
-        Available(registry, DocumentResourceFamilyBudget::Kind::Geometry, limits.maximumBytes);
-    return limits;
-  }
-
-  Registry& registry;
-  ScopedBudget<ShadowTreeResourceBudget> shadowBudget;
-  ScopedBudget<StyleResourceBudget> styleBudget;
-  ScopedBudget<GeometryPreparationResourceBudget> geometryBudget;
-  std::optional<ScopedBudget<AnimationResourceBudget>> animationBudget;
-  /// Instances by `use`; one without a main branch was refused.
-  std::map<Entity, ComputedShadowTreeComponent> instances;
+  Registry& registry_;
+  std::optional<ShadowTreeResourceBudget> shadowBudget_{std::in_place};
+  std::optional<StyleResourceBudget> styleBudget_;
+  std::optional<MatchedPropertiesCache> styleCache_{std::in_place};
+  std::optional<GeometryPreparationResourceBudget> geometryBudget_;
+  std::optional<AnimationResourceBudget> animationBudget_;
+  std::map<Entity, ComputedShadowTreeComponent> instances_;
 };
 
 /**
@@ -489,22 +512,19 @@ private:
     if (!expansions_) {
       expansions_.emplace(registry_);
     }
-    const auto [it, inserted] = expansions_->instances.try_emplace(use.entity());
-    if (!inserted) {
-      return;
-    }
-    ComputedShadowTreeComponent& shadowTree = it->second;
-    ShadowTreeSystem().populateInstance(use, shadowTree, ShadowBranchType::Main, target, href,
-                                        warningSink_);
-    if (!shadowTree.mainBranch) {
-      return;
-    }
-    const std::vector<Entity>& instance = shadowTree.mainBranch->shadowEntities;
-    StyleSystem().computeStylesFor(registry_, instance, warningSink_);
-    for (const Entity entity : instance) {
-      sizeInstancedElement(EntityHandle(registry_, entity));
-    }
-    shapes_.instantiateShadowComputedPaths(registry_, instance, warningSink_);
+    expansions_->instantiate(use.entity(), [&](ComputedShadowTreeComponent& shadowTree) {
+      ShadowTreeSystem().populateInstance(use, shadowTree, ShadowBranchType::Main, target, href,
+                                          warningSink_);
+      if (!shadowTree.mainBranch) {
+        return;
+      }
+      const std::vector<Entity>& instance = shadowTree.mainBranch->shadowEntities;
+      StyleSystem().computeStylesFor(registry_, instance, warningSink_);
+      for (const Entity entity : instance) {
+        sizeInstancedElement(EntityHandle(registry_, entity));
+      }
+      shapes_.instantiateShadowComputedPaths(registry_, instance, warningSink_);
+    });
   }
 
   /// Compute the size of an instanced `svg`, `symbol`, `image` or `foreignObject`.
