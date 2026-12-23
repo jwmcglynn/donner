@@ -24,7 +24,10 @@ bool PrepareRenderTree(Registry& registry, bool verbose, ParseWarningSink& warni
 
   auto& context = registry.ctx().get<components::RenderingContext>();
   const double currentTime = registry.ctx().get<components::SVGDocumentContext>().documentTime;
-  components::AdvanceAnimatedImagesForDraw(registry, currentTime);
+  const auto* state = registry.ctx().find<components::RenderTreeState>();
+  if (state == nullptr || state->imagesAdvancedAheadOfDraw != currentTime) {
+    components::AdvanceAnimatedImagesForDraw(registry, currentTime);
+  }
   if (shouldCancel && shouldCancel()) {
     return false;
   }
@@ -69,8 +72,11 @@ bool RendererUtils::prepareDocumentAheadOfDrawInterruptibly(
   if (!PrepareRenderTree(registry, /*verbose=*/false, warningSink, shouldCancel, scheduler)) {
     return false;
   }
+  auto& state = registry.ctx().get<components::RenderTreeState>();
+  state.imagesAdvancedAheadOfDraw =
+      registry.ctx().get<components::SVGDocumentContext>().documentTime;
+  components::RecordCarriedContentFrames(registry);
   if (!wasBuilt) {
-    auto& state = registry.ctx().get<components::RenderTreeState>();
     state.hasUnrenderedChanges = true;
     state.unrenderedNeedsFullRebuild = true;
   }

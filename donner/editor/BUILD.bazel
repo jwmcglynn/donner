@@ -154,6 +154,8 @@ donner_cc_library(
         ":viewport_state",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css",
+        "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/internal:presented_root_viewport",
     ],

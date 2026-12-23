@@ -51,6 +51,14 @@ namespace donner::svg::components {
  */
 void InvalidateReferenceDependents(Registry& registry);
 
+/**
+ * Record that the hosts of every \ref DirtyFlagsComponent::ContentFrame mark are up to date, so
+ * \ref InvalidateReferenceDependents does not mark them again before the draw consumes the marks.
+ *
+ * @param registry Document registry, prepared ahead of a draw.
+ */
+void RecordCarriedContentFrames(Registry& registry);
+
 /// Whether any entity in \p registry carries \ref DirtyFlagsComponent::ContentFrame.
 /// @param registry Document registry.
 bool HasContentFrameMarks(const Registry& registry);

@@ -22,6 +22,8 @@
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/css/Declaration.h"
+#include "donner/css/parser/DeclarationListParser.h"
 #include "donner/editor/OverlayRenderer.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/internal/PresentedRootViewport.h"
@@ -204,14 +206,17 @@ void OverrideStylesheetRootSize(std::vector<Attribute>& attributes,
   auto attribute = std::ranges::find(attributes, "style", &Attribute::name);
   if (attribute == attributes.end()) {
     attribute = attributes.insert(attribute, Attribute{.name = "style", .value = {}});
-  } else if (!attribute->value.empty()) {
-    attribute->value += "; ";
   }
-  attribute->value += "width: ";
-  attribute->value += width;
-  attribute->value += "px !important; height: ";
-  attribute->value += height;
-  attribute->value += "px !important";
+  const std::string exportedSize = "width: " + std::string(width) +
+                                   "px !important; height: " + std::string(height) +
+                                   "px !important";
+  // Appending text would lose the size after a value that ends inside a comment, string, or block.
+  using css::parser::DeclarationListParser;
+  std::vector<std::string_view> spellings;
+  const std::vector<css::Declaration> authored =
+      DeclarationListParser::ParseOnlyDeclarations(attribute->value, nullptr, &spellings);
+  attribute->value = css::mergeStyleDeclarations(
+      authored, DeclarationListParser::ParseOnlyDeclarations(exportedSize), spellings);
 }
 
 /// When an animation presents another `preserveAspectRatio` than the \p authored one, store the

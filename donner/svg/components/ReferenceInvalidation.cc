@@ -535,6 +535,15 @@ std::unordered_set<Entity> ContentFrameMarked(Registry& registry) {
   return marked;
 }
 
+/// Whether the only dirt is content frame marks that already reached the elements drawing them.
+bool OnlyCarriedContentFrames(const Registry& registry, const RenderTreeState& state) {
+  const auto view = registry.view<const DirtyFlagsComponent>();
+  return std::all_of(view.begin(), view.end(), [&](Entity entity) {
+    return view.get<const DirtyFlagsComponent>(entity).flags == DirtyFlagsComponent::ContentFrame &&
+           state.carriedContentFrames.contains(entity);
+  });
+}
+
 /// Mark each copy in \p branch of an element in \p marked, adding it to \p marked.
 /// @return Whether any copy was newly marked.
 bool MarkCopies(Registry& registry, const ComputedShadowTreeComponent::BranchStorage& branch,
@@ -1041,7 +1050,8 @@ void InvalidateReferenceDependents(Registry& registry) {
   const auto* state = registry.ctx().find<RenderTreeState>();
   const bool restyle = state != nullptr && state->needsFullStyleRecompute;
   const bool fullStylesheetRebuild = restyle && state->needsFullRebuild;
-  if (registry.view<const DirtyFlagsComponent>().empty() && !restyle) {
+  if (!restyle && (state == nullptr ? registry.view<const DirtyFlagsComponent>().empty()
+                                    : OnlyCarriedContentFrames(registry, *state))) {
     return;
   }
   InvalidateTextPathLayouts(registry, fullStylesheetRebuild);
@@ -1053,6 +1063,10 @@ void InvalidateReferenceDependents(Registry& registry) {
   if (!contentFrames.empty()) {
     DropUndrawnContentFrameMarks(registry);
   }
+}
+
+void RecordCarriedContentFrames(Registry& registry) {
+  registry.ctx().get<RenderTreeState>().carriedContentFrames = ContentFrameMarked(registry);
 }
 
 bool HasContentFrameMarks(const Registry& registry) {

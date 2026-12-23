@@ -8,6 +8,7 @@
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
@@ -59,7 +60,7 @@ PresentedRootSizeResult ResolvePresentedRootSize(Registry& registry, bool allowM
 /// Whether the next preparation may change the animated root viewport. A dirty element elsewhere
 /// cannot, and preparing for one would take the compositor off its path for dragged layers.
 bool PendingChangeMayMoveRootViewport(const Registry& registry) {
-  if (registry.view<const components::AnimationTimingComponent>().empty()) {
+  if (!components::HasAnimationState(registry)) {
     return false;
   }
   const auto* state = registry.ctx().find<components::RenderTreeState>();

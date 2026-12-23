@@ -1043,8 +1043,7 @@ bool NeedsDeclarativeRenderTreeInvalidation(const Registry& registry) {
   if (renderState == nullptr || !renderState->hasBeenBuilt) {
     return true;
   }
-  return !registry.view<const components::AnimationTimingComponent>().empty() ||
-         !registry.view<const components::AnimatedValuesComponent>().empty();
+  return components::HasAnimationState(registry);
 }
 
 }  // namespace
