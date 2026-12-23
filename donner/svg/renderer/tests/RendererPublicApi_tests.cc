@@ -41,6 +41,7 @@
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
@@ -1119,6 +1120,50 @@ RendererBitmap RenderPublicDocument(SVGDocument& document) {
 RendererBitmap RenderInlineDocument(std::string_view svgSource) {
   SVGDocument document = ParseDocument(svgSource);
   return RenderPublicDocument(document);
+}
+
+// Entity ids are only unique within a document. The size of an external instance must not come from
+// the element that has the same id in the referencing document.
+TEST(RendererPublicApiTest, ExternalUseVariableSizeIgnoresHostInstanceWithSameEntityId) {
+  constexpr int kHostRects = 100;
+  const auto rects = [](int count) {
+    std::string result;
+    for (int i = 0; i < count; ++i) {
+      result += "<rect/>";
+    }
+    return result;
+  };
+  const std::string host =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8"><defs><g id="g">)svg" +
+      rects(kHostRects) + R"svg(</g></defs><use href="#g"/>)svg" +
+      R"svg(<use href="external.svg#tile" width="var(--w)" height="8" style="--w: 2"/></svg>)svg";
+  const RendererBitmap expected = RenderInlineDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
+        <rect width="2" height="8" fill="blue"/></svg>)svg");
+
+  // The instance of `g` has over 100 consecutive ids. Moving the external symbol by 50 ids at a
+  // time cannot step over them.
+  int collisions = 0;
+  for (int padding = 0; padding <= 400; padding += kHostRects / 2) {
+    SCOPED_TRACE(padding);
+    auto fixture = MakeExternalUseFixture(
+        host, R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">)svg" +
+                  rects(padding) +
+                  R"svg(<symbol id="tile" viewBox="0 0 1 1" preserveAspectRatio="none">)svg" +
+                  R"svg(<rect width="1" height="1" fill="blue"/></symbol></svg>)svg");
+    const RendererBitmap actual = RenderPublicDocument(fixture.document);
+    ASSERT_THAT(static_cast<bool>(*fixture.child), testing::IsTrue());
+    SVGDocument child = SVGDocument::CreateFromHandle(*fixture.child);
+    const Entity symbol = child.querySelector("#tile")->entityHandle().entity();
+    const Registry& hostRegistry = fixture.document.registry();
+    if (hostRegistry.valid(symbol) &&
+        hostRegistry.all_of<components::ShadowEntityComponent>(symbol)) {
+      ++collisions;
+    }
+    editor::tests::CompareBitmapToBitmap(actual, expected, "external_use_entity_id_collision",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  EXPECT_THAT(collisions, testing::Gt(0)) << "no symbol shared its id with a host instance";
 }
 
 TEST(RendererPublicApiTest, ExternalUseHostGradientOwnsSameIdAndConsumerBoundingBox) {
