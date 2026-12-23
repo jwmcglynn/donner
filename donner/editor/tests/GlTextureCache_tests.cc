@@ -472,6 +472,31 @@ TEST(GlTextureCacheTest, NewOverviewAdvancesTheEmptyPrimaryCaptureAcrossLayoutCh
   EXPECT_EQ(held->overviewCapture(), first);
 }
 
+TEST(GlTextureCacheTest, CompletePreviewWithoutTilesReplacesTheInstalledTiles) {
+  const auto device = SharedGeodeDevice();
+  ASSERT_NE(device, nullptr);
+  GlTextureCache cache(device);
+  const auto raster = RasterViewportForTest(/*viewportBounded=*/true);
+  ASSERT_TRUE(cache.uploadComposited(SingleBitmapTilePreview(1, MakeBitmap(Vector2i(5, 5), 20, 40)),
+                                     raster));
+  ASSERT_THAT(cache.tiles(), testing::SizeIs(1));
+
+  EXPECT_FALSE(cache.uploadComposited(RenderResult::CompositedPreview{}, raster))
+      << "a preview without tiles that is not marked complete is a failed frame";
+  EXPECT_THAT(cache.tiles(), testing::SizeIs(1));
+
+  EXPECT_TRUE(cache.uploadComposited(RenderResult::CompositedPreview{.completeWithoutTiles = true},
+                                     raster));
+  EXPECT_THAT(cache.tiles(), testing::IsEmpty());
+  EXPECT_TRUE(cache.hasActiveTileSet());
+  ASSERT_NE(cache.presentationResources(), nullptr);
+  EXPECT_THAT(cache.presentationResources()->tiles(), testing::IsEmpty());
+  EXPECT_TRUE(cache.presentationResources()->hasActiveTileSet());
+
+  cache.resetComposited();
+  EXPECT_FALSE(cache.hasActiveTileSet());
+}
+
 // The runtime write is chunked, so a replacement that overwrote the allocation a live registration
 // still points at could leave that allocation holding part of the old payload and part of the new
 // one once any chunk was refused. The superseded allocation must therefore stay byte-identical to

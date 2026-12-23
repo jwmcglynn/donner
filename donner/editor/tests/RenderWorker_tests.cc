@@ -430,6 +430,52 @@ TEST_P(GeodeSplashReplacementTest, PublishesTilesAfterDocumentReplacement) {
 INSTANTIATE_TEST_SUITE_P(WithoutAndWithCancelledPreview, GeodeSplashReplacementTest,
                          ::testing::Values(false, true));
 
+TEST_P(RenderWorkerModeTest, DocumentThatPaintsNothingIsACompleteFrameWithoutTiles) {
+  svg::SVGDocument document = svg::instantiateSubtree(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+      <rect id="target" x="8" y="8" width="24" height="20" fill="red"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+  auto target = document.querySelector("#target");
+  ASSERT_THAT(target, ::testing::Optional(::testing::_));
+
+  svg::Renderer renderer;
+  RenderWorker renderWorker(workerOptions());
+  const auto renderAt = [&](std::uint64_t version, std::string_view x) {
+    target->setAttribute("x", x);
+    RenderRequest request(renderer, document);
+    request.version = version;
+    request.documentGeneration = 1;
+    renderWorker.requestRender(request);
+    return WaitForRenderResult(renderWorker);
+  };
+
+  const std::optional<RenderResult> shown = renderAt(1, "8");
+  ASSERT_THAT(shown, ::testing::Optional(::testing::_));
+  ASSERT_THAT(shown->compositedPreview, ::testing::Optional(::testing::_));
+  EXPECT_THAT(shown->compositedPreview->tiles, ::testing::Not(::testing::IsEmpty()));
+  EXPECT_FALSE(shown->compositedPreview->completeWithoutTiles);
+
+  const std::optional<RenderResult> empty = renderAt(2, "5000");
+  ASSERT_THAT(empty, ::testing::Optional(::testing::_));
+  ASSERT_THAT(empty->compositedPreview, ::testing::Optional(::testing::_));
+  EXPECT_THAT(empty->compositedPreview->tiles, ::testing::IsEmpty());
+  EXPECT_TRUE(empty->compositedPreview->completeWithoutTiles);
+  EXPECT_TRUE(empty->compositedPreview->valid());
+  EXPECT_FALSE(empty->workerTiming.nothingToPresent);
+
+  const std::optional<RenderResult> back = renderAt(3, "8");
+  ASSERT_THAT(back, ::testing::Optional(::testing::_));
+  ASSERT_THAT(back->compositedPreview, ::testing::Optional(::testing::_));
+  EXPECT_FALSE(back->compositedPreview->completeWithoutTiles);
+  EXPECT_THAT(
+      back->compositedPreview->tiles,
+      ::testing::Contains(::testing::ResultOf(
+          [](const auto& tile) { return HasPresentationPayload(tile); }, ::testing::IsTrue())))
+      << "the presenter dropped its textures, so the tile must carry its pixels again";
+}
+
 TEST(RenderWorkerPresentationPolicyTest, MissingTilesCaptureNothingWhenFullCanvasIsForbidden) {
   for (const bool requiresTexture : {false, true}) {
     for (const bool captureCpuSnapshot : {false, true}) {

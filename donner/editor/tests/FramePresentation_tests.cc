@@ -354,6 +354,40 @@ TEST(FramePresentationTest, CompleteActiveRasterNeverSamplesStaleOverviewAfterPa
   expectRefusal();
 }
 
+TEST(FramePresentationTest, CompleteRasterWithoutTilesPresentsOnlyWhereItCoversThePane) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kRect), IsTrue());
+  SelectTool tool;
+  const RenderResult::CompositedPreview empty{.completeWithoutTiles = true};
+  EditorRasterViewport raster{.documentRect = Box2d::FromXYWH(0, 0, 100, 100),
+                              .outputSizePx = Vector2i(100, 100),
+                              .semanticCanvasSizePx = Vector2i(100, 100)};
+  GlTextureCache cache;
+  ASSERT_THAT(cache.uploadCompositedOverview(empty, raster, Capture(app, 1)), IsTrue());
+  app.document().document().querySelector("#rect")->setAttribute("x", "5000");
+  const auto current = Capture(app, 2);
+  raster.documentRect = Box2d::FromXYWH(0, 0, 50, 50);
+  raster.viewportBounded = true;
+  ASSERT_THAT(cache.uploadComposited(empty, raster, nullptr, current), IsTrue());
+
+  auto input = Input(app, tool, 1);
+  input.viewport.zoom = 1.0;
+  input.viewport.paneSize = Vector2d(50, 50);
+  input.viewport.panDocPoint = Vector2d(25, 25);
+  input.viewport.panScreenPoint = Vector2d(25, 25);
+  input.paneClipRect = Box2d::FromXYWH(0, 0, 50, 50);
+  const auto shown = FramePresentation::Build(cache.presentationResources(), input).frame;
+  ASSERT_THAT(shown, testing::NotNull());
+  EXPECT_THAT(shown->identity(), Eq(current->identity()));
+  EXPECT_THAT(shown->usesOverviewRaster(), testing::IsFalse());
+
+  input.viewport.panDocPoint = Vector2d(60, 25);
+  const auto outside = FramePresentation::Build(cache.presentationResources(), input);
+  EXPECT_THAT(outside.frame, testing::IsNull());
+  EXPECT_THAT(outside.failure, Eq(FramePresentationFailure::MissingOverview))
+      << "an empty raster says nothing about the document outside it";
+}
+
 TEST(FramePresentationTest, IncompatibleOverviewCannotPublishAnEmptyPrimaryFrame) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kRect));
