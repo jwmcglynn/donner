@@ -279,6 +279,21 @@ MotionLayer SnapshotLayerWithDrawings(const svg::SVGElement& target,
   return row;
 }
 
+/// \p url as an item of a `values` list, which `;` separates. The encoded URL names the same
+/// element.
+std::string DrawingListItem(std::string_view url) {
+  std::string item;
+  item.reserve(url.size());
+  for (const char c : url) {
+    if (c == ';') {
+      item += "%3B";
+    } else {
+      item += c;
+    }
+  }
+  return item;
+}
+
 void WriteDrawingTrackKeys(EditorApp& app, const svg::SVGElement& target,
                            std::optional<svg::SVGElement> track, const Keys& keys) {
   auto& document = app.document().document();
@@ -293,7 +308,7 @@ void WriteDrawingTrackKeys(EditorApp& app, const svg::SVGElement& target,
       times << ';';
     }
     first = false;
-    values << pose.ref;
+    values << DrawingListItem(pose.ref);
     times << static_cast<double>(frame) / kMotionLastFrame;
   }
   const bool create = !track;

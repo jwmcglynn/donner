@@ -57,9 +57,11 @@
 #include "donner/editor/tests/AsyncTestPolling.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
+#include "donner/editor/tests/ImGuiPopupTestUtils.h"
 #include "donner/editor/tests/RenderCoordinatorTestAccess.h"
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
@@ -16857,33 +16859,20 @@ TEST(EditorShellTest, SkeletalIkChainDragsWristCommitsKeysUndoesSavesAndReopens)
   EXPECT_THAT(reopenedElbowHandle->tip.y, testing::DoubleNear(44.0, 3.0));
 }
 
-/// Rows of the open popup that are drawn as selected, counted from its last row. The rows from the
-/// selected one on must be single lines of text.
-std::vector<int> SelectedPopupRowsFromEnd() {
-  const ImGuiContext& context = *ImGui::GetCurrentContext();
-  if (context.OpenPopupStack.empty() || context.OpenPopupStack.back().Window == nullptr) {
-    ADD_FAILURE() << "no popup is open";
-    return {};
-  }
-  const ImGuiWindow& popup = *context.OpenPopupStack.back().Window;
-  const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
-  std::set<int> rows;
-  const ImVector<ImDrawVert>& vertices = popup.DrawList->VtxBuffer;
-  for (int i = 0; i + 3 < vertices.Size; ++i) {
-    // A row background is one quad, from its top left to its bottom right corner.
-    if (std::all_of(&vertices[i], &vertices[i] + 4,
-                    [&](const ImDrawVert& vertex) { return vertex.col == selectedColor; })) {
-      const float top = vertices[i].pos.y;
-      const float bottom = vertices[i + 2].pos.y;
-      rows.insert(
-          static_cast<int>((popup.DC.CursorMaxPos.y - (top + bottom) * 0.5f) / (bottom - top)));
-      i += 3;
-    }
-  }
-  return {rows.begin(), rows.end()};
-}
+/// A reference to a drawing in \ref DrawingCelListTest. The URL refers to a string literal.
+struct DrawingCelListCase {
+  std::string_view name;
+  std::string_view url;
+  std::vector<int> rowsFromEnd;  //!< Rows drawn as selected, counted from the last one.
 
-TEST(EditorShellTest, DrawingCelListSelectsTheReferencedDrawing) {
+  friend std::ostream& operator<<(std::ostream& os, const DrawingCelListCase& test) {
+    return os << test.name;
+  }
+};
+
+class DrawingCelListTest : public testing::TestWithParam<DrawingCelListCase> {};
+
+TEST_P(DrawingCelListTest, SelectsTheReferencedDrawing) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "Donner EditorShell drawing cel list",
       .initialWidth = 1280,
@@ -16893,44 +16882,42 @@ TEST(EditorShellTest, DrawingCelListSelectsTheReferencedDrawing) {
     GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
   }
 
-  /// All views refer to string literals.
-  struct Case {
-    std::string_view url;
-    int rowFromEnd;  //!< Row of the referenced drawing, counted from the last one.
-  };
-  constexpr Case kCases[] = {
-      {"#cel", 3}, {"#%63el", 3}, {"#a b", 2}, {"#a%20b", 2}, {"#%41", 1}, {"#%2541", 0},
-  };
-  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
-    <defs><g id="cel"/><g id="a b"/><g id="A"/><g id="%41"/></defs>)svg";
-  for (std::size_t i = 0; i < std::size(kCases); ++i) {
-    source += "<use id=\"use" + std::to_string(i) +
-              R"svg(" href="#cel"><animate data-donner-motion="drawing" attributeName="href"
-                calcMode="discrete" dur="2s" fill="freeze" keyTimes="0;0.5" values=")svg" +
-              std::string(kCases[i].url) + ";#cel\"/></use>";
-  }
-  auto options = OptionsWithSource(source + "</svg>", "cel-list.svg");
+  // The first drawing's id is too long to be referenced.
+  const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+    <defs><g id=")svg" + std::string(svg::Reference::kMaximumHrefBytes, 'x') +
+                             R"svg("/><g id="cel"/><g id="a b"/><g id="A"/><g id="%41"/></defs>
+    <use id="target" href="#cel"><animate data-donner-motion="drawing" attributeName="href"
+      calcMode="discrete" dur="2s" fill="freeze" keyTimes="0;0.5" values=")svg" +
+                             std::string(GetParam().url) + ";#cel\"/></use></svg>";
+  auto options = OptionsWithSource(source, "cel-list.svg");
   options.showTimeline = true;
   EditorShell shell(window, std::move(options));
   ASSERT_THAT(shell.valid(), testing::IsTrue());
+  // Opening the timeline in the first frame resets its target.
   RunIdleFramesToQuiescence(window, shell, 4);
+  const auto use = EditorShellTestAccess::App(shell).document().document().querySelector("#target");
+  ASSERT_THAT(use, testing::Ne(std::nullopt));
+  EditorShellTestAccess::SelectMotionTarget(shell, *use);
+  RunIdleFramesToQuiescence(window, shell, 2);
 
-  for (std::size_t i = 0; i < std::size(kCases); ++i) {
-    SCOPED_TRACE(kCases[i].url);
-    const auto use = EditorShellTestAccess::App(shell).document().document().querySelector(
-        "#use" + std::to_string(i));
-    ASSERT_THAT(use, testing::Ne(std::nullopt));
-    EditorShellTestAccess::SelectMotionTarget(shell, *use);
-    RunIdleFramesToQuiescence(window, shell, 2);
-    ImGuiWindow* timeline = ImGui::FindWindowByName("Motion timeline");
-    ASSERT_THAT(timeline, testing::NotNull());
-    ImGui::ActivateItemByID(timeline->GetID("##drawing_cel"));
-    RunIdleFramesToQuiescence(window, shell, 3);
-    EXPECT_THAT(SelectedPopupRowsFromEnd(), testing::ElementsAre(kCases[i].rowFromEnd));
-    ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/true);
-    RunIdleFramesToQuiescence(window, shell, 1);
-  }
+  ImGuiWindow* timeline = ImGui::FindWindowByName("Motion timeline");
+  ASSERT_THAT(timeline, testing::NotNull());
+  ImGui::ActivateItemByID(timeline->GetID("##drawing_cel"));
+  RunIdleFramesToQuiescence(window, shell, 3);
+  EXPECT_THAT(tests::SelectedPopupRowsFromEnd(), testing::ElementsAreArray(GetParam().rowsFromEnd));
 }
+
+INSTANTIATE_TEST_SUITE_P(References, DrawingCelListTest,
+                         testing::Values(DrawingCelListCase{"Plain", "#cel", {3}},
+                                         DrawingCelListCase{"Encoded", "#%63el", {3}},
+                                         DrawingCelListCase{"PlainSpace", "#a b", {2}},
+                                         DrawingCelListCase{"EncodedSpace", "#a%20b", {2}},
+                                         DrawingCelListCase{"DecodesToAnotherId", "#%41", {1}},
+                                         DrawingCelListCase{"IdWithAnEscape", "#%2541", {0}},
+                                         DrawingCelListCase{"NamesNoId", "#%00", {}}),
+                         [](const testing::TestParamInfo<DrawingCelListCase>& testInfo) {
+                           return std::string(testInfo.param.name);
+                         });
 
 TEST(EditorShellTest, DrawingCelTrackSnapshotsAndSamplesDiscreteUseHref) {
   gui::EditorWindow window(TestWindowOptions({

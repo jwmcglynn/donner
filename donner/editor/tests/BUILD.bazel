@@ -121,6 +121,16 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "imgui_popup_test_utils",
+    testonly = 1,
+    hdrs = ["ImGuiPopupTestUtils.h"],
+    deps = [
+        "//donner/editor:imgui_headers",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_library(
     name = "render_coordinator_test_access",
     testonly = 1,
     hdrs = ["RenderCoordinatorTestAccess.h"],
@@ -262,6 +272,7 @@ donner_cc_test(
         ":async_test_polling",
         ":bitmap_golden_compare",
         ":compositor_debug_panel_test_access",
+        ":imgui_popup_test_utils",
         ":render_coordinator_test_access",
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
@@ -1201,6 +1212,7 @@ donner_cc_test(
     srcs = ["SidebarPresenter_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
+        ":imgui_popup_test_utils",
         "//donner/base",
         "//donner/editor:attached_numeric_stepper",
         "//donner/editor:editor_app",
