@@ -2893,9 +2893,9 @@ bool StrokeContains(const StrokeHitPath& path, const StrokeStyle& stroke, const 
                       : part.centerline.isOnPath(point, stroke.width * 0.5);
 }
 
-/// Largest factor by which \p transform stretches a distance.
-double LargestScale(const Transform2d& transform) {
-  const auto& m = transform.data;
+/// Largest factor by which \p destFromSource stretches a distance.
+double LargestScale(const Transform2d& destFromSource) {
+  const auto& m = destFromSource.data;
   return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
 }
 
