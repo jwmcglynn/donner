@@ -59,6 +59,7 @@ public:
       }
 
       points_.emplace_back(maybeX.result(), maybeY.result());
+      skipWhitespace();
     }
 
     return std::move(points_);
