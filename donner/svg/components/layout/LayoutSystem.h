@@ -377,15 +377,16 @@ public:
                                          ParseWarningSink& warningSink);
 
   /**
-   * Sizes the elements of a shadow tree that is created after layout, such as the `<svg>`,
-   * `<symbol>` and `<image>` copies in it. Their styles must be computed first.
+   * Sizes the instances of the `<use>` elements inside an offscreen branch that is created after
+   * layout. Their styles must be computed first. The other elements of the branch keep the size of
+   * the elements they mirror.
    *
    * @param registry ECS registry.
-   * @param shadowEntities Entities of the shadow tree, parents before children.
+   * @param shadowEntities Entities of the branch, starting with its root.
    * @param warningSink Output vector of parse errors, if any.
    */
-  void sizeShadowTree(Registry& registry, std::span<const Entity> shadowEntities,
-                      ParseWarningSink& warningSink);
+  void sizeNestedUseInstances(Registry& registry, std::span<const Entity> shadowEntities,
+                              ParseWarningSink& warningSink);
 
   /**
    * Creates a \ref ComputedSizedElementComponent for the linked entity, using precomputed style

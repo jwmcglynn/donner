@@ -2066,21 +2066,17 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
   return true;
 }
 
-void LayoutSystem::sizeShadowTree(Registry& registry, std::span<const Entity> shadowEntities,
-                                  ParseWarningSink& warningSink) {
+void LayoutSystem::sizeNestedUseInstances(Registry& registry,
+                                          std::span<const Entity> shadowEntities,
+                                          ParseWarningSink& warningSink) {
   for (const Entity entity : shadowEntities) {
-    const EntityHandle element(registry, entity);
-    const Entity light = element.get<ShadowEntityComponent>().lightEntity;
-    const auto* root = element.try_get<ShadowTreeRootComponent>();
-    if (root && createShadowSizedElementComponent(registry, entity,
-                                                  EntityHandle(registry, root->sourceEntity), light,
-                                                  ShadowBranchType::Main, warningSink)) {
-      continue;
-    }
-    if (registry.all_of<SizedElementComponent>(light)) {
-      createComputedSizedElementComponentWithStyle(
-          element, StyleSystem().computeStyle(element, warningSink),
-          resolveFontMetrics(registry, entity, Box2d()), warningSink);
+    const auto* root = registry.try_get<ShadowTreeRootComponent>(entity);
+    // The source of the first entity is the host of the branch, which is not a `<use>`.
+    if (root && entity != shadowEntities.front()) {
+      createShadowSizedElementComponent(registry, entity,
+                                        EntityHandle(registry, root->sourceEntity),
+                                        registry.get<ShadowEntityComponent>(entity).lightEntity,
+                                        ShadowBranchType::Main, warningSink);
     }
   }
 }
