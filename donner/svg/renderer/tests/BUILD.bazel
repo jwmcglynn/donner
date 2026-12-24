@@ -3428,6 +3428,29 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "svg_viewport_change_tests",
+    srcs = ["SvgViewportChange_tests.cc"],
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    opens_gpu_device = True,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/compositor",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "retained_render_tree_update_tests",
     srcs = ["RetainedRenderTreeUpdate_tests.cc"],
     data = ["//third_party/public-sans:public-sans_resource_files"],
