@@ -71,6 +71,10 @@ RcString Reference::decodedFragment() const {
   return hasSafeRepresentation() ? components::DecodeFragmentId(fragment()) : RcString();
 }
 
+RcString Reference::sameDocumentId() const {
+  return isExternal() ? RcString() : decodedFragment();
+}
+
 std::optional<ResolvedReference> Reference::resolve(Registry& registry) const {
   return isExternal() ? std::nullopt : resolveFragment(registry);
 }

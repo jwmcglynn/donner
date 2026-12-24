@@ -94,6 +94,16 @@ TEST(ReferenceTest, FragmentIsDecodedOnce) {
   EXPECT_EQ(Reference("#%ED%A0%80").decodedFragment(), "");
 }
 
+TEST(ReferenceTest, SameDocumentId) {
+  EXPECT_EQ(Reference("#a%20b").sameDocumentId(), "a b");
+  EXPECT_EQ(Reference(" #a b ").sameDocumentId(), "a b");
+  EXPECT_EQ(Reference("#%41").sameDocumentId(), "A");
+  EXPECT_EQ(Reference("#%2541").sameDocumentId(), "%41");
+  EXPECT_EQ(Reference("file.svg#a").sameDocumentId(), "");
+  EXPECT_EQ(Reference("#%00").sameDocumentId(), "");
+  EXPECT_EQ(Reference("").sameDocumentId(), "");
+}
+
 TEST(ReferenceTest, UrlForIdNamesTheId) {
   EXPECT_EQ(Reference::UrlForId("a"), "#a");
   EXPECT_EQ(Reference::UrlForId("a%20b"), "#a%2520b");

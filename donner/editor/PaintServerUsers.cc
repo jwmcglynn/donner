@@ -556,8 +556,8 @@ private:
 
   /// Remember the id named by an unresolved same-document \p reference.
   void recordMissingId(const svg::Reference& reference) {
-    const RcString id = reference.decodedFragment();
-    if (reference.isExternal() || id.empty()) {
+    const RcString id = reference.sameDocumentId();
+    if (id.empty()) {
       return;
     }
     index_.missingIds_.emplace(id.str());

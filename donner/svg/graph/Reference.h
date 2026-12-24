@@ -125,6 +125,14 @@ struct Reference {
   RcString decodedFragment() const;
 
   /**
+   * Returns the id of the element that a same-document reference names, which is its
+   * \ref decodedFragment. Two URLs that spell the same id differently have the same result.
+   *
+   * @return The id, or an empty string when the reference is external or names no id.
+   */
+  RcString sameDocumentId() const;
+
+  /**
    * Attempts to resolve the reference as a same-document reference using the provided registry.
    * Looks for the element whose id is \ref decodedFragment.
    *

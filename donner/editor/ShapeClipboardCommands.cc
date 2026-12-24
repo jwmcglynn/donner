@@ -470,8 +470,7 @@ std::string SameDocumentId(std::string_view url) {
   if (url.size() > svg::Reference::kMaximumHrefBytes) {
     return std::string();
   }
-  const svg::Reference reference{RcString(url)};
-  return reference.isExternal() ? std::string() : reference.decodedFragment().str();
+  return svg::Reference{RcString(url)}.sameDocumentId().str();
 }
 
 /// Add the id that \p url names in its own document to \p out, if it names one.

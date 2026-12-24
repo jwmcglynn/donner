@@ -782,9 +782,8 @@ struct RenameReferenceBudget {
 
 /// Whether the URL \p url names \p id in the same document.
 bool UrlNamesId(std::string_view url, std::string_view id) {
-  const svg::Reference reference{RcString(url)};
-  const RcString decoded = reference.decodedFragment();
-  return !reference.isExternal() && !decoded.empty() && decoded == id;
+  const RcString named = svg::Reference{RcString(url)}.sameDocumentId();
+  return !named.empty() && named == id;
 }
 
 /// Rewrites `#oldId` in an `href` value while preserving surrounding ASCII whitespace.

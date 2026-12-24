@@ -15,6 +15,7 @@
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGAnimateTransformElement.h"
 #include "donner/svg/SVGSVGElement.h"
+#include "donner/svg/graph/Reference.h"
 
 namespace donner::editor {
 namespace {
@@ -608,8 +609,10 @@ std::optional<MotionPose> RenderDrawingCelCombo(const MotionLayer& layer, int mo
   ImGui::SetNextItemWidth(compact ? 120.0f : 170.0f);
   std::optional<MotionPose> selectedPose;
   if (ImGui::BeginCombo("##drawing_cel", current.ref.c_str())) {
+    const RcString currentId = svg::Reference(RcString(current.ref)).sameDocumentId();
     for (const std::string& candidate : layer.availableDrawings) {
-      if (ImGui::Selectable(candidate.c_str(), candidate == current.ref)) {
+      const bool selected = svg::Reference(RcString(candidate)).sameDocumentId() == currentId;
+      if (ImGui::Selectable(candidate.c_str(), selected)) {
         Pose nextPose = current;
         nextPose.ref = candidate;
         selectedPose = std::move(nextPose);

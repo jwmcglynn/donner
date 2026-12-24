@@ -13,6 +13,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <set>
 #include <span>
 #include <sstream>
 #include <string>
@@ -91,6 +92,32 @@ std::optional<Box2d> OpenPopupWindowRect() {
     }
   }
   return std::nullopt;
+}
+
+/// Rows of the open popup that are drawn as selected, counted from its last row. The rows from the
+/// selected one on must be single lines of text.
+std::vector<int> SelectedPopupRowsFromEnd() {
+  const ImGuiContext& context = *ImGui::GetCurrentContext();
+  if (context.OpenPopupStack.empty() || context.OpenPopupStack.back().Window == nullptr) {
+    ADD_FAILURE() << "no popup is open";
+    return {};
+  }
+  const ImGuiWindow& popup = *context.OpenPopupStack.back().Window;
+  const ImU32 selectedColor = ImGui::GetColorU32(ImGuiCol_Header);
+  std::set<int> rows;
+  const ImVector<ImDrawVert>& vertices = popup.DrawList->VtxBuffer;
+  for (int i = 0; i + 3 < vertices.Size; ++i) {
+    // A row background is one quad, from its top left to its bottom right corner.
+    if (std::all_of(&vertices[i], &vertices[i] + 4,
+                    [&](const ImDrawVert& vertex) { return vertex.col == selectedColor; })) {
+      const float top = vertices[i].pos.y;
+      const float bottom = vertices[i + 2].pos.y;
+      rows.insert(
+          static_cast<int>((popup.DC.CursorMaxPos.y - (top + bottom) * 0.5f) / (bottom - top)));
+      i += 3;
+    }
+  }
+  return {rows.begin(), rows.end()};
 }
 
 /// Matches a box with the given width and height.
@@ -2539,6 +2566,50 @@ TEST(SidebarPresenterTest, ModifiedTaggedMarkerRemainsAvailableByDocumentId) {
   SidebarPresenter presenter;
   ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
   EXPECT_THAT(presenter.markerIdsForTesting(), ElementsAre("donner-marker-open-arrow"));
+}
+
+TEST_F(SidebarPresenterImGuiTest, DocumentMarkerListSelectsTheReferencedMarker) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view url;
+    std::vector<int> rowsFromEnd;  //!< Rows drawn as selected, counted from the last one.
+  };
+  // The list offers no marker whose id needs escaping, such as `%41`.
+  const Case kCases[] = {
+      {"#arrow", {1}}, {"#%61rrow", {1}}, {"#A", {0}}, {"#%41", {0}}, {"#%2541", {}},
+  };
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.url);
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+                <marker id="arrow"/><marker id="A"/><marker id="%41"/>
+                <path id="target" d="M10 40H110" stroke="black" marker-end="url(')svg" +
+        std::string(test.url) + "')\"/></svg>";
+    EditorApp app;
+    SidebarPresenter presenter;
+    ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
+    ASSERT_THAT(presenter.markerIdsForTesting(), ElementsAre("arrow", "A"));
+
+    const std::string windowName = "##document_marker_list_" + std::string(test.url);
+    constexpr float kWindowHeight = 900.0f;
+    const auto frame = [&](const ImVec2& mouse, bool mouseDown) {
+      RenderInspectorFrame(presenter, &app, windowName.c_str(), mouse, mouseDown, kWindowHeight);
+    };
+    constexpr ImVec2 kOutside(-1.0f, -1.0f);
+    frame(kOutside, false);
+    const auto picker = presenter.markerPickerRectForTesting(1);
+    ASSERT_THAT(picker, testing::Ne(std::nullopt));
+    frame(RectCenter(*picker), true);
+    frame(RectCenter(*picker), false);
+    frame(kOutside, false);
+    ASSERT_THAT(ImGui::GetCurrentContext()->OpenPopupStack, testing::SizeIs(1));
+    ImGuiWindow* popup = ImGui::GetCurrentContext()->OpenPopupStack.back().Window;
+    ASSERT_THAT(popup, testing::NotNull());
+    ImGui::SetScrollY(popup, popup->ScrollMax.y);
+    frame(kOutside, false);
+    EXPECT_THAT(SelectedPopupRowsFromEnd(), testing::ElementsAreArray(test.rowsFromEnd));
+    ImGui::ClosePopupToLevel(0, /*restore_focus_to_window_under_popup=*/false);
+  }
 }
 
 TEST_F(SidebarPresenterImGuiTest, MarkerPresetPickerInsertsArrowIntoDocument) {
