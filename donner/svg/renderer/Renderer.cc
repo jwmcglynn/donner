@@ -12,6 +12,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/Utils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -1045,6 +1046,31 @@ RendererImage Renderer::renderElement(SVGElement element, Vector2i sizePx) {
   }
   return RenderElementSubtreeToImage(
       elementThumbnailRenderer_ != nullptr ? *elementThumbnailRenderer_ : *impl_, element, sizePx);
+}
+
+std::vector<RendererImage> Renderer::renderElements(std::span<const SVGElement> elements,
+                                                    Vector2i sizePx) {
+  if (elements.empty() || sizePx.x <= 0 || sizePx.y <= 0) {
+    return std::vector<RendererImage>(elements.size());
+  }
+
+  SVGElement firstElement = elements.front();
+  SVGDocument document = firstElement.ownerDocument();
+  const DocumentWriteAccess access = document.writeAccess();
+  // Each image restores the state it found, so prepare the document here for all of them.
+  const ScopedRenderInvalidationRestore restoreInvalidation(document.registry());
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
+                                             impl_->preparationScheduler());
+
+  std::vector<RendererImage> images;
+  images.reserve(elements.size());
+  for (SVGElement element : elements) {
+    UTILS_RELEASE_ASSERT_MSG(element.ownerDocument() == document,
+                             "Elements must be in the same document");
+    images.push_back(renderElement(element, sizePx));
+  }
+  return images;
 }
 
 void Renderer::beginFrameResourceScope() {

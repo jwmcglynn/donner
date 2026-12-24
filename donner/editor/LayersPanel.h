@@ -152,7 +152,7 @@ public:
   /// Rebuild the row snapshot, per-row preview swatches, and per-row rendered
   /// thumbnails from live editor state. Safe to call only when the async
   /// renderer is idle (delegates to `LayerTreeModel::refresh` and renders each
-  /// row's element subtree through `svg::Renderer::renderElement`, which takes
+  /// row's element subtree through `svg::Renderer::renderElements`, which takes
   /// document write access).
   ///
   /// @param app Live editor app to snapshot.
@@ -602,7 +602,7 @@ private:
   /// refresh so it tracks the current document and styles.
   std::unordered_map<std::uint64_t, css::RGBA> swatchByStableId_;
   /// Per-row Donner-rendered preview thumbnails keyed by stable id. Each entry
-  /// is the element's subtree rasterized through `svg::Renderer::renderElement`
+  /// is the element's subtree rasterized through `svg::Renderer::renderElements`
   /// into the preview cell size - a real render of the user's artwork, not an
   /// ImGui-synthesized silhouette. Rows whose subtree has no boundable geometry
   /// (empty groups, text, image, use) have no entry and fall back to the swatch.

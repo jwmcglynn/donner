@@ -4972,6 +4972,56 @@ TEST(RendererPublicApiTest, ConcurrentSnapshotCaptureSharesOuterFilterPreparatio
   EXPECT_TRUE(budget->rejected());
 }
 
+/// A batch gives the same images as one call per element, and leaves the document as it was.
+TEST(RendererPublicApiTest, RenderElementsMatchesRenderElement) {
+  constexpr std::string_view kSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">
+      <defs><rect id="hidden" width="5" height="5" fill="blue"/></defs>
+      <rect id="a" width="10" height="10" fill="red"/>
+      <g id="b" opacity="0.5"><circle cx="15" cy="15" r="4" fill="green"/></g>
+    </svg>
+  )svg";
+  SVGDocument document = ParseDocument(kSource);
+  std::vector<SVGElement> elements;
+  for (const std::string_view id : {"#a", "#hidden", "#b"}) {
+    std::optional<SVGElement> element = document.querySelector(id);
+    ASSERT_THAT(element, testing::Ne(std::nullopt)) << id;
+    elements.push_back(*element);
+  }
+
+  Renderer renderer;
+  EXPECT_THAT(renderer.renderElements({}, Vector2i(16, 16)), testing::IsEmpty());
+  EXPECT_THAT(
+      renderer.renderElements(elements, Vector2i(0, 16)),
+      AllOf(testing::SizeIs(3), testing::Each(testing::Property(&RendererImage::empty, true))));
+  const std::vector<RendererImage> images = renderer.renderElements(elements, Vector2i(16, 16));
+  ASSERT_THAT(images, testing::SizeIs(3));
+  EXPECT_TRUE(images[1].empty()) << "An element in <defs> is not rendered";
+  for (const std::size_t i : {0u, 2u}) {
+    const RendererBitmap expected =
+        NormalizeSnapshot(renderer.renderElement(elements[i], Vector2i(16, 16)).bitmap());
+    const RendererBitmap actual = NormalizeSnapshot(images[i].bitmap());
+    ASSERT_FALSE(actual.empty());
+    editor::tests::CompareBitmapToBitmap(actual, expected, "render-elements-" + std::to_string(i),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  // The next draw is the same as without the batch.
+  Renderer fresh;
+  SVGDocument other = ParseDocument(kSource);
+  fresh.draw(other);
+  renderer.draw(document);
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(renderer.takeSnapshot()), NormalizeSnapshot(fresh.takeSnapshot()),
+      "render-elements-next-draw", editor::tests::PixelmatchIdentityParams());
+
+  // A pending edit stays pending.
+  elements[0].setAttribute("fill", "yellow");
+  ASSERT_TRUE(document.hasPendingRenderInvalidation());
+  EXPECT_THAT(renderer.renderElements(elements, Vector2i(16, 16)), testing::SizeIs(3));
+  EXPECT_TRUE(document.hasPendingRenderInvalidation());
+}
+
 TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFrames) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
