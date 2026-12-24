@@ -24,6 +24,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/BoundsGeometry.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -32,6 +33,68 @@ using testing::Lt;
 using testing::NotNull;
 
 namespace donner::svg::components {
+
+TEST(PathPartNearPointTest, KeepsConnectedSegmentsAndClosedSubpaths) {
+  // A square with its corners at (0, 0) and (100, 100), and one that ends with a line to its start.
+  const Path square = PathBuilder()
+                          .moveTo({0, 0})
+                          .lineTo({100, 0})
+                          .lineTo({100, 100})
+                          .lineTo({0, 100})
+                          .closePath()
+                          .build();
+  const Path joinedSquare = PathBuilder()
+                                .moveTo({0, 0})
+                                .lineTo({100, 0})
+                                .lineTo({100, 100})
+                                .lineTo({0, 100})
+                                .lineTo({0, 0})
+                                .closePath()
+                                .build();
+  const Path openSquare = PathBuilder()
+                              .moveTo({0, 0})
+                              .lineTo({100, 0})
+                              .lineTo({100, 100})
+                              .lineTo({0, 100})
+                              .lineTo({0, 0})
+                              .build();
+  const Path twoSquares = PathBuilder().addPath(square).addPath(square).build();
+  const auto partNear = [](const Path& path, const Vector2d& point, double distance) {
+    return std::string(PathPartNearPoint(path, point, distance).toSVGPathData());
+  };
+  const auto dataOf = [](const Path& path) { return std::string(path.toSVGPathData()); };
+
+  // Everything is near.
+  for (const Path& path : {square, joinedSquare, openSquare, twoSquares}) {
+    EXPECT_THAT(partNear(path, {50, 50}, 60), testing::Eq(dataOf(path)));
+    EXPECT_THAT(partNear(path, {50, 50}, 40), testing::IsEmpty());
+  }
+
+  // The corner at the start stays joined only if the subpath is closed.
+  const Path startCorner = PathBuilder().moveTo({0, 100}).lineTo({0, 0}).lineTo({100, 0}).build();
+  EXPECT_THAT(partNear(square, {0, 0}, 10), testing::Eq(dataOf(startCorner)));
+  EXPECT_THAT(partNear(joinedSquare, {0, 0}, 10), testing::Eq(dataOf(startCorner)));
+  EXPECT_THAT(
+      partNear(openSquare, {0, 0}, 10),
+      testing::Eq(dataOf(
+          PathBuilder().moveTo({0, 0}).lineTo({100, 0}).moveTo({0, 100}).lineTo({0, 0}).build())));
+
+  // Another corner, and two opposite sides with nothing between them.
+  EXPECT_THAT(partNear(square, {100, 100}, 10),
+              testing::Eq(dataOf(
+                  PathBuilder().moveTo({100, 0}).lineTo({100, 100}).lineTo({0, 100}).build())));
+  const Path thin = PathBuilder()
+                        .moveTo({0, 0})
+                        .lineTo({100, 0})
+                        .lineTo({100, 4})
+                        .lineTo({0, 4})
+                        .closePath()
+                        .build();
+  EXPECT_THAT(
+      partNear(thin, {50, 2}, 10),
+      testing::Eq(dataOf(
+          PathBuilder().moveTo({100, 4}).lineTo({0, 4}).moveTo({0, 0}).lineTo({100, 0}).build())));
+}
 
 class ShapeSystemTest : public ::testing::Test {
 protected:

@@ -97,8 +97,15 @@ public:
   /// Whether no more outlines may be built.
   [[nodiscard]] bool spent() const { return remaining_ == 0; }
 
+  /// Counts the path commands that a stroke test looks at. They are not charged to the budget.
+  void countVisitedCommands(std::size_t commands) { visitedCommands_ += commands; }
+
+  /// Path commands that the stroke tests looked at so far.
+  [[nodiscard]] std::size_t visitedCommands() const { return visitedCommands_; }
+
 private:
   std::size_t remaining_;
+  std::size_t visitedCommands_ = 0;
 };
 
 /**
@@ -112,6 +119,8 @@ public:
   struct HitGeometry {
     Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
     std::optional<Box2d> textBounds;  ///< Entity-space hit box for text roots and image instances.
+    std::optional<Box2d> pathBounds;  ///< Entity-space bounds of the path without its stroke. If
+                                      ///< not set, every stroke test looks at the whole path.
     Transform2d entityFromDocumentTransform;  ///< Maps document-space points to entity space.
     FillRule fillRule = FillRule::NonZero;    ///< Computed fill rule for the fill test.
     StrokeStyle stroke{.width = 0.0};  ///< Entity-space stroke without its dash pattern. The width

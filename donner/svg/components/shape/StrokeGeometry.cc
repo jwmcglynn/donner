@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <span>
 
 #include "donner/base/MathUtils.h"
@@ -100,7 +101,8 @@ double Extent(const Box2d& box) {
   return std::isfinite(extent) ? extent : 0.0;
 }
 
-/// Collects one subpath at a time and appends its segments near a point to a path.
+/// Collects the segments near a point of one subpath at a time and appends them to a path. Segments
+/// that are not near are only counted, so they need no memory.
 class NearSegmentCollector {
 public:
   NearSegmentCollector(const Vector2d& point, double distance)
@@ -138,21 +140,23 @@ public:
 
 private:
   struct Segment {
+    std::size_t index;  ///< Position in the subpath, also counting the segments that are not near.
     Path::Verb verb;
     Vector2d start;
     std::array<Vector2d, 3> points;
-    bool near;
   };
 
   void addSegment(Path::Verb verb, std::span<const Vector2d> points) {
-    Segment segment{.verb = verb, .start = current_, .points = {}, .near = false};
     Box2d hull = Box2d::CreateEmpty(current_);
-    for (std::size_t i = 0; i < points.size(); ++i) {
-      segment.points[i] = points[i];
-      hull.addPoint(points[i]);
+    for (const Vector2d& point : points) {
+      hull.addPoint(point);
     }
-    segment.near = hull.inflatedBy(distance_).contains(point_);
-    segments_.push_back(segment);
+    if (hull.inflatedBy(distance_).contains(point_)) {
+      Segment& segment = nearSegments_.emplace_back(
+          Segment{.index = segmentCount_, .verb = verb, .start = current_, .points = {}});
+      std::ranges::copy(points, segment.points.begin());
+    }
+    ++segmentCount_;
     current_ = points.back();
   }
 
@@ -167,26 +171,27 @@ private:
   }
 
   void finishSubpath(bool closed) {
-    if (closed && segments_.empty() && hasMoveTo_) {
+    if (closed && segmentCount_ == 0 && hasMoveTo_) {
       addLineToStart();
       closed = false;
     }
-    if (std::ranges::all_of(segments_, &Segment::near)) {
+    if (nearSegments_.size() == segmentCount_) {
       appendSubpath(closed);
     } else {
       appendNearRuns(closed);
     }
-    segments_.clear();
+    nearSegments_.clear();
+    segmentCount_ = 0;
   }
 
   void addLineToStart() { addSegment(Path::Verb::LineTo, std::span(&start_, 1)); }
 
   void appendSubpath(bool closed) {
-    if (segments_.empty()) {
+    if (nearSegments_.empty()) {
       return;
     }
-    builder_.moveTo(segments_.front().start);
-    for (const Segment& segment : segments_) {
+    builder_.moveTo(nearSegments_.front().start);
+    for (const Segment& segment : nearSegments_) {
       append(segment);
     }
     if (closed) {
@@ -201,19 +206,18 @@ private:
         addLineToStart();
       }
       // Begin after a segment that is left out, so that the join at the subpath's start is kept.
-      first = static_cast<std::size_t>(std::ranges::find(segments_, false, &Segment::near) -
-                                       segments_.begin());
-    }
-    bool connected = false;
-    for (std::size_t i = 0; i < segments_.size(); ++i) {
-      const Segment& segment = segments_[(first + i) % segments_.size()];
-      if (segment.near) {
-        if (!connected) {
-          builder_.moveTo(segment.start);
-        }
-        append(segment);
+      while (first < nearSegments_.size() && nearSegments_[first].index == first) {
+        ++first;
       }
-      connected = segment.near;
+    }
+    std::optional<std::size_t> connectedIndex;
+    for (std::size_t i = 0; i < nearSegments_.size(); ++i) {
+      const Segment& segment = nearSegments_[(first + i) % nearSegments_.size()];
+      if (segment.index != connectedIndex) {
+        builder_.moveTo(segment.start);
+      }
+      append(segment);
+      connectedIndex = (segment.index + 1) % segmentCount_;
     }
   }
 
@@ -222,7 +226,8 @@ private:
   Vector2d start_;
   Vector2d current_;
   bool hasMoveTo_ = false;
-  std::vector<Segment> segments_;
+  std::vector<Segment> nearSegments_;
+  std::size_t segmentCount_ = 0;
   PathBuilder builder_;
 };
 

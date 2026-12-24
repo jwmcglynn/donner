@@ -2841,13 +2841,31 @@ struct StrokePart {
   std::optional<Path> outline;  ///< Outline of the stroke, or none to go by the distance instead.
 };
 
+/// The path of a stroke hit test, with its prepared bounds if there are any.
+struct StrokeHitPath {
+  const Path& path;
+  const std::optional<Box2d>& bounds;
+};
+
+/// Whether \p point is further than \p distance from \p box along an axis. Returns false if a value
+/// is NaN.
+bool IsFurtherFromBox(const Box2d& box, const Vector2d& point, double distance) {
+  return point.x < box.topLeft.x - distance || point.x > box.bottomRight.x + distance ||
+         point.y < box.topLeft.y - distance || point.y > box.bottomRight.y + distance;
+}
+
 /// Returns the part of a stroke that is at most \p margin away from \p point. Its outline is
 /// charged to \p budget, and is only built if \p buildOutline is set.
-StrokePart StrokePartNearPoint(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
-                               double margin, bool buildOutline, StrokeHitBudget& budget) {
+StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& stroke,
+                               const Vector2d& point, double margin, bool buildOutline,
+                               StrokeHitBudget& budget) {
   // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
   const double reach = stroke.width * 0.5 * (1.0 + std::max(1.0, stroke.miterLimit)) + margin;
-  StrokePart part{.centerline = PathPartNearPoint(path, point, reach)};
+  if (hitPath.bounds && IsFurtherFromBox(*hitPath.bounds, point, reach)) {
+    return StrokePart{};
+  }
+  budget.countVisitedCommands(hitPath.path.commands().size());
+  StrokePart part{.centerline = PathPartNearPoint(hitPath.path, point, reach)};
   if (part.centerline.empty() || !buildOutline) {
     return part;
   }
@@ -2865,7 +2883,7 @@ StrokePart StrokePartNearPoint(const Path& path, const StrokeStyle& stroke, cons
 }
 
 /// Whether \p point, in the space of \p path, is in the area of a stroke.
-bool StrokeContains(const Path& path, const StrokeStyle& stroke, const Vector2d& point,
+bool StrokeContains(const StrokeHitPath& path, const StrokeStyle& stroke, const Vector2d& point,
                     bool buildOutline, StrokeHitBudget& budget) {
   const StrokePart part = StrokePartNearPoint(path, stroke, point, 0.0, buildOutline, budget);
   if (part.centerline.empty()) {
@@ -2884,7 +2902,7 @@ double LargestScale(const Transform2d& transform) {
 /// Whether \p documentPoint is at most \p tolerance outside the area of a stroke, as a distance in
 /// the document. A tolerance that is not positive and finite has no such points, and neither has a
 /// transform without a usable inverse.
-bool StrokeIsWithinDocumentDistance(const Path& path, const StrokeStyle& stroke,
+bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle& stroke,
                                     const Vector2d& documentPoint,
                                     const Transform2d& entityFromDocument, double tolerance,
                                     bool buildOutline, StrokeHitBudget& budget) {
@@ -2940,10 +2958,11 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   }
   // Both tests below use the same method, also if the first one spends the budget.
   const bool buildOutline = !budget.spent();
-  if (StrokeContains(*path, stroke, localPoint, buildOutline, budget)) {
+  const StrokeHitPath hitPath{.path = *path, .bounds = pathBounds};
+  if (StrokeContains(hitPath, stroke, localPoint, buildOutline, budget)) {
     return true;
   }
-  return StrokeIsWithinDocumentDistance(*path, stroke, point, entityFromDocumentTransform,
+  return StrokeIsWithinDocumentDistance(hitPath, stroke, point, entityFromDocumentTransform,
                                         strokeTolerance, buildOutline, budget);
 }
 
@@ -3528,6 +3547,7 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(
           EntityHandle(registry_, entity), FontMetrics(), sink)) {
     path = &computed->spline;
+    geometry.pathBounds = computed->localBounds();
   }
   return true;
 }

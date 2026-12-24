@@ -8,12 +8,14 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -1825,6 +1827,128 @@ TEST_F(RenderingContextTest, StrokeToleranceIsADistanceInTheDocument) {
                   Eq(Entity(entt::null)));
     }
   }
+}
+
+/// Returns the record of \p entity, or null.
+const RenderingContext::HitRecord* FindRecord(
+    const std::optional<std::vector<RenderingContext::HitRecord>>& records, Entity entity) {
+  if (!records) {
+    return nullptr;
+  }
+  const auto it = std::ranges::find(*records, entity, &RenderingContext::HitRecord::entity);
+  return it != records->end() ? &*it : nullptr;
+}
+
+TEST_F(RenderingContextTest, StrokeHitOfFarPointDoesNotLookAtThePath) {
+  std::string zigzag = "M 100 100";
+  for (int i = 1; i <= 5000; ++i) {
+    zigzag += " L " + std::to_string(100 + i * 0.02) + (i % 2 == 1 ? " 200" : " 100");
+  }
+  for (const std::string_view transform : {"scale(1)", "scale(3)", "scale(0.01 2)", "skewX(45)",
+                                           "matrix(-2 0 0 2 0 0)", "rotate(30) scale(1 -4)"}) {
+    SCOPED_TRACE(transform);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <path id="p" fill="none" stroke="black" stroke-width="4" d=")svg" +
+                             zigzag + R"svg(" transform=")svg" + std::string(transform) +
+                             R"svg("/>
+      </svg>
+    )svg");
+    RenderingContext ctx(document.registry());
+    const auto records = ctx.captureHitGeometry();
+    const RenderingContext::HitRecord* found =
+        FindRecord(records, document.querySelector("#p")->unsafeEntityHandle().entity());
+    ASSERT_THAT(found, NotNull());
+    const RenderingContext::HitRecord& record = *found;
+    const Transform2d documentFromEntity = record.geometry.entityFromDocumentTransform.inverse();
+
+    // The path is 100 units wide and high. The miter limit of 4 lets the stroke reach 10 units.
+    for (const Vector2d& farPoint : {Vector2d(150, 0), Vector2d(150, 300), Vector2d(0, 150),
+                                     Vector2d(500, 150), Vector2d(0, 0), Vector2d(500, 300)}) {
+      SCOPED_TRACE(farPoint);
+      const Vector2d point = documentFromEntity.transformPosition(farPoint);
+      for (const double tolerance : {0.0, 0.5}) {
+        SCOPED_TRACE(tolerance);
+        StrokeHitBudget budget;
+        EXPECT_THAT(record.geometry.contains(point, &record.path, tolerance, budget),
+                    testing::IsFalse());
+        EXPECT_THAT(budget.visitedCommands(), Eq(0u));
+      }
+    }
+
+    StrokeHitBudget budget;
+    EXPECT_THAT(record.geometry.contains(documentFromEntity.transformPosition({150, 150}),
+                                         &record.path, 0.0, budget),
+                testing::IsTrue());
+    EXPECT_THAT(budget.visitedCommands(), Eq(record.path.commands().size()));
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitReachesPastThePathBounds) {
+  struct TestCase {
+    std::string shape;
+    Vector2d hit;   // In the space of the shape, outside the bounds of its path.
+    Vector2d miss;  // The same.
+    double tolerance;
+  };
+  const TestCase kCases[] = {
+      // The path ends at y = 90, and its miter tip is at y = 39.75.
+      {R"svg(d="M 90 190 L 100 90 L 110 190" stroke-miterlimit="20")svg", {100, 42}, {100, 39}, 0},
+      // The stroke ends at y = 55, and the tolerance of 2 units at y = 57.
+      {R"svg(d="M 10 50 H 90")svg", {50, 56.9}, {50, 57.1}, 2},
+      // The end of a butt cap.
+      {R"svg(d="M 50 10 V 90")svg", {50, 91.9}, {50, 92.1}, 2},
+  };
+  // None of these changes a distance along y, or the distance from a horizontal edge.
+  for (const std::string_view transform :
+       {"scale(1)", "scale(-1 1)", "scale(20 1)", "skewX(45)", "matrix(-1 0 1 1 0 0)"}) {
+    SCOPED_TRACE(transform);
+    for (const TestCase& testCase : kCases) {
+      SCOPED_TRACE(testCase.shape);
+      auto document = ParseSVG(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><path id="p" fill="none" stroke="black" stroke-width="10" )svg" +
+          testCase.shape + " transform=\"" + std::string(transform) + "\"/></svg>");
+      RenderingContext ctx(document.registry());
+      const auto records = ctx.captureHitGeometry();
+      const RenderingContext::HitRecord* found =
+          FindRecord(records, document.querySelector("#p")->unsafeEntityHandle().entity());
+      ASSERT_THAT(found, NotNull());
+      const RenderingContext::HitRecord& record = *found;
+      const auto hits = [&](const Vector2d& point) {
+        StrokeHitBudget budget;
+        return record.geometry.contains(
+            record.geometry.entityFromDocumentTransform.inverse().transformPosition(point),
+            &record.path, testCase.tolerance, budget);
+      };
+      EXPECT_THAT(hits(testCase.hit), testing::IsTrue());
+      EXPECT_THAT(hits(testCase.miss), testing::IsFalse());
+    }
+  }
+}
+
+TEST_F(RenderingContextTest, StrokeHitWithoutFiniteReachLooksAtThePath) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
+  const Path path = PathBuilder().moveTo({20, 20}).lineTo({80, 20}).build();
+  RenderingContext::HitGeometry geometry;
+  geometry.testStroke = true;
+  geometry.stroke.width = 10.0;
+  geometry.pathBounds = path.bounds();
+  const Vector2d farPoint(500, 500);
+  const auto visitedCommands = [&](const RenderingContext::HitGeometry& testGeometry) {
+    StrokeHitBudget budget;
+    EXPECT_THAT(testGeometry.contains(farPoint, &path, 0.0, budget), testing::IsFalse());
+    return budget.visitedCommands();
+  };
+  EXPECT_THAT(visitedCommands(geometry), Eq(0u));
+
+  RenderingContext::HitGeometry infiniteMiter = geometry;
+  infiniteMiter.stroke.miterLimit = kInfinity;
+  EXPECT_THAT(visitedCommands(infiniteMiter), Eq(path.commands().size()));
+
+  RenderingContext::HitGeometry unknownBounds = geometry;
+  unknownBounds.pathBounds = Box2d({kNaN, kNaN}, {kNaN, kNaN});
+  EXPECT_THAT(visitedCommands(unknownBounds), Eq(path.commands().size()));
 }
 
 TEST_F(RenderingContextTest, StrokeToleranceNeedsAnInvertibleTransform) {
