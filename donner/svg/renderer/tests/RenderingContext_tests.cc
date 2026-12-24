@@ -1715,6 +1715,12 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
       {R"svg(<path d="M 100 100 L 100 100" stroke-width="60" stroke-linecap="round"/>)svg",
        {129, 100},
        {129, 129}},
+      {R"svg(<path d="M 100 100 Z" stroke-width="60" stroke-linecap="square"/>)svg",
+       {129.5, 129.5},
+       {130.5, 100}},
+      {R"svg(<path d="M 100 100 Z" stroke-width="60" stroke-linecap="round"/>)svg",
+       {129, 100},
+       {129, 129}},
       // Strokes that a transform scales.
       {R"svg(<path d="M 6 10 H 14" stroke-width="4" transform="scale(10)"/>)svg",
        {100, 119.5},
@@ -1738,6 +1744,23 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
     EXPECT_THAT(rectangleHits(testCase.inside), testing::IsTrue());
     EXPECT_THAT(ctx.findIntersecting(testCase.outside), Eq(Entity(entt::null)));
     EXPECT_THAT(rectangleHits(testCase.outside), testing::IsFalse());
+  }
+}
+
+/// The stroke is hit in the gaps of a dash pattern too, on a line and on a subpath of one point.
+TEST_F(RenderingContextTest, StrokeHitIgnoresDashes) {
+  for (const std::string_view shape :
+       {R"(<path d="M 50 50 Z" stroke-dasharray="1 1" stroke-dashoffset="1.5"/>)",
+        R"(<path d="M 50 50 H 80" stroke-dasharray="1 50" stroke-dashoffset="2"/>)"}) {
+    SCOPED_TRACE(shape);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="none" stroke="black"
+           stroke-width="20" stroke-linecap="square">)svg" +
+                             std::string(shape) + "</svg>");
+    RenderingContext ctx(document.registry());
+    const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(41, 41)), Eq(path));
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(39, 50)), Eq(Entity(entt::null)));
   }
 }
 
@@ -2023,6 +2046,11 @@ TEST_F(RenderingContextTest, StrokeHitUsesDistanceOnceItsBudgetIsSpent) {
   EXPECT_THAT(geometry.contains(miterCorner, &path, 0.0, budget), testing::IsFalse());
   EXPECT_THAT(geometry.contains(edge, &path, 0.0, budget), testing::IsTrue());
   EXPECT_THAT(geometry.contains(outside, &path, 0.0, budget), testing::IsFalse());
+
+  // The middle of this curve is at (50, 50).
+  const Path curve = PathBuilder().moveTo({20, 80}).quadTo({50, 20}, {80, 80}).build();
+  EXPECT_THAT(geometry.contains(Vector2d(50, 45.5), &curve, 0.0, budget), testing::IsTrue());
+  EXPECT_THAT(geometry.contains(Vector2d(50, 44.5), &curve, 0.0, budget), testing::IsFalse());
 }
 
 /// A path that turns at every one of its \p segments lines, between y = 100 and y = 200.
