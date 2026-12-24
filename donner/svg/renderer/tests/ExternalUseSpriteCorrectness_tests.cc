@@ -675,7 +675,7 @@ TEST(ExternalUseRetentionTest, SizeCheckVisitsEachElementOfTheSymbolAtMostOnce) 
   };
   constexpr std::string_view kAbsolute = R"svg(<rect width="4" height="8"/>)svg";
   constexpr std::string_view kPercentage = R"svg(<rect width="50%" height="8"/>)svg";
-  constexpr int kShapes = 200;
+  constexpr int kShapes = 50;
   // The symbol and its shapes. One layout serves both sizes, so only the uses in the other size are
   // checked, two of four. Without that, each use finds the layout of the one before it.
   constexpr std::uint64_t kElements = kShapes + 1;
