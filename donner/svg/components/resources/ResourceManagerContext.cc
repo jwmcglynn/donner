@@ -116,25 +116,6 @@ private:
   size_t& remainingResourceBytes_;
 };
 
-/// Parse \p svgContent. A document from the library's own parser takes this document's threading
-/// mode; an application's callback chooses the mode itself.
-std::optional<SVGDocumentHandle> RunSvgParseCallback(
-    Registry& registry, const SubDocumentCache::ParseCallback& callback,
-    const std::vector<uint8_t>& svgContent, ParseWarningSink& warningSink) {
-  const auto* resources = registry.ctx().find<ResourceManagerContext>();
-  if (resources == nullptr || !resources->svgParseCallbackIsBuiltIn()) {
-    return callback(svgContent, warningSink);
-  }
-
-  std::optional<SVGDocumentHandle> document = callback(svgContent, warningSink);
-  const auto* context = registry.ctx().find<SVGDocumentContext>();
-  if (document && *document && context != nullptr) {
-    // Any thread that holds this document's access can use the image's document.
-    (*document)->setThreadingMode(context->threadingMode());
-  }
-  return document;
-}
-
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
     Registry& registry, const SubDocumentCache::ParseCallback& callback,
     size_t& remainingResourceBytes) {
@@ -172,10 +153,10 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
         return std::nullopt;
       }
 
-      return RunSvgParseCallback(registry, callback, expandedSvg, warningSink);
+      return callback(expandedSvg, warningSink);
     }
 
-    return RunSvgParseCallback(registry, callback, svgContent, warningSink);
+    return callback(svgContent, warningSink);
   };
 }
 

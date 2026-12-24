@@ -106,8 +106,7 @@ public:
   /**
    * Mark the current SVG parse callback as the library's own parser, which runs no application code
    * apart from the consumer of a streaming warning sink. It may then run while this thread holds
-   * the document's write access, and the documents it parses take this document's threading mode.
-   * Replacing the callback clears the mark.
+   * the document's write access. Replacing the callback clears the mark.
    */
   void markSvgParseCallbackBuiltIn() { svgParseCallbackIsBuiltIn_ = true; }
 

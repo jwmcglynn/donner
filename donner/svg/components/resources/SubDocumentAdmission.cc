@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -110,6 +111,8 @@ struct SubDocumentAdmission::Snapshot {
   struct Node {
     Registry* registry;
     std::shared_ptr<Registry> retained;
+    /// Created under the document's own access, then used only under \ref AdmissionMutex.
+    SubDocumentAdmissionMemberships* memberships;
     std::vector<size_t> children;
     size_t entities;
     size_t payloadBytes;
@@ -209,6 +212,7 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
   const auto* payload = registry.ctx().find<ParsedPayloadResourceBudget>();
   snapshot.nodes.push_back({&registry,
                             std::move(retained),
+                            &registry.ctx().emplace<SubDocumentAdmissionMemberships>(),
                             {},
                             registry.storage<Entity>().size(),
                             payload ? payload->securityStats().retainedBytes : 0});
@@ -219,6 +223,13 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
   }
   for (const auto& child : children) {
     auto childRegistry = child->sharedRegistry();
+    std::optional<DocumentWriteAccess> access;
+    // Visit does not read the owner, or a document that this walk already entered. In a cycle, this
+    // thread holds the access of a descendant of that document, so waiting for it could deadlock.
+    if (childRegistry.get() != snapshot.forbidden &&
+        !snapshot.indices.contains(childRegistry.get())) {
+      access.emplace(*child);
+    }
     if (!Visit(snapshot, *childRegistry, childRegistry)) {
       return false;
     }
@@ -289,11 +300,9 @@ struct SubDocumentAdmission::Transaction {
 
   bool addExistingStates(Snapshot::Node& node,
                          std::vector<std::shared_ptr<SubDocumentAdmissionState>>& states) {
-    if (const auto* memberships = node.registry->ctx().find<SubDocumentAdmissionMemberships>()) {
-      for (const auto& lease : memberships->leases) {
-        if (!AddState(states, lease->state.lock())) {
-          return false;
-        }
+    for (const auto& lease : node.memberships->leases) {
+      if (!AddState(states, lease->state.lock())) {
+        return false;
       }
     }
     return true;
@@ -339,11 +348,7 @@ struct SubDocumentAdmission::Transaction {
     for (auto& plan : ledgers) {
       auto& state = *plan.state;
       for (auto& update : plan.updates) {
-        auto& context = update.node->registry->ctx();
-        if (!context.contains<SubDocumentAdmissionMemberships>()) {
-          context.emplace<SubDocumentAdmissionMemberships>();
-        }
-        auto& memberships = context.get<SubDocumentAdmissionMemberships>().leases;
+        auto& memberships = update.node->memberships->leases;
         for (auto it = memberships.begin(); it != memberships.end();) {
           if ((*it)->state.expired()) {
             retired.push_back(std::move(*it));
@@ -522,10 +527,13 @@ bool SubDocumentAdmission::admit(const SVGDocumentHandle& document,
   auto owner = owner_.lock();
   Snapshot snapshot(states);
   snapshot.forbidden = owner ? owner->registry : nullptr;
-  auto registry = document->sharedRegistry();
-  if (!Visit(snapshot, *registry, registry)) {
-    Reject(states);
-    return false;
+  {
+    const DocumentWriteAccess access(*document);
+    auto registry = document->sharedRegistry();
+    if (!Visit(snapshot, *registry, registry)) {
+      Reject(states);
+      return false;
+    }
   }
   return Apply(snapshot, states, reservation);
 }

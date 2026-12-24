@@ -981,7 +981,11 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
       warnings.add(ParseDiagnostic(result.error()));
       return std::nullopt;
     }
-    return result.result().handle();
+    SVGDocumentHandle document = result.result().handle();
+    // The parent can change its mode after its images load, and then any thread that has access to
+    // the parent uses them.
+    document->setThreadingMode(ThreadingMode::ConcurrentDom);
+    return document;
   };
   return settings;
 }
