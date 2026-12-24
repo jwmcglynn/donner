@@ -4,6 +4,7 @@
 #include <atomic>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -14,6 +15,7 @@
 #include "donner/base/encoding/Decompress.h"
 #include "donner/base/encoding/UrlDecode.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -242,19 +244,27 @@ SubDocumentCache& PrepareSubDocumentCache(Registry& registry) {
 struct ImageTarget {
   RcString url;     //!< URL to fetch, without a fragment. Also the cache key of the plain document.
   RcString viewId;  //!< ID in the fragment, percent-decoded, or empty.
+  bool mayHaveUnescapedHash;  //!< See \ref Reference::mayHaveUnescapedHash.
 
   /// Split \p reference into the URL to fetch and the view to display.
   explicit ImageTarget(const Reference& reference)
-      : url(reference.documentUrl()), viewId(reference.decodedFragment()) {
+      : url(reference.documentUrl()),
+        viewId(reference.decodedFragment()),
+        mayHaveUnescapedHash(reference.mayHaveUnescapedHash()) {
     if (url.empty()) {
-      // A data URL, which keeps any '#' as part of its data.
       url = reference.href;
-      viewId = RcString();
+      // A long data URL is accepted, so only its fragment is limited to the length of an href.
+      if (const std::optional<RcString> fragment = reference.dataUrlFragment()) {
+        url = reference.dataUrl();
+        if (fragment->size() <= Reference::kMaximumHrefBytes) {
+          viewId = DecodeFragmentId(*fragment);
+        }
+      }
     }
   }
 
-  /// Cache key of the document that displays the view, or \ref url without one. An external URL
-  /// here has no '#', so the key of a view differs from that of every plain document.
+  /// Cache key of the document that displays the view, or \ref url without one. The URL has
+  /// no '#', so the key of a view differs from that of every plain document.
   RcString viewKey() const { return viewId.empty() ? url : RcString(url + "#" + viewId); }
 };
 
@@ -323,6 +333,18 @@ RcString FailureKey(const Registry& registry, const ImageTarget& target) {
   return cache != nullptr && cache->get(target.url) ? target.viewKey() : target.url;
 }
 
+/// Explain a failure to read the data of \p target that an unescaped '#' in it may have caused.
+void WarnAboutUnescapedHash(const ImageTarget& target, ParseWarningSink& warningSink) {
+  if (target.mayHaveUnescapedHash) {
+    warningSink.add([] {
+      return ParseDiagnostic::Warning(
+          "The data of a data: URL ends at the first '#'. A '#' that is part of the data must be "
+          "written as '%23'",
+          FileOffset::Offset(0));
+    });
+  }
+}
+
 void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
@@ -344,6 +366,9 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
   if (subDocument) {
     registry.emplace<LoadedSVGImageComponent>(entity, std::move(*subDocument));
     return;
+  }
+  if (!cache.get(target.url)) {
+    WarnAboutUnescapedHash(target, warningSink);
   }
   RememberImageFailure(failedUrls, FailureKey(registry, target));
   registry.emplace<LoadedImageComponent>(entity);
@@ -466,7 +491,7 @@ bool PrepareDeferredImageRetry(Registry& registry, Entity entity, const RcString
 }
 
 void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponent& image,
-                          const RcString& failureKey, UrlLoaderError error,
+                          const ImageTarget& target, UrlLoaderError error,
                           const std::optional<size_t>& deferredBytes,
                           VectorSet<RcString>& failedUrls, ParseWarningSink& warningSink) {
   warningSink.add(
@@ -477,7 +502,10 @@ void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponen
     registry.emplace<LoadedImageComponent>(entity);
     return;
   }
-  RememberImageFailure(failedUrls, failureKey);
+  if (error != UrlLoaderError::ResourceTooLarge) {
+    WarnAboutUnescapedHash(target, warningSink);
+  }
+  RememberImageFailure(failedUrls, FailureKey(registry, target));
   registry.emplace<LoadedImageComponent>(entity);
 }
 
@@ -520,8 +548,8 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
   auto& imageResult = loadedResult.result;
   if (const auto* error = std::get_if<UrlLoaderError>(&imageResult)) {
     remainingResourceBytes = remainingBytesCandidate;
-    HandleImageLoadError(registry, entity, image, FailureKey(registry, target), *error,
-                         loadedResult.deferredBytes, failedUrls, warningSink);
+    HandleImageLoadError(registry, entity, image, target, *error, loadedResult.deferredBytes,
+                         failedUrls, warningSink);
     return;
   }
   if (auto* svgContent = std::get_if<SvgImageContent>(&imageResult)) {

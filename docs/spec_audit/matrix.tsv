@@ -191,7 +191,7 @@ structure	feat:svg2/a-renders-as-container	conformant	-	-	yes
 structure	feat:svg2/a-link-activation	not-applicable	-	-	no
 structure	feat:svg2/a-nested-links	conformant-untested	low	S	no
 structure	feat:svg2/link-pseudo-classes-and-ua-cursor	missing	low	S	no
-structure	feat:svg2/fragment-bare-name-view	partial	low	S	yes
+structure	feat:svg2/fragment-bare-name-view	conformant	-	-	yes
 structure	feat:svg2/fragment-svgview	missing	low	M	no
 structure	feat:svg2/fragment-media-spatial	missing	low	S	no
 structure	feat:svg2/fragment-media-temporal	missing	low	S	no
@@ -4131,7 +4131,7 @@ xml_data_formats	feat:data-url/media-type	partial	low	S	yes
 xml_data_formats	feat:data-url/charset-parameter	partial	low	S	yes
 xml_data_formats	feat:data-url/everywhere-a-document-url-is-allowed	partial	low	M	yes
 xml_data_formats	feat:data-url/svg-must-be-complete-document	conformant	-	-	yes
-xml_data_formats	feat:data-url/fragment-in-data-url	divergent	low	S	yes
+xml_data_formats	feat:data-url/fragment-in-data-url	conformant	-	-	yes
 xml_data_formats	feat:svgz/gzip-detection-and-decoding	conformant	-	-	yes
 xml_data_formats	feat:svgz/multi-member-gzip	divergent	low	S	no
 xml_data_formats	feat:svgz/deflate-streams	partial	low	S	yes

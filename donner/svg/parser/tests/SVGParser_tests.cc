@@ -1443,6 +1443,38 @@ protected:
   ParseWarningSink warnings_;
 };
 
+/// Matches warnings that include the one about an unescaped '#' in a `data:` URL.
+auto HasUnescapedHashWarning() {
+  return testing::Contains(testing::Field("reason", &ParseDiagnostic::reason,
+                                          testing::HasSubstr("must be written as '%23'")));
+}
+
+/// An unescaped '#' ends the data, which leaves a document that does not parse.
+TEST_P(NestedSvgOptionsTest, DataChildEndsAtTheFirstHash) {
+  const std::string start =
+      "data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22%3E%3Crect fill=%22";
+  const std::string end = "0f0%22/%3E%3C/svg%3E";
+
+  auto escaped = parseParent(start + "%23" + end + "#fragment");
+  ASSERT_THAT(escaped, NoParseError());
+  EXPECT_TRUE(loadChild(escaped.result()));
+  EXPECT_THAT(warnings_.warnings(), testing::Not(HasUnescapedHashWarning()));
+
+  auto unescaped = parseParent(start + "#" + end);
+  ASSERT_THAT(unescaped, NoParseError());
+  EXPECT_FALSE(loadChild(unescaped.result()));
+  EXPECT_THAT(warnings_.warnings(), HasUnescapedHashWarning());
+}
+
+/// Without a comma before the '#' there is no data at all.
+TEST_P(NestedSvgOptionsTest, DataChildWithHashBeforeTheComma) {
+  auto parent =
+      parseParent("data:image/svg+xml#,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E");
+  ASSERT_THAT(parent, NoParseError());
+  EXPECT_FALSE(loadChild(parent.result()));
+  EXPECT_THAT(warnings_.warnings(), HasUnescapedHashWarning());
+}
+
 TEST_P(NestedSvgOptionsTest, TreeNodeLimitAppliesToDataChild) {
   const std::string uri =
       SvgDataUrl("<svg xmlns='http://www.w3.org/2000/svg'><rect/><circle/></svg>");

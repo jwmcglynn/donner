@@ -455,6 +455,27 @@ TEST_F(CssImportTest, DataUrlImportsLoadWithoutTheLoader) {
   EXPECT_THAT(warnings_.warnings(), IsEmpty());
 }
 
+TEST_F(CssImportTest, DataUrlImportEndsAtTheFirstHash) {
+  SVGDocument document = parse(
+      "<style>@import url('data:text/css,rect%7Bfill:green%7D#r%7Bfill:red%7D');</style>"
+      "<rect id='r' width='10' height='10'/>",
+      false);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(warningReasons(), ElementsAre(HasSubstr("must be written as '%23'")));
+}
+
+/// Base64 data has no '#', so a fragment there is not a mistake.
+TEST_F(CssImportTest, Base64DataUrlImportWithFragment) {
+  SVGDocument document = parse(
+      "<style>@import url('data:text/css;base64,cmVjdHtmaWxsOmdyZWVufQ==#x');</style>"
+      "<rect id='r' width='10' height='10'/>",
+      false);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(warnings_.warnings(), IsEmpty());
+}
+
 TEST_F(CssImportTest, RelativeImportsInsideDataUrlsAreUnresolvable) {
   respond("theme.css", "rect { fill: red; }");
   SVGDocument document = parse(

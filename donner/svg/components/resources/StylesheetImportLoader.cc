@@ -10,6 +10,7 @@
 #include "donner/base/Utf8.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/resources/UrlReference.h"
 
@@ -72,6 +73,17 @@ public:
 private:
   void warn(const char* reason, FileOffset offset) {
     warnings_.add([&] { return ParseDiagnostic::Warning(reason, offset); });
+  }
+
+  /// Warn if a '#' may have cut off a `data:` stylesheet. CSS drops a rule that is cut off without
+  /// an error, so a missing "%23" is easy to overlook.
+  void warnAboutUnescapedHash(const std::string& resolvedUrl, FileOffset offset) {
+    if (Reference(RcString(resolvedUrl)).mayHaveUnescapedHash()) {
+      warn(
+          "CSS @import of a data: URL ends at the first '#'. A '#' that is part of the stylesheet "
+          "must be written as '%23'",
+          offset);
+    }
   }
 
   /// Check every limit that applies before a fetch; return the refusal reason, if any.
@@ -149,6 +161,7 @@ private:
       return;
     }
     --budget_.remainingImports;
+    warnAboutUnescapedHash(*resolved, offset);
 
     auto fetched = fetch_(*resolved, budget_.remainingBytes);
     if (const auto* reason = std::get_if<RcString>(&fetched)) {

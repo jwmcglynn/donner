@@ -1,9 +1,14 @@
 #include "donner/svg/graph/Reference.h"
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
 #include <string_view>
+
+using testing::Eq;
+using testing::Optional;
 
 namespace donner::svg {
 namespace {
@@ -81,9 +86,45 @@ TEST(ReferenceTest, AccessorsIgnoreSurroundingWhiteSpace) {
   EXPECT_FALSE(data.isExternal());
   EXPECT_EQ(data.documentUrl(), "");
   EXPECT_EQ(data.fragment(), "");
+  EXPECT_EQ(data.dataUrl(), "data:image/svg+xml,");
+  EXPECT_THAT(data.dataUrlFragment(), Optional(RcString("a")));
 
   EXPECT_FALSE(Reference(" \t ").isExternal());
   EXPECT_EQ(Reference("# red").fragment(), " red");
+}
+
+/// The fragment of a `data:` URL names a view in its data, never an element of this document.
+TEST(ReferenceTest, DataUrlFragment) {
+  const Reference data("data:image/svg+xml,%23a#b%20c#d");
+  EXPECT_FALSE(data.isExternal());
+  EXPECT_EQ(data.dataUrl(), "data:image/svg+xml,%23a");
+  EXPECT_THAT(data.dataUrlFragment(), Optional(RcString("b%20c#d")));
+  EXPECT_EQ(data.documentUrl(), "");
+  EXPECT_EQ(data.fragment(), "");
+  EXPECT_EQ(data.decodedFragment(), "");
+
+  EXPECT_THAT(Reference("data:,a\n#b\nc").dataUrlFragment(), Optional(RcString("bc")));
+  EXPECT_THAT(Reference("data:,a# b").dataUrlFragment(), Optional(RcString(" b")));
+
+  EXPECT_EQ(Reference("data:,a").dataUrl(), "data:,a");
+  EXPECT_THAT(Reference("data:,a").dataUrlFragment(), Eq(std::nullopt));
+  EXPECT_THAT(Reference("data:,a#").dataUrlFragment(), Optional(RcString("")));
+  for (const char* other : {"#a", "file.svg#a", ""}) {
+    SCOPED_TRACE(other);
+    EXPECT_EQ(Reference(other).dataUrl(), "");
+    EXPECT_THAT(Reference(other).dataUrlFragment(), Eq(std::nullopt));
+  }
+}
+
+/// Only percent-encoded data can have a '#' that was meant as data.
+TEST(ReferenceTest, MayHaveUnescapedHash) {
+  EXPECT_TRUE(Reference("data:,a#b").mayHaveUnescapedHash());
+  EXPECT_TRUE(Reference("data:text/css#,a").mayHaveUnescapedHash());
+  for (const char* href :
+       {"data:,a", "data:,a%23b", "data:text/css;base64,YQ==#b", "file.svg#a", "#a", ""}) {
+    SCOPED_TRACE(href);
+    EXPECT_FALSE(Reference(href).mayHaveUnescapedHash());
+  }
 }
 
 TEST(ReferenceTest, FragmentIsDecodedOnce) {
@@ -100,6 +141,7 @@ TEST(ReferenceTest, SameDocumentId) {
   EXPECT_EQ(Reference("#%41").sameDocumentId(), "A");
   EXPECT_EQ(Reference("#%2541").sameDocumentId(), "%41");
   EXPECT_EQ(Reference("file.svg#a").sameDocumentId(), "");
+  EXPECT_EQ(Reference("data:image/svg+xml,x#a").sameDocumentId(), "");
   EXPECT_EQ(Reference("#%00").sameDocumentId(), "");
   EXPECT_EQ(Reference("").sameDocumentId(), "");
 }

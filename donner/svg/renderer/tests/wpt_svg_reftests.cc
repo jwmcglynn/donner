@@ -139,8 +139,6 @@ const std::map<std::string_view, std::string_view>& KnownFailures() {
        "Not impl: paint servers and markers in other documents (#3374)"},
       {"painting/reftests/pattern-external-reference",
        "Not impl: paint servers and markers in other documents (#3374)"},
-      {"embedded/image-embedding-svg-viewref-with-viewbox",
-       "Bug: fragments on data: URLs are treated as data (#3421)"},
       {"painting/reftests/marker-path-022", "Bug: missing marker-mid on closed curves (#3381)"},
       {"painting/reftests/marker-path-023", "Bug: missing marker-mid on closed curves (#3381)"},
       {"painting/marker-007", "Bug: display=none on a referenced marker (#3378)"},

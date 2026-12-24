@@ -106,7 +106,8 @@ struct Reference {
 
   /**
    * Returns the fragment component of the reference (without the `#` prefix), or an empty
-   * string if there is no fragment. Percent-encoded bytes are not decoded.
+   * string if there is no fragment. Percent-encoded bytes are not decoded. Also empty for a `data:`
+   * URL, whose fragment does not name an element, see \ref dataUrlFragment.
    *
    * Examples:
    * - `#id` → `"id"`
@@ -114,6 +115,27 @@ struct Reference {
    * - `file.svg#elementId` → `"elementId"`
    */
   RcString fragment() const;
+
+  /**
+   * Returns a `data:` URL without its fragment, or an empty string for any other reference. The
+   * data ends at the first `#`. A `#` that is part of the data is written as `%23`.
+   */
+  RcString dataUrl() const;
+
+  /**
+   * Returns the fragment of a `data:` URL (without the `#` prefix), which selects a view of an
+   * embedded SVG file. Percent-encoded bytes are not decoded.
+   *
+   * @return The fragment, which can be empty, or `std::nullopt` when this is not a `data:` URL or
+   *   it has no `#`.
+   */
+  std::optional<RcString> dataUrlFragment() const;
+
+  /**
+   * Returns true for a percent-encoded `data:` URL with a `#`, which the author may have meant as
+   * data and not as the start of the fragment. Base64 data has no `#`.
+   */
+  bool mayHaveUnescapedHash() const;
 
   /**
    * Returns the \ref fragment component with its percent-encoded bytes decoded, for comparing with

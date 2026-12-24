@@ -337,9 +337,9 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [structure](../spec_audit/structure.md);
         `feat:css-scoping-1/shadow-tree-style-encapsulation` in
         [selectors_cascade](../spec_audit/selectors_cascade.md).
-  - [ ] `svgView()` and media fragments, and `view` targets on `data:` URLs. `el:view`,
-        `feat:svg2/fragment-*` in [structure](../spec_audit/structure.md);
-        `feat:svg2/image-fragment-only-href`, `feat:svg2/image-media-fragments` in
+  - [ ] `svgView()` and media fragments. `el:view`, `feat:svg2/fragment-*` in
+        [structure](../spec_audit/structure.md); `feat:svg2/image-fragment-only-href`,
+        `feat:svg2/image-media-fragments` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
   - [ ] External style sheets: load `xml-stylesheet` targets and HTML-namespace `link` elements
         through the existing `@import` loader (3 to 6 days). `feat:xml-stylesheet/*` in
@@ -782,7 +782,7 @@ the error rule for attribute and reference errors are solid.
 | `feat:svg2/xml-stylesheet-processing-instruction`                                                            | partial            | low    | M      | The instruction parses and the document renders, but the external sheet it names is not applied. Rated medium in [styling_properties](../spec_audit/styling_properties.md).                            |
 | `attr:media@style`                                                                                           | missing            | medium | S      | `media` is not parsed; print-only sheets apply.                                                                                                                                                        |
 | `el:foreignObject`                                                                                           | partial            | medium | L      | Element type with geometry and an object bounding box; its children are kept and not rendered, which the CR allows. A host can bind a CPU frame, or on Geode a host texture, that fills the rectangle. |
-| `feat:svg2/fragment-bare-name-view`, `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial`        | partial, missing   | low    | S to M | A fragment applies a `view` to an `image` or `feImage`, and an API to a document. There are no `svgView()` or media fragments.                                                                         |
+| `feat:svg2/fragment-svgview`, `feat:svg2/fragment-media-spatial`                                             | missing            | low    | S to M | There are no `svgView()` or media fragments.                                                                                                                                                           |
 | `feat:svg2/style-child-element-error`                                                                        | divergent          | low    | S      | An element child inside `style` makes the whole file unloadable.                                                                                                                                       |
 | `feat:svg2/symbol-refxy-placement`, `feat:svg2/symbol-transform`                                             | divergent          | low    | S      | `refX`/`refY` are wrong when the `viewBox` origin is not 0 or alignment adds an offset, and are ignored without a `viewBox`; `transform` on `symbol` is ignored (SVG 1.1 behavior).                    |
 | `feat:svg2/referencing-mode-image`, `feat:svg2/processing-mode-static`, `feat:svg2/processing-mode-animated` | divergent, missing | low    | S to M | Sub-documents always use secure static mode; there is no static or animated mode that allows external resources.                                                                                       |
