@@ -273,6 +273,20 @@ EntityHandle UseOccurrence(EntityHandle useEntity, EntityHandle instance) {
              : useEntity;
 }
 
+/// Returns the element whose viewport the percentages on a `<use>` refer to. The branch of a
+/// pattern, mask, marker or `<feImage>` is detached from the document, so a copy inside one uses
+/// the viewport of the original.
+EntityHandle UseViewportElement(EntityHandle useEntity) {
+  using donner::components::TreeComponent;
+  const Registry& registry = *useEntity.registry();
+  Entity top = useEntity;
+  for (Entity parent = top; parent != entt::null;
+       parent = registry.get<TreeComponent>(parent).parent()) {
+    top = parent;
+  }
+  return registry.all_of<ShadowEntityComponent>(top) ? LightElement(useEntity) : useEntity;
+}
+
 /// Replaces \p size with the `width` or `height` of a `<use>`. SVG 2 section 5.5: a negative value
 /// is invalid and ignored. A negative `calc()` is clamped to zero instead. The length is resolved
 /// here, because font-relative units refer to the font of the `<use>`, not to that of the element
@@ -2029,7 +2043,7 @@ bool LayoutSystem::createShadowSizedElementComponent(Registry& registry, Entity 
     return false;
   }
 
-  const Box2d parentViewBox = getViewBox(useEntity);
+  const Box2d parentViewBox = getViewBox(UseViewportElement(useEntity));
 
   // Override the width/height only when the use element resolves a concrete size.
   const EntityHandle instance(registry, shadowEntity);
