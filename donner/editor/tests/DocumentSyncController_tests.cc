@@ -14,6 +14,7 @@
 
 #include "donner/base/MathUtils.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
@@ -2036,6 +2037,152 @@ TEST(DocumentSyncControllerStructuredTest, ProgrammaticDocumentTransformWritebac
   EXPECT_FALSE(parsedR2->getAttribute("transform").has_value());
   EXPECT_FALSE(parsedR3->getAttribute("transform").has_value());
   EXPECT_EQ(parsedR4->getAttribute("transform"), std::optional<RcString>(RcString("translate(8)")));
+}
+
+/// A source pane and a document that may have 6 nodes and has 4.
+class RefusedSourceTextTest : public ::testing::Test {
+protected:
+  static constexpr std::string_view kSvg =
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><rect id='r'/></g><rect id='s'/></svg>";
+
+  void SetUp() override {
+    ASSERT_TRUE(app_.loadFromString(kSvg));
+    app_.setCleanSourceText(kSvg);
+    document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/6,
+                                                     /*maximumTreeDepth=*/8);
+    textEditor_.setText(kSvg);
+    textEditor_.resetTextChanged();
+    generation_ = app_.document().documentGeneration();
+  }
+
+  svg::SVGDocument& document() { return app_.document().document(); }
+
+  /// Replace the first \p needle in the pane, and wait until the document has the change.
+  void Type(std::string_view needle, std::string_view replacement) {
+    const std::size_t start = textEditor_.getText().find(needle);
+    ASSERT_NE(start, std::string::npos) << needle;
+    textEditor_.setSelection(textEditor_.getCoordinatesAtByteOffset(start),
+                             textEditor_.getCoordinatesAtByteOffset(start + needle.size()));
+    textEditor_.insertText(replacement);
+    controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.0f);
+    controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/0.2f);
+  }
+
+  /// Checks that nothing read the document again.
+  void ExpectDocumentKept() {
+    EXPECT_TRUE(app_.document().queue().empty());
+    EXPECT_FALSE(app_.flushFrame());
+    EXPECT_EQ(app_.document().documentGeneration(), generation_);
+  }
+
+  EditorApp app_;
+  TextEditor textEditor_;
+  DocumentSyncController controller_{std::string(kSvg)};
+  std::uint64_t generation_ = 0;
+};
+
+TEST_F(RefusedSourceTextTest, NextEditIsComparedWithTheDocument) {
+  const svg::SVGElement other = document().querySelector("#s").value();
+
+  Type("<rect id='r'/>", "<path/><path/><path/><path/><path/>");
+  ExpectDocumentKept();
+  EXPECT_EQ(document().source(), kSvg);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+  EXPECT_TRUE(app_.isDirty());
+
+  // Still one node too many, and an edit in another place.
+  Type("<path/>", "");
+  Type("id='s'", "id='s' x='1'");
+  ExpectDocumentKept();
+  EXPECT_EQ(document().source(), kSvg);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+
+  Type("<path/>", "");
+  ExpectDocumentKept();
+  EXPECT_EQ(textEditor_.getText(),
+            "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><path/><path/><path/></g>"
+            "<rect id='s' x='1'/></svg>");
+  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_EQ(document().querySelector("#s"), std::optional(other));
+  EXPECT_EQ(other.getAttribute("x"), std::optional<RcString>("1"));
+  EXPECT_THAT(document().querySelector("path"), testing::Ne(std::nullopt));
+
+  // Later edits are precise again.
+  Type("x='1'", "x='2'");
+  ExpectDocumentKept();
+  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_EQ(other.getAttribute("x"), std::optional<RcString>("2"));
+}
+
+TEST_F(RefusedSourceTextTest, TakingTheEditBackClearsTheError) {
+  Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+
+  Type("<path/><path/><path/>", "");
+
+  ExpectDocumentKept();
+  EXPECT_EQ(textEditor_.getText(), kSvg);
+  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_FALSE(app_.isDirty());
+}
+
+TEST_F(RefusedSourceTextTest, ChangeOfTheDocumentKeepsTheTextInThePane) {
+  Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
+  const svg::SVGElement other = document().querySelector("#s").value();
+
+  const xml::ApplySourceEditResult moved = document().setElementAttribute(other, "x", "5");
+  ASSERT_TRUE(moved.applied);
+  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, moved.sourceDeltas));
+
+  ExpectDocumentKept();
+  EXPECT_NE(textEditor_.getText().find("<path/><path/><path/>"), std::string::npos);
+  EXPECT_NE(textEditor_.getText().find("x=\"5\""), std::string::npos);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+  EXPECT_TRUE(app_.isDirty());
+
+  Type("<path/><path/>", "");
+  ExpectDocumentKept();
+  EXPECT_EQ(document().source(), textEditor_.getText());
+  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_EQ(document().querySelector("#s"), std::optional(other));
+}
+
+TEST_F(RefusedSourceTextTest, WritebackWithoutAChangeKeepsTheTextInThePane) {
+  Type("<rect id='r'/>", "<rect id='r'/><path/><path/><path/>");
+  const std::string text = textEditor_.getText();
+  SelectTool tool;
+  app_.enqueueTransformWriteback(EditorApp::CompletedTransformWriteback{
+      .target = AttributeWritebackTarget{},
+      .transform = Transform2d::Translate(Vector2d(5.0, 0.0)),
+  });
+
+  controller_.applyPendingWritebacks(app_, tool, textEditor_);
+
+  ExpectDocumentKept();
+  EXPECT_EQ(textEditor_.getText(), text);
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+}
+
+// Both the document and the pane changed the same element, so the pane gets the whole source.
+TEST_F(RefusedSourceTextTest, ReplacedPaneTextClearsTheError) {
+  Type("<rect id='r'/>", "<path/><path/><path/><path/><path/>");
+  EXPECT_THAT(app_.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr("tree-node limit")));
+  const svg::SVGElement changed = document().querySelector("#r").value();
+  const xml::ApplySourceEditResult removed = document().removeElementAttribute(changed, "id");
+  ASSERT_TRUE(removed.applied);
+
+  EXPECT_TRUE(controller_.mirrorSourceDeltas(app_, textEditor_, removed.sourceDeltas));
+
+  ExpectDocumentKept();
+  EXPECT_EQ(textEditor_.getText(), document().source());
+  EXPECT_THAT(app_.document().lastParseError(), testing::Eq(std::nullopt));
 }
 
 }  // namespace

@@ -120,6 +120,13 @@ void NodeLifetimeCollector::EnqueueDetachedRoot(Registry& registry, Entity detac
   context->detachedNodeState().queueDetachedRoot(detachedRoot);
 }
 
+bool NodeLifetimeCollector::IsRetained(EntityHandle node) {
+  const auto* context = FindDocumentContext(*node.registry());
+  const auto* lifetime = node.try_get<NodeLifetimeComponent>();
+  return context == nullptr || node.entity() == context->rootEntity ||
+         (lifetime != nullptr && lifetime->externalRefCount() > 0);
+}
+
 DetachedNodeDiagnostics NodeLifetimeCollector::Diagnostics(Registry& registry) {
   auto* context = FindDocumentContext(registry);
   if (context == nullptr) {

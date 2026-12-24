@@ -328,4 +328,62 @@ TEST(XMLIncrementalLimits, DefaultPerElementAttributeLimitRejectsEditTransaction
 }
 
 }  // namespace
+
+/// All views refer to string literals, or to a string that outlives the case.
+struct RefusedEditCase {
+  std::string_view name;
+  std::string_view replacement;  ///< Replaces `<b/>`.
+  bool limitExceeded;            ///< Expected in the result.
+  bool applied;                  ///< Expected in the result.
+};
+
+TEST(XMLIncrementalLimits, ResultTellsWhetherALimitRefusedTheEdit) {
+  constexpr std::string_view kTarget = "<b/>";
+  const std::string longComment = "<!--" + std::string(200, 'x') + "-->";
+  XMLParser::Options options;
+  options.maximumInputSize = 100;
+  options.maxElements = 5;
+  options.maxNestingDepth = 3;
+  options.maxAttributesPerElement = 2;
+  options.maxTotalAttributes = 3;
+  for (const RefusedEditCase& test : {
+           RefusedEditCase{"fits", "<b/><c/>", false, true},
+           RefusedEditCase{"malformed", "<b", false, true},
+           RefusedEditCase{"nodes", "<b/><c/><d/><e/>", true, false},
+           // The result has 5 nodes, but this document also keeps the replaced one.
+           RefusedEditCase{"nodes with the replaced one", "<b/><c/><d/>", false, false},
+           RefusedEditCase{"depth", "<b><c><d/></c></b>", true, false},
+           RefusedEditCase{"attributes of an element", "<b x='1' y='1' z='1'/>", true, false},
+           RefusedEditCase{"attributes", "<b x='1' y='1'/><c x='1' y='1'/>", true, false},
+           RefusedEditCase{"input size", longComment, true, false},
+       }) {
+    SCOPED_TRACE(test.name);
+    XMLDocument document = ParseWithOptions("<root><a/><b/></root>", options);
+    const std::string source(document.source());
+    const std::size_t start = source.find(kTarget);
+
+    const ApplySourceEditResult result = document.applySourceEdit(XMLEditIntent{
+        .range = {FileOffset::Offset(start), FileOffset::Offset(start + kTarget.size())},
+        .replacement = test.replacement,
+        .sourceVersion = document.sourceVersion(),
+    });
+
+    EXPECT_EQ(result.limitExceeded, test.limitExceeded);
+    EXPECT_EQ(result.applied, test.applied);
+    if (!test.applied) {
+      EXPECT_THAT(result.diagnostic, testing::Ne(std::nullopt));
+      EXPECT_EQ(document.source(), source);
+    }
+  }
+
+  XMLDocument document = ParseWithOptions("<root><a/><b/></root>", options);
+  const ApplySourceEditResult stale = document.applySourceEdit(XMLEditIntent{
+      .range = {FileOffset::Offset(0), FileOffset::Offset(0)},
+      .replacement = "",
+      .sourceVersion = document.sourceVersion() + 1,
+  });
+  EXPECT_FALSE(stale.applied);
+  EXPECT_FALSE(stale.limitExceeded);
+}
+
 }  // namespace donner::xml

@@ -6,12 +6,14 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
+#include "donner/editor/LayerTreeModel.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SourceEditIntent.h"
@@ -2841,6 +2843,227 @@ TEST(EditorSyncTest, RenamingBothTagsOfAGroupStaysIncremental) {
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#grp").tagName().toString(), "a");
     EXPECT_EQ(GetElementByIdOrDie(app.document().document(), "#r").entityHandle().entity(),
               rectEntity);
+  }
+}
+
+/// All views refer to string literals.
+struct RefusedEditCase {
+  std::string_view name;
+  std::string_view replacement;  ///< Replaces `<rect id='r'/>`.
+  std::string_view reason;
+};
+
+// The document has 5 nodes and may have 8, with a depth of 3.
+constexpr RefusedEditCase kRefusedEdits[] = {
+    {"nodes", "<rect id='r'/><path/><path/><path/><path/>", "tree-node limit"},
+    {"depth", "<g><g><rect id='r'/></g></g>", "tree-depth limit"},
+};
+
+constexpr std::string_view kLimitedSvg =
+    "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'><rect id='r'/></g><g id='h'/>"
+    "<text id='t'/></svg>";
+
+void LoadLimitedDocument(EditorApp& app) {
+  ASSERT_TRUE(app.loadFromString(kLimitedSvg));
+  app.document().document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/8,
+                                                                  /*maximumTreeDepth=*/3);
+}
+
+TEST(EditorSyncTest, EditRefusedAtALimitDoesNotReadTheDocument) {
+  for (const RefusedEditCase& test : kRefusedEdits) {
+    for (const bool preciseIntent : {true, false}) {
+      SCOPED_TRACE(std::string(test.name) + (preciseIntent ? ", intent" : ", whole text"));
+      EditorApp app;
+      LoadLimitedDocument(app);
+      const svg::SVGElement rect = GetElementByIdOrDie(app.document().document(), "#r");
+      app.setSelection(rect);
+      std::string previousSourceText(kLimitedSvg);
+      std::string source(kLimitedSvg);
+      const SourceEditIntent intent =
+          ReplaceFirstOrFail(&source, "<rect id='r'/>", test.replacement);
+      const auto generation = app.document().documentGeneration();
+
+      const auto dispatch =
+          DispatchSourceEdit(app, preciseIntent, intent, source, &previousSourceText);
+
+      EXPECT_FALSE(dispatch.dispatchedMutation);
+      EXPECT_TRUE(app.document().queue().empty());
+      EXPECT_FALSE(app.flushFrame());
+      EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+      EXPECT_THAT(app.document().lastParseError(), ParseErrorIs(testing::HasSubstr(test.reason)));
+      EXPECT_THAT(app.document().document().source(), testing::Eq(kLimitedSvg));
+      EXPECT_THAT(previousSourceText, testing::Eq(kLimitedSvg));
+      EXPECT_THAT(app.selectedElement(), testing::Optional(rect));
+    }
+  }
+}
+
+// The steps of a batch reach the document together, so only its result has to fit.
+TEST(EditorSyncTest, BatchWithARefusedStepIsAppliedAsOneEdit) {
+  EditorApp app;
+  LoadLimitedDocument(app);
+  const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+  std::string previousSourceText(kLimitedSvg);
+  std::string source(kLimitedSvg);
+  const std::vector<SourceEditIntent> intents = {
+      ReplaceFirstOrFail(&source, "id='h'", "id='i'"),
+      ReplaceFirstOrFail(&source, "<rect id='r'/>", kRefusedEdits[0].replacement),
+      ReplaceFirstOrFail(&source, "<path/><path/><path/>", ""),
+  };
+  const auto generation = app.document().documentGeneration();
+  std::optional<std::string> lastWritebackSourceText;
+
+  EXPECT_TRUE(
+      DispatchSourceEditIntents(app, intents, source, &previousSourceText, &lastWritebackSourceText)
+          .dispatchedMutation);
+
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(previousSourceText, testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("#g > path"), testing::Ne(std::nullopt));
+  EXPECT_THAT(app.document().document().querySelector("#t"), testing::Optional(text));
+}
+
+TEST(EditorSyncTest, BatchThatDoesNotFitKeepsItsEarlierEdits) {
+  EditorApp app;
+  LoadLimitedDocument(app);
+  std::string previousSourceText(kLimitedSvg);
+  std::string source(kLimitedSvg);
+  std::vector<SourceEditIntent> intents = {ReplaceFirstOrFail(&source, "id='h'", "id='i'")};
+  const std::string accepted = source;
+  intents.push_back(ReplaceFirstOrFail(&source, "<rect id='r'/>", kRefusedEdits[1].replacement));
+  intents.push_back(ReplaceFirstOrFail(&source, "id='t'", "id='u'"));
+  const auto generation = app.document().documentGeneration();
+  std::optional<std::string> lastWritebackSourceText;
+
+  (void)DispatchSourceEditIntents(app, intents, source, &previousSourceText,
+                                  &lastWritebackSourceText);
+
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().lastParseError(),
+              ParseErrorIs(testing::HasSubstr(kRefusedEdits[1].reason)));
+  EXPECT_THAT(app.document().document().source(), testing::Eq(accepted));
+  EXPECT_THAT(previousSourceText, testing::Eq(accepted));
+}
+
+TEST(EditorSyncTest, RefusedStepThatTheBatchTakesBackLeavesNoError) {
+  EditorApp app;
+  LoadLimitedDocument(app);
+  std::string previousSourceText(kLimitedSvg);
+  std::string source(kLimitedSvg);
+  const std::vector<SourceEditIntent> intents = {
+      ReplaceFirstOrFail(&source, "id='h'", "id='i'"),
+      ReplaceFirstOrFail(&source, "<rect id='r'/>", kRefusedEdits[1].replacement),
+      ReplaceFirstOrFail(&source, kRefusedEdits[1].replacement, "<rect id='r'/>"),
+  };
+  std::optional<std::string> lastWritebackSourceText;
+
+  const auto dispatch = DispatchSourceEditIntents(app, intents, source, &previousSourceText,
+                                                  &lastWritebackSourceText);
+
+  EXPECT_TRUE(dispatch.dispatchedMutation);
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(previousSourceText, testing::Eq(source));
+}
+
+// The new elements replace the old ones, so the result has no more nodes than before.
+TEST(EditorSyncTest, ReplacedElementsAtTheNodeLimitKeepTheDocument) {
+  EditorApp app;
+  std::string rects;
+  std::string paths;
+  for (int i = 0; i < 100; ++i) {
+    rects += "<rect/>";
+    paths += "<path/>";
+  }
+  std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'>" + rects + "</g><text id='t'/></svg>";
+  ASSERT_TRUE(app.loadFromString(source));
+  app.document().document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/110,
+                                                                  /*maximumTreeDepth=*/3);
+  const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+  std::string previousSourceText = source;
+  const SourceEditIntent intent = ReplaceFirstOrFail(&source, rects, paths);
+  const auto generation = app.document().documentGeneration();
+
+  (void)DispatchSourceEdit(app, /*preciseIntent=*/true, intent, source, &previousSourceText);
+
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_FALSE(app.flushFrame());
+  EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generation));
+  EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+  EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+  EXPECT_THAT(app.document().document().querySelector("#t"), testing::Optional(text));
+}
+
+// The rows of the Layers panel refer to the replaced elements, so these stay alive next to the new
+// ones, and both together exceed the limit. The result fits, so the document is read once. Most of
+// the nodes are in <defs>, for which the panel has no rows.
+TEST(EditorSyncTest, ReplacedElementsInTheLayersPanelReadTheDocumentOnce) {
+  constexpr int kElements = 300;
+  std::string stops;
+  for (int i = 0; i < 65'000; ++i) {
+    stops += "<stop/>";
+  }
+  for (const bool panelOpen : {false, true}) {
+    SCOPED_TRACE(panelOpen ? "panel open" : "panel closed");
+    EditorApp app;
+    std::string rects;
+    std::string paths;
+    for (int i = 0; i < kElements; ++i) {
+      rects += "<rect/>";
+      paths += "<path/>";
+    }
+    std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><g id='g'>" + rects +
+                         "</g><text id='t'/><defs>" + stops + "</defs></svg>";
+    ASSERT_TRUE(app.loadFromString(source));
+    app.setSelection(GetElementByIdOrDie(app.document().document(), "#t"));
+    LayerTreeModel layers;
+    if (panelOpen) {
+      layers.refresh(app);
+      ASSERT_GT(layers.rows().size(), static_cast<std::size_t>(kElements));
+    }
+    std::string previousSourceText = source;
+    const SourceEditIntent intent = ReplaceFirstOrFail(&source, rects, paths);
+    const auto generation = app.document().documentGeneration();
+
+    (void)DispatchSourceEdit(app, /*preciseIntent=*/true, intent, source, &previousSourceText);
+
+    EXPECT_THAT(previousSourceText, testing::Eq(source));
+    EXPECT_THAT(app.document().queue().empty(), testing::Eq(!panelOpen));
+    EXPECT_THAT(app.flushFrame(), testing::Eq(panelOpen));
+    EXPECT_THAT(app.document().documentGeneration() != generation, testing::Eq(panelOpen));
+    EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
+
+    // The selection and the rows refer to the document that is shown now.
+    const svg::SVGElement text = GetElementByIdOrDie(app.document().document(), "#t");
+    EXPECT_THAT(app.selectedElement(), testing::Optional(text));
+    layers.refresh(app);
+    std::size_t pathRows = 0;
+    for (const LayerTreeRow& row : layers.rows()) {
+      EXPECT_NE(row.element.tagName(), xml::XMLQualifiedNameRef("rect"));
+      pathRows += row.element.tagName() == xml::XMLQualifiedNameRef("path") ? 1 : 0;
+      if (row.element.id() == "t") {
+        EXPECT_EQ(row.element, text);
+      }
+    }
+    EXPECT_THAT(pathRows, testing::Eq(static_cast<std::size_t>(kElements)));
+
+    // The next key does not read the document again.
+    const auto generationAfter = app.document().documentGeneration();
+    const SourceEditIntent next = ReplaceFirstOrFail(&source, "id='t'", "id='u'");
+    (void)DispatchSourceEdit(app, /*preciseIntent=*/true, next, source, &previousSourceText);
+    EXPECT_TRUE(app.document().queue().empty());
+    EXPECT_FALSE(app.flushFrame());
+    EXPECT_THAT(app.document().documentGeneration(), testing::Eq(generationAfter));
+    EXPECT_THAT(app.document().document().source(), testing::Eq(source));
   }
 }
 

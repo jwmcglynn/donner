@@ -238,9 +238,63 @@ bool MirrorDocumentSourceIntoTextEditor(EditorApp& app, TextEditor& textEditor,
   return true;
 }
 
+/// Whether \p delta lies in a source of \p sizeBefore bytes, and its replacement in one of
+/// \p sizeAfter bytes.
+bool DeltaIsInRange(const xml::XMLSourceDelta& delta, std::size_t sizeBefore,
+                    std::size_t sizeAfter) {
+  return delta.offset <= sizeBefore && delta.removedLength <= sizeBefore - delta.offset &&
+         delta.offset <= sizeAfter && delta.insertedLength <= sizeAfter - delta.offset;
+}
+
+struct MappedSourceDelta {
+  std::size_t offset = 0;
+  std::size_t removedLength = 0;
+};
+
+/// Where \p delta, a change of \p baselineSource, goes in \p workingText, which has local edits.
+/// Returns nullopt if a local edit is in the way.
+std::optional<MappedSourceDelta> MapDeltaIntoWorkingText(std::string_view baselineSource,
+                                                         std::string_view workingText,
+                                                         const xml::XMLSourceDelta& delta,
+                                                         std::string_view replacement) {
+  MappedSourceDelta mapped{.offset = delta.offset, .removedLength = delta.removedLength};
+  if (const std::optional<SourceMirrorEdit> edit =
+          BuildSingleSourceMirrorEdit(baselineSource, workingText)) {
+    if (SourceRangeConflictsWithMirrorEdit(delta.offset, delta.removedLength, *edit)) {
+      const std::optional<std::size_t> contextOffset =
+          delta.removedLength == 0
+              ? MapOffsetByFollowingContext(baselineSource, workingText, delta.offset)
+              : std::nullopt;
+      if (!contextOffset.has_value()) {
+        return std::nullopt;
+      }
+      mapped = MappedSourceDelta{.offset = *contextOffset, .removedLength = 0};
+    } else {
+      const std::optional<std::size_t> mappedStart = MapOffsetThroughSourceMirrorEdit(
+          delta.offset, *edit, OffsetMappingBias::AfterReplacement);
+      const std::optional<std::size_t> mappedEnd = MapOffsetThroughSourceMirrorEdit(
+          delta.offset + delta.removedLength, *edit, OffsetMappingBias::AfterReplacement);
+      if (!mappedStart.has_value() || !mappedEnd.has_value() || *mappedEnd < *mappedStart) {
+        return std::nullopt;
+      }
+      mapped =
+          MappedSourceDelta{.offset = *mappedStart, .removedLength = *mappedEnd - *mappedStart};
+    }
+    mapped.offset = RemapRootChildInsertionToCurrentCloseTag(baselineSource, workingText, delta,
+                                                             replacement, mapped.offset)
+                        .value_or(mapped.offset);
+  }
+
+  if (mapped.offset > workingText.size() ||
+      mapped.removedLength > workingText.size() - mapped.offset) {
+    return std::nullopt;
+  }
+  return mapped;
+}
+
 bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                                         const std::vector<xml::XMLSourceDelta>& sourceDeltas,
-                                        std::string* previousSourceText,
+                                        bool sourceTextRefused, std::string* previousSourceText,
                                         std::optional<std::string>* lastWritebackSourceText) {
   if (!app.hasDocument() || !app.document().document().hasSourceStore() || sourceDeltas.empty()) {
     return false;
@@ -250,68 +304,23 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
   std::string baselineSource = *previousSourceText;
   std::string workingText = textEditor.getText();
   for (const xml::XMLSourceDelta& delta : sourceDeltas) {
-    if (delta.offset > baselineSource.size() ||
-        delta.removedLength > baselineSource.size() - delta.offset ||
-        delta.offset > source.size() || delta.insertedLength > source.size() - delta.offset) {
+    if (!DeltaIsInRange(delta, baselineSource.size(), source.size())) {
       return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                                 lastWritebackSourceText);
     }
 
     const std::string_view replacement =
         std::string_view(source).substr(delta.offset, delta.insertedLength);
-    std::size_t mappedOffset = delta.offset;
-    std::size_t mappedRemovedLength = delta.removedLength;
-    if (std::optional<SourceMirrorEdit> edit =
-            BuildSingleSourceMirrorEdit(baselineSource, workingText);
-        edit.has_value()) {
-      if (SourceRangeConflictsWithMirrorEdit(delta.offset, delta.removedLength, *edit)) {
-        if (delta.removedLength != 0) {
-          return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
-                                                    lastWritebackSourceText);
-        }
-
-        std::optional<std::size_t> contextOffset =
-            MapOffsetByFollowingContext(baselineSource, workingText, delta.offset);
-        if (!contextOffset.has_value()) {
-          return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
-                                                    lastWritebackSourceText);
-        }
-
-        mappedOffset = *contextOffset;
-        if (std::optional<std::size_t> rootCloseOffset = RemapRootChildInsertionToCurrentCloseTag(
-                baselineSource, workingText, delta, replacement, mappedOffset);
-            rootCloseOffset.has_value()) {
-          mappedOffset = *rootCloseOffset;
-        }
-        mappedRemovedLength = 0;
-      } else {
-        std::optional<std::size_t> mappedStart = MapOffsetThroughSourceMirrorEdit(
-            delta.offset, *edit, OffsetMappingBias::AfterReplacement);
-        std::optional<std::size_t> mappedEnd = MapOffsetThroughSourceMirrorEdit(
-            delta.offset + delta.removedLength, *edit, OffsetMappingBias::AfterReplacement);
-        if (!mappedStart.has_value() || !mappedEnd.has_value() || *mappedEnd < *mappedStart) {
-          return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
-                                                    lastWritebackSourceText);
-        }
-
-        mappedOffset = *mappedStart;
-        mappedRemovedLength = *mappedEnd - *mappedStart;
-        if (std::optional<std::size_t> rootCloseOffset = RemapRootChildInsertionToCurrentCloseTag(
-                baselineSource, workingText, delta, replacement, mappedOffset);
-            rootCloseOffset.has_value()) {
-          mappedOffset = *rootCloseOffset;
-        }
-      }
-    }
-
-    if (mappedOffset > workingText.size() ||
-        mappedRemovedLength > workingText.size() - mappedOffset) {
+    const std::optional<MappedSourceDelta> mapped =
+        MapDeltaIntoWorkingText(baselineSource, workingText, delta, replacement);
+    if (!mapped.has_value()) {
       return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                                 lastWritebackSourceText);
     }
 
-    textEditor.applyExternalSourceEdit(mappedOffset, mappedRemovedLength, replacement);
-    workingText.replace(mappedOffset, mappedRemovedLength, replacement.data(), replacement.size());
+    textEditor.applyExternalSourceEdit(mapped->offset, mapped->removedLength, replacement);
+    workingText.replace(mapped->offset, mapped->removedLength, replacement.data(),
+                        replacement.size());
     baselineSource.replace(delta.offset, delta.removedLength, replacement.data(),
                            replacement.size());
   }
@@ -319,6 +328,14 @@ bool ApplyXMLSourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
   if (baselineSource != source) {
     return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                               lastWritebackSourceText);
+  }
+
+  if (workingText != source && sourceTextRefused) {
+    // The document cannot hold the text in the pane. Keep both; the next change is compared with
+    // the source of the document.
+    MarkMirroredDocumentSource(app, source, previousSourceText, lastWritebackSourceText);
+    app.syncDirtyFromSource(workingText);
+    return true;
   }
 
   if (workingText != source) {
@@ -343,6 +360,7 @@ void DocumentSyncController::resetForLoadedDocument(const std::string& source) {
   pendingSourceEditIntents_.clear();
   sourceDiagnostics_ = {};
   lastSyncedDiagnosticsRevision_ = std::numeric_limits<std::uint64_t>::max();
+  sourceTextRefused_ = false;
   textChangePending_ = false;
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
@@ -377,24 +395,58 @@ void DocumentSyncController::syncParseErrorMarkers(EditorApp& app, TextEditor& t
 
 bool DocumentSyncController::mirrorSourceDeltas(
     EditorApp& app, TextEditor& textEditor, const std::vector<xml::XMLSourceDelta>& sourceDeltas) {
-  return ApplyXMLSourceDeltasIntoTextEditor(app, textEditor, sourceDeltas, &previousSourceText_,
-                                            &lastWritebackSourceText_);
+  const bool mirrored =
+      ApplyXMLSourceDeltasIntoTextEditor(app, textEditor, sourceDeltas, sourceTextRefused_,
+                                         &previousSourceText_, &lastWritebackSourceText_);
+  if (mirrored) {
+    forgetRefusedTextIfReplaced(app, textEditor);
+  }
+  return mirrored;
+}
+
+bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textEditor) {
+  const bool mirrored = MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
+                                                           &lastWritebackSourceText_);
+  if (mirrored) {
+    forgetRefusedTextIfReplaced(app, textEditor);
+  }
+  return mirrored;
+}
+
+void DocumentSyncController::forgetRefusedTextIfReplaced(EditorApp& app,
+                                                         const TextEditor& textEditor) {
+  if (sourceTextRefused_ && textEditor.getText() == previousSourceText_) {
+    sourceTextRefused_ = false;
+    app.document().discardRefusedEditDiagnostic();
+  }
+}
+
+void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view newSource) {
+  const bool wasRefused = sourceTextRefused_;
+  std::vector<SourceEditIntent> intents = std::exchange(pendingSourceEditIntents_, {});
+  if (wasRefused) {
+    // The pane also holds edits that the document refused, so the intents do not fit its source.
+    intents.clear();
+    if (const auto edit = BuildSingleSourceMirrorEdit(previousSourceText_, newSource)) {
+      intents.push_back(SourceEditIntent{.offset = edit->offset,
+                                         .removedLength = edit->removedLength,
+                                         .replacement = std::string(edit->replacement)});
+    }
+  }
+
+  const DispatchSourceTextChangeResult result =
+      intents.empty() ? DispatchSourceTextChange(app, newSource, &previousSourceText_,
+                                                 &lastWritebackSourceText_)
+                      : DispatchSourceEditIntents(app, intents, newSource, &previousSourceText_,
+                                                  &lastWritebackSourceText_);
+  sourceTextRefused_ = result.refusedAtLimit;
+  if (wasRefused && !result.refusedAtLimit && !result.dispatchedMutation) {
+    app.document().discardRefusedEditDiagnostic();
+  }
 }
 
 void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEditor,
                                              float deltaSeconds) {
-  const auto dispatchTextChange = [&](std::string_view newSource) {
-    if (pendingSourceEditIntents_.empty()) {
-      (void)DispatchSourceTextChange(app, newSource, &previousSourceText_,
-                                     &lastWritebackSourceText_);
-      return;
-    }
-
-    (void)DispatchSourceEditIntents(app, pendingSourceEditIntents_, newSource, &previousSourceText_,
-                                    &lastWritebackSourceText_);
-    pendingSourceEditIntents_.clear();
-  };
-
   if (textEditor.isTextChanged()) {
     const std::string newSource = textEditor.getText();
     std::vector<SourceEditIntent> editIntents = textEditor.takePendingSourceEditIntents();
@@ -411,7 +463,7 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
     textEditor.resetTextChanged();
 
     if (!textDispatchThrottled_ || stylesheetEditBurst_ || stylesheetEdit) {
-      dispatchTextChange(newSource);
+      dispatchTextChange(app, newSource);
       textDispatchThrottled_ = true;
       textChangePending_ = false;
       stylesheetEditBurst_ = stylesheetEditBurst_ || stylesheetEdit;
@@ -425,7 +477,7 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
       if (textChangePending_) {
         const std::string newSource = textEditor.getText();
         app.syncDirtyFromSource(newSource);
-        dispatchTextChange(newSource);
+        dispatchTextChange(app, newSource);
         textChangePending_ = false;
       }
       textDispatchThrottled_ = false;
@@ -452,8 +504,7 @@ std::vector<xml::XMLSourceDelta> DocumentSyncController::takeSourceDeltasOrMirro
   }
 
   // Too many deltas accumulated to keep; the whole source replaces them.
-  (void)MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
-                                           &lastWritebackSourceText_);
+  (void)mirrorWholeSource(app, textEditor);
   return {};
 }
 
@@ -467,8 +518,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
   bool handledSourceDeltas = false;
   if (lastFlush.replacedDocument && lastFlush.preserveUndoOnReparse && app.hasDocument() &&
       !app.document().lastParseError().has_value()) {
-    (void)MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
-                                             &lastWritebackSourceText_);
+    (void)mirrorWholeSource(app, textEditor);
   }
 
   if (auto completed = selectTool.consumeCompletedDragWriteback(); completed.has_value()) {
@@ -496,9 +546,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
 
   if (!pendingElementRemoveWritebacks_.empty()) {
     handledSourceDeltas = true;
-    if (mirrorSourceDeltas(app, textEditor, sourceDeltas) ||
-        MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
-                                           &lastWritebackSourceText_)) {
+    if (mirrorSourceDeltas(app, textEditor, sourceDeltas) || mirrorWholeSource(app, textEditor)) {
       pendingElementRemoveWritebacks_.clear();
     } else {
       std::string source = textEditor.getText();
@@ -523,8 +571,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
 
   if (!handledSourceDeltas && !sourceDeltas.empty()) {
     if (!mirrorSourceDeltas(app, textEditor, sourceDeltas)) {
-      (void)MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
-                                               &lastWritebackSourceText_);
+      (void)mirrorWholeSource(app, textEditor);
     }
   }
 
@@ -534,7 +581,8 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
 
   if (app.hasDocument() && app.document().document().hasSourceStore()) {
     svg::SVGDocument& document = app.document().document();
-    bool mirroredSourceDeltas = false;
+    // Text that the document refused stays in the pane, as long as nothing has to go there.
+    bool mirroredSourceDeltas = sourceTextRefused_;
     for (const auto& writeback : pendingTransformWritebacks_) {
       std::optional<svg::SVGElement> element =
           resolveAttributeWritebackTarget(document, writeback.target);
@@ -566,8 +614,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
 
     pendingTransformWritebacks_.clear();
     if (!mirroredSourceDeltas) {
-      (void)MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
-                                               &lastWritebackSourceText_);
+      (void)mirrorWholeSource(app, textEditor);
     }
     return;
   }

@@ -900,5 +900,58 @@ TEST(SVGElementLifetimeTests, XmlSourceEditRenamesElementAndKeepsItsChildWithout
   EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
 }
 
+// The document has as many nodes as it can have. Nodes that an earlier edit removed must not count.
+TEST(SVGElementLifetimeTests, XmlSourceEditAtTheNodeLimitFreesTheNodesOfEarlierEdits) {
+  parser::SVGParser::Options options;
+  options.maximumTreeNodes = 4;
+  SVGDocument document = ParseSource(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="a"/><circle/></g></svg>)", options);
+  const Entity kept = FindEntity(document, "circle");
+
+  EXPECT_THAT(EditThroughXml(document, R"(<rect id="a"/>)", R"(<path id="b"/>)").diagnostic,
+              Eq(std::nullopt));
+  EXPECT_THAT(EditThroughXml(document, R"(<path id="b"/>)", R"(<rect id="c"/>)").diagnostic,
+              Eq(std::nullopt));
+
+  const std::string source(document.source());
+  const xml::ApplySourceEditResult refused =
+      EditThroughXml(document, R"(<rect id="c"/>)", R"(<path id="d"/><path id="e"/>)");
+  EXPECT_FALSE(refused.applied);
+  EXPECT_TRUE(refused.limitExceeded);
+  EXPECT_THAT(document.source(), Eq(source));
+  EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="c"/>)", "<circle/>"));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_FALSE(document.handle()->hasActiveDetachedNodeCollectionDeferral());
+
+  EXPECT_THAT(EditThroughXml(document, R"(<rect id="c"/>)", R"(<path id="d"/>)").diagnostic,
+              Eq(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "circle"), Eq(kept));
+}
+
+TEST(SVGElementLifetimeTests, XmlInsertNodeRefusedAtTheDepthLimitKeepsTheNode) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 3;
+  SVGDocument document = ParseSource(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><g id="deep"/></g><g id="a"><rect/></g></svg>)",
+      options);
+  const Entity child = FindEntity(document, "rect");
+  const xml::XMLNode removed = RemoveThroughXml(document, R"(<g id="a"><rect/></g>)");
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const xml::XMLNode root = xmlDocument.root().firstChild().value();
+  const std::string source(document.source());
+
+  const xml::ApplySourceEditResult refused =
+      xmlDocument.insertNode(root.firstChild()->firstChild().value(), removed);
+  EXPECT_FALSE(refused.applied);
+  EXPECT_THAT(refused.diagnostic, ParseErrorIs(testing::HasSubstr("tree-depth limit")));
+  EXPECT_THAT(document.source(), Eq(source));
+  ASSERT_TRUE(document.registry().valid(child));
+  EXPECT_FALSE(document.handle()->hasActiveDetachedNodeCollectionDeferral());
+
+  EXPECT_THAT(xmlDocument.insertNode(root, removed).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(FindEntity(document, "svg > #a > rect"), Eq(child));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+}
+
 }  // namespace
 }  // namespace donner::svg

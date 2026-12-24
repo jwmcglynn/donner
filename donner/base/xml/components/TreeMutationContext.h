@@ -92,6 +92,11 @@ struct TreeMutationContext {
   /// The basic XML model never frees removed nodes.
   static void DefaultFreeRemovedNodes() {}
 
+  /// Whether \p node, and the detached subtree that contains it, stays alive after the subtree was
+  /// removed. Unset if the document never destroys detached nodes. Used to count the nodes that an
+  /// edit leaves in the document.
+  std::function<bool(EntityHandle node)> isRetainedWhenDetached;
+
   /// Assign a value in the basic XML model.
   /// @param node Node receiving the new value.
   /// @param value New text or node value.

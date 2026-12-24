@@ -22,6 +22,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
@@ -5656,6 +5657,113 @@ TEST(SVGDocument, MoveTreatsTypedValuesTheSameWithAndWithoutId) {
     EXPECT_THAT(image.height(), Optional(Lengthd(7)));
     EXPECT_THAT(image.preserveAspectRatio(), Eq(PreserveAspectRatio::None()));
     EXPECT_THAT(document.source(), testing::HasSubstr("width='1' preserveAspectRatio='none'/>"));
+  }
+}
+
+// The nodes that an edit removes only count while something still refers to them.
+TEST(SVGDocument, ReplacedElementsDoNotCountForTheTreeNodeLimit) {
+  constexpr std::string_view kRects = "<g><rect/><rect/></g><rect/>";
+  constexpr std::string_view kPaths = "<g><path/><path/></g><path/>";
+  parser::SVGParser::Options options;
+  options.maximumTreeNodes = 7;
+  auto document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='e'>" +
+                               std::string(kRects) + "</g><text id='t'/></svg>",
+                           options);
+  const SVGElement parent = ElementById(document, "e");
+  const SVGElement other = ElementById(document, "t");
+
+  for (int i = 0; i < 3; ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_THAT(ReplaceInSource(document, kRects, kPaths), WasApplied());
+    EXPECT_THAT(document.querySelector("rect"), Eq(std::nullopt));
+    EXPECT_THAT(document.querySelector("path"), testing::Ne(std::nullopt));
+    EXPECT_THAT(ReplaceInSource(document, kPaths, kRects), WasApplied());
+    EXPECT_THAT(document.querySelector("path"), Eq(std::nullopt));
+  }
+
+  EXPECT_THAT(document.querySelector("#e"), Optional(IsElement(parent)));
+  EXPECT_THAT(document.querySelector("#t"), Optional(IsElement(other)));
+  EXPECT_THAT(document.xmlDocument().remainingSourceEditTreeNodeBudget(), Eq(0u));
+}
+
+TEST(SVGDocument, ReplacedElementsWithAHandleCountForTheTreeNodeLimit) {
+  parser::SVGParser::Options options;
+  options.maximumTreeNodes = 6;
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'><g><rect id='r'/><rect/></g></g></svg>",
+      options);
+  const std::string source(document.source());
+  constexpr std::string_view kOld = "<g><rect id='r'/><rect/></g>";
+  constexpr std::string_view kNew = "<path/><path/>";
+
+  {
+    // The handle keeps the whole removed subtree: 5 nodes and 2 new ones do not fit.
+    const SVGElement held = ElementById(document, "r");
+    const xml::ApplySourceEditResult refused = ReplaceInSource(document, kOld, kNew);
+    EXPECT_FALSE(refused.applied);
+    ASSERT_THAT(refused.diagnostic, testing::Ne(std::nullopt));
+    EXPECT_THAT(refused.diagnostic->reason, testing::HasSubstr("tree-node limit"));
+    EXPECT_FALSE(refused.limitExceeded) << "The result fits";
+    EXPECT_THAT(document.source(), Eq(source));
+    EXPECT_THAT(document.querySelector("#r"), Optional(IsElement(held)));
+
+    // Without the held nodes this result does not fit either.
+    const xml::ApplySourceEditResult tooMany =
+        ReplaceInSource(document, kOld, "<path/><path/><path/><path/><path/>");
+    EXPECT_FALSE(tooMany.applied);
+    EXPECT_TRUE(tooMany.limitExceeded);
+  }
+
+  EXPECT_THAT(ReplaceInSource(document, kOld, kNew), WasApplied());
+  EXPECT_THAT(document.querySelector("rect"), Eq(std::nullopt));
+  EXPECT_THAT(document.xmlDocument().remainingSourceEditTreeNodeBudget(), Eq(2u));
+}
+
+TEST(SVGDocument, ReplacedElementsDoNotCountForTheAttributeLimit) {
+  xml::XMLParser::Options options;
+  options.maxTotalAttributes = 4;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto parsed = xml::XMLParser::Parse(
+      "<svg xmlns='http://www.w3.org/2000/svg'><g id='e'><rect x='1' y='2'/></g></svg>", options);
+  ASSERT_THAT(parsed, NoParseError());
+  auto maybeDocument = parser::SVGParser::ParseXMLDocument(std::move(parsed.result()), sink);
+  ASSERT_THAT(maybeDocument, NoParseError());
+  SVGDocument document = std::move(maybeDocument.result());
+
+  EXPECT_THAT(ReplaceInSource(document, "<rect x='1' y='2'/>", "<path d='M0 0' fill='red'/>"),
+              WasApplied());
+  EXPECT_THAT(document.querySelector("path"), testing::Ne(std::nullopt));
+
+  const std::string source(document.source());
+  const xml::ApplySourceEditResult refused =
+      ReplaceInSource(document, "<path d='M0 0' fill='red'/>", "<rect x='1' y='2' width='3'/>");
+  EXPECT_FALSE(refused.applied);
+  EXPECT_TRUE(refused.limitExceeded);
+  EXPECT_THAT(document.source(), Eq(source));
+}
+
+// A rename replaces the element. The old one goes unless a handle holds it.
+TEST(SVGDocument, RenamedElementDoesNotCountForTheTreeNodeLimit) {
+  for (const bool held : {false, true}) {
+    SCOPED_TRACE(held);
+    parser::SVGParser::Options options;
+    options.maximumTreeNodes = 3;
+    auto document = ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg'><rect id='r'/><circle id='c'/></svg>", options);
+    const SVGElement other = ElementById(document, "c");
+    std::optional<SVGElement> handle;
+    if (held) {
+      handle = ElementById(document, "r");
+    }
+
+    const xml::ApplySourceEditResult result = ReplaceInSource(document, "<rect", "<path");
+
+    EXPECT_THAT(result.applied, Eq(!held));
+    EXPECT_THAT(result.diagnostic.has_value(), Eq(held));
+    EXPECT_FALSE(result.limitExceeded) << "The result has as many nodes as before";
+    EXPECT_THAT(ElementById(document, "r").tagName(),
+                Eq(xml::XMLQualifiedNameRef(held ? "rect" : "path")));
+    EXPECT_THAT(document.querySelector("#c"), Optional(IsElement(other)));
   }
 }
 
