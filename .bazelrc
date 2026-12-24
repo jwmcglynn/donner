@@ -606,6 +606,9 @@ test:asan-geode-pr --test_output=errors
 # Thread sanitizer builds
 build:tsan --config=latest_llvm
 build:tsan --//build_defs:sanitizer=tsan
+# Tracy's threads race its own allocator before main(), and reporting that race deadlocks with the
+# dynamic loader.
+build:tsan --//build_defs:enable_tracy=false
 build:tsan --linkopt=-ldl
 build:tsan --copt=-fsanitize=thread
 build:tsan --linkopt=-fsanitize=thread
