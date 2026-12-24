@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
@@ -326,6 +327,94 @@ TEST(SvgParseAllocationTest, TextPositionListsAreNotCopiedPerSpan) {
 
 TEST(SvgParseAllocationTest, AnimatedTextPositionListsAreNotCopiedPerCharacter) {
   ExpectPositionListsAreNotCopiedPerSpan(/*animated=*/true);
+}
+
+/// Numbers of values in two filter lists that are over every list limit, of at most 4096 values.
+constexpr std::size_t kShortFilterList = 5'000;
+constexpr std::size_t kLongFilterList = 100'000;
+
+/// Number of primitives that fills a filter graph.
+constexpr std::size_t kFullFilterGraph = 32;
+
+/// A filter with an authored list, and optionally an animation. The views refer to string literals.
+struct FilterListCase {
+  std::string_view name;       //!< Label.
+  std::string prefix;          //!< Primitives up to the list value.
+  std::string_view suffix;     //!< Primitives after the list value.
+  std::string_view animation;  //!< Animation of the element `p` that holds the list.
+};
+
+/// Measures the first draw of an element filtered by \p item with \p count zeros in its list.
+std::optional<Snapshot> MeasureFilterListDraw(const FilterListCase& item, std::size_t count) {
+  std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><filter id='f'>" + item.prefix;
+  for (std::size_t i = 0; i < count; ++i) {
+    source += "0 ";
+  }
+  source += std::string(item.suffix) + "</filter><rect width='9' height='9' filter='url(#f)'/>" +
+            std::string(item.animation) + "</svg>";
+
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = SVGParser::ParseSVG(source, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  if (!parsed.hasResult()) {
+    return std::nullopt;
+  }
+  auto document = std::move(parsed).result();
+  document.setCanvasSize(64, 64);
+  document.setTime(0.5);
+
+  svg::RendererTinySkia renderer;
+  parse_allocations::Scope scope;
+  renderer.draw(document);
+  return scope.stop();
+}
+
+std::vector<FilterListCase> FilterListCases() {
+  const std::string matrix = "<feColorMatrix id='p' values='";
+  const std::string table = "<feComponentTransfer><feFuncR id='p' type='table' tableValues='";
+  const std::string kernel = "<feConvolveMatrix id='p' order='1' kernelMatrix='";
+  std::string fullGraph;
+  for (std::size_t i = 0; i < kFullFilterGraph; ++i) {
+    fullGraph += "<feOffset/>";
+  }
+  constexpr std::string_view kEnd = "'/>";
+  constexpr std::string_view kTableEnd = "'/></feComponentTransfer>";
+  return {
+      {"matrix", matrix, kEnd, ""},
+      {"matrix_replaced", matrix, kEnd,
+       "<set href='#p' attributeName='values' to='1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 1 0' "
+       "dur='1s'/>"},
+      {"matrix_other_animated", matrix, kEnd,
+       "<set href='#p' attributeName='type' to='saturate' dur='1s'/>"},
+      {"table", table, kTableEnd, ""},
+      {"table_replaced", table, kTableEnd,
+       "<set href='#p' attributeName='tableValues' to='0 1' dur='1s'/>"},
+      {"table_other_animated", table, kTableEnd,
+       "<set href='#p' attributeName='slope' to='2' dur='1s'/>"},
+      {"kernel", kernel, kEnd, ""},
+      {"kernel_replaced", kernel, kEnd,
+       "<set href='#p' attributeName='kernelMatrix' to='1' dur='1s'/>"},
+      {"kernel_other_animated", kernel, kEnd,
+       "<set href='#p' attributeName='bias' to='0.5' dur='1s'/>"},
+      {"kernel_after_full_graph", fullGraph + kernel, kEnd, ""},
+  };
+}
+
+// A filter list over its limit is rejected or replaced without being copied, so drawing allocates
+// no more for a far longer one.
+TEST(SvgParseAllocationTest, FilterListsOverTheLimitAreNotCopied) {
+  for (const FilterListCase& item : FilterListCases()) {
+    SCOPED_TRACE(item.name);
+    const auto shorter = MeasureFilterListDraw(item, kShortFilterList);
+    const auto longer = MeasureFilterListDraw(item, kLongFilterList);
+    ASSERT_THAT(shorter, testing::Optional(testing::_));
+    ASSERT_THAT(longer, testing::Optional(testing::_));
+    PrintSnapshot(std::string("filter_list_short_") + std::string(item.name), *shorter);
+    PrintSnapshot(std::string("filter_list_long_") + std::string(item.name), *longer);
+    EXPECT_LE(longer->allocationBytes,
+              shorter->allocationBytes + kLongFilterList * sizeof(double) / 8);
+  }
 }
 
 TEST(SvgParseAllocationTest, RepeatedAttributes) {

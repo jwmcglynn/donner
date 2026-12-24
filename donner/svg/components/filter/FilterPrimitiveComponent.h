@@ -4,10 +4,13 @@
 #include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
+#include "donner/base/Vector2.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/filter/FilterGraph.h"
 #include "donner/svg/core/CompositeOperator.h"
@@ -17,6 +20,74 @@
 #include "donner/svg/properties/PropertyParsing.h"
 
 namespace donner::svg::components {
+
+/**
+ * Replace \p value with \p animated if an animation of that field is active.
+ *
+ * @param value Authored field, which may itself be optional.
+ * @param animated Animated override, if active.
+ */
+template <typename Field, typename Value>
+void OverlayAnimatedValue(Field& value, const std::optional<Value>& animated) {
+  if (animated) {
+    value = *animated;
+  }
+}
+
+/**
+ * Replace \p x and \p y with \p animated if an animation of their number pair is active.
+ *
+ * @param x First authored number.
+ * @param y Second authored number.
+ * @param animated Animated pair, if active.
+ */
+inline void OverlayAnimatedPair(double& x, double& y, const std::optional<Vector2d>& animated) {
+  if (animated) {
+    x = animated->x;
+    y = animated->y;
+  }
+}
+
+/**
+ * Return \p authored, or the active override of that field, by reference. Lets a list be checked
+ * against its limit before it is copied.
+ *
+ * @param authored Authored field.
+ * @param animated Active overrides of the element, or null if there are none.
+ * @param field Override of \p authored within \p animated.
+ */
+template <typename Field, typename Animated>
+const Field& PresentedField(const Field& authored UTILS_LIFETIME_BOUND,
+                            const Animated* animated UTILS_LIFETIME_BOUND,
+                            std::optional<Field> Animated::* field) {
+  return animated && animated->*field ? *(animated->*field) : authored;
+}
+
+/// \overload For a field that is itself optional.
+template <typename Value, typename Animated>
+const std::optional<Value>& PresentedField(
+    const std::optional<Value>& authored UTILS_LIFETIME_BOUND,
+    const Animated* animated UTILS_LIFETIME_BOUND, std::optional<Value> Animated::* field) {
+  return animated && animated->*field ? animated->*field : authored;
+}
+
+/**
+ * Return \p base overlaid with the active \p Animated overrides of \p entity, if any. Only for
+ * parameters of a fixed size, since it copies them; a component that holds a list is read with
+ * \ref PresentedField.
+ *
+ * @tparam Animated Component holding the active overrides, with an `applyTo` for \p Base.
+ * @param registry Document storage.
+ * @param entity Element that owns \p base.
+ * @param base Authored parameters.
+ */
+template <typename Animated, typename Base>
+Base PresentedFilterParameters(const Registry& registry, Entity entity, Base base) {
+  if (const auto* animated = registry.try_get<Animated>(entity)) {
+    return animated->applyTo(std::move(base));
+  }
+  return base;
+}
 
 /**
  * Parameters for \ref SVGFilterPrimitiveStandardAttributes.
@@ -51,39 +122,14 @@ struct AnimatedFilterPrimitiveComponent {
   std::optional<FilterInput> in;   ///< Animated `in` override, if active.
   std::optional<FilterInput> in2;  ///< Animated `in2` override, if active.
 
-  /// Overlay one optional animated value onto a destination optional field.
-  template <typename T>
-  static void overlay(std::optional<T>& dst, const std::optional<T>& src) {
-    if (src) {
-      dst = src;
-    }
-  }
-
   /// Return \p base overlaid with any active animated primitive attributes.
   FilterPrimitiveComponent applyTo(FilterPrimitiveComponent base) const {
-    overlay(base.result, result);
-    overlay(base.in, in);
-    overlay(base.in2, in2);
+    OverlayAnimatedValue(base.result, result);
+    OverlayAnimatedValue(base.in, in);
+    OverlayAnimatedValue(base.in2, in2);
     return base;
   }
 };
-
-/**
- * Return the base \ref FilterPrimitiveComponent for \p entity overlaid with any active
- * \ref AnimatedFilterPrimitiveComponent values.
- */
-inline std::optional<FilterPrimitiveComponent> PresentedFilterPrimitiveComponent(
-    const Registry& registry, Entity entity) {
-  const auto* base = registry.try_get<FilterPrimitiveComponent>(entity);
-  if (!base) {
-    return std::nullopt;
-  }
-  FilterPrimitiveComponent result = *base;
-  if (const auto* animated = registry.try_get<AnimatedFilterPrimitiveComponent>(entity)) {
-    result = animated->applyTo(std::move(result));
-  }
-  return result;
-}
 
 /**
  * Parameters for \ref SVGFEGaussianBlurElement.
@@ -105,35 +151,16 @@ struct FEGaussianBlurComponent {
  * Active SMIL animation overrides for \ref SVGFEGaussianBlurElement (`stdDeviation`, `edgeMode`).
  */
 struct AnimatedFEGaussianBlurComponent {
-  std::optional<double> stdDeviationX;                        ///< Animated X standard deviation.
-  std::optional<double> stdDeviationY;                        ///< Animated Y standard deviation.
+  std::optional<Vector2d> stdDeviation;                       ///< Animated standard deviations.
   std::optional<FEGaussianBlurComponent::EdgeMode> edgeMode;  ///< Animated edge mode.
 
   /// Return \p base overlaid with any active animated Gaussian blur parameters.
   FEGaussianBlurComponent applyTo(FEGaussianBlurComponent base) const {
-    base.stdDeviationX = stdDeviationX.value_or(base.stdDeviationX);
-    base.stdDeviationY = stdDeviationY.value_or(base.stdDeviationY);
-    base.edgeMode = edgeMode.value_or(base.edgeMode);
+    OverlayAnimatedPair(base.stdDeviationX, base.stdDeviationY, stdDeviation);
+    OverlayAnimatedValue(base.edgeMode, edgeMode);
     return base;
   }
 };
-
-/**
- * Return the base \ref FEGaussianBlurComponent for \p entity overlaid with any active
- * \ref AnimatedFEGaussianBlurComponent values.
- */
-inline std::optional<FEGaussianBlurComponent> PresentedFEGaussianBlurComponent(
-    const Registry& registry, Entity entity) {
-  const auto* base = registry.try_get<FEGaussianBlurComponent>(entity);
-  if (!base) {
-    return std::nullopt;
-  }
-  FEGaussianBlurComponent result = *base;
-  if (const auto* animated = registry.try_get<AnimatedFEGaussianBlurComponent>(entity)) {
-    result = animated->applyTo(result);
-  }
-  return result;
-}
 
 /**
  * Parameters for \ref SVGFEFloodElement.
@@ -165,28 +192,11 @@ struct AnimatedFEOffsetComponent {
 
   /// Return \p base overlaid with any active animated offset coordinates.
   FEOffsetComponent applyTo(FEOffsetComponent base) const {
-    base.dx = dx.value_or(base.dx);
-    base.dy = dy.value_or(base.dy);
+    OverlayAnimatedValue(base.dx, dx);
+    OverlayAnimatedValue(base.dy, dy);
     return base;
   }
 };
-
-/**
- * Return the base \ref FEOffsetComponent for \p entity overlaid with any active
- * \ref AnimatedFEOffsetComponent values.
- */
-inline std::optional<FEOffsetComponent> PresentedFEOffsetComponent(const Registry& registry,
-                                                                   Entity entity) {
-  const auto* base = registry.try_get<FEOffsetComponent>(entity);
-  if (!base) {
-    return std::nullopt;
-  }
-  FEOffsetComponent result = *base;
-  if (const auto* animated = registry.try_get<AnimatedFEOffsetComponent>(entity)) {
-    result = animated->applyTo(result);
-  }
-  return result;
-}
 
 /**
  * Parameters for \ref SVGFECompositeElement.
@@ -211,6 +221,28 @@ struct FECompositeComponent {
 };
 
 /**
+ * Active SMIL animation overrides for \ref SVGFECompositeElement (`operator`, `k1`, `k2`, `k3`,
+ * `k4`).
+ */
+struct AnimatedFECompositeComponent {
+  std::optional<CompositeOperator> op;  ///< Animated `operator` override, if active.
+  std::optional<double> k1;             ///< Animated `k1` override, if active.
+  std::optional<double> k2;             ///< Animated `k2` override, if active.
+  std::optional<double> k3;             ///< Animated `k3` override, if active.
+  std::optional<double> k4;             ///< Animated `k4` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FECompositeComponent applyTo(FECompositeComponent base) const {
+    OverlayAnimatedValue(base.op, op);
+    OverlayAnimatedValue(base.k1, k1);
+    OverlayAnimatedValue(base.k2, k2);
+    OverlayAnimatedValue(base.k3, k3);
+    OverlayAnimatedValue(base.k4, k4);
+    return base;
+  }
+};
+
+/**
  * Parameters for \ref SVGFEColorMatrixElement.
  */
 struct FEColorMatrixComponent {
@@ -224,6 +256,14 @@ struct FEColorMatrixComponent {
 
   Type type = Type::Matrix;    ///< Matrix type.
   std::vector<double> values;  ///< Matrix values (interpretation depends on type).
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEColorMatrixElement (`type`, `values`).
+ */
+struct AnimatedFEColorMatrixComponent {
+  std::optional<FEColorMatrixComponent::Type> type;  ///< Animated `type` override, if active.
+  std::optional<std::vector<double>> values;         ///< Animated `values` override, if active.
 };
 
 /**
@@ -245,6 +285,19 @@ struct FEBlendComponent {
 };
 
 /**
+ * Active SMIL animation overrides for \ref SVGFEBlendElement (`mode`).
+ */
+struct AnimatedFEBlendComponent {
+  std::optional<MixBlendMode> mode;  ///< Animated `mode` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEBlendComponent applyTo(FEBlendComponent base) const {
+    OverlayAnimatedValue(base.mode, mode);
+    return base;
+  }
+};
+
+/**
  * Parameters for \ref SVGFEDropShadowElement.
  */
 struct FEDropShadowComponent {
@@ -260,6 +313,23 @@ struct FEDropShadowComponent {
 
   /// The flood fill opacity, defaults to 1.
   Property<double> floodOpacity{"flood-opacity", []() -> std::optional<double> { return 1.0; }};
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEDropShadowElement (`dx`, `dy`, `stdDeviation`).
+ */
+struct AnimatedFEDropShadowComponent {
+  std::optional<double> dx;              ///< Animated `dx` override, if active.
+  std::optional<double> dy;              ///< Animated `dy` override, if active.
+  std::optional<Vector2d> stdDeviation;  ///< Animated `stdDeviation` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEDropShadowComponent applyTo(FEDropShadowComponent base) const {
+    OverlayAnimatedValue(base.dx, dx);
+    OverlayAnimatedValue(base.dy, dy);
+    OverlayAnimatedPair(base.stdDeviationX, base.stdDeviationY, stdDeviation);
+    return base;
+  }
 };
 
 /**
@@ -304,6 +374,20 @@ struct FEFuncComponent {
 };
 
 /**
+ * Active SMIL animation overrides for a feFuncR/G/B/A element (`type`, `tableValues`, `slope`,
+ * `intercept`, `amplitude`, `exponent`, `offset`).
+ */
+struct AnimatedFEFuncComponent {
+  std::optional<FEFuncComponent::FuncType> type;   ///< Animated `type` override, if active.
+  std::optional<std::vector<double>> tableValues;  ///< Animated `tableValues` override, if active.
+  std::optional<double> slope;                     ///< Animated `slope` override, if active.
+  std::optional<double> intercept;                 ///< Animated `intercept` override, if active.
+  std::optional<double> amplitude;                 ///< Animated `amplitude` override, if active.
+  std::optional<double> exponent;                  ///< Animated `exponent` override, if active.
+  std::optional<double> offset;                    ///< Animated `offset` override, if active.
+};
+
+/**
  * Parameters for \ref SVGFEConvolveMatrixElement.
  */
 struct FEConvolveMatrixComponent {
@@ -329,6 +413,30 @@ struct FEConvolveMatrixComponent {
 };
 
 /**
+ * Active SMIL animation overrides for \ref SVGFEConvolveMatrixElement (`order`, `kernelMatrix`,
+ * `divisor`, `bias`, `targetX`, `targetY`, `edgeMode`, `preserveAlpha`).
+ */
+struct AnimatedFEConvolveMatrixComponent {
+  /// An animated kernel order together with its over-limit flag, which override as one value.
+  struct Order {
+    int x = 0;                  ///< Kernel width.
+    int y = 0;                  ///< Kernel height.
+    bool exceedsLimit = false;  ///< See \ref FEConvolveMatrixComponent::orderExceedsLimit.
+  };
+
+  std::optional<Order> order;  ///< Animated `order` override, if active.
+  std::optional<std::vector<double>>
+      kernelMatrix;               ///< Animated `kernelMatrix` override, if active.
+  std::optional<double> divisor;  ///< Animated `divisor` override, if active.
+  std::optional<double> bias;     ///< Animated `bias` override, if active.
+  std::optional<int> targetX;     ///< Animated `targetX` override, if active.
+  std::optional<int> targetY;     ///< Animated `targetY` override, if active.
+  std::optional<FEConvolveMatrixComponent::EdgeMode>
+      edgeMode;                       ///< Animated `edgeMode` override, if active.
+  std::optional<bool> preserveAlpha;  ///< Animated `preserveAlpha` override, if active.
+};
+
+/**
  * Parameters for \ref SVGFEMorphologyElement.
  */
 struct FEMorphologyComponent {
@@ -341,6 +449,21 @@ struct FEMorphologyComponent {
   Operator op = Operator::Erode;  ///< Erode or dilate.
   double radiusX = 0.0;           ///< Horizontal radius.
   double radiusY = 0.0;           ///< Vertical radius.
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEMorphologyElement (`operator`, `radius`).
+ */
+struct AnimatedFEMorphologyComponent {
+  std::optional<FEMorphologyComponent::Operator> op;  ///< Animated `operator` override, if active.
+  std::optional<Vector2d> radius;                     ///< Animated `radius` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEMorphologyComponent applyTo(FEMorphologyComponent base) const {
+    OverlayAnimatedValue(base.op, op);
+    OverlayAnimatedPair(base.radiusX, base.radiusY, radius);
+    return base;
+  }
 };
 
 /**
@@ -375,6 +498,26 @@ struct FEDisplacementMapComponent {
 };
 
 /**
+ * Active SMIL animation overrides for \ref SVGFEDisplacementMapElement (`scale`,
+ * `xChannelSelector`, `yChannelSelector`).
+ */
+struct AnimatedFEDisplacementMapComponent {
+  std::optional<double> scale;  ///< Animated `scale` override, if active.
+  std::optional<FEDisplacementMapComponent::Channel>
+      xChannelSelector;  ///< Animated `xChannelSelector` override, if active.
+  std::optional<FEDisplacementMapComponent::Channel>
+      yChannelSelector;  ///< Animated `yChannelSelector` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEDisplacementMapComponent applyTo(FEDisplacementMapComponent base) const {
+    OverlayAnimatedValue(base.scale, scale);
+    OverlayAnimatedValue(base.xChannelSelector, xChannelSelector);
+    OverlayAnimatedValue(base.yChannelSelector, yChannelSelector);
+    return base;
+  }
+};
+
+/**
  * Parameters for \ref SVGFETurbulenceElement.
  */
 struct FETurbulenceComponent {
@@ -390,6 +533,28 @@ struct FETurbulenceComponent {
   int numOctaves = 1;            ///< Number of octaves.
   double seed = 0.0;             ///< Random seed.
   bool stitchTiles = false;      ///< Whether to stitch tiles.
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFETurbulenceElement (`type`, `baseFrequency`,
+ * `numOctaves`, `seed`, `stitchTiles`).
+ */
+struct AnimatedFETurbulenceComponent {
+  std::optional<FETurbulenceComponent::Type> type;  ///< Animated `type` override, if active.
+  std::optional<Vector2d> baseFrequency;  ///< Animated `baseFrequency` override, if active.
+  std::optional<int> numOctaves;          ///< Animated `numOctaves` override, if active.
+  std::optional<double> seed;             ///< Animated `seed` override, if active.
+  std::optional<bool> stitchTiles;        ///< Animated `stitchTiles` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FETurbulenceComponent applyTo(FETurbulenceComponent base) const {
+    OverlayAnimatedValue(base.type, type);
+    OverlayAnimatedPair(base.baseFrequencyX, base.baseFrequencyY, baseFrequency);
+    OverlayAnimatedValue(base.numOctaves, numOctaves);
+    OverlayAnimatedValue(base.seed, seed);
+    OverlayAnimatedValue(base.stitchTiles, stitchTiles);
+    return base;
+  }
 };
 
 /**
@@ -410,6 +575,19 @@ struct FEMergeComponent {
 struct FEMergeNodeComponent {
   /// The input to this merge node. Parsed from the `in` attribute.
   std::optional<FilterInput> in;
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEMergeNodeElement (`in`).
+ */
+struct AnimatedFEMergeNodeComponent {
+  std::optional<FilterInput> in;  ///< Animated `in` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEMergeNodeComponent applyTo(FEMergeNodeComponent base) const {
+    OverlayAnimatedValue(base.in, in);
+    return base;
+  }
 };
 
 /**
@@ -442,6 +620,38 @@ struct LightSourceComponent {
 };
 
 /**
+ * Active SMIL animation overrides for a light source element (`azimuth`, `elevation`, `x`, `y`,
+ * `z`, `pointsAtX`, `pointsAtY`, `pointsAtZ`, `specularExponent`, `limitingConeAngle`).
+ */
+struct AnimatedLightSourceComponent {
+  std::optional<double> azimuth;            ///< Animated `azimuth` override, if active.
+  std::optional<double> elevation;          ///< Animated `elevation` override, if active.
+  std::optional<double> x;                  ///< Animated `x` override, if active.
+  std::optional<double> y;                  ///< Animated `y` override, if active.
+  std::optional<double> z;                  ///< Animated `z` override, if active.
+  std::optional<double> pointsAtX;          ///< Animated `pointsAtX` override, if active.
+  std::optional<double> pointsAtY;          ///< Animated `pointsAtY` override, if active.
+  std::optional<double> pointsAtZ;          ///< Animated `pointsAtZ` override, if active.
+  std::optional<double> spotExponent;       ///< Animated `specularExponent` override, if active.
+  std::optional<double> limitingConeAngle;  ///< Animated `limitingConeAngle` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  LightSourceComponent applyTo(LightSourceComponent base) const {
+    OverlayAnimatedValue(base.azimuth, azimuth);
+    OverlayAnimatedValue(base.elevation, elevation);
+    OverlayAnimatedValue(base.x, x);
+    OverlayAnimatedValue(base.y, y);
+    OverlayAnimatedValue(base.z, z);
+    OverlayAnimatedValue(base.pointsAtX, pointsAtX);
+    OverlayAnimatedValue(base.pointsAtY, pointsAtY);
+    OverlayAnimatedValue(base.pointsAtZ, pointsAtZ);
+    OverlayAnimatedValue(base.spotExponent, spotExponent);
+    OverlayAnimatedValue(base.limitingConeAngle, limitingConeAngle);
+    return base;
+  }
+};
+
+/**
  * Parameters for \ref SVGFEDiffuseLightingElement.
  */
 struct FEDiffuseLightingComponent {
@@ -452,6 +662,22 @@ struct FEDiffuseLightingComponent {
   Property<css::Color> lightingColor{"lighting-color", []() -> std::optional<css::Color> {
                                        return css::Color(css::RGBA(0xFF, 0xFF, 0xFF, 0xFF));
                                      }};
+};
+
+/**
+ * Active SMIL animation overrides for \ref SVGFEDiffuseLightingElement (`surfaceScale`,
+ * `diffuseConstant`).
+ */
+struct AnimatedFEDiffuseLightingComponent {
+  std::optional<double> surfaceScale;     ///< Animated `surfaceScale` override, if active.
+  std::optional<double> diffuseConstant;  ///< Animated `diffuseConstant` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FEDiffuseLightingComponent applyTo(FEDiffuseLightingComponent base) const {
+    OverlayAnimatedValue(base.surfaceScale, surfaceScale);
+    OverlayAnimatedValue(base.diffuseConstant, diffuseConstant);
+    return base;
+  }
 };
 
 /**
@@ -467,6 +693,33 @@ struct FESpecularLightingComponent {
                                        return css::Color(css::RGBA(0xFF, 0xFF, 0xFF, 0xFF));
                                      }};
 };
+
+/**
+ * Active SMIL animation overrides for \ref SVGFESpecularLightingElement (`surfaceScale`,
+ * `specularConstant`, `specularExponent`).
+ */
+struct AnimatedFESpecularLightingComponent {
+  std::optional<double> surfaceScale;      ///< Animated `surfaceScale` override, if active.
+  std::optional<double> specularConstant;  ///< Animated `specularConstant` override, if active.
+  std::optional<double> specularExponent;  ///< Animated `specularExponent` override, if active.
+
+  /// Return \p base overlaid with the active overrides.
+  FESpecularLightingComponent applyTo(FESpecularLightingComponent base) const {
+    OverlayAnimatedValue(base.surfaceScale, surfaceScale);
+    OverlayAnimatedValue(base.specularConstant, specularConstant);
+    OverlayAnimatedValue(base.specularExponent, specularExponent);
+    return base;
+  }
+};
+
+/// Every component that holds active overrides of a filter primitive's parameters.
+using AnimatedFilterPrimitiveParameters = entt::type_list<
+    AnimatedFilterPrimitiveComponent, AnimatedFEGaussianBlurComponent, AnimatedFEOffsetComponent,
+    AnimatedFECompositeComponent, AnimatedFEColorMatrixComponent, AnimatedFEBlendComponent,
+    AnimatedFEDropShadowComponent, AnimatedFEFuncComponent, AnimatedFEConvolveMatrixComponent,
+    AnimatedFEMorphologyComponent, AnimatedFEDisplacementMapComponent,
+    AnimatedFETurbulenceComponent, AnimatedFEMergeNodeComponent, AnimatedLightSourceComponent,
+    AnimatedFEDiffuseLightingComponent, AnimatedFESpecularLightingComponent>;
 
 /// @cond INTERNAL
 // Forward declare for presentation attribute parsing helpers.

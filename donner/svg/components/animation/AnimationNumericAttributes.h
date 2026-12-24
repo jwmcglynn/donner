@@ -5,7 +5,6 @@
 #include <initializer_list>
 #include <optional>
 #include <string_view>
-#include <utility>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
@@ -30,26 +29,35 @@ constexpr std::size_t AnimatedFilterListCapacity(std::string_view name) {
   return name == "tableValues" ? kMaximumFilterTableValues + 1 : 0;
 }
 
+/// A numeric attribute, the authored member that holds it and the member for its active override.
+template <typename Component, typename Animated, typename Value>
+struct AnimationNumberField {
+  std::string_view attribute;               //!< Attribute name. Refers to a string literal.
+  Value Component::* base;                  //!< Authored value.
+  std::optional<double> Animated::* value;  //!< Active animation override.
+};
+
 /** Visit a matching numeric field on an existing component.
  * @param registry Document storage with write access held.
  * @param target Animation target.
  * @param name Attribute name.
  * @param fields Attribute/member mappings for this component type.
- * @param visitor Called once with the component and member pointer when found.
+ * @param visitor Called once with the authored component, its member pointer and the member pointer
+ *   of the override when found.
  * @return Whether a matching field exists on this target.
  */
-template <typename Component, typename Value, typename Visitor>
+template <typename Component, typename Animated, typename Value, typename Visitor>
 bool VisitAnimationNumberFields(
     Registry& registry, Entity target, std::string_view name,
-    std::initializer_list<std::pair<std::string_view, Value Component::*>> fields,
+    std::initializer_list<AnimationNumberField<Component, Animated, Value>> fields,
     Visitor& visitor) {
-  auto* component = registry.try_get<Component>(target);
+  const auto* component = registry.try_get<Component>(target);
   if (!component) {
     return false;
   }
-  for (const auto& [attribute, field] : fields) {
-    if (attribute == name) {
-      visitor(*component, field);
+  for (const auto& field : fields) {
+    if (field.attribute == name) {
+      visitor(*component, field.base, field.value);
       return true;
     }
   }
@@ -60,67 +68,99 @@ bool VisitAnimationNumberFields(
  * @param registry Document storage with write access held.
  * @param target Animation target.
  * @param name Attribute name.
- * @param visitor Called with the component and its numeric member pointer.
+ * @param visitor Called with the authored component, its numeric member pointer and the member
+ *   pointer of the override.
  * @return Whether this is a supported numeric attribute on the target.
  */
 template <typename Visitor>
 bool VisitAnimationNumberAttribute(Registry& registry, Entity target, std::string_view name,
                                    Visitor&& visitor) {
-  return VisitAnimationNumberFields<FEOffsetComponent, double>(
+  return VisitAnimationNumberFields<FEOffsetComponent, AnimatedFEOffsetComponent, double>(
              registry, target, name,
-             {{"dx", &FEOffsetComponent::dx}, {"dy", &FEOffsetComponent::dy}}, visitor) ||
-         VisitAnimationNumberFields<FEDropShadowComponent, double>(
-             registry, target, name,
-             {{"dx", &FEDropShadowComponent::dx}, {"dy", &FEDropShadowComponent::dy}}, visitor) ||
-         VisitAnimationNumberFields<FECompositeComponent, double>(
-             registry, target, name,
-             {{"k1", &FECompositeComponent::k1},
-              {"k2", &FECompositeComponent::k2},
-              {"k3", &FECompositeComponent::k3},
-              {"k4", &FECompositeComponent::k4}},
+             {{"dx", &FEOffsetComponent::dx, &AnimatedFEOffsetComponent::dx},
+              {"dy", &FEOffsetComponent::dy, &AnimatedFEOffsetComponent::dy}},
              visitor) ||
-         VisitAnimationNumberFields<FEFuncComponent, double>(
+         VisitAnimationNumberFields<FEDropShadowComponent, AnimatedFEDropShadowComponent, double>(
              registry, target, name,
-             {{"slope", &FEFuncComponent::slope},
-              {"intercept", &FEFuncComponent::intercept},
-              {"amplitude", &FEFuncComponent::amplitude},
-              {"exponent", &FEFuncComponent::exponent},
-              {"offset", &FEFuncComponent::offset}},
+             {{"dx", &FEDropShadowComponent::dx, &AnimatedFEDropShadowComponent::dx},
+              {"dy", &FEDropShadowComponent::dy, &AnimatedFEDropShadowComponent::dy}},
              visitor) ||
-         VisitAnimationNumberFields<FEConvolveMatrixComponent, double>(
-             registry, target, name, {{"bias", &FEConvolveMatrixComponent::bias}}, visitor) ||
-         VisitAnimationNumberFields<FEConvolveMatrixComponent, std::optional<double>>(
-             registry, target, name, {{"divisor", &FEConvolveMatrixComponent::divisor}}, visitor) ||
-         VisitAnimationNumberFields<FEDisplacementMapComponent, double>(
-             registry, target, name, {{"scale", &FEDisplacementMapComponent::scale}}, visitor) ||
-         VisitAnimationNumberFields<FETurbulenceComponent, double>(
-             registry, target, name, {{"seed", &FETurbulenceComponent::seed}}, visitor) ||
-         VisitAnimationNumberFields<FEDiffuseLightingComponent, double>(
+         VisitAnimationNumberFields<FECompositeComponent, AnimatedFECompositeComponent, double>(
              registry, target, name,
-             {{"surfaceScale", &FEDiffuseLightingComponent::surfaceScale},
-              {"diffuseConstant", &FEDiffuseLightingComponent::diffuseConstant}},
+             {{"k1", &FECompositeComponent::k1, &AnimatedFECompositeComponent::k1},
+              {"k2", &FECompositeComponent::k2, &AnimatedFECompositeComponent::k2},
+              {"k3", &FECompositeComponent::k3, &AnimatedFECompositeComponent::k3},
+              {"k4", &FECompositeComponent::k4, &AnimatedFECompositeComponent::k4}},
              visitor) ||
-         VisitAnimationNumberFields<FESpecularLightingComponent, double>(
+         VisitAnimationNumberFields<FEFuncComponent, AnimatedFEFuncComponent, double>(
              registry, target, name,
-             {{"surfaceScale", &FESpecularLightingComponent::surfaceScale},
-              {"specularConstant", &FESpecularLightingComponent::specularConstant},
-              {"specularExponent", &FESpecularLightingComponent::specularExponent}},
+             {{"slope", &FEFuncComponent::slope, &AnimatedFEFuncComponent::slope},
+              {"intercept", &FEFuncComponent::intercept, &AnimatedFEFuncComponent::intercept},
+              {"amplitude", &FEFuncComponent::amplitude, &AnimatedFEFuncComponent::amplitude},
+              {"exponent", &FEFuncComponent::exponent, &AnimatedFEFuncComponent::exponent},
+              {"offset", &FEFuncComponent::offset, &AnimatedFEFuncComponent::offset}},
              visitor) ||
-         VisitAnimationNumberFields<LightSourceComponent, double>(
+         VisitAnimationNumberFields<FEConvolveMatrixComponent, AnimatedFEConvolveMatrixComponent,
+                                    double>(
              registry, target, name,
-             {{"azimuth", &LightSourceComponent::azimuth},
-              {"elevation", &LightSourceComponent::elevation},
-              {"x", &LightSourceComponent::x},
-              {"y", &LightSourceComponent::y},
-              {"z", &LightSourceComponent::z},
-              {"pointsAtX", &LightSourceComponent::pointsAtX},
-              {"pointsAtY", &LightSourceComponent::pointsAtY},
-              {"pointsAtZ", &LightSourceComponent::pointsAtZ},
-              {"specularExponent", &LightSourceComponent::spotExponent}},
+             {{"bias", &FEConvolveMatrixComponent::bias, &AnimatedFEConvolveMatrixComponent::bias}},
              visitor) ||
-         VisitAnimationNumberFields<LightSourceComponent, std::optional<double>>(
+         VisitAnimationNumberFields<FEConvolveMatrixComponent, AnimatedFEConvolveMatrixComponent,
+                                    std::optional<double>>(
              registry, target, name,
-             {{"limitingConeAngle", &LightSourceComponent::limitingConeAngle}}, visitor);
+             {{"divisor", &FEConvolveMatrixComponent::divisor,
+               &AnimatedFEConvolveMatrixComponent::divisor}},
+             visitor) ||
+         VisitAnimationNumberFields<FEDisplacementMapComponent, AnimatedFEDisplacementMapComponent,
+                                    double>(registry, target, name,
+                                            {{"scale", &FEDisplacementMapComponent::scale,
+                                              &AnimatedFEDisplacementMapComponent::scale}},
+                                            visitor) ||
+         VisitAnimationNumberFields<FETurbulenceComponent, AnimatedFETurbulenceComponent, double>(
+             registry, target, name,
+             {{"seed", &FETurbulenceComponent::seed, &AnimatedFETurbulenceComponent::seed}},
+             visitor) ||
+         VisitAnimationNumberFields<FEDiffuseLightingComponent, AnimatedFEDiffuseLightingComponent,
+                                    double>(
+             registry, target, name,
+             {{"surfaceScale", &FEDiffuseLightingComponent::surfaceScale,
+               &AnimatedFEDiffuseLightingComponent::surfaceScale},
+              {"diffuseConstant", &FEDiffuseLightingComponent::diffuseConstant,
+               &AnimatedFEDiffuseLightingComponent::diffuseConstant}},
+             visitor) ||
+         VisitAnimationNumberFields<FESpecularLightingComponent,
+                                    AnimatedFESpecularLightingComponent, double>(
+             registry, target, name,
+             {{"surfaceScale", &FESpecularLightingComponent::surfaceScale,
+               &AnimatedFESpecularLightingComponent::surfaceScale},
+              {"specularConstant", &FESpecularLightingComponent::specularConstant,
+               &AnimatedFESpecularLightingComponent::specularConstant},
+              {"specularExponent", &FESpecularLightingComponent::specularExponent,
+               &AnimatedFESpecularLightingComponent::specularExponent}},
+             visitor) ||
+         VisitAnimationNumberFields<LightSourceComponent, AnimatedLightSourceComponent, double>(
+             registry, target, name,
+             {{"azimuth", &LightSourceComponent::azimuth, &AnimatedLightSourceComponent::azimuth},
+              {"elevation", &LightSourceComponent::elevation,
+               &AnimatedLightSourceComponent::elevation},
+              {"x", &LightSourceComponent::x, &AnimatedLightSourceComponent::x},
+              {"y", &LightSourceComponent::y, &AnimatedLightSourceComponent::y},
+              {"z", &LightSourceComponent::z, &AnimatedLightSourceComponent::z},
+              {"pointsAtX", &LightSourceComponent::pointsAtX,
+               &AnimatedLightSourceComponent::pointsAtX},
+              {"pointsAtY", &LightSourceComponent::pointsAtY,
+               &AnimatedLightSourceComponent::pointsAtY},
+              {"pointsAtZ", &LightSourceComponent::pointsAtZ,
+               &AnimatedLightSourceComponent::pointsAtZ},
+              {"specularExponent", &LightSourceComponent::spotExponent,
+               &AnimatedLightSourceComponent::spotExponent}},
+             visitor) ||
+         VisitAnimationNumberFields<LightSourceComponent, AnimatedLightSourceComponent,
+                                    std::optional<double>>(
+             registry, target, name,
+             {{"limitingConeAngle", &LightSourceComponent::limitingConeAngle,
+               &AnimatedLightSourceComponent::limitingConeAngle}},
+             visitor);
 }
 
 }  // namespace donner::svg::components
