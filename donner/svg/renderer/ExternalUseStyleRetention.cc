@@ -72,8 +72,8 @@ struct RetainedSubtree {
   std::optional<OccurrenceInputs> inputs;
   /// Value of \ref ExternalUseRetainedState::draws when this subtree was last drawn.
   std::uint64_t lastDrawn = 0;
-  /// The viewport the `<use>` established when the subtree was last laid out, if any. Rebuilds for
-  /// other occurrences lay the subtree out in it too, see \ref InstallOtherViewports.
+  /// The viewport the `<use>` established when the subtree was last laid out, if it was. Rebuilds
+  /// for other occurrences lay the subtree out in it too, see \ref InstallOtherViewports.
   std::optional<Box2d> viewport;
 };
 
@@ -303,6 +303,8 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
     entry = state.subtrees.insert(state.subtrees.end(), RetainedSubtree{.root = occurrence.root});
   }
   entry->inputs.reset();
+  // The layout is dropped too, and made again in the viewport of this draw.
+  entry->viewport.reset();
   if (retain) {
     entry->inputs = SnapshotInputs(occurrence);
   }
@@ -324,10 +326,8 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
   if (entry == state.subtrees.end()) {
     return;
   }
-  const bool current = entry->viewport == viewport;
-  entry->viewport = viewport;
-  const auto* dirty = registry.try_get<DirtyFlagsComponent>(occurrence.root);
-  if (current || !viewport || (dirty && dirty->test(DirtyFlagsComponent::Style)) ||
+  const std::optional<Box2d> laidOutIn = std::exchange(entry->viewport, viewport);
+  if (!laidOutIn || !viewport || laidOutIn == viewport ||
       PresentedViewBox(registry, occurrence.root)) {
     return;
   }
