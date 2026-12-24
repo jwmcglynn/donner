@@ -1004,6 +1004,50 @@ TEST(RendererPublicApiTest, PngIntrinsicDimensionsPlaceWidthHeightAndAutoImages)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// The text is red on the red image, so all builds draw the same pixels. The rect sets the crop of
+/// the group, because renderElement() does not count images.
+SVGDocument ImageTextAndGradientDocument() {
+  return ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="24" height="8">
+      <linearGradient id="gradient" gradientUnits="userSpaceOnUse" x2="8"
+          gradientTransform="translate(8 0)"><stop stop-color="lime"/><stop offset="1"/>
+      </linearGradient>
+      <g id="group"><rect id="rect" width="24" height="8" fill="url(#gradient)"/>
+      <image width="8" height="8" href=")svg" +
+      std::string(kAnalyticRedPngDataUrl) +
+      R"svg("/><text x="2" y="6" font-size="4" fill="red">i</text></g></svg>)svg");
+}
+
+/// In a build without text, the first getter that needs fonts can run after a draw.
+TEST(RendererPublicApiTest, ComputedGeometryGetterKeepsTheNextDraw) {
+  SVGDocument document = ImageTextAndGradientDocument();
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap expected = NormalizeSnapshot(renderer.takeSnapshot());
+  EXPECT_THAT(document.querySelector("#rect")->cast<SVGRectElement>().computedSpline(),
+              testing::Ne(std::nullopt));
+  renderer.draw(document);
+  editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), expected,
+                                       "computed-geometry-getter-next-draw",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// In a build without text, the text bounds in renderElement() are the first use of fonts.
+TEST(RendererPublicApiTest, RenderElementWithTextKeepsImagesAndTheNextDraw) {
+  SVGDocument document = ImageTextAndGradientDocument();
+  Renderer renderer;
+  renderer.draw(document);
+  const RendererBitmap expected = NormalizeSnapshot(renderer.takeSnapshot());
+  editor::tests::CompareBitmapToBitmap(
+      NormalizeSnapshot(
+          renderer.renderElement(*document.querySelector("#group"), Vector2i(24, 8)).bitmap()),
+      expected, "render-element-with-text", editor::tests::PixelmatchIdentityParams());
+  renderer.draw(document);
+  editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), expected,
+                                       "render-element-with-text-next-draw",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SecureDataSvgDoesNotExecuteExperimentalAnimation) {
   constexpr std::string_view kChild =
       "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>"

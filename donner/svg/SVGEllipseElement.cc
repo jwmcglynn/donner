@@ -1,6 +1,7 @@
 #include "donner/svg/SVGEllipseElement.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/ComputedGeometryQuery.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -75,17 +76,17 @@ Lengthd SVGEllipseElement::computedCy() const {
 }
 
 Lengthd SVGEllipseElement::computedRx() const {
-  compute();
+  const FontMetrics fontMetrics = compute();
 
   return std::get<0>(handle_.get<components::ComputedEllipseComponent>().properties.calculateRx(
-      components::LayoutSystem().getViewBox(handle_), FontMetrics()));
+      components::LayoutSystem().getViewBox(handle_), fontMetrics));
 }
 
 Lengthd SVGEllipseElement::computedRy() const {
-  compute();
+  const FontMetrics fontMetrics = compute();
 
   return std::get<0>(handle_.get<components::ComputedEllipseComponent>().properties.calculateRy(
-      components::LayoutSystem().getViewBox(handle_), FontMetrics()));
+      components::LayoutSystem().getViewBox(handle_), fontMetrics));
 }
 
 void SVGEllipseElement::invalidate() const {
@@ -94,13 +95,13 @@ void SVGEllipseElement::invalidate() const {
   handle_.remove<components::ComputedPathComponent>(access);
 }
 
-void SVGEllipseElement::compute() const {
+FontMetrics SVGEllipseElement::compute() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  restoreStandaloneState();
-  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  const FontMetrics fontMetrics = details::PrepareComputedGeometryQuery(handle_);
   auto& ellipse = handle_.get_or_emplace<components::EllipseComponent>(access);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  components::ShapeSystem().createComputedPath(handle_, ellipse, FontMetrics(), disabledSink);
+  components::ShapeSystem().createComputedPath(handle_, ellipse, fontMetrics, disabledSink);
+  return fontMetrics;
 }
 
 }  // namespace donner::svg

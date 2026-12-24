@@ -295,7 +295,8 @@ public:
 
 private:
   void invalidate() const;
-  void compute() const;
+  /// Compute the geometry and return the font metrics that it was resolved with.
+  FontMetrics compute() const;
 };
 
 }  // namespace donner::svg

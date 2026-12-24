@@ -4332,6 +4332,15 @@ TextEngine::~TextEngine() {
 }
 
 void TextEngine::installFontMetricsProvider(Registry& registry, TextEngine& engine) {
+  if (!registry.ctx().contains<FontMetricsProvider>()) {
+    // Layout computed without fonts can hold sizes in font units from fallback metrics.
+    components::LayoutSystem::discardComputedLayout(registry);
+    // A build without text renders without a provider, so its next draw must prepare layout again.
+    if (auto* renderState = registry.ctx().find<components::RenderTreeState>();
+        renderState && renderState->hasBeenBuilt) {
+      renderState->requestFullStyleRecompute();
+    }
+  }
   registry.ctx().insert_or_assign<FontMetricsProvider>(FontMetricsProvider{
       [&engine, alive = engine.alive_](Registry&, Entity entity, const Box2d& viewBox) {
         return *alive
@@ -4408,7 +4417,9 @@ void TextEngine::ensureDocumentFontsPrepared(Registry& registry) {
   }
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   components::StyleSystem::synchronizeDocumentFontFaces(registry);
-  resourceManager->loadResources(disabledSink);
+  if (!resourceManager->loadResourcesForFontQuery(disabledSink)) {
+    return;
+  }
 
   auto& fontManager = registry.ctx().contains<FontManager>()
                           ? registry.ctx().get<FontManager>()

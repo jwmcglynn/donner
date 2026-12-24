@@ -1,6 +1,7 @@
 #include "donner/svg/SVGRectElement.h"
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/svg/ComputedGeometryQuery.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -110,17 +111,17 @@ Lengthd SVGRectElement::computedHeight() const {
 }
 
 Lengthd SVGRectElement::computedRx() const {
-  compute();
+  const FontMetrics fontMetrics = compute();
 
   return std::get<0>(handle_.get<components::ComputedRectComponent>().properties.calculateRx(
-      components::LayoutSystem().getViewBox(handle_), FontMetrics()));
+      components::LayoutSystem().getViewBox(handle_), fontMetrics));
 }
 
 Lengthd SVGRectElement::computedRy() const {
-  compute();
+  const FontMetrics fontMetrics = compute();
 
   return std::get<0>(handle_.get<components::ComputedRectComponent>().properties.calculateRy(
-      components::LayoutSystem().getViewBox(handle_), FontMetrics()));
+      components::LayoutSystem().getViewBox(handle_), fontMetrics));
 }
 
 std::optional<Path> SVGRectElement::computedSpline() const {
@@ -138,13 +139,13 @@ void SVGRectElement::invalidate() const {
   handle_.remove<components::ComputedPathComponent>(access);
 }
 
-void SVGRectElement::compute() const {
+FontMetrics SVGRectElement::compute() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
-  restoreStandaloneState();
-  components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
+  const FontMetrics fontMetrics = details::PrepareComputedGeometryQuery(handle_);
   auto& rect = handle_.get_or_emplace<components::RectComponent>(access);
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  components::ShapeSystem().createComputedPath(handle_, rect, FontMetrics(), disabledSink);
+  components::ShapeSystem().createComputedPath(handle_, rect, fontMetrics, disabledSink);
+  return fontMetrics;
 }
 
 }  // namespace donner::svg

@@ -64,6 +64,19 @@ public:
   void loadResources(ParseWarningSink& warningSink);
 
   /**
+   * Load what a query that depends on fonts needs, without calling the application while this
+   * thread holds write access to a document in \ref ThreadingMode::ConcurrentDom.
+   *
+   * Without that access this is \ref loadResources. With it, only fonts are loaded. Images stay
+   * pending until the document is prepared for rendering, also images in data URLs. If the
+   * application would have to fetch a font, nothing is loaded.
+   *
+   * @param warningSink Sink to collect warnings.
+   * @return False if a font stays pending because the application would have to fetch it.
+   */
+  bool loadResourcesForFontQuery(ParseWarningSink& warningSink);
+
+  /**
    * Set the user-supplied \ref ResourceLoaderInterface which handles loading URLs and returning
    * their contents.
    *
@@ -267,6 +280,8 @@ private:
   std::vector<bool> fontFaceQueued_;
 
   void queueFontFace(std::size_t index);
+  /// Load the queued font faces through \p loader and empty the queue.
+  void loadPendingFontFaces(ResourceLoaderInterface& loader, ParseWarningSink& warningSink);
 
   struct StylesheetFontFaceRegistration {
     const css::FontFace* data = nullptr;

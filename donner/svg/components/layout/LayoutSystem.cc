@@ -864,11 +864,15 @@ void LayoutSystem::preparePendingLayoutForPublicQuery(Registry& registry) {
   if (!state || state->preRenderLayoutCurrent) {
     return;
   }
+  discardComputedLayout(registry);
+  state->preRenderLayoutCurrent = true;
+}
+
+void LayoutSystem::discardComputedLayout(Registry& registry) {
   registry.clear<ComputedSizedElementComponent>();
   registry.clear<ComputedLocalTransformComponent>();
   registry.clear<ComputedViewBoxComponent>();
   registry.clear<ComputedAbsoluteTransformComponent>();
-  state->preRenderLayoutCurrent = true;
 }
 
 std::optional<float> LayoutSystem::intrinsicAspectRatio(EntityHandle entity,
