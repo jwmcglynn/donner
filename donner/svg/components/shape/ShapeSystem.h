@@ -234,12 +234,12 @@ public:
   bool pathFillIntersects(EntityHandle handle, const Vector2d& point, FillRule fillRule);
 
   /**
-   * Returns true if the shape's path stroke intersects the given point, using an approximate
-   * computation from the stroke-width.
+   * Returns true if the given point is within half of \p strokeWidth of the shape's path. Caps and
+   * joins are approximated as round.
    *
    * @param handle Entity handle containing the shape
    * @param point Point to intersect
-   * @param strokeWidth Stroke width to use for the intersection test
+   * @param strokeWidth Full stroke width to use for the intersection test
    */
   bool pathStrokeIntersects(EntityHandle handle, const Vector2d& point, double strokeWidth);
 

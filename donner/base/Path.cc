@@ -1438,8 +1438,8 @@ bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTol
                                 windingTolerance);
 }
 
-bool Path::isOnPath(const Vector2d& point, double strokeWidth) const {
-  return HitTestPathStroke(commands_, points_, point, strokeWidth) == PathHitResult::Hit;
+bool Path::isOnPath(const Vector2d& point, double maximumDistance) const {
+  return HitTestPathStroke(commands_, points_, point, maximumDistance) == PathHitResult::Hit;
 }
 
 namespace {

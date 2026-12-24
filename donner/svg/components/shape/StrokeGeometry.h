@@ -84,6 +84,43 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
 bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& point);
 
 /**
+ * Returns the stroke style of \p properties without its dash pattern.
+ *
+ * @param properties Computed style supplying the cap, the join and the miter limit.
+ * @param width Resolved stroke width, in the space of the path to stroke.
+ */
+StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width);
+
+/**
+ * Returns the segments of \p path whose bounds are within \p distance of \p point, or an empty path
+ * when there are none.
+ *
+ * Adjacent segments stay connected and a subpath that is near in full stays closed, so where a
+ * stroke's caps and joins reach at most \p distance from the path, stroking the result paints
+ * \p point exactly when stroking \p path does. A subpath that is closed right after its start is
+ * returned as a zero-length line, which paints the caps that the closed point has.
+ *
+ * @param path Path to stroke.
+ * @param point Point to test, in the space of \p path.
+ * @param distance Furthest that the stroke reaches from the path.
+ */
+Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance);
+
+/**
+ * Returns the tolerance to flatten \p centerline with before testing a point against the outline of
+ * its stroke.
+ *
+ * The tolerance is relative to the smaller of the stroke width and the smallest curve, because a
+ * chord that is close to a tight curve can still turn far enough to misplace the edge of a wide
+ * stroke. One millionth of the path's extent bounds it from below.
+ *
+ * @param centerline Path to stroke.
+ * @param bounds Bounds of \p centerline.
+ * @param width Stroke width, in the space of \p centerline.
+ */
+double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width);
+
+/**
  * Returns true if \p point is in or on the outline of the stroke of \p path, built from
  * \p dataHandle's computed stroke properties as the renderer builds it.
  *

@@ -1454,7 +1454,7 @@ bool ShapeSystem::pathStrokeIntersects(EntityHandle handle, const Vector2d& poin
   if (ComputedPathComponent* computedPath = createComputedPathIfShape(
           handle, LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d()),
           disabledSink)) {
-    return computedPath->spline.isOnPath(point, strokeWidth);
+    return computedPath->spline.isOnPath(point, strokeWidth * 0.5);
   }
 
   return false;

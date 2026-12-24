@@ -5979,9 +5979,12 @@ bool EditorShell::bufferedClickCanStartMarquee(bool selectToolActive,
     return false;
   }
   const auto& pendingClick = *interactionController_.pendingClick();
+  const double pixelsPerDocUnit = pendingClick.modifiers.pixelsPerDocUnit;
   return !pendingClick.modifiers.doubleClick &&
-         !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint) &&
-         !selectTool_.clickHitsImmediatelySelectableElement(app_, pendingClick.documentPoint);
+         !selectTool_.clickHitsCurrentSelection(app_, pendingClick.documentPoint,
+                                                pixelsPerDocUnit) &&
+         !selectTool_.clickHitsImmediatelySelectableElement(app_, pendingClick.documentPoint,
+                                                            pixelsPerDocUnit);
 }
 
 EditorShell::BufferedClickIntent EditorShell::prepareBufferedClickIntent(
@@ -6677,11 +6680,7 @@ void EditorShell::renderRenderPane(ImGuiWindowFlags paneFlags) {
     return interactionController_.viewport().screenToDocument(
         Vector2d(screenPoint.x, screenPoint.y));
   };
-  // INVARIANT: Increase only the touch hit region. Changing the visual scale would enlarge
-  // the same handles on touch displays.
-  const double pointerHitTestPixelsPerDocUnit =
-      interactionController_.viewport().pixelsPerDocUnit() /
-      (adaptiveUiLayout_.compactTouch() ? 2.0 : 1.0);
+  const double pointerHitTestPixelsPerDocUnit = pointerHitTestScale();
 
   if (ImGui::IsMouseClicked(ImGuiMouseButton_Right, /*repeat=*/false)) {
     handleRenderPaneRightClick(previewAllowsEditing(canvasHovered),
@@ -8250,7 +8249,7 @@ void EditorShell::refreshXrayCandidates(const Vector2d& point, bool sameScene) {
     xray_ = {};
     return;
   }
-  const auto hits = app_.xrayHits(point);
+  const auto hits = app_.xrayHits(point, pointerHitTestScale());
   if (!sameScene ||
       !std::ranges::equal(hits, xray_.candidates, {}, std::identity{}, &XrayCandidate::element)) {
     xray_.candidates.clear();
@@ -11030,7 +11029,8 @@ bool EditorShell::tryBeginTextEditingFromSelectDoubleClick(const Vector2d& docum
   if (!isSelectionToolActive() || !modifiers.doubleClick || !app_.hasDocument()) {
     return false;
   }
-  const std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint);
+  const std::optional<svg::SVGGraphicsElement> hit =
+      app_.hitTest(documentPoint, modifiers.pixelsPerDocUnit);
   if (!hit.has_value() || IsLocked(*hit) || selectTool_.selectionTarget(app_, *hit) != *hit) {
     return false;
   }
@@ -11254,12 +11254,20 @@ bool EditorShell::flushInteractiveDragMutationAndRequestRender() {
   return true;
 }
 
+double EditorShell::pointerHitTestScale() const {
+  // INVARIANT: Increase only the touch hit region. Changing the visual scale would enlarge
+  // the same handles on touch displays.
+  return interactionController_.viewport().pixelsPerDocUnit() /
+         (adaptiveUiLayout_.compactTouch() ? 2.0 : 1.0);
+}
+
 void EditorShell::openRenderPaneContextMenu(const Vector2d& documentPoint) {
   renderContextMenuDocumentPoint_ = documentPoint;
   renderContextMenuHitElement_.reset();
 
   if (app_.hasDocument() && !renderCoordinator_.renderWorker().isBusy()) {
-    if (std::optional<svg::SVGGraphicsElement> hit = app_.hitTest(documentPoint)) {
+    if (std::optional<svg::SVGGraphicsElement> hit =
+            app_.hitTest(documentPoint, pointerHitTestScale())) {
       renderContextMenuHitElement_ = *hit;
     }
   }

@@ -1,5 +1,6 @@
 #include "donner/editor/EditorApp.h"
 
+#include <array>
 #include <chrono>
 #include <future>
 #include <optional>
@@ -426,6 +427,70 @@ TEST(EditorAppTest, HitTestReturnsTopElementAtPoint) {
   // Empty space outside both rects.
   auto miss = app.hitTest(Vector2d(80.0, 80.0));
   EXPECT_FALSE(miss.has_value());
+}
+
+// A hairline paints half a pixel to each side, so selecting it needs a tolerance that does not
+// change with the zoom. Filled edges have none.
+TEST(EditorAppTest, HitTestKeepsThinLinesSelectableAtEveryZoom) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <rect id="paper" width="200" height="100" fill="white"/>
+      <line id="hairline" x1="10" y1="50" x2="190" y2="50" stroke="black" stroke-width="1"/>
+    </svg>)svg"));
+  const auto idAt = [&](double y, double pixelsPerDocUnit) -> std::string {
+    const auto hit = app.hitTest(Vector2d(100, y), pixelsPerDocUnit);
+    return hit ? std::string(hit->id()) : std::string();
+  };
+
+  EXPECT_THAT(idAt(52.4, 1.0), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(52.6, 1.0), testing::Eq("paper"));
+  EXPECT_THAT(idAt(50.9, 4.0), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(51.1, 4.0), testing::Eq("paper"));
+  EXPECT_THAT(idAt(58.4, 0.25), testing::Eq("hairline"));
+  EXPECT_THAT(idAt(58.6, 0.25), testing::Eq("paper"));
+
+  EXPECT_THAT(idAt(101.0, 1.0), testing::IsEmpty());
+}
+
+TEST(EditorAppTest, HitTestReachesTheToleranceAroundAGentleCurveAtEveryZoom) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <path id="curve" d="M 20 40 C 45 44.5 95 44.5 120 40" fill="none" stroke="black"
+            stroke-width="1"/>
+    </svg>)svg"));
+  // The stroke's lowest painted point is (70, 43.875).
+  constexpr double kPaintedEdge = 43.875;
+  for (const double pixelsPerDocUnit : {0.25, 1.0, 4.0}) {
+    SCOPED_TRACE(pixelsPerDocUnit);
+    const double tolerance = 2.0 / pixelsPerDocUnit;
+    EXPECT_THAT(app.hitTest(Vector2d(70, kPaintedEdge + tolerance * 0.95), pixelsPerDocUnit),
+                testing::Ne(std::nullopt));
+    EXPECT_THAT(app.hitTest(Vector2d(70, kPaintedEdge + tolerance * 1.05), pixelsPerDocUnit),
+                testing::Eq(std::nullopt));
+  }
+}
+
+// The tolerance is measured on the screen, so it is the same on all sides of a line that is scaled
+// unevenly.
+TEST(EditorAppTest, HitTestToleranceIsEvenAroundAnUnevenlyScaledLine) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="100">
+      <line id="line" x1="1" y1="50" x2="3" y2="50" fill="none" stroke="black" stroke-width="10"
+            transform="scale(100 1)"/>
+    </svg>)svg"));
+  for (const double pixelsPerDocUnit : {0.5, 1.0, 4.0}) {
+    SCOPED_TRACE(pixelsPerDocUnit);
+    const double tolerance = 2.0 / pixelsPerDocUnit;
+    const auto hitsOutside = [&](double distance) {
+      return std::array{app.hitTest(Vector2d(200, 55 + distance), pixelsPerDocUnit).has_value(),
+                        app.hitTest(Vector2d(300 + distance, 50), pixelsPerDocUnit).has_value()};
+    };
+    EXPECT_THAT(hitsOutside(tolerance * 0.95), testing::Each(true));
+    EXPECT_THAT(hitsOutside(tolerance * 1.05), testing::Each(false));
+  }
 }
 
 TEST(EditorAppTest, EditingHitTestOverUseContentSelectsTheUseElement) {

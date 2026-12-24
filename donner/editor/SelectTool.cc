@@ -277,13 +277,15 @@ svg::SVGElement SelectTool::selectionTarget(const EditorApp& editor,
   });
 }
 
-bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& documentPoint) const {
+bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& documentPoint,
+                                           double pixelsPerDocUnit) const {
   const auto& currentSelection = editor.selectedElements();
   if (currentSelection.empty()) {
     return false;
   }
 
-  const std::optional<svg::SVGGraphicsElement> hit = editor.hitTest(documentPoint);
+  const std::optional<svg::SVGGraphicsElement> hit =
+      editor.hitTest(documentPoint, pixelsPerDocUnit);
   if (!hit.has_value()) {
     return false;
   }
@@ -299,8 +301,10 @@ bool SelectTool::clickHitsCurrentSelection(EditorApp& editor, const Vector2d& do
 }
 
 bool SelectTool::clickHitsImmediatelySelectableElement(EditorApp& editor,
-                                                       const Vector2d& documentPoint) const {
-  const std::optional<svg::SVGGraphicsElement> hit = editor.hitTest(documentPoint);
+                                                       const Vector2d& documentPoint,
+                                                       double pixelsPerDocUnit) const {
+  const std::optional<svg::SVGGraphicsElement> hit =
+      editor.hitTest(documentPoint, pixelsPerDocUnit);
   return hit.has_value() && !IsLocked(*hit);
 }
 
@@ -411,7 +415,7 @@ void SelectTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
     }
   }
 
-  const auto hit = editor.hitTest(documentPoint);
+  const auto hit = editor.hitTest(documentPoint, modifiers.pixelsPerDocUnit);
   if (modifiers.doubleClick && handleFocusDoubleClick(editor, hit)) {
     return;
   }

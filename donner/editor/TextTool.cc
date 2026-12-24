@@ -646,7 +646,8 @@ void TextTool::onMouseDown(EditorApp& editor, const Vector2d& documentPoint,
 
   // A click on existing (unlocked) text opens an editing session on it with
   // the caret at the clicked character.
-  if (const std::optional<svg::SVGGraphicsElement> hit = editor.hitTest(documentPoint);
+  if (const std::optional<svg::SVGGraphicsElement> hit =
+          editor.hitTest(documentPoint, modifiers.pixelsPerDocUnit);
       hit.has_value() && !IsLocked(*hit)) {
     const std::optional<svg::SVGTextElement> hitText = hit->withReadAccess(
         [&hit](svg::DocumentReadAccess&, EntityHandle) -> std::optional<svg::SVGTextElement> {

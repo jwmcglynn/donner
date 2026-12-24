@@ -1567,12 +1567,12 @@ interactivity_accessibility	val:pointer-events/auto	conformant	-	-	yes
 interactivity_accessibility	val:pointer-events/bounding-box	partial	low	S	yes
 interactivity_accessibility	val:pointer-events/visiblePainted	conformant	-	-	yes
 interactivity_accessibility	val:pointer-events/visibleFill	conformant	-	-	yes
-interactivity_accessibility	val:pointer-events/visibleStroke	divergent	low	S	yes
-interactivity_accessibility	val:pointer-events/visible	partial	low	S	no
+interactivity_accessibility	val:pointer-events/visibleStroke	conformant	-	-	yes
+interactivity_accessibility	val:pointer-events/visible	conformant	-	-	yes
 interactivity_accessibility	val:pointer-events/painted	conformant	-	-	yes
 interactivity_accessibility	val:pointer-events/fill	conformant-untested	-	-	no
-interactivity_accessibility	val:pointer-events/stroke	partial	low	S	yes
-interactivity_accessibility	val:pointer-events/all	partial	low	S	no
+interactivity_accessibility	val:pointer-events/stroke	conformant	-	-	yes
+interactivity_accessibility	val:pointer-events/all	conformant	-	-	yes
 interactivity_accessibility	val:pointer-events/none	conformant	-	-	yes
 interactivity_accessibility	prop:cursor	partial	low	S	yes
 interactivity_accessibility	val:cursor/auto	conformant	-	-	yes
@@ -1618,8 +1618,8 @@ interactivity_accessibility	prop:touch-action	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-topmost-target	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-no-target-ignored	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-fill-region	conformant	-	-	yes
-interactivity_accessibility	feat:svg2/interact-hit-stroke-region	divergent	low	M	yes
-interactivity_accessibility	feat:svg2/interact-hit-stroke-ignores-stroke-value	divergent	low	S	no
+interactivity_accessibility	feat:svg2/interact-hit-stroke-region	partial	low	M	yes
+interactivity_accessibility	feat:svg2/interact-hit-stroke-ignores-stroke-value	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-markers	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-text-character-cells	divergent	medium	M	yes
 interactivity_accessibility	feat:svg2/interact-hit-text-paint-and-visibility	divergent	low	S	no

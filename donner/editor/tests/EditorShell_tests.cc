@@ -1314,6 +1314,9 @@ public:
   static void SetMotionRecording(EditorShell& shell, bool recording) {
     shell.motionRecording_ = recording;
   }
+  static bool HitsActiveMotionTarget(const EditorShell& shell, const Vector2d& documentPoint) {
+    return shell.hitActiveMotionTarget(documentPoint);
+  }
   static void SelectMotionTarget(EditorShell& shell, svg::SVGElement target) {
     shell.selectMotionTarget(std::move(target));
   }
@@ -6709,6 +6712,26 @@ TEST(EditorShellTest, RenderContextMenuOpenStoresPointAndHitElement) {
   EditorShellTestAccess::OpenRenderPaneContextMenu(invalidShell, Vector2d(1.0, 1.0));
   EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuOpenRequested(invalidShell));
   EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuHasHitElement(invalidShell));
+}
+
+TEST(EditorShellTest, TouchLayoutDoublesTheContextMenuStrokeTolerance) {
+  gui::EditorWindow window = MakeHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  <line x1="10" y1="50" x2="90" y2="50" stroke="black" stroke-width="1"/>
+</svg>)svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 6);
+  ASSERT_TRUE(EditorShellTestAccess::AdaptiveUiLayout(shell).compactTouch());
+
+  const double pixel = 1.0 / shell.viewportForReadback().pixelsPerDocUnit();
+  EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(50, 50.5 + 3.8 * pixel));
+  EXPECT_TRUE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
+  EditorShellTestAccess::OpenRenderPaneContextMenu(shell, Vector2d(50, 50.5 + 4.2 * pixel));
+  EXPECT_FALSE(EditorShellTestAccess::RenderContextMenuHasHitElement(shell));
 }
 
 TEST(EditorShellTest, RenderContextMenuRendersHitEmptyAndNoDocumentStates) {
@@ -17260,6 +17283,47 @@ TEST(EditorShellTest, InBetweenTweenCurveEditAndUnclippedCurvePopup) {
   ASSERT_THAT(track, testing::Ne(std::nullopt));
   EXPECT_THAT(track->getAttribute("keySplines"),
               testing::Optional(testing::Eq(RcString("0 0 0.58 1"))));
+}
+
+TEST(EditorShellTest, MotionStageHitsThinLinesWithPointerTolerance) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Donner EditorShell motion stage tolerance",
+      .initialWidth = 1280,
+      .initialHeight = 800,
+  }));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+
+  auto options = OptionsWithSource(R"svg(
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160" viewBox="0 0 240 160">
+  <g id="rule">
+    <line x1="10" y1="80" x2="230" y2="80" stroke="black" stroke-width="1"/>
+    <animateTransform data-donner-motion="position" attributeName="transform" type="translate"
+                      additive="sum" dur="2s" fill="freeze" calcMode="spline"
+                      values="0 0;0 12" keyTimes="0;1" keySplines="0.333333 0 0.666667 1"/>
+  </g>
+</svg>)svg",
+                                   "rule.svg");
+  options.showTimeline = true;
+  EditorShell shell(window, std::move(options));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 6);
+  const auto rule = EditorShellTestAccess::App(shell).document().document().querySelector("#rule");
+  ASSERT_THAT(rule, testing::Ne(std::nullopt));
+  EditorShellTestAccess::SelectMotionTarget(shell, *rule);
+  EditorShellTestAccess::SeekMotionFrame(shell, 0);
+  RunIdleFramesToQuiescence(window, shell, 6);
+
+  // Far enough from the line's center and the origin that no stage control is under the pointer.
+  const double pixel = 1.0 / shell.viewportForReadback().pixelsPerDocUnit();
+  const double paintedEdge = 80.5;
+  EXPECT_THAT(EditorShellTestAccess::HitsActiveMotionTarget(
+                  shell, Vector2d(200, paintedEdge + 1.8 * pixel)),
+              testing::IsTrue());
+  EXPECT_THAT(EditorShellTestAccess::HitsActiveMotionTarget(
+                  shell, Vector2d(200, paintedEdge + 2.2 * pixel)),
+              testing::IsFalse());
 }
 
 TEST(EditorShellTest, KeyframeClickSnapDragRetimeDeleteAndUndo) {

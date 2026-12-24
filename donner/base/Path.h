@@ -252,15 +252,15 @@ public:
   bool isInside(const Vector2d& point, FillRule fillRule, double boundaryTolerance) const;
 
   /**
-   * Returns true if the given point is within \p strokeWidth of any path segment.
+   * Returns true if the given point is within \p maximumDistance of any path segment.
    *
-   * The distance is compared against the full \p strokeWidth, not half of it. Returns false if the
-   * query exceeds its work or subdivision limits.
+   * This is a distance to the path, not a stroke width: a stroke reaches only half its width to
+   * each side. Returns false if the query exceeds its work or subdivision limits.
    *
    * @param point Point to test.
-   * @param strokeWidth Maximum distance from the path that counts as a hit.
+   * @param maximumDistance Maximum distance from the path that counts as a hit.
    */
-  bool isOnPath(const Vector2d& point, double strokeWidth) const;
+  bool isOnPath(const Vector2d& point, double maximumDistance) const;
 
   /// Result of sampling the path at a given arc length distance.
   struct PointOnPath {

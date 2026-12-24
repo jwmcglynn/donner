@@ -70,6 +70,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/shape/StrokeGeometry.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/OwnerMeasuredViewportContext.h"
@@ -2852,22 +2853,221 @@ bool RenderingContext::tryRetainedUpdate(ParseWarningSink& warningSink,
   return true;
 }
 
-bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path) const {
+namespace {
+
+/// The part of a stroke that can cover a point.
+struct StrokePart {
+  Path centerline;              ///< Path to stroke. Empty if the stroke has nothing near the point.
+  std::optional<Path> outline;  ///< Outline of the stroke, or none to go by the distance instead.
+};
+
+/// The path of a stroke hit test, with its prepared bounds if there are any.
+struct StrokeHitPath {
+  const Path& path;
+  const std::optional<Box2d>& bounds;
+};
+
+/// Whether \p point is further than \p distance from \p box along an axis. Returns false if a value
+/// is NaN.
+bool IsFurtherFromBox(const Box2d& box, const Vector2d& point, double distance) {
+  return point.x < box.topLeft.x - distance || point.x > box.bottomRight.x + distance ||
+         point.y < box.topLeft.y - distance || point.y > box.bottomRight.y + distance;
+}
+
+/// Whether \p point is not finite, or too far from the bounds of a path to be within \p reach of
+/// it.
+bool IsOutOfReach(const StrokeHitPath& hitPath, const Vector2d& point, double reach) {
+  return !std::isfinite(point.x) || !std::isfinite(point.y) ||
+         (hitPath.bounds && IsFurtherFromBox(*hitPath.bounds, point, reach));
+}
+
+/// Furthest that a stroke paints from its path, or infinity if that is too far for a number.
+double StrokeReach(const StrokeStyle& stroke) {
+  // Round caps and joins reach as far as butt caps and bevel joins.
+  return StrokeCullHalfExtent(
+      stroke.width, stroke.cap == LineCap::Square ? StrokeLinecap::Square : StrokeLinecap::Butt,
+      stroke.join == LineJoin::Miter ? StrokeLinejoin::Miter : StrokeLinejoin::Bevel,
+      stroke.miterLimit);
+}
+
+/// Returns the part of a stroke that is at most \p margin away from \p point, with its outline. The
+/// commands of the path and the outline are charged to \p budget.
+StrokePart StrokePartNearPoint(const StrokeHitPath& hitPath, const StrokeStyle& stroke,
+                               const Vector2d& point, double margin, StrokeHitBudget& budget) {
+  // No cap or join reaches past this distance, so the rest of the path cannot affect the result.
+  const double reach = StrokeReach(stroke) + margin;
+  if (IsOutOfReach(hitPath, point, reach)) {
+    return StrokePart{};
+  }
+  budget.countVisitedCommands(hitPath.path.commands().size());
+  budget.spend(hitPath.path.commands().size());
+  StrokePart part{.centerline = PathPartNearPoint(hitPath.path, point, reach)};
+  if (part.centerline.empty()) {
+    return part;
+  }
+  Path outline = part.centerline.strokeToFill(
+      stroke, StrokeHitFlattenTolerance(part.centerline, part.centerline.bounds(), stroke.width));
+  if (!outline.empty()) {
+    budget.spend(outline.points().size());
+    part.outline = std::move(outline);
+  } else if (part.centerline.pathLength() <= 0.0) {
+    part.centerline = Path();  // A path without length paints only its caps, and this has none.
+  } else {
+    budget.spend(Path::kMaximumStrokeOutputPoints);  // The outline was refused for its size.
+  }
+  return part;
+}
+
+/// Largest factor by which \p destFromSource stretches a distance.
+double LargestScale(const Transform2d& destFromSource) {
+  const auto& m = destFromSource.data;
+  return 0.5 * (std::hypot(m[0] + m[3], m[1] - m[2]) + std::hypot(m[0] - m[3], m[1] + m[2]));
+}
+
+/// Bounds of the control points of a segment.
+Box2d SegmentHull(const Vector2d& start, std::span<const Vector2d> points) {
+  Box2d hull = Box2d::CreateEmpty(start);
+  for (const Vector2d& point : points) {
+    hull.addPoint(point);
+  }
+  return hull;
+}
+
+/// Appends one segment as a subpath of its own.
+void AppendSegment(PathBuilder& builder, Path::Verb verb, const Vector2d& start,
+                   std::span<const Vector2d> points) {
+  builder.moveTo(start);
+  switch (verb) {
+    case Path::Verb::QuadTo: builder.quadTo(points[0], points[1]); break;
+    case Path::Verb::CurveTo: builder.curveTo(points[0], points[1], points[2]); break;
+    default: builder.lineTo(points[0]); break;
+  }
+}
+
+/// Whether a path passes within \p distance of \p documentPoint, as a distance in the document.
+/// Used without budget, so it copies a limited number of segments near the point at a time.
+bool PathIsWithinDocumentDistance(const StrokeHitPath& hitPath, const Vector2d& documentPoint,
+                                  const Transform2d& entityFromDocument, double distance,
+                                  StrokeHitBudget& budget) {
+  constexpr std::size_t kMaximumCopiedPoints = 64 * 1024;
+  const Vector2d point = entityFromDocument.transformPosition(documentPoint);
+  const double reach = distance * LargestScale(entityFromDocument);
+  if (IsOutOfReach(hitPath, point, reach)) {
+    return false;
+  }
+  budget.countVisitedCommands(hitPath.path.commands().size());
+
+  const Transform2d documentFromEntity = entityFromDocument.inverse();
+  PathBuilder nearSegments;
+  std::size_t copiedPoints = 0;
+  const auto copiedSegmentsAreNear = [&] {
+    copiedPoints = 0;
+    return std::exchange(nearSegments, PathBuilder())
+        .build()
+        .transformed(documentFromEntity)
+        .isOnPath(documentPoint, distance);
+  };
+  Vector2d current;
+  for (const Path::Command& command : hitPath.path.commands()) {
+    // A ClosePath has no points of its own, but refers to the start of its subpath.
+    const std::span<const Vector2d> points = hitPath.path.points().subspan(
+        command.pointIndex, std::max<std::size_t>(1, Path::pointsPerVerb(command.verb)));
+    if (command.verb != Path::Verb::MoveTo &&
+        !IsFurtherFromBox(SegmentHull(current, points), point, reach)) {
+      AppendSegment(nearSegments, command.verb, current, points);
+      copiedPoints += points.size() + 1;
+    }
+    current = points.back();
+    if (copiedPoints >= kMaximumCopiedPoints && copiedSegmentsAreNear()) {
+      return true;
+    }
+  }
+  return copiedSegmentsAreNear();
+}
+
+/// Whether \p point, in the space of \p path, is in the area of a stroke.
+bool StrokeContains(const StrokeHitPath& path, const StrokeStyle& stroke, const Vector2d& point,
+                    bool buildOutline, StrokeHitBudget& budget) {
+  if (!buildOutline) {
+    return PathIsWithinDocumentDistance(path, point, Transform2d(), stroke.width * 0.5, budget);
+  }
+  const StrokePart part = StrokePartNearPoint(path, stroke, point, 0.0, budget);
+  if (part.centerline.empty()) {
+    return false;
+  }
+  return part.outline ? part.outline->isInside(point, FillRule::NonZero, 0.0)
+                      : part.centerline.isOnPath(point, stroke.width * 0.5);
+}
+
+/// Whether \p documentPoint is at most \p tolerance outside the area of a stroke, as a distance in
+/// the document. A tolerance that is not positive and finite has no such points, and neither has a
+/// transform without a usable inverse.
+bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle& stroke,
+                                    const Vector2d& documentPoint,
+                                    const Transform2d& entityFromDocument, double tolerance,
+                                    bool buildOutline, StrokeHitBudget& budget) {
+  // The document distance reaches furthest in the entity where the entity is drawn smallest.
+  const double largestScale = LargestScale(entityFromDocument);
+  const double margin = tolerance * largestScale;
+  if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin) || margin <= 0.0) {
+    return false;
+  }
+  // Without an outline, take the stroke as equally wide in all directions, at its narrowest in the
+  // document. This leaves out caps and joins. Under an uneven scale it can miss a point near a wide
+  // side of the stroke, but it hits nothing further than the tolerance from a stroke with round
+  // caps.
+  const double distanceWithoutOutline = stroke.width * 0.5 / largestScale + tolerance;
+  if (!buildOutline) {
+    return PathIsWithinDocumentDistance(path, documentPoint, entityFromDocument,
+                                        distanceWithoutOutline, budget);
+  }
+  const StrokePart part = StrokePartNearPoint(
+      path, stroke, entityFromDocument.transformPosition(documentPoint), margin, budget);
+  if (part.centerline.empty()) {
+    return false;
+  }
+
+  const Transform2d documentFromEntity = entityFromDocument.inverse();
+  if (part.outline) {
+    return part.outline->transformed(documentFromEntity)
+        .isInside(documentPoint, FillRule::NonZero, tolerance);
+  }
+  return part.centerline.transformed(documentFromEntity)
+      .isOnPath(documentPoint, distanceWithoutOutline);
+}
+
+}  // namespace
+
+bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path,
+                                             double strokeTolerance,
+                                             StrokeHitBudget& budget) const {
   const Vector2d localPoint = entityFromDocumentTransform.transformPosition(point);
   if (textBounds) {
     return textBounds->contains(localPoint);
   }
-  if (!documentBounds.contains(point)) {
-    return false;
-  }
   if (boundsOnly) {
-    return true;
+    return documentBounds.contains(point);
   }
   if (path == nullptr) {
     return false;
   }
-  return (testFill && path->isInside(localPoint, fillRule)) ||
-         (testStroke && path->isOnPath(localPoint, strokeWidth));
+  if (testFill && documentBounds.contains(point) && path->isInside(localPoint, fillRule)) {
+    return true;
+  }
+  if (!testStroke) {
+    return false;
+  }
+  if (!(stroke.width > 0.0)) {
+    return false;
+  }
+  // Both tests below use the same method, also if the first one spends the budget.
+  const bool buildOutline = budget.allowsOutlineOf(path->commands().size());
+  const StrokeHitPath hitPath{.path = *path, .bounds = pathBounds};
+  if (StrokeContains(hitPath, stroke, localPoint, buildOutline, budget)) {
+    return true;
+  }
+  return StrokeIsWithinDocumentDistance(hitPath, stroke, point, entityFromDocumentTransform,
+                                        strokeTolerance, buildOutline, budget);
 }
 
 namespace {
@@ -2878,10 +3078,11 @@ void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleCom
   geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
   geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
   const EntityHandle handle(registry, entity);
-  geometry.strokeWidth = geometry.testStroke
-                             ? LayoutSystem::resolveStrokeWidth(
-                                   handle, handle, style.properties()->strokeWidth.get().value())
-                             : 0.0;
+  if (geometry.testStroke) {
+    geometry.stroke = SolidStrokeStyle(
+        *style.properties(), LayoutSystem::resolveStrokeWidth(
+                                 handle, handle, style.properties()->strokeWidth.get().value()));
+  }
   geometry.fillRule = style.properties()->fillRule.get().value();
 }
 
@@ -3319,10 +3520,10 @@ bool ShapeMatchesRect(EntityHandle child, const RenderingContext::HitGeometry& g
   const std::optional<bool> fillMatches =
       FillMatchesRect(geometry, path, documentFromLocal, rect, rectFromDocument, match);
   const bool fillDecides = fillMatches == (match != RectMatch::Encloses);
-  if (fillDecides || !geometry.testStroke || geometry.strokeWidth <= 0.0) {
+  if (fillDecides || !geometry.testStroke || geometry.stroke.width <= 0.0) {
     return fillMatches.value_or(false);
   }
-  return StrokeMatchesRect(child, path, documentFromLocal, geometry.strokeWidth, rect,
+  return StrokeMatchesRect(child, path, documentFromLocal, geometry.stroke.width, rect,
                            rectFromDocument, match);
 }
 
@@ -3443,21 +3644,24 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   if (!bounds) {
     return false;
   }
-  geometry.documentBounds = bounds->inflatedBy(geometry.strokeWidth);
+  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
   // A frame bound to a `foreignObject` paints the whole rectangle.
   geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
                         instance->dataHandle(registry_).all_of<RenderTargetComponent>();
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(
           EntityHandle(registry_, entity), FontMetrics(), sink)) {
     path = &computed->spline;
+    geometry.pathBounds = computed->localBounds();
   }
   return true;
 }
 
-bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode) {
+bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
+                                     double strokeTolerance, StrokeHitBudget& budget) {
   HitGeometry geometry;
   const Path* path = nullptr;
-  return prepareHitGeometry(entity, geometry, path, mode) && geometry.contains(point, path);
+  return prepareHitGeometry(entity, geometry, path, mode) &&
+         geometry.contains(point, path, strokeTolerance, budget);
 }
 
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
@@ -3489,14 +3693,16 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   return records;
 }
 
-Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode) {
+Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode,
+                                          double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
+  StrokeHitBudget budget;
   // Brute-force reverse scan.
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
       return *it;
     }
   }
@@ -3504,15 +3710,17 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   return entt::null;
 }
 
-std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point, HitTestMode mode) {
+std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point, HitTestMode mode,
+                                                          double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
+  StrokeHitBudget budget;
   std::vector<Entity> results;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode)) {
+    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
       results.push_back(*it);
     }
   }

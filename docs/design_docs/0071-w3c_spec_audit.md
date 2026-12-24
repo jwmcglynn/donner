@@ -218,9 +218,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
   - [ ] Copy a derived pattern's `preserveAspectRatio` through `href` when it has no `viewBox` of
         its own (0.5 to 1 day). `feat:svg2/pattern-href-viewBox-preserveAspectRatio` in
         [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md).
-  - [ ] Hit testing: exclude clipped-away area and correct the stroke band and its bounds check (2
-        to 4 days). `feat:svg2/interact-hit-clip-path`, `feat:svg2/interact-hit-stroke-region`,
-        `val:pointer-events/visibleStroke` in
+  - [ ] Hit testing: exclude clipped-away area and handle dash gaps and non-scaling strokes (2
+        to 4 days). `feat:svg2/interact-hit-clip-path`, `feat:svg2/interact-hit-stroke-region` in
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md);
         `feat:css-masking-1/clip-pointer-events` in
         [clipping_masking](../spec_audit/clipping_masking.md).
@@ -962,7 +961,7 @@ accessibility tree; the 60 event handler attributes are not applicable without a
 | `feat:svg2/interact-hit-text-character-cells`                                              | divergent | medium | M      | Text is hit on one ink box for the whole `text` root; `tspan`, `textPath` and `a` inside text are never the target. |
 | `feat:svg2/interact-focus-pseudo-class`, `feat:svg2/interact-event-dynamic-pseudo-classes` | missing   | medium | M      | No focus, hover or active state; rules that use those pseudo-classes are dropped.                                   |
 | `prop:pointer-events`                                                                      | partial   | medium | M      | The keywords select the right tests, but the hit regions are wrong for text, clipped content and strokes.           |
-| `feat:svg2/interact-hit-stroke-region`, `val:pointer-events/visibleStroke`                 | divergent | low    | S to M | The stroke hit band is twice the painted stroke width and ignores caps, joins and dashes.                           |
+| `feat:svg2/interact-hit-stroke-region`                                                     | partial   | low    | M      | Dash gaps are hit, and point hit tests ignore `vector-effect: non-scaling-stroke`.                                  |
 | `feat:svg2/interact-hit-text-paint-and-visibility`                                         | divergent | low    | S      | Text with `fill="none" stroke="none"` still hits under the painted values.                                          |
 | `feat:svg2/interact-a-nested-links-inert`, `feat:svg2/interact-a-link-in-text`             | divergent | low    | S to M | A nested link resolves to the innermost link; an `a` inside `text` is never reported.                               |
 | `feat:css-ui-4/cursor-ua-link-rule`                                                        | divergent | low    | S      | The built-in `:link` cursor rule is discarded by the selector parser.                                               |

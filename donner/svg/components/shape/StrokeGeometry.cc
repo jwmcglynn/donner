@@ -1,8 +1,11 @@
 #include "donner/svg/components/shape/StrokeGeometry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
+#include <span>
 
 #include "donner/base/MathUtils.h"
 #include "donner/svg/components/PathLengthComponent.h"
@@ -98,6 +101,136 @@ double Extent(const Box2d& box) {
   return std::isfinite(extent) ? extent : 0.0;
 }
 
+/// Collects the segments near a point of one subpath at a time and appends them to a path. Segments
+/// that are not near are only counted, so they need no memory.
+class NearSegmentCollector {
+public:
+  NearSegmentCollector(const Vector2d& point, double distance)
+      : point_(point), distance_(distance) {}
+
+  void add(const Path::Command& command, std::span<const Vector2d> points) {
+    switch (command.verb) {
+      case Path::Verb::MoveTo:
+        finishSubpath(/*closed=*/false);
+        start_ = points[command.pointIndex];
+        current_ = start_;
+        hasMoveTo_ = true;
+        break;
+      case Path::Verb::LineTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 1));
+        break;
+      case Path::Verb::QuadTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 2));
+        break;
+      case Path::Verb::CurveTo:
+        addSegment(command.verb, points.subspan(command.pointIndex, 3));
+        break;
+      case Path::Verb::ClosePath:
+        finishSubpath(/*closed=*/true);
+        current_ = start_;
+        hasMoveTo_ = false;
+        break;
+    }
+  }
+
+  Path build() {
+    finishSubpath(/*closed=*/false);
+    return builder_.build();
+  }
+
+private:
+  struct Segment {
+    std::size_t index;  ///< Position in the subpath, also counting the segments that are not near.
+    Path::Verb verb;
+    Vector2d start;
+    std::array<Vector2d, 3> points;
+  };
+
+  void addSegment(Path::Verb verb, std::span<const Vector2d> points) {
+    Box2d hull = Box2d::CreateEmpty(current_);
+    for (const Vector2d& point : points) {
+      hull.addPoint(point);
+    }
+    if (hull.inflatedBy(distance_).contains(point_)) {
+      Segment& segment = nearSegments_.emplace_back(
+          Segment{.index = segmentCount_, .verb = verb, .start = current_, .points = {}});
+      std::ranges::copy(points, segment.points.begin());
+    }
+    ++segmentCount_;
+    current_ = points.back();
+  }
+
+  void append(const Segment& segment) {
+    switch (segment.verb) {
+      case Path::Verb::QuadTo: builder_.quadTo(segment.points[0], segment.points[1]); break;
+      case Path::Verb::CurveTo:
+        builder_.curveTo(segment.points[0], segment.points[1], segment.points[2]);
+        break;
+      default: builder_.lineTo(segment.points[0]); break;
+    }
+  }
+
+  void finishSubpath(bool closed) {
+    if (closed && segmentCount_ == 0 && hasMoveTo_) {
+      addLineToStart();
+      closed = false;
+    }
+    if (nearSegments_.size() == segmentCount_) {
+      appendSubpath(closed);
+    } else {
+      appendNearRuns(closed);
+    }
+    nearSegments_.clear();
+    segmentCount_ = 0;
+  }
+
+  void addLineToStart() { addSegment(Path::Verb::LineTo, std::span(&start_, 1)); }
+
+  void appendSubpath(bool closed) {
+    if (nearSegments_.empty()) {
+      return;
+    }
+    builder_.moveTo(nearSegments_.front().start);
+    for (const Segment& segment : nearSegments_) {
+      append(segment);
+    }
+    if (closed) {
+      builder_.closePath();
+    }
+  }
+
+  void appendNearRuns(bool closed) {
+    std::size_t first = 0;
+    if (closed) {
+      if (current_ != start_) {
+        addLineToStart();
+      }
+      // Begin after a segment that is left out, so that the join at the subpath's start is kept.
+      while (first < nearSegments_.size() && nearSegments_[first].index == first) {
+        ++first;
+      }
+    }
+    std::optional<std::size_t> connectedIndex;
+    for (std::size_t i = 0; i < nearSegments_.size(); ++i) {
+      const Segment& segment = nearSegments_[(first + i) % nearSegments_.size()];
+      if (segment.index != connectedIndex) {
+        builder_.moveTo(segment.start);
+      }
+      append(segment);
+      connectedIndex = (segment.index + 1) % segmentCount_;
+    }
+  }
+
+  Vector2d point_;
+  double distance_;
+  Vector2d start_;
+  Vector2d current_;
+  bool hasMoveTo_ = false;
+  std::vector<Segment> nearSegments_;
+  std::size_t segmentCount_ = 0;
+  PathBuilder builder_;
+};
+
 bool IsFinite(const Vector2d& point) {
   return std::isfinite(point.x) && std::isfinite(point.y);
 }
@@ -192,6 +325,41 @@ Transform2d HostFromEntityTransform(EntityHandle entity) {
   return worldFromEntity * LayoutSystem().getCanvasFromDocumentTransform(*entity.registry());
 }
 
+StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {
+  return StrokeStyle{.width = width,
+                     .cap = ToLineCap(properties.strokeLinecap.get().value()),
+                     .join = ToLineJoin(properties.strokeLinejoin.get().value()),
+                     .miterLimit = properties.strokeMiterlimit.get().value()};
+}
+
+Path PathPartNearPoint(const Path& path, const Vector2d& point, double distance) {
+  NearSegmentCollector collector(point, distance);
+  for (const Path::Command& command : path.commands()) {
+    collector.add(command, path.points());
+  }
+  return collector.build();
+}
+
+double StrokeHitFlattenTolerance(const Path& centerline, const Box2d& bounds, double width) {
+  const std::span<const Vector2d> points = centerline.points();
+  double smallestFeature = width;
+  for (const Path::Command& command : centerline.commands()) {
+    const bool isCubic = command.verb == Path::Verb::CurveTo;
+    if ((!isCubic && command.verb != Path::Verb::QuadTo) || command.pointIndex == 0) {
+      continue;
+    }
+    Box2d hull = Box2d::CreateEmpty(points[command.pointIndex - 1]);
+    for (const Vector2d& point : points.subspan(command.pointIndex, isCubic ? 3 : 2)) {
+      hull.addPoint(point);
+    }
+    if (const double extent = Extent(hull); extent > 0.0) {
+      smallestFeature = std::min(smallestFeature, extent);
+    }
+  }
+  return std::max(kStrokeWidthFlattenFraction * smallestFeature,
+                  kRelativeFlattenFloor * (Extent(bounds) + width));
+}
+
 bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& properties,
                             const ComputedPathComponent& computedPath,
                             const Transform2d& worldFromEntity, const Vector2d& point) {
@@ -218,12 +386,9 @@ bool IsPointInStrokeOutline(EntityHandle dataHandle, const PropertyRegistry& pro
   }
   const Path& centerline = hostCenterline ? *hostCenterline : computedPath.spline;
 
-  const StrokeStyle style{.width = lengths.width,
-                          .cap = ToLineCap(properties.strokeLinecap.get().value()),
-                          .join = ToLineJoin(properties.strokeLinejoin.get().value()),
-                          .miterLimit = properties.strokeMiterlimit.get().value(),
-                          .dashArray = std::move(lengths.dashArray),
-                          .dashOffset = lengths.dashOffset};
+  StrokeStyle style = SolidStrokeStyle(properties, lengths.width);
+  style.dashArray = std::move(lengths.dashArray);
+  style.dashOffset = lengths.dashOffset;
 
   const double extent = Extent(centerline.bounds()) + lengths.width;
   const double tolerance =
