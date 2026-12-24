@@ -577,6 +577,11 @@ TEST(ExternalUseRetentionTest, SymbolInAbsoluteLengthsKeepsOneLayoutForAllSizes)
           stroke-dasharray="2 1" stroke-dashoffset="1"/>)svg"},
       {"group", R"svg(<g opacity="0.5"><g fill="green"><rect width="6" height="6"/></g>
           <circle cx="6" cy="6" r="2"/></g>)svg"},
+      {"transform", R"svg(<rect width="4" height="4" transform="translate(2 1) scale(0.5)"/>)svg"},
+      {"transform-origin", R"svg(<rect width="6" height="6" transform="scale(0.5)"
+          transform-origin="4px 2px"/>)svg"},
+      {"group-transform",
+       R"svg(<g transform="translate(2 1)"><rect width="4" height="4"/></g>)svg"},
       {"descriptions", R"svg(<title>A <a>b</a></title><desc>C</desc>
           <g><title>D</title><rect width="6" height="6"><desc>E</desc></rect></g>
           <metadata><rect id="m" width="50%" height="50%"/><use href="#m"/></metadata>)svg"},
@@ -616,6 +621,7 @@ TEST(ExternalUseRetentionTest, SymbolInOtherLengthsFollowsEachSize) {
       {"inherited-stroke-width", R"svg(<g stroke-width="25%"><path d="M0 4H8" stroke="black"/>
           </g>)svg"},
       {"style-width", R"svg(<rect style="width: 50%" height="4"/>)svg"},
+      {"variable", R"svg(<rect style="--w: 50%" width="var(--w)" height="4"/>)svg"},
       {"style-transform", R"svg(<rect style="transform: translate(50%, 0)" width="4" height="4"/>
           )svg"},
       {"transform-origin", R"svg(<rect transform="scale(0.5)" transform-origin="50% 50%"
@@ -638,6 +644,90 @@ TEST(ExternalUseRetentionTest, SymbolInOtherLengthsFollowsEachSize) {
     Renderer renderer;
     ExpectFrames(host->document, renderer, 3, InstancesInTwoSizes(content, kDefs),
                  "size-dependent-" + std::string(label));
+  }
+}
+
+// Shapes can have no geometry attributes at all, in a file with or without other such shapes.
+TEST(ExternalUseRetentionTest, SymbolWithShapesWithoutGeometryAttributes) {
+  struct Case {
+    std::string_view shape;  ///< Refers to a string literal.
+    std::string_view other;  ///< Refers to a string literal. The same type, with attributes.
+    bool keepsLayout;
+  };
+  constexpr Case kCases[] = {
+      {"<rect/>", R"(<rect width="50%" height="2"/>)", true},
+      {R"(<circle fill="red"/>)", R"(<circle r="50%"/>)", true},
+      {"<ellipse/>", R"(<ellipse rx="50%" ry="2"/>)", true},
+      {R"(<line stroke="black"/>)", R"(<line x2="50%" stroke="black"/>)", true},
+      {R"(<rect style="width:5px;height:5px"/>)", R"(<rect width="50%" height="2"/>)", false},
+  };
+  for (const Case& testCase : kCases) {
+    // The paths show that the rest of the symbol is drawn too.
+    const std::string content =
+        std::string(testCase.shape) + R"svg(<path d="M8 0H12V8H8Z"/><path d="M0 6H4V8H0Z"/>)svg";
+    for (const bool withOther : {false, true}) {
+      const std::string defs =
+          withOther ? "<defs>" + std::string(testCase.other) + "</defs>" : std::string();
+      SCOPED_TRACE(std::string(testCase.shape) + (withOther ? " with another" : ""));
+      std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+          DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content, "", defs));
+      ASSERT_THAT(host, testing::Optional(testing::_));
+      Renderer renderer;
+      if (testCase.keepsLayout) {
+        ExpectSettledFrames(*host, renderer, 3, InstancesInTwoSizes(content), "bare-shape");
+      } else {
+        ExpectFrames(host->document, renderer, 3, InstancesInTwoSizes(content), "bare-shape");
+      }
+    }
+  }
+}
+
+// Values that depend on the size can also come from the symbol itself or from the host, and other
+// symbols of the file can be drawn in between.
+TEST(ExternalUseRetentionTest, SymbolFollowsValuesFromAroundItsContent) {
+  struct Case {
+    std::string_view label;     ///< Refers to a string literal.
+    std::string_view uses;      ///< Refers to a string literal.
+    std::string_view symbols;   ///< Refers to a string literal.
+    std::string_view expected;  ///< Refers to a string literal.
+  };
+  constexpr Case kCases[] = {
+      {"position-of-the-symbol", kUsesInTwoSizes,
+       R"svg(<symbol id="s" x="25%" y="12.5%"><rect width="4" height="8"/></symbol>)svg",
+       R"svg(<rect x="16" y="8" width="4" height="8" fill="red"/>
+         <rect x="32" y="8" width="4" height="8" fill="red"/>
+         <rect x="48" y="8" width="4" height="8" fill="red"/>)svg"},
+      {"stroke-width-of-the-symbol",
+       R"svg(<use href="sprites.svg#s" width="16" height="16"/>
+         <use href="sprites.svg#s" x="16" width="8" height="8"/>)svg",
+       R"svg(<symbol id="s" stroke="blue" stroke-width="50%"><path d="M0 4H4"/></symbol>)svg",
+       R"svg(<rect width="4" height="8" fill="blue"/>
+         <rect x="16" y="2" width="4" height="4" fill="blue"/>)svg"},
+      {"stroke-width-of-the-host",
+       R"svg(<g stroke="blue" stroke-width="50%">
+         <use href="sprites.svg#s" width="16" height="16"/>
+         <use href="sprites.svg#s" x="16" width="8" height="8"/></g>)svg",
+       R"svg(<symbol id="s"><path d="M0 4H4"/></symbol>)svg",
+       R"svg(<rect width="4" height="8" fill="blue"/>
+         <rect x="16" y="2" width="4" height="4" fill="blue"/>)svg"},
+      {"two-symbols",
+       R"svg(<use href="sprites.svg#s" width="16" height="16" fill="red"/>
+         <use href="sprites.svg#t" x="16" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#s" x="32" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#t" x="48" width="16" height="16" fill="red"/>)svg",
+       R"svg(<symbol id="s"><rect width="4" height="8"/></symbol>
+         <symbol id="t"><rect width="50%" height="8"/></symbol>)svg",
+       R"svg(<rect width="4" height="8" fill="red"/><rect x="16" width="4" height="8" fill="red"/>
+         <rect x="32" width="4" height="8" fill="red"/>
+         <rect x="48" width="8" height="8" fill="red"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(DocumentOf64(testCase.uses), DocumentOf64(testCase.symbols));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 3, DocumentOf64(testCase.expected),
+                 "around-the-content-" + std::string(testCase.label));
   }
 }
 

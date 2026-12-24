@@ -3596,7 +3596,7 @@ donner_perf_cc_test(
     # gtest deals the cases out to the shards in order, so a new case moves the ones after it. Two of
     # the long warning replay, sprite redraw and sheet edit cases in one shard nearly fill its 60 s
     # under ASan. With this count they stay apart; check it again when cases are added.
-    correctness_shard_count = 13,
+    correctness_shard_count = 14,
     correctness_srcs = ["ExternalUseSpriteCorrectness_tests.cc"],
     correctness_variants = ["geode"],
     wallclock_srcs = ["ExternalUseSpriteWallclock_tests.cc"],
