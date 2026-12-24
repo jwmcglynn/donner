@@ -1491,26 +1491,29 @@ TEST(RendererPublicApiTest, ExternalUseInsideAnotherInstanceFollowsEdits) {
         <use id="outer" href="#e"/></svg>)svg",
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><symbol id="s" viewBox="0 0 2 2">
         <rect width="2" height="2" fill="blue"/></symbol></svg>)svg");
-  const auto expectSquare = [&](int size) {
-    const std::string pixels = std::to_string(size);
-    const RendererBitmap expected = RenderInlineDocument(
+  const auto renderSquare = [](std::string_view size) {
+    return RenderInlineDocument(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="32"><rect width=")svg" +
-        pixels + R"svg(" height=")svg" + pixels + R"svg(" fill="blue"/></svg>)svg");
-    editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), expected,
-                                         "external_use_edit_" + pixels,
-                                         editor::tests::PixelmatchIdentityParams());
+        std::string(size) + R"svg(" height=")svg" + std::string(size) +
+        R"svg(" fill="blue"/></svg>)svg");
   };
-  expectSquare(16);
+  editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), renderSquare("16"),
+                                       "external_use_first_frame",
+                                       editor::tests::PixelmatchIdentityParams());
 
   SVGElement inner = *fixture.document.querySelector("#e");
   inner.setAttribute("width", "8");
   inner.setAttribute("height", "8");
-  expectSquare(8);
+  editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), renderSquare("8"),
+                                       "external_use_size_edit",
+                                       editor::tests::PixelmatchIdentityParams());
 
   inner.setAttribute("width", "2em");
   inner.setAttribute("height", "2em");
   fixture.document.querySelector("#outer")->setAttribute("font-size", "12");
-  expectSquare(24);
+  editor::tests::CompareBitmapToBitmap(RenderPublicDocument(fixture.document), renderSquare("24"),
+                                       "external_use_font_edit",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // SVG 2 section 5.5: each instance has its own viewport, which percentages in it refer to.
