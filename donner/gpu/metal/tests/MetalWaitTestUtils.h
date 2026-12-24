@@ -135,9 +135,11 @@ T RunWaitBesideBacklog(const MetalDevice& device, const TestProgressClock& clock
                        SteppedBacklog& backlog, const std::function<void()>& unblock,
                        std::function<T()> wait) {
   const WaitOnWorker<T> worker(std::move(wait), unblock);
-  while (AwaitJudgedAtNow(device, clock, [&] { return worker.returned(); }) ==
-             WaitStanding::StillWaiting &&
-         backlog.next()) {
+  bool stepping = true;
+  while (stepping) {
+    const WaitStanding standing =
+        AwaitJudgedAtNow(device, clock, [&] { return worker.returned(); });
+    stepping = standing == WaitStanding::StillWaiting && backlog.next();
   }
   if (!worker.awaitReturn()) {
     ADD_FAILURE() << "the wait did not return after the backlog's last step";
