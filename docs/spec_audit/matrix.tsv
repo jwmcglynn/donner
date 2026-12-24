@@ -3154,7 +3154,7 @@ css_syntax_values	feat:svg2-types/presentation-attr-unitless-length-percentage	c
 css_syntax_values	feat:svg2-types/presentation-attr-unitless-angle	conformant-untested	low	S	no
 css_syntax_values	feat:svg2-types/css-declaration-no-unitless	divergent	low	S	yes
 css_syntax_values	feat:svg2-types/presentation-attr-css-comments-escapes	conformant	-	-	yes
-css_syntax_values	feat:svg2-types/other-attr-css-grammar-parsing	partial	low	S	yes
+css_syntax_values	feat:svg2-types/other-attr-css-grammar-parsing	conformant	-	-	yes
 css_syntax_values	feat:svg2-types/url-attribute-parsing	partial	low	M	yes
 css_syntax_values	feat:svg2-types/attr-parse-failure-initial	conformant-untested	low	S	no
 css_syntax_values	feat:svg2-types/invalid-presentation-attr-as-initial	conformant	-	-	yes
