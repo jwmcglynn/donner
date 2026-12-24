@@ -116,14 +116,36 @@ private:
   size_t& remainingResourceBytes_;
 };
 
+/// Parse \p svgContent. A document from the library's own parser takes this document's threading
+/// mode; an application's callback chooses the mode itself.
+std::optional<SVGDocumentHandle> RunSvgParseCallback(
+    Registry& registry, const SubDocumentCache::ParseCallback& callback,
+    const std::vector<uint8_t>& svgContent, ParseWarningSink& warningSink) {
+  const auto* resources = registry.ctx().find<ResourceManagerContext>();
+  if (resources == nullptr || !resources->svgParseCallbackIsBuiltIn()) {
+    return callback(svgContent, warningSink);
+  }
+
+  std::optional<SVGDocumentHandle> document = callback(svgContent, warningSink);
+  const auto* context = registry.ctx().find<SVGDocumentContext>();
+  if (document && *document && context != nullptr) {
+    // Any thread that holds this document's access can use the image's document.
+    (*document)->setThreadingMode(context->threadingMode());
+  }
+  return document;
+}
+
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
     Registry& registry, const SubDocumentCache::ParseCallback& callback,
     size_t& remainingResourceBytes) {
   return [&registry, &callback, &remainingResourceBytes](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
-    AssertNoDocumentWriteAccessForUserCallback(
-        registry, "SVG parse callback must not run while document write access is held");
+    const auto* resources = registry.ctx().find<ResourceManagerContext>();
+    if (resources == nullptr || !resources->svgParseCallbackIsBuiltIn()) {
+      AssertNoDocumentWriteAccessForUserCallback(
+          registry, "SVG parse callback must not run while document write access is held");
+    }
 
     if (svgContent.size() >= 2 && svgContent[0] == 0x1f && svgContent[1] == 0x8b) {
       const size_t expandedLimit =
@@ -150,10 +172,10 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
         return std::nullopt;
       }
 
-      return callback(expandedSvg, warningSink);
+      return RunSvgParseCallback(registry, callback, expandedSvg, warningSink);
     }
 
-    return callback(svgContent, warningSink);
+    return RunSvgParseCallback(registry, callback, svgContent, warningSink);
   };
 }
 

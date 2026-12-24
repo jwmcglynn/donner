@@ -99,8 +99,20 @@ public:
    */
   void setSvgParseCallback(SubDocumentCache::ParseCallback callback) {
     svgParseCallback_ = std::move(callback);
+    svgParseCallbackIsBuiltIn_ = false;
     cacheGeneration_ = NextCacheGeneration();
   }
+
+  /**
+   * Mark the current SVG parse callback as the library's own parser, which runs no application code
+   * apart from the consumer of a streaming warning sink. It may then run while this thread holds
+   * the document's write access, and the documents it parses take this document's threading mode.
+   * Replacing the callback clears the mark.
+   */
+  void markSvgParseCallbackBuiltIn() { svgParseCallbackIsBuiltIn_ = true; }
+
+  /// Whether the SVG parse callback is the library's own parser.
+  bool svgParseCallbackIsBuiltIn() const { return svgParseCallbackIsBuiltIn_; }
 
   /**
    * Load an external SVG document by URL, for use by `<use>` elements referencing external files.
@@ -199,6 +211,10 @@ private:
 
   /// Callback to parse SVG content into sub-documents (injected to avoid circular deps).
   SubDocumentCache::ParseCallback svgParseCallback_;
+
+  /// Whether \ref svgParseCallback_ is the library's own parser. An application's callback must not
+  /// run while the document is locked.
+  bool svgParseCallbackIsBuiltIn_ = false;
 
   /// Remaining raw and decoded resource bytes available to this document.
   mutable size_t remainingResourceBytes_;

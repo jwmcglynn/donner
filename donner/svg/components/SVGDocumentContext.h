@@ -157,6 +157,9 @@ public:
     return getSharedDocumentState()->currentThreadHasWriteAccess();
   }
 
+  /// DOM threading policy of the backing document.
+  ThreadingMode threadingMode() const { return getSharedDocumentState()->threadingMode(); }
+
   /// Acquire write access to the backing document.
   DocumentWriteAccess writeAccess() const { return getSharedDocumentState()->write(); }
 

@@ -26,6 +26,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/parser/AttributeParser.h"
@@ -1024,6 +1025,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
     return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0));
   }
 
+  const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
   auto maybeXmlDocument = ParseXmlDocument(source, options);
   if (maybeXmlDocument.hasError()) {
@@ -1037,6 +1039,12 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   }
 
   if (auto maybeDocument = parser.document()) {
+    if (usesBuiltInImageParser) {
+      xmlDocument.sharedRegistry()
+          ->ctx()
+          .get<components::ResourceManagerContext>()
+          .markSvgParseCallbackBuiltIn();
+    }
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;
