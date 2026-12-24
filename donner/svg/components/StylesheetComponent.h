@@ -198,7 +198,9 @@ struct StylesheetComponent {
   bool isActive() const { return isCssType() && mediaMatches_; }
 
   /// Environment that the stylesheet's media conditions were last evaluated against.
-  const css::MediaEnvironment& mediaEnvironment() const { return mediaEnvironment_; }
+  const css::MediaEnvironment& mediaEnvironment() const UTILS_LIFETIME_BOUND {
+    return mediaEnvironment_;
+  }
 
   /**
    * Set the media attribute of the \ref xml_style element.

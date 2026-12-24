@@ -60,7 +60,7 @@ const RcString* SingleIdent(Values values) {
 }
 
 /// Contents of a parenthesized block, or null for any other component.
-const std::vector<ComponentValue>* Parenthesized(const ComponentValue& value) {
+const std::vector<ComponentValue>* Parenthesized(const ComponentValue& value UTILS_LIFETIME_BOUND) {
   const auto* block = std::get_if<SimpleBlock>(&value.value);
   return block && block->associatedToken == Token::indexOf<Token::Parenthesis>() ? &block->values
                                                                                  : nullptr;
