@@ -154,7 +154,8 @@ public:
 
   /**
    * Get the root `<svg>` element's viewBox-to-viewport transform before applying any `transform`
-   * attribute/property on the root `<svg>` itself.
+   * attribute/property on the root `<svg>` itself. While an external `<use>` references the root,
+   * the viewport is the one that the `<use>` establishes.
    *
    * @param registry ECS registry
    */

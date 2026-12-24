@@ -1147,6 +1147,11 @@ Transform2d LayoutSystem::getEntityFromParentTransform(EntityHandle entity) {
 
 Transform2d LayoutSystem::getRootViewBoxTransform(Registry& registry) {
   EntityHandle rootEntity(registry, registry.ctx().get<SVGDocumentContext>().rootEntity);
+  if (rootEntity.all_of<ComputedShadowSizedElementComponent>()) {
+    // An external `<use>` references the root itself, which is then placed like a nested `<svg>`,
+    // in the viewport that the `<use>` establishes.
+    return getEntityContentFromEntityTransform(rootEntity);
+  }
   if (rootEntity.all_of<SizedElementComponent>()) {
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     const ComputedStyleComponent& computedStyle =
