@@ -1496,6 +1496,7 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheInstance) {
   Renderer expectedRenderer;
   expectedRenderer.draw(expectedDocument);
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
+  ASSERT_THAT(expected.pixels, testing::Contains(testing::Ne(0))) << "nothing is drawn";
   for (const Case& testCase : kCases) {
     SCOPED_TRACE(testCase.description);
     const ExternalUseRenderResult actual = RenderExternalUse(

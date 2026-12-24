@@ -10823,14 +10823,19 @@ TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) 
   }
 }
 
-/// Draws \p content with \p defs in a 128x128 document that is 64x64 user units large.
-RendererBitmap RenderIn64UnitViewBox(std::string_view defs, std::string_view content) {
-  SVGDocument document = ParseSvg(
+/// Parses \p content with \p defs in a 128x128 document that is 64x64 user units large.
+SVGDocument ParseIn64UnitViewBox(std::string_view defs, std::string_view content) {
+  return ParseSvg(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64">
         <defs><rect id="r" width="8" height="6" fill="white"/>
           <symbol id="s" overflow="visible"><rect width="100%" height="100%" fill="white"/></symbol>
           )svg" +
       std::string(defs) + "</defs>" + std::string(content) + "</svg>");
+}
+
+/// Draws \p content with \p defs in the document of \ref ParseIn64UnitViewBox.
+RendererBitmap RenderIn64UnitViewBox(std::string_view defs, std::string_view content) {
+  SVGDocument document = ParseIn64UnitViewBox(defs, content);
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
@@ -10861,7 +10866,7 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentView
       {"use_position", R"svg(<use href="#r" x="25%" y="12.5%"/>)svg",
        R"svg(<use href="#r" x="16" y="8"/>)svg"},
       {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
-       R"svg(<use href="#s" width="32" height="16"/>)svg"},
+       R"svg(<rect width="32" height="16" fill="white"/>)svg"},
   };
   for (const PercentageCase& testCase : cases) {
     for (const ResourceContentCase& container : kResourceContentCases) {
@@ -10896,7 +10901,9 @@ TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheInstance) {
       {"use_position", R"svg(<use href="#r" x="25%" y="10%"/>)svg",
        R"svg(<use href="#r" x="10" y="4"/>)svg"},
       {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
-       R"svg(<use href="#s" width="20" height="10"/>)svg"},
+       R"svg(<rect width="20" height="10" fill="white"/>)svg"},
+      {"use_absolute_size", R"svg(<use href="#s" width="20" height="10"/>)svg",
+       R"svg(<rect width="20" height="10" fill="white"/>)svg"},
   };
   std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
                                               std::end(kResourceContentCases));
@@ -10982,6 +10989,54 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheViewportOfTh
           render(R"svg(<rect width="50%" height="25%" fill="white"/>)svg"), expected, label,
           editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+// The instance around a nested `<use>` keeps drawing, and the nested one keeps its viewport, when
+// the document is drawn again and when a change builds the shadow trees again.
+TEST_F(RendererRegressionTests, NestedInstanceFollowsItsViewportAfterChanges) {
+  std::vector<ResourceContentCase> containers(std::begin(kResourceContentCases),
+                                              std::end(kResourceContentCases));
+  containers.push_back({"document", "", ""});
+  const RendererBitmap initial =
+      RenderIn64UnitViewBox("", R"svg(<rect width="20" height="10" fill="white"/>)svg");
+  const RendererBitmap wider =
+      RenderIn64UnitViewBox("", R"svg(<rect width="30" height="10" fill="white"/>)svg");
+  // A viewBox of 20x40 is centered in the instance of 40x40 without scaling.
+  const RendererBitmap narrowViewBox =
+      RenderIn64UnitViewBox("", R"svg(<rect x="10" width="15" height="10" fill="white"/>)svg");
+  ExpectVisibleBitmap(initial, "nested_instance_initial");
+  ExpectVisibleBitmap(wider, "nested_instance_wider");
+  ExpectVisibleBitmap(narrowViewBox, "nested_instance_narrow_view_box");
+
+  for (const ResourceContentCase& container : containers) {
+    SVGDocument document = ParseIn64UnitViewBox(
+        R"svg(<symbol id="a" overflow="visible">
+          <use id="inner" href="#s" width="50%" height="25%"/></symbol>)svg",
+        std::string(container.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
+            std::string(container.close));
+    std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_THAT(renderer, testing::NotNull());
+    const std::string label = "nested_instance_in_" + std::string(container.label);
+    const auto draw = [&] {
+      renderer->draw(document);
+      return renderer->takeSnapshot();
+    };
+
+    editor::tests::CompareBitmapToBitmap(draw(), initial, label + "_first",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(draw(), initial, label + "_unchanged",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    document.querySelector("#inner")->setAttribute("width", "75%");
+    editor::tests::CompareBitmapToBitmap(draw(), wider, label + "_wider",
+                                         editor::tests::PixelmatchIdentityParams());
+
+    document.querySelector("#a")->setAttribute("viewBox", "0 0 20 40");
+    editor::tests::CompareBitmapToBitmap(draw(), narrowViewBox, label + "_narrow_view_box",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(draw(), narrowViewBox, label + "_narrow_unchanged",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -11071,9 +11126,10 @@ TEST_F(RendererRegressionTests, FeImageContentPercentagesReferToTheFilteredEleme
     for (const Place& place : places) {
       const std::string label =
           "fe_image_" + std::string(content.label) + "_" + std::string(place.label);
+      const RendererBitmap expected = RenderIn64UnitViewBox("", place.expected);
+      ExpectVisibleBitmap(expected, label);
       editor::tests::CompareBitmapToBitmap(
-          RenderIn64UnitViewBox(std::string(kFilter) + place.defs, place.body),
-          RenderIn64UnitViewBox("", place.expected), label,
+          RenderIn64UnitViewBox(std::string(kFilter) + place.defs, place.body), expected, label,
           editor::tests::PixelmatchIdentityParams());
     }
   }
@@ -11092,6 +11148,7 @@ TEST_F(RendererRegressionTests, FeImageTargetOfHostsInTwoViewportsIsDrawnForEach
   const RendererBitmap expected =
       RenderIn64UnitViewBox("", R"svg(<rect width="32" height="16" fill="white"/>
         <rect y="32" width="16" height="8" fill="white"/>)svg");
+  ExpectVisibleBitmap(expected, "fe_image_two_viewports");
   for (const bool outerFirst : {true, false}) {
     SCOPED_TRACE(outerFirst);
     const std::string hosts = outerFirst ? std::string(kOuter) + std::string(kInner)
@@ -11146,9 +11203,11 @@ TEST_F(RendererRegressionTests, ClipPathContentPercentagesReferToTheViewportOfTh
        R"svg(<use href="#a" width="40" height="40"/>)svg", std::string(kOfDocument)},
   };
   for (const Case& testCase : cases) {
+    const std::string label = "clip_path_percentage_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderIn64UnitViewBox("", testCase.expected);
+    ExpectVisibleBitmap(expected, label);
     editor::tests::CompareBitmapToBitmap(RenderIn64UnitViewBox(testCase.defs, testCase.body),
-                                         RenderIn64UnitViewBox("", testCase.expected),
-                                         "clip_path_percentage_" + std::string(testCase.label),
+                                         expected, label,
                                          editor::tests::PixelmatchIdentityParams());
   }
 }
