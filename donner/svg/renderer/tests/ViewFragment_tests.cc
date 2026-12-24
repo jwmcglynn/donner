@@ -187,39 +187,45 @@ TEST(ViewFragmentTests, ViewKeepsUnspecifiedRootAttributes) {
 /// A zero-size viewBox disables rendering whether the view or the root has it. The usable viewBox
 /// of a view replaces a zero-size one of the root, and an invalid one of a view is ignored.
 TEST(ViewFragmentTests, ZeroSizeViewBoxOfTheViewDrawsNothing) {
-  SVGDocument leftDocument = ParseSprites("viewBox=\"0 0 16 16\"");
-  const RendererBitmap left = Draw(leftDocument);
-  SVGDocument wholeDocument = ParseSprites(kRootAttributes);
-  const RendererBitmap whole = Draw(wholeDocument);
+  // A root with a size of its own does not take it from the viewBox.
+  for (const std::string& rootSize : {std::string(), std::string("width=\"32\" height=\"32\" ")}) {
+    SCOPED_TRACE(rootSize);
+    const std::string label = rootSize.empty() ? "" : "_sized_root";
+    SVGDocument leftDocument = ParseSprites(rootSize + "viewBox=\"0 0 16 16\"");
+    const RendererBitmap left = Draw(leftDocument);
+    SVGDocument wholeDocument = ParseSprites(rootSize + std::string(kRootAttributes));
+    const RendererBitmap whole = Draw(wholeDocument);
 
-  SVGDocument document = ParseSprites(kRootAttributes);
-  document.setCurrentView("left");
-  SVGViewElement view = Get<SVGViewElement>(document, "#left");
-  for (const std::string_view viewBox : {"0 0 0 16", "0 0 16 0", "0 0 0 0"}) {
-    SCOPED_TRACE(viewBox);
-    view.setAttribute("viewBox", viewBox);
-    EXPECT_THAT(Draw(document).pixels, AllOf(Not(IsEmpty()), Each(0)));
-    view.setAttribute("viewBox", "0 0 16 16");
-    CompareBitmapToBitmap(Draw(document), left, "view_after_zero_size", PixelmatchIdentityParams());
-  }
+    SVGDocument document = ParseSprites(rootSize + std::string(kRootAttributes));
+    document.setCurrentView("left");
+    SVGViewElement view = Get<SVGViewElement>(document, "#left");
+    for (const std::string_view viewBox : {"0 0 0 16", "0 0 16 0", "0 0 0 0"}) {
+      SCOPED_TRACE(viewBox);
+      view.setAttribute("viewBox", viewBox);
+      EXPECT_THAT(Draw(document).pixels, AllOf(Not(IsEmpty()), Each(0)));
+      view.setAttribute("viewBox", "0 0 16 16");
+      CompareBitmapToBitmap(Draw(document), left, "view_after_zero_size" + label,
+                            PixelmatchIdentityParams());
+    }
 
-  for (const std::string_view viewBox : {"0 0 -16 16", "0 0 16", "none"}) {
-    SCOPED_TRACE(viewBox);
-    view.setAttribute("viewBox", viewBox);
-    CompareBitmapToBitmap(Draw(document), whole, "view_invalid_view_box",
+    for (const std::string_view viewBox : {"0 0 -16 16", "0 0 16", "none"}) {
+      SCOPED_TRACE(viewBox);
+      view.setAttribute("viewBox", viewBox);
+      CompareBitmapToBitmap(Draw(document), whole, "view_invalid_view_box" + label,
+                            PixelmatchIdentityParams());
+    }
+
+    SVGDocument emptyRoot = ParseSprites(rootSize + "viewBox=\"0 0 0 16\"");
+    EXPECT_THAT(Draw(emptyRoot).pixels, AllOf(Not(IsEmpty()), Each(0)));
+    emptyRoot.setCurrentView("left");
+    CompareBitmapToBitmap(Draw(emptyRoot), left, "view_over_zero_size_root" + label,
                           PixelmatchIdentityParams());
   }
-
-  SVGDocument emptyRoot = ParseSprites("viewBox=\"0 0 0 16\"");
-  EXPECT_THAT(Draw(emptyRoot).pixels, AllOf(Not(IsEmpty()), Each(0)));
-  emptyRoot.setCurrentView("left");
-  CompareBitmapToBitmap(Draw(emptyRoot), left, "view_over_zero_size_root",
-                        PixelmatchIdentityParams());
 }
 
 TEST(ViewFragmentTests, ImageOfAViewWithZeroSizeViewBoxDrawsNothing) {
   const std::string file =
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 16\">"
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\" viewBox=\"0 0 32 16\">"
       "<view id=\"zero\" viewBox=\"0 0 0 16\"/><rect width=\"32\" height=\"16\"/></svg>";
   const std::string image = "<image width=\"32\" height=\"32\" href=\"sprites.svg";
   CompareBitmapToBitmap(DrawHost(image + "\"/>", file),
