@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -348,6 +349,18 @@ bool HasAbsoluteLengths(const LineComponent& line) {
          line.y2.isAbsoluteSize();
 }
 
+/// Whether the \p Component of \p entity holds absolute lengths only. A shape without geometry
+/// attributes has no such component, and its default lengths are absolute.
+template <typename Component>
+bool HasAbsoluteShape(const Registry& registry, Entity entity) {
+  const auto* shape = registry.try_get<Component>(entity);
+  if constexpr (std::is_same_v<Component, LineComponent>) {
+    return !shape || HasAbsoluteLengths(*shape);
+  } else {
+    return !shape || HasAbsoluteLengths(shape->properties);
+  }
+}
+
 /// Whether \p entity is a `<g>` or a shape whose attributes hold absolute lengths only.
 bool HasAbsoluteGeometry(const Registry& registry, Entity entity, ElementType type) {
   switch (type) {
@@ -355,13 +368,10 @@ bool HasAbsoluteGeometry(const Registry& registry, Entity entity, ElementType ty
     case ElementType::Path:
     case ElementType::Polygon:
     case ElementType::Polyline: return true;
-    case ElementType::Rect:
-      return HasAbsoluteLengths(registry.get<RectComponent>(entity).properties);
-    case ElementType::Circle:
-      return HasAbsoluteLengths(registry.get<CircleComponent>(entity).properties);
-    case ElementType::Ellipse:
-      return HasAbsoluteLengths(registry.get<EllipseComponent>(entity).properties);
-    case ElementType::Line: return HasAbsoluteLengths(registry.get<LineComponent>(entity));
+    case ElementType::Rect: return HasAbsoluteShape<RectComponent>(registry, entity);
+    case ElementType::Circle: return HasAbsoluteShape<CircleComponent>(registry, entity);
+    case ElementType::Ellipse: return HasAbsoluteShape<EllipseComponent>(registry, entity);
+    case ElementType::Line: return HasAbsoluteShape<LineComponent>(registry, entity);
     default: return false;
   }
 }
