@@ -10971,6 +10971,15 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheViewportOfTh
       {"used_in_nested_svg", "", "", kNested, "</svg>", kOfDocument},
       {"defined_in_symbol", R"svg(<symbol viewBox="0 0 16 16">)svg", "</symbol>", "", "",
        kOfDocument},
+      {"defined_in_resources_in_symbol",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><marker viewBox="0 0 8 8">)svg",
+       "</marker></mask></symbol>", "", "", kOfDocument},
+      {"defined_in_symbol_in_resource",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><symbol viewBox="0 0 8 8">)svg",
+       "</symbol></mask></symbol>", "", "", kOfDocument},
+      {"defined_in_nested_svg_in_resource",
+       R"svg(<symbol viewBox="0 0 16 16"><mask><svg width="32" height="32" overflow="visible">)svg",
+       "</svg></mask></symbol>", "", "", kOfNested},
   };
   for (const Place& place : places) {
     for (const Resource& resource : kResources) {
@@ -11067,21 +11076,35 @@ TEST_F(RendererRegressionTests, InstanceContentPercentagesReferToTheViewBoxOfThe
   }
 }
 
-// A `transform-origin` in percent refers to the viewport, which a `viewBox` on a pattern does not
-// change.
-TEST_F(RendererRegressionTests, TransformOriginInPatternContentRefersToTheViewport) {
-  for (const std::string_view group : {"", "g"}) {
-    const std::string open = group.empty() ? "" : "<g>";
-    const std::string close = group.empty() ? "" : "</g>";
-    const std::string label = "pattern_transform_origin_" + std::string(group);
+// A `transform-origin` in percent refers to the viewport, which a `viewBox` on a pattern or marker
+// does not change.
+TEST_F(RendererRegressionTests, TransformOriginInResourceContentRefersToTheViewport) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Case kCases[] = {
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"
+         viewBox="0 0 128 128">)svg",
+       R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"group_in_pattern",
+       R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"
+         viewBox="0 0 128 128"><g>)svg",
+       R"svg(</g></pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"marker", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64"
+         markerHeight="64" viewBox="0 0 128 128">)svg",
+       R"svg(</marker><path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+  };
+  for (const Case& testCase : kCases) {
+    const std::string label = "transform_origin_in_" + std::string(testCase.label);
     const auto render = [&](std::string_view origin) {
       return RenderIn64UnitViewBox(
-          "", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64"
-              viewBox="0 0 128 128">)svg" +
-                  open + R"svg(<rect width="16" height="16" fill="white" transform="scale(2)"
+          "", std::string(testCase.open) +
+                  R"svg(<rect width="16" height="16" fill="white" transform="scale(2)"
               transform-origin=")svg" +
-                  std::string(origin) + R"svg("/>)svg" + close +
-                  R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg");
+                  std::string(origin) + R"svg("/>)svg" + std::string(testCase.close));
     };
     const RendererBitmap expected = render("16 8");
     ExpectVisibleBitmap(expected, label);
