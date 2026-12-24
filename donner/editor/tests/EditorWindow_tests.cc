@@ -2297,8 +2297,10 @@ std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
       .clearColor = {0.0f, 0.0f, 0.0f, 1.0f},
       .enableFramebufferReadback = true,
   });
-  EXPECT_TRUE(window.valid());
-  EXPECT_NE(window.geodeFramebufferDevice(), nullptr);
+  if (!window.valid() || window.geodeFramebufferDevice() == nullptr) {
+    ADD_FAILURE() << "The window has no device";
+    return {};
+  }
 
   const Vector2d size(kPresentationSize, kPresentationSize);
   EditorRasterViewport raster;
@@ -2365,7 +2367,9 @@ std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
 }
 
 TEST(EditorWindowTest, WgpuDocumentPannedBetweenPixelsHidesTheCheckerboardAtItsEdges) {
+  // The left and top edges lie between pixels, then the right and bottom edges.
   EXPECT_THAT(PixelsUnlikeTheMiddle(/*pan=*/Vector2d(0.25, 0.25)), testing::IsEmpty());
+  EXPECT_THAT(PixelsUnlikeTheMiddle(/*pan=*/Vector2d(-0.25, -0.25)), testing::IsEmpty());
 }
 
 TEST(EditorWindowTest, WgpuDirectRenderCallbackDrawsBelowImGuiChrome) {
