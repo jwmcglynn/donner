@@ -24,6 +24,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -2228,6 +2229,50 @@ TEST(ExternalUseWarningReplayTest, NewWarningDroppedByADeliveredTruncationIsNotH
   drawCycle(later);
   EXPECT_THAT(later.warnings(), testing::IsEmpty());
   EXPECT_EQ(restyles.restyles(), 0u);
+}
+
+/// Expects the external document of \p host to have an element `#present` and none `#missing`.
+void ExpectPresentAndMissingIds(const ExternalUseDocument& host) {
+  ASSERT_THAT(*host.resource, testing::NotNull());
+  Registry& registry = SpriteSheetOf(host).registry();
+  EXPECT_THAT(components::FindAttachedEntityById(registry, "present"),
+              testing::Ne(Entity(entt::null)));
+  EXPECT_THAT(components::FindAttachedEntityById(registry, "missing"),
+              testing::Eq(Entity(entt::null)));
+}
+
+// The ids of an external document are those of the loaded file, while its host stops and starts
+// referring to it, and when it is loaded again for a new host.
+TEST(ExternalDocumentIdLookupTest, IdsAreKnownWheneverTheDocumentIsLoaded) {
+  constexpr std::string_view kSheet = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16"
+      height="16"><rect id="present" width="8" height="8" fill="lime"/></svg>)svg";
+  for (const std::string_view reference : {"<use id=\"r\"", "<image id=\"r\""}) {
+    const std::string host = R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">)" +
+                             std::string(reference) +
+                             R"( width="16" height="16" href="sprites.svg#present"/></svg>)";
+    std::optional<RendererBitmap> expected;
+    for (int load = 0; load < 2; ++load) {
+      SCOPED_TRACE(testing::Message() << reference << " load " << load);
+      std::optional<ExternalUseDocument> loaded =
+          MakeExternalUseDocument(host, std::string(kSheet));
+      ASSERT_THAT(loaded, testing::Optional(testing::_));
+      SVGElement element = loaded->document.querySelector("#r").value();
+      Renderer renderer;
+      for (const std::string_view href : {"sprites.svg#present", "", "sprites.svg#present"}) {
+        element.setAttribute("href", href);
+        renderer.draw(loaded->document);
+        ExpectPresentAndMissingIds(*loaded);
+      }
+      const RendererBitmap bitmap = renderer.takeSnapshot();
+      EXPECT_TRUE(std::any_of(bitmap.pixels.begin(), bitmap.pixels.end(),
+                              [](std::uint8_t value) { return value != 0; }));
+      if (expected) {
+        editor::tests::CompareBitmapToBitmap(bitmap, *expected, "external-document-loaded-again",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+      expected = bitmap;
+    }
+  }
 }
 
 }  // namespace

@@ -13,16 +13,21 @@
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <random>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 #include "donner/base/Transform.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGPathElement.h"
+#include "donner/svg/SVGRectElement.h"
+#include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
@@ -65,6 +70,169 @@ std::optional<uint16_t> DirtyFlagsOf(SVGDocument& document, const char* selector
 void Translate(SVGDocument& document, const char* selector, Vector2d offset) {
   document.querySelector(selector)->cast<SVGGraphicsElement>().setTransform(
       Transform2d::Translate(offset));
+}
+
+/// Appends the elements below \p parent that have \p id to \p result, in document order, by
+/// visiting all of them.
+void CollectElementsWithId(const SVGElement& parent, std::string_view id,
+                           std::vector<Entity>& result) {
+  for (std::optional<SVGElement> child = parent.firstChild(); child; child = child->nextSibling()) {
+    if (child->id() == id) {
+      result.push_back(child->unsafeEntityHandle().entity());
+    }
+    CollectElementsWithId(*child, id, result);
+  }
+}
+
+/// Expects the lookups of \p id to agree with a visit of the whole document. No element has the
+/// empty id.
+void ExpectLookupsMatchTheDocument(SVGDocument& document, const char* id) {
+  std::vector<Entity> matches;
+  if (*id != '\0') {
+    CollectElementsWithId(document.svgElement(), id, matches);
+  }
+  Registry& registry = document.unsafeRegistry();
+  if (matches.empty()) {
+    EXPECT_THAT(FindAttachedEntityById(registry, id), Eq(Entity(entt::null))) << id;
+    EXPECT_THAT(FindFirstAttachedEntityById(registry, id), Eq(Entity(entt::null))) << id;
+  } else {
+    EXPECT_THAT(matches, testing::Contains(FindAttachedEntityById(registry, id))) << id;
+    EXPECT_THAT(FindFirstAttachedEntityById(registry, id), Eq(matches.front())) << id;
+  }
+}
+
+/// Makes random edits of the ids, the tree and the source of a document, in which several elements
+/// may have the same id, be outside the document, or be drawn as copies.
+class RandomIdEdits {
+public:
+  RandomIdEdits() {
+    for (int i = 0; i < 4; ++i) {
+      groups_.push_back(SVGGElement::Create(document_));
+      document_.svgElement().appendChild(groups_.back());
+    }
+  }
+
+  SVGDocument& document() { return document_; }
+
+  void editOnce() {
+    if (pick(3) == 0) {
+      editSource();
+    } else {
+      editTree();
+    }
+  }
+
+private:
+  void editTree() {
+    const std::size_t kind = pick(8);
+    if (rects_.size() < 6 || kind == 0) {
+      rects_.push_back(SVGRectElement::Create(document_));
+      setRandomId(rects_.back());
+      return;
+    }
+    SVGElement& group = groups_[pick(groups_.size())];
+    const std::size_t index = pick(rects_.size());
+    switch (kind) {
+      case 1: setRandomId(rects_[index]); break;
+      case 2: rects_[index].removeAttribute("id"); break;
+      case 3: group.appendChild(rects_[index]); break;
+      case 4: rects_[index].remove(); break;
+      case 5: document_.svgElement().appendChild(group); break;
+      case 6: group.remove(); break;
+      default:
+        // Without a reference to it, an element outside the document is deleted.
+        rects_.erase(rects_.begin() + static_cast<std::ptrdiff_t>(index));
+        break;
+    }
+  }
+
+  /// Changes an id in the source text, deletes an element from it, or takes the last such edit
+  /// back.
+  void editSource() {
+    const std::string source(document_.source());
+    const std::size_t kind = pick(3);
+    if (kind == 0) {
+      if (undo_ && undo_->sourceVersion == document_.sourceVersion()) {
+        replaceSource(undo_->start, undo_->length, undo_->text);
+      }
+      return;
+    }
+    const std::string_view needle = kind == 1 ? " id=\"" : "<rect";
+    std::vector<std::size_t> starts;
+    for (std::size_t at = source.find(needle); at != std::string::npos;
+         at = source.find(needle, at + 1)) {
+      starts.push_back(at);
+    }
+    if (starts.empty()) {
+      return;
+    }
+    const std::size_t start = starts[pick(starts.size())];
+    if (kind == 1) {
+      const std::size_t value = start + needle.size();
+      replaceSource(value, source.find('"', value) - value, randomId());
+    } else if (const std::size_t end = source.find("/>", start);
+               end != std::string::npos && end < source.find('<', start + 1)) {
+      replaceSource(start, end + 2 - start, "");
+    }
+  }
+
+  /// Replaces \p length bytes of the source from \p start with \p text, and records the way back.
+  void replaceSource(std::size_t start, std::size_t length, const std::string& text) {
+    const std::string before(document_.source().substr(start, length));
+    const xml::ApplySourceEditResult result = document_.applySourceEdit(xml::XMLEditIntent{
+        SourceRange{FileOffset::Offset(start), FileOffset::Offset(start + length)}, text,
+        document_.sourceVersion()});
+    EXPECT_TRUE(result.applied) << "\"" << before << "\" to \"" << text << "\"";
+    undo_ = SourceEdit{start, text.size(), before, document_.sourceVersion()};
+  }
+
+  std::size_t pick(std::size_t count) { return random_() % count; }
+
+  /// Returns one of three ids, or an empty one.
+  std::string randomId() {
+    const std::size_t index = pick(4);
+    return index < 3 ? std::string(1, "abc"[index]) : std::string();
+  }
+
+  void setRandomId(SVGElement& element) {
+    const std::string id = randomId();
+    if (pick(2) == 0) {
+      element.setId(id);
+    } else {
+      element.setAttribute("id", id);
+    }
+  }
+
+  std::mt19937 random_{3314};
+  SVGDocument document_ = instantiateSubtree(
+      R"svg(<use href="#a"/><use href="#b"/><rect id="c" width="8" height="8"/>)svg", {},
+      kCanvasSize);
+  std::vector<SVGElement> groups_;
+  std::vector<SVGElement> rects_;
+
+  /// An edit of the source that restores what it was before the last one.
+  struct SourceEdit {
+    std::size_t start;
+    std::size_t length;
+    std::string text;
+    std::uint64_t sourceVersion;  ///< The version of the source that the edit applies to.
+  };
+  std::optional<SourceEdit> undo_;
+};
+
+TEST(ReferenceInvalidationTest, IdLookupsMatchTheDocumentAfterRandomEdits) {
+  RandomIdEdits edits;
+  std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  for (int step = 0; step < 1500 && !testing::Test::HasFailure(); ++step) {
+    SCOPED_TRACE(testing::Message() << "step " << step);
+    edits.editOnce();
+    if (step % 50 == 0) {
+      renderer->draw(edits.document());  // Copies the targets of the `<use>` elements.
+    }
+    for (const char* id : {"a", "b", "c", "missing", ""}) {
+      ExpectLookupsMatchTheDocument(edits.document(), id);
+    }
+  }
 }
 
 constexpr std::string_view kTwoTextPaths = R"svg(
