@@ -97,6 +97,20 @@ protected:
     components::RenderingContext(document.registry()).instantiateRenderTree(false, warnings_);
   }
 
+  /// Parse a document whose sheet with \p bigAttributes uses up the import budget. The import that
+  /// makes `#r` green is then refused, because stylesheets load in registry order, which places the
+  /// big sheet first.
+  SVGDocument parseWithRefusedImport(std::string_view bigAttributes) {
+    std::string bigStyle = "<style " + std::string(bigAttributes) + ">";
+    for (std::size_t i = 0; i < StylesheetImportBudget::kMaximumImports; ++i) {
+      respond("s" + std::to_string(i) + ".css", "circle { fill: blue; }");
+      bigStyle += "@import 's" + std::to_string(i) + ".css';";
+    }
+    respond("late.css", "#r { fill: green; }");
+    return parse("<style>@import 'late.css';</style>" + bigStyle +
+                 "</style><rect id='r' width='10' height='10' fill='red'/>");
+  }
+
   static std::optional<PaintServer> fill(SVGDocument& document, std::string_view selector = "#r") {
     return document.querySelector(selector)->getComputedStyle().fill.get();
   }
@@ -627,6 +641,27 @@ TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetIsRemoved) {
   ASSERT_THAT(fill(document), Optional(kRed));
 
   document.querySelector("#big")->remove();
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+}
+
+/// A sheet whose type stops being CSS gives its share of the document budget back, and takes it
+/// again when it is CSS again, as in a document that always had that type.
+TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetChangesType) {
+  SVGDocument document = parseWithRefusedImport("id='big'");
+  prepare(document);
+  ASSERT_THAT(fill(document), Optional(kRed));
+
+  auto big = document.querySelector("#big")->cast<SVGStyleElement>();
+  big.setType("text/plain");
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+
+  big.setType("text/css");
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  big.setAttribute("type", "text/plain");
   prepare(document);
   EXPECT_THAT(fill(document), Optional(kGreen));
 }

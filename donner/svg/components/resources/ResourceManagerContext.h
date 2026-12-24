@@ -234,6 +234,9 @@ private:
 
   void onStylesheetDestroy(Registry& registry, Entity entity);
 
+  /// Author stylesheets that apply and have imports, in the order their imports are loaded.
+  std::vector<Entity> importingStylesheets() const;
+
   /// Fetch one resolved stylesheet import through the guarded, budgeted, caching loader.
   std::variant<UrlLoader::Result, RcString> fetchStylesheetImport(std::string_view url,
                                                                   size_t maximumBytes);
@@ -281,6 +284,8 @@ private:
 
   /// Set when a stylesheet is destroyed, so the next import pass redistributes the import budget.
   bool importRootsChanged_ = false;
+  /// Stylesheets whose imports counted toward the import budget in the last import pass.
+  std::vector<Entity> importRoots_;
   bool stylesheetFontFaceLimitRejected_ = false;
 
   /// Processing mode for this document.
