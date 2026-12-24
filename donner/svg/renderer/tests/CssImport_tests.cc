@@ -7,6 +7,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -805,6 +806,51 @@ TEST_F(CssImportTest, StyleMediaAttributeKeepsImportsFromLoading) {
   prepare(document);
   EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
   EXPECT_THAT(fill(document), Optional(kGreen));
+}
+
+/// A sheet whose media attribute stops matching gives its share of the document budget back, and
+/// takes it again when it matches again.
+TEST_F(CssImportTest, BudgetRefusedImportsRetryWhenAnotherSheetStopsMatchingItsMedia) {
+  struct Case {
+    std::string label;
+    std::string media;
+    std::function<void(SVGDocument&)> stopMatching;
+    std::function<void(SVGDocument&)> matchAgain;
+  };
+  const Case cases[] = {
+      {"media attribute", "screen",
+       [](SVGDocument& document) {
+         document.querySelector("#big")->setAttribute("media", "print");
+       },
+       [](SVGDocument& document) {
+         document.querySelector("#big")->setAttribute("media", "screen");
+       }},
+      {"canvas size", "(min-width: 50px)",
+       [](SVGDocument& document) { document.setCanvasSize(40, 40); },
+       [](SVGDocument& document) { document.setCanvasSize(100, 100); }},
+      {"media settings", "(prefers-color-scheme: light)",
+       [](SVGDocument& document) {
+         document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+       },
+       [](SVGDocument& document) {
+         document.setMediaSettings({.colorScheme = css::ColorScheme::Light});
+       }},
+  };
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = parseWithRefusedImport("id='big' media='" + testCase.media + "'");
+    document.setCanvasSize(100, 100);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kRed));
+
+    testCase.stopMatching(document);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kGreen));
+
+    testCase.matchAgain(document);
+    prepare(document);
+    EXPECT_THAT(fill(document), Optional(kRed));
+  }
 }
 
 TEST_F(CssImportTest, ImportsInsideConditionalBlocksAreNeverFetched) {
