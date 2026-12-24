@@ -3778,6 +3778,44 @@ TEST_F(RendererRegressionTests, FilterPrimitiveLimitAppliesToCssFilterFunctions)
   }
 }
 
+TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <mask id="n"><rect width="16" height="16" fill="white"/></mask>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="16" height="16" fill="white" mask="url(#n)"/>
+    </mask>
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  const std::string host = R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg";
+  for (const std::string_view shape : {
+           R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
+           R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+           R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+           R"svg(<path d="M0 6H12" stroke="url(#p)" stroke-width="12"/>)svg",
+           R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+       }) {
+    const std::string content = "<g id=\"source\">" + std::string(shape) + "</g>";
+    // Content that the filter instantiates, and content that is in the render tree already.
+    for (const std::string& body :
+         {"<defs>" + content + "</defs>" + host, "<g opacity=\"0\">" + content + "</g>" + host}) {
+      SCOPED_TRACE(body);
+      SVGDocument document = ParseSvg(head + body + "</svg>");
+      EXPECT_THAT(PixelAt(RenderDocumentWithBackend(document, ActiveRendererBackend()), 6, 6),
+                  test::RgbaEq(0, 128, 0, 255));
+    }
+  }
+}
+
 /// Renders a host whose filter is an feImage of the seagreen square, which itself carries
 /// `url(#inner)` defined by \p innerFilter, beside the lime control square.
 RendererBitmap RenderPrimitiveLimitFeImageCase(const std::string& innerFilter) {
