@@ -4408,4 +4408,25 @@ TEST(SVGDocument, SourceEditRebindingAPrefixUpdatesUntouchedChildren) {
   EXPECT_EQ(child.type(), ElementType::Unknown);
 }
 
+// Reading the group again puts its line breaks into the XML tree, next to the new element.
+TEST(SVGDocument, ElementInsertedIntoGroupReadAgainCanBeEditedInTheSource) {
+  auto document = ParseSVG(
+      "<svg xmlns='http://www.w3.org/2000/svg'>\n  <g id='g'>\n    <rect/>\n  </g>\n</svg>");
+  const auto replace = [&document](std::string_view needle, std::string_view replacement) {
+    const std::size_t start = document.source().find(needle);
+    return document.applySourceEdit(xml::XMLEditIntent{
+        .range = {FileOffset::Offset(start), FileOffset::Offset(start + needle.size())},
+        .replacement = std::string(replacement),
+        .sourceVersion = document.sourceVersion()});
+  };
+  ASSERT_THAT(replace("<rect/>", "<rect/><rect/>").diagnostic, Eq(std::nullopt));
+  SVGElement added = SVGRectElement::Create(document);
+  added.setAttribute("fill", "red");
+  document.querySelector("#g")->appendChild(added);
+
+  EXPECT_THAT(replace("red", "lime").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(added.getAttribute("fill"), Optional(RcString("lime")));
+}
+
 }  // namespace donner::svg

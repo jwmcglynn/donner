@@ -316,14 +316,24 @@ std::optional<OpeningTagEdit> GetOpeningTagEdit(const XMLDocument& document,
   };
 }
 
+bool HasTextNodeWithRange(const XMLNode& element) {
+  for (std::optional<XMLNode> child = element.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == XMLNode::Type::Data && child->getValueLocation().has_value()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Returns true if \p edit lies in the value of \p element at \p valueRange, and that value is all
  * text of the element. A comment or CDATA section can split the text, and the value then covers
- * only one part of it.
+ * only one part of it. If the element still has a text node, an edit of the value alone would leave
+ * that node with its old text.
  */
 bool CanEditElementValue(const XMLNode& element, std::string_view source,
                          SourceEditRange valueRange, SourceEditRange edit) {
-  if (!ContainsEditRange(valueRange, edit)) {
+  if (!ContainsEditRange(valueRange, edit) || HasTextNodeWithRange(element)) {
     return false;
   }
 
@@ -2707,8 +2717,10 @@ bool MatchesProjectedText(const XMLNode& parsed, std::size_t sourceOffsetBase,
          found->end - sourceOffsetBase == parsedSpan->end;
 }
 
-/// Whether a parsed-only filtered node occurs before the next live node.
+/// Whether a parsed-only filtered node occurs before the next live node \p live, which has the
+/// source range \p liveSpan.
 bool CanSkipFilteredParsedNode(const XMLNode& parsed, const std::optional<XMLNode>& live,
+                               const std::optional<SourceEditRange>& liveSpan,
                                std::size_t sourceOffsetBase,
                                const std::vector<XMLNode::ProjectedTextChild>& projectedText) {
   if (!MayBeOmittedFromLiveTree(parsed)) {
@@ -2725,7 +2737,6 @@ bool CanSkipFilteredParsedNode(const XMLNode& parsed, const std::optional<XMLNod
   if (!live.has_value()) {
     return true;
   }
-  const auto liveSpan = NodeSpanInCurrentCoords(*live);
   return liveSpan.has_value() && liveSpan->start >= sourceOffsetBase &&
          parsedSpan->end <= liveSpan->start - sourceOffsetBase;
 }
@@ -2747,11 +2758,16 @@ bool QueueComparableChildren(const XMLNode& live, const XMLNode& parsed,
                              std::size_t sourceOffsetBase,
                              std::vector<std::pair<XMLNode, XMLNode>>& pending) {
   const std::vector<XMLNode::ProjectedTextChild> projectedText = live.projectedTextChildren();
+  const auto spanOf = [](const std::optional<XMLNode>& node) {
+    return node ? NodeSpanInCurrentCoords(*node) : std::nullopt;
+  };
   std::optional<XMLNode> liveChild = live.firstChild();
+  std::optional<SourceEditRange> liveSpan = spanOf(liveChild);
   std::optional<XMLNode> parsedChild = parsed.firstChild();
+  // Nothing here changes the source or the tree, so the span stays valid for its child.
   while (liveChild || parsedChild) {
-    if (parsedChild &&
-        CanSkipFilteredParsedNode(*parsedChild, liveChild, sourceOffsetBase, projectedText)) {
+    if (parsedChild && CanSkipFilteredParsedNode(*parsedChild, liveChild, liveSpan,
+                                                 sourceOffsetBase, projectedText)) {
       parsedChild = parsedChild->nextSibling();
       continue;
     }
@@ -2760,6 +2776,7 @@ bool QueueComparableChildren(const XMLNode& live, const XMLNode& parsed,
     }
     pending.emplace_back(*liveChild, *parsedChild);
     liveChild = liveChild->nextSibling();
+    liveSpan = spanOf(liveChild);
     parsedChild = parsedChild->nextSibling();
   }
   return true;

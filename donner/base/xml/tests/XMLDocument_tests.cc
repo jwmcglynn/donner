@@ -6669,4 +6669,429 @@ TEST_F(XMLDocumentTests, ApplySourceEditLimitsCountOnlyAddedNodes) {
   }
 }
 
+namespace {
+
+void AppendRanges(const XMLNode& node, std::vector<std::string>& out) {
+  const auto text = [](const std::optional<SourceRange>& range) {
+    return range ? std::to_string(range->start.offset.value()) + "-" +
+                       std::to_string(range->end.offset.value())
+                 : std::string("none");
+  };
+  std::string line = std::string(std::string_view(node.tagName().name)) + "[" +
+                     std::to_string(static_cast<int>(node.type())) + "] " +
+                     text(node.getNodeLocation()) + " value " + text(node.getValueLocation());
+  for (const XMLQualifiedNameRef& name : node.attributes()) {
+    const std::optional<XMLAttributeSourceLocation> location =
+        node.getAttributeSourceLocation(name);
+    line +=
+        " " + std::string(std::string_view(name.name)) + " " +
+        (location ? text(location->fullRange) + " value " + text(location->valueRange) : "none");
+  }
+  out.push_back(line);
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    AppendRanges(*child, out);
+  }
+}
+
+/// Source ranges of all nodes and attributes below \p document's root.
+std::vector<std::string> AllRanges(const XMLDocument& document) {
+  std::vector<std::string> result;
+  AppendRanges(document.root(), result);
+  return result;
+}
+
+/// Expect the ranges that a fresh parse of the document's current source gives.
+void ExpectRangesOfFreshParse(const XMLDocument& document) {
+  const XMLDocument fresh = ParseDocument(document.source());
+  EXPECT_THAT(AllRanges(document), testing::ElementsAreArray(AllRanges(fresh)));
+}
+
+MATCHER(HasNoDiagnostic, "") {
+  if (arg.diagnostic.has_value()) {
+    *result_listener << "which has the diagnostic " << *arg.diagnostic;
+  }
+  return !arg.diagnostic.has_value();
+}
+
+/// The first element child of the document element.
+XMLNode FirstElement(const XMLDocument& document) {
+  return ElementChild(document.root().firstChild().value(), 0);
+}
+
+std::vector<XMLNode> Children(const XMLNode& node) {
+  std::vector<XMLNode> result;
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    result.push_back(*child);
+  }
+  return result;
+}
+
+class XMLDocumentInsertionRangeTest : public testing::TestWithParam<const char*> {};
+
+}  // namespace
+
+// Inserts one or two elements at every position of the content.
+TEST_P(XMLDocumentInsertionRangeTest, MatchesFreshParse) {
+  const std::string source = "<r><q k=\"v\">" + std::string(GetParam()) + "</q><z/></r>";
+  const std::size_t count = Children(FirstElement(ParseDocument(source))).size();
+  for (std::size_t position = 0; position <= count; ++position) {
+    for (const bool twice : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "position " << position << (twice ? " twice" : ""));
+      XMLDocument document = ParseDocument(source);
+      XMLNode parent = FirstElement(document);
+      const std::vector<XMLNode> children = Children(parent);
+      const std::vector<std::string> before = AllRanges(document);
+      std::optional<XMLNode> reference;
+      if (position < count) {
+        reference = children[position];
+      }
+
+      std::vector<XMLDocument::NodeInsertion> insertions;
+      for (int i = 0; i < (twice ? 2 : 1); ++i) {
+        XMLNode node = XMLNode::CreateElementNode(document, "n");
+        node.setAttribute("x", "1");
+        const ApplySourceEditResult inserted = document.insertNode(parent, node, reference);
+        ASSERT_THAT(inserted, HasNoDiagnostic());
+        insertions.push_back({node, inserted.sourceDeltas.front()});
+        ExpectRangesOfFreshParse(document);
+      }
+
+      EXPECT_THAT(document.revertNodeInsertions(insertions), HasNoDiagnostic());
+      EXPECT_THAT(document.source(), Eq(source));
+      EXPECT_THAT(AllRanges(document), testing::ElementsAreArray(before));
+    }
+  }
+}
+
+TEST_P(XMLDocumentInsertionRangeTest, InsertedNodeCanBeEditedAndStays) {
+  const std::string source = "<r><q k=\"v\">" + std::string(GetParam()) + "</q><z/></r>";
+  const std::size_t count = Children(FirstElement(ParseDocument(source))).size();
+  for (std::size_t position = 0; position <= count; ++position) {
+    SCOPED_TRACE(testing::Message() << "position " << position);
+    XMLDocument document = ParseDocument(source);
+    XMLNode parent = FirstElement(document);
+    const std::vector<XMLNode> children = Children(parent);
+    XMLNode node = XMLNode::CreateElementNode(document, "n");
+    node.setAttribute("x", "1");
+    ASSERT_THAT(document.insertNode(
+                    parent, node,
+                    position < count ? std::optional<XMLNode>(children[position]) : std::nullopt),
+                HasNoDiagnostic());
+
+    EXPECT_THAT(ReplaceFirst(document, "x=\"1\"", "x=\"2\""), HasNoDiagnostic());
+    EXPECT_THAT(node.getAttribute("x"), Optional(RcString("2")));
+
+    // The parent has a child element, so only its text is replaced.
+    EXPECT_THAT(document.setElementText(parent, "new"), HasNoDiagnostic());
+    EXPECT_THAT(document.source(), testing::HasSubstr("<n x=\"2\"/>"));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Contents, XMLDocumentInsertionRangeTest,
+                         testing::Values("", "ab", "&amp;", "a&lt;b", "<![CDATA[t]]>", "<!--c-->",
+                                         "<?p d?>", "<e/>", "<e></e>", "a<e/>b", "a<e/>", "<e/>b",
+                                         "a<![CDATA[t]]>b", "a<!--c-->b", " ", "a <e/> b"));
+
+/// Expect the ranges of \p parent's children to be in order, inside the parent and not overlapping.
+void ExpectOrderedChildRanges(const XMLNode& parent) {
+  std::size_t end = parent.getOpeningTagLocation().value().end.offset.value();
+  for (const XMLNode& child : Children(parent)) {
+    if (const std::optional<SourceRange> range = child.getNodeLocation()) {
+      EXPECT_THAT(range->start.offset, Optional(testing::Ge(end)));
+      EXPECT_THAT(range->end.offset, Optional(testing::Ge(range->start.offset.value())));
+      end = range->end.offset.value();
+    }
+  }
+  EXPECT_THAT(parent.getClosingTagLocation().value().start.offset, Optional(testing::Ge(end)));
+}
+
+// Neighbors that a fresh parse does not create: a second text node, an empty one, and nodes that
+// are only in the tree.
+TEST(XMLDocument, NodeInsertedNextToUnusualNeighborsStaysOutOfTheText) {
+  using Prepare = void (*)(XMLDocument&, XMLNode);
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view description;
+    std::string_view content;
+    Prepare prepare;
+  };
+  const Prepare removeElement = [](XMLDocument& document, XMLNode parent) {
+    ASSERT_THAT(document.removeNode(ElementChild(parent, 0)), HasNoDiagnostic());
+  };
+  const Prepare addEmptyText = [](XMLDocument& document, XMLNode parent) {
+    XMLNode text = XMLNode::CreateDataNode(document, "");
+    const FileOffset offset = parent.getClosingTagLocation().value().start;
+    text.setSourceStartOffset(offset);
+    text.setSourceEndOffset(offset);
+    text.setValueLocation(SourceRange{offset, offset});
+    parent.appendChild(text);
+  };
+  const Prepare addTreeOnlyNodes = [](XMLDocument& document, XMLNode parent) {
+    parent.insertBefore(XMLNode::CreateElementNode(document, "t"), parent.firstChild());
+    parent.appendChild(XMLNode::CreateElementNode(document, "t"));
+    parent.appendChild(XMLNode::CreateDataNode(document, "tree"));
+  };
+  for (const TestCase& test : {
+           TestCase{"two texts", "a<e/>b", removeElement},
+           TestCase{"empty text", "", addEmptyText},
+           TestCase{"text and empty text", "ab", addEmptyText},
+           TestCase{"nodes without a range", "ab", addTreeOnlyNodes},
+       }) {
+    const std::string source = "<r><q>" + std::string(test.content) + "</q></r>";
+    XMLDocument prepared = ParseDocument(source);
+    test.prepare(prepared, FirstElement(prepared));
+    const std::size_t count = Children(FirstElement(prepared)).size();
+    for (std::size_t position = 0; position <= count; ++position) {
+      SCOPED_TRACE(testing::Message() << test.description << ", position " << position);
+      XMLDocument document = ParseDocument(source);
+      XMLNode parent = FirstElement(document);
+      test.prepare(document, parent);
+      const std::vector<XMLNode> children = Children(parent);
+      std::optional<XMLNode> reference;
+      if (position < count) {
+        reference = children[position];
+        if (!reference->getNodeLocation()) {
+          continue;
+        }
+      }
+      XMLNode node = XMLNode::CreateElementNode(document, "n");
+      node.setAttribute("x", "1");
+      ASSERT_THAT(document.insertNode(parent, node, reference), HasNoDiagnostic());
+
+      ExpectOrderedChildRanges(parent);
+      EXPECT_THAT(ReplaceFirst(document, "x=\"1\"", "x=\"2\""), HasNoDiagnostic());
+      EXPECT_THAT(node.getAttribute("x"), Optional(RcString("2")));
+    }
+  }
+}
+
+// The node next to the text is only in the tree, and the one behind it is in the source.
+TEST(XMLDocument, TreeOnlyNodeBetweenTextAndInsertedNode) {
+  for (const bool inFront : {false, true}) {
+    SCOPED_TRACE(inFront ? "in front of the text" : "behind the text");
+    XMLDocument document = ParseDocument("<r><q>ab</q></r>");
+    XMLNode parent = FirstElement(document);
+    const XMLNode text = parent.firstChild().value();
+    XMLNode node = XMLNode::CreateElementNode(document, "n");
+    node.setAttribute("x", "1");
+    const XMLNode treeOnly = XMLNode::CreateElementNode(document, "t");
+    if (inFront) {
+      ASSERT_THAT(document.insertNode(parent, node, text), HasNoDiagnostic());
+      parent.insertBefore(treeOnly, text);
+    } else {
+      parent.appendChild(treeOnly);
+      ASSERT_THAT(document.insertNode(parent, node), HasNoDiagnostic());
+    }
+    const std::size_t start = document.source().find("ab");
+
+    for (const auto& range :
+         {text.getNodeLocation(), text.getValueLocation(), parent.getValueLocation()}) {
+      EXPECT_THAT(range.value().start.offset, Optional(start));
+      EXPECT_THAT(range.value().end.offset, Optional(start + 2));
+    }
+    EXPECT_THAT(ReplaceFirst(document, "x=\"1\"", "x=\"2\""), HasNoDiagnostic());
+    EXPECT_THAT(node.getAttribute("x"), Optional(RcString("2")));
+  }
+}
+
+// The parser drops the comments, so the rename skips them when it compares the tree with the
+// source.
+TEST(XMLDocument, RenameComparesTextBehindManyDroppedComments) {
+  std::string comments;
+  for (int i = 0; i < 50; ++i) {
+    comments += "<!--c-->";
+  }
+  for (const bool treeOnlySiblings : {false, true}) {
+    SCOPED_TRACE(treeOnlySiblings ? "with tree-only siblings" : "without tree-only siblings");
+    XMLDocument document = ParseDocument("<svg>" + comments + "text<g><rect/></g></svg>");
+    XMLNode svg = document.root().firstChild().value();
+    const XMLNode group = ElementChild(svg, 0);
+    for (int i = 0; treeOnlySiblings && i < 50; ++i) {
+      svg.insertBefore(XMLNode::CreateElementNode(document, "t"), group);
+    }
+
+    EXPECT_THAT(CompleteClosingFirstGroupRename(document).applied, testing::IsTrue());
+
+    // The tree-only siblings are not in the source, so the tree does not match it.
+    EXPECT_THAT(document.sourceDiagnostic().has_value(), Eq(treeOnlySiblings));
+  }
+}
+
+TEST(XMLDocument, ProjectedTextNextToInsertedNodeKeepsItsRange) {
+  XMLDocument document = ParseDocument("<r><q>first<e/>second</q></r>");
+  XMLNode parent = FirstElement(document);
+  for (XMLNode& child : Children(parent)) {
+    if (child.type() == XMLNode::Type::Data) {
+      child.removeForProjection();
+    }
+  }
+  ASSERT_THAT(parent.projectedTextChildren(), testing::SizeIs(2));
+  const XMLNode element = ElementChild(parent, 0);
+  ASSERT_THAT(document.insertNode(parent, XMLNode::CreateElementNode(document, "n"), element),
+              HasNoDiagnostic());
+  ASSERT_THAT(document.insertNode(parent, XMLNode::CreateElementNode(document, "n")),
+              HasNoDiagnostic());
+
+  const std::vector<XMLNode::ProjectedTextChild> texts = parent.projectedTextChildren();
+  ASSERT_THAT(texts, testing::SizeIs(2));
+  std::size_t decodedStart = 0;
+  for (const XMLNode::ProjectedTextChild& text : texts) {
+    SCOPED_TRACE(text.value);
+    EXPECT_THAT(document.source().substr(text.start, text.end - text.start), Eq(text.value));
+    const std::size_t decodedEnd = decodedStart + text.value.size();
+    const std::optional<SourceRange> mapped = parent.mapProjectedTextRange(
+        "firstsecond", {FileOffset::Offset(decodedStart), FileOffset::Offset(decodedEnd)});
+    ASSERT_THAT(mapped, Optional(testing::_));
+    EXPECT_THAT(mapped->start.offset, Optional(text.start));
+    EXPECT_THAT(mapped->end.offset, Optional(text.end));
+    decodedStart = decodedEnd;
+  }
+}
+
+TEST(XMLDocument, TextRangeOfAParsedDocumentHasLineInformation) {
+  const XMLDocument document = ParseDocument("<r>\n  <q>ab<e/>c</q>\n</r>");
+  const XMLNode text = FirstElement(document).firstChild().value();
+
+  const SourceRange range = text.getNodeLocation().value();
+  ASSERT_THAT(range.start.lineInfo, Optional(testing::_));
+  ASSERT_THAT(range.end.lineInfo, Optional(testing::_));
+  EXPECT_THAT(range.start.lineInfo->line, Eq(2u));
+  EXPECT_THAT(range.end.lineInfo->line, Eq(2u));
+}
+
+// The anchors of an emptied text node also move over characters of the text next to it.
+TEST(XMLDocument, TextNextToEmptiedTextCanBeEdited) {
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view text;
+    std::string_view replaced;
+    std::string_view expected;
+  };
+  for (const TestCase& test : {TestCase{"ab", "b", "ax"}, TestCase{"a", "a", "x"}}) {
+    SCOPED_TRACE(test.text);
+    XMLDocument document = ParseDocument("<r><q><n/>" + std::string(test.text) + "<e/>c</q></r>");
+    XMLNode parent = FirstElement(document);
+    ASSERT_THAT(document.removeNode(ElementChild(parent, 1)), HasNoDiagnostic());
+    ASSERT_THAT(document.setElementText(parent, ""), HasNoDiagnostic());
+    ASSERT_THAT(document.source(), Eq("<r><q><n/>" + std::string(test.text) + "</q></r>"));
+
+    EXPECT_THAT(ReplaceFirst(document, test.replaced, "x"), HasNoDiagnostic());
+
+    EXPECT_THAT(document.source(), Eq("<r><q><n/>" + std::string(test.expected) + "</q></r>"));
+    EXPECT_THAT(Children(FirstElement(document))[1].value(), Optional(RcString(test.expected)));
+  }
+}
+
+TEST(XMLDocument, SetElementTextKeepsNodesInsertedBeforeAndAfterAnEarlierCall) {
+  XMLDocument document = ParseDocument("<r><q>ab</q></r>");
+  XMLNode parent = FirstElement(document);
+  const XMLNode text = parent.firstChild().value();
+  ASSERT_THAT(document.insertNode(parent, XMLNode::CreateElementNode(document, "n"), text),
+              HasNoDiagnostic());
+  ASSERT_THAT(document.setElementText(parent, "new"), HasNoDiagnostic());
+  ASSERT_THAT(document.insertNode(parent, XMLNode::CreateElementNode(document, "m"), text),
+              HasNoDiagnostic());
+
+  EXPECT_THAT(document.setElementText(parent, "x"), HasNoDiagnostic());
+
+  EXPECT_THAT(document.source(), Eq("<r><q><n/><m/>x</q></r>"));
+}
+
+TEST(XMLDocument, NodesReorderedOnlyInTheTreeLeaveAValidTextRange) {
+  XMLDocument document = ParseDocument("<r><q>ab</q></r>");
+  XMLNode parent = FirstElement(document);
+  const XMLNode text = parent.firstChild().value();
+  const XMLNode before = XMLNode::CreateElementNode(document, "n");
+  const XMLNode after = XMLNode::CreateElementNode(document, "m");
+  ASSERT_THAT(document.insertNode(parent, before, text), HasNoDiagnostic());
+  ASSERT_THAT(document.insertNode(parent, after), HasNoDiagnostic());
+
+  parent.insertBefore(after, text);
+  parent.appendChild(before);
+
+  const std::size_t start = document.source().find("ab");
+  const SourceRange range = text.getNodeLocation().value();
+  EXPECT_THAT(range.start.offset, Optional(testing::Le(start)));
+  EXPECT_THAT(range.end.offset, Optional(testing::Ge(start + 2)));
+}
+
+// The insertion splits the text. After an edit of the first part, the line break behind the
+// inserted node belongs to no text node.
+TEST(XMLDocument, LineBreakBehindRemovedNodeCanBeEdited) {
+  XMLDocument document = ParseDocument("<r>\n  <q>\n    ab\n  </q>\n</r>");
+  XMLNode parent = FirstElement(document);
+  XMLNode node = XMLNode::CreateElementNode(document, "n");
+  ASSERT_THAT(document.insertNode(parent, node), HasNoDiagnostic());
+  ASSERT_THAT(ReplaceFirst(document, "ab", "abc"), HasNoDiagnostic());
+  ASSERT_THAT(document.removeNode(node), HasNoDiagnostic());
+
+  EXPECT_THAT(InsertBefore(document, "</q>", "X"), HasNoDiagnostic());
+
+  const XMLDocument fresh = ParseDocument(document.source());
+  const std::vector<XMLNode> children = Children(FirstElement(document));
+  ASSERT_THAT(children, testing::SizeIs(1));
+  EXPECT_THAT(children[0].value(), Eq(FirstElement(fresh).firstChild()->value()));
+  EXPECT_THAT(FirstElement(document).value(), Eq(FirstElement(fresh).value()));
+  ExpectRangesOfFreshParse(document);
+}
+
+// Text that is typed at the edge of a text node still belongs to the text node.
+TEST(XMLDocument, TextTypedNextToInsertedNodeBelongsToTheText) {
+  /// All views refer to string literals.
+  struct TestCase {
+    std::string_view content;
+    bool atStart;
+    std::string_view expectedText;
+  };
+  for (const TestCase& test : {
+           TestCase{"ab", false, "abc"},
+           TestCase{"ab", true, "cab"},
+       }) {
+    SCOPED_TRACE(test.expectedText);
+    XMLDocument document = ParseDocument("<r><q>" + std::string(test.content) + "</q></r>");
+    XMLNode parent = FirstElement(document);
+    XMLNode text = parent.firstChild().value();
+    XMLNode node = XMLNode::CreateElementNode(document, "n");
+    ASSERT_THAT(document.insertNode(parent, node,
+                                    test.atStart ? std::optional<XMLNode>(text) : std::nullopt),
+                HasNoDiagnostic());
+    const std::size_t offset =
+        test.atStart ? document.source().find("ab") : document.source().find("ab") + 2;
+
+    EXPECT_THAT(document.applySourceEdit(
+                    XMLEditIntent{.range = {FileOffset::Offset(offset), FileOffset::Offset(offset)},
+                                  .replacement = "c",
+                                  .sourceVersion = document.sourceVersion()}),
+                HasNoDiagnostic());
+
+    ExpectRangesOfFreshParse(document);
+    EXPECT_THAT(FirstElement(document).value(), Optional(RcString(test.expectedText)));
+  }
+}
+
+// The insertion goes in front of the line break that ends the text.
+TEST(XMLDocument, NodeInsertedInsideMultiLineTextCanBeEdited) {
+  XMLDocument document = ParseDocument("<r>\n  <q>\n    ab\n  </q>\n</r>");
+  XMLNode parent = FirstElement(document);
+  const std::vector<std::string> before = AllRanges(document);
+  XMLNode node = XMLNode::CreateElementNode(document, "n");
+  node.setAttribute("x", "1");
+  const ApplySourceEditResult inserted = document.insertNode(parent, node);
+  ASSERT_THAT(inserted, HasNoDiagnostic());
+  const std::string insertedSource(document.source());
+  ASSERT_THAT(insertedSource, Eq("<r>\n  <q>\n    ab\n    <n x=\"1\"/>\n  </q>\n</r>"));
+
+  XMLDocument reverted = ParseDocument("<r>\n  <q>\n    ab\n  </q>\n</r>");
+  XMLNode revertedNode = XMLNode::CreateElementNode(reverted, "n");
+  const ApplySourceEditResult other = reverted.insertNode(FirstElement(reverted), revertedNode);
+  const std::array insertions{XMLDocument::NodeInsertion{revertedNode, other.sourceDeltas.front()}};
+  EXPECT_THAT(reverted.revertNodeInsertions(insertions), HasNoDiagnostic());
+  EXPECT_THAT(AllRanges(reverted), testing::ElementsAreArray(before));
+
+  EXPECT_THAT(ReplaceFirst(document, "x=\"1\"", "x=\"2\""), HasNoDiagnostic());
+  EXPECT_THAT(node.getAttribute("x"), Optional(RcString("2")));
+  EXPECT_THAT(document.setElementText(parent, "new"), HasNoDiagnostic());
+  EXPECT_THAT(document.source(), testing::HasSubstr("<n x=\"2\"/>"));
+}
+
 }  // namespace donner::xml

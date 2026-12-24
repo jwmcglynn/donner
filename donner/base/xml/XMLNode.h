@@ -318,6 +318,9 @@ public:
    * The SourceRange for the `child` element should contain the substring
    * `<child>Hello, world!</child>`
    *
+   * Characters that are inserted at the edge of a text node belong to it. A node that is inserted
+   * there does not.
+   *
    * @return Start and end offsets of the node in the input string, or \c std::nullopt if source
    * locations are not available.
    */
@@ -347,7 +350,8 @@ public:
    * Get this node's value source location.
    *
    * For a data node this is the raw PCDATA span. For comments, CDATA, doctype, and processing
-   * instructions this excludes the XML delimiters.
+   * instructions this excludes the XML delimiters. For an element it is the text that its value
+   * comes from, without child nodes that were inserted next to it.
    *
    * @return Resolved source range, or \c std::nullopt if unavailable.
    */
@@ -580,8 +584,8 @@ public:
   struct ProjectedTextChild {
     Type type;          ///< Data or CDATA.
     RcString value;     ///< Captured decoded text.
-    std::size_t start;  ///< Inclusive current source offset.
-    std::size_t end;    ///< Exclusive current source offset.
+    std::size_t start;  ///< Inclusive current source offset, without nodes inserted next to it.
+    std::size_t end;    ///< Exclusive current source offset, without nodes inserted next to it.
   };
 
   /// Return current projected-out text snapshots, ordered by source. They remain valid even
@@ -590,7 +594,7 @@ public:
 
   /**
    * Get the source offset of where this node starts in the XML document source (if this node was
-   * instantiated by \ref XMLParser).
+   * instantiated by \ref XMLParser). See \ref getNodeLocation for text nodes.
    */
   std::optional<FileOffset> sourceStartOffset() const;
 
@@ -603,7 +607,7 @@ public:
 
   /**
    * Get the source offset of where this node ends in the XML document source (if this node was
-   * instantiated by \ref XMLParser).
+   * instantiated by \ref XMLParser). See \ref getNodeLocation for text nodes.
    */
   std::optional<FileOffset> sourceEndOffset() const;
 
