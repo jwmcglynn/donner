@@ -698,6 +698,20 @@ TEST(ShapeClipboardCommands, PasteKeepsAnAnimatedHrefToAMissingElement) {
   EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted;#b")));
 }
 
+TEST(ShapeClipboardCommands, PastedIdsDoNotCaptureAMissingAnimatedHref) {
+  svg::SVGDocument document =
+      Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");
+  ShapeClipboardPayload payload;
+  payload.svgFragment = R"svg(<g id="a"/><use id="u" href="#a">
+    <animate id="list" attributeName="href" values="#a;#a_pasted"/></use>)svg";
+  payload.sourceElementIds = {"a", "u"};
+
+  ASSERT_THAT(pasteShapes(document, payload, PastePlacement::EndOfRootOffset), PasteSucceeded());
+  const auto animation = document.querySelector("#list");
+  ASSERT_THAT(animation, Not(std::nullopt));
+  EXPECT_THAT(animation->getAttribute("values"), Optional(RcString("#a_pasted2;#a_pasted")));
+}
+
 TEST(ShapeClipboardCommands, PasteAcceptsAnimatedHrefTargetsInTheFragment) {
   svg::SVGDocument document =
       Parse(R"svg(<svg xmlns="http://www.w3.org/2000/svg"><g id="a"/></svg>)svg");

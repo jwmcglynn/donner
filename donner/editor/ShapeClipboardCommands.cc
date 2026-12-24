@@ -773,6 +773,25 @@ void collectFragmentIdsAndRefs(const xml::XMLNode& node, std::vector<std::string
   }
 }
 
+/// Add the ids that animations of `href` in the subtree of \p node name to \p ids.
+void collectAnimatedHrefIds(const xml::XMLNode& node, std::unordered_set<std::string>& ids) {
+  if (node.type() != xml::XMLNode::Type::Element) {
+    return;
+  }
+  for (const xml::XMLQualifiedNameRef& attrName : node.attributes()) {
+    const std::optional<RcString> value = node.getAttribute(attrName);
+    if (value.has_value() && IsAnimatedHrefAttribute(node, attrName)) {
+      VisitAnimatedHrefTargets(attrName, *value, [&ids](const AnimatedHrefReference& reference) {
+        ids.insert(std::string(reference.id));
+        return true;
+      });
+    }
+  }
+  for (auto child = node.firstChild(); child.has_value(); child = child->nextSibling()) {
+    collectAnimatedHrefIds(*child, ids);
+  }
+}
+
 void copySingleAttributeWithRenames(xml::XMLNode& cloned, const xml::XMLQualifiedNameRef& attrName,
                                     std::string_view sv,
                                     const VectorMap<std::string, std::string>& renames) {
@@ -1640,7 +1659,9 @@ PasteShapesResult pasteShapes(svg::SVGDocument& document, const ShapeClipboardPa
   // Rename colliding fragment ids deterministically, skipping ids that a reference or selector
   // already names so a pasted element never captures a dangling reference. A scan that stops at
   // its limits only reserves what it saw; Paste keeps working on very large documents.
-  const ReferencedIds reserved = CollectReferencedIds(document);
+  ReferencedIds reserved = CollectReferencedIds(document);
+  // An animation in the fragment may name a missing element, which no pasted element may become.
+  collectAnimatedHrefIds(fragment->rootNode, reserved.ids);
   IdSet taken = existingIds;
   const VectorMap<std::string, std::string> renames =
       buildPasteIdRenames(fragmentIds, existingIds, taken, kPastedIdSuffix, &reserved);
