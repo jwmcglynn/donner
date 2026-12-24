@@ -367,24 +367,28 @@ bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
          !input.desired;
 }
 
-/// Whether the frame can show an object elsewhere than its raster does. The active tiles hold no
-/// pixels of it from outside their raster, so only the whole overview can move without a gap.
+/// Whether a pose that the frame may show differs from the one in the raster. An object that the
+/// raster does not know counts as different. The active tiles hold no pixels from outside their
+/// raster, so only the whole overview can move an object without a gap.
 bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentationInput& input,
                     const FramePresentation* previous) {
-  if (input.desired.has_value() || input.livePathReplacement != nullptr) {
+  if (input.livePathReplacement != nullptr) {
     return true;
   }
-  if (previous == nullptr || IsCurrentCommittedFrame(capture, input) ||
-      !capture.identity().sameContent(previous->identity())) {
-    return false;
+  const auto differs = [&](const PresentationPose& shown) {
+    const auto source = capture.pose(shown.entity);
+    return !source.has_value() ||
+           !SamePresentationTransform(source->documentFromElement, shown.documentFromElement);
+  };
+  if (input.desired.has_value() && std::ranges::any_of(input.desired->poses, differs)) {
+    return true;
   }
-  // A held pose moves nothing once the raster was captured at it.
-  return std::ranges::any_of(previous->overrides(), [&](const PresentationPose& held) {
-    const auto source = capture.pose(held.entity);
-    return !capture.absent(held.entity) &&
-           (!source.has_value() ||
-            !SamePresentationTransform(source->documentFromElement, held.documentFromElement));
-  });
+  // The poses that Build would keep from the previous frame.
+  return previous != nullptr && !IsCurrentCommittedFrame(capture, input) &&
+         capture.identity().sameContent(previous->identity()) &&
+         std::ranges::any_of(previous->overrides(), [&](const PresentationPose& held) {
+           return !capture.absent(held.entity) && differs(held);
+         });
 }
 
 bool ActiveRasterReachesPane(const PresentationCoverageDiagnostics& coverage,
