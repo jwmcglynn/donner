@@ -3508,6 +3508,49 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "font_relative_font_size_use_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    data = ["//third_party/public-sans:public-sans_resource_files"],
+    local_defines = ["DONNER_TEST_HAS_FONT"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+# The same tests without a font to load, so that `ex` and `ch` use their fallbacks.
+donner_cc_test(
+    name = "font_relative_font_size_use_no_font_tests",
+    srcs = ["FontRelativeFontSizeUse_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/base:packaged_resource",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "//donner/svg/text:text_tier",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "retained_render_tree_update_tests",
     srcs = ["RetainedRenderTreeUpdate_tests.cc"],
     data = ["//third_party/public-sans:public-sans_resource_files"],

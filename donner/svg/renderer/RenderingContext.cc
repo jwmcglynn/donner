@@ -3948,7 +3948,14 @@ namespace {
 void RecomputeStylesIfFontMetricFontSizesPresent(Registry& registry, ParseWarningSink& warningSink,
                                                  StylePassScheduler scheduler) {
   if (StyleSystem::invalidateFontMetricStyles(registry)) {
-    std::ignore = ComputeFrameStyles(registry, warningSink, scheduler, nullptr);
+    // Font metrics do not change what a reference refers to, so the shadow trees from the first
+    // pass stay. Layout sizes the instances after this. Animations start from the values without
+    // them, as in the first pass.
+    RestoreAnimationPresentation(registry);
+    registry.ctx().get<AnimationStyleContext>().enabled = false;
+    StyleSystem().computeAllStyles(registry, warningSink, StyleSystem::FullRestyle::ComputeMissing,
+                                   scheduler);
+    ApplyAnimationPresentation(registry);
   }
 }
 
