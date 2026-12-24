@@ -756,7 +756,7 @@ TEST(SVGUseElementTests, InstanceViewportTypedSetterAndVariableAttribute) {
 }
 
 /// SVG 2 section 5.5: a negative `width` or `height` on a `<use>` is ignored, and zero disables
-/// rendering.
+/// rendering. A negative `calc()` counts as zero.
 TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
   const std::string symbol = Symbol(R"svg(width="30" height="10")svg");
   const std::string svg = NestedSvg(R"svg(width="30" height="10")svg");
@@ -781,9 +781,23 @@ TEST(SVGUseElementTests, NegativeUseSizeKeepsTheTargetSize) {
     EXPECT_THAT(UseBox(document), BoxEq(testCase.expected.topLeft, testCase.expected.bottomRight));
   }
 
-  SVGDocument zero =
-      ParseVariableDocument(symbol + R"svg(<use id="use" href="#target" width="0"/>)svg");
-  EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
+  // CSS Values 4 section 10.12: a negative math result is clamped to zero, not invalid.
+  for (const std::string_view attributes : {
+           R"svg(width="0")svg",
+           R"svg(width="calc(-5px)")svg",
+           R"svg(height="calc(5px - 10px)")svg",
+           R"svg(width="var(--w)" style="--w: calc(-5px)")svg",
+           R"svg(height="var(--h)" style="--h: calc(5px - 10px)")svg",
+       }) {
+    SCOPED_TRACE(attributes);
+    SVGDocument zero = ParseVariableDocument(symbol + R"svg(<use id="use" href="#target" )svg" +
+                                             std::string(attributes) + "/>");
+    EXPECT_THAT(UseBox(zero).size(), Vector2Eq(0.0, 0.0));
+  }
+
+  SVGDocument position = ParseVariableDocument(
+      symbol + R"svg(<use id="use" href="#target" x="calc(-5px)" y="calc(5px - 10px)"/>)svg");
+  EXPECT_THAT(UseBox(position).size(), Vector2Eq(30.0, 10.0));
 }
 
 /// SVG 2 sections 5.5 and 7.6: an instance of a nested `<svg>` is placed by the CSS `x` and `y` of
