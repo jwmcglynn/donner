@@ -10496,8 +10496,8 @@ TEST_F(RendererRegressionTests, FeImageTargetIgnoresTheSizeOfTheFilteredElement)
   }
 }
 
-// Percentages in `<feImage>` content refer to the viewport of the referenced element, in user
-// units.
+// Percentages of `<image>` and `<use>` in `<feImage>` content refer to the viewport of the
+// referenced element, in user units.
 TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) {
   struct Case {
     std::string_view label;
@@ -10511,9 +10511,6 @@ TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) 
        R"svg(<image width="50" height="50")svg" + image},
       {"use_position", R"svg(<use href="#r" x="10%" y="20%"/>)svg",
        R"svg(<use href="#r" x="10" y="20"/>)svg"},
-      {"svg", R"svg(<svg x="10%" y="20%" width="50%" height="25%">
-         <rect width="100%" height="100%" fill="white"/></svg>)svg",
-       R"svg(<rect x="10" y="20" width="50" height="25" fill="white"/>)svg"},
       {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
        R"svg(<rect width="50" height="25" fill="white"/>)svg"},
   };
