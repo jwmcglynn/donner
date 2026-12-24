@@ -614,9 +614,16 @@ private:
   int renderMask(RenderingInstanceView& view, Registry& registry,
                  const components::RenderingInstanceComponent& instance,
                  const components::ResolvedMask& mask);
-  /// Render a pattern tile's content subtree with \p pattern on the active chain.
+  /// The surface that the content of a pattern tile is drawn into, in tile units.
+  struct PatternTileSurface {
+    Box2d visibleBounds;              ///< Bounds outside which content is not drawn.
+    Transform2d surfaceFromCanvas;    ///< Transform from the pattern's content.
+    Vector2d rasterFromSurfaceScale;  ///< Raster pixels per tile unit.
+  };
+  /// Render a pattern tile's content subtree into \p surface with \p pattern on the active chain.
   void renderPatternTileContents(RenderingInstanceView& view, Registry& registry, Entity pattern,
-                                 const components::SubtreeInfo& subtree, bool subtreeAhead);
+                                 const components::SubtreeInfo& subtree, bool subtreeAhead,
+                                 const PatternTileSurface& surface);
   /// True when \p pattern of \p registry's document is already being rendered further up the
   /// active chain.
   bool isActivePatternTile(const Registry& registry, Entity pattern) const;
@@ -914,7 +921,11 @@ private:
     const Vector2i size = cullingSurfaceSize();
     return cullingBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
   }
+  /// Whether a draw with these surface-space bounds cannot change a pixel.
+  [[nodiscard]] bool cullsSurfaceBox(const Box2d& surfaceBox) const;
   std::optional<Box2d> cullingBounds_;
+  /// Raster pixels per surface unit. It differs from one only inside a pattern tile.
+  Vector2d rasterFromSurfaceScale_ = Vector2d(1.0, 1.0);
   bool earlyLeafViewportCulling_ = false;
   bool damageMaskElisionEnabled_ = false;
   bool allowDamageMaskElisionInRange_ = false;

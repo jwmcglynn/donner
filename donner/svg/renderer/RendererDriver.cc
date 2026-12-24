@@ -79,6 +79,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/PatternTile.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -3742,6 +3743,12 @@ bool RendererDriver::hasOpenFilterLayer(const std::vector<DeferredPop>& markers)
                      [](const DeferredPop& marker) { return marker.filterLayerCount != 0; });
 }
 
+bool RendererDriver::cullsSurfaceBox(const Box2d& surfaceBox) const {
+  const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale_);
+  return ShouldCullDeviceBox(rasterFromSurface.transformBox(surfaceBox),
+                             rasterFromSurface.transformBox(cullingSurfaceBounds()));
+}
+
 bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          const components::ComputedStyleComponent& style,
@@ -3754,7 +3761,7 @@ bool RendererDriver::shouldCullEarlyLeaf(Registry& registry,
       registry, instance, components::ShapeSystem::geometryHandle(instance.styleHandle(registry)),
       style, ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
       surfaceFromCanvasTransform_);
-  return bounds.has_value() && ShouldCullDeviceBox(*bounds, cullingSurfaceBounds());
+  return bounds.has_value() && cullsSurfaceBox(*bounds);
 }
 
 namespace {
@@ -5498,7 +5505,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
+          cullDraw = cullsSurfaceBox(*deviceBounds);
         }
       }
     }
@@ -5658,7 +5665,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
                 ShapeNonScalingStrokeMode(instance, style), instance.worldFromEntityTransform,
                 surfaceFromCanvasTransform_);
             deviceBounds.has_value()) {
-          cullDraw = ShouldCullDeviceBox(*deviceBounds, cullingSurfaceBounds());
+          cullDraw = cullsSurfaceBox(*deviceBounds);
         }
       }
     }
@@ -6266,13 +6273,26 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
 void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Registry& registry,
                                                Entity pattern,
                                                const components::SubtreeInfo& subtree,
-                                               bool subtreeAhead) {
+                                               bool subtreeAhead,
+                                               const PatternTileSurface& surface) {
   struct ActivePatternScope {
     std::vector<ActivePatternTile>& tiles;
     ~ActivePatternScope() { tiles.pop_back(); }
   };
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
+
+  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
+  // owner frame's damage rectangle describes the content visible inside the tile.
+  const Transform2d savedSurfaceFromCanvas =
+      std::exchange(surfaceFromCanvasTransform_, surface.surfaceFromCanvas);
+  const Vector2d savedRasterFromSurfaceScale =
+      std::exchange(rasterFromSurfaceScale_, surface.rasterFromSurfaceScale);
+  const std::optional<Vector2i> savedDrawSurfaceSize =
+      std::exchange(drawSurfaceSize_, std::nullopt);
+  const std::optional<Box2d> savedCullingBounds =
+      std::exchange(cullingBounds_, surface.visibleBounds);
+
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   if (subtreeAhead) {
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
@@ -6284,6 +6304,11 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
     view.restore(savedPosition);
   }
+
+  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
+  rasterFromSurfaceScale_ = savedRasterFromSurfaceScale;
+  drawSurfaceSize_ = savedDrawSurfaceSize;
+  cullingBounds_ = savedCullingBounds;
 }
 
 bool RendererDriver::isActivePatternTile(const Registry& registry, Entity pattern) const {
@@ -6359,18 +6384,16 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
-  // owner frame's damage rectangle describes the content visible inside the tile.
-  const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
-  const std::optional<Vector2i> savedDrawSurfaceSize =
-      std::exchange(drawSurfaceSize_, std::nullopt);
-  const std::optional<Box2d> savedCullingBounds = std::exchange(cullingBounds_, std::nullopt);
-  surfaceFromCanvasTransform_ = placement->patternContentFromPatternTile;
-  renderPatternTileContents(view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead);
-
-  surfaceFromCanvasTransform_ = savedSurfaceFromCanvas;
-  drawSurfaceSize_ = savedDrawSurfaceSize;
-  cullingBounds_ = savedCullingBounds;
+  const std::optional<PatternTileRasterMetrics> metrics = ComputePatternTileRasterMetrics(
+      placement->tileBounds, placement->targetFromPattern * surfaceFromEntity *
+                                 Transform2d::Scale(rasterFromSurfaceScale_));
+  renderPatternTileContents(
+      view, registry, target.entity(), *ref.subtreeInfo, subtreeAhead,
+      PatternTileSurface{
+          .visibleBounds = placement->tileBounds,
+          .surfaceFromCanvas = placement->patternContentFromPatternTile,
+          .rasterFromSurfaceScale = metrics ? metrics->rasterFromPatternScale : Vector2d(1.0, 1.0),
+      });
 
   renderer_.endPatternTile(forStroke, spanSlot);
 }

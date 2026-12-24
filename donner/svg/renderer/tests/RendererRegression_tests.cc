@@ -10064,6 +10064,42 @@ TEST_F(RendererRegressionTests, GifImageUncoveredFirstFramePixelsRemainTranspare
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, PatternTileContentIsNotCulledAgainstTheCanvas) {
+  struct Case {
+    std::string name;
+    std::string pattern;  ///< Tile size and transform.
+    std::string content;  ///< Child of the pattern.
+    std::string expected;
+  };
+  const std::vector<Case> cases = {
+      {"beyond_the_canvas_size", "width='1000' height='1000' patternTransform='scale(0.06)'",
+       "<rect x='500' width='500' height='1000' fill='green'/>",
+       "<rect x='30' width='30' height='60' fill='green'/>"},
+      {"smaller_than_a_quarter_unit", "width='1' height='1' patternTransform='scale(60)'",
+       "<rect width='0.2' height='0.2' fill='green'/>",
+       "<rect width='12' height='12' fill='green'/>"},
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const auto draw = [backend](const std::string& content) {
+        SVGDocument document = ParseSvg(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>" + content + "</svg>");
+        return RenderDocumentWithBackend(document, backend);
+      };
+      const RendererBitmap expected = draw(testCase.expected);
+      AssertVisibleFixture(expected, "pattern_tile_culling_expected");
+      const RendererBitmap actual =
+          draw("<pattern id='p' patternUnits='userSpaceOnUse' " + testCase.pattern + ">" +
+               testCase.content + "</pattern><rect width='60' height='60' fill='url(#p)'/>");
+      editor::tests::CompareBitmapToBitmap(actual, expected,
+                                           "pattern_tile_culling_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 // SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
 // `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
 // from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.
