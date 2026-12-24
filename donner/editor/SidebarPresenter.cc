@@ -2174,13 +2174,16 @@ bool SidebarPresenter::renderDashCustomEditor(const StrokeRenderContext& context
   }
   const EditorTheme& theme = context.theme;
   bool queuedMutation = false;
-  if (inspectorSnapshot_.strokeDasharray.size() >= strokeDasharrayBuffer_.size()) {
+  if (pattern.size() >= strokeDasharrayBuffer_.size()) {
     strokeDasharrayEditing_ = false;
     ImGui::TextDisabled("Long pattern - edit in SVG source");
   } else {
     if (!strokeDasharrayEditing_) {
       strokeDasharrayBuffer_.fill('\0');
-      std::copy(pattern.begin(), pattern.end(), strokeDasharrayBuffer_.begin());
+      // Never write past the fixed editor buffer, even if the guard above is ever wrong: the
+      // pattern comes from the document, so its length is not ours to trust.
+      const std::size_t count = std::min(pattern.size(), strokeDasharrayBuffer_.size() - 1u);
+      std::copy_n(pattern.begin(), count, strokeDasharrayBuffer_.begin());
     }
     StrokeRowLabel("Pattern", context.rowStartX, theme);
     ImGui::SetNextItemWidth(174.0f);
