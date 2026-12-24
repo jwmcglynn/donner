@@ -22,12 +22,10 @@ namespace {
 
 using testing::Optional;
 
-/// Compares the rendering of \p document with a document that has the content \p expected.
-void ExpectRendersLike(SVGDocument& document, std::string_view expected, std::string_view label) {
-  SVGDocument expectedDocument = instantiateSubtree(expected);
-  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
-                                       RenderDocumentWithActiveBackend(expectedDocument), label,
-                                       editor::tests::PixelmatchIdentityParams());
+/// Renders a document that has the content \p body.
+RendererBitmap RenderBody(std::string_view body) {
+  SVGDocument document = instantiateSubtree(body);
+  return RenderDocumentWithActiveBackend(document);
 }
 
 /// A shape, with its geometry written as CSS declarations and as attributes.
@@ -105,8 +103,8 @@ class CssShapeGeometryTest : public testing::TestWithParam<GeometryCase> {};
 
 TEST_P(CssShapeGeometryTest, RendersLikeAttributes) {
   const GeometryCase& item = GetParam();
-  SVGDocument document = instantiateSubtree(item.body);
-  ExpectRendersLike(document, item.expected, item.name);
+  editor::tests::CompareBitmapToBitmap(RenderBody(item.body), RenderBody(item.expected), item.name,
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 INSTANTIATE_TEST_SUITE_P(Values, CssShapeGeometryTest, testing::ValuesIn(GeometryCases()),
@@ -122,15 +120,21 @@ TEST_P(CssShapeGeometryEditTest, StyleEditShowsAndHidesTheShape) {
   const Shape& shape = GetParam();
   const std::string tag = shape.tag;
   SVGDocument document = instantiateSubtree(Element(tag, ""));
-  ExpectRendersLike(document, "", tag + "_NoGeometry");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), RenderBody(""),
+                                       tag + "_NoGeometry",
+                                       editor::tests::PixelmatchIdentityParams());
 
   std::optional<SVGElement> element = document.querySelector("#s");
   ASSERT_THAT(element, Optional(testing::_));
   element->setAttribute("style", shape.declarations);
-  ExpectRendersLike(document, Element(tag, shape.attributes), tag + "_StyleSet");
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(document), RenderBody(Element(tag, shape.attributes)),
+      tag + "_StyleSet", editor::tests::PixelmatchIdentityParams());
 
   element->removeAttribute("style");
-  ExpectRendersLike(document, "", tag + "_StyleRemoved");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), RenderBody(""),
+                                       tag + "_StyleRemoved",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 INSTANTIATE_TEST_SUITE_P(Edits, CssShapeGeometryEditTest, testing::ValuesIn(kShapes),
@@ -144,7 +148,9 @@ TEST(CssShapeGeometryApiTest, CreatedElementTakesSizeFromStyle) {
   SVGRectElement rect = SVGRectElement::Create(document);
   rect.setAttribute("style", "width: 9px; height: 7px; fill: blue");
   document.svgElement().appendChild(rect);
-  ExpectRendersLike(document, Element("rect", "width='9' height='7'"), "CreatedElement");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
+                                       RenderBody(Element("rect", "width='9' height='7'")),
+                                       "CreatedElement", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace
