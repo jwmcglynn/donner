@@ -216,12 +216,10 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         [interactivity_accessibility](../spec_audit/interactivity_accessibility.md);
         `feat:css-masking-1/clip-pointer-events` in
         [clipping_masking](../spec_audit/clipping_masking.md).
-  - [ ] Attribute and declaration parsing: accept surrounding white space in `viewBox`
-        and `preserveAspectRatio`; match property names case-insensitively;
+  - [ ] Attribute and declaration parsing: accept `calc()` in `offset`, `pathLength`, `viewBox`
+        and `points`; match property names case-insensitively;
         require units in the CSS declarations that still accept bare numbers (2 to 4 days).
-        `feat:svg2/coords-viewbox-surrounding-whitespace`,
-        `feat:svg2/coords-par-surrounding-whitespace` in
-        [transforms_coordinates](../spec_audit/transforms_coordinates.md);
+        `feat:svg2-types/other-attr-css-grammar-parsing`,
         `feat:css-syntax-3/declaration-name-case-insensitive`,
         `feat:css-values-4/unitless-nonzero-length-in-css` in
         [css_syntax_values](../spec_audit/css_syntax_values.md).
@@ -1055,6 +1053,7 @@ consumers resolve them against default font metrics. Media queries (34 of 44) an
 | `feat:css-syntax-3/declaration-name-case-insensitive`                                                                                                                | divergent          | low    | S      | Property names are matched as written.                                                                                                                                            |
 | `feat:css-values-4/unitless-nonzero-length-in-css`                                                                                                                   | divergent          | low    | S      | `font-size: 12` and `letter-spacing: 2` are accepted from a style sheet, as are unitless sizes on `image`, `use` and nested `svg`; the basic shapes are strict.                   |
 | `feat:css-variables-1/dependency-cycles`                                                                                                                             | divergent          | low    | S      | A reference inside an unused `var()` fallback does not count toward a cycle.                                                                                                      |
+| `feat:svg2-types/other-attr-css-grammar-parsing`                                                                                                                     | partial            | low    | S      | `calc()` in `offset`, `pathLength`, `viewBox` and `points` fails; some animated values reject comments.                                                                           |
 | `feat:css-namespaces-3/default-namespace`, `feat:css-namespaces-3/qualified-name-in-type-selector`                                                                   | divergent          | low    | M      | Namespace prefixes are compared as text; rated medium in [selectors_cascade](../spec_audit/selectors_cascade.md).                                                                 |
 
 ### Selectors and the cascade
