@@ -51,7 +51,9 @@
 #include "donner/svg/parser/AngleParser.h"
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
+#include "donner/svg/parser/CssAttributeText.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
+#include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/Number2dParser.h"
 #include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/PointsListParser.h"  // IWYU pragma: keep, used by PointsListParser
@@ -78,10 +80,42 @@ bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef&
          element.hasAttribute(XMLQualifiedNameRef("href"));
 }
 
-/// Whether \p value is \p keyword. Attributes with a CSS grammar allow white space around the
-/// value, see https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
+/// The text of the only CSS component value in \p value, without the comments around it. Returns
+/// \p value unchanged if it has no comment, or if it does not hold exactly one component value.
+///
+/// See https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
+std::string_view SkipSurroundingComments(std::string_view value UTILS_LIFETIME_BOUND) {
+  if (value.find("/*") == std::string_view::npos) {
+    return value;
+  }
+
+  std::string_view single;
+  size_t count = 0;
+  const auto error =
+      ListParser::Parse(value, [&](const css::ComponentValue&, std::string_view source) {
+        single = source;
+        ++count;
+      });
+  return !error && count == 1 ? single : value;
+}
+
+/// The keyword that \p value holds. Attributes with a CSS grammar allow white space and comments
+/// around the keyword, and escapes in it, see
+/// https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax. Any other value is returned as
+/// text, which matches no keyword.
+RcString KeywordText(std::string_view value) {
+  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
+  if (value.find('\\') != std::string_view::npos) {
+    if (auto ident = TryGetSingleIdent(css::parser::ValueParser::Parse(value))) {
+      return *std::move(ident);
+    }
+  }
+  return RcString(value);
+}
+
+/// Whether \p value is \p keyword, see \ref KeywordText.
 bool IsKeyword(std::string_view value, std::string_view keyword) {
-  return StringUtils::TrimCssWhitespace(value) == keyword;
+  return KeywordText(value) == keyword;
 }
 
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
@@ -112,16 +146,10 @@ std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
 std::optional<Lengthd> ParseLengthAttribute(
     SVGParserContext& context, std::string_view value,
     double minClamp = -std::numeric_limits<double>::infinity()) {
-  if (value.find('(') != std::string_view::npos) {
+  value = SkipSurroundingComments(value);
+  if (value.find_first_of("(\\") != std::string_view::npos) {
     const auto parsedComponents = css::parser::ValueParser::Parse(value);
-    std::span<const css::ComponentValue> trimmed(parsedComponents);
-    while (!trimmed.empty() && trimmed.front().isToken<css::Token::Whitespace>()) {
-      trimmed = trimmed.subspan(1);
-    }
-    while (!trimmed.empty() && trimmed.back().isToken<css::Token::Whitespace>()) {
-      trimmed = trimmed.subspan(0, trimmed.size() - 1);
-    }
-    auto maybeMathLength = ParseLengthPercentage(trimmed, /*allowUserUnits=*/true,
+    auto maybeMathLength = ParseLengthPercentage(parsedComponents, /*allowUserUnits=*/true,
                                                  /*allowPercentage=*/true, minClamp);
     if (maybeMathLength.hasError()) {
       context.addSubparserWarning(std::move(maybeMathLength.error()),
@@ -178,6 +206,15 @@ SmallVector<double, 1> ParseRotateListAttribute(SVGParserContext& context, std::
   return ListOrEmpty(context, value, ParseTextRotateList(value));
 }
 
+/// Parses the `points` of `<polygon>` and `<polyline>`. After an error, the points before it apply.
+std::vector<Vector2d> ParsePoints(SVGParserContext& context, std::string_view value) {
+  auto points = PointsListParser::Parse(CssAttributeText(value).text());
+  if (points.hasError()) {
+    context.addSubparserWarning(std::move(points.error()), context.parserOriginFrom(value));
+  }
+  return points.hasResult() ? std::move(points.result()) : std::vector<Vector2d>();
+}
+
 /**
  * Parses a `<symbol>` `refX`/`refY` attribute, which per SVG2 accepts a `<length>` or one of the
  * axis keywords. Keywords map to a percentage `Lengthd` resolved against the symbol's viewBox at
@@ -213,7 +250,7 @@ std::optional<Lengthd> ParseSymbolRefAttribute(SVGParserContext& context, std::s
 std::optional<float> ParseStopOffset(SVGParserContext& context, std::string_view value) {
   using donner::parser::LengthParser;
 
-  value = StringUtils::TrimCssWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
   // Since we want to both parse a number or percent, use a LengthParser and then filter the allowed
   // suffixes.
   LengthParser::Options options;
@@ -467,7 +504,7 @@ bool ParseViewBoxPreserveAspectRatio(SVGParserContext& context, T element,
 }
 
 std::optional<double> ParseAngleAttribute(SVGParserContext& context, std::string_view value) {
-  value = StringUtils::TrimCssWhitespace(value);
+  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
   // Use the ValueParser to parse the string into ComponentValues
   auto componentValues = css::parser::ValueParser::Parse(value);
 
@@ -589,7 +626,7 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(SVGParserContext& context,
   if (name == XMLQualifiedNameRef("pathLength")) {
     // A value that is not a non-negative number leaves the path length unset, as if the attribute
     // were absent.
-    std::optional<double> maybeNumber = ParseNumberNoSuffix(value);
+    std::optional<double> maybeNumber = ParseNumberNoSuffix(SkipSurroundingComments(value));
     if (!maybeNumber || *maybeNumber < 0.0) {
       ParseDiagnostic err;
       err.reason = "Invalid pathLength value '" + std::string(value) + "'";
@@ -1727,15 +1764,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPolygonElement>(SVGParserContex
                                                                  const XMLQualifiedNameRef& name,
                                                                  std::string_view value) {
   if (name == XMLQualifiedNameRef("points")) {
-    auto pointsResult = PointsListParser::Parse(value);
-
-    // Note that errors here are non-fatal, since valid points are also returned.
-    if (pointsResult.hasError()) {
-      context.addSubparserWarning(std::move(pointsResult.error()), context.parserOriginFrom(value));
-    }
-
-    element.setPoints(pointsResult.hasResult() ? std::move(pointsResult.result())
-                                               : std::vector<Vector2d>());
+    element.setPoints(ParsePoints(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -1749,15 +1778,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPolylineElement>(SVGParserConte
                                                                   const XMLQualifiedNameRef& name,
                                                                   std::string_view value) {
   if (name == XMLQualifiedNameRef("points")) {
-    auto pointsResult = PointsListParser::Parse(value);
-
-    // Note that errors here are non-fatal, since valid points are also returned.
-    if (pointsResult.hasError()) {
-      context.addSubparserWarning(std::move(pointsResult.error()), context.parserOriginFrom(value));
-    }
-
-    element.setPoints(pointsResult.hasResult() ? std::move(pointsResult.result())
-                                               : std::vector<Vector2d>());
+    element.setPoints(ParsePoints(context, value));
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -2248,13 +2269,13 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
   } else if (name == XMLQualifiedNameRef("method")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
-        components::TextPathComponent::MethodFromAttribute(value);
+        components::TextPathComponent::MethodFromAttribute(KeywordText(value));
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
-        components::TextPathComponent::SideFromAttribute(value);
+        components::TextPathComponent::SideFromAttribute(KeywordText(value));
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
-        components::TextPathComponent::SpacingFromAttribute(value);
+        components::TextPathComponent::SpacingFromAttribute(KeywordText(value));
   } else if (name == XMLQualifiedNameRef("x")) {
     element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {

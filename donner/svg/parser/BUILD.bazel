@@ -118,6 +118,7 @@ donner_cc_library(
         "AngleParser.h",
         "AnimationAttributeParser.h",
         "ClockValueParser.h",
+        "CssAttributeText.h",
         "CssTransformParser.h",
         "LengthPercentageParser.h",
         "ListParser.h",

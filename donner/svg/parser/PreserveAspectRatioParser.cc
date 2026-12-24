@@ -1,94 +1,145 @@
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
 
-#include "donner/base/StringUtils.h"
-#include "donner/base/parser/details/ParserBase.h"
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "donner/base/RcString.h"
+#include "donner/css/ComponentValue.h"
+#include "donner/css/parser/ValueParser.h"
+#include "donner/svg/parser/CssAttributeText.h"
 
 namespace donner::svg::parser {
 
-class PreserveAspectRatioParserImpl : public donner::parser::ParserBase {
+namespace {
+
+using Align = PreserveAspectRatio::Align;
+using MeetOrSlice = PreserveAspectRatio::MeetOrSlice;
+
+/// The `<align>` that \p ident names, if any.
+std::optional<Align> AlignFromIdent(const RcString& ident) {
+  if (ident == "none") {
+    return Align::None;
+  } else if (ident == "xMinYMin") {
+    return Align::XMinYMin;
+  } else if (ident == "xMidYMin") {
+    return Align::XMidYMin;
+  } else if (ident == "xMaxYMin") {
+    return Align::XMaxYMin;
+  } else if (ident == "xMinYMid") {
+    return Align::XMinYMid;
+  } else if (ident == "xMidYMid") {
+    return Align::XMidYMid;
+  } else if (ident == "xMaxYMid") {
+    return Align::XMaxYMid;
+  } else if (ident == "xMinYMax") {
+    return Align::XMinYMax;
+  } else if (ident == "xMidYMax") {
+    return Align::XMidYMax;
+  } else if (ident == "xMaxYMax") {
+    return Align::XMaxYMax;
+  }
+
+  return std::nullopt;
+}
+
+/// The `<meetOrSlice>` that \p ident names, if any.
+std::optional<MeetOrSlice> MeetOrSliceFromIdent(const RcString& ident) {
+  if (ident == "meet") {
+    return MeetOrSlice::Meet;
+  } else if (ident == "slice") {
+    return MeetOrSlice::Slice;
+  }
+
+  return std::nullopt;
+}
+
+/// The CSS component values of a `preserveAspectRatio` attribute, read one after the other.
+class ComponentReader {
 public:
-  PreserveAspectRatioParserImpl(std::string_view str) : ParserBase(str) {}
+  explicit ComponentReader(std::string_view str)
+      : str_(str), components_(css::parser::ValueParser::Parse(CssAttributeText(str).text())) {}
 
-  ParseResult<PreserveAspectRatio> parse() {
-    PreserveAspectRatio result;
-    skipWhitespace();
-
-    {
-      const size_t alignStart = consumedChars();
-      const std::string_view align = readToken();
-      if (align == "none") {
-        result.align = PreserveAspectRatio::Align::None;
-      } else if (align == "xMinYMin") {
-        result.align = PreserveAspectRatio::Align::XMinYMin;
-      } else if (align == "xMidYMin") {
-        result.align = PreserveAspectRatio::Align::XMidYMin;
-      } else if (align == "xMaxYMin") {
-        result.align = PreserveAspectRatio::Align::XMaxYMin;
-      } else if (align == "xMinYMid") {
-        result.align = PreserveAspectRatio::Align::XMinYMid;
-      } else if (align == "xMidYMid") {
-        result.align = PreserveAspectRatio::Align::XMidYMid;
-      } else if (align == "xMaxYMid") {
-        result.align = PreserveAspectRatio::Align::XMaxYMid;
-      } else if (align == "xMinYMax") {
-        result.align = PreserveAspectRatio::Align::XMinYMax;
-      } else if (align == "xMidYMax") {
-        result.align = PreserveAspectRatio::Align::XMidYMax;
-      } else if (align == "xMaxYMax") {
-        result.align = PreserveAspectRatio::Align::XMaxYMax;
-      } else {
-        ParseDiagnostic err;
-        err.reason = align.empty() ? std::string("Unexpected end of string instead of align")
-                                   : ("Invalid align: '" + std::string(align) + "'");
-        err.range = align.empty()
-                        ? SourceRange{FileOffset::EndOfString(), FileOffset::EndOfString()}
-                        : rangeFrom(alignStart);
-        return err;
-      }
+  /// Skip to the next component value that is not white space. Returns false at the end.
+  bool skipWhitespace() {
+    while (index_ < components_.size() && components_[index_].isToken<css::Token::Whitespace>()) {
+      ++index_;
     }
+    return index_ < components_.size();
+  }
 
-    skipWhitespace();
+  /// The identifier at the current position, or an empty string for any other component value.
+  RcString ident() const {
+    const auto* token = components_[index_].tryGetToken<css::Token::Ident>();
+    return token ? token->value : RcString();
+  }
 
-    if (!remaining_.empty()) {
-      const size_t meetOrSliceStart = consumedChars();
-      const std::string_view meetOrSlice = readToken();
-      if (meetOrSlice == "meet") {
-        result.meetOrSlice = PreserveAspectRatio::MeetOrSlice::Meet;
-      } else if (meetOrSlice == "slice") {
-        result.meetOrSlice = PreserveAspectRatio::MeetOrSlice::Slice;
-      } else {
-        ParseDiagnostic err;
-        err.reason = "Invalid meetOrSlice: '" + std::string(meetOrSlice) + "'";
-        err.range = rangeFrom(meetOrSliceStart);
-        return err;
-      }
+  /// Go to the next component value.
+  void advance() { ++index_; }
 
-      if (!StringUtils::TrimCssWhitespace(remaining_).empty()) {
-        ParseDiagnostic err;
-        err.reason = "End of attribute expected";
-        err.range = currentRange(0, 1);
-        return err;
-      }
-    }
+  /// Byte offset of the current component value, or the length of the attribute at the end.
+  size_t offset() const { return offsetOf(index_); }
 
+  /// Error about the current component value, which is quoted after \p reason.
+  ParseDiagnostic invalid(std::string_view reason) const {
+    const size_t start = offset();
+    const size_t end = offsetOf(index_ + 1);
+    ParseDiagnostic err;
+    err.reason = std::string(reason) + ": '" + std::string(str_.substr(start, end - start)) + "'";
+    err.range = {FileOffset::Offset(start), FileOffset::Offset(end)};
+    return err;
+  }
+
+private:
+  size_t offsetOf(size_t index) const {
+    return index < components_.size() ? components_[index].sourceOffset().offset.value()
+                                      : str_.size();
+  }
+
+  std::string_view str_;
+  std::vector<css::ComponentValue> components_;
+  size_t index_ = 0;
+};
+
+}  // namespace
+
+ParseResult<PreserveAspectRatio> PreserveAspectRatioParser::Parse(std::string_view str) {
+  ComponentReader reader(str);
+  if (!reader.skipWhitespace()) {
+    ParseDiagnostic err;
+    err.reason = "Unexpected end of string instead of align";
+    err.range = {FileOffset::EndOfString(), FileOffset::EndOfString()};
+    return err;
+  }
+
+  const std::optional<Align> align = AlignFromIdent(reader.ident());
+  if (!align) {
+    return reader.invalid("Invalid align");
+  }
+  PreserveAspectRatio result;
+  result.align = *align;
+  reader.advance();
+
+  if (!reader.skipWhitespace()) {
     return result;
   }
 
-protected:
-  std::string_view readToken() {
-    for (size_t i = 0; i < remaining_.size(); ++i) {
-      if (isWhitespace(remaining_[i])) {
-        return take(i);
-      }
-    }
-
-    return take(remaining_.size());
+  const std::optional<MeetOrSlice> meetOrSlice = MeetOrSliceFromIdent(reader.ident());
+  if (!meetOrSlice) {
+    return reader.invalid("Invalid meetOrSlice");
   }
-};
+  result.meetOrSlice = *meetOrSlice;
+  reader.advance();
 
-ParseResult<PreserveAspectRatio> PreserveAspectRatioParser::Parse(std::string_view str) {
-  PreserveAspectRatioParserImpl parser(str);
-  return parser.parse();
+  const size_t end = reader.offset();
+  if (reader.skipWhitespace()) {
+    ParseDiagnostic err;
+    err.reason = "End of attribute expected";
+    err.range = {FileOffset::Offset(end), FileOffset::Offset(end + 1)};
+    return err;
+  }
+
+  return result;
 }
 
 }  // namespace donner::svg::parser
