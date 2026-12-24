@@ -10579,6 +10579,113 @@ TEST_F(RendererRegressionTests, DisplayNoneHidesUseOfPatternAndMarker) {
   }
 }
 
+/// A drawing whose `TEST` places take a conditional processing attribute, and the same drawing as
+/// it must look when that attribute's test fails.
+struct ConditionalResourceCase {
+  std::string name;
+  std::string svg;
+  std::string expected;
+};
+
+// SVG 2 section 5.7.1: conditional processing attributes have no effect on never-rendered elements,
+// but decide whether the children of such an element contribute.
+TEST_F(RendererRegressionTests, ConditionalProcessingOfReferencedResources) {
+  const auto pattern = [](std::string_view attribute) {
+    return "<pattern id='p' " + std::string(attribute) +
+           " patternUnits='userSpaceOnUse' width='10' height='10'>"
+           "<rect width='6' height='10' fill='green'/></pattern>";
+  };
+  const auto marker = [](std::string_view attribute) {
+    return "<marker id='m' " + std::string(attribute) +
+           " markerUnits='userSpaceOnUse' markerWidth='12' markerHeight='12' refX='6' refY='6'>"
+           "<rect width='12' height='12' fill='green'/></marker>"
+           "<path d='M10 30H50' stroke='black' stroke-width='2' marker-start='url(#m)'/>";
+  };
+  const auto clipped = [](std::string_view children) {
+    return "<defs><rect id='passes' width='20' height='60'/>"
+           "<rect id='tested' TEST width='60' height='20'/></defs><clipPath id='c'>" +
+           std::string(children) +
+           "</clipPath><rect width='60' height='10' fill='blue'/>"
+           "<rect width='60' height='60' fill='green' clip-path='url(#c)'/>";
+  };
+  const auto masked = [](std::string_view attribute, std::string_view children) {
+    return "<mask id='k' " + std::string(attribute) +
+           " maskUnits='userSpaceOnUse' width='60' height='60'>"
+           "<rect width='20' height='60' fill='white'/>" +
+           std::string(children) +
+           "</mask><rect width='60' height='60' fill='green' mask='url(#k)'/>";
+  };
+  const std::string patterned = "<rect width='60' height='60' fill='url(#p) red'/>";
+  const std::string filter = "<filter id='f'><feOffset dx='0'/></filter>";
+  const std::string shape = "<rect width='20' height='60'/>";
+  const std::string tested = "<rect TEST width='60' height='20'/>";
+  const std::vector<ConditionalResourceCase> cases = {
+      {"pattern", pattern("TEST") + patterned, pattern("") + patterned},
+      {"pattern_template",
+       pattern("TEST") + "<pattern id='q' TEST href='#p'/>"
+                         "<rect width='60' height='60' fill='url(#q) red'/>",
+       pattern("") + patterned},
+      {"marker", marker("TEST"), marker("")},
+      {"marker_with_filter", filter + marker("TEST filter='url(#f)'"),
+       filter + marker("filter='url(#f)'")},
+      {"mask", masked("TEST", ""), masked("", "")},
+      {"mask_child", masked("", "<rect TEST width='60' height='20' fill='white'/>"),
+       masked("", "")},
+      {"clip_path",
+       "<clipPath id='c' TEST><rect width='20' height='60'/></clipPath>"
+       "<rect width='60' height='60' fill='green' clip-path='url(#c)'/>",
+       "<rect width='20' height='60' fill='green'/>"},
+      {"clip_child", clipped(shape + tested), clipped(shape)},
+      {"clip_only_child", clipped(tested), "<rect width='60' height='10' fill='blue'/>"},
+      {"clip_use", clipped(shape + "<use TEST href='#passes' x='30'/>"), clipped(shape)},
+      {"clip_use_target", clipped(shape + "<use href='#tested'/>"), clipped(shape)},
+  };
+  const auto draw = [](std::string svg, std::string_view attribute, RendererBackend backend) {
+    constexpr std::string_view kPlace = "TEST";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), attribute);
+    }
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const ConditionalResourceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.expected, "", backend);
+      AssertVisibleFixture(expected, "conditional_resource_expected");
+      for (const std::string_view failing :
+           {"systemLanguage='xx'", "requiredExtensions='https://example.com/unsupported'"}) {
+        SCOPED_TRACE(failing);
+        editor::tests::CompareBitmapToBitmap(draw(testCase.svg, failing, backend), expected,
+                                             "conditional_resource_" + testCase.name,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// Changing a conditional processing attribute of a clip path's child updates the clip.
+TEST_F(RendererRegressionTests, ConditionalProcessingChangeUpdatesClipPath) {
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'><clipPath id='c'>"
+        "<rect width='20' height='60'/><rect id='tested' width='60' height='20'/></clipPath>"
+        "<rect width='60' height='60' fill='green' clip-path='url(#c)'/></svg>");
+    const auto pixel = [&] {
+      return PixelAt(RenderDocumentWithBackend(document, backend), 50, 10);
+    };
+    SVGElement tested = document.querySelector("#tested").value();
+    EXPECT_THAT(pixel(), testing::ElementsAre(0, 128, 0, 255));
+    tested.setAttribute("systemLanguage", "xx");
+    EXPECT_THAT(pixel(), testing::ElementsAre(0, 0, 0, 0));
+    tested.removeAttribute("systemLanguage");
+    EXPECT_THAT(pixel(), testing::ElementsAre(0, 128, 0, 255));
+  }
+}
+
 // SVG 2 section 9.6.2: `path-length` CSS property overrides `pathLength` by cascade (including
 // `none`), percentage dash lengths are unaffected by pathLength, `pathLength="0"` stays distinct
 // from `none`, and `<textPath>` calibrates non-percentage `startOffset` against `path-length`.

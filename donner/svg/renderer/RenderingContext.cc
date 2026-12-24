@@ -426,13 +426,40 @@ public:
     return worldFromEntityTransform;
   }
 
+  /// Returns true if \p treeEntity is the instance of a pattern or marker whose content another
+  /// element uses. A `<feImage>` that names one draws the element itself, so \ref offscreenRoot_ is
+  /// not set then.
+  bool isReferencedPatternOrMarker(Entity treeEntity) const {
+    return offscreenRoot_ != entt::null &&
+           ReferencedPatternOrMarkerRoot(registry_, treeEntity) == offscreenRoot_;
+  }
+
   /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered. It
-  /// does not for the content of a referenced pattern or marker. A `<feImage>` that names one draws
-  /// the element itself, so \ref offscreenRoot_ is not set then.
+  /// does not for the content of a referenced pattern or marker.
   bool isHiddenByDisplay(Entity treeEntity, const PropertyRegistry& properties) const {
     return properties.display.get().value() == Display::None &&
-           (offscreenRoot_ == entt::null ||
-            ReferencedPatternOrMarkerRoot(registry_, treeEntity) != offscreenRoot_);
+           !isReferencedPatternOrMarker(treeEntity);
+  }
+
+  /// Returns true if \p treeEntity is the instance of a resource element whose content another
+  /// element uses. SVG 2 gives conditional processing attributes no effect on these.
+  bool isReferencedResource(Entity treeEntity) const {
+    if (treeEntity != offscreenRoot_) {
+      return isReferencedPatternOrMarker(treeEntity);
+    }
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const auto* type =
+        registry_.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : treeEntity);
+    return (type && type->type() == ElementType::Mask) || isReferencedPatternOrMarker(treeEntity);
+  }
+
+  /// Returns true if the `systemLanguage` and `requiredExtensions` tests of the element that
+  /// \p treeEntity is, or is an instance of, pass.
+  bool passesConditionalProcessing(Entity treeEntity) const {
+    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
+    const auto* conditional = registry_.try_get<ConditionalProcessingComponent>(
+        shadow ? shadow->lightEntity : treeEntity);
+    return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
   /// Instantiate one tree entity and retain only the state needed while its
@@ -463,11 +490,9 @@ public:
     }
 
     // Conditional-processing attributes (requiredExtensions, systemLanguage) disable rendering of
-    // the element and its entire subtree when they evaluate to false. Non-rendered elements
-    // referenced by IRI (gradients, <clipPath>, <defs> content) are resolved elsewhere and are
-    // intentionally not affected, matching resvg.
-    if (const auto* conditional = dataHandle.try_get<ConditionalProcessingComponent>();
-        conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext())) {
+    // the element and its entire subtree when they evaluate to false. Never-rendered elements that
+    // are referenced (gradients, patterns, markers, masks, clip paths) are not affected.
+    if (!passesConditionalProcessing(treeEntity) && !isReferencedResource(treeEntity)) {
       return std::nullopt;
     }
 
@@ -1500,6 +1525,9 @@ public:
   }
 
   void appendClipChildGeometryAndUse(EntityHandle child, ClipPathCollection& collection) {
+    if (!passesConditionalProcessing(child.entity())) {
+      return;
+    }
     appendClipPathFromEntity(child, true, collection);
     const auto* type = child.try_get<ElementTypeComponent>();
     if (!type || type->type() != ElementType::Use) {
@@ -1512,7 +1540,7 @@ public:
     const auto* shadow = child.try_get<ComputedShadowTreeComponent>();
     if (shadow && shadow->mainBranch) {
       const Entity shadowRoot = shadow->mainBranch->shadowRoot();
-      if (shadowRoot != entt::null) {
+      if (shadowRoot != entt::null && passesConditionalProcessing(shadowRoot)) {
         appendClipPathFromEntity(EntityHandle(registry_, shadowRoot), true, collection);
       }
     }

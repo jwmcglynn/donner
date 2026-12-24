@@ -147,7 +147,7 @@ structure	feat:svg2/switch-container-child-subtree	conformant	-	-	yes
 structure	feat:svg2/switch-does-not-affect-style-script	conformant-untested	low	S	no
 structure	feat:svg2/conditional-outside-switch	conformant	-	-	yes
 structure	feat:svg2/conditional-does-not-block-references	conformant	-	-	yes
-structure	feat:svg2/conditional-in-never-rendered-container	partial	low	S	no
+structure	feat:svg2/conditional-in-never-rendered-container	conformant	-	-	yes
 structure	feat:svg2/conditional-animation-elements	missing	low	S	no
 structure	feat:svg2/conditional-systemlanguage-prefix-direction	spec-ambiguity	low	-	yes
 structure	feat:svg2/requiredfeatures-removed	legacy	low	S	yes

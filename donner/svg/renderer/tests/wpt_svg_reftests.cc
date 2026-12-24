@@ -89,8 +89,6 @@ private:
 /// still run, and fail once they are identical to it so that the entry is removed.
 const std::map<std::string_view, std::string_view>& KnownFailures() {
   static const std::map<std::string_view, std::string_view> kFailures = {
-      {"struct/reftests/conditional-processing-never-rendered-resources",
-       "Bug: conditional processing of never-rendered elements (#3367)"},
       {"path/distance/path-length-css-overrides-presentation-attribute.tentative",
        "Bug: path-length lengths and zero path lengths (#3373)"},
       {"path/distance/path-length-css-property.tentative",
