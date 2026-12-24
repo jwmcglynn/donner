@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <string>
 
@@ -199,6 +200,28 @@ TEST(CssMathParserTest, RejectsInvalidSyntaxWhitespaceAndTypes) {
   EXPECT_THAT(ParseMathLength(ParseOne(deep), true), ParseErrorIs(testing::_));
 }
 
+TEST(CssMathParserTest, AnglesAreCanonicalizedToDegrees) {
+  const auto constant = [](const ParseResult<CssMathScalar>& parsed) {
+    EXPECT_THAT(parsed, NoParseError());
+    return parsed.hasResult() ? parsed.result().constantValue
+                              : std::numeric_limits<double>::quiet_NaN();
+  };
+  const auto degrees = [&](std::string_view css) {
+    return constant(ParseMathAngleDegrees(ParseOne(css)));
+  };
+  EXPECT_EQ(degrees("calc(60deg * 2)"), 120.0);
+  EXPECT_EQ(degrees("calc(100grad + 0.25turn)"), 180.0);
+  EXPECT_EQ(degrees("mod(-90deg, 1turn)"), 270.0);
+  EXPECT_THAT(degrees("calc(pi * 1rad)"), DoubleNear(180.0, 1e-12));
+  EXPECT_THAT(degrees("atan(1)"), DoubleNear(45.0, 1e-12));
+  EXPECT_THAT(constant(ParseMathAngleRadians(ParseOne("calc(60deg * 2)"))),
+              DoubleNear(std::numbers::pi * 2.0 / 3.0, 1e-12));
+
+  // An angle operand is in degrees, a number operand in radians.
+  EXPECT_THAT(constant(ParseMathNumber(ParseOne("sin(asin(0.5))"))), DoubleNear(0.5, 1e-12));
+  EXPECT_THAT(constant(ParseMathNumber(ParseOne("sin(pi / 2)"))), DoubleNear(1.0, 1e-12));
+}
+
 TEST(CssMathParserTest, ColorParserSupportsMathFunctions) {
   auto rgb = ColorParser::ParseString("rgb(calc(100 + 55), max(0, 20), calc(255 / 5))");
   ASSERT_THAT(rgb, NoParseError());
@@ -217,7 +240,7 @@ TEST(CssMathParserTest, DeferredLengthSerializationRoundTrips) {
   constexpr std::string_view kExpressions[] = {
       "calc(1em + 2px)",       "calc((1em + 2px) * 3)",  "calc(100% - (2em - 4px))",
       "calc(10em / (2 * 5))",  "max(1em, 12px)",         "clamp(8px, 50%, 2rem)",
-      "round(up, 1.5em, 4px)", "calc(1em * sin(45deg))",
+      "round(up, 1.5em, 4px)", "calc(1em * sin(45deg))", "calc(1em * sin(1))",
   };
 
   for (const std::string_view expr : kExpressions) {

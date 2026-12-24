@@ -160,18 +160,19 @@ std::vector<std::span<const css::ComponentValue>> SplitCommaArguments(
   return args;
 }
 
-std::optional<double> TryParseAngleRadians(double value, const RcString& suffix) {
+/// Converts an `<angle>` to degrees, its canonical unit (CSS Values 4, section 7.1).
+std::optional<double> TryParseAngleDegrees(double value, const RcString& suffix) {
   if (suffix.equalsLowercase("deg")) {
-    return value * MathConstants<double>::kDegToRad;
-  }
-  if (suffix.equalsLowercase("grad")) {
-    return value * MathConstants<double>::kPi / 200.0;
-  }
-  if (suffix.equalsLowercase("rad")) {
     return value;
   }
+  if (suffix.equalsLowercase("grad")) {
+    return value * 0.9;
+  }
+  if (suffix.equalsLowercase("rad")) {
+    return value * MathConstants<double>::kRadToDeg;
+  }
   if (suffix.equalsLowercase("turn")) {
-    return value * MathConstants<double>::kPi * 2.0;
+    return value * 360.0;
   }
   return std::nullopt;
 }
@@ -209,10 +210,10 @@ private:
     return emit(inst, offset);
   }
 
-  std::optional<ParseDiagnostic> emitPushCanonicalAngle(double radians, FileOffset offset) {
+  std::optional<ParseDiagnostic> emitPushCanonicalAngle(double degrees, FileOffset offset) {
     CssMathExpr::Instruction inst;
     inst.op = CssMathOp::PushCanonicalAngle;
-    inst.literal = radians;
+    inst.literal = degrees;
     return emit(inst, offset);
   }
 
@@ -436,7 +437,8 @@ private:
     if (!aType.result().isNumber() && !aType.result().isAngle()) {
       return MathError("sin()/cos()/tan() requires a <number> or <angle>", offset);
     }
-    if (auto err = emitOp(op, offset)) {
+    const uint8_t flags = aType.result().isAngle() ? CssMathExpr::kAngleArgument : 0;
+    if (auto err = emitOp(op, offset, /*arity=*/0, flags)) {
       return std::move(*err);
     }
     return CssNumericType::Number();
@@ -768,8 +770,8 @@ private:
       }
       return CssNumericType::Length();
     }
-    if (const auto maybeRad = TryParseAngleRadians(dim.value, dim.suffixString)) {
-      if (auto err = emitPushCanonicalAngle(*maybeRad, offset)) {
+    if (const auto maybeDegrees = TryParseAngleDegrees(dim.value, dim.suffixString)) {
+      if (auto err = emitPushCanonicalAngle(*maybeDegrees, offset)) {
         return std::move(*err);
       }
       return CssNumericType::Angle();
@@ -862,6 +864,36 @@ private:
   size_t depth_ = 0;
 };
 
+ParseResult<CssMathScalar> ParseMathAngle(const css::ComponentValue& component,
+                                          double unitsPerDegree, double minClamp, double maxClamp) {
+  CssMathCompiler compiler(PercentContext::Disallowed);
+  auto typeResult = compiler.compileRoot(component);
+  if (typeResult.hasError()) {
+    return std::move(typeResult.error());
+  }
+  if (!typeResult.result().isAngle()) {
+    return MathError("CSS math expression does not resolve to an angle", component.sourceOffset());
+  }
+
+  std::vector<CssMathExpr::Instruction> instructions = compiler.takeInstructions();
+  if (unitsPerDegree != 1.0) {
+    CssMathExpr::Instruction pushScale;
+    pushScale.op = CssMathOp::PushNumber;
+    pushScale.literal = unitsPerDegree;
+    instructions.push_back(pushScale);
+
+    CssMathExpr::Instruction mul;
+    mul.op = CssMathOp::Mul;
+    instructions.push_back(mul);
+  }
+
+  CssMathExprPtr expr = CssMathExpr::Create(std::move(instructions), minClamp, maxClamp);
+  if (expr->isConstant()) {
+    return CssMathScalar(expr->evaluateConstant(), false);
+  }
+  return CssMathScalar::FromExpr(std::move(expr), false);
+}
+
 }  // namespace
 
 bool IsMathFunctionName(std::string_view name) {
@@ -946,22 +978,14 @@ ParseResult<CssMathScalar> ParseMathNumberOrPercentage(const css::ComponentValue
   return CssMathScalar::FromExpr(std::move(expr), type.isPercent());
 }
 
+ParseResult<CssMathScalar> ParseMathAngleDegrees(const css::ComponentValue& component,
+                                                 double minClamp, double maxClamp) {
+  return ParseMathAngle(component, 1.0, minClamp, maxClamp);
+}
+
 ParseResult<CssMathScalar> ParseMathAngleRadians(const css::ComponentValue& component,
                                                  double minClamp, double maxClamp) {
-  CssMathCompiler compiler(PercentContext::Disallowed);
-  auto typeResult = compiler.compileRoot(component);
-  if (typeResult.hasError()) {
-    return std::move(typeResult.error());
-  }
-  if (!typeResult.result().isAngle()) {
-    return MathError("CSS math expression does not resolve to an angle", component.sourceOffset());
-  }
-
-  CssMathExprPtr expr = CssMathExpr::Create(compiler.takeInstructions(), minClamp, maxClamp);
-  if (expr->isConstant()) {
-    return CssMathScalar(expr->evaluateConstant(), false);
-  }
-  return CssMathScalar::FromExpr(std::move(expr), false);
+  return ParseMathAngle(component, MathConstants<double>::kDegToRad, minClamp, maxClamp);
 }
 
 ParseResult<int> ParseMathInteger(const css::ComponentValue& component, int minClamp,

@@ -628,4 +628,10 @@ TEST(ColorParser, SyntheticNonFiniteComponentValuesClampWithoutNan) {
       ParseResultIs(Color(RGBA(255, 0, 255, 255))));
 }
 
+TEST(ColorParser, SteppedHueIsComputedInDegrees) {
+  const auto color = ColorParser::ParseString("hsl(mod(60deg, 20deg) 100% 50%)");
+  ASSERT_THAT(color, NoParseError());
+  EXPECT_THAT(color.result().asRGBA(), Eq(RGBA(255, 0, 0, 255)));
+}
+
 }  // namespace donner::css::parser

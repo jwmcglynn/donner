@@ -29,7 +29,7 @@ enum class CssRoundStrategy : uint8_t {
 /// Postfix bytecode opcodes for deferred CSS Values 4 mathematical expressions.
 enum class CssMathOp : uint8_t {
   PushNumber,          ///< Push literal double (numbers, constants, or canonical px when unit==Px).
-  PushCanonicalAngle,  ///< Push literal angle canonicalized to radians.
+  PushCanonicalAngle,  ///< Push literal angle in degrees, the canonical unit.
   PushPercentLength,   ///< Push percentage resolved against viewBox and LengthExtent.
   PushRelativeLength,  ///< Push relative length resolved via FontMetrics and viewBox.
   Add,                 ///< Pop b, a; push a + b.
@@ -43,13 +43,13 @@ enum class CssMathOp : uint8_t {
   Round,               ///< Pop B, A; push CSS round(strategy, A, B).
   Mod,                 ///< Pop B, A; push CSS mod(A, B) (sign of divisor B).
   Rem,                 ///< Pop B, A; push CSS rem(A, B) (sign of dividend A).
-  Sin,                 ///< Pop a (radians); push sin(a).
-  Cos,                 ///< Pop a (radians); push cos(a).
-  Tan,                 ///< Pop a (radians); push tan(a).
-  Asin,                ///< Pop a; push asin(a) in radians.
-  Acos,                ///< Pop a; push acos(a) in radians.
-  Atan,                ///< Pop a; push atan(a) in radians.
-  Atan2,               ///< Pop x, y; push atan2(y, x) in radians.
+  Sin,                 ///< Pop a (radians, or degrees with `kAngleArgument`); push sin(a).
+  Cos,                 ///< Pop a (radians, or degrees with `kAngleArgument`); push cos(a).
+  Tan,                 ///< Pop a (radians, or degrees with `kAngleArgument`); push tan(a).
+  Asin,                ///< Pop a; push asin(a) in degrees.
+  Acos,                ///< Pop a; push acos(a) in degrees.
+  Atan,                ///< Pop a; push atan(a) in degrees.
+  Atan2,               ///< Pop x, y; push atan2(y, x) in degrees.
   Pow,                 ///< Pop y, x; push pow(x, y).
   Sqrt,                ///< Pop a; push sqrt(a).
   Hypot,               ///< Pop `arity` operands; push Euclidean norm.
@@ -152,13 +152,15 @@ public:
   static constexpr uint8_t kClampMinNone = 1u << 0;
   /// Clamp flag: maximum bound is `none`.
   static constexpr uint8_t kClampMaxNone = 1u << 1;
+  /// Sin/Cos/Tan flag: the operand is an `<angle>` in degrees, not a `<number>` in radians.
+  static constexpr uint8_t kAngleArgument = 1u << 0;
 
   /// A single postfix instruction.
   struct Instruction {
     CssMathOp op = CssMathOp::PushNumber;                        ///< Opcode.
     LengthUnit unit = LengthUnit::None;                          ///< Unit for PushRelativeLength.
     CssRoundStrategy roundStrategy = CssRoundStrategy::Nearest;  ///< Strategy for Round.
-    uint8_t flags = 0;                                           ///< Flags for Clamp.
+    uint8_t flags = 0;     ///< Flags for Clamp and Sin/Cos/Tan.
     uint16_t arity = 0;    ///< Operand count for Min/Max/Hypot.
     double literal = 0.0;  ///< Numeric literal for Push* ops.
 

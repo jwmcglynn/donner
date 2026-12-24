@@ -62,6 +62,14 @@ ParseResult<CssMathScalar> ParseMathNumberOrPercentage(
     double maxClamp = std::numeric_limits<double>::infinity());
 
 /**
+ * Parse a CSS Values 4 math function returning `<angle>` in degrees, the canonical unit.
+ */
+ParseResult<CssMathScalar> ParseMathAngleDegrees(
+    const css::ComponentValue& component,
+    double minClamp = -std::numeric_limits<double>::infinity(),
+    double maxClamp = std::numeric_limits<double>::infinity());
+
+/**
  * Parse a CSS Values 4 math function returning `<angle>` in radians.
  */
 ParseResult<CssMathScalar> ParseMathAngleRadians(

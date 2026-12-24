@@ -131,7 +131,11 @@ TEST(CssMathExprTest, TrigExpSignAndTopLevelClamping) {
   EXPECT_THAT(sinExpr->evaluateConstant(), DoubleNear(1.0, 1e-12));
 
   auto atan2Expr = CssMathExpr::Create({Num(10.0), Num(10.0), Op(CssMathOp::Atan2)});
-  EXPECT_THAT(atan2Expr->evaluateConstant(), DoubleNear(std::numbers::pi / 4.0, 1e-12));
+  EXPECT_THAT(atan2Expr->evaluateConstant(), DoubleNear(45.0, 1e-12));
+
+  auto sinAngleExpr = CssMathExpr::Create(
+      {Num(90.0), Op(CssMathOp::Sin, /*arity=*/0, CssMathExpr::kAngleArgument)});
+  EXPECT_THAT(sinAngleExpr->evaluateConstant(), DoubleNear(1.0, 1e-12));
 
   auto hypotExpr = CssMathExpr::Create({Num(3.0), Num(4.0), Op(CssMathOp::Hypot, 2)});
   EXPECT_THAT(hypotExpr->evaluateConstant(), DoubleNear(5.0, 1e-12));
