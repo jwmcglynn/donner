@@ -359,6 +359,17 @@ TEST(PresentedFrameComposerTest, OverviewTakesThePixelsTheActiveRasterCoversInPa
   EXPECT_THAT(split.overviewClips, testing::ElementsAre(Box2d::FromXYWH(60.0, 0.0, 40.0, 100.0)));
 }
 
+TEST(PresentedFrameComposerTest, SplitCoversTheClipRoundedOutward) {
+  const PresentedOverviewSplit split = SplitClipForOverview(
+      Box2d(Vector2d(0.25, 0.75), Vector2d(99.25, 99.75)), Box2d::FromXYWH(0.25, 0.75, 60.0, 99.0));
+
+  EXPECT_THAT(split.activeClip, testing::Eq(Box2d(Vector2d(1.0, 1.0), Vector2d(60.0, 99.0))));
+  EXPECT_THAT(split.overviewClips, testing::ElementsAre(Box2d::FromXYWH(0.0, 0.0, 100.0, 1.0),
+                                                        Box2d::FromXYWH(0.0, 99.0, 100.0, 1.0),
+                                                        Box2d::FromXYWH(0.0, 1.0, 1.0, 98.0),
+                                                        Box2d::FromXYWH(60.0, 1.0, 40.0, 98.0)));
+}
+
 TEST(PresentedFrameComposerTest, OverviewTakesTheWholeClipWithoutAWholeActivePixel) {
   const Box2d clip = Box2d::FromXYWH(0.0, 0.0, 100.0, 100.0);
 

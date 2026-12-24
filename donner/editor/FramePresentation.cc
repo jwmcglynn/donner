@@ -371,9 +371,20 @@ bool IsCurrentCommittedFrame(const CapturedPresentation& capture,
 /// pixels of it from outside their raster, so only the whole overview can move without a gap.
 bool MayMoveObjects(const CapturedPresentation& capture, const FramePresentationInput& input,
                     const FramePresentation* previous) {
-  return input.desired.has_value() || input.livePathReplacement != nullptr ||
-         (previous != nullptr && !previous->overrides().empty() &&
-          !IsCurrentCommittedFrame(capture, input));
+  if (input.desired.has_value() || input.livePathReplacement != nullptr) {
+    return true;
+  }
+  if (previous == nullptr || IsCurrentCommittedFrame(capture, input) ||
+      !capture.identity().sameContent(previous->identity())) {
+    return false;
+  }
+  // A held pose moves nothing once the raster was captured at it.
+  return std::ranges::any_of(previous->overrides(), [&](const PresentationPose& held) {
+    const auto source = capture.pose(held.entity);
+    return !capture.absent(held.entity) &&
+           (!source.has_value() ||
+            !SamePresentationTransform(source->documentFromElement, held.documentFromElement));
+  });
 }
 
 bool ActiveRasterReachesPane(const PresentationCoverageDiagnostics& coverage,

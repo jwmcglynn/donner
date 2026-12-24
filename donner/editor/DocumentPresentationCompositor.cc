@@ -622,13 +622,8 @@ void main() {
     glEnable(GL_SCISSOR_TEST);
     Box2d activeClipRect = outputClipRect;
     if (!overviewTiles.empty()) {
-      // Whole pixels, so that the scissors of the two parts share none.
-      const Box2d wholeClipRect(
-          Vector2d(std::floor(outputClipRect.topLeft.x), std::floor(outputClipRect.topLeft.y)),
-          Vector2d(std::ceil(outputClipRect.bottomRight.x),
-                   std::ceil(outputClipRect.bottomRight.y)));
       const PresentedOverviewSplit split = SplitClipForOverview(
-          wholeClipRect, outputFromDocument.transformBox(frame.rasterDocumentRect()));
+          outputClipRect, outputFromDocument.transformBox(frame.rasterDocumentRect()));
       activeClipRect = split.activeClip;
       for (const Box2d& overviewClipRect : split.overviewClips) {
         setClip(overviewClipRect, outputSize);
