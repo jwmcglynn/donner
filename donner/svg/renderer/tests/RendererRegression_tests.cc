@@ -3803,6 +3803,8 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
            R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
            R"svg(<path d="M0 6H12" stroke="url(#p)" stroke-width="12"/>)svg",
            R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+           // The stem of the letter covers the whole left half.
+           R"svg(<text x="-9" y="50" font-size="100"><tspan fill="url(#p)">I</tspan></text>)svg",
        }) {
     const std::string content = "<g id=\"source\">" + std::string(shape) + "</g>";
     // Content that the filter instantiates, and content that is in the render tree already.
@@ -6218,6 +6220,65 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNot
   editor::tests::CompareBitmapToBitmap(
       RenderSpanPatternDocument(document(R"svg(fill="url(#loop)")svg")), expected,
       "span_pattern_cycle", editor::tests::PixelmatchIdentityParams());
+}
+
+/// Accepts any number of changed pixels, for tests that check that a reference draws at all.
+constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
+    .threshold = 0.0f,
+    .maxMismatchedPixels = std::numeric_limits<int>::max(),
+    .includeAntiAliasing = true,
+};
+
+TEST_F(RendererRegressionTests, GroupsAndMasksEndAtAnElementWithItsOwnPattern) {
+  // The pattern of a text span, or of a filter's paint input, is instantiated after the element
+  // that uses it. A group or a mask that ends with this element still ends there, so it draws the
+  // same as with an empty group behind the element, and what follows is not part of it.
+  const std::string text = SpanPatternText("", R"svg(fill="url(#own)")svg");
+  struct Case {
+    std::string_view label;
+    std::string_view open;
+    std::string last;
+    std::string_view close;
+  };
+  const std::array<Case, 3> cases = {{
+      {"group", R"svg(<g opacity="0.5">)svg", text, "</g>"},
+      {"mask",
+       R"svg(<mask id="m" maskUnits="userSpaceOnUse" width="200" height="200">)svg"
+       R"svg(<rect width="200" height="100" fill="white"/>)svg",
+       text, R"svg(</mask><rect width="200" height="200" fill="blue" mask="url(#m)"/>)svg"},
+      {"filter",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">)svg"
+       R"svg(<feOffset in="FillPaint"/></filter><g opacity="0.5">)svg",
+       R"svg(<rect width="40" height="40" fill="blue"/><g filter="url(#f)" fill="url(#own)"/>)svg",
+       "</g>"},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    if (testCase.label == "filter" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    const auto draw = [&](const std::string& last) {
+      return RenderSpanPatternDocument(
+          SpanPatternDefinitions() + std::string(testCase.open) + last +
+          std::string(testCase.close) +
+          R"svg(<rect x="140" y="140" width="40" height="40" fill="red"/>)svg");
+    };
+    const RendererBitmap actual = draw(testCase.last);
+    EXPECT_THAT(PixelAt(actual, 160, 160), test::RgbaEq(255, 0, 0, 255));
+    editor::tests::CompareBitmapToBitmap(actual, draw(testCase.last + "<g/>"),
+                                         "ends_at_own_pattern_" + std::string(testCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+
+    std::string unpainted = testCase.last;
+    constexpr std::string_view kOwnPaint = "url(#own)";
+    unpainted.replace(unpainted.find(kOwnPaint), kOwnPaint.size(), "none");
+    int changedPixels = 0;
+    editor::tests::CompareBitmapToBitmap(actual, draw(unpainted),
+                                         "draws_own_pattern_" + std::string(testCase.label),
+                                         kCountChangedPixels, &changedPixels);
+    EXPECT_THAT(changedPixels, testing::Gt(0)) << "the pattern itself is drawn";
+  }
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternContentIsSkippedWithTheText) {
@@ -13653,13 +13714,6 @@ TEST_F(RendererRegressionTests, UseMeasurementsKeepTextOutlinesCharged) {
   EXPECT_THAT(textOnly.after, testing::Gt(textOnly.before));
   EXPECT_THAT(withUse.after, testing::Eq(textOnly.after));
 }
-
-/// Accepts any number of changed pixels, for tests that check that a reference draws at all.
-constexpr editor::tests::BitmapGoldenCompareParams kCountChangedPixels{
-    .threshold = 0.0f,
-    .maxMismatchedPixels = std::numeric_limits<int>::max(),
-    .includeAntiAliasing = true,
-};
 
 /// A way to reference an element by URL.
 struct UrlReferenceHost {

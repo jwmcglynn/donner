@@ -1753,10 +1753,13 @@ public:
 
     const Entity savedOffscreenRoot = std::exchange(offscreenRoot_, firstEntity);
     const bool savedOnIsolatedSpine = std::exchange(onIsolatedSpine_, false);
+    const Entity savedLastRenderedEntity = lastRenderedEntity_;
     Entity lastEntity = entt::null;
     traverseTree(firstEntity, &lastEntity);
     onIsolatedSpine_ = savedOnIsolatedSpine;
     offscreenRoot_ = savedOffscreenRoot;
+    // Only the element that uses this content draws it, so it never ends the tree of that element.
+    lastRenderedEntity_ = savedLastRenderedEntity;
 
     if (lastEntity != entt::null) {
       offscreenSubtreeLastEntity_[firstEntity] = lastEntity;
@@ -2252,7 +2255,8 @@ private:
   /// Root \ref xml_text entity for the one effect-carrying span about to be instantiated. Cleared
   /// by \ref prepareTraversalNode as soon as that span consumes it.
   Entity currentTextSpanRoot_ = entt::null;
-  Entity lastRenderedEntity_ = entt::null;  //!< The last entity rendered.
+  /// The last entity rendered in the tree being traversed, not counting its offscreen content.
+  Entity lastRenderedEntity_ = entt::null;
   /// Root of the offscreen subtree, such as pattern or marker content, being instantiated.
   Entity offscreenRoot_ = entt::null;
   /// Holds the current paint servers for resolving the `context-fill` and `context-stroke` paint
