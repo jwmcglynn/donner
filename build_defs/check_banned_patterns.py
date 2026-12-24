@@ -327,10 +327,21 @@ _BANNED_CHARACTER_RE = re.compile(
 )
 
 
-_INCLUDE_LINE_RE = re.compile(r"^\s*#\s*include\b")
-_STRING_LITERAL_RE = re.compile(
-    r"(?<![\w])(?:u8|u|U|L)?'(?:\\.|[^'\\\n])*'"
-    r'|"(?:\\.|[^"\\])*"'
+# One C++ lexeme that can hide code or markup text: a comment, a raw string, or a literal.
+# Whichever starts first wins, so a comment marker inside a literal is text, and so is a quote
+# inside a comment. A backslash at the end of a line continues a line comment.
+# A quote after an identifier character is a digit separator (1'000) unless that identifier is an
+# encoding prefix (L'<').
+_CPP_LEXEME_RE = re.compile(
+    r"(?P<comment>//(?:\\\n|[^\n])*|/\*.*?(?:\*/|\Z))"
+    r'|(?<![\w])(?:u8|u|U|L)?R"(?P<delimiter>[^()\\\s"]{0,16})\(.*?(?:\)(?P=delimiter)"|\Z)'
+    r'|(?:(?<![\w])(?:u8|u|U|L))?"(?:\\.|[^"\\\n])*"?'
+    r"|(?:(?<![\w])|(?<=\bu8)|(?<=\b[uUL]))'(?:\\.|[^'\\\n])*'?",
+    re.DOTALL,
+)
+_INCLUDE_OR_CPP_LEXEME_RE = re.compile(
+    r'(?P<include>#[ \t]*include[ \t]*(?:"[^"\n]*"|<[^>\n]*>))|' + _CPP_LEXEME_RE.pattern,
+    re.DOTALL,
 )
 
 
@@ -341,19 +352,14 @@ def _strip_comments_and_strings(text: str) -> str:
     can match against the filename - otherwise the quoted include path would
     be stripped to `""` along with every other string literal.
     """
-    # Line comments: replace text after // with spaces, keep newlines
-    text = re.sub(r"//[^\n]*", "", text)
-    # Block comments: replace with equivalent number of newlines
-    def _replace_block(m):
-        return "\n" * m.group(0).count("\n")
-    text = re.sub(r"/\*.*?\*/", _replace_block, text, flags=re.DOTALL)
-    text = re.sub(r'R"\([^)]*\)"', '""', text)
-    # Strings: strip them, but leave `#include "..."` lines alone.
-    lines = text.split("\n")
-    for i, line in enumerate(lines):
-        if not _INCLUDE_LINE_RE.match(line):
-            lines[i] = _STRING_LITERAL_RE.sub('""', line)
-    return "\n".join(lines)
+
+    def replace(lexeme: re.Match) -> str:
+        if lexeme.group("include") is not None:
+            return lexeme.group(0)
+        replacement = "" if lexeme.group("comment") is not None else '""'
+        return replacement + "\n" * lexeme.group(0).count("\n")
+
+    return _INCLUDE_OR_CPP_LEXEME_RE.sub(replace, text)
 
 
 _NOLINT_RE = re.compile(r"//\s*NOLINT\(banned_patterns(?::[^)]*)?\)")
@@ -783,18 +789,6 @@ _XML_SCAN_ALLOWLIST: Dict[str, int] = {
     "donner/editor/XmlAutocomplete.cc": 1,
     "tools/svg_suite/Provenance.cc": 3,
 }
-
-
-# One C++ lexeme that can hide or contain markup text: a comment, a raw string, or a literal.
-# A quote after an identifier character is a digit separator (1'000) unless that identifier is an
-# encoding prefix (L'<').
-_CPP_LEXEME_RE = re.compile(
-    r"(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"
-    r'|(?<![\w])(?:u8|u|U|L)?R"(?P<delimiter>[^()\\\s"]{0,16})\(.*?(?:\)(?P=delimiter)"|\Z)'
-    r'|(?:(?<![\w])(?:u8|u|U|L))?"(?:\\.|[^"\\\n])*"?'
-    r"|(?:(?<![\w])|(?<=\bu8)|(?<=\b[uUL]))'(?:\\.|[^'\\\n])*'?",
-    re.DOTALL,
-)
 
 
 def _strip_comments_keep_literals(text: str) -> Tuple[str, List[Tuple[int, int]]]:
