@@ -2085,7 +2085,7 @@ void LayoutSystem::sizeNestedUseInstances(Registry& registry,
                                           ParseWarningSink& warningSink) {
   for (const Entity entity : shadowEntities) {
     const auto* root = registry.try_get<ShadowTreeRootComponent>(entity);
-    // The source of the first entity is the host of the branch, which is not a `<use>`.
+    // The source of the first entity is the host of the branch, whose size does not apply to it.
     if (root && entity != shadowEntities.front()) {
       createShadowSizedElementComponent(registry, entity,
                                         EntityHandle(registry, root->sourceEntity),
