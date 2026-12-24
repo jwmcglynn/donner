@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -18,6 +19,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
 #include "donner/svg/SVGDocument.h"
@@ -1587,6 +1589,42 @@ std::optional<SVGElement> SVGElement::viewportElement() const {
     return SVGElement(*viewport);
   }
   return std::nullopt;
+}
+
+SVGElement SVGElement::cloneNode(bool deep) const {
+  DocumentMutationBatch mutation = handle_.mutationBatch();
+  DocumentWriteAccess& access = mutation.access();
+  const auto createLike = [&access](EntityHandle source) {
+    const xml::XMLQualifiedName tagName = source.get<donner::components::TreeComponent>().tagName();
+    const EntityHandle handle = CreateEmptyEntity(access);
+    CreateEntityOn(handle, tagName, source.get<components::ElementTypeComponent>().parsedType());
+    return handle;
+  };
+
+  const EntityHandle root = handle_.resolve();
+  std::vector<std::pair<EntityHandle, EntityHandle>> clones{{root, createLike(root)}};
+  SVGElement result(clones.front().second);
+  if (deep) {
+    for (std::size_t i = 0; i < clones.size(); ++i) {
+      const auto [source, clone] = clones[i];
+      for (std::optional<EntityHandle> child = FirstElementChild(source, nullptr); child;
+           child = NextElementSibling(*child, nullptr)) {
+        const EntityHandle childClone = createLike(*child);
+        components::TreeMutation::AppendChild(clone, childClone);
+        clones.emplace_back(*child, childClone);
+      }
+    }
+  }
+  for (const auto& [source, clone] : clones) {
+    details::CopyElementState(source, clone, deep);
+  }
+  if (const SVGDocument document = result.ownerDocument(); deep && document.hasSourceStore()) {
+    details::CopyTextNodes(document.xmlDocument(), clones);
+  }
+  // Destroy the copy if its last handle goes away before it is inserted.
+  components::NodeLifetimeCollector::EnqueueDetachedRoot(*result.handle_.registry(),
+                                                         clones.front().second.entity());
+  return result;
 }
 
 void SVGElement::insertBefore(const SVGElement& newNode, std::optional<SVGElement> referenceNode) {

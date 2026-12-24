@@ -227,7 +227,8 @@ public:
    * the element is removed and inserted once more.
    *
    * If the element was inserted through the XML API together with text, the appended text is
-   * already lost when the element is first written to the source.
+   * already lost when the element is first written to the source. This can also happen with a copy
+   * made with \ref SVGElement::cloneNode, for example if its text has a CDATA section.
    *
    * @param text Text content to append.
    */

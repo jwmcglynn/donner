@@ -489,7 +489,8 @@ SourceRange FallbackRange() {
 }
 
 /// The direct text that \p element stores, split at its child elements, or std::nullopt if it does
-/// not store any. An element that does not record where its text was returns one piece.
+/// not store any. An element that does not record where its text was returns one piece. The
+/// function with this name in ElementClone.cc relies on what this returns for a copy.
 std::optional<std::vector<RcString>> StoredDirectText(EntityHandle element) {
   if (const auto* text = element.try_get<components::TextComponent>()) {
     std::vector<RcString> pieces;
@@ -2500,6 +2501,9 @@ bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const 
   if (IsInSource(element.handle_) && removeElement(element).diagnostic) {
     return false;
   }
+  // Without the deferral, each handle to a child of a detached element would also search all of
+  // that element.
+  DetachedNodeCollectionDeferral collectionDeferral = documentState_->deferDetachedNodeCollection();
   xml::XMLDocument document = xmlDocument();
   (void)EnsureXMLSubtreeForSVGElement(document, element);
   return true;
@@ -2585,9 +2589,16 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
   }
 
   xml::XMLDocument document = xmlDocument();
-  const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
   const std::optional<SVGElement> oldParent = element.parentElement();
-  result = insertNodeIntoSource(*parentNode, insertedNode, referenceNode);
+  {
+    // The insertion reads the element's children after it detaches them. Without the deferral,
+    // each handle to a child of a detached element would also search all of that element.
+    DetachedNodeCollectionDeferral collectionDeferral =
+        documentState_->deferDetachedNodeCollection();
+    const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
+    result = insertNodeIntoSource(*parentNode, insertedNode, referenceNode);
+  }
+  components::NodeLifetimeCollector::Collect(documentState_->registry());
 
   if (result.applied) {
     if (oldParent.has_value() && *oldParent != parent) {
@@ -2613,35 +2624,28 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   const Entity treeOnlyParent =
       IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
 
-  xml::ApplySourceEditResult result;
-  {
-    // The insertion reads the element's children after it detaches them.
-    DetachedNodeCollectionDeferral collectionDeferral =
-        documentState_->deferDetachedNodeCollection();
-    if (treeOnlyParent != entt::null) {
-      components::TreeMutation::Remove(handle);
-    }
-    std::vector<xml::XMLNode> writtenText;
-    if (!IsInSource(handle)) {
-      WriteDomTextToXML(node, writtenText);
-    }
-    xml::XMLDocument document = xmlDocument();
-    result = document.insertNode(parent, node, sourceReference);
-    applyXMLMutations(result);
-    // An applied insertion can still have a diagnostic, such as for an invalid attribute.
-    const bool inserted = result.applied || !result.diagnostic;
-    if (!inserted) {
-      // Otherwise a later insertion would write this text instead of a newer one.
-      std::ranges::for_each(writtenText, &xml::XMLNode::remove);
-    }
-    if (!inserted && treeOnlyParent != entt::null) {
-      components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
-                                           EntityHandle(*handle.registry(), oldNextSibling));
-    } else if (inserted && reference != sourceReference) {
-      components::TreeMutation::InsertBefore(parentHandle, handle, reference->entityHandle());
-    }
+  if (treeOnlyParent != entt::null) {
+    components::TreeMutation::Remove(handle);
   }
-  components::NodeLifetimeCollector::Collect(documentState_->registry());
+  std::vector<xml::XMLNode> writtenText;
+  if (!IsInSource(handle)) {
+    WriteDomTextToXML(node, writtenText);
+  }
+  xml::XMLDocument document = xmlDocument();
+  xml::ApplySourceEditResult result = document.insertNode(parent, node, sourceReference);
+  applyXMLMutations(result);
+  // An applied insertion can still have a diagnostic, such as for an invalid attribute.
+  const bool inserted = result.applied || !result.diagnostic;
+  if (!inserted) {
+    // Otherwise a later insertion would write this text instead of a newer one.
+    std::ranges::for_each(writtenText, &xml::XMLNode::remove);
+  }
+  if (!inserted && treeOnlyParent != entt::null) {
+    components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
+                                         EntityHandle(*handle.registry(), oldNextSibling));
+  } else if (inserted && reference != sourceReference) {
+    components::TreeMutation::InsertBefore(parentHandle, handle, reference->entityHandle());
+  }
   return result;
 }
 

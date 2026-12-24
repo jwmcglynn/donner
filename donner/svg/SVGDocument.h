@@ -915,7 +915,8 @@ private:
   static bool IsInSource(EntityHandle handle);
 
   /**
-   * Insert \p node into \p parent and write it to the source, if \p parent is in the source.
+   * Insert \p node into \p parent and write it to the source, if \p parent is in the source. The
+   * caller must defer the collection of detached nodes, since this detaches \p node first.
    *
    * @param parent Node that receives \p node as a child.
    * @param node Node to insert. If it is only in the tree, it is written as a new element.

@@ -44,6 +44,8 @@ donner_cc_library(
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
         "DonnerController.cc",
+        "ElementClone.cc",
+        "ElementClone.h",
         "ElementFactory.cc",
         "ElementText.cc",
         "ElementText.h",

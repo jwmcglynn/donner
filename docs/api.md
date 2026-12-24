@@ -256,6 +256,9 @@ To create an element from a tag name that is known only at run time, use
 element type as the parser, or an \ref donner::svg::SVGUnknownElement "SVGUnknownElement" for
 other names.
 
+To copy an element, use \ref donner::svg::SVGElement::cloneNode "SVGElement::cloneNode()". Pass
+`true` to copy its text and descendants too.
+
 #### Reading and changing text
 
 \ref donner::svg::SVGElement::textContent "SVGElement::textContent()" returns the text of an element
