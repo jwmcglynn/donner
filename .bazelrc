@@ -20,6 +20,8 @@
 ##                                --config=asan's local TestRunner strategy).
 ##   --config=tsan              - Build with thread sanitizer.
 ##   --config=clang-tidy        - Build with clang-tidy checks.
+##   --config=ci-local          - Linux ARM64 remote build that shares cache entries with the pull
+##                                request lane (see docs/building.md).
 ##   --config=dev               - Disable renderer backend test transitions.
 ##   --config=interface-shared-libs - Link Linux tests against interface stubs of their shared
 ##                                libraries (on in --config=ci; worker LLVM toolchain only).
@@ -138,12 +140,6 @@ common --//third_party/google_fonts:google_fonts_available=true
 common:latest_llvm --extra_toolchains=@llvm_toolchain_linux_aarch64//:all
 common:latest_llvm --extra_toolchains=@llvm_toolchain_linux_x86_64//:all
 common:latest_llvm --//build_defs:llvm_latest=1
-# toolchains_llvm selects builtin libc++ with a clang driver argument. On
-# self-hosted Linux, compile-only actions can report that stdlib-selection
-# argument as unused even though the toolchain has already supplied the libc++
-# include paths and link inputs. Suppress that driver-only warning in the LLVM
-# toolchain config so real compiler diagnostics are not buried in CI logs.
-common:latest_llvm --copt=-Qunused-arguments
 
 # Opt-in workaround for dev boxes whose autoconfigured linker (gold, or bfd
 # without --start-lib) fails to link the suite. Not the default so it doesn't
@@ -271,6 +267,11 @@ build:c++20 --cxxopt=-std=c++20 --host_cxxopt=-std=c++20
 build:host_libstdc++ --host_cxxopt=-std=c++20 --host_cxxopt=-stdlib=libstdc++ --host_linkopt=-lstdc++
 
 build:linux --copt=-fno-modules
+# toolchains_llvm selects builtin libc++ with a clang driver argument, which compile-only actions
+# can report as unused. Suppress that driver-only warning so real compiler diagnostics are not
+# buried in CI logs. Set it here and not in the toolchain configs: --copt accumulates, and two
+# configs that both add it give every compile another action key than one does.
+build:linux --copt=-Qunused-arguments
 
 # Fixes symbols when debugging on mac.
 build:macos --features=oso_prefix_is_pwd
@@ -882,7 +883,6 @@ try-import %workspace%/.bazelrc.user
 # Linux uses the registered LLVM toolchain; Darwin transitions select the Apple toolchain.
 build:ci-platforms --extra_toolchains=@llvm_worker_linux_aarch64//:cc-toolchain-aarch64-linux
 build:ci-platforms --//build_defs:llvm_latest=1
-build:ci-platforms --copt=-Qunused-arguments
 build:ci-platforms --platforms=//tools/ci:linux_ci
 build:ci-platforms --extra_execution_platforms=//tools/ci:linux_ci,//tools/ci:remote_macos_aarch64
 build:ci-platforms --use_target_platform_for_tests
@@ -894,3 +894,29 @@ test:ci-platforms --test_tag_filters=
 build:ci-platforms --xcode_version_config=//tools/ci:remote_macos_xcodes
 build:ci-platforms --xcode_version=27.1
 build:ci-platforms --macos_minimum_os=13.3
+# Bazel hashes these variables into the key of every action. A host may set them in its own rc file
+# for tools it runs itself, but remote actions read the worker's files, so a host's paths must not
+# reach them: with them, no two hosts share a cache entry. `=NAME` unsets a variable that an
+# earlier rc file set. The two display tests run on the host and take what they need from its
+# environment (donner/editor/tests/BUILD.bazel).
+build:ci-platforms --action_env==LD_LIBRARY_PATH --host_action_env==LD_LIBRARY_PATH
+build:ci-platforms --action_env==NIX_LD --host_action_env==NIX_LD
+build:ci-platforms --action_env==NIX_LD_LIBRARY_PATH --host_action_env==NIX_LD_LIBRARY_PATH
+build:ci-platforms --action_env==NIX_CFLAGS_COMPILE_aarch64_unknown_linux_gnu
+build:ci-platforms --host_action_env==NIX_CFLAGS_COMPILE_aarch64_unknown_linux_gnu
+
+# Linux ARM64 remote builds that share the compiles, archives, links and tool runs of the pull
+# request lane. Linux test runs are not shared: their environment still depends on the host's own rc
+# file. macOS test variants run on the remote macOS workers for both sides and can be shared. `re`
+# supplies the endpoint from the developer's rc file; everything after it is what the lane sets and
+# Bazel hashes. //tools:ci_lane_parity_tests compares the two. See docs/building.md.
+build:ci-local --config=re
+build:ci-local --config=ci-test-lane
+build:ci-local --config=interface-shared-libs
+build:ci-local --config=ci-platforms
+# The lane trusts what is in the cache, so a result from a developer's machine must not enter it.
+build:ci-local --noremote_upload_local_results
+# Only macOS actions read this, and the Darwin transition sets it for them.
+build:ci-local --action_env==DEVELOPER_DIR --host_action_env==DEVELOPER_DIR
+# `ci-platforms` clears the default filters because the lane selects its tests beforehand.
+test:ci-local --test_tag_filters=-ci-remote-gpu,-editor-wasm-browser

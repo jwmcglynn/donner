@@ -430,6 +430,15 @@ donner_cc_test(
     }),
 )
 
+# These tests run on the host that runs Bazel, whose loader may need its own library paths. The CI
+# config keeps those paths out of every other action.
+_DISPLAY_HOST_ENV = [
+    "LD_LIBRARY_PATH",
+    "NIX_LD",
+    "NIX_LD_LIBRARY_PATH",
+    "PATH",
+]
+
 # INVARIANT: The host supplies Xvfb and the lavapipe ICD. Execute locally with a fresh
 # result and reserve the GPU resource for the active display test.
 sh_test(
@@ -437,7 +446,7 @@ sh_test(
     srcs = ["RunEditorWindowVulkanSurfaceTests.sh"],
     args = ["$(location :editor_window_tests_geode)"],
     data = [":editor_window_tests_geode"],
-    env_inherit = ["PATH"],
+    env_inherit = _DISPLAY_HOST_ENV,
     tags = [
         "external",
         "no-cache",
@@ -458,7 +467,7 @@ sh_test(
         "default",
     ],
     data = [":editor_window_tests_geode"],
-    env_inherit = ["PATH"],
+    env_inherit = _DISPLAY_HOST_ENV,
     tags = [
         "external",
         "no-cache",

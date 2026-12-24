@@ -59,7 +59,6 @@ WORKFLOW_LOGIC_MARKER = "          # Workflow logic kept in scripts"
 # target whose data lists it, so bazel-diff selects that test when the script changes. None marks
 # a script no target lists yet; the reason says why that is accepted.
 TRACKED_CI_SCRIPTS = {
-    "tools/bazelrc_configs.py": "//tools:bazelrc_configs",
     "tools/browser_gpu_test_summary.py": "//tools:browser_gpu_test_summary_tests",
     "tools/ci/darwin_selection.py": "//tools/ci:darwin_selection_tests",
     "tools/ci/free_hosted_macos_disk.sh": "//tools/ci:free_hosted_macos_disk_tests",
@@ -1119,7 +1118,7 @@ class CiRuntimeWorkflowTest(unittest.TestCase):
             self.assertIn(flag, test)
         self.assertNotIn("--test_env=PATH", test)
         for target in ("editor_window_vulkan_surface_tests", "editor_window_vulkan_default_tests"):
-            self.assertIn('env_inherit = ["PATH"]',
+            self.assertIn("env_inherit = _DISPLAY_HOST_ENV",
                           _rule_text(_repository_text("donner/editor/tests/BUILD.bazel"), target))
         self.assertIn("for tool in xvfb-run Xvfb xauth",
                       self._step_body(local, "Check native consumer tools"))
