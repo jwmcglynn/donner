@@ -655,7 +655,7 @@ feat:uax9/unicode-version
 
 ## Matrix
 
-Row count by class: conformant 146, conformant-untested 8, divergent 7, legacy 14, missing 254, not-applicable 23, partial 113, spec-ambiguity 1. Total 566.
+Row count by class: conformant 152, conformant-untested 8, divergent 7, legacy 14, missing 248, not-applicable 23, partial 113, spec-ambiguity 1. Total 566.
 
 Size applies to non-conformant rows: S is 2 days or less, M 3 to 7, L 8 to 20, XL over 20. A val row marked 'covered by the fix for prop:X' carries no extra cost.
 
