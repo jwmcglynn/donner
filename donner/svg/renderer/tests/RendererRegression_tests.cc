@@ -10107,8 +10107,7 @@ struct LargePatternTileCase {
   int view;
 };
 
-// A tile larger than the raster limit is drawn, at a lower resolution if it is also that large on
-// the device.
+// A tile larger than the raster limit is drawn.
 TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
   const std::vector<LargePatternTileCase> cases = {
       {"below_the_limit", 2040, 6000},         {"small_on_the_device", 2050, 6000},
@@ -10139,7 +10138,7 @@ TEST_F(RendererRegressionTests, LargePatternTilesAreDrawn) {
           editor::tests::PixelmatchIdentityParams());
     }
 
-    // The content keeps its place in a tile with a lower resolution.
+    // The content keeps its place in the tile.
     const RendererBitmap halves = draw({"halves", 3000, 60},
                                        "<rect width='30' height='60' fill='green'/>"
                                        "<rect x='30' width='30' height='60' fill='blue'/>",
@@ -10192,6 +10191,177 @@ TEST_F(RendererRegressionTests, LargePatternTileKeepsItsFirstPixels) {
     editor::tests::CompareBitmapToBitmap(
         draw("<rect width='60' height='60' fill='url(#p) red'/>", backend), expected,
         "large_pattern_tile_edge", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The view shows the same part of the tile whether the tile ends just outside it or far away,
+// so the size at which only the visible part is rasterized must not change a pixel. Slanted edges
+// end inside the view, and both sizes are a whole number of raster pixels.
+TEST_F(RendererRegressionTests, LargePatternTileMatchesASmallerTile) {
+  struct Case {
+    std::string name;
+    std::string pattern;  ///< Pattern attributes besides its size. `SIZE` is the size.
+    std::string content;
+    std::string shape;
+  };
+  const std::string arrow = "<path d='M10 10L35 18L18 35z' fill='green' stroke='blue'/>";
+  const std::string rect = "<rect width='60' height='60' fill='url(#p) red'/>";
+  const std::vector<Case> cases = {
+      {"turned_and_skewed", "height='SIZE' patternTransform='matrix(0.6 0.8 1 0 0 0)'", arrow,
+       rect},
+      {"tile_corner_in_view", "height='SIZE' x='15' y='15'", arrow, rect},
+      {"content_over_the_edge", "height='SIZE' x='30' y='30'",
+       "<rect x='-10' y='-10' width='20' height='20' fill='green'/>", rect},
+      {"small_on_one_axis", "height='7'", "<circle cx='20' cy='3' r='3' fill='green'/>", rect},
+      {"stroke", "height='SIZE'", arrow,
+       "<path d='M10 50L30 10L50 50' fill='none' stroke='url(#p) red' stroke-width='15'/>"},
+      {"filtered_shape", "height='SIZE'", arrow,
+       "<rect x='10' y='10' width='40' height='40' fill='url(#p) red' filter='url(#blur)'/>"},
+      {"filtered_content", "height='SIZE'", "<g filter='url(#blur)'>" + arrow + "</g>", rect},
+      {"nested", "height='SIZE' x='15'", "<rect width='40' height='40' fill='url(#inner) red'/>",
+       rect},
+      {"filled_text", "height='SIZE'",
+       "<rect width='60' height='30' fill='green'/>"
+       "<rect y='30' width='60' height='30' fill='blue'/>",
+       "<text x='5' y='42' font-family='Noto Sans' font-size='32' fill='url(#p) red'>Ab</text>"},
+      {"text_content", "height='SIZE' x='10' y='10'",
+       "<text x='4' y='32' font-family='Noto Sans' font-size='24' fill='green'>Ab</text>", rect},
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const auto draw = [&](const std::string& size) {
+        std::string source =
+            "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+            "<filter id='blur'><feGaussianBlur stdDeviation='2'/></filter>"
+            "<pattern id='inner' patternUnits='userSpaceOnUse' width='SIZE' height='SIZE' "
+            "x='5'>" +
+            arrow + "</pattern><pattern id='p' patternUnits='userSpaceOnUse' width='SIZE' " +
+            testCase.pattern + ">" + testCase.content + "</pattern>" + testCase.shape + "</svg>";
+        for (std::size_t at = 0; (at = source.find("SIZE", at)) != std::string::npos;) {
+          source.replace(at, 4, size);
+        }
+        SVGDocument document = ParseSvg(source);
+        RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+        return RenderDocumentWithBackend(document, backend);
+      };
+      const RendererBitmap expected = draw("2000");
+      AssertVisibleFixture(expected, "large_pattern_tile_variant_expected");
+      editor::tests::CompareBitmapToBitmap(draw("100000"), expected,
+                                           "large_pattern_tile_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// Inside a filtered group the surface does not bound what a paint can show, so the reach of the
+// stroke has to.
+// Round joins keep that reach small enough for the full resolution, so the colors meet exactly.
+TEST_F(RendererRegressionTests, LargePatternTileCoversStrokesInAFilteredGroup) {
+  struct Case {
+    std::string name;
+    std::string shape;  ///< Element with the paint `PAINT`.
+  };
+  const std::vector<Case> cases = {
+      {"line", "<path d='M12 30H48' stroke='PAINT' stroke-width='16' stroke-linejoin='round'/>"},
+      {"markers",
+       "<path d='M12 29H48V31H12z' fill='none' stroke='PAINT' stroke-width='14' "
+       "stroke-linejoin='round' marker-start='url(#m)'/>"},
+      {"text",
+       "<text x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' "
+       "stroke='PAINT' stroke-width='20' stroke-linejoin='round'>l</text>"},
+      {"span",
+       "<text x='28' y='36' font-family='Noto Sans' font-size='16' fill='none' stroke='PAINT'>"
+       "<tspan stroke-width='20' stroke-linejoin='round'>l</tspan></text>"},
+  };
+  const auto draw = [](std::string shape, std::string_view paint, RendererBackend backend) {
+    const std::string content =
+        "<rect width='30' height='30' fill='green'/><rect x='30' width='30' height='30'/>"
+        "<rect y='30' width='30' height='30' fill='blue'/>"
+        "<rect x='30' y='30' width='30' height='30' fill='orange'/></pattern>";
+    shape.replace(shape.find("PAINT"), 5, paint);
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='60' height='60'>"
+        "<feOffset/></filter>"
+        "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='4' markerHeight='4'>"
+        "<rect width='4' height='4' fill='purple'/></marker>"
+        "<pattern id='small' patternUnits='userSpaceOnUse' width='2000' height='2000'>" +
+        content + "<pattern id='large' patternUnits='userSpaceOnUse' width='3000' height='3000'>" +
+        content + "<g filter='url(#f)'>" + shape + "</g></svg>");
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.shape, "url(#small) red", backend);
+      AssertVisibleFixture(expected, "large_pattern_tile_filtered_stroke_expected");
+      editor::tests::CompareBitmapToBitmap(draw(testCase.shape, "url(#large) red", backend),
+                                           expected,
+                                           "large_pattern_tile_filtered_stroke_" + testCase.name,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LargePatternTilesMeetWithoutASeam) {
+  const auto draw = [](std::string_view fill, RendererBackend backend) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+        "<pattern id='p' patternUnits='userSpaceOnUse' x='29.3' y='30.6' width='3000.3' "
+        "height='2999.7'><rect width='4000' height='4000' fill='green'/></pattern>"
+        "<rect width='60' height='60' fill='" +
+        std::string(fill) + "'/></svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const RendererBitmap expected = draw("green", backend);
+    AssertVisibleFixture(expected, "large_pattern_tile_seam_expected");
+    editor::tests::CompareBitmapToBitmap(draw("url(#p) red", backend), expected,
+                                         "large_pattern_tile_seam",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, PartialDrawOfALargePatternTileMatchesAFullDraw) {
+  SVGDocument document = ParseSvg(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='60' height='60'>"
+      "<pattern id='p' patternUnits='userSpaceOnUse' x='-20.3' width='3000.3' height='7000.7' "
+      "patternTransform='rotate(20)'><path d='M5 5L70 20L20 70z' fill='green' stroke='blue'/>"
+      "</pattern><rect id='shape' width='60' height='60' fill='url(#p) red'/></svg>");
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  const std::optional<SVGElement> shape = document.querySelector("#shape");
+  ASSERT_THAT(shape, testing::Ne(std::nullopt));
+  const Entity entity = shape->unsafeEntityHandle().entity();
+  const RenderViewport viewport{Vector2d(60.0, 60.0)};
+  const Vector2i origin(21, 13);
+  const Vector2i size(9, 17);
+  const Box2d damage = Box2d::FromXYWH(origin.x, origin.y, size.x, size.y);
+
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    SCOPED_TRACE(backend == RendererBackend::TinySkia ? "TinySkia" : "active backend");
+    const auto draw = [&](const Box2d& bounds) {
+      const std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(backend);
+      RendererDriver driver(*renderer);
+      renderer->beginFrame(viewport);
+      EXPECT_THAT(driver.drawEntityRangeIntoCurrentFrameInterruptibly(
+                      document.registry(), entity, entity, viewport, Transform2d(), bounds, {}),
+                  testing::IsTrue());
+      renderer->endFrame();
+      return renderer->takeSnapshot();
+    };
+    const RendererBitmap full = draw(Box2d::WithSize(viewport.size));
+    const RendererBitmap part = draw(damage);
+    AssertVisibleFixture(full, "large_pattern_tile_full_draw");
+    editor::tests::CompareBitmapToBitmap(editor::tests::CropBitmap(part, origin, size),
+                                         editor::tests::CropBitmap(full, origin, size),
+                                         "large_pattern_tile_partial_draw",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
