@@ -31,11 +31,16 @@
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
 using testing::Eq;
+using testing::Gt;
 using testing::HasSubstr;
 using testing::Optional;
 
 namespace donner::svg {
 namespace {
+
+using editor::tests::BitmapGoldenCompareParams;
+using editor::tests::CompareBitmapToBitmap;
+using editor::tests::PixelmatchIdentityParams;
 
 using Files = std::map<std::string, std::string, std::less<>>;
 
@@ -108,26 +113,12 @@ RendererBitmap Draw(SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
-void ExpectSame(const RendererBitmap& actual, const RendererBitmap& expected,
-                std::string_view label) {
-  editor::tests::CompareBitmapToBitmap(actual, expected, std::string(label),
-                                       editor::tests::PixelmatchIdentityParams());
-}
-
-/// Guards a comparison against passing because the view changes nothing. A view with another aspect
-/// ratio also changes the size of the canvas.
-void ExpectDifferent(const RendererBitmap& actual, const RendererBitmap& expected,
-                     std::string_view label) {
-  if (actual.dimensions != expected.dimensions) {
-    return;
-  }
-  auto anyDifference = editor::tests::PixelmatchIdentityParams();
-  anyDifference.maxMismatchedPixels = std::numeric_limits<int>::max();
-  int changedPixels = 0;
-  editor::tests::CompareBitmapToBitmap(actual, expected, std::string(label), anyDifference,
-                                       &changedPixels);
-  EXPECT_GT(changedPixels, 0) << label;
-}
+/// Accepts any number of changed pixels, for tests that check that a view changes the image at all.
+constexpr BitmapGoldenCompareParams kCountChangedPixels{
+    .threshold = 0.0f,
+    .maxMismatchedPixels = std::numeric_limits<int>::max(),
+    .includeAntiAliasing = true,
+};
 
 /// Draws a 32x32 document holding \p content, with \p spriteFile served as `sprites.svg`.
 RendererBitmap DrawHost(std::string_view content, const std::string& spriteFile) {
@@ -157,6 +148,7 @@ constexpr ViewCase kViews[] = {
 TEST(ViewFragmentTests, CurrentViewReplacesRootAttributes) {
   for (const ViewCase& test : kViews) {
     SCOPED_TRACE(test.id);
+    const std::string label(test.label);
     SVGDocument document = ParseSprites(kRootAttributes);
     const RendererBitmap before = Draw(document);
     document.setCurrentView(test.id);
@@ -164,12 +156,16 @@ TEST(ViewFragmentTests, CurrentViewReplacesRootAttributes) {
     const RendererBitmap viewed = Draw(document);
 
     SVGDocument expected = ParseSprites(test.rootAttributes);
-    ExpectSame(viewed, Draw(expected), "view_document_" + std::string(test.label));
-    ExpectDifferent(viewed, before, "view_document_changes_" + std::string(test.label));
+    CompareBitmapToBitmap(viewed, Draw(expected), "view_document_" + label,
+                          PixelmatchIdentityParams());
+    // The root's viewBox is half as high as the canvas. Each view fills the canvas.
+    EXPECT_THAT(before.dimensions, Eq(Vector2i(32, 16)));
+    EXPECT_THAT(viewed.dimensions, Eq(Vector2i(32, 32)));
 
     document.clearCurrentView();
     EXPECT_EQ(document.currentView(), "");
-    ExpectSame(Draw(document), before, "view_document_cleared_" + std::string(test.label));
+    CompareBitmapToBitmap(Draw(document), before, "view_document_cleared_" + label,
+                          PixelmatchIdentityParams());
   }
 }
 
@@ -178,7 +174,8 @@ TEST(ViewFragmentTests, ViewKeepsUnspecifiedRootAttributes) {
   SVGDocument document = ParseSprites("viewBox=\"0 0 32 16\" preserveAspectRatio=\"none\"");
   document.setCurrentView("wide");
   SVGDocument expected = ParseSprites("viewBox=\"0 0 32 8\" preserveAspectRatio=\"none\"");
-  ExpectSame(Draw(document), Draw(expected), "view_keeps_root_aspect_ratio");
+  CompareBitmapToBitmap(Draw(document), Draw(expected), "view_keeps_root_aspect_ratio",
+                        PixelmatchIdentityParams());
 }
 
 TEST(ViewFragmentTests, OtherIdsShowTheWholeDocument) {
@@ -187,7 +184,8 @@ TEST(ViewFragmentTests, OtherIdsShowTheWholeDocument) {
     SVGDocument document = ParseSprites(kRootAttributes);
     const RendererBitmap before = Draw(document);
     document.setCurrentView(id);
-    ExpectSame(Draw(document), before, "view_not_a_view");
+    CompareBitmapToBitmap(Draw(document), before, "view_not_a_view_" + std::string(id),
+                          PixelmatchIdentityParams());
   }
 }
 
@@ -197,15 +195,18 @@ TEST(ViewFragmentTests, DuplicateIds) {
   Get<SVGViewElement>(document, "#right").setId("left");
   document.setCurrentView("left");
   SVGDocument expected = ParseSprites("viewBox=\"0 0 16 16\"");
-  ExpectSame(Draw(document), Draw(expected), "view_duplicate_id");
+  CompareBitmapToBitmap(Draw(document), Draw(expected), "view_duplicate_id",
+                        PixelmatchIdentityParams());
 
   std::optional<SVGViewElement> first = Get<SVGViewElement>(document, "#left");
   first->remove();
   SVGDocument expectedNext = ParseSprites("viewBox=\"16 0 16 16\"");
   const RendererBitmap next = Draw(expectedNext);
-  ExpectSame(Draw(document), next, "view_duplicate_id_removed");
+  CompareBitmapToBitmap(Draw(document), next, "view_duplicate_id_removed",
+                        PixelmatchIdentityParams());
   first.reset();
-  ExpectSame(Draw(document), next, "view_duplicate_id_collected");
+  CompareBitmapToBitmap(Draw(document), next, "view_duplicate_id_collected",
+                        PixelmatchIdentityParams());
 }
 
 /// The first view with the ID is displayed again once it is back in the document.
@@ -217,7 +218,8 @@ TEST(ViewFragmentTests, DuplicateIdsAfterReattaching) {
   first.remove();
   document.svgElement().insertBefore(first, document.svgElement().firstChild());
   SVGDocument expected = ParseSprites("viewBox=\"0 0 16 16\"");
-  ExpectSame(Draw(document), Draw(expected), "view_duplicate_id_reattached");
+  CompareBitmapToBitmap(Draw(document), Draw(expected), "view_duplicate_id_reattached",
+                        PixelmatchIdentityParams());
 }
 
 /// A removed view that the caller still holds does not keep its ID from a new one.
@@ -231,7 +233,8 @@ TEST(ViewFragmentTests, NewViewWhileTheRemovedOneIsHeld) {
   view.setViewBox(Box2d({16, 0}, {32, 16}));
   document.svgElement().appendChild(view);
   SVGDocument expected = ParseSprites("viewBox=\"16 0 16 16\"");
-  ExpectSame(Draw(document), Draw(expected), "view_new_while_held");
+  CompareBitmapToBitmap(Draw(document), Draw(expected), "view_new_while_held",
+                        PixelmatchIdentityParams());
 }
 
 TEST(ViewFragmentTests, CoordinateQueriesFollowTheView) {
@@ -255,6 +258,7 @@ TEST(ViewFragmentTests, EditsReachTheNextFrame) {
     std::string_view label;
     std::function<void(SVGDocument&)> apply;
     std::string_view rootAttributes;
+    Vector2i size = Vector2i(32, 32);  //!< Size of the frame, 32x32 before the edit.
   };
   const Edit edits[] = {
       {"view_box_attribute",
@@ -271,7 +275,7 @@ TEST(ViewFragmentTests, EditsReachTheNextFrame) {
        [](SVGDocument& document) {
          Get<SVGViewElement>(document, "#left").removeAttribute("viewBox");
        },
-       kRootAttributes},
+       kRootAttributes, Vector2i(32, 16)},
       {"aspect_ratio",
        [](SVGDocument& document) {
          SVGViewElement view = Get<SVGViewElement>(document, "#left");
@@ -281,9 +285,9 @@ TEST(ViewFragmentTests, EditsReachTheNextFrame) {
        "viewBox=\"0 0 32 8\" preserveAspectRatio=\"none\""},
       {"renamed",
        [](SVGDocument& document) { Get<SVGViewElement>(document, "#left").setId("other"); },
-       kRootAttributes},
+       kRootAttributes, Vector2i(32, 16)},
       {"removed", [](SVGDocument& document) { Get<SVGViewElement>(document, "#left").remove(); },
-       kRootAttributes},
+       kRootAttributes, Vector2i(32, 16)},
       {"replaced_by_rename",
        [](SVGDocument& document) {
          Get<SVGViewElement>(document, "#left").remove();
@@ -328,8 +332,16 @@ TEST(ViewFragmentTests, EditsReachTheNextFrame) {
     const RendererBitmap after = renderer.takeSnapshot();
 
     SVGDocument expected = ParseSprites(edit.rootAttributes);
-    ExpectSame(after, Draw(expected), "view_edit_" + std::string(edit.label));
-    ExpectDifferent(after, before, "view_edit_changes_" + std::string(edit.label));
+    CompareBitmapToBitmap(after, Draw(expected), "view_edit_" + std::string(edit.label),
+                          PixelmatchIdentityParams());
+    EXPECT_THAT(before.dimensions, Eq(Vector2i(32, 32)));
+    EXPECT_THAT(after.dimensions, Eq(edit.size));
+    if (edit.size == before.dimensions) {
+      int changedPixels = 0;
+      CompareBitmapToBitmap(after, before, "view_edit_changes_" + std::string(edit.label),
+                            kCountChangedPixels, &changedPixels);
+      EXPECT_THAT(changedPixels, Gt(0));
+    }
   }
 }
 
@@ -354,21 +366,31 @@ TEST(ViewFragmentTests, CompositedFramesFollowTheView) {
   ASSERT_THAT(compositor::FallbackReasonToString(compositor.fallbackReasonsOf(disc)),
               HasSubstr("Filter"));
 
-  const auto expectFrame = [&](std::string_view rootAttributes, std::string_view label) {
-    renderFrame();
-    SVGDocument expected = parseFiltered(rootAttributes);
-    ExpectSame(renderer.takeSnapshot(), Draw(expected), label);
+  /// All views refer to string literals.
+  struct Step {
+    std::string_view label;
+    std::function<void()> apply;
+    std::string_view rootAttributes;
   };
-  document.setCurrentView("left");
-  expectFrame("viewBox=\"0 0 16 16\"", "view_composited");
-  Get<SVGViewElement>(document, "#left").setViewBox(Box2d({2, 2}, {12, 12}));
-  expectFrame("viewBox=\"2 2 10 10\"", "view_composited_edit");
-  Get<SVGViewElement>(document, "#left").setId("other");
-  expectFrame(kRootAttributes, "view_composited_renamed");
-  Get<SVGViewElement>(document, "#right").setId("left");
-  expectFrame("viewBox=\"16 0 16 16\"", "view_composited_other_renamed");
-  document.clearCurrentView();
-  expectFrame(kRootAttributes, "view_composited_cleared");
+  const Step steps[] = {
+      {"view_composited", [&]() { document.setCurrentView("left"); }, "viewBox=\"0 0 16 16\""},
+      {"view_composited_edit",
+       [&]() { Get<SVGViewElement>(document, "#left").setViewBox(Box2d({2, 2}, {12, 12})); },
+       "viewBox=\"2 2 10 10\""},
+      {"view_composited_renamed", [&]() { Get<SVGViewElement>(document, "#left").setId("other"); },
+       kRootAttributes},
+      {"view_composited_other_renamed",
+       [&]() { Get<SVGViewElement>(document, "#right").setId("left"); }, "viewBox=\"16 0 16 16\""},
+      {"view_composited_cleared", [&]() { document.clearCurrentView(); }, kRootAttributes},
+  };
+  for (const Step& step : steps) {
+    SCOPED_TRACE(step.label);
+    step.apply();
+    renderFrame();
+    SVGDocument expected = parseFiltered(step.rootAttributes);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), Draw(expected), step.label,
+                          PixelmatchIdentityParams());
+  }
 }
 
 TEST(ViewFragmentTests, AnimatedViewReachesTheFrame) {
@@ -388,7 +410,8 @@ TEST(ViewFragmentTests, AnimatedViewReachesTheFrame) {
 
   SVGDocument expected = Parse(source("viewBox=\"8 0 16 16\""));
   expected.setCanvasSize(32, 32);
-  ExpectSame(renderer.takeSnapshot(), Draw(expected), "view_animated");
+  CompareBitmapToBitmap(renderer.takeSnapshot(), Draw(expected), "view_animated",
+                        PixelmatchIdentityParams());
 }
 
 /// The viewBox of a view hides an animation of the root's viewBox, which continues without a view
@@ -405,24 +428,36 @@ TEST(ViewFragmentTests, ViewsOverAnAnimatedRootViewBox) {
                                       "to=\"16 0 32 16\" dur=\"4s\"/>"));
   document.setCanvasSize(32, 32);
   Renderer renderer;
-  const auto expectFrame = [&](std::string_view rootAttributes, std::string_view label) {
-    renderer.draw(document);
-    SVGDocument expected = Parse(source(rootAttributes, ""));
-    expected.setCanvasSize(32, 32);
-    ExpectSame(renderer.takeSnapshot(), Draw(expected), label);
+  /// All views refer to string literals.
+  struct Step {
+    std::string_view label;
+    std::function<void()> apply;
+    std::string_view rootAttributes;
   };
-
-  document.setTime(1.0);
-  document.setCurrentView("v");
-  expectFrame("viewBox=\"0 0 24 12\"", "view_over_animated_root");
-  document.setTime(2.0);
-  expectFrame("viewBox=\"0 0 24 12\"", "view_over_animated_root_later");
-  document.setCurrentView("par");
-  expectFrame("viewBox=\"8 0 32 16\" preserveAspectRatio=\"none\"", "view_without_viewbox");
-  document.setTime(3.0);
-  expectFrame("viewBox=\"12 0 32 16\" preserveAspectRatio=\"none\"", "view_without_viewbox_later");
-  document.clearCurrentView();
-  expectFrame("viewBox=\"12 0 32 16\"", "view_over_animated_root_cleared");
+  const Step steps[] = {
+      {"view_over_animated_root",
+       [&]() {
+         document.setTime(1.0);
+         document.setCurrentView("v");
+       },
+       "viewBox=\"0 0 24 12\""},
+      {"view_over_animated_root_later", [&]() { document.setTime(2.0); }, "viewBox=\"0 0 24 12\""},
+      {"view_without_viewbox", [&]() { document.setCurrentView("par"); },
+       "viewBox=\"8 0 32 16\" preserveAspectRatio=\"none\""},
+      {"view_without_viewbox_later", [&]() { document.setTime(3.0); },
+       "viewBox=\"12 0 32 16\" preserveAspectRatio=\"none\""},
+      {"view_over_animated_root_cleared", [&]() { document.clearCurrentView(); },
+       "viewBox=\"12 0 32 16\""},
+  };
+  for (const Step& step : steps) {
+    SCOPED_TRACE(step.label);
+    step.apply();
+    renderer.draw(document);
+    SVGDocument expected = Parse(source(step.rootAttributes, ""));
+    expected.setCanvasSize(32, 32);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), Draw(expected), step.label,
+                          PixelmatchIdentityParams());
+  }
 }
 
 /// Content for \ref AspectRatioFile, not square, so that every `preserveAspectRatio` differs.
@@ -437,10 +472,10 @@ std::string AspectRatioFile(std::string_view aspectRatio, std::string_view view 
          "</svg>";
 }
 
-void ExpectShowsAspectRatio(const RendererBitmap& actual, std::string_view aspectRatio,
-                            std::string_view label) {
-  SVGDocument expected = Parse(AspectRatioFile(aspectRatio));
-  ExpectSame(actual, Draw(expected), label);
+/// Draws an \ref AspectRatioFile without a view.
+RendererBitmap DrawAspectRatio(std::string_view aspectRatio) {
+  SVGDocument document = Parse(AspectRatioFile(aspectRatio));
+  return Draw(document);
 }
 
 /// A view overrides the root with any value that it specifies, also with the initial one, and stops
@@ -471,16 +506,19 @@ TEST(ViewFragmentTests, InitialAspectRatioOverridesTheRoot) {
     Renderer renderer;
     if (test.specify) {
       renderer.draw(document);
-      ExpectShowsAspectRatio(renderer.takeSnapshot(), "none", label + "_before");
+      CompareBitmapToBitmap(renderer.takeSnapshot(), DrawAspectRatio("none"), label + "_before",
+                            PixelmatchIdentityParams());
       test.specify(view);
     }
     renderer.draw(document);
-    ExpectShowsAspectRatio(renderer.takeSnapshot(), "xMidYMid meet", label);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), DrawAspectRatio("xMidYMid meet"), label,
+                          PixelmatchIdentityParams());
 
     view.setAttribute("preserveAspectRatio", "xMidYMid meet");
     view.removeAttribute("preserveAspectRatio");
     renderer.draw(document);
-    ExpectShowsAspectRatio(renderer.takeSnapshot(), "none", label + "_removed");
+    CompareBitmapToBitmap(renderer.takeSnapshot(), DrawAspectRatio("none"), label + "_removed",
+                          PixelmatchIdentityParams());
   }
 }
 
@@ -509,16 +547,25 @@ TEST(ViewFragmentTests, AnimatedAspectRatioOverridesTheRoot) {
                     std::string(test.animated) + "\" begin=\"1s\" dur=\"2s\"/></view>"));
     document.setCurrentView("v");
     Renderer renderer;
-    const auto expectAt = [&](double time, std::string_view aspectRatio, std::string_view when) {
-      document.setTime(time);
-      renderer.draw(document);
-      ExpectShowsAspectRatio(
-          renderer.takeSnapshot(), aspectRatio,
-          "view_animated_aspect_ratio_" + std::string(test.label) + "_" + std::string(when));
+    /// All views refer to string literals.
+    struct Frame {
+      double time;
+      std::string_view when;
+      std::string_view aspectRatio;
     };
-    expectAt(0.0, test.otherwise, "before");
-    expectAt(2.0, test.animated, "during");
-    expectAt(4.0, test.otherwise, "after");
+    const Frame frames[] = {
+        {0.0, "before", test.otherwise},
+        {2.0, "during", test.animated},
+        {4.0, "after", test.otherwise},
+    };
+    for (const Frame& frame : frames) {
+      document.setTime(frame.time);
+      renderer.draw(document);
+      CompareBitmapToBitmap(
+          renderer.takeSnapshot(), DrawAspectRatio(frame.aspectRatio),
+          "view_animated_aspect_ratio_" + std::string(test.label) + "_" + std::string(frame.when),
+          PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -532,36 +579,58 @@ TEST(ViewFragmentTests, AnimatedViewBoxEnds) {
   document.setCanvasSize(32, 32);
   document.setCurrentView("animated");
   Renderer renderer;
-  const auto expectAt = [&](double time, std::string_view rootAttributes, std::string_view label) {
-    document.setTime(time);
-    renderer.draw(document);
-    SVGDocument expected = ParseSprites(rootAttributes);
-    ExpectSame(renderer.takeSnapshot(), Draw(expected), label);
+  /// All views refer to string literals.
+  struct Frame {
+    double time;
+    std::string_view label;
+    std::string_view rootAttributes;
   };
-  expectAt(0.0, kRootAttributes, "view_animated_view_box_before");
-  expectAt(2.0, "viewBox=\"16 0 16 16\"", "view_animated_view_box_during");
-  expectAt(4.0, kRootAttributes, "view_animated_view_box_after");
+  const Frame frames[] = {
+      {0.0, "view_animated_view_box_before", kRootAttributes},
+      {2.0, "view_animated_view_box_during", "viewBox=\"16 0 16 16\""},
+      {4.0, "view_animated_view_box_after", kRootAttributes},
+  };
+  for (const Frame& frame : frames) {
+    document.setTime(frame.time);
+    renderer.draw(document);
+    SVGDocument expected = ParseSprites(frame.rootAttributes);
+    CompareBitmapToBitmap(renderer.takeSnapshot(), Draw(expected), frame.label,
+                          PixelmatchIdentityParams());
+  }
 }
 
 /// The view of an image file overrides that file's root with the initial aspect ratio too.
 TEST(ViewFragmentTests, ImageFragmentWithInitialAspectRatio) {
   const std::string whole = "<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>";
   const std::string viewed = "<image width=\"32\" height=\"32\" href=\"sprites.svg#v\"/>";
-  const RendererBitmap stretched = DrawHost(whole, AspectRatioFile("none"));
-  const RendererBitmap fitted = DrawHost(whole, AspectRatioFile("xMidYMid meet"));
-  ExpectDifferent(fitted, stretched, "view_image_initial_aspect_ratio_changes");
+  int changedPixels = 0;
+  CompareBitmapToBitmap(
+      DrawHost(whole, AspectRatioFile("xMidYMid meet")), DrawHost(whole, AspectRatioFile("none")),
+      "view_image_initial_aspect_ratio_changes", kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
 
-  ExpectSame(DrawHost(viewed, AspectRatioFile("none", "<view id=\"v\"/>")), stretched,
-             "view_image_unspecified_aspect_ratio");
-  const std::string_view attribute = "<view id=\"v\" preserveAspectRatio=\"xMidYMid meet\"/>";
-  ExpectSame(DrawHost(viewed, AspectRatioFile("none", attribute)), fitted,
-             "view_image_initial_aspect_ratio");
-  const std::string_view animated =
-      "<view id=\"v\"><set attributeName=\"preserveAspectRatio\" to=\"xMidYMid meet\" "
-      "begin=\"0s\"/></view>";
-  // Image files do not animate, so this view specifies nothing.
-  ExpectSame(DrawHost(viewed, AspectRatioFile("none", animated)), stretched,
-             "view_image_animated_aspect_ratio");
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view view;
+    std::string_view aspectRatio;  //!< Value that the image shows. The root of the file has `none`.
+  };
+  const Case cases[] = {
+      {"view_image_unspecified_aspect_ratio", "<view id=\"v\"/>", "none"},
+      {"view_image_initial_aspect_ratio", "<view id=\"v\" preserveAspectRatio=\"xMidYMid meet\"/>",
+       "xMidYMid meet"},
+      // Image files do not animate, so this view specifies nothing.
+      {"view_image_animated_aspect_ratio",
+       "<view id=\"v\"><set attributeName=\"preserveAspectRatio\" to=\"xMidYMid meet\" "
+       "begin=\"0s\"/></view>",
+       "none"},
+  };
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.label);
+    CompareBitmapToBitmap(DrawHost(viewed, AspectRatioFile("none", test.view)),
+                          DrawHost(whole, AspectRatioFile(test.aspectRatio)), test.label,
+                          PixelmatchIdentityParams());
+  }
 }
 
 TEST(ViewFragmentTests, ImageFragmentShowsTheView) {
@@ -573,11 +642,14 @@ TEST(ViewFragmentTests, ImageFragmentShowsTheView) {
     const RendererBitmap viewed =
         DrawHost("<image width=\"32\" height=\"32\" href=\"sprites.svg#" + fragment + "\"/>",
                  SpriteFile(kRootAttributes));
-    ExpectSame(viewed, DrawHost(whole, SpriteFile(test.rootAttributes)),
-               "view_image_" + std::string(test.label));
+    CompareBitmapToBitmap(viewed, DrawHost(whole, SpriteFile(test.rootAttributes)),
+                          "view_image_" + std::string(test.label), PixelmatchIdentityParams());
     // The file has no size, so its canvas has the shape of its viewBox and nothing is stretched.
     if (test.id != "stretched") {
-      ExpectDifferent(viewed, wholeFile, "view_image_changes_" + std::string(test.label));
+      int changedPixels = 0;
+      CompareBitmapToBitmap(viewed, wholeFile, "view_image_changes_" + std::string(test.label),
+                            kCountChangedPixels, &changedPixels);
+      EXPECT_THAT(changedPixels, Gt(0));
     }
   }
 }
@@ -587,10 +659,11 @@ TEST(ViewFragmentTests, ImageFragmentThatNamesNoViewShowsTheWholeFile) {
                                         SpriteFile(kRootAttributes));
   for (const std::string_view fragment : {"", "missing", "disc", "empty", "%00", "%FF"}) {
     SCOPED_TRACE(fragment);
-    ExpectSame(DrawHost("<image width=\"32\" height=\"32\" href=\"sprites.svg#" +
-                            std::string(fragment) + "\"/>",
-                        SpriteFile(kRootAttributes)),
-               whole, "view_image_no_view");
+    const RendererBitmap actual = DrawHost(
+        "<image width=\"32\" height=\"32\" href=\"sprites.svg#" + std::string(fragment) + "\"/>",
+        SpriteFile(kRootAttributes));
+    CompareBitmapToBitmap(actual, whole, "view_image_no_view_" + std::string(fragment),
+                          PixelmatchIdentityParams());
   }
 }
 
@@ -612,7 +685,7 @@ TEST(ViewFragmentTests, ImagesOfOneFileKeepTheirOwnViews) {
       {{"left.svg", SpriteFile("viewBox=\"0 0 16 16\"")},
        {"right.svg", SpriteFile("viewBox=\"16 0 16 16\"")},
        {"whole.svg", SpriteFile(kRootAttributes)}});
-  ExpectSame(actual, Draw(expected), "view_images_together");
+  CompareBitmapToBitmap(actual, Draw(expected), "view_images_together", PixelmatchIdentityParams());
 }
 
 /// The view's viewBox gives the image its aspect ratio, unless the file has its own size.
@@ -625,16 +698,28 @@ TEST(ViewFragmentTests, ImageTakesItsNaturalSizeFromTheView) {
                         std::string(fragment) + "\"/>",
                     SpriteFile(rootAttributes));
   };
-  for (const std::string_view size : {"", "width=\"32\"", "height=\"8\""}) {
-    SCOPED_TRACE(size);
-    const RendererBitmap viewed = draw(size, "#wide", kRootAttributes);
-    ExpectSame(viewed, draw(size, "", "viewBox=\"0 0 32 8\""), "view_natural_size");
-    ExpectDifferent(viewed, draw(size, "", kRootAttributes), "view_natural_size_changes");
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view label;
+    std::string_view size;
+  };
+  const Case cases[] = {{"no_size", ""}, {"width", "width=\"32\""}, {"height", "height=\"8\""}};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.label);
+    const RendererBitmap viewed = draw(test.size, "#wide", kRootAttributes);
+    CompareBitmapToBitmap(viewed, draw(test.size, "", "viewBox=\"0 0 32 8\""),
+                          "view_natural_size_" + std::string(test.label),
+                          PixelmatchIdentityParams());
+    int changedPixels = 0;
+    CompareBitmapToBitmap(viewed, draw(test.size, "", kRootAttributes),
+                          "view_natural_size_changes_" + std::string(test.label),
+                          kCountChangedPixels, &changedPixels);
+    EXPECT_THAT(changedPixels, Gt(0));
   }
 
-  ExpectSame(draw("", "#left", "width=\"30\" height=\"10\" viewBox=\"0 0 32 16\""),
-             draw("", "", "width=\"30\" height=\"10\" viewBox=\"0 0 16 16\""),
-             "view_natural_size_of_sized_file");
+  CompareBitmapToBitmap(draw("", "#left", "width=\"30\" height=\"10\" viewBox=\"0 0 32 16\""),
+                        draw("", "", "width=\"30\" height=\"10\" viewBox=\"0 0 16 16\""),
+                        "view_natural_size_of_sized_file", PixelmatchIdentityParams());
 }
 
 TEST(ViewFragmentTests, FeImageFragmentShowsTheView) {
@@ -644,9 +729,12 @@ TEST(ViewFragmentTests, FeImageFragmentShowsTheView) {
            "\"/></filter><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>";
   };
   const RendererBitmap viewed = DrawHost(content("#right"), SpriteFile(kRootAttributes));
-  ExpectSame(viewed, DrawHost(content(""), SpriteFile("viewBox=\"16 0 16 16\"")), "view_fe_image");
-  ExpectDifferent(viewed, DrawHost(content(""), SpriteFile(kRootAttributes)),
-                  "view_fe_image_changes");
+  CompareBitmapToBitmap(viewed, DrawHost(content(""), SpriteFile("viewBox=\"16 0 16 16\"")),
+                        "view_fe_image", PixelmatchIdentityParams());
+  int changedPixels = 0;
+  CompareBitmapToBitmap(viewed, DrawHost(content(""), SpriteFile(kRootAttributes)),
+                        "view_fe_image_changes", kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
 }
 
 /// `<use>` references an element, so a view shown by an image of the same file does not affect it,
@@ -659,10 +747,12 @@ TEST(ViewFragmentTests, ExternalUseIsUnchanged) {
   const RendererBitmap expected =
       DrawHost(image + "href=\"sprites.svg#right\"/><use href=\"sprites.svg#box\"/>",
                SpriteFile(kRootAttributes));
-  ExpectSame(actual, expected, "view_external_use");
-  ExpectDifferent(actual,
-                  DrawHost(image + "href=\"sprites.svg#right\"/>", SpriteFile(kRootAttributes)),
-                  "view_external_use_draws");
+  CompareBitmapToBitmap(actual, expected, "view_external_use", PixelmatchIdentityParams());
+  int changedPixels = 0;
+  CompareBitmapToBitmap(
+      actual, DrawHost(image + "href=\"sprites.svg#right\"/>", SpriteFile(kRootAttributes)),
+      "view_external_use_draws", kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
 }
 
 /// Paint servers in other files are not supported, so the fallback paint applies. The fragment of a
@@ -673,8 +763,10 @@ TEST(ViewFragmentTests, ExternalPaintServerIsUnchanged) {
            "width=\"16\" height=\"16\" fill=\"" +
            std::string(fill) + "\"/>";
   };
-  ExpectSame(DrawHost(content("url(sprites.svg#right) green"), SpriteFile(kRootAttributes)),
-             DrawHost(content("green"), SpriteFile(kRootAttributes)), "view_external_paint");
+  CompareBitmapToBitmap(
+      DrawHost(content("url(sprites.svg#right) green"), SpriteFile(kRootAttributes)),
+      DrawHost(content("green"), SpriteFile(kRootAttributes)), "view_external_paint",
+      PixelmatchIdentityParams());
 }
 
 }  // namespace
