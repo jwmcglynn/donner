@@ -4,9 +4,10 @@
 
 _Date: <unreleased>_
 
-v0.8.1 is v0.8.0 plus four memory-safety fixes and a fix for the lock that lets several threads
-share a document. If you render SVG files you do not trust, use the Donner SVG Editor, change
-documents through the API, or use `ThreadingMode::ConcurrentDom`, update to it.
+v0.8.1 is v0.8.0 plus five memory-safety fixes, a fix for a crash on embedded SVG images in the
+editor, and a fix for the lock that lets several threads share a document. If you render SVG files
+you do not trust, use the Donner SVG Editor, change documents through the API, or use
+`ThreadingMode::ConcurrentDom`, update to it.
 
 ### Fixed
 
@@ -35,6 +36,20 @@ documents through the API, or use `ThreadingMode::ConcurrentDom`, update to it.
   that matches the removed group, a new element's `transform()` value could be overwritten instead.
   Donner now measures the copy without the removed group's own `transform` attribute, and changes no
   other element.
+- **Out-of-bounds write in the editor's dash pattern field.** The Donner SVG Editor copies the dash
+  pattern of the selected element into a field that holds up to 127 characters. It checked the
+  length of the wrong pattern. If an element with a longer pattern had been selected, and "Dashed
+  line" was then turned on for an element without dashes while the "Custom" pattern field was open,
+  the copy could write past the end of the field. That includes turning the dashes of one element
+  off and on again, and the longer pattern can also come from another file that was open before.
+  Donner now checks the pattern that it copies.
+- **Crash on an SVG embedded in another SVG.** The Donner SVG Editor closed when it opened a file
+  that has another SVG embedded as an image, in a `data:image/svg+xml` URL, or when an edit added
+  one, and unsaved work could be lost. Code that uses the library was affected only in
+  `ThreadingMode::ConcurrentDom`. In that mode, an SVG image that was loaded before the document was
+  shared could also be used by another thread without a lock, or stop a build with assertions.
+  Donner now parses embedded SVG images while the document is locked, and lets every thread that may
+  use the document use its SVG images.
 - **Document lock that could let a reader and a writer in together, or never let a writer in.** In
   `ThreadingMode::ConcurrentDom`, `DocumentAccessLock` keeps one thread from reading a document
   while another changes it. A reader and a writer that arrived at the same moment could miss each
@@ -43,8 +58,10 @@ documents through the API, or use `ThreadingMode::ConcurrentDom`, update to it.
   turning a write lock into a read lock could also stop the program while another reader was backing
   off, although the lock was in a valid state. That assertion is gone.
 
-Of the four memory-safety problems, opening or drawing a file reaches only the first. The other
-three also need a change to the document.
+Of the five memory-safety problems, opening or drawing a file reaches only the first. The next three
+also need a change to the document, and the dash pattern problem needs the steps in the editor
+described above. The crash on embedded SVG images is not one of the five, but in the editor, opening
+such a file is enough to reach it.
 
 The lock problem is separate. It needs a document in `ThreadingMode::ConcurrentDom` that several
 threads use at once, for example when one thread draws it while another changes it. The Donner SVG
@@ -53,7 +70,9 @@ Editor turns that mode on, and code that uses the library can. The default,
 
 Every earlier release, back to v0.1.0, contains the `:defined` problem. For it, only v0.8.0 was run,
 and it crashed in most runs but not all, because an out-of-bounds read does not always crash. The
-next three were confirmed on the v0.8.1 branch before their fixes, and v0.8.0 has the same code.
+other four, and the crash on embedded SVG images, were confirmed on the v0.8.1 branch before their
+fixes, and v0.8.0 has the same code. The dash pattern problem and the crash on embedded SVG images
+were confirmed in test builds on Linux, not with the published application.
 
 The lock problem was seen in tests that use the lock directly. A reader and a writer were in
 together on x86-64 Linux, and a writer never got in on arm64 Linux when built for `armv8.3-a`.
@@ -66,6 +85,12 @@ Fixes are made only for v0.8, so users of older versions should move to v0.8.1.
 
 There are no API changes. `MODULE.bazel` no longer sets `compatibility_level = 0`, which is the
 default, so dependency resolution is unchanged.
+
+As before, Donner stops the program if it has to call your own SVG parse callback or resource loader
+while the document is locked for writing, and in `ThreadingMode::ConcurrentDom` drawing takes that
+lock itself. If your application sets either of them, load the images, fonts and other external
+files before you turn that mode on, for example by drawing the document once. An edit that adds a
+new one later can still stop the program.
 
 ### What's Included
 
