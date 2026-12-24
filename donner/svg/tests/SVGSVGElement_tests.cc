@@ -1466,6 +1466,36 @@ TEST(SVGSVGElementTests, RectangleQueriesStayPreciseInSmallViewBox) {
   EXPECT_THAT(Ids(svg.getIntersectionList(Rect(46, 46, 2, 2))), ElementsAre("r"));
 }
 
+/// A rectangle beside a stroke does not touch it, however close it is. The line is diagonal, so
+/// that its bounds do not exclude the rectangle.
+TEST(SVGSVGElementTests, RectangleQueriesEndAtTheEdgeOfAStroke) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <line id="line" x1="10" y1="10" x2="90" y2="90" stroke="black" stroke-width="10" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  // The rectangles are about 4.95 and 5.05 away from the middle of the stroke.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.5, 46.5, 0.01, 0.01))), ElementsAre("line"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.571, 46.429, 0.01, 0.01))), IsEmpty());
+  // The same, for the lower left corner of a larger rectangle.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(53.571, 45.439, 1, 1))), IsEmpty());
+}
+
+/// A tiny rectangle that crosses the edge of a stroke touches it, although all of its corners are
+/// very close to the stroke.
+TEST(SVGSVGElementTests, TinyRectangleQueryFindsTheEdgeOfAStroke) {
+  SVGDocument document = parseSvg(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <path id="line" d="M 0 50 H 100" stroke="black" stroke-width="10" />
+    </svg>)");
+  const SVGSVGElement svg = document.svgElement();
+
+  // The edge of the stroke is at y = 45.
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.98, 0.05, 0.05))), ElementsAre("line"));
+  EXPECT_THAT(Ids(svg.getIntersectionList(Rect(20, 44.92, 0.05, 0.05))), IsEmpty());
+}
+
 /// Content that a very large `viewBox` scales down is still found.
 TEST(SVGSVGElementTests, RectangleQueriesFindContentInLargeViewBox) {
   SVGDocument document = parseSvg(R"(

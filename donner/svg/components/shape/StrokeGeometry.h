@@ -73,6 +73,14 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
                                              const Transform2d& worldFromEntity);
 
 /**
+ * Returns the distance from the outline of a path that counts as on it, a tiny fraction of the size
+ * of the path.
+ *
+ * @param pathBounds Bounds of the path.
+ */
+double FillBoundaryTolerance(const Box2d& pathBounds);
+
+/**
  * Returns true if \p point is in or on the fill area of \p path under \p fillRule.
  *
  * Open subpaths are closed implicitly. A point counts as on the outline within a tolerance relative
@@ -83,6 +91,17 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
  * @param point Point to test, in the same space as \p path.
  */
 bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& point);
+
+/**
+ * Returns true if \p path fills some area at \p point. In contrast to \ref IsPointInFillArea, a
+ * point on a line without area is not hit. A point on the edge of an area is.
+ *
+ * @param path Geometry in the space where the distance to the edge matters. An uneven scale would
+ *   magnify the tolerance of a path before its transform.
+ * @param fillRule Computed `fill-rule`.
+ * @param point Point to test, in the same space as \p path.
+ */
+bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point);
 
 /**
  * Returns the stroke style of \p properties without its dash pattern.

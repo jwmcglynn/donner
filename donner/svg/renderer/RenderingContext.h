@@ -119,7 +119,8 @@ public:
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.
     /// @param strokeTolerance Document-space distance outside the stroke that still hits it. Must
-    /// be finite and non-negative; any other value counts as zero.
+    /// be finite and non-negative; any other value counts as zero. It also hits a fill that is at
+    /// most this far away, but no further than a tenth of a unit of the path.
     /// @param budget Outline work left for the hit test this call belongs to.
     bool contains(const Vector2d& point, const Path* path, double strokeTolerance,
                   StrokeHitBudget& budget) const;

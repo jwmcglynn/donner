@@ -1692,6 +1692,119 @@ TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
   }
 }
 
+/// The hit area of a fill ends at its edge, also when a transform scales it up.
+TEST_F(RenderingContextTest, FillHitAreaEndsAtItsEdgeAtAnyScale) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">
+      <path id="notch" d="M 1 1 H 3 V 2 H 2 V 3 H 1 Z" transform="scale(100)"/>
+      <path id="thin" d="M 4 1 L 6 3 L 6.02 3 L 4.02 1 Z" transform="scale(100)"/>
+      <path id="small" d="M 700 100 H 720 V 110 H 710 V 120 H 700 Z"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto entity = [&](std::string_view selector) {
+    return document.querySelector(selector)->unsafeEntityHandle().entity();
+  };
+  const Entity none = entt::null;
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 199.9)), Eq(entity("#notch")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 200)), Eq(entity("#notch"))) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(200, 200)), Eq(entity("#notch"))) << "on the corner";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 200.1)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(250, 205)), Eq(none));
+
+  // This fill is 2 wide along the x-axis.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(501, 200)), Eq(entity("#thin")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(500, 200)), Eq(entity("#thin"))) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(499, 200)), Eq(none));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(503, 200)), Eq(none));
+
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(715, 109.95)), Eq(entity("#small")));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(715, 110.05)), Eq(none));
+}
+
+/// The hit area also ends at the edge if a transform scales a long path up in one direction only.
+TEST_F(RenderingContextTest, FillHitAreaEndsAtItsEdgeUnderUnevenScale) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <path id="notch" d="M 0 0 H 10000 V 0.5 H 5000 V 1 H 0 Z" transform="scale(0.01 100)"/>
+      <path id="flat" d="M 0 0 H 10000 V 0.5 H 5000 V 1 H 0 Z" transform="translate(0 150) scale(0.01 0)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity notch = document.querySelector("#notch")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 49.9)), Eq(notch));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 50)), Eq(notch)) << "on the edge";
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 50.1)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(75, 55)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(50.1, 75)), Eq(Entity(entt::null)));
+
+  // A transform without an inverse leaves no area to hit.
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(25, 150)), Eq(Entity(entt::null)));
+}
+
+/// A line has no area to fill, so without a stroke not even its center is hit.
+TEST_F(RenderingContextTest, FillWithoutAreaIsNotHit) {
+  for (const std::string_view shape :
+       {R"(<line x1="1" y1="1" x2="3" y2="3"/>)", R"(<line x1="1" y1="2" x2="3" y2="2"/>)",
+        R"(<path d="M 1 1 L 3 3 L 1 1 Z"/>)", R"(<polyline points="1,1 2,2 3,3"/>)",
+        R"(<path d="M 1 1 Q 2 2 3 3"/>)", R"(<path d="M 2 2 Z"/>)"}) {
+    for (const std::string_view scale : {"1", "100"}) {
+      SCOPED_TRACE(std::string(shape) + " scale " + std::string(scale));
+      auto document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">)"
+                               R"(<g transform="scale()" +
+                               std::string(scale) + ")\">" + std::string(shape) + "</g></svg>");
+      RenderingContext ctx(document.registry());
+      const double factor = scale == "1" ? 1.0 : 100.0;
+      EXPECT_THAT(ctx.findIntersecting(Vector2d(2, 2) * factor), Eq(Entity(entt::null)));
+      EXPECT_THAT(ctx.findIntersecting(Vector2d(2, 2.05) * factor), Eq(Entity(entt::null)));
+    }
+  }
+}
+
+/// A line next to an area does not hide it, and where contours cancel each other there is none.
+TEST_F(RenderingContextTest, FillHitOnAnEdgeNeedsAreaBesideIt) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <path id="spike" d="M 10 10 H 30 V 30 H 60 H 30 V 50 H 10 Z"/>
+      <path id="canceled" fill-rule="evenodd" d="M 110 10 H 150 V 50 H 110 Z M 110 10 H 150 V 50 H 110 Z"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const Entity spike = document.querySelector("#spike")->unsafeEntityHandle().entity();
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 20)), Eq(spike));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(30, 30)), Eq(spike));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(45, 30)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(130, 30)), Eq(Entity(entt::null)));
+  EXPECT_THAT(ctx.findIntersecting(Vector2d(130, 10)), Eq(Entity(entt::null)));
+}
+
+/// With a tolerance, as in the editor, a very thin fill is hit from a little further away. This
+/// never exceeds the tolerance.
+TEST_F(RenderingContextTest, StrokeToleranceAlsoFindsThinFills) {
+  const Path line = PathBuilder().moveTo({1, 1}).lineTo({3, 3}).build();
+  for (const double scale : {1.0, 100.0}) {
+    SCOPED_TRACE(scale);
+    RenderingContext::HitGeometry geometry;
+    geometry.testFill = true;
+    geometry.documentBounds = Box2d({0, 0}, {400, 400});
+    geometry.entityFromDocumentTransform = Transform2d::Scale(1.0 / scale);
+    const auto hits = [&](double distance, double tolerance) {
+      const double offset = distance * std::sqrt(0.5);
+      StrokeHitBudget budget;
+      return geometry.contains(Vector2d(2 * scale + offset, 2 * scale - offset), &line, tolerance,
+                               budget);
+    };
+    const double reach = std::min(2.0, 0.1 * scale);
+    EXPECT_THAT(hits(0.0, 0.0), testing::IsFalse());
+    EXPECT_THAT(hits(0.0, 2.0), testing::IsTrue());
+    EXPECT_THAT(hits(0.9 * reach, 2.0), testing::IsTrue());
+    EXPECT_THAT(hits(1.1 * reach, 2.0), testing::IsFalse());
+  }
+}
+
 TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
   struct TestCase {
     std::string shape;

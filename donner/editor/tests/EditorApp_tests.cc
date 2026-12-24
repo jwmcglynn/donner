@@ -2395,6 +2395,20 @@ TEST(EditorAppTest, HitTestRectUsesFilledShapeIntersectionNotAabb) {
   EXPECT_THAT(ElementIds(hits), ::testing::ElementsAre("triangle"));
 }
 
+TEST(EditorAppTest, MarqueeEndsAtTheEdgeOfAScaledFill) {
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <path id="notch" d="M 1 1 H 3 V 2 H 2 V 3 H 1 Z" fill="red" transform="scale(100)"/>
+    </svg>)svg"),
+              testing::IsTrue());
+
+  // The marquees are in the notch, whose edge is at y = 200.
+  EXPECT_THAT(app.hitTestRect(Box2d::FromXYWH(250, 205, 20, 20)), testing::IsEmpty());
+  EXPECT_THAT(ElementIds(app.hitTestRect(Box2d::FromXYWH(250, 199, 20, 20))),
+              testing::ElementsAre("notch"));
+}
+
 TEST(EditorAppTest, HitTestRectDoesNotSelectShapeThatContainsMarquee) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(

@@ -2946,6 +2946,35 @@ bool StrokeIsWithinDocumentDistance(const StrokeHitPath& path, const StrokeStyle
       .isOnPath(documentPoint, distanceWithoutOutline);
 }
 
+/// Whether a fill covers \p documentPoint, or is so close to it that the user of a pointer cannot
+/// tell. The latter helps to hit a fill that is thinner than a pixel, also one without any area. It
+/// reaches at most \p tolerance in the document, and no further than a tenth of a unit of the path.
+bool FillContains(const Path& path, FillRule fillRule, const Vector2d& documentPoint,
+                  const Transform2d& entityFromDocument, double tolerance) {
+  constexpr double kMaximumEntityDistance = 0.1;
+  if (!std::isnormal(entityFromDocument.determinant())) {
+    return false;
+  }
+  const Transform2d documentFromEntity = entityFromDocument.inverse();
+  const double nearDistance =
+      std::isfinite(tolerance) && tolerance > 0.0
+          ? std::min(tolerance, kMaximumEntityDistance * LargestScale(documentFromEntity))
+          : 0.0;
+
+  // Most points are far from the fill. Rule them out before the path is copied, with a distance
+  // that is never too small for the tests below.
+  const double reach = std::max(
+      nearDistance, 2.0 * FillBoundaryTolerance(documentFromEntity.transformBox(path.bounds())));
+  if (!path.isInside(entityFromDocument.transformPosition(documentPoint), fillRule,
+                     reach * LargestScale(entityFromDocument))) {
+    return false;
+  }
+
+  const Path documentPath = path.transformed(documentFromEntity);
+  return HasFillAtPoint(documentPath, fillRule, documentPoint) ||
+         (nearDistance > 0.0 && documentPath.isInside(documentPoint, fillRule, nearDistance));
+}
+
 }  // namespace
 
 bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* path,
@@ -2961,7 +2990,8 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   if (path == nullptr) {
     return false;
   }
-  if (testFill && documentBounds.contains(point) && path->isInside(localPoint, fillRule)) {
+  if (testFill && documentBounds.contains(point) &&
+      FillContains(*path, fillRule, point, entityFromDocumentTransform, strokeTolerance)) {
     return true;
   }
   if (!testStroke) {
@@ -3327,12 +3357,11 @@ bool FilledPathMatchesRect(const Path& path, FillRule fillRule, const Transform2
   if (match == RectMatch::Marquee) {
     return FilledPathIntersectsRect(path, fillRule, rectFromPath, rect);
   }
-  // Inside tests have a fixed tolerance in path units, which a large scale would magnify, so test
-  // in the space of the rectangle. FilledPathIntersectsRect skips a rectangle that lies wholly
-  // inside the fill, where any one of its corners is inside too.
+  // FilledPathIntersectsRect skips a rectangle that lies wholly inside the fill, where any one of
+  // its corners is inside too.
   const Path pathInRectSpace = path.transformed(rectFromPath);
   return FilledPathIntersectsRect(pathInRectSpace, fillRule, Transform2d(), rect) ||
-         pathInRectSpace.isInside(rect.topLeft, fillRule);
+         IsPointInFillArea(pathInRectSpace, fillRule, rect.topLeft);
 }
 
 bool LocalBoundsMatchRect(const Box2d& localBounds, const Transform2d& rectFromLocal,

@@ -8,6 +8,7 @@
 #include <span>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/PathOps.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -305,12 +306,40 @@ ShapeStrokeLengths ResolveShapeStrokeLengths(EntityHandle dataHandle, EntityHand
   return lengths;
 }
 
+double FillBoundaryTolerance(const Box2d& pathBounds) {
+  return kRelativeBoundaryTolerance * Extent(pathBounds);
+}
+
 bool IsPointInFillArea(const Path& path, FillRule fillRule, const Vector2d& point) {
   if (!IsFinite(point) || path.empty()) {
     return false;
   }
-  const double tolerance = kRelativeBoundaryTolerance * Extent(path.bounds());
-  return path.isInside(point, fillRule, tolerance);
+  return path.isInside(point, fillRule, FillBoundaryTolerance(path.bounds()));
+}
+
+bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) {
+  if (!IsPointInFillArea(path, fillRule, point)) {
+    return false;
+  }
+  const double tolerance = FillBoundaryTolerance(path.bounds());
+  if (!path.isOnPath(point, tolerance)) {
+    return true;
+  }
+  if (!(tolerance > 0.0)) {
+    return false;  // All points of the path are the same.
+  }
+
+  // The point is on an edge, which can belong to a line without area. Look for area in a small
+  // square around the point, scaled up to a size for which the search is made.
+  const double searchDistance = 2.0 * tolerance;
+  const Transform2d squareFromPath =
+      Transform2d::Translate(-point) * Transform2d::Scale(1.0 / searchDistance);
+  const Box2d square({-1, -1}, {1, 1});
+  if (SampledEdgeHasFill(path, fillRule, squareFromPath, square, RectSide::Inside)) {
+    return true;
+  }
+  const FilledArea area = FindFilledArea(path, fillRule, squareFromPath, square);
+  return area.tooComplex || area.bounds.has_value();
 }
 
 Transform2d HostFromEntityTransform(EntityHandle entity) {
