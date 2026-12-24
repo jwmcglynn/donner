@@ -10467,9 +10467,96 @@ TEST_F(RendererRegressionTests, StyledUseInsideResourceContentKeepsItsPlaceAndSi
   }
 }
 
-// SVG 2 section 5.5: a zero `width` or `height` on a `<use>` disables rendering of the `<symbol>`
-// or
-// `<svg>` it references. A negative `calc()` is clamped to zero.
+// The filtered element is the host of the `<feImage>` content, not a `<use>` of it, so its size
+// does not apply to an `<svg>` that the `<feImage>` references.
+TEST_F(RendererRegressionTests, FeImageTargetIgnoresTheSizeOfTheFilteredElement) {
+  constexpr std::string_view kDefs =
+      R"svg(<defs><svg id="t" width="8" height="8"><rect width="100%" height="100%" fill="white"/></svg>
+        <symbol id="s"><rect width="4" height="4"/></symbol>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+          color-interpolation-filters="sRGB"><feImage href="#t"/></filter></defs>)svg";
+  struct Host {
+    std::string_view label;
+    std::string markup;
+  };
+  const Host hosts[] = {
+      {"rect", R"svg(<rect width="40" height="40" filter="url(#f)"/>)svg"},
+      {"image", R"svg(<image width="40" height="40" filter="url(#f)" href=")svg" +
+                    std::string(kRedImageDataUri) + R"svg("/>)svg"},
+      {"use", R"svg(<use href="#s" width="40" height="40" filter="url(#f)"/>)svg"},
+      {"svg", R"svg(<svg width="40" height="40" filter="url(#f)">
+                <rect width="4" height="4"/></svg>)svg"},
+  };
+  const RendererBitmap expected =
+      RenderReferenceContract(R"svg(<rect width="8" height="8" fill="white"/>)svg");
+  for (const Host& host : hosts) {
+    editor::tests::CompareBitmapToBitmap(RenderReferenceContract(std::string(kDefs) + host.markup),
+                                         expected, "fe_image_on_" + std::string(host.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// Percentages in `<feImage>` content refer to the viewport of the referenced element, in user
+// units.
+TEST_F(RendererRegressionTests, FeImageContentResolvesPercentagesLikeItsTarget) {
+  struct Case {
+    std::string_view label;
+    std::string relative;
+    std::string absolute;
+  };
+  const std::string image = std::string(R"svg( href=")svg") + std::string(kRedImageDataUri) +
+                            R"svg(" preserveAspectRatio="none"/>)svg";
+  const Case cases[] = {
+      {"image", R"svg(<image width="50%" height="50%")svg" + image,
+       R"svg(<image width="50" height="50")svg" + image},
+      {"use_position", R"svg(<use href="#r" x="10%" y="20%"/>)svg",
+       R"svg(<use href="#r" x="10" y="20"/>)svg"},
+      {"svg", R"svg(<svg x="10%" y="20%" width="50%" height="25%">
+         <rect width="100%" height="100%" fill="white"/></svg>)svg",
+       R"svg(<rect x="10" y="20" width="50" height="25" fill="white"/>)svg"},
+      {"use_size", R"svg(<use href="#s" width="50%" height="25%"/>)svg",
+       R"svg(<rect width="50" height="25" fill="white"/>)svg"},
+  };
+  struct Viewport {
+    std::string_view label;
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Viewport kViewports[] = {
+      {"root", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"
+                       viewBox="0 0 100 100">)svg",
+       "</svg>"},
+      {"nested", R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+                         <svg width="200" height="200" viewBox="0 0 100 100">)svg",
+       "</svg></svg>"},
+  };
+  for (const Viewport& viewport : kViewports) {
+    for (const Case& testCase : cases) {
+      const auto render = [&](const std::string& content) {
+        SVGDocument document =
+            ParseSvg(std::string(viewport.open) +
+                     R"svg(<defs><rect id="r" width="20" height="10" fill="white"/>
+              <symbol id="s" viewBox="0 0 2 1"><rect width="2" height="1" fill="white"/></symbol>
+              <g id="g">)svg" +
+                     content +
+                     R"svg(</g><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100"
+                height="100" color-interpolation-filters="sRGB"><feImage href="#g"/></filter></defs>
+              <rect width="100" height="100" filter="url(#f)"/>)svg" +
+                     std::string(viewport.close));
+        return RenderDocumentWithBackend(document, ActiveRendererBackend());
+      };
+      const std::string label =
+          "fe_image_percentage_" + std::string(viewport.label) + "_" + std::string(testCase.label);
+      const RendererBitmap expected = render(testCase.absolute);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.relative), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// SVG 2 section 5.5: a zero `width` or `height` on a `<use>` disables rendering of the referenced
+// `<symbol>` or `<svg>`. A negative `calc()` is clamped to zero.
 TEST_F(RendererRegressionTests, ZeroUseSizeDisablesRendering) {
   constexpr std::string_view kTargets[] = {
       R"svg(<symbol id="s" width="30" height="10" overflow="visible">
