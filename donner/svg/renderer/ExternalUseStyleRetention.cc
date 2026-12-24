@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -16,15 +17,21 @@
 #include "donner/svg/components/FontResourceGraph.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
+#include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/filter/FilterEffect.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
+#include "donner/svg/components/shape/CircleComponent.h"
+#include "donner/svg/components/shape/EllipseComponent.h"
+#include "donner/svg/components/shape/LineComponent.h"
+#include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/ExternalUseStyleContext.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -326,10 +333,129 @@ RetainedSubtree& RestyleForOccurrence(Registry& registry, ExternalUseRetainedSta
   return *entry;
 }
 
+/// Whether no property in \p properties, a copy, has a length that is relative to anything.
+template <typename Properties>
+bool HasAbsoluteLengths(Properties properties) {
+  return std::apply(
+      [](const auto&... property) {
+        return ((!property.get() || property.get()->isAbsoluteSize()) && ...);
+      },
+      properties.allProperties());
+}
+
+bool HasAbsoluteLengths(const LineComponent& line) {
+  return line.x1.isAbsoluteSize() && line.y1.isAbsoluteSize() && line.x2.isAbsoluteSize() &&
+         line.y2.isAbsoluteSize();
+}
+
+/// Whether \p entity is a `<g>` or a shape whose attributes hold absolute lengths only.
+bool HasAbsoluteGeometry(const Registry& registry, Entity entity, ElementType type) {
+  switch (type) {
+    case ElementType::G:
+    case ElementType::Path:
+    case ElementType::Polygon:
+    case ElementType::Polyline: return true;
+    case ElementType::Rect:
+      return HasAbsoluteLengths(registry.get<RectComponent>(entity).properties);
+    case ElementType::Circle:
+      return HasAbsoluteLengths(registry.get<CircleComponent>(entity).properties);
+    case ElementType::Ellipse:
+      return HasAbsoluteLengths(registry.get<EllipseComponent>(entity).properties);
+    case ElementType::Line: return HasAbsoluteLengths(registry.get<LineComponent>(entity));
+    default: return false;
+  }
+}
+
+bool IsColorOrNone(const std::optional<PaintServer>& paint) {
+  return !paint || paint->is<PaintServer::None>() || paint->is<PaintServer::Solid>();
+}
+
+bool HasAbsoluteStroke(const PropertyRegistry& style) {
+  const std::optional<StrokeDasharray> dashes = style.strokeDasharray.get();
+  return style.strokeWidth.get().value().isAbsoluteSize() &&
+         style.strokeDashoffset.get().value().isAbsoluteSize() &&
+         (!dashes || std::all_of(dashes->begin(), dashes->end(),
+                                 [](const Lengthd& dash) { return dash.isAbsoluteSize(); }));
+}
+
+bool HasReferenceOrEffect(const PropertyRegistry& style) {
+  const auto filter = style.filter.get();
+  return !IsColorOrNone(style.fill.get()) || !IsColorOrNone(style.stroke.get()) ||
+         style.clipPath.get() || style.mask.get() || style.markerStart.get() ||
+         style.markerMid.get() || style.markerEnd.get() || (filter && !filter->empty());
+}
+
+/// Whether the transform of \p entity, if any, is the same in every viewport.
+bool HasAbsoluteTransform(const Registry& registry, Entity entity, const PropertyRegistry& style) {
+  const auto* component = registry.try_get<TransformComponent>(entity);
+  const auto transform = component ? component->transform.get() : std::nullopt;
+  if (!transform) {
+    return true;
+  }
+  const TransformOrigin origin = style.transformOrigin.get().value();
+  return transform->isConstant() && origin.x.isAbsoluteSize() && origin.y.isAbsoluteSize();
+}
+
+/**
+ * Whether the style and geometry of \p entity are known not to depend on the viewport. Properties
+ * that are parsed for their element only, such as `width` or `transform` in a stylesheet, are not
+ * looked into: any of them counts as dependent.
+ */
+bool IsSizeIndependent(const Registry& registry, Entity entity, bool isRoot) {
+  const auto* type = registry.try_get<ElementTypeComponent>(entity);
+  const auto* style = registry.try_get<ComputedStyleComponent>(entity);
+  if (!type || !style || !style->properties()) {
+    return false;
+  }
+  const PropertyRegistry& properties = *style->properties();
+  return (isRoot ? type->type() == ElementType::Symbol
+                 : HasAbsoluteGeometry(registry, entity, type->type())) &&
+         properties.unparsedProperties.empty() && HasAbsoluteStroke(properties) &&
+         !HasReferenceOrEffect(properties) && HasAbsoluteTransform(registry, entity, properties);
+}
+
+/**
+ * Whether \p root's subtree holds only elements whose layout is known to be the same in every
+ * viewport: a `<symbol>` with groups and shapes in absolute lengths. Everything else counts as
+ * dependent. The clip and the position of the symbol are read from the viewport for every draw.
+ */
+bool IsSubtreeSizeIndependent(const Registry& registry, Entity root) {
+  std::vector<Entity> pending{root};
+  while (!pending.empty()) {
+    const Entity entity = pending.back();
+    pending.pop_back();
+    if (!IsSizeIndependent(registry, entity, entity == root)) {
+      return false;
+    }
+    for (Entity child = registry.get<donner::components::TreeComponent>(entity).firstChild();
+         child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+      pending.push_back(child);
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether the layout of \p subtree also holds in \p viewport. Decided from the current content for
+ * every draw in another size, so there is nothing to forget when the content changes; a document
+ * with pending changes or animations is laid out again.
+ */
+bool KeepsLayoutInViewport(const Registry& registry, const RenderTreeState& renderState,
+                           const RetainedSubtree& subtree, const std::optional<Box2d>& viewport) {
+  return subtree.layout && subtree.layout->viewport && viewport &&
+         subtree.layout->viewport->topLeft == viewport->topLeft &&
+         !renderState.needsFullRebuild && !renderState.needsFullStyleRecompute &&
+         registry.view<const DirtyFlagsComponent>().empty() &&
+         registry.view<const AnimationTimingComponent>().empty() &&
+         registry.view<const AnimatedValuesComponent>().empty() &&
+         IsSubtreeSizeIndependent(registry, subtree.root);
+}
+
 /**
  * Lay out \p occurrence's subtree again if its retained layout is not for \p viewport, which
  * percentages in it refer to. A target with a `viewBox` has its own coordinate system, so its
- * content depends on that instead of the viewport.
+ * content depends on that instead of the viewport. Content in absolute lengths depends on neither.
  */
 void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedState& state,
                                       const RenderTreeState& renderState,
@@ -343,6 +469,11 @@ void InvalidateLayoutForOtherViewport(Registry& registry, ExternalUseRetainedSta
   }
   const LayoutInputs inputs{.viewport = viewport,
                             .viewBox = PresentedViewBox(registry, occurrence.root)};
+  if (entry->layout && !entry->layout->holdsFor(inputs) &&
+      KeepsLayoutInViewport(registry, renderState, *entry, viewport)) {
+    // Keep the record: it names what the subtree is laid out for.
+    return;
+  }
   const std::optional<LayoutInputs> previous = std::exchange(entry->layout, inputs);
   if (!previous || previous->holdsFor(inputs)) {
     return;

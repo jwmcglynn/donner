@@ -250,6 +250,16 @@ public:
    */
   bool isFinite() const { return isFinite_; }
 
+  /**
+   * Returns true if the transform holds no deferred lengths or math, so that \ref compute gives the
+   * same result for every view box and font.
+   */
+  bool isConstant() const {
+    return std::all_of(elements_.begin(), elements_.end(), [](const Element& element) {
+      return std::holds_alternative<Simple>(element);
+    });
+  }
+
 private:
   /// Clamps infinities to the finite `double` range and censors NaN to 0 per CSS Values 4.
   static double ClampToFinite(double value) {
