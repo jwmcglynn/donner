@@ -8,6 +8,8 @@
 #include <ostream>
 #include <utility>
 
+#include "donner/base/Utils.h"
+
 namespace donner {
 
 /**
@@ -272,12 +274,14 @@ public:
   /**
    * Gets the data stored in the vector.
    */
-  T* data() noexcept { return isLong_ ? data_.longData : shortDataPtr(0); }
+  T* data() noexcept UTILS_LIFETIME_BOUND { return isLong_ ? data_.longData : shortDataPtr(0); }
 
   /**
    * Gets the data stored in the vector (const version).
    */
-  const T* data() const noexcept { return isLong_ ? data_.longData : shortDataPtr(0); }
+  const T* data() const noexcept UTILS_LIFETIME_BOUND {
+    return isLong_ ? data_.longData : shortDataPtr(0);
+  }
 
   /**
    * Returns the number of elements in the vector.
@@ -302,7 +306,7 @@ public:
    * @param index Index of the element to access.
    * @return Reference to the element at the specified index.
    */
-  T& operator[](std::size_t index) noexcept(false) {
+  T& operator[](std::size_t index) noexcept(false) UTILS_LIFETIME_BOUND {
     assert(index < size_ && "Index out of bounds");
     return data()[index];
   }
@@ -313,7 +317,7 @@ public:
    * @param index Index of the element to access.
    * @return Const reference to the element at the specified index.
    */
-  const T& operator[](std::size_t index) const noexcept(false) {
+  const T& operator[](std::size_t index) const noexcept(false) UTILS_LIFETIME_BOUND {
     assert(index < size_ && "Index out of bounds");
     return data()[index];
   }
@@ -323,7 +327,7 @@ public:
    *
    * @return Reference to the first element.
    */
-  T& front() noexcept(false) {
+  T& front() noexcept(false) UTILS_LIFETIME_BOUND {
     assert(size_ > 0 && "Cannot call front() on an empty vector");
     return data()[0];
   }
@@ -333,7 +337,7 @@ public:
    *
    * @return Const reference to the first element.
    */
-  const T& front() const noexcept(false) {
+  const T& front() const noexcept(false) UTILS_LIFETIME_BOUND {
     assert(size_ > 0 && "Cannot call front() on an empty vector");
     return data()[0];
   }
@@ -343,7 +347,7 @@ public:
    *
    * @return Reference to the last element.
    */
-  T& back() noexcept(false) {
+  T& back() noexcept(false) UTILS_LIFETIME_BOUND {
     assert(size_ > 0 && "Cannot call back() on an empty vector");
     return data()[size_ - 1];
   }
@@ -353,7 +357,7 @@ public:
    *
    * @return Const reference to the last element.
    */
-  const T& back() const noexcept(false) {
+  const T& back() const noexcept(false) UTILS_LIFETIME_BOUND {
     assert(size_ > 0 && "Cannot call back() on an empty vector");
     return data()[size_ - 1];
   }
@@ -361,22 +365,22 @@ public:
   /**
    * Returns an iterator to the beginning of the vector.
    */
-  iterator begin() noexcept { return data(); }
+  iterator begin() noexcept UTILS_LIFETIME_BOUND { return data(); }
 
   /**
    * Returns an iterator to the end of the vector.
    */
-  iterator end() noexcept { return data() + size_; }
+  iterator end() noexcept UTILS_LIFETIME_BOUND { return data() + size_; }
 
   /**
    * Returns a const iterator to the beginning of the vector.
    */
-  const_iterator begin() const noexcept { return data(); }
+  const_iterator begin() const noexcept UTILS_LIFETIME_BOUND { return data(); }
 
   /**
    * Returns a const iterator to the end of the vector.
    */
-  const_iterator end() const noexcept { return begin() + size_; }
+  const_iterator end() const noexcept UTILS_LIFETIME_BOUND { return begin() + size_; }
 
   /// Ostream output operator for SmallVector.
   friend std::ostream& operator<<(std::ostream& os, const SmallVector<T, DefaultSize>& vec) {
