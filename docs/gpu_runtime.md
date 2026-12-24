@@ -21,9 +21,11 @@ shared-context constructor `RendererGeode(std::shared_ptr<geode::GeodeDevice>)` 
 visible only inside the repository: `//donner/svg/renderer/geode:geode_device_api`, which owns
 `GeodeDevice.h`, `//donner/svg/renderer/geode:geode_device`, and the `//donner/gpu` package's
 libraries. That visibility keeps a target outside Donner from depending on them. Donner's
-`.bazelrc` disables `layering_check`, so visibility does not stop a dependent of `renderer_geode`
-from reaching their headers; the seam is internal because of the v0.8 decision together with that
-visibility rule.
+`.bazelrc` disables `layering_check`, so visibility does not stop a dependent of a public library
+from including the headers that the library passes on. `renderer_geode` passes on the `donner/gpu`
+headers but not `GeodeDevice.h`, which only its sources use;
+`//donner/svg/renderer:geode_surface_renderer` still passes on both. The seam is internal because
+of the v0.8 decision together with the visibility rule.
 
 ## Layers {#GpuRuntimeLayers}
 
