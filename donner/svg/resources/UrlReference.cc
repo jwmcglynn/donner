@@ -194,11 +194,12 @@ bool IsOpaque(const UrlComponents& url) {
 }  // namespace
 
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference) {
-  const RcString url = StripUrlWhitespace(RcString(reference));
+  std::string storage;
+  const std::string_view url = StripUrlWhitespace(reference, storage);
   const UrlComponents ref = SplitUrl(url);
   if (IsOpaque(ref)) {
     // Opaque URLs such as `data:` have no path hierarchy; their contents are kept verbatim.
-    return url.str();
+    return storage.empty() ? std::string(url) : std::move(storage);
   }
   if (ref.scheme.has_value()) {
     return Recompose(ref.scheme, ref.authority, RemoveDotSegments(ref.path), ref.query,
