@@ -2146,18 +2146,24 @@ Path Path::flatten(double tolerance) const {
 
 namespace {
 
-/// Flattening tolerance for the centerline curve with the control polygon \p polygon in a stroke of
-/// \p halfWidth. The stroke edge turns with the curve at a distance of the half width, so the error
-/// of a curve smaller than that grows by the ratio of the two sizes at the edge. Without this, a
-/// tiny circle flattens to a few segments and its wide stroke becomes a polygon.
-double strokeCurveTolerance(std::initializer_list<Vector2d> polygon, double tolerance,
-                            double halfWidth) {
+/// Length of the control polygon through \p polygon.
+double controlPolygonLength(std::initializer_list<Vector2d> polygon) {
   double length = 0.0;
   const Vector2d* previous = polygon.begin();
   for (const Vector2d& point : polygon) {
     length += point.distance(*previous);
     previous = &point;
   }
+  return length;
+}
+
+/// Flattening tolerance for the centerline curve with the control polygon \p polygon in a stroke of
+/// \p halfWidth. The stroke edge turns with the curve at a distance of the half width, so the error
+/// of a curve smaller than that grows by the ratio of the two sizes at the edge. Without this, a
+/// tiny circle flattens to a few segments and its wide stroke becomes a polygon.
+double strokeCurveTolerance(std::initializer_list<Vector2d> polygon, double tolerance,
+                            double halfWidth) {
+  const double length = controlPolygonLength(polygon);
   return length > 0.0 && length < halfWidth ? tolerance * (length / halfWidth) : tolerance;
 }
 
@@ -2640,7 +2646,7 @@ public:
   void visit(const Path::Command& command) {
     switch (command.verb) {
       case Path::Verb::MoveTo:
-        if (previous_.has_value()) {
+        if (hasCommands_) {
           finishSubpath();
         }
         moveToIndex_ = command.pointIndex;
@@ -2675,6 +2681,12 @@ private:
     }
   }
 
+  /// Whether \p command leaves its start point.
+  bool hasLength(const DrawnCommand& command) const {
+    return commandEntryTangent(command.verb, command.start, points_, command.pointIndex)
+               .lengthSquared() > 1e-20;
+  }
+
   /// Returns the exact normals where \p from meets \p to, or nullopt between two lines and for
   /// commands without a direction.
   std::optional<JunctionNormals> junctionNormals(const DrawnCommand& from,
@@ -2694,13 +2706,18 @@ private:
   }
 
   void addCommand(const DrawnCommand& command) {
+    hasCommands_ = true;
+    currentPoint_ = endPoint(command);
+    // A command without a length has no direction, so the commands around it meet each other.
+    if (!hasLength(command)) {
+      return;
+    }
     if (!previous_.has_value()) {
       first_ = command;
     } else if (const auto normals = junctionNormals(*previous_, command)) {
       attachInterior(command.start, *normals);
     }
     previous_ = command;
-    currentPoint_ = endPoint(command);
   }
 
   /// Attach normals to the next vertex of the current subpath at \p vertex. The search only moves
@@ -2747,6 +2764,7 @@ private:
   void finishSubpath() {
     ++subpathIndex_;
     cursorVertex_ = 1;
+    hasCommands_ = false;
     first_.reset();
     previous_.reset();
   }
@@ -2757,8 +2775,9 @@ private:
   size_t cursorVertex_ = 1;
   size_t moveToIndex_ = 0;
   Vector2d currentPoint_;
-  std::optional<DrawnCommand> first_;     ///< First drawing command of the current subpath.
-  std::optional<DrawnCommand> previous_;  ///< Last drawing command of the current subpath.
+  bool hasCommands_ = false;              ///< Whether the current subpath has a drawing command.
+  std::optional<DrawnCommand> first_;     ///< First command with a length in the current subpath.
+  std::optional<DrawnCommand> previous_;  ///< Last command with a length in the current subpath.
 };
 
 /// Populate the tangent overrides of \p subpaths, which were extracted from the flattened
@@ -2816,16 +2835,25 @@ void EmitZeroLengthStroke(const FlatSubpath& subpath, double halfWidth, const St
   EmitPositiveStrokePiece(std::move(points), builder);
 }
 
-/// Apply command-boundary normals after computing all segment chords and lengths.
+/// Apply command-boundary normals after computing all segment chords and lengths. Each normal
+/// reaches the closest segment that has a length, and covers the segments without one before it.
 void ApplyStrokeTangentOverrides(const FlatSubpath& subpath, std::span<Vector2d> normals) {
   const size_t numSegments = normals.size();
+  const auto hasLength = [&subpath](size_t segment) {
+    return subpath.points[segment].distanceSquared(subpath.points[segment + 1]) > 1e-20;
+  };
   for (const auto& override : subpath.tangentOverrides) {
-    const size_t k = override.vertexIndex;
-    if (k > 0 && k - 1 < numSegments) {
-      normals[k - 1] = override.incomingNormal;
+    for (size_t i = std::min(override.vertexIndex, numSegments); i > 0; --i) {
+      normals[i - 1] = override.incomingNormal;
+      if (hasLength(i - 1)) {
+        break;
+      }
     }
-    if (k < numSegments) {
-      normals[k] = override.outgoingNormal;
+    for (size_t i = override.vertexIndex; i < numSegments; ++i) {
+      normals[i] = override.outgoingNormal;
+      if (hasLength(i)) {
+        break;
+      }
     }
   }
 }
@@ -3608,17 +3636,48 @@ std::optional<ArcCubicSegment> ComputeArcCubicSegment(const ArcParameters& arc, 
 
 }  // namespace
 
+bool Path::hasCurveShorterThan(double length) const {
+  for (size_t i = 0; i < commands_.size(); ++i) {
+    const Command& command = commands_[i];
+    const Vector2d* const point = points_.data() + command.pointIndex;
+    if (command.verb == Verb::QuadTo) {
+      if (controlPolygonLength({startPointOfCommand(commands_, points_, i), point[0], point[1]}) <
+          length) {
+        return true;
+      }
+    } else if (command.verb == Verb::CurveTo) {
+      if (controlPolygonLength({startPointOfCommand(commands_, points_, i), point[0], point[1],
+                                point[2]}) < length) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance) const {
   if (commands_.empty() || style.width <= 0.0 || !std::isfinite(style.width) ||
       flattenTolerance <= 0.0 || !std::isfinite(flattenTolerance)) {
     return Path();
   }
 
+  const double halfWidth = style.width * 0.5;
+  Path outline = strokeFlattened(style, flattenTolerance, halfWidth);
+  if (outline.empty() && hasCurveShorterThan(halfWidth)) {
+    // A path with very many small curves can exceed the point budget with the finer tolerance that
+    // they get. A coarser outline is better than none.
+    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0);
+  }
+  return outline;
+}
+
+Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance,
+                           double curveHalfWidth) const {
   // Step 1: Flatten curves to line segments under the same aggregate geometry budget used by
   // extraction and outline generation. Without this cap, each cubic can expand to 1024 points
   // before the output builder has a chance to reject the stroke.
   PathBuilder flattenBuilder(kMaximumStrokeOutputPoints);
-  if (!flattenInto(flattenBuilder, flattenTolerance, style.width * 0.5)) {
+  if (!flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth)) {
     return Path();
   }
   const Path flattened = flattenBuilder.build();

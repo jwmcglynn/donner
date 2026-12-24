@@ -661,6 +661,14 @@ private:
   [[nodiscard]] bool flattenInto(PathBuilder& builder, double tolerance,
                                  double strokeHalfWidth) const;
 
+  /// Whether the path has a curve whose control polygon is shorter than \p length.
+  bool hasCurveShorterThan(double length) const;
+
+  /// Outline the stroke of the path flattened with \ref flattenInto, which gets \p curveHalfWidth
+  /// as its half width. Returns an empty path when a point budget is exhausted.
+  Path strokeFlattened(const StrokeStyle& style, double flattenTolerance,
+                       double curveHalfWidth) const;
+
   std::vector<Vector2d> points_;
   std::vector<Command> commands_;
 };

@@ -3648,8 +3648,8 @@ TEST(Path, StrokeToFillCurveBoundaryOverridesSkipSubpathsWithoutCurves) {
 
 TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidth) {
   // An ellipse is smooth at its start point, so no join may stick out there.
-  const std::array<Vector2d, 6> radii = {
-      {{0.1, 0.1}, {1, 1}, {1, 0.5}, {10, 10}, {10, 5}, {100, 50}}};
+  const std::array<Vector2d, 7> radii = {
+      {{0.1, 0.1}, {1, 1}, {1, 0.5}, {10, 10}, {10, 5}, {100, 50}, {100, 2}}};
   for (const Vector2d& radius : radii) {
     for (const double width : {6.0, 40.0}) {
       SCOPED_TRACE(testing::Message() << "radius " << radius << " width " << width);
@@ -3664,6 +3664,55 @@ TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidth) {
       EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
     }
   }
+}
+
+TEST(Path, StrokeToFillClosedCurveEndsAtHalfTheWidthNextToEmptyLines) {
+  // A line without a length has no direction, so the curves on both sides of it still meet
+  // smoothly: at the closing point, right after the start, and at an inner junction.
+  constexpr double kArc = 0.5522847498307936;
+  const Vector2d kRadius(100, 2);
+  StrokeStyle style;
+  style.width = 40.0;
+  for (const int emptyLineAt : {0, 1, 2, 3, 4}) {
+    for (const int emptyLines : {1, 3}) {
+      SCOPED_TRACE(testing::Message() << emptyLines << " empty lines at " << emptyLineAt);
+      PathBuilder builder;
+      Vector2d from(kRadius.x, 0);
+      builder.moveTo(from);
+      for (int quarter = 0;; ++quarter) {
+        for (int i = 0; quarter == emptyLineAt && i < emptyLines; ++i) {
+          builder.lineTo(from);
+        }
+        if (quarter == 4) {
+          break;
+        }
+        // The next axis point of the ellipse, a quarter turn further.
+        const Vector2d to(-from.y * kRadius.x / kRadius.y, from.x * kRadius.y / kRadius.x);
+        builder.curveTo(from + to * kArc, to + from * kArc, to);
+        from = to;
+      }
+      const Path filled = builder.closePath().build().strokeToFill(style, 0.25);
+
+      const Vector2d edge = kRadius + Vector2d(20, 20);
+      EXPECT_THAT(filled.bounds(), BoxEq(Vector2dNear(-edge, 1e-9), Vector2dNear(edge, 1e-9)));
+    }
+  }
+}
+
+TEST(Path, StrokeToFillOfManySmallCirclesIsNotRefused) {
+  // The finer flattening of small curves must not make a path exceed the point budget that it meets
+  // without it.
+  PathBuilder builder;
+  for (int i = 0; i < 4000; ++i) {
+    builder.addCircle({i * 0.5, 0}, 0.1);
+  }
+  StrokeStyle style;
+  style.width = 40.0;
+  const Path filled = builder.build().strokeToFill(style, 0.25);
+
+  ASSERT_FALSE(filled.empty());
+  EXPECT_TRUE(filled.isInside({1000, 15}));
+  EXPECT_FALSE(filled.isInside({1000, 25}));
 }
 
 TEST(Path, StrokeToFillOfSmallCircleIsADisc) {
