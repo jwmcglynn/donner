@@ -9,7 +9,9 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -178,6 +180,65 @@ TEST(SVGTextElementTests, MathFunctionsInPositioningLists) {
     }
   }
 }
+
+/// The entries that a text positioning attribute gives, in parsed markup and after an edit.
+struct PositioningListCase {
+  std::string_view value;       //!< Attribute text.
+  std::vector<double> entries;  //!< Expected values, empty when the attribute is invalid.
+};
+
+void PrintTo(const PositioningListCase& item, std::ostream* os) {
+  *os << '"' << item.value << '"';
+}
+
+class PositioningListTokensTest : public testing::TestWithParam<PositioningListCase> {};
+
+/// @test The lists are CSS component values, so two numbers need no separator when they cannot be
+/// one token, and a comment can stand anywhere between tokens.
+TEST_P(PositioningListTokensTest, SplitsLikeCss) {
+  const auto& [value, entries] = GetParam();
+  for (const std::string_view name : {"x", "y", "dx", "dy", "rotate"}) {
+    SCOPED_TRACE(name);
+    const std::string attribute = std::string(name) + "=\"";
+    SVGDocument parsed = instantiateSubtree(
+        "<text id=\"target\" " + attribute + std::string(value) + "\">ABC</text>",
+        kExperimentalOptions);
+    SVGDocument edited = instantiateSubtree("<text id=\"target\" " + attribute + "7 8\">ABC</text>",
+                                            kExperimentalOptions);
+    edited.querySelector("#target")->setAttribute(name, value);
+
+    for (SVGDocument* document : {&parsed, &edited}) {
+      const auto& positioning = document->querySelector("#target")
+                                    ->entityHandle()
+                                    .get<components::TextPositioningComponent>();
+      if (name == "rotate") {
+        EXPECT_THAT(positioning.rotateDegrees, testing::ElementsAreArray(entries));
+      } else {
+        const auto& list = name == "x"    ? positioning.x
+                           : name == "y"  ? positioning.y
+                           : name == "dx" ? positioning.dx
+                                          : positioning.dy;
+        std::vector<testing::Matcher<Lengthd>> lengths;
+        for (const double entry : entries) {
+          lengths.push_back(LengthIs(entry, Lengthd::Unit::None));
+        }
+        EXPECT_THAT(list, testing::ElementsAreArray(lengths));
+      }
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, PositioningListTokensTest,
+    testing::Values(PositioningListCase{"10-5", {10, -5}},
+                    PositioningListCase{"30 10-5", {30, 10, -5}},
+                    PositioningListCase{"10+5", {10, 5}}, PositioningListCase{"1.5.5", {1.5, 0.5}},
+                    PositioningListCase{"1e1-5", {10, -5}},
+                    PositioningListCase{"calc(1)-5", {1, -5}},
+                    PositioningListCase{"1/**/2 /* ) , */ 3", {1, 2, 3}},
+                    PositioningListCase{"calc(1 /* ) */ + 2) 4", {3, 4}},
+                    PositioningListCase{"10--5", {}}, PositioningListCase{"10-5x", {}},
+                    PositioningListCase{"10-", {}}, PositioningListCase{"1) 2", {}}));
 
 /// @test One invalid entry makes the whole attribute invalid, in parsed markup and after an edit.
 TEST(SVGTextElementTests, InvalidEntryInvalidatesPositioningList) {
