@@ -51,6 +51,7 @@
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/gui/ImGuiRuntimeRenderer.h"
 #include "donner/editor/gui/UiTextureRegistry.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/CompositorDebugPanelTestAccess.h"
 #include "donner/editor/tests/FramePresentationTestAccess.h"
 #include "donner/gpu/Device.h"
@@ -2266,27 +2267,35 @@ TEST(EditorWindowTest, WgpuCheckerboardRejectsAStaleFramebufferExtent) {
 /// Side of the square window and document of the document presentation tests, in pixels.
 constexpr int kPresentationSize = 96;
 
+/// A bitmap of the size of the window with all pixels in one color.
+/// @param color Red, green, blue and alpha.
+svg::RendererBitmap OneColorBitmap(const std::array<std::uint8_t, 4>& color) {
+  svg::RendererBitmap bitmap;
+  bitmap.dimensions = Vector2i(kPresentationSize, kPresentationSize);
+  bitmap.rowBytes = static_cast<std::size_t>(kPresentationSize) * 4u;
+  bitmap.alphaType = svg::AlphaType::Unpremultiplied;
+  for (int i = 0; i < kPresentationSize * kPresentationSize; ++i) {
+    bitmap.pixels.insert(bitmap.pixels.end(), color.begin(), color.end());
+  }
+  return bitmap;
+}
+
 /// An opaque tile of one color that covers the document.
 RenderResult::CompositedTile OpaqueDocumentTile() {
   RenderResult::CompositedTile tile;
   tile.kind = RenderResult::CompositedTile::Kind::Segment;
   tile.id = "seg:0";
   tile.generation = 1;
-  tile.bitmap.dimensions = Vector2i(kPresentationSize, kPresentationSize);
-  tile.bitmap.rowBytes = static_cast<std::size_t>(kPresentationSize) * 4u;
-  tile.bitmap.alphaType = svg::AlphaType::Unpremultiplied;
-  for (int i = 0; i < kPresentationSize * kPresentationSize; ++i) {
-    tile.bitmap.pixels.insert(tile.bitmap.pixels.end(), {33, 150, 243, 255});
-  }
+  tile.bitmap = OneColorBitmap({33, 150, 243, 255});
   tile.bitmapDimsPx = tile.bitmap.dimensions;
   tile.rasterCanvasSize = tile.bitmap.dimensions;
   tile.bitmapDimsDoc = Vector2d(kPresentationSize, kPresentationSize);
   return tile;
 }
 
-/// The presented pixels that differ from the one in the middle, for a document of one color.
+/// The window's pixels after it presents a document of one color. Empty if that failed.
 /// @param pan Offset of the document from the window's corner, in pixels.
-std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
+svg::RendererBitmap PresentOneColorDocument(const Vector2d& pan) {
   EditorWindow window(EditorWindowOptions{
       .title = "Document Presentation Between Pixels Test",
       .initialWidth = kPresentationSize,
@@ -2343,33 +2352,26 @@ std::vector<Vector2i> PixelsUnlikeTheMiddle(const Vector2d& pan) {
     cost = DrawDocumentPresentationToFramebuffer(checkerboard, renderer, target, *frame);
   });
   window.beginFrame();
-  const svg::RendererBitmap actual = window.endFrameAndReadPixels();
+  svg::RendererBitmap presented = window.endFrameAndReadPixels();
   window.setWgpuUnderlayRenderCallback({});
   EXPECT_EQ(cost.checkerboardDrawCount, 1);
   EXPECT_EQ(cost.activeTileDrawCount, 1);
-  if (actual.dimensions != raster.outputSizePx) {
-    ADD_FAILURE() << "Unexpected readback size " << actual.dimensions;
-    return {};
-  }
-
-  const std::array<std::uint8_t, 4> middle =
-      PixelAt(actual, kPresentationSize / 2, kPresentationSize / 2);
-  EXPECT_THAT(middle, Rgba(Near(33, 3), Near(150, 3), Near(243, 3), testing::Eq(255)));
-  std::vector<Vector2i> others;
-  for (int y = 0; y < kPresentationSize; ++y) {
-    for (int x = 0; x < kPresentationSize; ++x) {
-      if (PixelAt(actual, x, y) != middle) {
-        others.push_back(Vector2i(x, y));
-      }
-    }
-  }
-  return others;
+  return presented;
 }
 
 TEST(EditorWindowTest, WgpuDocumentPannedBetweenPixelsHidesTheCheckerboardAtItsEdges) {
   // The left and top edges lie between pixels, then the right and bottom edges.
-  EXPECT_THAT(PixelsUnlikeTheMiddle(/*pan=*/Vector2d(0.25, 0.25)), testing::IsEmpty());
-  EXPECT_THAT(PixelsUnlikeTheMiddle(/*pan=*/Vector2d(-0.25, -0.25)), testing::IsEmpty());
+  for (const double pan : {0.25, -0.25}) {
+    SCOPED_TRACE(testing::Message() << "pan " << pan);
+    const svg::RendererBitmap presented = PresentOneColorDocument(Vector2d(pan, pan));
+    ASSERT_EQ(presented.dimensions, Vector2i(kPresentationSize, kPresentationSize));
+    const std::array<std::uint8_t, 4> middle =
+        PixelAt(presented, kPresentationSize / 2, kPresentationSize / 2);
+    EXPECT_THAT(middle, Rgba(Near(33, 3), Near(150, 3), Near(243, 3), testing::Eq(255)));
+    tests::CompareBitmapToBitmap(presented, OneColorBitmap(middle),
+                                 pan > 0.0 ? "document_pan_lower_right" : "document_pan_upper_left",
+                                 tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST(EditorWindowTest, WgpuDirectRenderCallbackDrawsBelowImGuiChrome) {
