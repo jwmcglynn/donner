@@ -45,7 +45,7 @@ struct PresentedRootSizeResult {
 /**
  * Return the size that `width` and `height` give the document root, including stylesheet rules and
  * SMIL animations. `SVGSVGElement::width()` and `height()` return the attribute values instead.
- * The size does not depend on the canvas size.
+ * The size depends on the canvas size only through media queries.
  *
  * @param document Document to read.
  */

@@ -23,6 +23,7 @@
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -3554,6 +3555,18 @@ void RenderingContext::invalidateRenderTree() {
   auto& renderState = getRenderTreeState(registry_);
   renderState.needsFullRebuild = true;
   renderState.requestFullStyleRecompute();
+}
+
+bool RenderingContext::setMedia(const css::MediaSettings& settings,
+                                std::optional<Vector2d> viewport) {
+  auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+  documentContext.mediaSettings = settings;
+  documentContext.mediaViewport = viewport;
+  if (!UpdateStylesheetMedia(registry_)) {
+    return false;
+  }
+  invalidateRenderTree();
+  return true;
 }
 
 // 1. Setup shadow trees

@@ -1,0 +1,5 @@
+@supports (fill: red) and (not (x: y)) { @layer a { a { fill: red } } }
+@supports not (unknown syntax) { @media print { @layer b, a; } }
+@supports selector(:is(a, !)) or selector(a > b) { a { fill: red } }
+@supports fill: red { a { fill: red } }
+@supports () { }

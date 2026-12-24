@@ -75,7 +75,7 @@ namespace donner::svg {
  * | Attribute | Default    | Description  |
  * | --------: | :--------: | :----------- |
  * | `type`    | `text/css` | Type of the stylesheets contents, currently only `text/css` is supported. |
- * | `media`   | (empty)    | [unsupported] Specifies a media query that must be matched for the style sheet to apply. |
+ * | `media`   | (empty)    | Media query list that must match for the style sheet to apply, evaluated against \ref SVGDocument::setMediaSettings and the canvas size. |
  * | `title`   | (empty)    | [unsupported] Specifies a title for the style sheet, which is used when selecting between alternate style sheets. |
  *
  * Note that `type` is defined to be a media type [[rfc2046](https://www.ietf.org/rfc/rfc2046.txt)].
@@ -127,7 +127,7 @@ namespace donner::svg {
  * | Attribute | Default    | Description  |
  * | --------: | :--------: | :----------- |
  * | `type`    | `text/css` | Type of the stylesheets contents, currently only `text/css` is supported. Use \ref SVGStyleElement::isCssType() to check. |
- * | `media`   | (empty)    | [unsupported] Specifies a media query that must be matched for the style sheet to apply. |
+ * | `media`   | (empty)    | Media query list that must match for the style sheet to apply, evaluated against \ref SVGDocument::setMediaSettings and the canvas size. |
  * | `title`   | (empty)    | [unsupported] Specifies a title for the style sheet, which is used when selecting between alternate style sheets. |
  *
  * Note that `type` is defined to be a media type [[rfc2046](https://www.ietf.org/rfc/rfc2046.txt)].

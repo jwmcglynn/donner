@@ -27,6 +27,7 @@
 #include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGUnknownElement.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::editor {
 
@@ -1152,9 +1153,10 @@ void RewriteRecordingSelectors(xml::XMLNode node, auto appendReplacements) {
     }
     if (!contentNodes.empty()) {
       ParseWarningSink warnings = ParseWarningSink::Disabled();
-      const auto sheet = css::parser::StylesheetParser::Parse(text, warnings);
+      const auto sheet = css::parser::StylesheetParser::Parse(
+          text, warnings, {.supportsDeclaration = &svg::PropertyRegistry::supportsDeclaration});
       std::vector<CssTextReplacement> replacements;
-      for (const auto& rule : sheet.rules()) {
+      for (const auto& rule : sheet.rulesInAnyMedia()) {
         for (std::size_t i = 0; i < rule.selectorEntrySourceRanges.size(); ++i) {
           appendReplacements(text, rule.selectorEntrySourceRanges[i], rule.selector.entries[i],
                              replacements);

@@ -137,6 +137,7 @@ donner_cc_library(
         ":shape_clipboard_commands",
         "//donner/css/parser",
         "//donner/svg/parser",
+        "//donner/svg/properties:property_parsing",
         ":viewport_state",
         "//donner/base",
         "//donner/base/encoding:base64",
@@ -573,6 +574,7 @@ donner_cc_library(
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/properties:property_parsing",
     ],
 )
 

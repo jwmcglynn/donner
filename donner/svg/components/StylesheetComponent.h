@@ -11,6 +11,7 @@
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/svg/components/style/RuleIndex.h"
 #include "donner/svg/components/style/SelectorDependencySummary.h"
@@ -112,6 +113,7 @@ struct StylesheetComponent {
   css::Stylesheet stylesheet;     ///< The parsed stylesheet from the \ref xml_style element.
   RcString text;                  ///< The raw CSS text the \ref stylesheet was parsed from.
   RcString type;                  ///< The type attribute of the \ref xml_style element.
+  RcString media;                 ///< The media attribute, changed through \ref setMedia.
   StylesheetSourceMap sourceMap;  ///< Optional mapping from CSS offsets to SVG document source.
 
   /// True if this is a user agent stylesheet, which is defined by the SVG specification and applied
@@ -189,10 +191,41 @@ struct StylesheetComponent {
 
   /**
    * Returns true if this stylesheet takes part in the cascade: its rules, font faces, imports and
-   * selector dependencies apply. Use \ref isCssType instead to ask whether \ref text is CSS, for
-   * example before parsing it or mapping its rules to the document source.
+   * selector dependencies apply. It does not if its \ref media attribute does not match. Use
+   * \ref isCssType instead to ask whether \ref text is CSS, for example before parsing it or
+   * mapping its rules to the document source.
    */
-  bool isActive() const { return isCssType(); }
+  bool isActive() const { return isCssType() && mediaMatches_; }
+
+  /// Environment that the stylesheet's media conditions were last evaluated against.
+  const css::MediaEnvironment& mediaEnvironment() const UTILS_LIFETIME_BOUND {
+    return mediaEnvironment_;
+  }
+
+  /**
+   * Set the media attribute of the \ref xml_style element.
+   *
+   * @param value Media query list.
+   * @return True if the rules that apply may have changed.
+   */
+  bool setMedia(const RcString& value);
+
+  /**
+   * Reevaluate the media conditions of the stylesheet and its imports, without parsing it again. If
+   * other `@import` rules apply than before, its imports are resolved again before the next render.
+   *
+   * @param environment Environment to evaluate against.
+   * @return True if the rules that apply may have changed.
+   */
+  bool applyMediaEnvironment(const css::MediaEnvironment& environment);
+
+  /// Returns true if \ref applyMediaEnvironment or \ref setMedia ever changed the rules that apply.
+  /// Font faces registered before then can be stale or out of order.
+  bool mediaHasChanged() const { return mediaHasChanged_; }
+
+  /// Returns a stylesheet with the attributes and environment of this one but no contents, into
+  /// which replacement contents can be parsed.
+  StylesheetComponent withoutContents() const;
 
   /**
    * Returns true if this stylesheet contains an attribute selector that could match an attribute
@@ -259,6 +292,16 @@ private:
   /// Recompute the dependency summary and the rule indexes from \ref stylesheet and
   /// \ref importedStylesheets.
   void rebuildSelectorCaches();
+
+  /// Update \ref combinedFontFaces from \ref importedStylesheets and \ref stylesheet.
+  void combineFontFaces();
+
+  /// Discard the resolved imports, so that they are resolved again before the next render.
+  void resetImports();
+
+  css::MediaEnvironment mediaEnvironment_;
+  bool mediaMatches_ = true;      ///< Whether \ref media matches \ref mediaEnvironment_.
+  bool mediaHasChanged_ = false;  ///< See \ref mediaHasChanged.
 
   std::uint64_t contentRevision_ = 0;
 };

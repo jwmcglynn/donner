@@ -693,6 +693,85 @@ TEST_F(CssImportTest, ReplacingStylesheetTextReloadsImports) {
   EXPECT_THAT(fill(document), Optional(kGreen));
 }
 
+TEST_F(CssImportTest, ImportConditionsDecideWhatIsFetched) {
+  respond("screen.css", "rect { fill: green; }");
+  respond("supported.css", "rect { stroke: green; }");
+  for (const char* url : {"print.css", "unsupported.css", "unknown.css"}) {
+    respond(url, "rect { fill: red; stroke: red; }");
+  }
+  SVGDocument document = parse(
+      "<style>@import 'screen.css' screen; @import 'print.css' print;"
+      "@import 'supported.css' supports(fill: red) (min-width: 1px);"
+      "@import 'unsupported.css' supports(unknown: red);"
+      "@import 'unknown.css' not (unknown);</style>" +
+      std::string(kRect));
+  prepare(document);
+  EXPECT_THAT(state_->requests, ElementsAre("screen.css", "supported.css"));
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(kGreen));
+}
+
+TEST_F(CssImportTest, ImportConditionsFollowTheCanvasSize) {
+  respond("narrow.css", "rect { fill: green; }");
+  respond("both.css", "@media (max-width: 50px) { rect { stroke: green; } }");
+  SVGDocument document =
+      parse("<style>@import 'narrow.css' (max-width: 50px); @import 'both.css';</style>" +
+            std::string(kRect));
+  document.setCanvasSize(100, 100);
+  prepare(document);
+  EXPECT_THAT(state_->requests, ElementsAre("both.css"));
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  document.setCanvasSize(50, 50);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(kGreen));
+
+  document.setCanvasSize(100, 100);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kRed));
+  EXPECT_THAT(stroke(document), Optional(PaintServer(PaintServer::None())));
+  // Each URL is requested once, whatever the canvas size does.
+  EXPECT_THAT(state_->requests, ElementsAre("both.css", "narrow.css"));
+}
+
+TEST_F(CssImportTest, SwitchingOtherRulesKeepsTheImportsThatStillApply) {
+  respond("theme.css",
+          "rect { fill: green; } @media (max-width: 50px) { rect { stroke: green; } }");
+  SVGDocument document = parse(
+      "<style>@import 'theme.css'; @media (max-width: 50px) { rect { opacity: 0.5 } }"
+      "</style>" +
+      std::string(kRect));
+  document.setCanvasSize(100, 100);
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(PaintServer(PaintServer::None())));
+
+  // Styles read before the document is prepared again already use both switched rules.
+  document.setCanvasSize(40, 40);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(stroke(document), Optional(kGreen));
+  EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(0.5));
+
+  prepare(document);
+  EXPECT_THAT(fill(document), Optional(kGreen));
+  EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
+}
+
+TEST_F(CssImportTest, StyleMediaAttributeKeepsImportsFromLoading) {
+  respond("theme.css", "rect { fill: green; }");
+  SVGDocument document =
+      parse("<style id='s' media='print'>@import 'theme.css';</style>" + std::string(kRect));
+  prepare(document);
+  EXPECT_THAT(state_->requests, IsEmpty());
+  EXPECT_THAT(fill(document), Optional(kRed));
+
+  document.querySelector("#s")->setAttribute("media", "screen");
+  prepare(document);
+  EXPECT_THAT(state_->requests, ElementsAre("theme.css"));
+  EXPECT_THAT(fill(document), Optional(kGreen));
+}
+
 TEST_F(CssImportTest, ImportsInsideConditionalBlocksAreNeverFetched) {
   respond("theme.css", "rect { fill: red; }");
   std::string css;

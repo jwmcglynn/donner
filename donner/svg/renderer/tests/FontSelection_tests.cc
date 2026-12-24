@@ -545,6 +545,50 @@ public:
   }
 };
 
+TEST(FontSelection, FontFacesFollowMediaConditions) {
+  constexpr std::string_view kSerif =
+      "@font-face { font-family: Switched; src: url('NotoSerif-Regular.ttf'); }";
+  constexpr std::string_view kMono =
+      "@font-face { font-family: Switched; src: url('NotoMono-Regular.ttf'); }";
+  const std::string serif(kSerif);
+  const std::string mono(kMono);
+  for (const std::string& styles : {
+           "<style>" + serif + "@media (min-width: 300px) {" + mono + "}</style>",
+           "<style>" + serif + "</style><style media='(min-width: 300px)'>" + mono + "</style>",
+           "<style>@media (max-width: 299px) {" + serif + "} @media (min-width: 300px) {" + mono +
+               "}</style>",
+           "<style>@layer a {" + serif + "} @media (min-width: 300px) { @layer b {" + mono +
+               "} }</style>",
+       }) {
+    SCOPED_TRACE(styles);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='80'>" + styles +
+            "<text id='label' x='10' y='45' font-family='Switched' font-size='30'>ii</text></svg>",
+        warnings, {});
+    ASSERT_THAT(parsed.hasError(), testing::IsFalse());
+    SVGDocument document = std::move(parsed.result());
+    TrustDocumentFontFacesForTesting(document);
+    document.registry().ctx().get<components::ResourceManagerContext>().setResourceLoader(
+        std::make_unique<VendoredFaceLoader>());
+    const auto label = document.querySelector("#label");
+    ASSERT_THAT(label, testing::Optional(testing::_));
+
+    const auto selectedAt = [&](int width) {
+      document.setCanvasSize(width, 80);
+      EXPECT_THAT(label->cast<SVGTextElement>().getComputedTextLength(), testing::Gt(0.0));
+      auto& ctx = document.registry().ctx();
+      const auto used = ctx.get<TextEngine>().resolveUsedFont(
+          label->entityHandle(), Box2d(Vector2d::Zero(), Vector2d(200, 80)), FontMetrics());
+      return DescribeFace(ctx.get<FontManager>(), used.font);
+    };
+    EXPECT_THAT(selectedAt(200), FaceFrom("NotoSerif-Regular.ttf"));
+    EXPECT_THAT(selectedAt(400), FaceFrom("NotoMono-Regular.ttf"));
+    EXPECT_THAT(selectedAt(200), FaceFrom("NotoSerif-Regular.ttf"));
+    EXPECT_THAT(selectedAt(400), FaceFrom("NotoMono-Regular.ttf"));
+  }
+}
+
 TEST(FontSelection, LayeredFontFacesUseCurrentDocumentPrecedence) {
   constexpr std::string_view source = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="200" height="80">

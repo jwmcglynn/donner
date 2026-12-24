@@ -320,6 +320,10 @@ The output size comes from the \ref donner::svg::SVGDocument. It is detected fro
 - \ref donner::svg::SVGDocument::setCanvasSize()
 - \ref donner::svg::SVGDocument::useAutomaticCanvasSize()
 
+CSS media queries use the size passed to `setCanvasSize()` as their viewport. Set the media type,
+color scheme and resolution they are evaluated against with
+\ref donner::svg::SVGDocument::setMediaSettings; see [Conditional Rules](css.md).
+
 ### Hit testing and link interaction
 
 The \ref donner::svg::DonnerController class provides geometry-aware spatial queries on top of the

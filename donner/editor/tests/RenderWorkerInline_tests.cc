@@ -17,6 +17,7 @@
 #include "donner/base/tasks/TaskScheduler.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
@@ -569,6 +570,104 @@ TEST(RenderWorkerInlineTests, UseCopyOfALateGifShowsTheFrameOfTheImage) {
   playback.document().svgElement().setAttribute("overflow", "visible");
   EXPECT_THAT(renderedImage("edited"), testing::Ne(late)) << "the GIF was not behind its time";
   renderedImage("after");
+}
+
+/// A canvas size that switches a media rule for the root size, and an animated viewBox: the first
+/// render after either changes uses both, and prepares the document once.
+TEST(RenderWorkerInlineTests, FirstRenderUsesTheRootSizeOfAMediaRuleAndTheAnimatedViewBox) {
+  WorkerPlayback playback("viewBox=\"0 0 40 40\"",
+                          "<style>@media (min-width: 100px) { svg { width: 80px } }</style>" +
+                              std::string(kSetViewBox));
+  struct Step {
+    std::string label;
+    double time;
+    Vector2i canvasSize;
+    std::string viewBox;
+    int width;
+  };
+  const Step steps[] = {
+      {"narrow", 0.0, Vector2i(40, 40), "0 0 40 40", 40},
+      {"wide", 0.0, Vector2i(120, 60), "0 0 40 40", 80},
+      {"narrow_animated", 2.0, Vector2i(40, 40), "0 0 20 20", 40},
+      {"wide_animated", 2.0, Vector2i(120, 60), "0 0 20 20", 80},
+      {"wide_ended", 6.0, Vector2i(120, 60), "0 0 40 40", 80},
+  };
+  for (const Step& step : steps) {
+    SCOPED_TRACE(step.label);
+    playback.document().setTime(step.time);
+    playback.document().setCanvasSize(step.canvasSize.x, step.canvasSize.y);
+    WorkerPlayback expected("viewBox=\"" + step.viewBox + "\"", "", step.width);
+    expected.document().setCanvasSize(step.canvasSize.x, step.canvasSize.y);
+
+    const std::uint64_t before = playback.preparations();
+    ExpectRendersLike(playback.render({}), expected, {}, "media_root_size_" + step.label);
+    EXPECT_THAT(playback.preparations() - before, Eq(1u));
+  }
+}
+
+/// A change of the media settings redraws promoted layers and the content around them, also when
+/// only the document inside an image depends on the settings. Such an image is never a layer of its
+/// own, so that case has one image on each side of a layer in paint order.
+TEST(RenderWorkerInlineTests, MediaSettingsRedrawPromotedLayers) {
+  constexpr std::string_view kThemedImage =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><style>rect { fill: red } "
+      "@media (prefers-color-scheme: dark) { rect { fill: lime } }</style>"
+      "<rect width='10' height='10'/></svg>";
+  const std::string imageHref =
+      "href=\"data:image/svg+xml;base64," +
+      EncodeBase64Data(std::vector<std::uint8_t>(kThemedImage.begin(), kThemedImage.end())) +
+      "\"/>";
+  struct Case {
+    std::string label;
+    std::string children;  //!< Themed content at 20,5 and 20,20, and a layer `#promoted`.
+  };
+  const Case cases[] = {
+      {"own_rules",
+       "<style>.themed { fill: red } "
+       "@media (prefers-color-scheme: dark) { .themed { fill: lime } }</style>"
+       "<rect class=\"themed\" x=\"20\" y=\"5\" width=\"10\" height=\"10\"/>"
+       "<rect id=\"promoted\" class=\"themed\" x=\"20\" y=\"20\" width=\"10\" height=\"10\"/>"},
+      {"image_rules", "<image x=\"20\" y=\"5\" width=\"10\" height=\"10\" " + imageHref +
+                          "<rect id=\"promoted\" x=\"5\" y=\"20\" width=\"10\" height=\"10\"/>"
+                          "<image x=\"20\" y=\"20\" width=\"10\" height=\"10\" " +
+                          imageHref},
+  };
+  for (const Case& testCase : cases) {
+    for (const auto kind : {svg::compositor::InteractionHint::Selection,
+                            svg::compositor::InteractionHint::ActiveDrag}) {
+      const std::string label =
+          testCase.label +
+          (kind == svg::compositor::InteractionHint::Selection ? "_selection" : "_drag");
+      SCOPED_TRACE(label);
+      WorkerPlayback playback("viewBox=\"0 0 40 40\"", testCase.children);
+      const auto promoted = playback.document().querySelector("#promoted");
+      ASSERT_THAT(promoted, Optional(testing::_));
+      const Entity entity = promoted->unsafeEntityHandle().entity();
+
+      const auto verifyScheme = [&](css::ColorScheme scheme, const std::vector<int>& color,
+                                    const std::string& step) {
+        SCOPED_TRACE(step);
+        playback.document().setMediaSettings({.colorScheme = scheme});
+        const RenderResult result =
+            playback.render(WorkerPlayback::DocumentUnits(),
+                            RenderRequest::DragPreview{.entity = entity, .interactionKind = kind});
+        ASSERT_THAT(result.compositedPreview, Optional(testing::_));
+        EXPECT_THAT(result.compositedPreview->tiles,
+                    testing::Contains(Field(
+                        "layerEntity", &RenderResult::CompositedTile::layerEntity, Eq(entity))));
+        EXPECT_THAT(PixelAt(result.bitmap, 25, 25), Eq(color));
+        EXPECT_THAT(PixelAt(result.bitmap, 25, 10), Eq(color));
+
+        WorkerPlayback expected("viewBox=\"0 0 40 40\"", testCase.children);
+        expected.document().setMediaSettings({.colorScheme = scheme});
+        ExpectRendersLike(result, expected, WorkerPlayback::DocumentUnits(),
+                          "media_settings_" + label + "_" + step);
+      };
+      verifyScheme(css::ColorScheme::Light, {255, 0, 0, 255}, "light");
+      verifyScheme(css::ColorScheme::Dark, {0, 255, 0, 255}, "dark");
+      verifyScheme(css::ColorScheme::Light, {255, 0, 0, 255}, "light_again");
+    }
+  }
 }
 
 TEST(RenderWorkerInlineTests, HoldFramesBehindKeepsUnpolledResultStaged) {

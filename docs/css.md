@@ -182,15 +182,59 @@ bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edit
 ## Current Limitations
 
 The cascade does not implement `env()`, typed `attr()`, dynamic variable names such as
-`var(var(...))`, SMIL animation of custom properties, conditional `@import` evaluation, or the
-`revert-layer` keyword. Unsupported conditional imports are diagnosed and ignored.
+`var(var(...))`, SMIL animation of custom properties, or the `revert-layer` keyword.
+
+## Conditional Rules
+
+`@media` and `@supports` rules can be nested in each other and in `@layer` blocks. Rules inside a
+block whose condition is true take part in the cascade at their position in the stylesheet, and a
+condition adds no specificity. Media queries are also evaluated in the `media` attribute of a
+`<style>` element and on `@import`.
+
+### Media queries
+
+Media queries follow Media Queries 4: comma-separated lists, `not`, `only`, `and`, `or`, nested
+parentheses, and both `(min-width: 600px)` and `(400px <= width < 600px)`. They are evaluated
+against:
+
+| Media type or feature | Value |
+| --- | --- |
+| Media type, `prefers-color-scheme`, `resolution` | \ref donner::svg::SVGDocument::setMediaSettings. By default `screen`, `light` and `1dppx` |
+| `width`, `height`, `aspect-ratio`, `orientation`, and the deprecated `device-` forms | The size passed to \ref donner::svg::SVGDocument::setCanvasSize, or 512x512 without one |
+| `color`, `color-index`, `monochrome`, `grid` | 8, 0, 0 and 0 |
+| Any other feature, such as `hover` | Unknown |
+
+The size of the root `<svg>` element is never used, since a stylesheet can change it. An SVG used as
+an image, by `<image>` or `<feImage>`, has the size of the image in user units as its viewport,
+whatever the resolution it is drawn at. This is the size of the box before `preserveAspectRatio`
+applies. An external document that a `<use>` element refers to has the viewport of the document that
+refers to it. Both use the media settings of the document that draws them.
+
+A query with an unknown part does not match, even inside `not`, and is reported with a warning.
+Math functions such as `calc()` are understood in lengths, integers and ratios, but not in
+resolutions.
+
+Setting a different canvas size or different media settings evaluates the queries again, and
+restyles and redraws the document on the next render. The document and its stylesheets are not
+parsed again. Setting the same values again does nothing.
+
+```cpp
+document.setMediaSettings({.colorScheme = donner::css::ColorScheme::Dark, .resolution = 2.0});
+```
+
+### Supports conditions
+
+`@supports (property: value)` is true if Donner knows the property and the value parses. A property
+that is accepted without any effect, such as `text-rendering`, is not supported. `selector()` is
+true if the selector parses. Unlike in media queries, syntax that is not understood is false, so
+`not` makes it true. A rule whose condition does not follow the grammar is ignored with a warning.
 
 ## Stylesheet Imports
 
 CSS `@import` is supported in SVG `<style>` elements. Loading is split between the CSS library and
 the SVG document:
 
-- \ref donner::css::parser::StylesheetParser only parses. It retains unconditional imports in
+- \ref donner::css::parser::StylesheetParser only parses. It retains imports in
   \ref donner::css::Stylesheet::imports, in source order and with the URL exactly as authored, and
   never resolves or fetches anything.
 - The SVG document loads imports when it is first prepared for rendering, through the
@@ -210,8 +254,8 @@ Conditions are decided as follows:
 | Import | Behavior |
 | --- | --- |
 | No condition, or the media query `all` | Loaded |
-| Other media query lists | Ignored with a warning, matching how `@media` blocks are ignored |
-| `supports(...)` | Ignored with a warning, matching how `@supports` blocks are ignored |
+| Other media query lists | Loaded while the list matches; not fetched otherwise |
+| `supports(...)` | Loaded if the condition is true; ignored with a warning if it is malformed |
 | `layer` or `layer(name)` | Loaded into the anonymous or named cascade layer at the import's position |
 | After another rule, malformed, or with an empty target | Ignored with a warning |
 

@@ -287,9 +287,9 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
   - [ ] `calc()` and the other math functions in the consumers that still reject them: the `cursor`
         hotspot, `glyph-orientation-vertical` and `@font-face` descriptors (1 to 2 days).
         `feat:css-values-4/math-*` in [css_syntax_values](../spec_audit/css_syntax_values.md).
-  - [ ] A media query engine with a defined evaluation environment, used by `@media`, the `style`
-        element's `media` attribute and `@import` conditions; `@supports` by trial parsing (8 to 14
-        days). `feat:css-conditional-3/*`, `feat:mediaqueries-4/*` in
+  - [x] A media query engine with a defined evaluation environment, used by `@media`, the `style`
+        element's `media` attribute and `@import` conditions; `@supports` by trial parsing.
+        `feat:css-conditional-3/*`, `feat:mediaqueries-4/*` in
         [css_syntax_values](../spec_audit/css_syntax_values.md); `feat:css-cascade-4/filtering`,
         `feat:css-cascade-4/at-import-media-query` in
         [selectors_cascade](../spec_audit/selectors_cascade.md); `attr:media@style` in

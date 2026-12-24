@@ -967,6 +967,7 @@ donner_cc_test(
     deps = [
         ":mock_renderer_interface",
         ":renderer_test_backend",
+        "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
         "//donner/base/encoding:base64",

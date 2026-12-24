@@ -1,12 +1,15 @@
 #include "donner/svg/components/StylesheetComponent.h"  // IWYU pragma: keep
 
 #include <atomic>
+#include <limits>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/parser/StylesheetParser.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::svg::components {
 namespace {
@@ -30,6 +33,22 @@ std::size_t LayerSyntaxBytes(const css::Stylesheet& sheet) {
     return bytes;
   }
   return 0;
+}
+
+/// Bytes a sheet with media conditions retains in addition to the content that applies. The
+/// structure sizes match those charged for the parsed stylesheet itself.
+std::size_t ConditionalContentBytes(const css::Stylesheet& sheet) {
+  const auto* content = sheet.conditionalContent();
+  if (!content) {
+    return 0;
+  }
+  const auto& stats = sheet.securityStats();
+  // Any rule can come to apply, so count the index of all of them.
+  return ParsedPayloadResourceBudget::estimateStylesheetBytes(
+             content->conditions.capacity() * sizeof(content->conditions.front()),
+             stats.componentValues, stats.declarations, stats.rules,
+             LayerSyntaxBytes(sheet) + RuleIndex(content->rules).retainedBytes())
+      .value_or(std::numeric_limits<std::uint32_t>::max());
 }
 
 }  // namespace
@@ -131,7 +150,10 @@ void StylesheetComponent::parseStylesheet(const RcStringOrRef& str,
                                           StylesheetSourceMap newSourceMap,
                                           ParseWarningSink& warnings) {
   installParsedStylesheet(str, std::move(newSourceMap),
-                          css::parser::StylesheetParser::Parse(str, warnings));
+                          css::parser::StylesheetParser::Parse(
+                              str, warnings,
+                              {.media = mediaEnvironment_,
+                               .supportsDeclaration = &PropertyRegistry::supportsDeclaration}));
 }
 
 bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
@@ -156,15 +178,65 @@ void StylesheetComponent::installParsedStylesheet(const RcStringOrRef& str,
   text = RcString(str);
   sourceMap = std::move(newSourceMap);
   stylesheet = std::move(parsed);
+  resetImports();
+
+  // Every path that loads or mutates a stylesheet ends here, so recomputing the cache alongside
+  // the parse keeps it from going stale.
+  rebuildSelectorCaches();
+}
+
+void StylesheetComponent::resetImports() {
   importedStylesheets.clear();
   importOrigins.clear();
   combinedFontFaces.clear();
   importGeneration.reset();
   ++fontFaceRevision;
+}
 
-  // Every path that loads or mutates a stylesheet ends here, so recomputing the cache alongside
-  // the parse keeps it from going stale.
-  rebuildSelectorCaches();
+bool StylesheetComponent::setMedia(const RcString& value) {
+  media = value;
+  return applyMediaEnvironment(mediaEnvironment_);
+}
+
+bool StylesheetComponent::applyMediaEnvironment(const css::MediaEnvironment& environment) {
+  using css::parser::StylesheetParser;
+  mediaEnvironment_ = environment;
+  const bool matches =
+      media.empty() || css::parser::EvaluateMediaQueryList(media, environment).matches;
+  bool changed = mediaMatches_ != matches;
+  bool importsChanged = changed;
+  mediaMatches_ = matches;
+  const auto apply = [&](css::Stylesheet& sheet) {
+    const std::vector<css::ImportRule> imports(sheet.imports().begin(), sheet.imports().end());
+    if (StylesheetParser::ApplyMediaEnvironment(sheet, environment)) {
+      changed = true;
+      importsChanged |= !std::ranges::equal(imports, sheet.imports());
+    }
+  };
+  apply(stylesheet);
+  std::ranges::for_each(importedStylesheets, apply);
+  if (changed) {
+    mediaHasChanged_ = true;
+    if (importsChanged) {
+      resetImports();
+    } else {
+      combineFontFaces();
+    }
+    rebuildSelectorCaches();
+  }
+  return changed;
+}
+
+StylesheetComponent StylesheetComponent::withoutContents() const {
+  StylesheetComponent result;
+  result.type = type;
+  result.media = media;
+  result.isUserAgentStylesheet = isUserAgentStylesheet;
+  result.fontFaceRevision = fontFaceRevision;
+  result.mediaEnvironment_ = mediaEnvironment_;
+  result.mediaMatches_ = mediaMatches_;
+  result.mediaHasChanged_ = mediaHasChanged_;
+  return result;
 }
 
 void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& imported,
@@ -173,8 +245,12 @@ void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& 
   importedStylesheets = std::move(imported);
   importOrigins = std::move(origins);
   importGeneration = generation;
-  ++fontFaceRevision;
+  combineFontFaces();
+  rebuildSelectorCaches();
+}
 
+void StylesheetComponent::combineFontFaces() {
+  ++fontFaceRevision;
   combinedFontFaces.clear();
   for (const css::Stylesheet& sheet : importedStylesheets) {
     combinedFontFaces.insert(combinedFontFaces.end(), sheet.fontFaces().begin(),
@@ -184,7 +260,6 @@ void StylesheetComponent::setImportedStylesheets(std::vector<css::Stylesheet>&& 
     combinedFontFaces.insert(combinedFontFaces.end(), stylesheet.fontFaces().begin(),
                              stylesheet.fontFaces().end());
   }
-  rebuildSelectorCaches();
 }
 
 void StylesheetComponent::rebuildSelectorCaches() {
@@ -206,9 +281,10 @@ std::size_t StylesheetComponent::selectorCacheBytes() const {
   std::size_t bytes = ruleIndex.retainedBytes() + dependencySummary.retainedBytes() +
                       importedRuleIndexes.capacity() * sizeof(RuleIndex) +
                       importOrigins.capacity() * sizeof(StylesheetImportOrigin) +
-                      LayerSyntaxBytes(stylesheet);
+                      LayerSyntaxBytes(stylesheet) + ConditionalContentBytes(stylesheet);
   for (std::size_t i = 0; i < importedRuleIndexes.size(); ++i) {
-    bytes += importedRuleIndexes[i].retainedBytes() + LayerSyntaxBytes(importedStylesheets[i]);
+    bytes += importedRuleIndexes[i].retainedBytes() + LayerSyntaxBytes(importedStylesheets[i]) +
+             ConditionalContentBytes(importedStylesheets[i]);
   }
   return bytes;
 }

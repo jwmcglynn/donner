@@ -16,6 +16,7 @@ donner_cc_library(
         ":node_lifetime_component",
         "//donner/base",
         "//donner/base/xml:xml_qualified_name",
+        "//donner/css:core",
         "//donner/svg:svg_document_handle",
     ],
 )
@@ -79,6 +80,7 @@ donner_cc_library(
     name = "components_core",
     srcs = [
         "ConditionalProcessingComponent.cc",
+        "DocumentMedia.cc",
         "NodeLifetimeCollector.cc",
         "StylesheetComponent.cc",
         "TreeMutation.cc",
@@ -89,6 +91,7 @@ donner_cc_library(
         "ConditionalProcessingComponent.h",
         "DescriptiveTextComponent.h",
         "DirtyFlagsComponent.h",
+        "DocumentMedia.h",
         "EvaluatedReferenceComponent.h",
         "FontMetricDependenciesComponent.h",
         "FontPaintDependenciesComponent.h",

@@ -65,6 +65,7 @@ donner_cc_test(
     name = "svg_tests",
     size = "small",
     srcs = [
+        "CssConditionalRules_tests.cc",
         "DonnerController_tests.cc",
         "ElementStyle_tests.cc",
         "ElementType_tests.cc",

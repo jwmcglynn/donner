@@ -31,6 +31,7 @@
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -2013,9 +2014,9 @@ std::uint64_t AffordableFeImageBytes(const components::FilterGraph& filterGraph,
   return budget.remainingImageBytes() / remainingImages;
 }
 
+/// Raster size in pixels that shows an feImage of \p userSize user units at full resolution.
 std::optional<Vector2d> resolveFeImageDesiredPixelSize(const components::FilterGraph& filterGraph,
-                                                       const components::FilterNode& node) {
-  const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
+                                                       const std::optional<Vector2d>& userSize) {
   if (!userSize.has_value()) {
     return std::nullopt;
   }
@@ -7131,6 +7132,25 @@ void RendererDriver::drawRenderTarget(Registry& registry,
   }
 }
 
+namespace {
+
+/// Evaluate the media queries of a document that \p host draws against the host's settings and
+/// \p viewport. Prepared state is kept unless this changes which stylesheet rules apply.
+void SetSubDocumentMedia(SVGDocument& subDocument, const Registry& host, const Vector2d& viewport) {
+  Registry& registry = subDocument.registry();
+  DocumentMutationBatch mutation(*subDocument.handle(), true);
+  if (!components::RenderingContext(registry).setMedia(
+          components::DocumentMediaEnvironment(host).settings, viewport)) {
+    mutation.cancel();
+    return;
+  }
+  // The root element's size can depend on the rules that apply.
+  registry.clear<components::ComputedViewBoxComponent>();
+  registry.clear<components::ComputedSizedElementComponent>();
+}
+
+}  // namespace
+
 void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
                                      const components::RenderingInstanceComponent& instance,
                                      const components::ComputedStyleComponent& style,
@@ -7144,6 +7164,8 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
   const ActiveFontSubDocument active(*activeFontSubDocuments_, childHandle.get());
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child);
+  SetSubDocumentMedia(subDocument, hostRegistry,
+                      components::DocumentMediaEnvironment(hostRegistry).viewportSize);
   const Entity root = fragment.empty()
                           ? child.ctx().get<components::SVGDocumentContext>().rootEntity
                           : components::FindAttachedEntityById(child, RcString(fragment));
@@ -7191,6 +7213,7 @@ void RendererDriver::drawSubDocument(SVGDocument& subDocument, const Box2d& view
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child->registry());
   const ScopedFlag withCanvas(drawingWithoutCanvas_, false);
+  SetSubDocumentMedia(subDocument, hostRegistry, viewportBounds.size());
   drawAdmittedSubDocument(subDocument, viewportBounds, aspectRatio, parentAbsoluteTransform,
                           hostRegistry, hostEntity);
 }
@@ -7503,6 +7526,8 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   const ActiveFontSubDocument active(*activeFontSubDocuments_, subDocument.handle().get());
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             child);
+  SetSubDocumentMedia(subDocument, hostRegistry,
+                      components::DocumentMediaEnvironment(hostRegistry).viewportSize);
   const Entity root = components::FindAttachedEntityById(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
     return {};
@@ -7634,8 +7659,14 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
     // own occurrence dimensions in the key. Other changes during drawing preclude reuse.
     const auto access = subDocument.writeAccess();
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
-    subDriver.drawSubDocument(subDocument, Box2d::FromXYWH(0.0, 0.0, targetSize.x, targetSize.y),
-                              image.preserveAspectRatio, Transform2d(), hostRegistry, hostEntity);
+    // Draw in user units, as for an <image>, so that layout and media queries do not depend on the
+    // size of the raster.
+    const Vector2d userSize = cacheKey.media.viewportSize;
+    const Transform2d rasterFromUser =
+        Transform2d::Scale(Vector2d(targetSize.x, targetSize.y) / userSize);
+    offscreen->setTransform(rasterFromUser);
+    subDriver.drawSubDocument(subDocument, Box2d::WithSize(userSize), image.preserveAspectRatio,
+                              rasterFromUser, hostRegistry, hostEntity);
     const auto rendered = cacheKey.source;
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
     if (!rendered.matches(cacheKey.source)) {
@@ -7661,7 +7692,9 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
 
     SamplePreparedImageDimensions(filterGraph, node, registry);
     SVGDocument subDoc = SVGDocument::CreateFromHandle(imageNode->svgSubDocument);
-    const std::optional<Vector2d> desiredSize = resolveFeImageDesiredPixelSize(filterGraph, node);
+    const std::optional<Vector2d> userSize = resolveFeImageSubregionSize(filterGraph, node);
+    const std::optional<Vector2d> desiredSize =
+        resolveFeImageDesiredPixelSize(filterGraph, userSize);
     if (!desiredSize.has_value()) {
       imageNode->svgSubDocument.reset();
       continue;
@@ -7694,10 +7727,15 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
         .windowSize = targetSize,
         .userToPixelScale = filterGraph.userToPixelScale,
         .preserveAspectRatio = imageNode->preserveAspectRatio,
+        .media = {components::DocumentMediaEnvironment(registry).settings, *userSize},
         .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
                           registry, hostEntity);
+    if (imageNode->hasPreparedImage()) {
+      // The raster covers the whole subregion and has the aspect ratio applied already.
+      imageNode->preserveAspectRatio = PreserveAspectRatio::None();
+    }
   }
 }
 
@@ -7861,6 +7899,7 @@ void RendererDriver::renderFeImageFragmentNode(
       .sourceUserFromPixel = *imageNode.fragmentUserFromPixel,
       .userToPixelScale = filterGraph.userToPixelScale,
       .preserveAspectRatio = imageNode.preserveAspectRatio,
+      .media = components::DocumentMediaEnvironment(registry),
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
   };

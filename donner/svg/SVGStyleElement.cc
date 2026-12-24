@@ -1,6 +1,7 @@
 #include "donner/svg/SVGStyleElement.h"
 
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
@@ -54,8 +55,7 @@ SVGStyleElement SVGStyleElement::CreateOn(EntityHandle handle) {
 
 void SVGStyleElement::setType(const RcStringOrRef& type) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
-  DocumentWriteAccess& access = mutation.access();
-  auto& stylesheetComponent = handle_.get_or_emplace<components::StylesheetComponent>(access);
+  auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
   stylesheetComponent.type = RcString(type);
   components::RenderingContext(*handle_.registry()).invalidateRenderTree();
 }
@@ -63,8 +63,7 @@ void SVGStyleElement::setType(const RcStringOrRef& type) {
 void SVGStyleElement::setContents(std::string_view style) {
   DocumentWriteAccess contentsAccess = handle_.writeAccess();
   DocumentMutationBatch mutation(contentsAccess.documentState(), true);
-  DocumentWriteAccess& access = mutation.access();
-  auto& stylesheetComponent = handle_.get_or_emplace<components::StylesheetComponent>(access);
+  auto& stylesheetComponent = components::GetOrCreateStylesheet(unsafeEntityHandle());
   if (!stylesheetComponent.isCssType()) {
     mutation.cancel();
     return;
@@ -90,10 +89,7 @@ void SVGStyleElement::setContents(std::string_view style) {
     return;
   }
 
-  components::StylesheetComponent projected;
-  projected.type = stylesheetComponent.type;
-  projected.isUserAgentStylesheet = stylesheetComponent.isUserAgentStylesheet;
-  projected.fontFaceRevision = stylesheetComponent.fontFaceRevision;
+  components::StylesheetComponent projected = stylesheetComponent.withoutContents();
   projected.parseStylesheet(style);
 
   if (budget != nullptr &&

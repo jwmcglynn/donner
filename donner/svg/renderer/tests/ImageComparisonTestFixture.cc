@@ -622,22 +622,22 @@ std::unique_ptr<ResourceLoaderInterface> CreateResvgResourceLoaderForTesting(
 }
 
 void TrustDocumentFontFacesForTesting(SVGDocument& document) {
-  auto trustFaces = [](std::span<const css::FontFace> faces) {
-    for (const css::FontFace& constFace : faces) {
-      auto& face = const_cast<css::FontFace&>(constFace);
-      for (css::FontFaceSource& source : face.sources) {
-        source.trusted = true;
-      }
+  const auto trustFace = [](css::FontFace& face) {
+    for (css::FontFaceSource& source : face.sources) {
+      source.trusted = true;
     }
   };
 
   for (auto view = document.registry().view<components::StylesheetComponent>();
        const Entity entity : view) {
-    trustFaces(view.get<components::StylesheetComponent>(entity).stylesheet.fontFaces());
+    // Includes the faces of media conditions that do not match yet.
+    view.get<components::StylesheetComponent>(entity).stylesheet.editFontFaces(trustFace);
   }
 
   auto& resourceManager = document.registry().ctx().get<components::ResourceManagerContext>();
-  trustFaces(resourceManager.fontFaces());
+  for (const css::FontFace& face : resourceManager.fontFaces()) {
+    trustFace(const_cast<css::FontFace&>(face));
+  }
 }
 
 CanvasSizeResult CanvasSizeFromReferenceImage(const std::filesystem::path& referencePath) {

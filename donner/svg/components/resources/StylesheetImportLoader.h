@@ -10,6 +10,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/parser/RuleParser.h"
 #include "donner/svg/resources/UrlLoader.h"
@@ -63,6 +64,7 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  * refer to another resource.
  *
  * @param stylesheet Stylesheet whose imports should be loaded.
+ * @param media Environment for the media conditions of the imported stylesheets.
  * @param fetch Callback that loads one resolved URL.
  * @param budget Document-wide budget, decremented by this call.
  * @param warnings Sink receiving load diagnostics.
@@ -71,8 +73,8 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  *   import order, and all precede \p stylesheet.
  */
 std::vector<css::Stylesheet> LoadStylesheetImports(
-    const css::Stylesheet& stylesheet, const StylesheetImportFetch& fetch,
-    StylesheetImportBudget& budget, ParseWarningSink& warnings,
+    const css::Stylesheet& stylesheet, const css::MediaEnvironment& media,
+    const StylesheetImportFetch& fetch, StylesheetImportBudget& budget, ParseWarningSink& warnings,
     std::vector<StylesheetImportOrigin>* origins = nullptr);
 
 }  // namespace donner::svg::components
