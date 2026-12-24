@@ -23,16 +23,16 @@
 namespace donner::svg::components {
 
 bool HasAuthoredPaintTransform(EntityHandle source) {
-  if (const auto* transform = source.try_get<TransformComponent>();
-      transform && transform->transform.getStoredValue() != nullptr) {
-    return true;
+  const auto isAuthored = [](const Property<CssTransform>& transform) {
+    const CssTransform* value = transform.getStoredValue();
+    return value != nullptr && !value->isEmpty();
+  };
+  if (const auto* style = source.try_get<ComputedStyleComponent>(); style && style->properties()) {
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    return isAuthored(LayoutSystem::resolveCssTransform(source, *style, disabledSink));
   }
-  if (const auto* style = source.try_get<ComputedStyleComponent>();
-      style && style->properties() &&
-      style->properties()->unparsedProperties.contains(RcString("transform"))) {
-    return true;
-  }
-  return false;
+  const auto* transform = source.try_get<TransformComponent>();
+  return transform && isAuthored(transform->transform);
 }
 
 namespace {

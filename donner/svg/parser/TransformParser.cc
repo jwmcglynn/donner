@@ -247,4 +247,12 @@ ParseResult<std::vector<TransformFunction>> TransformParser::ParseList(std::stri
   return functions;
 }
 
+ParseResult<CssTransform> TransformParser::ParseCssTransform(std::string_view str) {
+  TransformParserImpl parser(str);
+  std::vector<TransformFunction> functions;
+  return parser.parse(&functions).map<CssTransform>([&functions](const Transform2d& transform) {
+    return functions.empty() ? CssTransform() : CssTransform(transform);
+  });
+}
+
 }  // namespace donner::svg::parser

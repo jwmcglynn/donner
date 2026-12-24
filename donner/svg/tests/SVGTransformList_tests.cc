@@ -237,21 +237,39 @@ TEST(SVGTransformListTests, SetDuringAnimationReplacesTheMatrixOfSetTransform) {
   EXPECT_THAT(rect.transformList(), ElementsAre(TransformFunction::Scale({2, 5})));
 }
 
-/// Setting an empty list is not the same as no attribute: it stops inheritance from a template.
-TEST(SVGTransformListTests, EmptyGradientListStopsTemplateInheritance) {
+/// An empty list specifies no transform, so the one of the template applies, as without the
+/// attribute. An identity function does override the template.
+TEST(SVGTransformListTests, EmptyGradientListUsesTheTemplate) {
   const auto content = [](std::string_view attribute) {
     return "<linearGradient id='base' gradientTransform='rotate(90 0.5 0.5)'>"
            "<stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
            "<linearGradient id='g' href='#base' " +
            std::string(attribute) + "/><rect width='32' height='32' fill='url(#g)'/>";
   };
-  SVGDocument document = ParseDocument(content(""));
+  SVGDocument document = ParseDocument(content("gradientTransform='scale(0.5)'"));
   const RendererBitmap before = Draw(document);
   SVGGradientElement gradient = Get<SVGGradientElement>(document, "#g");
-  EXPECT_THAT(gradient.gradientTransformList(), IsEmpty());
   EXPECT_TRUE(gradient.setGradientTransformList({}));
-  ExpectDrawsLike(document, before, content("gradientTransform=''"),
-                  "transform_list_empty_gradient");
+  EXPECT_THAT(gradient.getAttribute("gradientTransform"), Optional(Eq("")));
+  ExpectDrawsLike(document, before, content(""), "transform_list_empty_gradient");
+
+  const RendererBitmap inherited = Draw(document);
+  EXPECT_TRUE(gradient.setGradientTransformList({TransformFunction::Translate({0, 0})}));
+  ExpectDrawsLike(document, inherited, content("gradientTransform='translate(0)'"),
+                  "transform_list_identity_gradient");
+}
+
+TEST(SVGTransformListTests, EmptyPatternListUsesTheTemplate) {
+  const auto content = [](std::string_view attribute) {
+    return "<pattern id='base' width='8' height='8' patternUnits='userSpaceOnUse' "
+           "patternTransform='translate(3)'><rect width='4' height='8' fill='green'/></pattern>"
+           "<pattern id='p' href='#base' " +
+           std::string(attribute) + "/><rect width='32' height='32' fill='url(#p)'/>";
+  };
+  SVGDocument document = ParseDocument(content("patternTransform='scale(2)'"));
+  const RendererBitmap before = Draw(document);
+  EXPECT_TRUE(Get<SVGPatternElement>(document, "#p").setPatternTransformList({}));
+  ExpectDrawsLike(document, before, content(""), "transform_list_empty_pattern");
 }
 
 TEST(SVGTransformListTests, NewElement) {

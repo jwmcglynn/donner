@@ -6,6 +6,7 @@
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/Transform.h"
+#include "donner/svg/core/CssTransform.h"
 #include "donner/svg/core/TransformFunction.h"
 
 namespace donner::svg::parser {
@@ -56,6 +57,15 @@ public:
    * @return The functions in authored order, empty for an empty string, or an error.
    */
   static ParseResult<std::vector<TransformFunction>> ParseList(std::string_view str);
+
+  /**
+   * Parse an SVG `transform="..."` attribute like \ref Parse, but keep the difference between a
+   * list without functions, which is the CSS value `none`, and one that composes to the identity.
+   *
+   * @param str String corresponding to the SVG transform attribute.
+   * @return Parsed transform, which is \ref CssTransform::isEmpty for an empty list, or an error.
+   */
+  static ParseResult<CssTransform> ParseCssTransform(std::string_view str);
 };
 
 }  // namespace donner::svg::parser

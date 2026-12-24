@@ -218,7 +218,8 @@ private:
 /**
  * Whether the paint server \p source authors its own transform, through its `gradientTransform` or
  * `patternTransform` attribute or a CSS `transform`. A paint server that does not inherits the
- * transform of its `href` template. The computed style of \p source must be current.
+ * transform of its `href` template, and so does one whose transform is an empty list or `none`. The
+ * computed style of \p source must be current.
  *
  * @param source Paint server entity.
  */

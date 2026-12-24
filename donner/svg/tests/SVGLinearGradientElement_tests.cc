@@ -33,12 +33,19 @@ TEST(SVGLinearGradientElementTests, AuthoredGradientTransform) {
     <linearGradient id="none" />
     <linearGradient id="attribute" gradientTransform="translate(5 6)" />
     <linearGradient id="css" gradientTransform="translate(5 6)" />
+    <linearGradient id="empty" gradientTransform="" />
+    <linearGradient id="identity" gradientTransform="translate(0)" />
+    <linearGradient id="css-none" gradientTransform="translate(5 6)" style="transform: none" />
   )svg");
   const auto gradient = [&](const char* selector) {
     return document.querySelector(selector)->cast<SVGGradientElement>();
   };
 
   EXPECT_THAT(gradient("#none").authoredGradientTransform(), testing::Eq(std::nullopt));
+  EXPECT_THAT(gradient("#empty").authoredGradientTransform(), testing::Eq(std::nullopt));
+  EXPECT_THAT(gradient("#css-none").authoredGradientTransform(), testing::Eq(std::nullopt));
+  EXPECT_THAT(gradient("#identity").authoredGradientTransform(),
+              testing::Optional(TransformEq(Transform2d())));
   EXPECT_THAT(gradient("#attribute").authoredGradientTransform(),
               testing::Optional(TransformEq(Transform2d::Translate(Vector2d(5, 6)))));
   // The rule overrides the attribute, and the rotation pivots about (10, 20).
