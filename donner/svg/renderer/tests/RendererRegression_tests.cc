@@ -10884,6 +10884,76 @@ TEST_F(RendererRegressionTests, ResourceContentPercentagesReferToTheDocumentView
   }
 }
 
+// SVG 2 section 8.8: a `<symbol>` that a `<use>` instantiates creates a viewport. Percentages of a
+// stroke in it refer to the size of the instance, as those of its shapes do.
+TEST_F(RendererRegressionTests, InstanceStrokePercentagesReferToTheInstance) {
+  const PercentageCase strokes[] = {
+      {"width", R"(stroke-width="25%")", R"(stroke-width="4")"},
+      {"calc_width", R"svg(stroke-width="calc(12.5% + 1px)")svg", R"(stroke-width="3")"},
+      {"dash_array", R"(stroke-width="4" stroke-dasharray="25% 12.5%")",
+       R"(stroke-width="4" stroke-dasharray="4 2")"},
+      {"dash_offset", R"(stroke-width="4" stroke-dasharray="4" stroke-dashoffset="12.5%")",
+       R"(stroke-width="4" stroke-dasharray="4" stroke-dashoffset="2")"},
+  };
+  // Without a `viewBox` the size of the instance counts, with one the `viewBox` does. Both are 16
+  // units here.
+  const std::pair<std::string_view, std::string_view> symbols[] = {
+      {"size", ""}, {"view_box", R"(viewBox="0 0 16 16")"}};
+  for (const PercentageCase& stroke : strokes) {
+    for (const auto& [symbolLabel, symbolAttributes] : symbols) {
+      for (const bool inherited : {false, true}) {
+        const std::string label = "instance_stroke_" + std::string(stroke.label) + "_" +
+                                  std::string(symbolLabel) + (inherited ? "_inherited" : "");
+        const auto render = [&](const std::string& lengths) {
+          return RenderIn64UnitViewBox(R"(<symbol id="a" overflow="visible" )" +
+                                           std::string(symbolAttributes) +
+                                           R"(><path d="M0 8H16" stroke="white" )" +
+                                           (inherited ? "" : lengths) + "/></symbol>",
+                                       R"(<use href="#a" x="8" width="16" height="16" )" +
+                                           (inherited ? lengths : "") + "/>");
+        };
+        const RendererBitmap expected = render(stroke.absolute);
+        ExpectVisibleBitmap(expected, label);
+        editor::tests::CompareBitmapToBitmap(render(stroke.relative), expected, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// Instances of different sizes share the path of the shape, but not the lengths of its stroke.
+TEST_F(RendererRegressionTests, InstanceStrokePercentagesDifferBetweenInstancesAndFollowEdits) {
+  constexpr std::string_view kSymbol =
+      R"svg(<symbol id="a" overflow="visible"><path d="M0 16H32" stroke="white"
+        stroke-width="25%" stroke-dasharray="12.5%"/></symbol>)svg";
+  // The same picture without percentages, for instances of the given sizes.
+  const auto renderExpected = [](int first, int second) {
+    const auto path = [](int y, int size) {
+      return "<path d=\"M0 16H32\" stroke=\"white\" transform=\"translate(0 " + std::to_string(y) +
+             ")\" stroke-width=\"" + std::to_string(size / 4) + "\" stroke-dasharray=\"" +
+             std::to_string(size / 8) + "\"/>";
+    };
+    return RenderIn64UnitViewBox("", path(0, first) + path(32, second));
+  };
+
+  SVGDocument document =
+      ParseIn64UnitViewBox(kSymbol, R"svg(<use id="first" href="#a" width="16" height="16"/>
+                     <use href="#a" y="32" width="32" height="32"/>)svg");
+  const RendererBitmap expected = renderExpected(16, 32);
+  ExpectVisibleBitmap(expected, "instance_strokes_two_sizes");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       expected, "instance_strokes_two_sizes",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  std::optional<SVGElement> first = document.querySelector("#first");
+  ASSERT_TRUE(first.has_value());
+  first->setAttribute("width", "48");
+  first->setAttribute("height", "48");
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(document, ActiveRendererBackend()),
+                                       renderExpected(48, 32), "instance_strokes_after_edit",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // SVG 2 section 14.3: the `viewBox` of a pattern scales its content. Percentages of its own `x`,
 // `y`, `width` and `height` refer to the viewport around the pattern's definition, as Chromium
 // does.
