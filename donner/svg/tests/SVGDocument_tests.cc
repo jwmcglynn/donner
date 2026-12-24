@@ -3605,13 +3605,23 @@ TEST(SVGDocument, AnimationReferenceBudgetRejectsLongIdBeforeLookup) {
             components::AnimationResourceBudget::kMaximumReferenceWork);
 }
 
+/// Number of animations in the documents of these tests.
+constexpr int kAnimationCount = 100;
+
+/// An id of 511 bytes, so that all ids have the same length.
+/// @param prefix Seven characters.
+/// @param index Number that makes the id unique, below 1000.
+std::string LongId(std::string_view prefix, int index) {
+  return std::string(prefix) + std::to_string(1000 + index) + std::string(500, 'x');
+}
+
 TEST(SVGDocument, AnimationReferenceExhaustionDoesNotPublishPartialEvents) {
   std::string source =
       "<svg xmlns='http://www.w3.org/2000/svg'><rect id='button'>"
       "<set id='first' attributeName='width' to='12' begin='button.click' dur='2s'/>";
-  for (int i = 0; i < 1500; ++i) {
-    source += "<set attributeName='width' to='8' begin='missing" + std::to_string(i) +
-              ".click' dur='2s'/>";
+  for (int i = 0; i < kAnimationCount; ++i) {
+    source += "<set id='" + LongId("present", i) + "' attributeName='width' to='8' begin='" +
+              LongId("missing", i) + ".click' dur='2s'/>";
   }
   source += "</rect></svg>";
   auto document = ParseSVG(source);
@@ -3788,15 +3798,21 @@ TEST(SVGDocument, AnimationTargetQueryObservesHrefEditsBeforeSampling) {
 }
 
 TEST(SVGDocument, AnimationTargetQueryConservativelyProtectsOnReferenceExhaustion) {
-  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'><rect id='target'/>";
-  for (int i = 0; i < 1500; ++i) {
-    source += "<set href='#missing' attributeName='width' to='8'/>";
+  std::string source =
+      "<svg xmlns='http://www.w3.org/2000/svg'><rect id='target'/><rect id='unnamed'/>";
+  for (int i = 0; i < kAnimationCount; ++i) {
+    source += "<set id='" + LongId("present", i) + "' href='#" + LongId("missing", i) +
+              "' attributeName='width' to='8'/>";
   }
   source += "<set href='#target' attributeName='width' to='12'/></svg>";
   auto document = ParseSVG(source);
   const auto target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   EXPECT_EQ(IsAnimationTarget(*target), true);
+  // No animation names this one.
+  const auto unnamed = document.querySelector("#unnamed");
+  ASSERT_THAT(unnamed, testing::Ne(std::nullopt));
+  EXPECT_EQ(IsAnimationTarget(*unnamed), true);
 }
 
 TEST(SVGDocument, AnimationTargetQueryConservativelyProtectsOnDeclarationOverflow) {
