@@ -1463,6 +1463,53 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheNestedViewport) {
   }
 }
 
+// Inside an instance, a percentage on an external `<use>` refers to the viewport of the instance.
+TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheInstance) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view open;
+    std::string_view close;
+  };
+  constexpr Case kCases[] = {
+      {"direct", "", ""},
+      {"pattern", R"svg(<pattern id="c" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+       R"svg(</pattern><rect width="64" height="64" fill="url(#c)"/>)svg"},
+      {"mask", R"svg(<mask id="c" maskUnits="userSpaceOnUse" width="64" height="64">)svg",
+       R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#c)"/>)svg"},
+      {"marker", R"svg(<marker id="c" markerUnits="userSpaceOnUse" markerWidth="64"
+         markerHeight="64">)svg",
+       R"svg(</marker><path d="M0 0H1" marker-start="url(#c)"/>)svg"},
+      {"feImage", R"svg(<defs><g id="c">)svg", R"svg(</g>
+         <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+           color-interpolation-filters="sRGB"><feImage href="#c"/></filter></defs>
+         <rect width="64" height="64" filter="url(#f)"/>)svg"},
+  };
+  const auto document = [](std::string_view content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs><symbol id="a" overflow="visible">
+        <use href="external.svg#s" width="50%" height="25%"/></symbol></defs>)svg" +
+           std::string(content) + "</svg>";
+  };
+  SVGDocument expectedDocument =
+      ParseDocument(document(R"svg(<rect width="20" height="10" fill="white"/>)svg"));
+  Renderer expectedRenderer;
+  expectedRenderer.draw(expectedDocument);
+  const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.description);
+    const ExternalUseRenderResult actual = RenderExternalUse(
+        document(std::string(testCase.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
+                 std::string(testCase.close)),
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+          <symbol id="s" viewBox="0 0 2 2" preserveAspectRatio="none">
+          <rect width="2" height="2" fill="white"/></symbol></svg>)svg");
+    ASSERT_THAT(actual.bitmap.empty(), testing::IsFalse());
+    editor::tests::CompareBitmapToBitmap(actual.bitmap, expected, "external_use_in_instance",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, ExternalUseExplicitAndContextPaintOverrideInheritedFill) {
   const ExternalUseRenderResult actual = RenderExternalUse(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">
