@@ -3863,6 +3863,71 @@ TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
   }
 }
 
+TEST_F(RendererRegressionTests, FeImageOfAGroupAroundItsHostTerminates) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  SVGDocument document = ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+        <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+          <rect width="16" height="16" fill="green"/>
+        </pattern>
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+          <feImage href="#source"/>
+        </filter>
+        <g id="source">
+          <path d="M0 0H12V12H0Z" fill="url(#p)"/>
+          <rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/>
+        </g>
+      </svg>)svg");
+  const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(PixelAt(bitmap, 6, 6), test::RgbaEq(0, 128, 0, 255));
+}
+
+TEST_F(RendererRegressionTests, RangeDrawsContentThatEarlierElementsUseToo) {
+  // `nested` reaches the content of `p` only through its own content.
+  constexpr std::string_view kHead =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="8" height="16" fill="green"/>
+    </pattern>
+    <pattern id="nested" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="8" fill="url(#p)"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="8" height="16" fill="white"/>
+    </mask>)svg";
+  const auto drawSecond = [&](const std::string& first, const std::string& second) {
+    SVGDocument document = ParseSvg(std::string(kHead) + first + second + "</svg>");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    const Entity entity = document.querySelector("#second")->unsafeEntityHandle().entity();
+    RenderViewport viewport;
+    viewport.size = Vector2d(16, 16);
+    const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+    RendererDriver(*renderer).drawEntityRange(document.registry(), entity, entity, viewport,
+                                              Transform2d());
+    return renderer->takeSnapshot();
+  };
+  for (const std::string_view shape : {
+           R"svg(d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+           R"svg(d="M0 0H12V12H0Z" fill="url(#nested)"/>)svg",
+           R"svg(d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+           R"svg(d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+       }) {
+    SCOPED_TRACE(shape);
+    const std::string second = "<path id=\"second\" " + std::string(shape);
+    const RendererBitmap alone = drawSecond("", second);
+    EXPECT_THAT(PixelAt(alone, 4, 4), test::RgbaEq(0, 128, 0, 255));
+    editor::tests::CompareBitmapToBitmap(drawSecond("<path " + std::string(shape), second), alone,
+                                         "range_shared_content",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, FeImageDrawsAGroupOfTheDocumentLikeOneInDefs) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Requires filter effects";

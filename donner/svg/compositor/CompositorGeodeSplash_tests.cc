@@ -1276,6 +1276,49 @@ TEST(CompositorGeodeSplashTest, HeldDragMatchesFullOwnerWhenContentUsesOtherCont
   }
 }
 
+TEST(CompositorGeodeSplashTest, HeldDragKeepsContentCreatedUnderAnEarlierCopy) {
+  // The copy is drawn below the target and the original above it, and they share their content.
+  const RenderViewport viewport{Vector2d(64, 64)};
+  const Vector2d step(3, 2);
+  constexpr int kSteps = 2;
+  for (const std::string_view attributes : {"fill='blue'", "fill='blue' marker-start='url(#dot)'",
+                                            "fill='url(#tile)'", "fill='blue' mask='url(#half)'"}) {
+    SCOPED_TRACE(attributes);
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+            <rect width="8" height="8" fill="lime"/>
+          </marker>
+          <pattern id="tile" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="4" height="8" fill="lime"/>
+          </pattern>
+          <mask id="half" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="16" height="64" fill="white"/>
+          </mask>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <rect width="64" height="64" fill="white"/>
+          </mask>
+          <g id="owner" mask="url(#m)">
+            <use href="#p" x="30"/>
+            <rect id="target" x="12" y="40" width="12" height="12" fill="red"/>
+            <path id="p" d="M8 8H24V24H8Z" )svg" +
+        std::string(attributes) + R"svg(/>
+          </g>
+        </svg>)svg";
+    const HeldMaskedDragResult held =
+        RunHeldMaskedDrag(source, "#owner", "#target", step, kSteps, viewport);
+    Vector2d referenceOffset;
+    const RendererBitmap reference =
+        FreshOwnerTexture(source, "#owner", "#target", step * static_cast<double>(kSteps), viewport,
+                          &referenceOffset);
+    ASSERT_FALSE(held.ownerTexture.empty());
+    ASSERT_FALSE(reference.empty());
+    EXPECT_GT(held.maskedChildComposeTiles, 0);
+    editor::tests::CompareBitmapToBitmap(held.ownerTexture, reference, "content_of_earlier_copy",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(CompositorGeodeSplashTest, MaskedChildDragSkipsPiecesWhenSplitWouldChangeCompositing) {
   // An owner with opacity, or a non-plain group between the owner and the dragged shape, cannot
   // be rebuilt from separately drawn pieces: those contexts composite their whole subtree. Each
