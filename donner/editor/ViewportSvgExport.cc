@@ -565,6 +565,25 @@ void AppendEditingChrome(std::string& out, std::string_view prefix,
   }
 }
 
+/// Whether \p viewBox has a zero width or height, which disables rendering.
+bool HasZeroSize(const std::optional<Box2d>& viewBox) {
+  return viewBox && (viewBox->width() == 0.0 || viewBox->height() == 0.0);
+}
+
+/// Document-space bounds of the whole drawing: the first usable one of the root `viewBox`, the
+/// intrinsic size and the editor's `viewBox`, or else \p viewportBox.
+Box2d OriginalBounds(const std::optional<Box2d>& rootViewBox,
+                     const std::optional<Vector2d>& intrinsicSize, const Box2d& documentViewBox,
+                     const Box2d& viewportBox) {
+  if (rootViewBox && HasUsableBounds(*rootViewBox)) {
+    return *rootViewBox;
+  }
+  if (intrinsicSize) {
+    return Box2d::FromXYWH(0.0, 0.0, intrinsicSize->x, intrinsicSize->y);
+  }
+  return HasUsableBounds(documentViewBox) ? documentViewBox : viewportBox;
+}
+
 }  // namespace
 
 std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapshot,
@@ -699,15 +718,14 @@ Result<std::string, std::string> ExportViewportAsSvg(
     rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
     ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
   }
-  const std::optional<Vector2d>& intrinsicSize = rootSize.sizePx;
-  Box2d originalBounds = documentViewportBox;
-  if (rootViewBox && HasUsableBounds(*rootViewBox)) {
-    originalBounds = *rootViewBox;
-  } else if (intrinsicSize) {
-    originalBounds = Box2d::FromXYWH(0.0, 0.0, intrinsicSize->x, intrinsicSize->y);
-  } else if (HasUsableBounds(viewport.documentViewBox)) {
-    originalBounds = viewport.documentViewBox;
+  // A `viewBox` with a zero size disables rendering, so the canvas has nothing to export.
+  if (HasZeroSize(rootViewBox)) {
+    return ResultType::Err(
+        "The SVG document shows nothing because the width or height of its viewBox is zero.");
   }
+  const std::optional<Vector2d>& intrinsicSize = rootSize.sizePx;
+  const Box2d originalBounds =
+      OriginalBounds(rootViewBox, intrinsicSize, viewport.documentViewBox, documentViewportBox);
 
   Box2d exportBox = documentViewportBox;
   if (HasUsableBounds(originalBounds) && HasUsableBounds(documentViewportBox)) {
