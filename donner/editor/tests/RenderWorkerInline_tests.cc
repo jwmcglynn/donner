@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -288,20 +289,22 @@ private:
   std::uint64_t version_ = 0;
 };
 
+/// Matches a raster viewport with the values of \p expected.
+testing::Matcher<EditorRasterViewport> RasterViewportEq(const EditorRasterViewport& expected) {
+  return testing::AllOf(
+      Field("documentRect", &EditorRasterViewport::documentRect, Eq(expected.documentRect)),
+      Field("outputSizePx", &EditorRasterViewport::outputSizePx, Eq(expected.outputSizePx)),
+      Field("semanticCanvasSizePx", &EditorRasterViewport::semanticCanvasSizePx,
+            Eq(expected.semanticCanvasSizePx)),
+      Field("outputFromDocument", &EditorRasterViewport::outputFromDocument,
+            TransformEq(expected.outputFromDocument)));
+}
+
 /// Expects \p actual to have the pixels and raster viewport that \p expected renders.
 void ExpectRendersLike(const RenderResult& actual, WorkerPlayback& expected,
                        const EditorRasterViewport& viewport, std::string_view label) {
   const RenderResult reference = expected.render(viewport);
-  EXPECT_THAT(
-      actual.rasterViewport,
-      testing::AllOf(Field("documentRect", &EditorRasterViewport::documentRect,
-                           Eq(reference.rasterViewport.documentRect)),
-                     Field("outputSizePx", &EditorRasterViewport::outputSizePx,
-                           Eq(reference.rasterViewport.outputSizePx)),
-                     Field("semanticCanvasSizePx", &EditorRasterViewport::semanticCanvasSizePx,
-                           Eq(reference.rasterViewport.semanticCanvasSizePx)),
-                     Field("outputFromDocument", &EditorRasterViewport::outputFromDocument,
-                           TransformEq(reference.rasterViewport.outputFromDocument))));
+  EXPECT_THAT(actual.rasterViewport, RasterViewportEq(reference.rasterViewport));
   tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap, label,
                                tests::PixelmatchIdentityParams());
 }
@@ -347,6 +350,50 @@ TEST(RenderWorkerInlineTests, FirstRenderUsesTheViewBoxOfItsTime) {
     verifyFirstRenderAt(0.0, "0 0 40 40");
     verifyFirstRenderAt(2.0, "0 0 20 20");
     verifyFirstRenderAt(6.0, "0 0 40 40");
+  }
+}
+
+/// The first render after the time or the current view changes uses the viewBox of the view, no
+/// matter if an animation changes the root's viewBox or the view's.
+TEST(RenderWorkerInlineTests, FirstRenderUsesTheViewBoxOfTheCurrentView) {
+  /// All views refer to string literals.
+  struct Step {
+    std::string_view label;
+    std::function<void(svg::SVGDocument&)> apply;
+    std::string_view viewBox;
+  };
+  const Step steps[] = {
+      {"fixed_view", [](svg::SVGDocument& document) { document.setCurrentView("fixed"); },
+       "0 0 30 30"},
+      {"fixed_view_animated_root", [](svg::SVGDocument& document) { document.setTime(2.0); },
+       "0 0 30 30"},
+      {"animated_view", [](svg::SVGDocument& document) { document.setCurrentView("animated"); },
+       "0 0 25 25"},
+      {"animated_view_before", [](svg::SVGDocument& document) { document.setTime(0.0); },
+       "0 0 40 40"},
+      {"animated_view_after", [](svg::SVGDocument& document) { document.setTime(2.0); },
+       "0 0 25 25"},
+      {"no_view", [](svg::SVGDocument& document) { document.clearCurrentView(); }, "0 0 20 20"},
+  };
+  for (const ViewportCase& testCase : ViewportCases()) {
+    SCOPED_TRACE(testCase.label);
+    WorkerPlayback playback("viewBox=\"0 0 40 40\"",
+                            std::string(kSetViewBox) +
+                                "<view id=\"fixed\" viewBox=\"0 0 30 30\"/>"
+                                "<view id=\"animated\" viewBox=\"0 0 40 40\">"
+                                "<set attributeName=\"viewBox\" to=\"0 0 25 25\" begin=\"1s\"/>"
+                                "</view>");
+    for (const Step& step : steps) {
+      SCOPED_TRACE(step.label);
+      step.apply(playback.document());
+      const RenderResult first = playback.render(testCase.viewport);
+      WorkerPlayback expected("viewBox=\"" + std::string(step.viewBox) + "\"", "");
+      const RenderResult reference = expected.render(testCase.viewport);
+      EXPECT_THAT(first.rasterViewport, RasterViewportEq(reference.rasterViewport));
+      tests::CompareBitmapToBitmap(first.bitmap, reference.bitmap,
+                                   "first_render_" + std::string(step.label) + "_" + testCase.label,
+                                   tests::PixelmatchIdentityParams());
+    }
   }
 }
 

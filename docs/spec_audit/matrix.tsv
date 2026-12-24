@@ -44,14 +44,14 @@ structure	attr:id@a, animate, animateMotion, animateTransform, circle, clipPath,
 structure	attr:lang@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	partial	low	M	no
 structure	attr:preserveAspectRatio@feImage, image, marker, pattern, svg, symbol, view#1	partial	low	S	yes
 structure	attr:preserveAspectRatio@feImage, image, marker, pattern, svg, symbol, view#2	partial	low	S	yes
-structure	attr:preserveAspectRatio@feImage, image, marker, pattern, svg, symbol, view#3	partial	low	M	yes
+structure	attr:preserveAspectRatio@feImage, image, marker, pattern, svg, symbol, view#3	conformant	-	-	yes
 structure	attr:requiredExtensions@a, animate, animateMotion, animateTransform, circle, clipPath, ellipse, foreignObject, g, image, line, mask, path, polygon, polyline, rect, set, svg, switch, text, textPath, tspan, use	conformant	-	-	yes
 structure	attr:style@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	conformant	-	-	yes
 structure	attr:systemLanguage@a, animate, animateMotion, animateTransform, circle, clipPath, ellipse, foreignObject, g, image, line, mask, path, polygon, polyline, rect, set, svg, switch, text, textPath, tspan, use	conformant	-	-	yes
 structure	attr:tabindex@a, animate, animateMotion, animateTransform, circle, clipPath, defs, desc, ellipse, feBlend, feColorMatrix, feComponentTransfer, feComposite, feConvolveMatrix, feDiffuseLighting, feDisplacementMap, feDistantLight, feDropShadow, feFlood, feFuncA, feFuncB, feFuncG, feFuncR, feGaussianBlur, feImage, feMerge, feMergeNode, feMorphology, feOffset, fePointLight, feSpecularLighting, feSpotLight, feTile, feTurbulence, filter, foreignObject, g, image, line, linearGradient, marker, mask, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	-	-	no
 structure	attr:viewBox@marker, pattern, svg, symbol, view#1	partial	low	S	yes
 structure	attr:viewBox@marker, pattern, svg, symbol, view#2	partial	low	S	yes
-structure	attr:viewBox@marker, pattern, svg, symbol, view#3	partial	low	M	yes
+structure	attr:viewBox@marker, pattern, svg, symbol, view#3	conformant	-	-	yes
 structure	attr:xlink:href@a, image, linearGradient, pattern, radialGradient, script, textPath, use#1	conformant	-	-	yes
 structure	attr:xlink:href@a, image, linearGradient, pattern, radialGradient, script, textPath, use#2	conformant	-	-	yes
 structure	attr:xlink:href@a, image, linearGradient, pattern, radialGradient, script, textPath, use#3	not-applicable	-	-	no
@@ -191,7 +191,7 @@ structure	feat:svg2/a-renders-as-container	conformant	-	-	yes
 structure	feat:svg2/a-link-activation	not-applicable	-	-	no
 structure	feat:svg2/a-nested-links	conformant-untested	low	S	no
 structure	feat:svg2/link-pseudo-classes-and-ua-cursor	missing	low	S	no
-structure	feat:svg2/fragment-bare-name-view	missing	low	M	no
+structure	feat:svg2/fragment-bare-name-view	partial	low	S	yes
 structure	feat:svg2/fragment-svgview	missing	low	M	no
 structure	feat:svg2/fragment-media-spatial	missing	low	S	no
 structure	feat:svg2/fragment-media-temporal	missing	low	S	no
@@ -747,11 +747,11 @@ paint_servers_markers_images	feat:svg2/image-broken	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-href-resolution	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-data-url	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-fragment-only-href	divergent	low	M	no
-paint_servers_markers_images	feat:svg2/image-media-fragments	missing	low	L	no
+paint_servers_markers_images	feat:svg2/image-media-fragments	partial	low	L	yes
 paint_servers_markers_images	feat:svg2/image-external-resource-restrictions	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-recursion	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/image-no-inheritance	conformant	-	-	yes
-paint_servers_markers_images	feat:svg2/image-cannot-reference-element	conformant-untested	low	S	no
+paint_servers_markers_images	feat:svg2/image-cannot-reference-element	conformant	-	-	yes
 paint_servers_markers_images	feat:svg2/href-over-xlink-href-precedence	conformant	-	-	yes
 clipping_masking	el:clipPath	partial	medium	M	yes
 clipping_masking	el:mask	partial	medium	M	yes
@@ -3733,7 +3733,7 @@ transforms_coordinates	feat:svg2/coords-px-real-world-size	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-canvas-api-sizing	partial	low	S	yes
 transforms_coordinates	feat:svg2/coords-intrinsic-dimensions	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-intrinsic-ratio-step1-absolute-sizes	conformant-untested	-	-	no
-transforms_coordinates	feat:svg2/coords-intrinsic-ratio-step2-active-view	missing	low	M	no
+transforms_coordinates	feat:svg2/coords-intrinsic-ratio-step2-active-view	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-intrinsic-ratio-step3-viewbox	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-intrinsic-ratio-step4-none	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-intrinsic-ratio-ignores-preserveAspectRatio	divergent	low	S	no
@@ -3747,7 +3747,7 @@ transforms_coordinates	feat:svg2/coords-viewbox-negative-size	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-zero-size	partial	low	S	yes
 transforms_coordinates	feat:svg2/coords-viewbox-surrounding-whitespace	divergent	medium	S	yes
 transforms_coordinates	feat:svg2/coords-viewbox-own-geometry-unaffected	conformant	-	-	yes
-transforms_coordinates	feat:svg2/coords-viewbox-applicable-elements	partial	low	M	yes
+transforms_coordinates	feat:svg2/coords-viewbox-applicable-elements	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-viewbox-animatable	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-transform-then-viewbox-order	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-transform-on-outermost-svg	conformant	-	-	yes

@@ -126,6 +126,10 @@ public:
   /// Root entity of the document, which contains the \ref xml_svg element.
   Entity rootEntity = entt::null;
 
+  /// ID of the \ref xml_view element whose attributes replace those of the root `<svg>`, or empty
+  /// for the document's own view. Configure via \ref SVGDocument::setCurrentView.
+  RcString currentViewId;
+
   /// Maximum direct content chunks projected by later incremental source edits.
   std::size_t maximumContentProjectionChunks = 4096;
 
@@ -208,6 +212,9 @@ public:
     const auto it = idToEntity_.find(id);
     return (it != idToEntity_.end()) ? it->second : entt::null;
   }
+
+  /// Make \p id refer to \p entity, which must have that ID, instead of the element it refers to.
+  void setEntityForId(const RcString& id, Entity entity) { idToEntity_[id] = entity; }
 
   /// Mark the backing document state as mutated.
   void bumpMutationRevision() const { getSharedDocumentState()->bumpMutationRevision(); }

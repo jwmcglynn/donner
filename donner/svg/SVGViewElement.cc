@@ -3,6 +3,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
 
 namespace donner::svg {
@@ -13,13 +14,13 @@ SVGViewElement SVGViewElement::CreateOn(EntityHandle handle) {
   handle.emplace<components::RenderingBehaviorComponent>(
       components::RenderingBehavior::Nonrenderable);
   // Stores the values in the viewport components; a view does not establish a viewport itself.
+  // It has no `PreserveAspectRatioComponent` until it specifies a value.
   handle.emplace<components::ViewBoxComponent>();
-  handle.emplace<components::PreserveAspectRatioComponent>();
   return SVGViewElement(handle);
 }
 
 void SVGViewElement::setViewBox(OptionalRef<Box2d> viewBox) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::ViewBoxComponent>(access).viewBox = viewBox;
 }
@@ -31,7 +32,7 @@ std::optional<Box2d> SVGViewElement::viewBox() const {
 }
 
 void SVGViewElement::setPreserveAspectRatio(PreserveAspectRatio preserveAspectRatio) {
-  DocumentMutationBatch mutation = handle_.mutationBatch();
+  auto mutation = mutationScope([this]() { components::LayoutSystem().invalidate(handle_); });
   DocumentWriteAccess& access = mutation.access();
   handle_.get_or_emplace<components::PreserveAspectRatioComponent>(access).preserveAspectRatio =
       preserveAspectRatio;

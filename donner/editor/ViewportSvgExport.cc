@@ -219,8 +219,9 @@ void OverrideStylesheetRootSize(std::vector<Attribute>& attributes,
       authored, DeclarationListParser::ParseOnlyDeclarations(exportedSize), spellings);
 }
 
-/// When an animation presents another `preserveAspectRatio` than the \p authored one, store the
-/// \p presented value in the exported root \p attributes. Otherwise they stay as authored.
+/// When an animation or the current view presents another `preserveAspectRatio` than the
+/// \p authored one, store the \p presented value in the exported root \p attributes. Otherwise
+/// they stay as authored.
 void ReplaceAnimatedAspectRatio(std::vector<Attribute>& attributes,
                                 const svg::PreserveAspectRatio& authored,
                                 const svg::PreserveAspectRatio& presented) {

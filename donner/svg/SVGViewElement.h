@@ -32,13 +32,14 @@ namespace donner::svg {
  * </svg>
  * ```
  *
- * Donner parses the element and exposes its attributes through the DOM. Selecting a view through a
- * URL fragment such as `#left` when rendering is not supported yet.
+ * An \ref xml_image that references a file with a fragment, such as `sprites.svg#left`, shows that
+ * view of it, and \ref SVGDocument::setCurrentView selects a view of the document itself. The
+ * `svgView()` and media fragment forms such as `#xywh=0,0,10,10` are not supported.
  *
  * | Attribute             | Default         | Description |
  * | ---------------------:| :-------------: | :---------- |
  * | `viewBox`             | (none)          | A list of four numbers (min-x, min-y, width, height) separated by whitespace and/or commas that specify the rectangle in user space this view shows. |
- * | `preserveAspectRatio` | `xMidYMid meet` | How the `viewBox` of this view is fitted to the viewport when the view is applied. |
+ * | `preserveAspectRatio` | `xMidYMid meet` | How the `viewBox` of this view is fitted to the viewport when the view is applied. A view without the attribute uses the value of the root. |
  */
 
 /**
@@ -96,6 +97,10 @@ public:
   /**
    * Set the `preserveAspectRatio` attribute, which determines how the view's `viewBox` is fitted
    * to the viewport when the view is applied.
+   *
+   * A view that specifies no value uses the one of the root \ref xml_svg. Any value set here, also
+   * the default `xMidYMid meet`, overrides the root. To use the root's value again, set the
+   * attribute and remove it.
    *
    * @param preserveAspectRatio The preserveAspectRatio value to set.
    */

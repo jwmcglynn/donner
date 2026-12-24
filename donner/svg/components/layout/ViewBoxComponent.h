@@ -5,6 +5,7 @@
 
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
+#include "donner/svg/components/CurrentView.h"
 
 namespace donner::svg::components {
 
@@ -26,15 +27,31 @@ struct AnimatedViewBoxComponent {
 };
 
 /**
- * Return the presented `viewBox` for \p entity, overlaying any active \ref AnimatedViewBoxComponent
- * over \ref ViewBoxComponent.
+ * Return the `viewBox` that \p entity itself presents, overlaying any active
+ * \ref AnimatedViewBoxComponent over \ref ViewBoxComponent and ignoring the document's current
+ * view.
  */
-inline std::optional<Box2d> PresentedViewBox(const Registry& registry, Entity entity) {
+inline std::optional<Box2d> ElementPresentedViewBox(const Registry& registry, Entity entity) {
   if (const auto* animated = registry.try_get<AnimatedViewBoxComponent>(entity)) {
     return animated->viewBox;
   }
   const auto* base = registry.try_get<ViewBoxComponent>(entity);
   return base ? base->viewBox : std::nullopt;
+}
+
+/**
+ * Return the presented `viewBox` for \p entity: for the root `<svg>`, the one of the document's
+ * current view if that has a `viewBox`, otherwise the one \p entity presents itself.
+ *
+ * @see https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers
+ */
+inline std::optional<Box2d> PresentedViewBox(const Registry& registry, Entity entity) {
+  if (const Entity view = ViewOverridingRoot(registry, entity); view != entt::null) {
+    if (const std::optional<Box2d> viewBox = ElementPresentedViewBox(registry, view)) {
+      return viewBox;
+    }
+  }
+  return ElementPresentedViewBox(registry, entity);
 }
 
 /**

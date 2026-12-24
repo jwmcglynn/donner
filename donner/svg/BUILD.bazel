@@ -211,6 +211,7 @@ donner_cc_library(
         "//donner/base/xml/components",
         "//donner/css",
         "//donner/svg/components:components_core",
+        "//donner/svg/components:current_view",
         "//donner/svg/components:font_resource_graph_headers",
         "//donner/svg/components/animation:animation_system_headers",
         "//donner/svg/components/animation:components",

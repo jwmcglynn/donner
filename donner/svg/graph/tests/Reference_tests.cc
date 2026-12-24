@@ -73,5 +73,16 @@ TEST(ReferenceTest, RejectsOversizedNullAndInvalidUtf8RepresentationsBeforeLooku
                    .hasSafeRepresentation());
 }
 
+/// The decoded fragment is an element ID, and one that cannot be an ID is empty.
+TEST(ReferenceTest, DecodedFragment) {
+  EXPECT_EQ(Reference("file.svg#left").decodedFragment(), "left");
+  EXPECT_EQ(Reference("#a%20b").decodedFragment(), "a b");
+  EXPECT_EQ(Reference("file.svg#%C3%A9").decodedFragment(), "\xC3\xA9");
+  EXPECT_EQ(Reference("file.svg#50%").decodedFragment(), "50%");
+  EXPECT_EQ(Reference("file.svg").decodedFragment(), "");
+  EXPECT_EQ(Reference("file.svg#a%00b").decodedFragment(), "");
+  EXPECT_EQ(Reference("file.svg#%FF").decodedFragment(), "");
+}
+
 }  // namespace
 }  // namespace donner::svg

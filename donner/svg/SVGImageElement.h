@@ -41,6 +41,12 @@ namespace donner::svg {
  * <image href="image.png" x="10" y="10" width="100" height="100" />
  * ```
  *
+ * A fragment that names a \ref xml_view element of an SVG file shows that view of the file, which
+ * suits a sprite sheet. Any other fragment shows the whole file.
+ * ```xml
+ * <image href="sprites.svg#left" width="100" height="100" />
+ * ```
+ *
  * To reference an embedded image using a data URL:
  * ```xml
  * <image href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQBAMAAADt3eJSAAAAFVBMVEUAAAAisUztHCSo5h3/8gD/fgBNbfOxiPXkAAAAAXRSTlMAQObYZgAAAD9JREFUCNdjwASMDIxABGIICEIZQAFBARADDOEMZMCkxMrAwmAMZCmwBrgwM4AZLCzMbAlABlCKmSEBrgYPAACkeQLx8K5PDQAAAABJRU5ErkJggg==" />

@@ -13,6 +13,7 @@ donner_cc_library(
         "//donner/svg:__subpackages__",
     ],
     deps = [
+        "//donner/svg/components:current_view",
         "//donner/svg/core",
         "//donner/svg/properties:property",
     ],

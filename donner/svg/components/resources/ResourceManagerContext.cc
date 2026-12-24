@@ -13,6 +13,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/encoding/Decompress.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -20,6 +21,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/StylesheetImportLoader.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
+#include "donner/svg/graph/Reference.h"
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
@@ -216,15 +218,44 @@ SubDocumentCache& PrepareSubDocumentCache(Registry& registry) {
   return cache;
 }
 
-bool AttachCachedSubDocument(Registry& registry, Entity entity, const RcString& href) {
+/// The document and view that an `<image>` or `<feImage>` `href` names.
+struct ImageTarget {
+  RcString url;     //!< URL to fetch, without a fragment. Also the cache key of the plain document.
+  RcString viewId;  //!< ID in the fragment, percent-decoded, or empty.
+
+  /// Split \p reference into the URL to fetch and the view to display.
+  explicit ImageTarget(const Reference& reference)
+      : url(reference.documentUrl()), viewId(reference.decodedFragment()) {
+    if (url.empty()) {
+      // A data URL, which keeps any '#' as part of its data.
+      url = reference.href;
+      viewId = RcString();
+    }
+  }
+
+  /// Cache key of the document that displays the view, or \ref url without one. An external URL
+  /// here has no '#', so the key of a view differs from that of every plain document.
+  RcString viewKey() const { return viewId.empty() ? url : RcString(url + "#" + viewId); }
+};
+
+/// True if \p viewId names a `view` element in \p document. False for an empty ID.
+bool HasView(const SVGDocumentHandle& document, const RcString& viewId) {
+  const DocumentReadAccess access(*document);
+  return FindViewById(document->registry(), viewId) != entt::null;
+}
+
+bool AttachCachedSubDocument(Registry& registry, Entity entity, const ImageTarget& target) {
   auto* cache = registry.ctx().find<SubDocumentCache>();
-  if (!cache) {
+  if (!cache || !cache->contains(target.url)) {
     return false;
   }
   if (!cache->bindFamily(registry)) {
     return false;
   }
-  auto cachedDocument = cache->get(href);
+  auto cachedDocument = cache->get(target.url);
+  if (cachedDocument && HasView(*cachedDocument, target.viewId)) {
+    cachedDocument = cache->get(target.viewKey());
+  }
   if (!cachedDocument) {
     return false;
   }
@@ -232,7 +263,47 @@ bool AttachCachedSubDocument(Registry& registry, Entity entity, const RcString& 
   return true;
 }
 
-void LoadSvgImage(Registry& registry, Entity entity, const ImageComponent& image,
+/// Whether \p target names a view that the sub-document limits already refuse. This is known
+/// without fetching, so views past a limit do not each charge the resource budget for the file's
+/// bytes.
+bool IsRefusedView(const Registry& registry, const ImageTarget& target) {
+  const auto* cache = registry.ctx().find<SubDocumentCache>();
+  if (!cache || target.viewId.empty() || !cache->securityStats().rejected) {
+    return false;
+  }
+  const auto document = cache->get(target.url);
+  return document && HasView(*document, target.viewId) && !cache->get(target.viewKey());
+}
+
+/**
+ * Parse the document that \p target names. Each view gets its own document, because a document
+ * displays one view at a time and changing it would lay the document out again for every draw. The
+ * cache's limits count each of these like any other sub-document.
+ */
+std::optional<SVGDocumentHandle> ParseImageDocument(
+    SubDocumentCache& cache, const ImageTarget& target, const std::vector<uint8_t>& content,
+    const SubDocumentCache::ParseCallback& parseCallback, ParseWarningSink& warningSink) {
+  auto document = cache.getOrParse(target.url, content, parseCallback, warningSink);
+  if (!document || !HasView(*document, target.viewId)) {
+    return document;
+  }
+  // The plain document already reported the file's warnings.
+  ParseWarningSink repeatedWarnings = ParseWarningSink::Disabled();
+  auto viewDocument = cache.getOrParse(target.viewKey(), content, parseCallback, repeatedWarnings);
+  if (viewDocument) {
+    const DocumentWriteAccess access = (*viewDocument)->write();
+    (*viewDocument)->registry().ctx().get<SVGDocumentContext>().currentViewId = target.viewId;
+  }
+  return viewDocument;
+}
+
+/// Key that records a failure to load \p target: only the view if the file itself is loaded.
+RcString FailureKey(const Registry& registry, const ImageTarget& target) {
+  const auto* cache = registry.ctx().find<SubDocumentCache>();
+  return cache != nullptr && cache->get(target.url) ? target.viewKey() : target.url;
+}
+
+void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
                   size_t& remainingResourceBytes, VectorSet<RcString>& failedUrls,
@@ -240,7 +311,7 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageComponent& image
   if (!svgParseCallback) {
     warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
                                            FileOffset::Offset(0)));
-    RememberImageFailure(failedUrls, image.href);
+    RememberImageFailure(failedUrls, target.url);
     registry.emplace<LoadedImageComponent>(entity);
     return;
   }
@@ -249,12 +320,12 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageComponent& image
   auto guardedParseCallback =
       GuardSvgParseCallback(registry, svgParseCallback, remainingResourceBytes);
   auto subDocument =
-      cache.getOrParse(image.href, svgContent.data, guardedParseCallback, warningSink);
+      ParseImageDocument(cache, target, svgContent.data, guardedParseCallback, warningSink);
   if (subDocument) {
     registry.emplace<LoadedSVGImageComponent>(entity, std::move(*subDocument));
     return;
   }
-  RememberImageFailure(failedUrls, image.href);
+  RememberImageFailure(failedUrls, FailureKey(registry, target));
   registry.emplace<LoadedImageComponent>(entity);
 }
 
@@ -375,7 +446,8 @@ bool PrepareDeferredImageRetry(Registry& registry, Entity entity, const RcString
 }
 
 void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponent& image,
-                          UrlLoaderError error, const std::optional<size_t>& deferredBytes,
+                          const RcString& failureKey, UrlLoaderError error,
+                          const std::optional<size_t>& deferredBytes,
                           VectorSet<RcString>& failedUrls, ParseWarningSink& warningSink) {
   warningSink.add(
       ParseDiagnostic::Error(RcString(std::string(ToString(error))), FileOffset::Offset(0)));
@@ -385,8 +457,15 @@ void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponen
     registry.emplace<LoadedImageComponent>(entity);
     return;
   }
-  RememberImageFailure(failedUrls, image.href);
+  RememberImageFailure(failedUrls, failureKey);
   registry.emplace<LoadedImageComponent>(entity);
+}
+
+/// True if the file of \p target, or that view of it, is known not to load.
+bool HasFailed(Registry& registry, const ImageTarget& target,
+               const VectorSet<RcString>& failedUrls) {
+  return failedUrls.contains(target.url) || failedUrls.contains(target.viewKey()) ||
+         IsRefusedView(registry, target);
 }
 
 void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface& loader,
@@ -402,25 +481,27 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
       std::string_view(image.href).starts_with("#")) {
     return;
   }
-  if (failedUrls.contains(image.href)) {
-    ++securityStats.cacheHits;
-    registry.emplace<LoadedImageComponent>(entity);
+  const ImageTarget target{Reference(image.href)};
+  // Documents that are already loaded stay usable when another view of the file fails.
+  if (DeferredImageStillBlocked(registry, entity, image.href) ||
+      AttachCachedSubDocument(registry, entity, target)) {
     return;
   }
-  if (DeferredImageStillBlocked(registry, entity, image.href) ||
-      AttachCachedSubDocument(registry, entity, image.href)) {
+  if (HasFailed(registry, target, failedUrls)) {
+    ++securityStats.cacheHits;
+    registry.emplace<LoadedImageComponent>(entity);
     return;
   }
 
   std::shared_ptr<DecodedImageReservation> reservation;
   size_t remainingBytesCandidate = remainingResourceBytes;
   auto loadedResult =
-      LoadBudgetedImage(registry, loader, image.href, remainingBytesCandidate, reservation);
+      LoadBudgetedImage(registry, loader, target.url, remainingBytesCandidate, reservation);
   auto& imageResult = loadedResult.result;
   if (const auto* error = std::get_if<UrlLoaderError>(&imageResult)) {
     remainingResourceBytes = remainingBytesCandidate;
-    HandleImageLoadError(registry, entity, image, *error, loadedResult.deferredBytes, failedUrls,
-                         warningSink);
+    HandleImageLoadError(registry, entity, image, FailureKey(registry, target), *error,
+                         loadedResult.deferredBytes, failedUrls, warningSink);
     return;
   }
   if (auto* svgContent = std::get_if<SvgImageContent>(&imageResult)) {
@@ -428,7 +509,7 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
       return;
     }
     remainingResourceBytes = remainingBytesCandidate;
-    LoadSvgImage(registry, entity, image, *svgContent, svgParseCallback, remainingResourceBytes,
+    LoadSvgImage(registry, entity, target, *svgContent, svgParseCallback, remainingResourceBytes,
                  failedUrls, warningSink);
     return;
   }
@@ -909,7 +990,8 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
   if (!PrepareDeferredImageRetry(registry_, entity, image->href)) {
     return registry_.try_get<LoadedImageComponent>(entity);
   }
-  if (failedImageUrls_.contains(image->href)) {
+  const ImageTarget target{Reference(image->href)};
+  if (failedImageUrls_.contains(target.url)) {
     ++fetchSecurityStats_.cacheHits;
     return nullptr;
   }
@@ -931,7 +1013,7 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
                                              : static_cast<ResourceLoaderInterface&>(nullLoader);
   std::shared_ptr<DecodedImageReservation> reservation;
   auto loadedResult =
-      LoadBudgetedImage(registry_, imageLoader, image->href, remainingResourceBytes_, reservation);
+      LoadBudgetedImage(registry_, imageLoader, target.url, remainingResourceBytes_, reservation);
   auto& imageResult = loadedResult.result;
   if (std::holds_alternative<ImageResource>(imageResult)) {
     registry_.remove<DeferredDecodedImageComponent>(entity);
@@ -946,7 +1028,7 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
     return nullptr;
   }
 
-  RememberImageFailure(failedImageUrls_, image->href);
+  RememberImageFailure(failedImageUrls_, target.url);
 
   // TODO(jwm): Plumb loading error out, and handle SvgImageContent once sub-document
   // rendering is implemented.

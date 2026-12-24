@@ -16,6 +16,7 @@ cc_library(
     ],
     deps = [
         "//donner/base",
+        "//donner/base/encoding:url_decode",
         "//donner/svg/components:attached_id_lookup",
         "//donner/svg/components:element_type_component",
     ],

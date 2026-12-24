@@ -1,6 +1,10 @@
 #include "donner/svg/graph/Reference.h"
 
+#include <cstdint>
+#include <vector>
+
 #include "donner/base/Utf8.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 
@@ -92,6 +96,19 @@ std::string_view Reference::fragment() const {
   }
 
   return sv.substr(hashPos + 1);
+}
+
+RcString Reference::decodedFragment() const {
+  if (!hasSafeRepresentation()) {
+    return RcString();
+  }
+  const std::vector<uint8_t> bytes = UrlDecode(fragment());
+  const std::string_view decoded(reinterpret_cast<const char*>(bytes.data()),  // NOLINT: bytes
+                                 bytes.size());
+  if (decoded.find('\0') != std::string_view::npos || !Utf8::IsValidString(decoded)) {
+    return RcString();
+  }
+  return RcString(decoded);
 }
 
 std::optional<ResolvedReference> Reference::resolve(Registry& registry) const {
