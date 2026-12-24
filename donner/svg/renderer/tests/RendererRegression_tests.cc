@@ -3818,6 +3818,51 @@ TEST_F(RendererRegressionTests, FeImageDrawsTheLastElementsReferencedContent) {
   }
 }
 
+TEST_F(RendererRegressionTests, FeImageDrawsContentThatEarlierElementsUseToo) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  const std::string head = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <rect width="16" height="16" fill="white"/>
+    </mask>
+    <filter id="keep" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feOffset/>
+    </filter>
+    <pattern id="p" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green"/>
+    </pattern>
+    <pattern id="q" patternUnits="userSpaceOnUse" width="16" height="16">
+      <rect width="16" height="16" fill="green" filter="url(#keep)"/>
+    </pattern>
+    <marker id="k" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12">
+      <rect width="12" height="12" fill="green"/>
+    </marker>
+    <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+      <feImage href="#source"/>
+    </filter>)svg";
+  for (const std::string_view shape : {
+           R"svg(<path d="M0 0H12V12H0Z" fill="green"/>)svg",
+           R"svg(<path d="M0 0H12V12H0Z" fill="url(#p)"/>)svg",
+           R"svg(<path d="M0 0H12V12H0Z" fill="url(#q)"/>)svg",
+           R"svg(<path d="M0 0H12" fill="none" marker-start="url(#k)"/>)svg",
+           R"svg(<path d="M0 0H12V12H0Z" fill="green" mask="url(#m)"/>)svg",
+       }) {
+    // The left half uses the content first.
+    for (const std::string_view first : {R"svg(<rect width="16" height="16" filter="url(#f)"/>)svg",
+                                         R"svg(<use href="#source"/>)svg"}) {
+      SCOPED_TRACE(std::string(shape) + " after " + std::string(first));
+      SVGDocument document = ParseSvg(
+          head + "<defs><g id=\"source\">" + std::string(shape) + "</g></defs>" +
+          std::string(first) +
+          R"svg(<rect width="16" height="16" transform="translate(16 0)" filter="url(#f)"/></svg>)svg");
+      const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+      EXPECT_THAT(PixelAt(bitmap, 6, 6), test::RgbaEq(0, 128, 0, 255)) << "first";
+      EXPECT_THAT(PixelAt(bitmap, 22, 6), test::RgbaEq(0, 128, 0, 255)) << "second";
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, FeImageDrawsAGroupOfTheDocumentLikeOneInDefs) {
   if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
     GTEST_SKIP() << "Requires filter effects";
