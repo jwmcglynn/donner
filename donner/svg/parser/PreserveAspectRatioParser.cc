@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/StringUtils.h"
 #include "donner/css/ComponentValue.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/parser/CssAttributeText.h"
@@ -83,9 +84,14 @@ public:
   /// Error about the current component value, which is quoted after \p reason.
   ParseDiagnostic invalid(std::string_view reason) const {
     const size_t start = offset();
-    const size_t end = offsetOf(index_ + 1);
+    // Leave out the comments between this value and the next one.
+    const CssAttributeText attribute(str_);
+    const size_t length =
+        StringUtils::TrimCssWhitespace(attribute.text().substr(start, offsetOf(index_ + 1) - start))
+            .size();
+    const size_t end = start + length;
     ParseDiagnostic err;
-    err.reason = std::string(reason) + ": '" + std::string(str_.substr(start, end - start)) + "'";
+    err.reason = std::string(reason) + ": '" + std::string(str_.substr(start, length)) + "'";
     err.range = {FileOffset::Offset(start), FileOffset::Offset(end)};
     return err;
   }

@@ -52,6 +52,7 @@
 #include "donner/svg/parser/AnimationAttributeParser.h"
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/parser/CssAttributeText.h"
+#include "donner/svg/parser/CssAttributeValue.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
 #include "donner/svg/parser/ListParser.h"
 #include "donner/svg/parser/Number2dParser.h"
@@ -80,44 +81,6 @@ bool IsOverriddenXLinkHref(const SVGElement& element, const XMLQualifiedNameRef&
          element.hasAttribute(XMLQualifiedNameRef("href"));
 }
 
-/// The text of the only CSS component value in \p value, without the comments around it. Returns
-/// \p value unchanged if it has no comment, or if it does not hold exactly one component value.
-///
-/// See https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
-std::string_view SkipSurroundingComments(std::string_view value UTILS_LIFETIME_BOUND) {
-  if (value.find('/') == std::string_view::npos) {
-    return value;
-  }
-
-  std::string_view single;
-  size_t count = 0;
-  const auto error =
-      ListParser::Parse(value, [&](const css::ComponentValue&, std::string_view source) {
-        single = source;
-        ++count;
-      });
-  return !error && count == 1 ? single : value;
-}
-
-/// The keyword that \p value holds. Attributes with a CSS grammar allow white space and comments
-/// around the keyword, and escapes in it, see
-/// https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax. Any other value is returned as
-/// text, which matches no keyword.
-RcString KeywordText(std::string_view value) {
-  value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
-  if (value.find('\\') != std::string_view::npos) {
-    if (auto ident = TryGetSingleIdent(css::parser::ValueParser::Parse(value))) {
-      return *std::move(ident);
-    }
-  }
-  return RcString(value);
-}
-
-/// Whether \p value is \p keyword, see \ref KeywordText.
-bool IsKeyword(std::string_view value, std::string_view keyword) {
-  return KeywordText(value) == keyword;
-}
-
 std::optional<double> ParseNumberNoSuffix(std::string_view str) {
   str = StringUtils::TrimCssWhitespace(str);
   const auto maybeResult = donner::parser::NumberParser::Parse(str);
@@ -141,46 +104,17 @@ std::optional<int> CheckedInteger(double value, int minimum, int maximum) {
   return static_cast<int>(value);
 }
 
-/// Parses a length attribute. \p minClamp applies to the result of a math function such as
-/// `calc()`, not to a literal.
+/// Parses a length attribute, or adds a warning and returns \c std::nullopt. See
+/// \ref ParseLengthAttributeValue for \p minClamp.
 std::optional<Lengthd> ParseLengthAttribute(
     SVGParserContext& context, std::string_view value,
     double minClamp = -std::numeric_limits<double>::infinity()) {
-  value = SkipSurroundingComments(value);
-  if (value.find_first_of("(\\") != std::string_view::npos) {
-    const auto parsedComponents = css::parser::ValueParser::Parse(value);
-    auto maybeMathLength = ParseLengthPercentage(parsedComponents, /*allowUserUnits=*/true,
-                                                 /*allowPercentage=*/true, minClamp);
-    if (maybeMathLength.hasError()) {
-      context.addSubparserWarning(std::move(maybeMathLength.error()),
-                                  context.parserOriginFrom(value));
-      return std::nullopt;
-    }
-    return maybeMathLength.result();
-  }
-
-  using donner::parser::LengthParser;
-
-  value = StringUtils::TrimCssWhitespace(value);
-  LengthParser::Options options;
-  options.unitOptional = true;
-
-  auto maybeLengthResult = LengthParser::Parse(value, options);
-  if (maybeLengthResult.hasError()) {
-    context.addSubparserWarning(std::move(maybeLengthResult.error()),
-                                context.parserOriginFrom(value));
+  auto length = ParseLengthAttributeValue(value, minClamp);
+  if (length.hasError()) {
+    context.addSubparserWarning(std::move(length.error()), context.parserOriginFrom(value));
     return std::nullopt;
   }
-
-  if (maybeLengthResult.result().consumedChars != value.size()) {
-    ParseDiagnostic err;
-    err.reason = "Unexpected data at end of attribute";
-    err.range.start = FileOffset::Offset(maybeLengthResult.result().consumedChars);
-    context.addSubparserWarning(std::move(err), context.parserOriginFrom(value));
-    return std::nullopt;
-  }
-
-  return maybeLengthResult.result().length;
+  return length.result();
 }
 
 /// The entries of a text positioning list, or the empty list with a warning when \p list has an
@@ -2269,13 +2203,13 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(SVGParserConte
     }
   } else if (name == XMLQualifiedNameRef("method")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().method =
-        components::TextPathComponent::MethodFromAttribute(KeywordText(value));
+        components::TextPathComponent::MethodFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("side")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().side =
-        components::TextPathComponent::SideFromAttribute(KeywordText(value));
+        components::TextPathComponent::SideFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("spacing")) {
     element.entityHandle().get_or_emplace<components::TextPathComponent>().spacing =
-        components::TextPathComponent::SpacingFromAttribute(KeywordText(value));
+        components::TextPathComponent::SpacingFromAttribute(value);
   } else if (name == XMLQualifiedNameRef("x")) {
     element.setXList(ParseLengthListAttribute(context, value));
   } else if (name == XMLQualifiedNameRef("y")) {

@@ -104,6 +104,7 @@ donner_cc_library(
         "AngleParser.cc",
         "AnimationAttributeParser.cc",
         "ClockValueParser.cc",
+        "CssAttributeValue.cc",
         "CssTransformParser.cc",
         "LengthPercentageParser.cc",
         "Number2dParser.cc",
@@ -119,6 +120,7 @@ donner_cc_library(
         "AnimationAttributeParser.h",
         "ClockValueParser.h",
         "CssAttributeText.h",
+        "CssAttributeValue.h",
         "CssTransformParser.h",
         "LengthPercentageParser.h",
         "ListParser.h",
@@ -151,6 +153,7 @@ donner_cc_test(
     srcs = [
         "tests/AngleParser_tests.cc",
         "tests/ClockValueParser_tests.cc",
+        "tests/CssAttributeValue_tests.cc",
         "tests/CssTransformParser_tests.cc",
         "tests/LengthPercentageParser_tests.cc",
         "tests/ListParser_tests.cc",

@@ -44,6 +44,10 @@ TEST(PreserveAspectRatioParser, CommentsAndEscapes) {
   EXPECT_THAT(PreserveAspectRatioParser::Parse("none, slice"),
               ParseErrorIs("Invalid meetOrSlice: ','"));
   EXPECT_THAT(PreserveAspectRatioParser::Parse("/**/invalid"), ParseErrorRange(4, 11));
+
+  // Comments after the value are not quoted.
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("invalid/**/ slice"),
+              testing::AllOf(ParseErrorIs("Invalid align: 'invalid'"), ParseErrorRange(0, 7)));
 }
 
 TEST(PreserveAspectRatioParser, BadToken) {

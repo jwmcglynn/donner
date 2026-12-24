@@ -290,6 +290,21 @@ TEST(SVGTextPathElementTests, KeywordAccessorsFollowAttributeEdits) {
               KeywordsAre(TextPathMethod::Align, TextPathSpacing::Exact, TextPathSide::Left));
 }
 
+/// @test The accessors read comments and escapes as the parser does, and the text is kept.
+TEST(SVGTextPathElementTests, KeywordAccessorsAcceptCommentsAndEscapes) {
+  auto doc = makeTextPathDocument();
+  auto textPath = queryTextPath(doc);
+
+  textPath.setAttribute("method", "stretch/**/");
+  textPath.setAttribute("spacing", "/* a */ auto");
+  textPath.setAttribute("side", "\\72ight");
+  EXPECT_THAT(textPath,
+              KeywordsAre(TextPathMethod::Stretch, TextPathSpacing::Auto, TextPathSide::Right));
+  EXPECT_THAT(textPath.getAttribute("method"), Optional(ToStringIs("stretch/**/")));
+  EXPECT_THAT(textPath.getAttribute("spacing"), Optional(ToStringIs("/* a */ auto")));
+  EXPECT_THAT(textPath.getAttribute("side"), Optional(ToStringIs("\\72ight")));
+}
+
 TEST(SVGTextPathElementTests, KeywordSettersWorkOnCreatedElement) {
   // The document keeps source text, but the created element has none yet.
   SVGDocument document = makeTextPathDocument();

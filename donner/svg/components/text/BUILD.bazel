@@ -43,6 +43,7 @@ cc_library(
         "//donner/css:core",
         "//donner/svg/components:components_core",
         "//donner/svg/core",
+        "//donner/svg/parser:parser_core",
         "//donner/svg/properties:property_parsing",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/text:text_types_headers",

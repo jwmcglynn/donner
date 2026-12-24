@@ -796,6 +796,26 @@ TEST(AttributeParserTest, CssCommentsDoNotJoinTokens) {
               testing::Eq(std::nullopt));
 }
 
+/// @test An edit reads the attribute as the parser does, and getAttribute() returns its text.
+TEST(AttributeParserTest, CssTokensInAttributeEdits) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg"><linearGradient id="linear"/></svg>)");
+  auto svg = document.svgElement();
+  auto linear = QueryElement<SVGLinearGradientElement>(document, "#linear");
+
+  svg.setAttribute("viewBox", "0 0/**/8 9");
+  linear.setAttribute("x1", "/**/7px");
+  linear.setAttribute("gradientUnits", "userSpace\\4fnUse/**/");
+
+  EXPECT_THAT(svg.viewBox(), testing::Optional(Box2d({0, 0}, {8, 9})));
+  EXPECT_THAT(linear.x1(), testing::Optional(Lengthd(7, Lengthd::Unit::Px)));
+  EXPECT_THAT(linear.gradientUnits(), testing::Eq(GradientUnits::UserSpaceOnUse));
+  EXPECT_THAT(svg.getAttribute("viewBox"), testing::Optional(ToStringIs("0 0/**/8 9")));
+  EXPECT_THAT(linear.getAttribute("x1"), testing::Optional(ToStringIs("/**/7px")));
+  EXPECT_THAT(linear.getAttribute("gradientUnits"),
+              testing::Optional(ToStringIs("userSpace\\4fnUse/**/")));
+}
+
 /// @test Vertical tab is not CSS white space. XML text cannot hold one, so it only arrives in a
 /// document that was built from nodes.
 TEST(AttributeParserTest, SurroundingVerticalTabIsInvalid) {

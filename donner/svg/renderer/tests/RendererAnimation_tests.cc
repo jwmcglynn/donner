@@ -419,6 +419,28 @@ TEST(RendererAnimation, AnimatedPointsAcceptComments) {
               testing::StartsWith("@@@@@@@@........"));
 }
 
+TEST(RendererAnimation, AnimatedViewBoxAcceptsComments) {
+  auto document = parseAnimated(R"svg(
+    <svg width="16" height="16" viewBox="0 0 16 16" preserveAspectRatio="none">
+      <set attributeName="viewBox" to="/**/0 0/**/32 16/**/" dur="2s"/>
+      <rect width="16" height="16" fill="black"/>
+    </svg>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@........"));
+}
+
+TEST(RendererAnimation, AnimatedPreserveAspectRatioAcceptsComments) {
+  auto document = parseAnimated(R"svg(
+    <svg width="16" height="16" viewBox="0 0 8 16">
+      <set attributeName="preserveAspectRatio" to="none/**/" dur="2s"/>
+      <rect width="8" height="16" fill="black"/>
+    </svg>)svg");
+  document.setTime(1);
+  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
+              testing::StartsWith("@@@@@@@@@@@@@@@@"));
+}
+
 TEST(RendererAnimation, SecureStaticDoesNotEvaluateAnimation) {
   parser::SVGParser::Options options;
   SVGDocument::Settings settings;
