@@ -7616,4 +7616,117 @@ TEST_F(XMLDocumentTests, RemoveNodeKeepsTextAfterRefusedEditAndSplitTag) {
   EXPECT_THAT(doc.source(), testing::HasSubstr("<b>old</b>"));
 }
 
+namespace {
+
+/// Values and source texts of the children of the first element in \p document.
+std::vector<std::pair<std::string, std::string>> TextsInSource(const XMLDocument& document) {
+  std::vector<std::pair<std::string, std::string>> result;
+  const XMLNode parent = document.root().firstChild().value();
+  for (auto child = parent.firstChild(); child; child = child->nextSibling()) {
+    const auto range = child->getNodeLocation();
+    result.emplace_back(std::string_view(child->value().value_or("")),
+                        range ? document.source().substr(*range->start.offset,
+                                                         *range->end.offset - *range->start.offset)
+                              : "no range");
+  }
+  return result;
+}
+
+/// Returns a document with the source `<r>ab</r>` and the two text nodes `a` and `b`.
+XMLDocument ParseAdjacentTexts() {
+  XMLDocument document = ParseDocument("<r>a<e/>b</r>");
+  const XMLNode parent = document.root().firstChild().value();
+  EXPECT_THAT(document.removeNode(ElementChild(parent, 0)).diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(TextsInSource(document),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("b", "b")));
+  return document;
+}
+
+}  // namespace
+
+TEST_F(XMLDocumentTests, EditOfTheSecondOfTwoTextsLeavesTheFirstAlone) {
+  XMLDocument doc = ParseAdjacentTexts();
+
+  EXPECT_THAT(ReplaceText(doc, "b", "xy").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("xy", "xy")));
+
+  EXPECT_THAT(ReplaceText(doc, "x", "z").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("zy", "zy")));
+}
+
+TEST_F(XMLDocumentTests, EditOfTheFirstOfTwoTextsLeavesTheSecondAlone) {
+  XMLDocument doc = ParseAdjacentTexts();
+
+  EXPECT_THAT(ReplaceText(doc, "a", "xy").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("xy", "xy"), testing::Pair("b", "b")));
+
+  EXPECT_THAT(ReplaceText(doc, "y", "z").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("xz", "xz"), testing::Pair("b", "b")));
+}
+
+TEST_F(XMLDocumentTests, TextTypedBetweenTwoTextsBelongsToOneOfThem) {
+  XMLDocument doc = ParseAdjacentTexts();
+  const std::size_t offset = doc.source().find('b');
+
+  EXPECT_THAT(ReplaceRange(doc, offset, 0, "c").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("cb", "cb")));
+}
+
+TEST_F(XMLDocumentTests, RemovingOneOfTwoTextsKeepsTheOtherInTheSource) {
+  for (const std::size_t removed : {0u, 1u}) {
+    SCOPED_TRACE(testing::Message() << "removed text: " << removed);
+    XMLDocument doc = ParseAdjacentTexts();
+    ASSERT_THAT(ReplaceText(doc, removed == 0 ? "b" : "a", "xy").diagnostic, Eq(std::nullopt));
+
+    const XMLNode parent = doc.root().firstChild().value();
+    const XMLNode text = removed == 0 ? *parent.firstChild() : *parent.lastChild();
+    EXPECT_THAT(doc.removeNode(text).diagnostic, Eq(std::nullopt));
+
+    EXPECT_EQ(doc.source(), "<r>xy</r>");
+    EXPECT_THAT(TextsInSource(doc), testing::ElementsAre(testing::Pair("xy", "xy")));
+  }
+}
+
+TEST_F(XMLDocumentTests, RepairOfTheSecondOfTwoTextsLeavesTheFirstAlone) {
+  XMLDocument doc = ParseAdjacentTexts();
+
+  EXPECT_THAT(ReplaceText(doc, "b", "&#;").diagnostic, testing::Ne(std::nullopt));
+  EXPECT_THAT(ReplaceText(doc, "&#;", "xy").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("xy", "xy")));
+  EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, EditOfTheMiddleOfThreeTextsLeavesTheOthersAlone) {
+  XMLDocument doc = ParseDocument("<r>a<e/>b<e/>c</r>");
+  const XMLNode parent = doc.root().firstChild().value();
+  ASSERT_THAT(doc.removeNode(ElementChild(parent, 1)).diagnostic, Eq(std::nullopt));
+  ASSERT_THAT(doc.removeNode(ElementChild(parent, 0)).diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(ReplaceText(doc, "b", "xy").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("xy", "xy"),
+                                   testing::Pair("c", "c")));
+}
+
+TEST_F(XMLDocumentTests, NodeOnlyInTheTreeDoesNotJoinTheTextsAroundIt) {
+  XMLDocument doc = ParseAdjacentTexts();
+  XMLNode parent = doc.root().firstChild().value();
+  parent.insertBefore(XMLNode::CreateElementNode(doc, "n"), parent.lastChild());
+
+  EXPECT_THAT(ReplaceText(doc, "b", "xy").diagnostic, Eq(std::nullopt));
+
+  EXPECT_THAT(TextsInSource(doc),
+              testing::ElementsAre(testing::Pair("a", "a"), testing::Pair("", "no range"),
+                                   testing::Pair("xy", "xy")));
+}
+
 }  // namespace donner::xml
