@@ -21,6 +21,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStopElement.h"
+#include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -486,6 +487,169 @@ void ExpectSettledFrames(ExternalUseDocument& host, Renderer& renderer, int fram
     }
     rebuilds = FullRebuilds(host);
   }
+}
+
+/// The content of a `<symbol>` without a `viewBox`, or that of its instances.
+struct SymbolContent {
+  std::string_view label;    ///< Refers to a string literal.
+  std::string_view content;  ///< Refers to a string literal.
+};
+
+std::string DocumentOf64(std::string_view content) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+         std::string(content) + "</svg>";
+}
+
+/// A file with `#s`, which holds \p content, and with \p defs.
+std::string SheetOfOneSymbol(std::string_view content, std::string_view attributes = "",
+                             std::string_view defs = "") {
+  return DocumentOf64(std::string(defs) + "<symbol id=\"s\" " + std::string(attributes) + ">" +
+                      std::string(content) + "</symbol>");
+}
+
+/// Four uses of one symbol, in two alternating sizes. They share one fill, because another one
+/// restyles the symbol.
+constexpr std::string_view kUsesInTwoSizes = R"svg(
+    <use href="sprites.svg#s" width="16" height="16" fill="red"/>
+    <use href="sprites.svg#s" x="16" width="8" height="8" fill="red"/>
+    <use href="sprites.svg#s" x="32" width="16" height="16" fill="red"/>
+    <use href="sprites.svg#s" x="48" width="8" height="8" fill="red"/>)svg";
+
+/// What \ref kUsesInTwoSizes draws, without any `<use>`.
+std::string InstancesInTwoSizes(std::string_view content, std::string_view defs = "") {
+  const auto instance = [&](std::string_view attributes) {
+    return "<svg " + std::string(attributes) + ">" + std::string(content) + "</svg>";
+  };
+  return DocumentOf64(std::string(defs) + instance(R"(width="16" height="16" fill="red")") +
+                      instance(R"(x="16" width="8" height="8" fill="red")") +
+                      instance(R"(x="32" width="16" height="16" fill="red")") +
+                      instance(R"(x="48" width="8" height="8" fill="red")"));
+}
+
+// A symbol clips its content to the size of each `<use>`, also when it keeps one layout for all.
+TEST(ExternalUseRetentionTest, SymbolInAbsoluteLengthsIsClippedToEachSize) {
+  const SymbolContent cases[] = {
+      {"clipped", R"svg(<rect width="16" height="8" fill="red"/>
+          <rect x="16" width="8" height="8" fill="red"/>
+          <rect x="32" width="16" height="8" fill="red"/>
+          <rect x="48" width="8" height="8" fill="red"/>)svg"},
+      {"visible", R"svg(<rect width="16" height="12" fill="red"/>
+          <rect x="16" width="16" height="12" fill="red"/>
+          <rect x="32" width="16" height="12" fill="red"/>
+          <rect x="48" width="16" height="12" fill="red"/>)svg"},
+  };
+  for (const auto& [label, expected] : cases) {
+    const bool visible = label == "visible";
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        DocumentOf64(R"svg(<use href="sprites.svg#s" width="16" height="8" fill="red"/>
+          <use href="sprites.svg#s" x="16" width="8" height="8" fill="red"/>
+          <use href="sprites.svg#s" x="32" width="16" height="8" fill="red"/>
+          <use href="sprites.svg#s" x="48" width="8" height="8" fill="red"/>)svg"),
+        SheetOfOneSymbol(R"svg(<rect width="16" height="12"/>)svg",
+                         visible ? R"(overflow="visible")" : ""));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectSettledFrames(*host, renderer, 3, DocumentOf64(expected), label);
+  }
+}
+
+TEST(ExternalUseRetentionTest, SymbolInAbsoluteLengthsKeepsOneLayoutForAllSizes) {
+  constexpr SymbolContent kCases[] = {
+      {"rect", R"svg(<rect x="1" y="2" width="5" height="4"/>)svg"},
+      {"rounded-rect", R"svg(<rect width="7" height="6" rx="2" ry="1"/>)svg"},
+      {"circle", R"svg(<circle cx="4" cy="4" r="3"/>)svg"},
+      {"ellipse", R"svg(<ellipse cx="4" cy="4" rx="3" ry="2"/>)svg"},
+      {"line", R"svg(<line x1="1" y1="1" x2="6" y2="7" stroke="black" stroke-width="2"/>)svg"},
+      {"path", R"svg(<path d="M1 1H12V6H1Z"/>)svg"},
+      {"polygon", R"svg(<polygon points="1,1 7,1 4,7"/>)svg"},
+      {"polyline", R"svg(<polyline points="1,1 7,1 4,7" fill="none" stroke="black"/>)svg"},
+      {"units", R"svg(<rect x="1px" width="1mm" height="4pt"/>)svg"},
+      {"dashes", R"svg(<path d="M0 4H12" stroke="black" stroke-width="2"
+          stroke-dasharray="2 1" stroke-dashoffset="1"/>)svg"},
+      {"group", R"svg(<g opacity="0.5"><g fill="green"><rect width="6" height="6"/></g>
+          <circle cx="6" cy="6" r="2"/></g>)svg"},
+  };
+  for (const auto& [label, content] : kCases) {
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectSettledFrames(*host, renderer, 3, InstancesInTwoSizes(content), label);
+  }
+}
+
+// Content that depends on the size, or that is not known to be independent of it.
+TEST(ExternalUseRetentionTest, SymbolInOtherLengthsFollowsEachSize) {
+  constexpr std::string_view kDefs = R"svg(<defs>
+      <linearGradient id="gradient"><stop stop-color="red"/>
+        <stop offset="1" stop-color="blue"/></linearGradient>
+      <clipPath id="clip"><rect width="4" height="4"/></clipPath>
+      <mask id="mask"><rect width="4" height="4" fill="white"/></mask>
+      <marker id="marker" markerWidth="2" markerHeight="2"><rect width="2" height="2"/></marker>
+      <filter id="filter"><feOffset dx="1"/></filter>
+      <rect id="half" width="50%" height="50%"/></defs>)svg";
+  constexpr SymbolContent kCases[] = {
+      {"rect", R"svg(<rect x="25%" y="25%" width="50%" height="50%"/>)svg"},
+      {"rounded-rect", R"svg(<rect width="7" height="6" rx="10%"/>)svg"},
+      {"circle", R"svg(<circle cx="50%" cy="50%" r="25%"/>)svg"},
+      {"ellipse", R"svg(<ellipse cx="50%" cy="50%" rx="25%" ry="50%"/>)svg"},
+      {"line", R"svg(<line x2="100%" y2="100%" stroke="black"/>)svg"},
+      {"math", R"svg(<rect width="calc(50% + 1px)" height="4"/>)svg"},
+      {"em", R"svg(<rect font-size="8px" width="0.5em" height="4"/>)svg"},
+      {"viewport-units", R"svg(<rect width="10vw" height="4"/>)svg"},
+      {"stroke-width", R"svg(<path d="M0 4H8" stroke="black" stroke-width="25%"/>)svg"},
+      {"dash-array", R"svg(<path d="M0 4H16" stroke="black" stroke-dasharray="25%"/>)svg"},
+      {"dash-offset", R"svg(<path d="M0 4H16" stroke="black" stroke-dasharray="4"
+          stroke-dashoffset="25%"/>)svg"},
+      {"inherited-stroke-width", R"svg(<g stroke-width="25%"><path d="M0 4H8" stroke="black"/>
+          </g>)svg"},
+      {"style-width", R"svg(<rect style="width: 50%" height="4"/>)svg"},
+      {"style-transform", R"svg(<rect style="transform: translate(50%, 0)" width="4" height="4"/>
+          )svg"},
+      {"transform-origin", R"svg(<rect transform="scale(0.5)" transform-origin="50% 50%"
+          width="8" height="8"/>)svg"},
+      {"in-group", R"svg(<g><rect width="2" height="2"/><rect width="50%" height="4"/></g>)svg"},
+      {"nested-svg", R"svg(<svg width="50%" height="50%"><rect width="50%" height="8"/></svg>)svg"},
+      {"default-size", R"svg(<svg><rect width="50%" height="50%"/></svg>)svg"},
+      {"use", R"svg(<use href="#half"/>)svg"},
+      {"gradient", R"svg(<rect width="8" height="4" fill="url(#gradient)"/>)svg"},
+      {"clip-path", R"svg(<rect width="8" height="8" clip-path="url(#clip)"/>)svg"},
+      {"mask", R"svg(<rect width="8" height="8" mask="url(#mask)"/>)svg"},
+      {"marker", R"svg(<path d="M1 1L5 5" stroke="black" marker-end="url(#marker)"/>)svg"},
+      {"filter", R"svg(<rect width="4" height="4" filter="url(#filter)"/>)svg"},
+      {"text", R"svg(<text x="25%" y="8" font-size="8">A</text>)svg"},
+  };
+  for (const auto& [label, content] : kCases) {
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(content, "", kDefs));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 3, InstancesInTwoSizes(content, kDefs),
+                 "size-dependent-" + std::string(label));
+  }
+}
+
+// The content can start or stop to depend on the size between frames.
+TEST(ExternalUseRetentionTest, SymbolFollowsEachSizeAfterItsContentChanges) {
+  constexpr std::string_view kAbsolute = R"svg(<rect width="4" height="8"/>)svg";
+  std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+      DocumentOf64(kUsesInTwoSizes), SheetOfOneSymbol(kAbsolute, "", "<style></style>"));
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  Renderer renderer;
+  ExpectSettledFrames(*host, renderer, 3, InstancesInTwoSizes(kAbsolute), "absolute");
+
+  SVGDocument sheet = SpriteSheetOf(*host);
+  SVGElement rect = sheet.querySelector("rect").value();
+  rect.setAttribute(xml::XMLQualifiedNameRef("width"), "50%");
+  ExpectFrames(host->document, renderer, 3,
+               InstancesInTwoSizes(R"svg(<rect width="50%" height="8"/>)svg"), "to-percentage");
+
+  rect.setAttribute(xml::XMLQualifiedNameRef("width"), "4");
+  ExpectSettledFrames(*host, renderer, 3, InstancesInTwoSizes(kAbsolute), "back-to-absolute");
+
+  sheet.querySelector("style").value().cast<SVGStyleElement>().setContents("rect { width: 25% }");
+  ExpectFrames(host->document, renderer, 3,
+               InstancesInTwoSizes(R"svg(<rect width="25%" height="8"/>)svg"), "stylesheet");
 }
 
 // Symbols whose layout is not kept between frames are laid out again: more of them than the file
