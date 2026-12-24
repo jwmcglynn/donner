@@ -7,6 +7,7 @@
 #include "donner/base/Length.h"
 #include "donner/base/Path.h"
 #include "donner/base/RcString.h"
+#include "donner/base/StringUtils.h"
 #include "donner/svg/core/TextPath.h"
 
 namespace donner::svg::components {
@@ -49,7 +50,8 @@ struct TextPathComponent {
    * @return The parsed value, or the initial value `align` if \p value is not one of the keywords.
    */
   static TextPathMethod MethodFromAttribute(std::string_view value) {
-    return value == "stretch" ? TextPathMethod::Stretch : TextPathMethod::Default;
+    return StringUtils::TrimCssWhitespace(value) == "stretch" ? TextPathMethod::Stretch
+                                                              : TextPathMethod::Default;
   }
 
   /**
@@ -59,7 +61,8 @@ struct TextPathComponent {
    * @return The parsed value, or the initial value `left` if \p value is not one of the keywords.
    */
   static TextPathSide SideFromAttribute(std::string_view value) {
-    return value == "right" ? TextPathSide::Right : TextPathSide::Default;
+    return StringUtils::TrimCssWhitespace(value) == "right" ? TextPathSide::Right
+                                                            : TextPathSide::Default;
   }
 
   /**
@@ -69,7 +72,8 @@ struct TextPathComponent {
    * @return The parsed value, or the initial value `exact` if \p value is not one of the keywords.
    */
   static TextPathSpacing SpacingFromAttribute(std::string_view value) {
-    return value == "auto" ? TextPathSpacing::Auto : TextPathSpacing::Default;
+    return StringUtils::TrimCssWhitespace(value) == "auto" ? TextPathSpacing::Auto
+                                                           : TextPathSpacing::Default;
   }
 };
 

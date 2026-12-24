@@ -15,10 +15,20 @@ TEST(PreserveAspectRatioParser, Empty) {
               ParseErrorIs("Unexpected end of string instead of align"));
 }
 
-TEST(PreserveAspectRatioParser, InvalidWhitespace) {
+TEST(PreserveAspectRatioParser, OnlyWhitespace) {
   EXPECT_THAT(PreserveAspectRatioParser::Parse(" "),
               ParseErrorIs("Unexpected end of string instead of align"));
+}
+
+TEST(PreserveAspectRatioParser, SurroundingWhitespace) {
   EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice "),
+              ParseResultIs(PreserveAspectRatio{Align::None, MeetOrSlice::Slice}));
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("\n xMinYMax  meet\t "),
+              ParseResultIs(PreserveAspectRatio{Align::XMinYMax, MeetOrSlice::Meet}));
+  EXPECT_THAT(PreserveAspectRatioParser::Parse(" xMinYMax "),
+              ParseResultIs(PreserveAspectRatio{Align::XMinYMax, MeetOrSlice::Meet}));
+  // Vertical tab is not CSS white space.
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice \v"),
               ParseErrorIs("End of attribute expected"));
 }
 
@@ -96,9 +106,8 @@ TEST(PreserveAspectRatioParser, RangeInvalidMeetOrSlice) {
 }
 
 TEST(PreserveAspectRatioParser, RangeEndOfAttribute) {
-  // "none slice " => after parsing "slice" (10 chars), remaining is " ".
-  // currentRange(0,1) = [10,11).
-  EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice "), ParseErrorRange(10, 11));
+  // The range starts where "slice" ends.
+  EXPECT_THAT(PreserveAspectRatioParser::Parse("none slice x"), ParseErrorRange(10, 11));
 }
 
 }  // namespace donner::svg::parser

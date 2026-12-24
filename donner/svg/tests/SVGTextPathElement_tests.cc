@@ -169,7 +169,7 @@ TEST(SVGTextPathElementTests, ParseMethodSideSpacingAndPositioningLists) {
       <defs><path id="myPath" d="M 10 80 Q 95 10 180 80" /></defs>
       <text font-family="fallback-font" font-size="16px">
         <textPath href="#myPath" startOffset="25%" method="stretch" side="right" spacing="auto"
-                  x="1 2%" y="3" dx="4 5" dy="6 7" rotate="0 90deg">
+                  x="1 2%" y="3" dx="4 5" dy="6 7" rotate="0 90">
           Text on path
         </textPath>
       </text>

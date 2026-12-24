@@ -6,6 +6,7 @@
 #include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -638,6 +639,72 @@ std::vector<EditCase> EditCases() {
   };
 }
 
+/// Edits that set a presentation attribute to a value that does not parse. SVG 2 section 4.2 then
+/// uses the initial value, so the previous value must not stay in effect.
+std::vector<EditCase> InvalidValueCases() {
+  const auto edit = [](const char* name, std::string_view before, std::string_view after,
+                       const char* attribute, const char* oldValue, const char* newValue) {
+    const auto body = [&](const char* value) {
+      return std::string(before) + " " + attribute + "='" + value + "'" + std::string(after);
+    };
+    return EditCase{name, body(oldValue), attribute, newValue, body(newValue)};
+  };
+  const auto filter = [&](const char* name, const std::string& primitive, const char* attribute,
+                          const char* oldValue, const char* newValue) {
+    EditCase result =
+        edit(name, "<filter id='f' color-interpolation-filters='sRGB'><" + primitive,
+             "/></filter><rect x='4' y='4' width='8' height='8' fill='red' filter='url(#f)'/>",
+             attribute, oldValue, newValue);
+    result.feature = RendererBackendFeature::FilterEffects;
+    result.needsFeature = true;
+    return result;
+  };
+  const std::string_view symbol =
+      "<defs><symbol id='s' viewBox='0 0 8 8'><rect width='8' height='8' fill='red'/></symbol>"
+      "</defs><use id='p' href='#s' height='8'";
+  return {
+      edit("rect-width", "<rect id='p' height='8'", "/>", "width", "8", "abc"),
+      edit("rect-width-variable", "<g style='--w: 8px'><rect id='p' height='8'", "/></g>", "width",
+           "var(--w)", "var(1)"),
+      edit("rect-x", "<rect id='p' width='8' height='8'", "/>", "x", "8", "abc"),
+      edit("circle-r", "<circle id='p' cx='8' cy='8'", "/>", "r", "8", "abc"),
+      edit("ellipse-rx", "<ellipse id='p' cx='8' cy='8' ry='8'", "/>", "rx", "4", "abc"),
+      edit("nested-svg-width", "<svg id='p' height='16'", "><rect width='16' height='16'/></svg>",
+           "width", "8", "abc"),
+      edit("use-width", symbol, "/>", "width", "8", "abc"),
+      edit("use-width-variable", symbol, "/>", "width", "8", "var(1)"),
+      edit("use-x", "<defs><rect id='r' width='8' height='8'/></defs><use id='p' href='#r'", "/>",
+           "x", "8", "abc"),
+      edit("transform", "<rect id='p' width='8' height='8'", "/>", "transform", "translate(8 8)",
+           "abc"),
+      edit("display", "<rect id='p' width='8' height='8'", "/>", "display", "none", "abc"),
+      edit("fill", "<rect id='p' width='8' height='8'", "/>", "fill", "none", "abc def"),
+      edit("opacity", "<rect id='p' width='8' height='8'", "/>", "opacity", "0", "abc"),
+      edit("visibility", "<rect id='p' width='8' height='8'", "/>", "visibility", "hidden", "abc"),
+      edit("inherited-fill", "<g fill='red'><rect id='p' width='8' height='8'", "/></g>", "fill",
+           "blue", "abc def"),
+      edit("inherited-stroke-width",
+           "<g stroke='red' stroke-width='6'><rect id='p' x='4' y='4' width='8' height='8'",
+           "/></g>", "stroke-width", "2", "-2"),
+      edit("inherited-fill-with-style",
+           "<g fill='red'><rect id='p' style='stroke: lime' width='8' height='8'", "/></g>", "fill",
+           "blue", "red !important"),
+      edit("path-d", "<path id='p' fill='blue'", "/>", "d", "M0 0H8V8H0Z", "none 4"),
+      edit("nested-svg-overflow", "<svg id='p' width='8' height='8'",
+           "><rect width='16' height='16'/></svg>", "overflow", "hidden", "abc"),
+      edit("gradient-transform", "<linearGradient id='p'",
+           "><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient>"
+           "<rect width='16' height='16' fill='url(#p)'/>",
+           "gradientTransform", "rotate(90)", "abc"),
+      edit("stop-color", "<linearGradient id='g'><stop stop-color='red'/><stop id='p' offset='1'",
+           "/></linearGradient><rect width='16' height='16' fill='url(#g)'/>", "stop-color", "blue",
+           "abc"),
+      filter("blur-std-deviation", "feGaussianBlur id='p'", "stdDeviation", "2", "abc"),
+      filter("color-matrix-type", "feColorMatrix id='p'", "type", "luminanceToAlpha", "abc"),
+      filter("color-matrix-values", "feColorMatrix id='p' type='saturate'", "values", "0", "abc"),
+  };
+}
+
 std::string CaseName(const testing::TestParamInfo<std::tuple<EditCase, Source>>& info) {
   std::ostringstream name;
   name << std::get<0>(info.param).name << "_" << std::get<1>(info.param);
@@ -655,7 +722,113 @@ INSTANTIATE_TEST_SUITE_P(Edits, TypedAttributeEditTest,
                                           testing::Values(Source::Store, Source::NoStore)),
                          CaseName);
 
+INSTANTIATE_TEST_SUITE_P(InvalidValues, TypedAttributeEditTest,
+                         testing::Combine(testing::ValuesIn(InvalidValueCases()),
+                                          testing::Values(Source::Store, Source::NoStore)),
+                         CaseName);
+
+class InvalidValuesSourceEditTest : public testing::TestWithParam<EditCase> {};
+
+// The same edits made in the source text, after a first frame.
+TEST_P(InvalidValuesSourceEditTest, EditMatchesAFreshParse) {
+  const EditCase& item = GetParam();
+  if (item.needsFeature && !ActiveRendererSupportsFeature(item.feature)) {
+    GTEST_SKIP() << "Feature disabled in this configuration";
+  }
+  std::optional<SVGDocument> document = Parse(item.body, Source::Store);
+  std::optional<SVGDocument> fresh = Parse(item.expected, Source::Store);
+  ASSERT_THAT(document, Optional(testing::_));
+  ASSERT_THAT(fresh, Optional(testing::_));
+  (void)RenderDocumentWithActiveBackend(*document);
+
+  // Replace the whole value of the edited attribute, which follows the marker id.
+  const std::string source(document->source());
+  const std::string attribute = std::string(" ") + item.attribute + "='";
+  const std::size_t start = source.find(attribute, source.find("id='p'")) + attribute.size();
+  const std::size_t end = source.find('\'', start);
+  ASSERT_THAT(end, Ne(std::string::npos));
+  EXPECT_TRUE(document
+                  ->applySourceEdit(xml::XMLEditIntent{
+                      .range = SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)},
+                      .replacement = item.value,
+                      .sourceVersion = document->sourceVersion(),
+                  })
+                  .applied);
+  ASSERT_THAT(document->source(), Eq(Document(item.expected)));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderDocumentWithActiveBackend(*fresh),
+      std::string(item.name) + "-source-edit", editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(InvalidValues, InvalidValuesSourceEditTest,
+                         testing::ValuesIn(InvalidValueCases()),
+                         [](const testing::TestParamInfo<EditCase>& info) {
+                           std::string name = info.param.name;
+                           std::ranges::replace(name, '-', '_');
+                           return name;
+                         });
+
+/// Renders a freshly parsed document that has the content \p body. A document that does not parse
+/// gives an empty bitmap, which matches no rendering.
+RendererBitmap RenderFresh(std::string_view body, Source source) {
+  std::optional<SVGDocument> document = Parse(body, source);
+  EXPECT_THAT(document, Optional(testing::_));
+  return document ? RenderDocumentWithActiveBackend(*document) : RendererBitmap{};
+}
+
 class TypedAttributeEditScopeTest : public testing::TestWithParam<Source> {};
+
+// An edit to a value that does not parse reports the error, keeps the attribute text and leaves
+// `style` alone. A valid value set afterwards applies.
+TEST_P(TypedAttributeEditScopeTest, InvalidValueIsReportedAndCanBeReplaced) {
+  const auto body = [](std::string_view width, std::string_view fill) {
+    return "<rect id='p' height='8' width='" + std::string(width) +
+           "'/><rect id='q' y='8' width='16' height='2' style='fill: lime' fill='" +
+           std::string(fill) + "'/>";
+  };
+  std::optional<SVGDocument> document = Parse(body("8", "red"), GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  SVGElement rect = document->querySelector("#p").value();
+  SVGElement styled = document->querySelector("#q").value();
+  (void)RenderDocumentWithActiveBackend(*document);
+
+  EXPECT_THAT(document->setElementAttribute(rect, "width", "abc").diagnostic, Optional(testing::_));
+  EXPECT_THAT(rect.getAttribute("width"), Optional(Eq("abc")));
+  EXPECT_THAT(document->setElementAttribute(styled, "fill", "abc def").diagnostic,
+              Optional(testing::_));
+
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                       RenderFresh(body("abc", "abc def"), GetParam()),
+                                       "invalid-value", editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(document->setElementAttribute(rect, "width", "12").diagnostic, Eq(std::nullopt));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(body("12", "abc def"), GetParam()),
+      "valid-value-after-invalid", editor::tests::PixelmatchIdentityParams());
+}
+
+// An invalid value set while an animation overrides the attribute does not show until the animation
+// ends. The initial value then applies.
+TEST_P(TypedAttributeEditScopeTest, InvalidValueDuringAnimationAppliesAfterIt) {
+  const std::string rect = "<rect id='p' height='8' fill='blue'";
+  std::optional<SVGDocument> document =
+      Parse(rect + " width='4'><set attributeName='width' to='12' dur='2s'/></rect>", GetParam());
+  ASSERT_THAT(document, Optional(testing::_));
+  document->setTime(1);
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(*document),
+                                       RenderFresh(rect + " width='12'/>", GetParam()), "animated",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  SVGElement target = document->querySelector("#p").value();
+  EXPECT_THAT(document->setElementAttribute(target, "width", "abc").diagnostic,
+              Optional(testing::_));
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(rect + " width='12'/>", GetParam()),
+      "invalid-value-while-animated", editor::tests::PixelmatchIdentityParams());
+  document->setTime(3);
+  editor::tests::CompareBitmapToBitmap(
+      RenderDocumentWithActiveBackend(*document), RenderFresh(rect + " width='abc'/>", GetParam()),
+      "invalid-value-after-animation", editor::tests::PixelmatchIdentityParams());
+}
 
 // An edit re-derives only the edited attribute: values set through the typed setters, most of
 // which do not write attributes, survive, and the element keeps its identity with no subtree or

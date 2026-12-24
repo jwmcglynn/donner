@@ -297,8 +297,8 @@ TEST(SVGForeignObjectElementTests, CssAutoMatchesInitialAndZerosHitTestBox) {
 }
 
 /// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on
-/// `<foreignObject>` and preserve the last valid geometry on live `setAttribute` mutations.
-TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+/// `<foreignObject>`, and live `setAttribute` mutations apply the initial value for them.
+TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAutoRejectedAndApplyInitialValue) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -315,9 +315,9 @@ TEST(SVGForeignObjectElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValid
               ParseErrorIs("Invalid length or percentage"));
   valid->setAttribute("height", "AUTO");
   EXPECT_THAT(valid->width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(valid->height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->height(), Eq(std::nullopt));
   EXPECT_THAT(valid->computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(valid->computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(valid->computedHeight(), Eq(std::nullopt));
 }
 
 }  // namespace donner::svg

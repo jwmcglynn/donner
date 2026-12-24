@@ -169,6 +169,15 @@ ParseResult<RcString> ParsePathDataProperty(std::span<const css::ComponentValue>
 std::optional<RcString> TryGetSingleIdent(std::span<const css::ComponentValue> components);
 
 /**
+ * Whether a presentation attribute holds `revert` or `revert-layer`. These CSS-wide keywords roll
+ * the attribute's own declaration back, which leaves the property as if the attribute were absent.
+ * The property parsers do not support them.
+ *
+ * @param value Presentation attribute value, which may contain comments and escapes.
+ */
+bool IsRollbackKeyword(std::string_view value);
+
+/**
  * Parse a `<length-percentage>`, which may optionally be set to "auto", in which case this returns
  * `std::nullopt`.
  *

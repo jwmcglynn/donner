@@ -604,9 +604,9 @@ TEST(SVGSVGElementTests, RootComputedGeometryCssAutoMatchesInitial) {
   EXPECT_THAT(warnings.warnings(), testing::IsEmpty());
 }
 
-/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<svg>` and
-/// preserve any previously parsed valid geometry on live `setAttribute` mutations.
-TEST(SVGSVGElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) {
+/// XML `width="auto"` and `height="auto"` presentation attributes remain invalid on `<svg>`, and
+/// live `setAttribute` mutations apply the initial value for them.
+TEST(SVGSVGElementTests, XmlWidthAndHeightAutoRejectedAndApplyInitialValue) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="auto" height="auto" />)svg", warnings);
@@ -621,9 +621,9 @@ TEST(SVGSVGElementTests, XmlWidthAndHeightAutoRejectedAndPreserveValidGeometry) 
               ParseErrorIs("Invalid length or percentage"));
   root.setAttribute("height", "AUTO");
   EXPECT_THAT(root.width(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(root.height(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.height(), Eq(std::nullopt));
   EXPECT_THAT(root.computedWidth(), Optional(LengthIs(50.0, Lengthd::Unit::None)));
-  EXPECT_THAT(root.computedHeight(), Optional(LengthIs(60.0, Lengthd::Unit::None)));
+  EXPECT_THAT(root.computedHeight(), Eq(std::nullopt));
 }
 
 /// Nested `svg` elements ignore CSS `width` and `height` in inline styles and stylesheet rules

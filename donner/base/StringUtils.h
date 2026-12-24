@@ -8,6 +8,8 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/Utils.h"
+
 namespace donner {
 
 namespace details {
@@ -457,6 +459,22 @@ public:
       strView.remove_suffix(1);
     }
     return strView;
+  }
+
+  /**
+   * Trims leading and trailing CSS white space: space, tab, line feed, carriage return and form
+   * feed (https://www.w3.org/TR/css-syntax-3/#whitespace). Unlike \ref TrimWhitespace, this keeps
+   * vertical tabs.
+   *
+   * @param str The string to trim, which must outlive the returned view.
+   * @return A view of the trimmed string.
+   */
+  static constexpr std::string_view TrimCssWhitespace(std::string_view str UTILS_LIFETIME_BOUND) {
+    constexpr std::string_view kWhitespace = " \t\n\r\f";
+    const std::size_t start = str.find_first_not_of(kWhitespace);
+    return start == std::string_view::npos
+               ? std::string_view()
+               : str.substr(start, str.find_last_not_of(kWhitespace) - start + 1);
   }
 
 private:

@@ -57,13 +57,10 @@ The findings that matter most, those against the CR's own chapters first:
   `:focus` and `:lang()` are selector errors, so `a, a:hover { fill: blue }` styles nothing.
 - **External style sheets named by `<?xml-stylesheet?>` or an HTML `link` are not loaded.** The
   instruction parses and is then discarded.
-- **An invalid presentation attribute inherits.** The CR gives it the property's initial value, so
-  `<g fill="red"><rect fill="bogus"/></g>` is black in the CR and red in Donner.
 - **Clip paths have two geometry defects.** `clip-rule` on the clipped element changes the clip, and
   a child transform inside `clipPathUnits="objectBoundingBox"` applies in the wrong order.
 - **Hit testing ignores clips and treats text as one box.** Clipped-away area captures events, and a
   `tspan` or a link inside text is never the target.
-- **`viewBox` with surrounding white space is dropped,** which changes the scale of the document.
 - **Wrapped SVG text is incomplete.** With `inline-size`, positioning lists still apply, lines break
   only after spaces, and text is not reordered bidirectionally.
 - **Fonts are the largest area outside the CR's own chapters.** Generic families such as `monospace`
@@ -325,7 +322,7 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
         default metrics: markers, mask and filter regions, filter primitive subregions, gradients
         and pattern tiles (3 to 5 days). `feat:css-values-4/unit-em`, `feat:css-values-4/unit-rem`
         in [css_syntax_values](../spec_audit/css_syntax_values.md).
-  - [ ] Decide and implement the invalid presentation attribute rule (1 to 2 days).
+  - [x] An invalid presentation attribute acts as the initial value.
         `feat:svg2/styling-presattr-invalid-value-initial` in
         [styling_properties](../spec_audit/styling_properties.md);
         `feat:svg2/painting-presentation-attribute-invalid-value` in

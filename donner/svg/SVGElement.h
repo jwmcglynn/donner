@@ -1004,15 +1004,18 @@ protected:
   /**
    * Set an attribute from an XML mutation and return any SVG semantic parse diagnostic.
    *
-   * Invalid presentation-attribute values are still stored in the XML attribute projection, but
-   * leave the previous valid SVG semantic component in place.
+   * A presentation attribute value that does not parse is stored as authored and takes part in the
+   * cascade as the property's initial value, both when a document is parsed and when an attribute
+   * is edited. The parse error is still returned. See
+   * https://www.w3.org/TR/2026/CR-SVG2-20261006/types.html#syntax.
    *
    * @param name Name of the attribute to set.
    * @param value New value to set.
    * @param[out] consumedAsPresentationAttribute When non-null, set to true if the value was
-   *   recognized and applied as a presentation attribute, and false if it was stored only as a
-   *   generic XML attribute. Lets a caller that needs to know the outcome avoid repeating the
-   *   presentation-attribute parse to find out.
+   *   recognized and applied as a presentation attribute, and false if it did not parse or was
+   *   stored only as a generic XML attribute, in which case the caller re-derives any state that
+   *   only the attribute parser sets. Lets a caller that needs to know the outcome avoid repeating
+   *   the presentation-attribute parse to find out.
    */
   std::optional<ParseDiagnostic> setAttributeFromXMLMutation(
       const xml::XMLQualifiedNameRef& name, std::string_view value,
@@ -1051,11 +1054,20 @@ private:
   using StyleEditRouter = bool (*)(EntityHandle, std::string_view, std::string_view);
   using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
+  /// Which value a presentation attribute contributes to the cascade.
+  enum class PresentationValue {
+    Authored,  //!< The attribute's text, which is rejected when it does not parse.
+    Initial,   //!< The property's initial value, whatever the text is.
+  };
   void setClassNameWithRouter(std::string_view name, StyleEditRouter route);
   void setStyleWithRouter(std::string_view style, StyleEditRouter route);
   ParseResult<bool> trySetPresentationAttributeWithRouter(
       std::string_view name, std::string_view value, StyleEditRouter route,
-      PresentationAttributeStore syncSource = nullptr);
+      PresentationAttributeStore syncSource = nullptr,
+      PresentationValue applied = PresentationValue::Authored);
+  /// Stores \p value, which did not parse, and applies the property's initial value for it.
+  void setInvalidPresentationAttribute(std::string_view name, std::string_view value,
+                                       StyleEditRouter route);
   std::optional<ParseDiagnostic> setAttributeWithRouter(const xml::XMLQualifiedNameRef& name,
                                                         std::string_view value, bool* consumed,
                                                         StyleEditRouter route);

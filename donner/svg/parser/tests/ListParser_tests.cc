@@ -99,6 +99,14 @@ TEST(ListParser, MixedSeparators) {
   EXPECT_THAT(ParseToList("1.0, 2.0 3.0"), ElementsAre("1.0", "2.0", "3.0"));
 }
 
+TEST(ListParser, ParenthesesKeepAnItemTogether) {
+  EXPECT_THAT(ParseToList("calc(1px + 2px) 3"), ElementsAre("calc(1px + 2px)", "3"));
+  EXPECT_THAT(ParseToList("max(1, (2 + 3)),4"), ElementsAre("max(1, (2 + 3))", "4"));
+  EXPECT_THAT(ParseToList("calc(1)calc(2)3"), ElementsAre("calc(1)", "calc(2)", "3"));
+  EXPECT_THAT(ParseToList("calc(1 + 2"), ElementsAre("calc(1 + 2"));
+  EXPECT_THAT(ParseToList("1) 2"), ElementsAre("1)", "2"));
+}
+
 TEST(ListParser, InvalidSyntax) {
   // Specific error checks can be added here if desired, e.g.:
   // ExpectParseFailure(",", "Unexpected comma, expected list item", 0);

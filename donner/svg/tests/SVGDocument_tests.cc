@@ -29,6 +29,7 @@
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/NodeLifetimeCollector.h"
@@ -2190,6 +2191,66 @@ TEST(SVGDocument, SourceBackedInvalidAttributeSetReportsProjectionDiagnostic) {
   ASSERT_TRUE(result.diagnostic.has_value());
   EXPECT_THAT(result.diagnostic->reason, testing::HasSubstr("Invalid length or percentage"));
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(width="not-a-length")"));
+}
+
+// Typing through an invalid value in the source shows the initial value, and restoring the text
+// restores the value.
+TEST(SVGDocument, SourceEditThroughInvalidPresentationAttribute) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g fill="red"><rect id="r" fill="blue" width="4"/></g></svg>)");
+  const std::string original(document.source());
+  SVGRectElement rect = document.querySelector("#r")->cast<SVGRectElement>();
+  const auto fill = [&]() { return rect.getComputedStyle().fill.get(); };
+  const auto solid = [](css::RGBA color) {
+    return Optional(PaintServer(PaintServer::Solid(css::Color(color))));
+  };
+
+  EXPECT_THAT(ReplaceInSource(document, "blue", "blu").diagnostic, Optional(testing::_));
+  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 0, 255)));
+  EXPECT_THAT(rect.getAttribute("fill"), Optional(Eq("blu")));
+  EXPECT_THAT(ReplaceInSource(document, R"(width="4")", R"(width="4zz")").diagnostic,
+              Optional(testing::_));
+  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(0)));
+
+  EXPECT_THAT(ReplaceInSource(document, R"("blu")", R"("blue")").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(ReplaceInSource(document, "4zz", "4").diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(fill(), solid(css::RGBA(0, 0, 255, 255)));
+  EXPECT_THAT(rect.computedWidth(), Eq(Lengthd(4)));
+  EXPECT_THAT(document.source(), Eq(original));
+}
+
+// A namespace declaration edit sets every attribute of the subtree again, which must give the state
+// of a fresh parse.
+TEST(SVGDocument, NamespaceEditKeepsTextPositions) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t" x="calc(20px)" y="20" rotate="calc(45)">A</text>
+    </svg>)svg");
+  const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+  ASSERT_THAT(text.xList(), testing::ElementsAre(Lengthd(20, Lengthd::Unit::Px)));
+
+  EXPECT_THAT(document
+                  .setElementAttribute(document.svgElement(),
+                                       xml::XMLQualifiedNameRef("xmlns", "foo"), "urn:foo")
+                  .diagnostic,
+              Eq(std::nullopt));
+  EXPECT_THAT(text.xList(), testing::ElementsAre(Lengthd(20, Lengthd::Unit::Px)));
+  EXPECT_THAT(text.yList(), testing::ElementsAre(Lengthd(20)));
+  EXPECT_THAT(text.rotateList(), testing::ElementsAre(45.0));
+}
+
+// A warning about an attribute that only the attribute parser reads does not end a namespace edit.
+TEST(SVGDocument, NamespaceEditContinuesAfterTypedAttributeWarning) {
+  auto document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="urn:other"><linearGradient id="g" gradientUnits="bad"/><s:rect id="r" width="4"/></svg>)");
+  ASSERT_EQ(document.querySelector("#r")->type(), ElementType::Unknown);
+  EXPECT_THAT(
+      document
+          .setElementAttribute(document.svgElement(), xml::XMLQualifiedNameRef("xmlns", "s"),
+                               "http://www.w3.org/2000/svg")
+          .diagnostic,
+      Eq(std::nullopt));
+  EXPECT_EQ(document.querySelector("#r")->type(), ElementType::Rect);
 }
 
 TEST(SVGDocument, ProgrammaticElementAttributeHelpersUseDomFallback) {

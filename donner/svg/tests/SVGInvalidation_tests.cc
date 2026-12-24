@@ -444,7 +444,7 @@ TEST_F(SVGInvalidationTests, RemoveElementConsumesNodeRemovedMutation) {
   EXPECT_TRUE(hasDirtyFlags(*parent, DirtyFlagsComponent::All));
 }
 
-TEST_F(SVGInvalidationTests, SourceEditInvalidPresentationAttributeKeepsLastValidStyle) {
+TEST_F(SVGInvalidationTests, SourceEditInvalidPresentationAttributeAppliesInitialValue) {
   const std::string input = R"(
     <svg xmlns="http://www.w3.org/2000/svg">
       <rect id="target" width="10" height="10" fill="red" />
@@ -477,7 +477,7 @@ TEST_F(SVGInvalidationTests, SourceEditInvalidPresentationAttributeKeepsLastVali
   EXPECT_NE(doc.source().find(R"(fill="#12")"), std::string_view::npos);
   EXPECT_THAT(
       target->getComputedStyle().fill.get(),
-      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF))))));
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 0xFF))))));
 
   const std::size_t invalidValueOffset = doc.source().find("#12");
   ASSERT_NE(invalidValueOffset, std::string_view::npos);

@@ -1,64 +1,16 @@
 #include "donner/svg/components/text/TextPositioningPresentation.h"
 
 #include <string_view>
+#include <utility>
 
-#include "donner/base/parser/LengthParser.h"
-#include "donner/base/parser/NumberParser.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
-#include "donner/svg/parser/ListParser.h"
+#include "donner/svg/parser/TextPositionListParser.h"
 
 namespace donner::svg::components {
 
 namespace {
-
-/// Parse a whitespace/comma separated list of lengths (units optional - bare numbers are user
-/// units), matching the XML parse path's `ParseLengthAttribute` + `ListParser` semantics.
-std::optional<SmallVector<Lengthd, 1>> ParseLengthList(std::string_view value) {
-  using donner::parser::LengthParser;
-
-  SmallVector<Lengthd, 1> list;
-  bool ok = true;
-  if (auto error = svg::parser::ListParser::Parse(value, [&](std::string_view token) {
-        LengthParser::Options options;
-        options.unitOptional = true;
-        auto maybeLength = LengthParser::Parse(token, options);
-        if (maybeLength.hasError() || maybeLength.result().consumedChars != token.size()) {
-          ok = false;
-          return;
-        }
-        list.push_back(maybeLength.result().length);
-      })) {
-    return std::nullopt;
-  }
-  if (!ok) {
-    return std::nullopt;
-  }
-  return list;
-}
-
-/// Parse a whitespace/comma separated list of rotations in degrees.
-std::optional<SmallVector<double, 1>> ParseRotateList(std::string_view value) {
-  using donner::parser::NumberParser;
-
-  SmallVector<double, 1> list;
-  bool ok = true;
-  if (auto error = svg::parser::ListParser::Parse(value, [&](std::string_view token) {
-        auto maybeNumber = NumberParser::Parse(token);
-        if (maybeNumber.hasError() || maybeNumber.result().consumedChars != token.size()) {
-          ok = false;
-          return;
-        }
-        list.push_back(maybeNumber.result().number);
-      })) {
-    return std::nullopt;
-  }
-  if (!ok) {
-    return std::nullopt;
-  }
-  return list;
-}
 
 /// Invalidate the enclosing text root's cached layout. Positioning attributes also feed
 /// \ref ComputedTextComponent (per-character x/y/dx/dy/rotate lists), so that is dropped too.
@@ -89,31 +41,22 @@ ParseResult<bool> ParseTextPositioningPresentationAttribute(
     return false;
   }
 
-  auto& positioning = handle.get_or_emplace<TextPositioningComponent>();
   if (isRotate) {
-    std::optional<SmallVector<double, 1>> list = ParseRotateList(*rawValue);
-    if (!list.has_value()) {
-      ParseDiagnostic err;
-      err.reason = "Invalid " + std::string(name) + " list '" + std::string(*rawValue) + "'";
-      return err;
+    auto list = svg::parser::ParseTextRotateList(*rawValue);
+    if (list.hasError()) {
+      return std::move(list).error();
     }
-    positioning.rotateDegrees = std::move(*list);
+    handle.get_or_emplace<TextPositioningComponent>().rotateDegrees = std::move(list).result();
   } else {
-    std::optional<SmallVector<Lengthd, 1>> list = ParseLengthList(*rawValue);
-    if (!list.has_value()) {
-      ParseDiagnostic err;
-      err.reason = "Invalid " + std::string(name) + " list '" + std::string(*rawValue) + "'";
-      return err;
+    auto list = svg::parser::ParseTextLengthList(*rawValue);
+    if (list.hasError()) {
+      return std::move(list).error();
     }
-    if (isX) {
-      positioning.x = std::move(*list);
-    } else if (isY) {
-      positioning.y = std::move(*list);
-    } else if (isDx) {
-      positioning.dx = std::move(*list);
-    } else {
-      positioning.dy = std::move(*list);
-    }
+    const auto field = isX    ? &TextPositioningComponent::x
+                       : isY  ? &TextPositioningComponent::y
+                       : isDx ? &TextPositioningComponent::dx
+                              : &TextPositioningComponent::dy;
+    handle.get_or_emplace<TextPositioningComponent>().*field = std::move(list).result();
   }
 
   InvalidateTextRootLayout(handle);

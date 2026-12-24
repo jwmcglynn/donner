@@ -1,5 +1,6 @@
 #include "donner/svg/parser/ViewBoxParser.h"
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/parser/details/ParserBase.h"
 
 namespace donner::svg::parser {
@@ -14,6 +15,7 @@ public:
 
   /// Parse the viewBox string.
   ParseResult<Box2d> parse() {
+    skipWhitespace();
     double numbers[4];
     if (auto error = readNumbers(numbers)) {
       return std::move(error.value());
@@ -25,7 +27,7 @@ public:
       return err;
     }
 
-    if (!remaining_.empty()) {
+    if (!StringUtils::TrimCssWhitespace(remaining_).empty()) {
       ParseDiagnostic err;
       err.reason = "Expected end of string";
       err.range = currentRange(0, 1);

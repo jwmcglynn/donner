@@ -79,7 +79,7 @@ std::vector<ParseCase> ParseCases() {
     cases.push_back({"single-quoted-url-in-style",
                      Path("", "style=\"" + property + ": url('#m')\""), Path("", url)});
     cases.push_back(
-        {"trailing-tokens-ignored", Path(url, property + "='url(#n) junk'"), Path(url, "")});
+        {"trailing-tokens-apply-initial", Path(url, property + "='url(#n) junk'"), Path("", "")});
   }
   cases.push_back({"shorthand-none-cancels-inherited",
                    Path("style='marker: url(#m)'", "style='marker: none'"), Path("", "")});

@@ -246,6 +246,47 @@ TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
   EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(after));
 }
 
+// An invalid value applies the initial value, and undo and redo go back and forth between it and
+// the earlier state.
+TEST(EditorAppTest, UndoOfInvalidPresentationAttributeRestoresEarlierValue) {
+  for (const std::string_view authored : {"", " stroke-width=\"7\""}) {
+    SCOPED_TRACE(authored);
+    EditorApp app;
+    ASSERT_TRUE(
+        app.loadFromString("<svg xmlns=\"http://www.w3.org/2000/svg\"><g stroke-width=\"5\">"
+                           "<rect id=\"target\"" +
+                           std::string(authored) + "/></g></svg>"));
+    const auto strokeWidth = [&app] {
+      return app.document()
+          .document()
+          .querySelector("#target")
+          .value()
+          .getComputedStyle()
+          .strokeWidth.get();
+    };
+    const auto selected = app.document().document().querySelector("#target");
+    ASSERT_THAT(selected, testing::Optional(testing::_));
+    app.setSelection(*selected);
+    const std::string before(app.document().document().source());
+    const Lengthd original(authored.empty() ? 5 : 7);
+    ASSERT_THAT(strokeWidth(), testing::Optional(original));
+
+    ASSERT_TRUE(app.setAttributeOnSelection("stroke-width", "bogus"));
+    app.recordDocumentSourceUndoOnNextFlush("Stroke width", *selected, before);
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_THAT(strokeWidth(), testing::Optional(Lengthd(1)));
+
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_THAT(std::string(app.document().document().source()), testing::Eq(before));
+    EXPECT_THAT(strokeWidth(), testing::Optional(original));
+
+    app.redo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_THAT(strokeWidth(), testing::Optional(Lengthd(1)));
+  }
+}
+
 TEST(EditorAppTest, RecordingAnUndoGestureChangesTheHistoryRevision) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTrivialSvg));

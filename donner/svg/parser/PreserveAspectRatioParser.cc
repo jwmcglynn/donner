@@ -1,5 +1,6 @@
 #include "donner/svg/parser/PreserveAspectRatioParser.h"
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/parser/details/ParserBase.h"
 
 namespace donner::svg::parser {
@@ -10,6 +11,7 @@ public:
 
   ParseResult<PreserveAspectRatio> parse() {
     PreserveAspectRatio result;
+    skipWhitespace();
 
     {
       const size_t alignStart = consumedChars();
@@ -61,7 +63,7 @@ public:
         return err;
       }
 
-      if (!remaining_.empty()) {
+      if (!StringUtils::TrimCssWhitespace(remaining_).empty()) {
         ParseDiagnostic err;
         err.reason = "End of attribute expected";
         err.range = currentRange(0, 1);
