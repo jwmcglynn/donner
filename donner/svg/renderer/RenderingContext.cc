@@ -426,40 +426,13 @@ public:
     return worldFromEntityTransform;
   }
 
-  /// Returns true if \p treeEntity is the instance of a `<pattern>` or `<marker>` that another
-  /// element references. SVG 2 keeps these available for referencing even when their `display` is
-  /// `none`.
-  bool isReferencedPatternOrMarker(Entity treeEntity) const {
-    const ElementType type = instanceType(treeEntity);
-    if (type == ElementType::Marker) {
-      return treeEntity == offscreenRoot_;
-    }
-    // The instance of a pattern's `href` template is a child of the pattern's own instance.
-    Entity pattern = treeEntity;
-    while (pattern != entt::null && instanceType(pattern) == ElementType::Pattern) {
-      if (pattern == offscreenRoot_) {
-        return true;
-      }
-      if (!IsInstanceRoot(registry_, pattern)) {
-        return false;
-      }
-      pattern = registry_.get<donner::components::TreeComponent>(pattern).parent();
-    }
-    return false;
-  }
-
-  /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered.
+  /// Returns true if `display: none` keeps \p treeEntity and its content from being rendered. It
+  /// does not for the content of a referenced pattern or marker. A `<feImage>` that names one draws
+  /// the element itself, so \ref offscreenRoot_ is not set then.
   bool isHiddenByDisplay(Entity treeEntity, const PropertyRegistry& properties) const {
     return properties.display.get().value() == Display::None &&
-           !isReferencedPatternOrMarker(treeEntity);
-  }
-
-  /// Type of the element that \p treeEntity is or, in a shadow tree, is an instance of.
-  ElementType instanceType(Entity treeEntity) const {
-    const auto* shadow = registry_.try_get<ShadowEntityComponent>(treeEntity);
-    const auto* type =
-        registry_.try_get<ElementTypeComponent>(shadow ? shadow->lightEntity : treeEntity);
-    return type ? type->type() : ElementType::Unknown;
+           (offscreenRoot_ == entt::null ||
+            ReferencedPatternOrMarkerRoot(registry_, treeEntity) != offscreenRoot_);
   }
 
   /// Instantiate one tree entity and retain only the state needed while its

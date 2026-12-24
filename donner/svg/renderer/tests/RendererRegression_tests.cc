@@ -10506,10 +10506,13 @@ TEST_F(RendererRegressionTests, DisplayNoneHidesContentOfPatternAndMarker) {
     const std::string child(content);
     SVGDocument document = ParseSvg(
         R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)"
-        R"(<pattern id="p" display="none" patternUnits="userSpaceOnUse" width="10" height="10">)"
+        R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+        R"svg(</clipPath><pattern id="p" display="none" clip-path="url(#c)")svg"
+        R"( patternUnits="userSpaceOnUse" width="10" height="10">)"
         R"(<rect width="5" height="10" fill="green"/>)" +
         child +
-        R"(</pattern><marker id="m" display="none" markerUnits="userSpaceOnUse">)"
+        R"svg(</pattern><marker id="m" display="none" clip-path="url(#c)")svg"
+        R"( markerUnits="userSpaceOnUse">)"
         R"(<rect width="3" height="3" fill="blue"/>)" +
         child +
         R"svg(</marker><path d="M10 10H50V50H10Z" fill="url(#p)" marker-start="url(#m)"/></svg>)svg");
@@ -10520,8 +10523,59 @@ TEST_F(RendererRegressionTests, DisplayNoneHidesContentOfPatternAndMarker) {
     const RendererBitmap expected = draw("", backend);
     AssertVisibleFixture(expected, "display_none_content_visible");
     editor::tests::CompareBitmapToBitmap(
-        draw(R"(<g display="none"><rect width="10" height="10" fill="red"/></g>)", backend),
+        draw(R"(<g display="none"><rect width="60" height="60" fill="red"/></g>)", backend),
         expected, "display_none_content", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A `<use>` or a `<feImage>` of a pattern or marker with `display: none` draws the element itself,
+// not what it paints, so it adds neither pixels nor bounds.
+TEST_F(RendererRegressionTests, DisplayNoneHidesUseOfPatternAndMarker) {
+  const std::string definitions =
+      R"(<pattern id="p" display="none" width="60" height="60" patternUnits="userSpaceOnUse">)"
+      R"(<rect width="60" height="60"/></pattern>)"
+      R"(<marker id="m" display="none" markerWidth="60" markerHeight="60")"
+      R"( markerUnits="userSpaceOnUse"><rect width="60" height="60"/></marker><g id="empty"/>)"
+      R"(<clipPath id="c" clipPathUnits="objectBoundingBox"><rect width="1" height="0.5"/>)"
+      R"(</clipPath><mask id="k" maskContentUnits="objectBoundingBox">)"
+      R"(<rect width="0.5" height="1" fill="white"/></mask>)"
+      R"(<filter id="f" x="0" y="0" width="0.5" height="1"><feOffset dx="0"/></filter>)"
+      R"(<filter id="i"><feImage href="#TARGET"/><feMerge><feMergeNode/>)"
+      R"(<feMergeNode in="SourceGraphic"/></feMerge></filter>)";
+  const std::vector<DisplayNoneReferenceCase> cases = {
+      {"clip_path", R"svg(<g clip-path="url(#c)"><rect width="30" height="30" fill="green"/>)svg"
+                    R"(<use href="#TARGET"/></g>)"},
+      {"mask", R"svg(<g mask="url(#k)"><rect width="30" height="30" fill="green"/>)svg"
+               R"(<use href="#TARGET"/></g>)"},
+      {"filter", R"svg(<g filter="url(#f)"><rect width="30" height="30" fill="green"/>)svg"
+                 R"(<use href="#TARGET"/></g>)"},
+      {"fe_image", R"svg(<rect width="30" height="30" fill="green" filter="url(#i)"/>)svg"},
+  };
+  const auto draw = [&definitions](std::string svg, std::string_view target,
+                                   RendererBackend backend) {
+    svg = definitions + svg;
+    constexpr std::string_view kPlace = "TARGET";
+    for (std::size_t at = svg.find(kPlace); at != std::string::npos; at = svg.find(kPlace)) {
+      svg.replace(at, kPlace.size(), target);
+    }
+    SVGDocument document = ParseSvg(
+        R"(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">)" + svg + "</svg>");
+    return RenderDocumentWithBackend(document, backend);
+  };
+  for (const RendererBackend backend : {RendererBackend::TinySkia, ActiveRendererBackend()}) {
+    for (const DisplayNoneReferenceCase& testCase : cases) {
+      SCOPED_TRACE(testCase.name +
+                   (backend == RendererBackend::TinySkia ? " TinySkia" : " active backend"));
+      const RendererBitmap expected = draw(testCase.svg, "empty", backend);
+      AssertVisibleFixture(expected, "display_none_use_visible");
+      for (const std::string_view target : {"p", "m"}) {
+        SCOPED_TRACE(target);
+        editor::tests::CompareBitmapToBitmap(
+            draw(testCase.svg, target, backend), expected,
+            "display_none_use_" + testCase.name + "_" + std::string(target),
+            editor::tests::PixelmatchIdentityParams());
+      }
+    }
   }
 }
 

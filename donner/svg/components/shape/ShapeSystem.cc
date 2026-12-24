@@ -26,6 +26,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/TextEngine.h"
 #endif
@@ -914,7 +915,7 @@ public:
 private:
   bool shouldSkipForBounds(EntityHandle child, EntityHandle light) {
     const bool isRoot = child.entity() == root_.entity();
-    if (IsNonrenderedForBounds(child, light, isRoot) || isHiddenByDisplay(child, light, isRoot)) {
+    if (IsNonrenderedForBounds(child, light, isRoot) || isHiddenByDisplay(child)) {
       return true;
     }
     if (isRoot) {
@@ -1060,17 +1061,11 @@ private:
            !IsShadowOnlyInstanceRoot(child, light);
   }
 
-  /// Whether `display: none` removes \p child from the bounds. SVG 2 keeps patterns and markers
-  /// available for referencing then, so it does not empty the bounds of their own content. A
-  /// pattern below the root is the instance of the template that its parent names with `href`.
-  bool isHiddenByDisplay(EntityHandle child, EntityHandle light, bool isRoot) {
-    const auto* type = light.try_get<ElementTypeComponent>();
-    const bool isReferencable =
-        type && (type->type() == ElementType::Pattern || type->type() == ElementType::Marker);
-    if (isReferencable && (isRoot || IsShadowOnlyInstanceRoot(child, light))) {
-      return false;
-    }
-    return IsDisplayNone(child, warningSink_);
+  /// Whether `display: none` removes \p child from the bounds. It does not empty the content of a
+  /// referenced pattern or marker.
+  bool isHiddenByDisplay(EntityHandle child) {
+    return IsDisplayNone(child, warningSink_) &&
+           ReferencedPatternOrMarkerRoot(*child.registry(), child.entity()) == entt::null;
   }
 
   void accumulateSizedElement(EntityHandle child, const Transform2d& targetFromChild) {

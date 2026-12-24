@@ -696,6 +696,23 @@ TEST(SVGBoundingBoxTests, UseInsideDefsQueryLeavesNoInstance) {
   EXPECT_THAT(copies(), testing::Eq(copiesBefore));
 }
 
+// A use of a pattern or marker with `display: none` draws nothing, so it has no bounds.
+TEST(SVGBoundingBoxTests, UseOfDisplayNonePatternOrMarkerHasNoBounds) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <pattern id="p" display="none" width="60" height="60" patternUnits="userSpaceOnUse">
+        <rect width="60" height="60" /></pattern>
+      <marker id="m" display="none"><rect width="60" height="60" /></marker>
+      <use id="usePattern" href="#p" /><use id="useMarker" href="#m" />
+    </svg>
+  )svg");
+  for (const char* selector : {"#usePattern", "#useMarker"}) {
+    SCOPED_TRACE(selector);
+    const SVGUseElement use = document.querySelector(selector)->cast<SVGUseElement>();
+    EXPECT_THAT(use.worldBounds(), testing::Eq(std::nullopt));
+  }
+}
+
 /// Groups `g0` to `g<depth>`, each with two uses of the one before: `g<n>` expands to over 2^n
 /// elements.
 std::string DoublingGroups(int depth) {
