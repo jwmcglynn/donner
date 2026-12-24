@@ -1676,7 +1676,7 @@ TEST_F(RenderingContextTest, StrokeHitAreaOfZeroLengthSubpathsIsTheirCaps) {
 
 TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
   struct TestCase {
-    std::string_view shape;
+    std::string shape;
     Vector2d inside;
     Vector2d outside;
   };
@@ -1709,7 +1709,7 @@ TEST_F(RenderingContextTest, StrokeHitAgreesWithTinyRectangleQuery) {
     SCOPED_TRACE(testCase.shape);
     auto document = ParseSVG(
         R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="none" stroke="black">)" +
-        std::string(testCase.shape) + "</svg>");
+        testCase.shape + "</svg>");
     RenderingContext ctx(document.registry());
     const Entity path = document.querySelector("path")->unsafeEntityHandle().entity();
     const auto rectangleHits = [&](const Vector2d& point) {
@@ -1784,7 +1784,7 @@ TEST_F(RenderingContextTest, InvalidStrokeToleranceCountsAsZero) {
 
 TEST_F(RenderingContextTest, StrokeToleranceIsADistanceInTheDocument) {
   struct TestCase {
-    std::string_view line;
+    std::string line;
     std::vector<Vector2d> hits;    // 1.9 units outside the painted stroke.
     std::vector<Vector2d> misses;  // 2.1 units outside it.
   };
@@ -1810,7 +1810,7 @@ TEST_F(RenderingContextTest, StrokeToleranceIsADistanceInTheDocument) {
     SCOPED_TRACE(testCase.line);
     auto document = ParseSVG(
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><line id="l" stroke="black" )svg" +
-        std::string(testCase.line) + "/></svg>");
+        testCase.line + "/></svg>");
     RenderingContext ctx(document.registry());
     const Entity line = document.querySelector("#l")->unsafeEntityHandle().entity();
     for (const Vector2d& point : testCase.hits) {
