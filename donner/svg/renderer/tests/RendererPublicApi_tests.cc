@@ -1916,6 +1916,243 @@ TEST(RendererPublicApiTest, ExternalUseOfARootSvgFollowsItsViewBox) {
   }
 }
 
+// CSS Transforms 1 section 6: percentages in `transform` and `transform-origin` refer to the
+// nearest SVG viewport. A `<use>` places the element it references in the viewport around the
+// `<use>`, also when that element is in another file.
+TEST(RendererPublicApiTest, ExternalUseTransformsARootInTheViewportOfTheUse) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  /// Refers to string literals.
+  constexpr std::string_view kTransforms[] = {
+      R"svg(transform="scale(.5)")svg",
+      R"svg(transform="rotate(90)")svg",
+      R"svg(transform="translate(4 8)")svg",
+      R"svg(transform="scale(.5)" transform-origin="0 0")svg",
+      R"svg(transform="scale(.5)" transform-origin="25% 75%")svg",
+      R"svg(transform="scale(.5)" viewBox="0 0 16 16")svg",
+      R"svg(transform="scale(.5)" x="4" y="8")svg",
+      R"svg(style="transform: translate(25%, 50%)")svg",
+  };
+  /// All views refer to string literals.
+  struct Target {
+    std::string_view description;
+    std::string_view open;   ///< Before the `<svg>` in the external file.
+    std::string_view close;  ///< After the `<svg>` in the external file.
+  };
+  constexpr Target kTargets[] = {
+      {"root", "", ""},
+      {"nested in a root of 32x32", R"( width="32" height="32">)", "</svg>"},
+      {"nested in a root without a size", ">", "</svg>"},
+  };
+  // The viewports around the uses are 64x64, 32x24 and 128x128 units, and the uses share one file.
+  const auto uses = [](std::string_view href) {
+    const std::string use = "<use href=\"" + std::string(href) + "\"";
+    return "<svg width=\"64\" height=\"64\">" + use +
+           "/></svg><svg x=\"64\" width=\"32\" height=\"24\" overflow=\"visible\">" + use +
+           " width=\"32\" height=\"32\"/></svg><svg x=\"128\" width=\"64\" height=\"64\" " +
+           "viewBox=\"0 0 128 128\">" + use + " x=\"8\" width=\"16\" height=\"16\"/></svg>";
+  };
+  const auto host = [&](const std::string& content) {
+    return std::string(kSvg) + R"( width="192" height="64">)" + content + "</svg>";
+  };
+  for (const Target& target : kTargets) {
+    for (const std::string_view transform : kTransforms) {
+      const std::string element = std::string(kSvg) + R"( id="s" width="32" height="32" )" +
+                                  std::string(transform) +
+                                  R"(><rect width="16" height="8" fill="blue"/></svg>)";
+      const std::string external =
+          (target.open.empty() ? "" : std::string(kSvg) + std::string(target.open)) + element +
+          std::string(target.close);
+      auto fixture = MakeExternalUseFixture(host(uses("external.svg#s")), external);
+      const RendererBitmap sameDocument =
+          RenderInlineDocument(host("<defs>" + element + "</defs>" + uses("#s")));
+      ASSERT_THAT(test::CountNonTransparentPixels(sameDocument), testing::Gt(0u));
+      Renderer renderer;
+      for (const std::string_view frame : {"first frame", "second frame"}) {
+        SCOPED_TRACE(std::string(target.description) + ", " + std::string(transform) + ", " +
+                     std::string(frame));
+        renderer.draw(fixture.document);
+        editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                             sameDocument, "transform_of_an_external_root",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+  // The default origin is the middle of the viewport, 32,32.
+  auto fixture = MakeExternalUseFixture(
+      std::string(kSvg) + R"( width="64" height="64"><use href="external.svg#s"/></svg>)",
+      std::string(kSvg) + R"svg( id="s" width="32" height="32" transform="scale(.5)">
+          <rect width="16" height="8" fill="blue"/></svg>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      RenderPublicDocument(fixture.document),
+      RenderInlineDocument(std::string(kSvg) + R"( width="64" height="64">
+          <rect x="16" y="16" width="8" height="4" fill="blue"/></svg>)"),
+      "origin_of_an_external_root", editor::tests::PixelmatchIdentityParams());
+}
+
+// The same for elements that are not an `<svg>`. Uses in two viewports share the file.
+TEST(RendererPublicApiTest, ExternalUseTransformsOtherElementsInTheViewportOfTheUse) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  /// All views refer to string literals.
+  struct Element {
+    std::string_view open;
+    std::string_view content;
+  };
+  constexpr Element kElements[] = {
+      {"g", R"svg(><rect width="16" height="8" fill="blue"/></g>)svg"},
+      {"rect", R"svg( width="16" height="8" fill="blue"/>)svg"},
+      {"use", R"svg( href="#r"/>)svg"},
+      {"g", R"svg(><use href="#r"/></g>)svg"},
+  };
+  /// Refers to string literals.
+  constexpr std::string_view kTransforms[] = {
+      R"svg(transform="scale(.5)" transform-origin="50% 50%")svg",
+      R"svg(transform="rotate(90)" transform-origin="25% 75%")svg",
+      R"svg(transform="scale(.5)")svg",
+      R"svg(style="transform: translate(25%, 50%)")svg",
+  };
+  constexpr std::string_view kRect = R"svg(<rect id="r" width="16" height="8" fill="blue"/>)svg";
+  const auto host = [&](const std::string& defs, std::string_view href) {
+    const std::string use = "<use href=\"" + std::string(href) + "\"/>";
+    return std::string(kSvg) + R"( width="128" height="64"><defs>)" + defs + "</defs>" +
+           R"(<svg width="64" height="64">)" + use + "</svg>" +
+           R"(<svg x="64" width="32" height="24" overflow="visible">)" + use + "</svg></svg>";
+  };
+  for (const Element& element : kElements) {
+    for (const std::string_view transform : kTransforms) {
+      const std::string target = std::string(kRect) + "<" + std::string(element.open) +
+                                 " id=\"s\" " + std::string(transform) +
+                                 std::string(element.content);
+      auto fixture = MakeExternalUseFixture(
+          host("", "external.svg#s"),
+          std::string(kSvg) + R"( width="32" height="32">)" + target + "</svg>");
+      const RendererBitmap sameDocument = RenderInlineDocument(host(target, "#s"));
+      ASSERT_THAT(test::CountNonTransparentPixels(sameDocument), testing::Gt(0u));
+      Renderer renderer;
+      for (const std::string_view frame : {"first frame", "second frame"}) {
+        SCOPED_TRACE(std::string(element.open) + ", " + std::string(transform) + ", " +
+                     std::string(frame));
+        renderer.draw(fixture.document);
+        editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()),
+                                             sameDocument, "transform_of_an_external_element",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+// The same for a `<use>` in the content of a pattern or a mask, whose viewport is the one around
+// the definition.
+TEST(RendererPublicApiTest, ExternalUseTransformsInAPatternOrAMaskOfTheHost) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  constexpr std::string_view kTargets = R"svg(
+      <g id="group" transform="scale(.5)" transform-origin="50% 50%">
+        <rect width="16" height="8" fill="lime"/></g>
+      <svg id="nested" width="16" height="16" transform="rotate(90)">
+        <rect width="16" height="8" fill="lime"/></svg>)svg";
+  /// Refers to string literals.
+  constexpr std::string_view kPainted[] = {
+      R"svg(<rect width="128" height="64" fill="url(#pattern)"/>)svg",
+      R"svg(<rect width="128" height="64" fill="blue" mask="url(#mask)"/>)svg",
+  };
+  const auto host = [&](const std::string& defs, const std::string& file,
+                        std::string_view painted) {
+    const std::string uses =
+        "<use href=\"" + file + "#group\"/><use href=\"" + file + "#nested\"/>";
+    return std::string(kSvg) + R"( width="128" height="64"><defs>)" + defs +
+           R"(</defs><svg width="64" height="64">)" +
+           R"(<pattern id="pattern" patternUnits="userSpaceOnUse" width="64" height="64">)" + uses +
+           R"(</pattern><mask id="mask" maskUnits="userSpaceOnUse" width="128" height="64">)" +
+           uses + "</mask></svg>" + std::string(painted) + "</svg>";
+  };
+  for (const std::string_view painted : kPainted) {
+    auto fixture = MakeExternalUseFixture(
+        host("", "external.svg", painted),
+        std::string(kSvg) + R"( width="32" height="32">)" + std::string(kTargets) + "</svg>");
+    const RendererBitmap sameDocument =
+        RenderInlineDocument(host(std::string(kTargets), "", painted));
+    ASSERT_THAT(test::CountNonTransparentPixels(sameDocument), testing::Gt(0u));
+    Renderer renderer;
+    for (const std::string_view frame : {"first frame", "second frame"}) {
+      SCOPED_TRACE(std::string(painted) + ", " + std::string(frame));
+      renderer.draw(fixture.document);
+      editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), sameDocument,
+                                           "transform_in_a_resource",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// The viewport around the `<use>` changes with the size of the host document. The file is prepared
+// once, and draws two elements in each frame.
+TEST(RendererPublicApiTest, ExternalUseTransformsFollowTheSizeOfTheHost) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  constexpr std::string_view kTargets = R"svg(
+      <rect id="r" width="16" height="8" fill="blue"/>
+      <g id="group" transform="scale(.5)" transform-origin="50% 50%"><use href="#r"/></g>
+      <svg id="nested" width="16" height="16" transform="rotate(90)">
+        <rect width="16" height="8" fill="red"/></svg>)svg";
+  const auto host = [&](int size, const std::string& defs, const std::string& file) {
+    const std::string length = std::to_string(size);
+    return std::string(kSvg) + " width=\"" + length + "\" height=\"" + length + "\"><defs>" + defs +
+           "</defs><use href=\"" + file + "#group\"/><use href=\"" + file + "#nested\"/></svg>";
+  };
+  auto fixture = MakeExternalUseFixture(
+      host(64, "", "external.svg"),
+      std::string(kSvg) + R"( width="32" height="32">)" + std::string(kTargets) + "</svg>");
+  Renderer renderer;
+  for (const int size : {64, 32, 96, 96, 64}) {
+    SCOPED_TRACE(size);
+    SVGSVGElement root = fixture.document.svgElement();
+    root.setWidth(Lengthd(size));
+    root.setHeight(Lengthd(size));
+    const RendererBitmap sameDocument = RenderInlineDocument(host(size, std::string(kTargets), ""));
+    ASSERT_THAT(test::CountNonTransparentPixels(sameDocument), testing::Gt(0u));
+    renderer.draw(fixture.document);
+    editor::tests::CompareBitmapToBitmap(NormalizeSnapshot(renderer.takeSnapshot()), sameDocument,
+                                         "transform_in_a_resized_host",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A percentage that an edit adds makes the viewport of each `<use>` matter, also of one that is
+// hidden while the edit is drawn first.
+TEST(RendererPublicApiTest, ExternalUseTransformsFollowAnEditThatAddsAPercentage) {
+  constexpr std::string_view kSvg = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  constexpr std::string_view kOrigin = R"( transform-origin="50% 50%")";
+  const auto target = [](std::string_view origin) {
+    return R"svg(<g id="s" transform="scale(.5)")svg" + std::string(origin) +
+           R"svg(><rect width="16" height="8" fill="blue"/></g>)svg";
+  };
+  const auto host = [&](const std::string& defs, std::string_view href, bool showFirst) {
+    const std::string use = "<use href=\"" + std::string(href) + "\"/>";
+    return std::string(kSvg) + R"( width="96" height="64"><defs>)" + defs + "</defs>" +
+           R"(<g id="first" display=")" + (showFirst ? "inline" : "none") +
+           R"("><svg width="64" height="64">)" + use + "</svg></g>" +
+           R"(<svg x="64" width="32" height="24" overflow="visible">)" + use + "</svg></svg>";
+  };
+  auto fixture = MakeExternalUseFixture(
+      host("", "external.svg#s", true),
+      std::string(kSvg) + R"( width="32" height="32">)" + target("") + "</svg>");
+  Renderer renderer;
+  const auto expectFrame = [&](std::string_view origin, bool showFirst) {
+    fixture.document.querySelector("#first")->setAttribute("display",
+                                                           showFirst ? "inline" : "none");
+    renderer.draw(fixture.document);
+    editor::tests::CompareBitmapToBitmap(
+        NormalizeSnapshot(renderer.takeSnapshot()),
+        RenderInlineDocument(host(target(origin), "#s", showFirst)), "transform_origin_added",
+        editor::tests::PixelmatchIdentityParams());
+  };
+  expectFrame("", true);
+  expectFrame("", true);
+  ASSERT_THAT(*fixture.child, testing::NotNull());
+  SVGDocument::CreateFromHandle(*fixture.child)
+      .querySelector("#s")
+      ->setAttribute("transform-origin", "50% 50%");
+  expectFrame(kOrigin, false);
+  expectFrame(kOrigin, true);
+}
+
 // A `<use>` without a fragment draws the whole file in its own size, also next to one of its root.
 TEST(RendererPublicApiTest, ExternalUseOfAWholeFileKeepsItsViewBox) {
   constexpr std::string_view kExternal = R"svg(

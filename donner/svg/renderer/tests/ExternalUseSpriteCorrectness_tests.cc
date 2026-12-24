@@ -27,6 +27,7 @@
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
@@ -1708,6 +1709,58 @@ std::size_t CountRestylesWhileMovingOneOfTwoTargets(std::string sheet) {
     renderer.draw(host->document);
   }
   return counter.restyles();
+}
+
+// A still scene that repeats one icon does not build its instances again, also when the uses are in
+// two viewports, unless the transform of the icon refers to viewports of different sizes.
+TEST(ExternalUseSpriteCorrectnessTest, StillIconsKeepTheirInstances) {
+  /// All views refer to string literals.
+  struct Case {
+    std::string_view description;
+    std::string_view uses;   ///< The `<use>` elements, and what is around them.
+    std::size_t transforms;  ///< Absolute transforms computed in four frames.
+    std::size_t instances;   ///< Instances built in four frames.
+  };
+  constexpr Case kCases[] = {
+      {"one icon", R"svg(<use href="sprites.svg#s0"/><use href="sprites.svg#s0" x="8"/>)svg", 0, 0},
+      {"two icons", R"svg(<use href="sprites.svg#s0"/><use href="sprites.svg#s1" x="8"/>)svg", 20,
+       20},
+      {"one icon without percentages in two viewports",
+       R"svg(<use href="sprites.svg#s0"/>
+         <svg x="8" width="8" height="4"><use href="sprites.svg#s0"/></svg>)svg",
+       0, 0},
+      {"one icon with percentages in two viewports of one size",
+       R"svg(<svg width="8" height="8"><use href="sprites.svg#s1"/></svg>
+         <svg x="8" width="8" height="8"><use href="sprites.svg#s1"/></svg>)svg",
+       0, 0},
+      {"one <svg> with a transform in two viewports of one size",
+       R"svg(<svg width="8" height="8"><use href="sprites.svg#s2"/></svg>
+         <svg x="8" width="8" height="8"><use href="sprites.svg#s2"/></svg>)svg",
+       0, 0},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.description);
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="8">)svg" +
+            std::string(testCase.uses) + "</svg>",
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
+          <g id="s0" transform="translate(2 2)"><circle r="2"/><circle cx="2" r="1"/></g>
+          <g id="s1" transform="scale(.5)" transform-origin="50% 50%"><circle r="2"/></g>
+          <svg id="s2" width="8" height="8" transform="scale(.5)"><circle r="2"/></svg>
+        </svg>)svg");
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    renderer.draw(host->document);
+    renderer.draw(host->document);
+    const ConstructionCounter<components::ComputedAbsoluteTransformComponent> transforms(
+        SpriteSheetOf(*host));
+    const InstanceBuildCounter instances(SpriteSheetOf(*host));
+    for (int frame = 0; frame < 4; ++frame) {
+      renderer.draw(host->document);
+    }
+    EXPECT_THAT(transforms.constructions(), testing::Eq(testCase.transforms));
+    EXPECT_THAT(instances.constructions(), testing::Eq(testCase.instances));
+  }
 }
 
 TEST(ExternalUseSpriteCorrectnessTest, AlternatingTargetsWithInnerUsesDoNotRestyle) {
