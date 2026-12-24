@@ -572,8 +572,8 @@ TEST(RendererAnimationFilterTypedState, ShadowImageAndMergeKeepTheAuthoredValues
 
   SVGDocument image = RenderAnimated("<feImage id='p' preserveAspectRatio='none'/>",
                                      {{"preserveAspectRatio", "xMinYMin slice"}});
-  EXPECT_EQ(TargetComponent<components::FEImageComponent>(image).preserveAspectRatio,
-            PreserveAspectRatio::None());
+  EXPECT_THAT(TargetComponent<components::FEImageComponent>(image).preserveAspectRatio,
+              FieldsAre(PreserveAspectRatio::Align::None, PreserveAspectRatio::MeetOrSlice::Meet));
 
   SVGDocument merge =
       RenderAnimated("<feMerge><feMergeNode id='p' in='red'/></feMerge>", {{"in", "blue"}});
