@@ -1729,18 +1729,18 @@ void SeekToEntity(RenderingInstanceView& view, Entity entity) {
   }
 }
 
-/// Snapshot main-pass render instances in draw order, leaving out offscreen feImage shadow
-/// instances (see \ref collectOffscreenFeImageShadowEntities). Filter preparation can reorder
-/// rendering instance storage, so traversals iterate this snapshot rather than a live view.
+/// Snapshot render instances in draw order, leaving out those in @p excluded, which is sorted.
+/// Filter preparation can reorder rendering instance storage, so traversals iterate this snapshot
+/// rather than a live view.
 ///
 /// With @p range, the snapshot starts at `range->first` (empty when it is not found) and ends at
 /// `range->second` inclusive, or at the last instance when that is never reached. It then keeps
 /// the mask, marker and pattern content drawn for the instances in the range: that content is
 /// instantiated after the instance that draws it, so it can follow `range->second`, and a range
 /// draw reaches it only through the instance. Without @p range, the snapshot holds every instance.
-std::vector<Entity> CollectMainEntities(
-    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
-  const std::vector<Entity> feImageShadowEntities = collectOffscreenFeImageShadowEntities(registry);
+std::vector<Entity> CollectRenderingSlice(Registry& registry,
+                                          std::optional<std::pair<Entity, Entity>> range,
+                                          std::span<const Entity> excluded) {
   std::vector<Entity> entities;
   RenderingInstanceView view(registry);
   if (range) {
@@ -1761,12 +1761,19 @@ std::vector<Entity> CollectMainEntities(
       contentLastDrawOrder =
           std::max(contentLastDrawOrder, DrawnContentLastDrawOrder(registry, instance));
     }
-    if (!std::binary_search(feImageShadowEntities.begin(), feImageShadowEntities.end(), entity)) {
+    if (!std::binary_search(excluded.begin(), excluded.end(), entity)) {
       entities.push_back(entity);
     }
     view.advance();
   }
   return entities;
+}
+
+/// \ref CollectRenderingSlice of the main pass, which leaves out offscreen feImage shadow instances
+/// (see \ref collectOffscreenFeImageShadowEntities).
+std::vector<Entity> CollectMainEntities(
+    Registry& registry, std::optional<std::pair<Entity, Entity>> range = std::nullopt) {
+  return CollectRenderingSlice(registry, range, collectOffscreenFeImageShadowEntities(registry));
 }
 
 /// Draw order of the last rendered instance in @p instance's subtree, itself when it has none.
@@ -8071,22 +8078,6 @@ void ClearUnpreparedFeImageFragments(components::FilterGraph& filterGraph) {
   }
 }
 
-std::vector<Entity> CollectRenderingSlice(Registry& registry, Entity firstEntity,
-                                          Entity lastEntity) {
-  std::vector<Entity> subEntities;
-  RenderingInstanceView scanView(registry);
-  while (!scanView.done() && scanView.currentEntity() != firstEntity) {
-    scanView.advance();
-  }
-  bool reachedLast = false;
-  while (!scanView.done() && !reachedLast) {
-    reachedLast = (scanView.currentEntity() == lastEntity);
-    subEntities.push_back(scanView.currentEntity());
-    scanView.advance();
-  }
-  return subEntities;
-}
-
 // A cached raster replaces drawing, not the construction of the fragment's style and
 // instance tree. A full rebuild can discard the offscreen branch without changing the
 // document revision. Let the ordinary preparation path rebuild it on the next draw.
@@ -8240,7 +8231,7 @@ void RendererDriver::renderFeImageFragmentNode(
   subDriver.drawSurfaceSize_ = window.rasterSize;
 
   const std::vector<Entity> subEntities =
-      CollectRenderingSlice(registry, sliceRange->first, sliceRange->second);
+      CollectRenderingSlice(registry, sliceRange, /*excluded=*/{});
   subDriver.prepareFilterGraphs(registry, subEntities);
   {
     RenderingInstanceView subView(registry, subEntities);
