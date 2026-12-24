@@ -4488,8 +4488,6 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         filters = ["--build_tests_only", "--test_tag_filters=-fuzz_target,-ci-remote-gpu",
                    "--build_tag_filters=-fuzz_target,-ci-remote-gpu"]
         expected = {
-            "hosted-asan-cache": ["--experimental_circuit_breaker_strategy=failure",
-                                  "--experimental_remote_failure_window_interval=5m"],
             "asan-lane": ["--config=asan", "--test_output=errors", "--jobs=64", *filters],
             "asan-lane-no-leaks": ["--config=asan", "--test_output=errors", "--jobs=64",
                                    "--test_env=ASAN_OPTIONS=detect_leaks=0", *filters],
@@ -4498,6 +4496,10 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         }
         for lane, flags in expected.items():
             self.assertEqual(_lane_config_flags(lane), flags, lane)
+        # Bazel's circuit breaker never closes again within a command, so a few failed calls would
+        # turn the remote cache off for the rest of a lane and lose outputs left only in the cache.
+        self.assertNotIn("circuit_breaker", "\n".join(
+            [_read(".bazelrc"), *_read_supply_chain_files().values()]))
         # The parts' target patterns are the lanes' scope, so they are pinned like the commands.
         matrix = ("    strategy:\n      fail-fast: false\n      matrix:\n        include:\n"
                   "          - part: renderer-tests\n"
@@ -4521,7 +4523,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         self.assertIn('          read -ra targets <<< "${TARGETS}"\n', asan)
         self.assertIn(
             "--exclude-suite //tools/ci:asan_exclusions -- \\\n"
-            "            bazelisk test --config=hosted-asan-cache --config=asan-lane \\\n"
+            "            bazelisk test --config=asan-lane \\\n"
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-main/bep.json" \\\n'
             "            --nobuild_event_json_file_path_conversion \\\n"
@@ -4529,7 +4531,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             asan,
         )
         self.assertIn(
-            "bazelisk test --config=hosted-asan-cache --config=asan-lane-no-leaks \\\n"
+            "bazelisk test --config=asan-lane-no-leaks \\\n"
             "            --remote_download_regex='.*(test[.]log|test[.]xml|outputs[.]zip)$' \\\n"
             '            --build_event_json_file="${diag_root}/asan-no-leaks/bep.json" \\\n'
             "            --nobuild_event_json_file_path_conversion \\\n"
