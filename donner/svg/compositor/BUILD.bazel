@@ -18,8 +18,12 @@ _COMPOSITOR_GOLDEN_TEST_DATA = ["//:donner_splash.svg"]
 
 # Geode implements filters independently of the TinySkia filter build flag, so under the Geode
 # backend the filter verification cases run instead of skipping.
+# Cases that draw filters skip themselves without DONNER_FILTERS_ENABLED.
 _COMPOSITOR_GOLDEN_TEST_DEFINES = select({
     "//donner/svg/renderer:renderer_backend_geode": ["DONNER_COMPOSITOR_TEST_GEODE"],
+    "//conditions:default": [],
+}) + select({
+    "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
     "//conditions:default": [],
 })
 
@@ -235,6 +239,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_geode",
+        "//donner/svg/renderer/geode:geode_device",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],

@@ -596,6 +596,7 @@ donner_cc_binary(
     tags = ["manual"],
     deps = [
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_tiny_skia",
         "@tiny-skia-cpp//src:tiny_skia_lib",
     ],
 )

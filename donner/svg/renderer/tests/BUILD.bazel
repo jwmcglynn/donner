@@ -274,12 +274,11 @@ donner_cc_library(
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
         "//conditions:default": [],
     }),
-    deps = [
+    implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/text:text_tier",
-        "@com_google_gtest//:gtest",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
             "//donner/base:gtest_timeout_budget",
@@ -290,6 +289,11 @@ donner_cc_library(
         ],
         "//conditions:default": [],
     }),
+    deps = [
+        "//donner/svg",
+        "//donner/svg/renderer:renderer_interface",
+        "@com_google_gtest//:gtest",
+    ],
 )
 
 # The resvg comparison registers the same TinyGolden and GeodeGolden backends, but its Geode
@@ -593,6 +597,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_image_io",
         "//donner/svg/renderer:renderer_tiny_skia",
+        "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/renderer:tiny_skia_deps",
         "//donner/svg/renderer/geode:geode_nearest_sampling",
@@ -871,6 +876,7 @@ donner_cc_test(
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
@@ -937,6 +943,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1020,6 +1027,9 @@ donner_cc_test(
         "//donner/svg/graph",
         "//donner/svg/renderer",
         "//donner/svg/renderer:pixel_format_utils",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/renderer:renderer_tiny_skia",
+        "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_engine",
@@ -1307,6 +1317,7 @@ donner_cc_test(
         "//donner/base/encoding:base64",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components/style:style_system",
+        "//donner/svg/renderer:filter_region_context",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/resources:font_manager",
@@ -2830,6 +2841,7 @@ donner_cc_fuzzer(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_utils",
     ],
 )
 
@@ -2853,6 +2865,7 @@ donner_cc_fuzzer(
         "//donner/base:packaged_resource_test_fixture",
         "//donner/svg",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_utils",
     ],
 )
 

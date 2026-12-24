@@ -583,6 +583,7 @@ donner_cc_library(
         # The donner::gpu shader IR validation fixture compiles emitted WGSL
         # through GeodeDevice as a black box, the transition baseline.
         "//donner/gpu:__subpackages__",
+        "//donner/svg/compositor:__pkg__",
         "//donner/svg/renderer:__subpackages__",
         "//examples:__pkg__",
     ],
@@ -996,6 +997,7 @@ donner_cc_test(
     ],
     target_compatible_with = _GEODE_ONLY,
     deps = [
+        ":geo_encoder",
         ":geode_counters",
         ":geode_device",
         ":geode_fill_variants",
@@ -1100,6 +1102,7 @@ donner_cc_test(
     tags = ["resources:local_gpu:1"],
     target_compatible_with = _GEODE_ONLY,
     deps = [
+        ":geo_encoder",
         ":geode_counters",
         ":geode_device",
         ":geode_glyph_residency",
