@@ -1705,10 +1705,10 @@ ParseResult<FilterEffect> ParseHueRotate(const css::Function& function) {
   }
   const auto& arg = remaining.front();
   if (css::parser::IsMathFunction(arg)) {
-    auto parsed = css::parser::ParseMathAngleRadians(arg);
+    auto parsed = css::parser::ParseMathAngleDegrees(arg);
     if (!parsed.hasError() && parsed.result().isConstant()) {
-      return FilterEffect(FilterEffect::HueRotate{ClampPeriodicAngleDegrees(
-          parsed.result().constantValue * MathConstants<double>::kRadToDeg)});
+      return FilterEffect(
+          FilterEffect::HueRotate{ClampPeriodicAngleDegrees(parsed.result().constantValue)});
     }
   } else if (const auto* dimension = arg.tryGetToken<css::Token::Dimension>()) {
     if (auto degrees = ParseAngleDegrees(*dimension)) {

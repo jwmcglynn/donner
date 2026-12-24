@@ -7,6 +7,7 @@
 #include <string>
 
 #include "donner/base/FormatNumber.h"
+#include "donner/base/MathUtils.h"
 #include "donner/base/SmallVector.h"
 
 namespace donner {
@@ -321,6 +322,13 @@ bool EvalArithmeticOrCompareOp(EvalStack& stack, const CssMathExpr::Instruction&
   }
 }
 
+/// Pops the operand of `sin()`, `cos()` or `tan()` and returns it in radians.
+double PopTrigOperand(EvalStack& stack, uint8_t flags) {
+  const double value = PopEval(stack);
+  return (flags & CssMathExpr::kAngleArgument) != 0 ? value * MathConstants<double>::kDegToRad
+                                                    : value;
+}
+
 bool EvalSteppedOrTrigOp(EvalStack& stack, const CssMathExpr::Instruction& inst) {
   switch (inst.op) {
     case CssMathOp::Round: {
@@ -338,12 +346,18 @@ bool EvalSteppedOrTrigOp(EvalStack& stack, const CssMathExpr::Instruction& inst)
       stack.push_back(CssRem(PopEval(stack), b));
       return true;
     }
-    case CssMathOp::Sin: stack.push_back(std::sin(PopEval(stack))); return true;
-    case CssMathOp::Cos: stack.push_back(std::cos(PopEval(stack))); return true;
-    case CssMathOp::Tan: stack.push_back(std::tan(PopEval(stack))); return true;
-    case CssMathOp::Asin: stack.push_back(std::asin(PopEval(stack))); return true;
-    case CssMathOp::Acos: stack.push_back(std::acos(PopEval(stack))); return true;
-    case CssMathOp::Atan: stack.push_back(std::atan(PopEval(stack))); return true;
+    case CssMathOp::Sin: stack.push_back(std::sin(PopTrigOperand(stack, inst.flags))); return true;
+    case CssMathOp::Cos: stack.push_back(std::cos(PopTrigOperand(stack, inst.flags))); return true;
+    case CssMathOp::Tan: stack.push_back(std::tan(PopTrigOperand(stack, inst.flags))); return true;
+    case CssMathOp::Asin:
+      stack.push_back(std::asin(PopEval(stack)) * MathConstants<double>::kRadToDeg);
+      return true;
+    case CssMathOp::Acos:
+      stack.push_back(std::acos(PopEval(stack)) * MathConstants<double>::kRadToDeg);
+      return true;
+    case CssMathOp::Atan:
+      stack.push_back(std::atan(PopEval(stack)) * MathConstants<double>::kRadToDeg);
+      return true;
     default: return false;
   }
 }
@@ -352,7 +366,7 @@ void EvalExponentialOrSignOp(EvalStack& stack, const CssMathExpr::Instruction& i
   switch (inst.op) {
     case CssMathOp::Atan2: {
       const double x = PopEval(stack);
-      stack.push_back(std::atan2(PopEval(stack), x));
+      stack.push_back(std::atan2(PopEval(stack), x) * MathConstants<double>::kRadToDeg);
       return;
     }
     case CssMathOp::Pow: {
@@ -464,7 +478,7 @@ bool TryFormatPushExpr(FormattedStack& stack, const CssMathExpr::Instruction& in
   if (inst.op == CssMathOp::PushCanonicalAngle) {
     std::string text = FormatCssNumber(inst.literal);
     if (std::isfinite(inst.literal)) {
-      text += "rad";
+      text += "deg";
     }
     stack.push_back(FormattedExpr{std::move(text), 3, false});
     return true;

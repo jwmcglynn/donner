@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <cmath>
 #include <string>
 #include <string_view>
@@ -13,9 +14,11 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 using testing::Eq;
 using testing::Ne;
@@ -419,6 +422,74 @@ TEST(SVGGraphicsElementTests, OwnerSVGElementAndViewportElement) {
 
   EXPECT_THAT(SVGRectElement::Create(document).ownerSVGElement(), Eq(std::nullopt));
 }
+
+struct SteppedAngle {
+  std::string_view css;  //!< Refers to a string literal.
+  double degrees;
+};
+
+class SteppedAngleTest : public testing::TestWithParam<SteppedAngle> {};
+
+// `round()`, `mod()` and `rem()` jump at multiples of their step, so an angle that is a multiple of
+// the step only keeps its value if angles are computed in degrees, the canonical unit.
+// Gradians and radians are not always exact in degrees, so the same functions can lose a step
+// there, as they do in browsers that compute in degrees. The last digit of `asin(0.5)` and
+// `acos(0.5)` depends on the math library, so only inverse functions with an exact result are
+// listed.
+TEST_P(SteppedAngleTest, IsComputedInDegrees) {
+  const std::string css(GetParam().css);
+  const double degrees = GetParam().degrees;
+  const double radians = degrees * MathConstants<double>::kDegToRad;
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+        <marker id="marker" orient=")svg" +
+      css + R"svg("/>
+        <rect id="rotate" style="transform: rotate()svg" +
+      css + R"svg()"/>
+        <rect id="skew" style="transform: skewX()svg" +
+      css + R"svg()"/>
+        <rect id="filter" style="filter: hue-rotate()svg" +
+      css + R"svg()"/>
+      </svg>)svg");
+
+  EXPECT_THAT(Graphics(document, "#rotate").transform(), TransformEq(Transform2d::Rotate(radians)));
+  EXPECT_THAT(Graphics(document, "#skew").transform(), TransformEq(Transform2d::SkewX(radians)));
+
+  const auto filter = Graphics(document, "#filter").getComputedStyle().filter.get();
+  ASSERT_THAT(filter, Optional(testing::SizeIs(1)));
+  EXPECT_THAT(filter->front().get<FilterEffect::HueRotate>().angleDegrees,
+              testing::DoubleNear(degrees, 1e-9));
+
+  const MarkerOrient orient = document.querySelector("#marker")->cast<SVGMarkerElement>().orient();
+  EXPECT_THAT(orient.computeAngleRadians(Vector2d()) * MathConstants<double>::kRadToDeg,
+              testing::DoubleNear(degrees, 1e-9));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CssMath, SteppedAngleTest,
+    testing::Values(
+        SteppedAngle{"mod(60deg, 20deg)", 0.0}, SteppedAngle{"mod(30deg, 10deg)", 0.0},
+        SteppedAngle{"rem(60deg, 20deg)", 0.0}, SteppedAngle{"round(down, 9deg, 3deg)", 9.0},
+        SteppedAngle{"round(down, 1rad, 0.1rad)", 0.9 * MathConstants<double>::kRadToDeg},
+        SteppedAngle{"round(down, 11rad, 1rad)", 10.0 * MathConstants<double>::kRadToDeg},
+        SteppedAngle{"round(down, 9grad, 3grad)", 5.4},
+        SteppedAngle{"round(down, 18grad, 6grad)", 10.8},
+        SteppedAngle{"round(down, 21grad, 3grad)", 18.9},
+        SteppedAngle{"round(down, 45grad, 9grad)", 40.5}, SteppedAngle{"mod(100grad, 10grad)", 0.0},
+        SteppedAngle{"mod(0.5turn, 0.1turn)", 0.0},
+        SteppedAngle{"round(down, 0.7turn, 0.1turn)", 216.0},
+        SteppedAngle{"round(down, asin(1), 15deg)", 90.0},
+        SteppedAngle{"round(down, acos(-1), 15deg)", 180.0},
+        SteppedAngle{"round(down, atan(1), 15deg)", 45.0}, SteppedAngle{"calc(60deg * 2)", 120.0}),
+    [](const testing::TestParamInfo<SteppedAngle>& info) {
+      std::string name;
+      for (const char c : info.param.css) {
+        if (std::isalnum(static_cast<unsigned char>(c)) != 0) {
+          name += c;
+        }
+      }
+      return name;
+    });
 
 }  // namespace
 }  // namespace donner::svg
