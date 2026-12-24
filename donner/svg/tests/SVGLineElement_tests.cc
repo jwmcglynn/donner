@@ -163,6 +163,10 @@ TEST(SVGLineElementTests, GenericAttributeMutationUpdatesTypedCoordinateAndSourc
   EXPECT_THAT(fragment->x2(), LengthIs(0.0, Lengthd::Unit::None));
   EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(testing::StrEq("8px trailing")));
 
+  // A vertical tab is not CSS white space.
+  fragment->setAttribute("x2", "9\v");
+  EXPECT_THAT(fragment->x2(), LengthIs(0.0, Lengthd::Unit::None));
+
   fragment->setAttribute("x2", "8px");
   EXPECT_THAT(fragment->x2(), LengthIs(8.0, Lengthd::Unit::Px));
   EXPECT_THAT(fragment->getAttribute("x2"), testing::Optional(testing::StrEq("8px")));
