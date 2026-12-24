@@ -76,12 +76,11 @@ std::string EncodeUrlFragment(std::string_view text) {
 
 std::string_view StripUrlWhitespace(std::string_view url, std::string& storage) {
   storage.clear();
-  const auto isKept = [](char c) { return c == '\0' || static_cast<unsigned char>(c) > 0x20; };
-  const auto first = std::find_if(url.begin(), url.end(), isKept);
+  const auto first = std::find_if_not(url.begin(), url.end(), IsStrippedAtUrlEnds);
   if (first == url.end()) {
     return {};
   }
-  const auto last = std::find_if(url.rbegin(), url.rend(), isKept).base();
+  const auto last = std::find_if_not(url.rbegin(), url.rend(), IsStrippedAtUrlEnds).base();
 
   const std::string_view trimmed =
       url.substr(static_cast<size_t>(first - url.begin()), static_cast<size_t>(last - first));

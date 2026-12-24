@@ -149,7 +149,8 @@ std::string MergePaths(const UrlComponents& base, std::string_view referencePath
 /**
  * Keep a normalized path from changing how the recomposed URL parses (RFC 3986 section 4.2 and
  * 5.2.4): without an authority, a path starting with `//` would read as an authority, and without
- * a scheme, a first segment containing `:` would read as a scheme.
+ * a scheme, a first segment containing `:` would read as a scheme and a leading space would be
+ * stripped.
  */
 std::string DisambiguatePath(std::string path, bool hasScheme, bool hasAuthority) {
   if (!hasAuthority && path.starts_with("//")) {
@@ -157,7 +158,8 @@ std::string DisambiguatePath(std::string path, bool hasScheme, bool hasAuthority
   }
   if (!hasScheme && !hasAuthority && !path.starts_with('/')) {
     const std::size_t firstSegmentEnd = path.find('/');
-    if (path.substr(0, firstSegmentEnd).find(':') != std::string::npos) {
+    if (path.substr(0, firstSegmentEnd).find(':') != std::string::npos ||
+        (!path.empty() && IsStrippedAtUrlEnds(path.front()))) {
       return "./" + path;
     }
   }
@@ -191,6 +193,18 @@ bool IsOpaque(const UrlComponents& url) {
   return url.scheme.has_value() && !url.authority.has_value() && !url.path.starts_with('/');
 }
 
+/// Drop the fragment of \p base. If that leaves a space at the end, percent-encode it, so that it
+/// stays a part of the URL. Uses \p storage for a result that is not a part of \p base.
+std::string_view WithoutFragment(std::string_view base, std::string& storage) {
+  const std::string_view url = base.substr(0, base.find('#'));
+  if (url.empty() || !IsStrippedAtUrlEnds(url.back())) {
+    return url;
+  }
+  storage = url.substr(0, url.size() - 1);
+  storage += EncodeUrlFragment(url.substr(url.size() - 1));
+  return storage;
+}
+
 }  // namespace
 
 std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference) {
@@ -206,10 +220,13 @@ std::optional<std::string> ResolveUrlReference(std::string_view base, std::strin
                      ref.fragment);
   }
 
-  const UrlComponents baseUrl = SplitUrl(base);
-  if (IsOpaque(baseUrl)) {
+  std::string baseStorage;
+  const std::string_view strippedBase = StripUrlWhitespace(base, baseStorage);
+  if (IsOpaque(SplitUrl(strippedBase))) {
     return std::nullopt;
   }
+  std::string encodedBase;
+  const UrlComponents baseUrl = SplitUrl(WithoutFragment(strippedBase, encodedBase));
   if (ref.authority.has_value()) {
     return Recompose(baseUrl.scheme, ref.authority, RemoveDotSegments(ref.path), ref.query,
                      ref.fragment);

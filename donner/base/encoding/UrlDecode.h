@@ -31,6 +31,12 @@ std::vector<uint8_t> UrlDecode(std::string_view urlEncodedString);
  */
 std::string EncodeUrlFragment(std::string_view text);
 
+/// Whether the URL parser drops \p c at the ends of a URL. False for NUL, see
+/// \ref StripUrlWhitespace.
+constexpr bool IsStrippedAtUrlEnds(char c) {
+  return c != '\0' && static_cast<unsigned char>(c) <= 0x20;
+}
+
 /**
  * Remove the characters that the URL parser drops before it reads a URL: control characters and
  * spaces at both ends, and tabs and newlines anywhere.
