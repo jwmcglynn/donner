@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <optional>
 #include <span>
 #include <string>
@@ -307,7 +308,7 @@ constexpr css::RGBA kPlaceholderSwatch = css::RGBA(128, 128, 128, 255);
 /// only as the fallback when no rendered thumbnail is available - e.g. a row
 /// whose subtree has no boundable geometry, or a build with no GL texture
 /// context. The real per-row preview is the Donner-rendered raster produced by
-/// `svg::Renderer::renderElement` in `refreshSnapshot`.
+/// `svg::Renderer::renderElements` in `refreshSnapshot`.
 css::RGBA SwatchColorForElement(const svg::SVGElement& element) {
   const svg::PropertyRegistry& style = element.getComputedStyle();
   const auto fill = style.fill.get();
@@ -512,24 +513,30 @@ void LayersPanel::refreshSnapshot(const EditorApp& app, svg::Renderer* renderer,
   const std::size_t renderCount = mode == ThumbnailRefreshMode::RenderIncremental
                                       ? std::min<std::size_t>(1u, remaining)
                                       : remaining;
-  for (std::size_t i = 0; i < renderCount; ++i) {
-    const PendingThumbnail& pending = pendingThumbnails_[pendingThumbnailCursor_++];
-    // Render the row's element subtree to a real RGBA thumbnail through the
-    // Donner renderer. Rows whose subtree has no boundable geometry come back
-    // empty and fall back to the swatch.
-    ++thumbnailRefreshStats_.renderedCount;
-    ++thumbnailRenderAttemptCount_;
-    CachedThumbnail& cacheEntry = thumbnailByStableId_[pending.stableId];
+  const std::span<const PendingThumbnail> batch =
+      std::span(pendingThumbnails_).subspan(pendingThumbnailCursor_, renderCount);
+  std::vector<svg::SVGElement> elements;
+  elements.reserve(batch.size());
+  std::ranges::transform(batch, std::back_inserter(elements), &PendingThumbnail::element);
+
+  // Render each row's element subtree to a real RGBA thumbnail through the Donner renderer. Rows
+  // whose subtree has no boundable geometry come back empty and fall back to the swatch. The
+  // renderer decides whether a row lands in a GPU texture or in CPU pixels; the upload path below
+  // reads whichever one came back. Never read pixels back here: on a GPU backend that would cost a
+  // readback plus a re-upload per row.
+  std::vector<svg::RendererImage> thumbnails =
+      renderer->renderElements(elements, thumbnailMaxSizePx);
+  for (std::size_t i = 0; i < batch.size(); ++i) {
+    CachedThumbnail& cacheEntry = thumbnailByStableId_[batch[i].stableId];
     cacheEntry.documentFrameVersion = thumbnailRefreshStats_.documentFrameVersion;
     cacheEntry.maxSizePx = thumbnailMaxSizePx;
-    // The renderer decides whether the row lands in a GPU texture or in CPU pixels; the upload
-    // path below reads whichever one came back. Never read pixels back here: on a GPU backend
-    // that would cost a readback plus a re-upload per row.
-    svg::RendererImage thumbnail = renderer->renderElement(pending.element, thumbnailMaxSizePx);
-    if (!thumbnail.empty()) {
-      cacheEntry.image = std::move(thumbnail);
+    if (!thumbnails[i].empty()) {
+      cacheEntry.image = std::move(thumbnails[i]);
     }
   }
+  pendingThumbnailCursor_ += batch.size();
+  thumbnailRefreshStats_.renderedCount += batch.size();
+  thumbnailRenderAttemptCount_ += batch.size();
   thumbnailRefreshStats_.deferredCount = pendingThumbnails_.size() - pendingThumbnailCursor_;
   finishTiming();
 }

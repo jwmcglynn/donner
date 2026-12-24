@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "donner/base/ThreadingConfig.h"
 #include "donner/svg/SVGDocument.h"
@@ -195,6 +196,18 @@ public:
    *   or when the inputs are degenerate.
    */
   [[nodiscard]] RendererImage renderElement(SVGElement element, Vector2i sizePx);
+
+  /**
+   * Renders one image per element, like \ref renderElement, but prepares the document only once.
+   * Use this for several elements of a document that may not be prepared for rendering yet.
+   *
+   * @param elements Elements whose subtrees should be rasterized. All must be in the same document.
+   * @param sizePx Maximum dimensions of each image in device pixels.
+   * @return The images, in the order of \p elements. An image is empty where \ref renderElement
+   *   would return an empty image.
+   */
+  [[nodiscard]] std::vector<RendererImage> renderElements(std::span<const SVGElement> elements,
+                                                          Vector2i sizePx);
 
   void beginFrameResourceScope() override;
   void endFrameResourceScope() override;
