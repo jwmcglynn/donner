@@ -206,9 +206,9 @@ against:
 
 The size of the root `<svg>` element is never used, since a stylesheet can change it. An SVG used as
 an image, by `<image>` or `<feImage>`, has the size of the image in user units as its viewport,
-whatever the resolution it is drawn at. An external document that a `<use>` element refers to has
-the viewport of the document that refers to it. Both use the media settings of the document that
-draws them.
+whatever the resolution it is drawn at. This is the size of the box before `preserveAspectRatio`
+applies. An external document that a `<use>` element refers to has the viewport of the document that
+refers to it. Both use the media settings of the document that draws them.
 
 A query with an unknown part does not match, even inside `not`, and is reported with a warning.
 Math functions such as `calc()` are understood in lengths, integers and ratios, but not in

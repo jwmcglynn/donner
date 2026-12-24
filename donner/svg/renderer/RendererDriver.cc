@@ -7732,6 +7732,10 @@ void RendererDriver::preRenderSvgFeImages(components::FilterGraph& filterGraph, 
     };
     materializeSvgFeImage(subDoc, *imageNode, std::move(cacheKey), targetSize, *imageBytes,
                           registry, hostEntity);
+    if (imageNode->hasPreparedImage()) {
+      // The raster covers the whole subregion and has the aspect ratio applied already.
+      imageNode->preserveAspectRatio = PreserveAspectRatio::None();
+    }
   }
 }
 
