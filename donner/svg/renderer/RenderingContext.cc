@@ -2882,7 +2882,8 @@ double LargestScale(const Transform2d& transform) {
 }
 
 /// Whether \p documentPoint is at most \p tolerance outside the area of a stroke, as a distance in
-/// the document. A transform without a usable inverse has no such points.
+/// the document. A tolerance that is not positive and finite has no such points, and neither has a
+/// transform without a usable inverse.
 bool StrokeIsWithinDocumentDistance(const Path& path, const StrokeStyle& stroke,
                                     const Vector2d& documentPoint,
                                     const Transform2d& entityFromDocument, double tolerance,
@@ -2890,7 +2891,7 @@ bool StrokeIsWithinDocumentDistance(const Path& path, const StrokeStyle& stroke,
   // The document distance reaches furthest in the entity where the entity is drawn smallest.
   const double largestScale = LargestScale(entityFromDocument);
   const double margin = tolerance * largestScale;
-  if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin)) {
+  if (!std::isnormal(entityFromDocument.determinant()) || !std::isfinite(margin) || margin <= 0.0) {
     return false;
   }
   const StrokePart part =
@@ -2942,8 +2943,7 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
   if (StrokeContains(*path, stroke, localPoint, buildOutline, budget)) {
     return true;
   }
-  return std::isfinite(strokeTolerance) && strokeTolerance > 0.0 &&
-         StrokeIsWithinDocumentDistance(*path, stroke, point, entityFromDocumentTransform,
+  return StrokeIsWithinDocumentDistance(*path, stroke, point, entityFromDocumentTransform,
                                         strokeTolerance, buildOutline, budget);
 }
 
