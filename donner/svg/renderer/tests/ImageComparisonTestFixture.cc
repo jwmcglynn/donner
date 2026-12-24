@@ -238,6 +238,11 @@ SVGDocument::SvgParseCallback SvgParseCallbackWithTestFonts(
     for (const auto& dir : fontDirs) {
       registerFontsFromDirectory(document, dir);
     }
+    // This callback runs no application code.
+    document.registry()
+        .ctx()
+        .get<components::ResourceManagerContext>()
+        .markSvgParseCallbackBuiltIn();
     if constexpr (kThreadingEnabled) {
       document.setThreadingMode(ThreadingMode::ConcurrentDom);
     }

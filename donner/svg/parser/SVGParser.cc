@@ -10,6 +10,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Decompress.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
@@ -26,6 +27,7 @@
 #include "donner/svg/components/RenderingBehaviorComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
@@ -1051,7 +1053,13 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
       warnings.add(ParseDiagnostic(result.error()));
       return std::nullopt;
     }
-    return result.result().handle();
+    SVGDocumentHandle document = result.result().handle();
+#if DONNER_THREADING_ENABLED
+    // The parent can change its mode after its images load, and then any thread that has access to
+    // the parent uses them.
+    document->setThreadingMode(ThreadingMode::ConcurrentDom);
+#endif
+    return document;
   };
   return settings;
 }
@@ -1105,6 +1113,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
     return ParseDiagnostic::Error("SVG source exceeds maximum input size", FileOffset::Offset(0));
   }
 
+  const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
   auto maybeXmlDocument = ParseXmlDocument(source, options);
   if (maybeXmlDocument.hasError()) {
@@ -1118,7 +1127,11 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   }
 
   if (auto maybeDocument = parser.document()) {
-    ForgetParsedIdEdits(*xmlDocument.sharedRegistry());
+    Registry& registry = *xmlDocument.sharedRegistry();
+    ForgetParsedIdEdits(registry);
+    if (usesBuiltInImageParser) {
+      registry.ctx().get<components::ResourceManagerContext>().markSvgParseCallbackBuiltIn();
+    }
     return std::move(maybeDocument.value());
   } else {
     ParseDiagnostic err;

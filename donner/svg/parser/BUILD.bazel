@@ -26,9 +26,11 @@ donner_cc_library(
         ":parser_details",
         ":parser_header",
         ":typed_attribute_reapplier_registration",
+        "//donner/base:threading_config",
         "//donner/base/encoding:decompress",
         "//donner/base/xml",
         "//donner/svg:svg_core",
+        "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/text:text_content_projection",
     ],
 )

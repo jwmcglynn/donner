@@ -130,8 +130,11 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
   return [&registry, &callback, &remainingResourceBytes](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
-    AssertNoDocumentWriteAccessForUserCallback(
-        registry, "SVG parse callback must not run while document write access is held");
+    const auto* resources = registry.ctx().find<ResourceManagerContext>();
+    if (resources == nullptr || !resources->svgParseCallbackIsBuiltIn()) {
+      AssertNoDocumentWriteAccessForUserCallback(
+          registry, "SVG parse callback must not run while document write access is held");
+    }
 
     if (svgContent.size() >= 2 && svgContent[0] == 0x1f && svgContent[1] == 0x8b) {
       const size_t expandedLimit =
