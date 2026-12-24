@@ -5,10 +5,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -459,6 +462,397 @@ TEST(ExternalUseRetentionTest, SameTargetTwoStylesOneFrame) {
         <rect width="8" height="8" fill="red"/><rect x="8" width="8" height="8" fill="blue"/>
       </svg>)svg",
                "same-target-two-styles");
+}
+
+/// Full rebuilds of the sprite sheet of \p host so far.
+std::uint64_t FullRebuilds(const ExternalUseDocument& host) {
+  SVGDocument sheet = SpriteSheetOf(host);
+  return sheet.unsafeRegistry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
+}
+
+/// Compares \p frames frames of \p host with \p expected, without a tolerance, and expects no full
+/// rebuild of the sprite sheet after the first of them.
+void ExpectSettledFrames(ExternalUseDocument& host, Renderer& renderer, int frames,
+                         const std::string& expected, std::string_view label) {
+  const RendererBitmap expectedBitmap = RenderStandalone(expected);
+  std::uint64_t rebuilds = 0;
+  for (int frame = 0; frame < frames; ++frame) {
+    renderer.draw(host.document);
+    const std::string frameLabel = std::string(label) + "-" + std::to_string(frame);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expectedBitmap, frameLabel,
+                                         editor::tests::PixelmatchIdentityParams());
+    if (frame > 0) {
+      EXPECT_THAT(FullRebuilds(host), testing::Eq(rebuilds)) << frameLabel;
+    }
+    rebuilds = FullRebuilds(host);
+  }
+}
+
+// Symbols whose layout is not kept between frames are laid out again: more of them than the file
+// retains, a symbol that holds a `<use>`, and one that is used in several sizes.
+TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxDrawCorrectlyWhenLaidOutAgain) {
+  struct Case {
+    std::string label;
+    std::string uses;
+    std::string expected;
+  };
+  std::string symbols = R"svg(<defs><rect id="half" width="50%" height="100%"/></defs>
+      <symbol id="nested"><use href="#half"/></symbol>
+      <symbol id="absolute"><rect width="2" height="8"/></symbol>)svg";
+  Case manySymbols{.label = "more-symbols-than-retained", .uses = "", .expected = ""};
+  constexpr int kSymbols = 40;  // The file retains 32.
+  for (int i = 0; i < kSymbols; ++i) {
+    const std::string id = std::to_string(i);
+    const int width = i % 2 == 0 ? 8 : 4;
+    const std::string position = " x=\"" + std::to_string((i % 8) * 8) + "\" y=\"" +
+                                 std::to_string((i / 8) * 8) + "\" height=\"8\" fill=\"red\"";
+    symbols += "<symbol id=\"s" + id + "\"><rect width=\"50%\" height=\"100%\"/></symbol>";
+    manySymbols.uses += "<use href=\"sprites.svg#s" + id + "\"" + position + " width=\"" +
+                        std::to_string(width) + "\"/>";
+    manySymbols.expected += "<rect" + position + " width=\"" + std::to_string(width / 2) + "\"/>";
+  }
+  const Case cases[] = {
+      manySymbols,
+      {"nested-use-among-symbols",
+       R"svg(<use href="sprites.svg#s0" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#nested" x="8" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#s1" x="16" width="8" height="8" fill="red"/>)svg",
+       R"svg(<rect width="2" height="8" fill="red"/>
+         <rect x="8" width="4" height="8" fill="blue"/>
+         <rect x="16" width="4" height="8" fill="red"/>)svg"},
+      {"alternating-sizes",
+       R"svg(<use href="sprites.svg#s0" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#s0" x="8" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#s0" x="16" width="8" height="8" fill="red"/>
+         <use href="sprites.svg#s1" x="24" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#s0" x="32" width="4" height="8" fill="red"/>
+         <use href="sprites.svg#absolute" x="40" width="8" height="8" fill="blue"/>
+         <use href="sprites.svg#absolute" x="48" width="4" height="8" fill="blue"/>)svg",
+       R"svg(<rect width="4" height="8" fill="red"/>
+         <rect x="8" width="2" height="8" fill="red"/>
+         <rect x="16" width="4" height="8" fill="red"/>
+         <rect x="24" width="4" height="8" fill="blue"/>
+         <rect x="32" width="2" height="8" fill="red"/>
+         <rect x="40" width="2" height="8" fill="blue"/>
+         <rect x="48" width="2" height="8" fill="blue"/>)svg"},
+  };
+  const auto document = [](const std::string& content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+           "</svg>";
+  };
+  for (const Case& testCase : cases) {
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(document(testCase.uses), document(symbols));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 3, document(testCase.expected), testCase.label);
+  }
+}
+
+// Percentages in a symbol without a `viewBox` refer to the size of its `<use>`. The file keeps the
+// layout of each symbol between frames, up to the number of subtrees it retains.
+TEST(ExternalUseRetentionTest, SymbolsWithoutViewBoxKeepTheirLayoutBetweenFrames) {
+  constexpr int kSymbolsInFile = 40;
+  std::string symbols;
+  for (int i = 0; i < kSymbolsInFile; ++i) {
+    symbols +=
+        "<symbol id=\"s" + std::to_string(i) + "\"><rect width=\"50%\" height=\"100%\"/></symbol>";
+  }
+  const auto document = [](const std::string& content) {
+    return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+           "</svg>";
+  };
+  for (const int used : {2, 10, 32}) {
+    // The uses have two sizes, and the first one changes its size after some frames.
+    const auto render = [&](int firstWidth, bool expected) {
+      std::string content;
+      for (int i = 0; i < used; ++i) {
+        const int width = i == 0 ? firstWidth : (i % 2 == 0 ? 8 : 4);
+        const std::string position = " x=\"" + std::to_string((i % 8) * 8) + "\" y=\"" +
+                                     std::to_string((i / 8) * 8) + "\" height=\"8\" fill=\"red\"";
+        content += expected ? "<rect" + position + " width=\"" + std::to_string(width / 2) + "\"/>"
+                            : "<use id=\"u" + std::to_string(i) + "\" href=\"sprites.svg#s" +
+                                  std::to_string(i) + "\"" + position + " width=\"" +
+                                  std::to_string(width) + "\"/>";
+      }
+      return document(content);
+    };
+    std::optional<ExternalUseDocument> host =
+        MakeExternalUseDocument(render(8, /*expected=*/false), document(symbols));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    const std::string label = "settled-symbols-" + std::to_string(used);
+    ExpectSettledFrames(*host, renderer, 3, render(8, /*expected=*/true), label);
+
+    host->document.querySelector("#u0")->setAttribute(xml::XMLQualifiedNameRef("width"), "4");
+    ExpectSettledFrames(*host, renderer, 3, render(4, /*expected=*/true), label + "-resized");
+
+    // A new size of the file itself lays out all of it again.
+    SpriteSheetOf(*host).svgElement().setAttribute(xml::XMLQualifiedNameRef("width"), "48");
+    ExpectSettledFrames(*host, renderer, 3, render(4, /*expected=*/true), label + "-other-file");
+  }
+}
+
+/// A change of the sprite sheet between two draws. All members refer to string literals.
+struct SheetEdit {
+  std::string_view label;
+  std::string_view selector;
+  std::string_view attribute;
+  std::string_view before;            ///< Empty if the attribute is added.
+  std::string_view after;             ///< Empty if the attribute is removed.
+  std::string_view aspectRatio = "";  ///< `preserveAspectRatio` that is set too, if not empty.
+};
+
+/// When the sheet is edited, relative to the change of the size of the `<use>`.
+enum class EditTime { WithResize, DrawnBeforeResize, AfterDrawnResize };
+
+/// Returns a sheet whose element `#s`, of type \p element, holds content that depends on its size.
+/// The attributes of \p edit have the values from before it, or from \p after it.
+std::string SheetWithEdit(std::string_view element, const SheetEdit& edit, bool after) {
+  const auto attributes = [&](std::string_view selector) {
+    if (edit.selector != selector) {
+      return std::string();
+    }
+    const std::string_view value = after ? edit.after : edit.before;
+    std::string result;
+    if (!value.empty()) {
+      result += " " + std::string(edit.attribute) + "=\"" + std::string(value) + "\"";
+    }
+    if (after && !edit.aspectRatio.empty()) {
+      result += " preserveAspectRatio=\"" + std::string(edit.aspectRatio) + "\"";
+    }
+    return result;
+  };
+  const std::string tag(element);
+  return "<svg xmlns=\"http://www.w3.org/2000/svg\" id=\"sheet\" height=\"64\"" +
+         std::string(edit.selector == "#sheet" && edit.attribute == "width" ? ""
+                                                                            : " width=\"64\"") +
+         attributes("#sheet") + "><style>.blue { fill: blue }</style><g id=\"ancestor\"" +
+         attributes("#ancestor") + "><" + tag + " id=\"s\"" + attributes("#s") +
+         "><g id=\"group\"" + attributes("#group") + R"svg(><rect id="rect" height="4" y="1")svg" +
+         (edit.attribute == "width" && edit.selector == "#rect" ? "" : R"( width="50%")") +
+         attributes("#rect") + R"svg(/></g><circle cx="75%" cy="75%" r="1"/>
+        <rect y="6" width="0.25rem" height="1"/>
+        <svg x="50%" width="50%" height="50%"><rect width="50%" height="100%"/></svg></)svg" +
+         tag + R"svg(></g><symbol id="other"><rect width="50%" height="50%"/></symbol></svg>)svg";
+}
+
+/// Returns a host that draws `#s` with \p size as its \p sizeAttribute, and `#other` too if
+/// \p withOther is set.
+std::string HostOfSheet(std::string_view sizeAttribute, int size, bool withOther) {
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="16">
+      <use id="u" href="sprites.svg#s" )svg" +
+         std::string(sizeAttribute == "width" ? R"(height="8" )" : "") +
+         std::string(sizeAttribute) + "=\"" + std::to_string(size) + "\"/>" +
+         (withOther ? R"(<use href="sprites.svg#other" x="16" width="12" height="16"/>)" : "") +
+         "</svg>";
+}
+
+/// Applies \p edit to \p sheet.
+void ApplySheetEdit(SVGDocument sheet, const SheetEdit& edit) {
+  // The query finds only descendants of the root.
+  std::optional<SVGElement> element = edit.selector == "#sheet"
+                                          ? std::optional<SVGElement>(sheet.svgElement())
+                                          : sheet.querySelector(edit.selector);
+  ASSERT_THAT(element, testing::Optional(testing::_)) << edit.label;
+  if (edit.after.empty()) {
+    element->removeAttribute(xml::XMLQualifiedNameRef(edit.attribute));
+  } else {
+    element->setAttribute(xml::XMLQualifiedNameRef(edit.attribute), edit.after);
+  }
+  if (!edit.aspectRatio.empty()) {
+    element->setAttribute(xml::XMLQualifiedNameRef("preserveAspectRatio"), edit.aspectRatio);
+  }
+}
+
+/// Draws \p size of `#s` from a new document, after \p edit, and expects it to show something.
+RendererBitmap DrawNewSheet(std::string_view element, std::string_view sizeAttribute,
+                            const SheetEdit& edit, int size, bool withOther) {
+  std::optional<ExternalUseDocument> fresh = MakeExternalUseDocument(
+      HostOfSheet(sizeAttribute, size, withOther), SheetWithEdit(element, edit, /*after=*/true));
+  if (!fresh) {
+    return {};
+  }
+  Renderer renderer;
+  renderer.draw(fresh->document);
+  RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_TRUE(std::any_of(bitmap.pixels.begin(), bitmap.pixels.end(),
+                          [](std::uint8_t value) { return value != 0; }))
+      << edit.label << " draws nothing at " << size;
+  return bitmap;
+}
+
+/// A size of a `<use>`, and what a new document with that size draws after an edit.
+struct SheetPicture {
+  int size;
+  RendererBitmap bitmap;
+};
+
+/// Changes \p sizeAttribute of a `<use>` of an \p element from \p from to \p to and applies \p edit
+/// at \p time, and expects the picture of a new document in the same state.
+void ExpectEditedSheetMatchesNewDocument(std::string_view element, std::string_view sizeAttribute,
+                                         const SheetEdit& edit, EditTime time,
+                                         const SheetPicture& from, const SheetPicture& to,
+                                         bool withOther) {
+  std::optional<ExternalUseDocument> host =
+      MakeExternalUseDocument(HostOfSheet(sizeAttribute, from.size, withOther),
+                              SheetWithEdit(element, edit, /*after=*/false));
+  ASSERT_THAT(host, testing::Optional(testing::_));
+  const std::string label = "edited-" + std::string(element) + "-" + std::string(edit.label) +
+                            "-time" + std::to_string(static_cast<int>(time)) + "-from-" +
+                            std::to_string(from.size) + (withOther ? "-with-other" : "-alone");
+  Renderer renderer;
+  renderer.draw(host->document);
+  renderer.draw(host->document);
+
+  if (time != EditTime::AfterDrawnResize) {
+    ApplySheetEdit(SpriteSheetOf(*host), edit);
+  }
+  if (time == EditTime::DrawnBeforeResize) {
+    renderer.draw(host->document);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), from.bitmap,
+                                         label + "-before-resize",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  host->document.querySelector("#u")->setAttribute(xml::XMLQualifiedNameRef(sizeAttribute),
+                                                   std::to_string(to.size));
+  if (time == EditTime::AfterDrawnResize) {
+    renderer.draw(host->document);
+    ApplySheetEdit(SpriteSheetOf(*host), edit);
+  }
+
+  for (int frame = 0; frame < 2; ++frame) {
+    renderer.draw(host->document);
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), to.bitmap,
+                                         label + "-" + std::to_string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Runs \ref ExpectEditedSheetMatchesNewDocument for growing and shrinking uses at every time.
+void ExpectEditsMatchNewDocuments(std::string_view element, std::string_view sizeAttribute,
+                                  std::span<const SheetEdit> edits) {
+  constexpr EditTime kTimes[] = {EditTime::WithResize, EditTime::DrawnBeforeResize,
+                                 EditTime::AfterDrawnResize};
+  for (const SheetEdit& edit : edits) {
+    for (const bool withOther : {false, true}) {
+      const auto draw = [&](int size) {
+        return SheetPicture{size, DrawNewSheet(element, sizeAttribute, edit, size, withOther)};
+      };
+      const SheetPicture large = draw(16);
+      const SheetPicture small = draw(8);
+      for (const EditTime time : std::span(kTimes).first(withOther ? 1 : std::size(kTimes))) {
+        ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, time, large, small,
+                                            withOther);
+        ExpectEditedSheetMatchesNewDocument(element, sizeAttribute, edit, time, small, large,
+                                            withOther);
+      }
+    }
+  }
+}
+
+// An external symbol follows the size of its `<use>` also when the sprite sheet is edited around
+// the change of the size, on the symbol itself or on an element in it.
+TEST(ExternalUseRetentionTest, EditedSymbolFollowsTheSizeOfItsUse) {
+  constexpr SheetEdit kEdits[] = {
+      {"fill", "#s", "fill", "", "blue"},
+      {"class", "#s", "class", "", "blue"},
+      {"style", "#s", "style", "", "fill: blue"},
+      {"transform", "#s", "transform", "", "translate(0 2)"},
+      {"overflow", "#s", "overflow", "", "visible"},
+      {"aspect-ratio", "#s", "preserveAspectRatio", "", "none"},
+      {"group-fill", "#group", "fill", "", "blue"},
+      {"group-transform", "#group", "transform", "", "translate(1 2)"},
+      {"child-class", "#rect", "class", "", "blue"},
+      {"child-width", "#rect", "width", "50%", "25%"},
+      {"child-transform", "#rect", "transform", "", "translate(1 2)"},
+  };
+  ExpectEditsMatchNewDocuments("symbol", "width", kEdits);
+}
+
+TEST(ExternalUseRetentionTest, SymbolFollowsAnEditOfItsViewBox) {
+  constexpr SheetEdit kEdits[] = {
+      {"view-box-added", "#s", "viewBox", "", "0 0 8 16"},
+      {"view-box-removed", "#s", "viewBox", "0 0 8 16", ""},
+      {"view-box-changed", "#s", "viewBox", "0 0 8 16", "0 0 4 8"},
+      {"view-box-invalid", "#s", "viewBox", "", "0 0 8"},
+      {"view-box-becomes-invalid", "#s", "viewBox", "0 0 8 16", "0 0 8"},
+      {"view-box-added-with-aspect-ratio", "#s", "viewBox", "", "0 0 8 16", "none"},
+      {"view-box-removed-with-aspect-ratio", "#s", "viewBox", "0 0 8 16", "", "none"},
+      {"view-box-changed-with-aspect-ratio", "#s", "viewBox", "0 0 8 16", "0 0 4 8", "none"},
+  };
+  ExpectEditsMatchNewDocuments("symbol", "width", kEdits);
+}
+
+// A referenced `<svg>` also has a size of its own, for what the `<use>` does not set.
+TEST(ExternalUseRetentionTest, EditedSvgFollowsItsSizeAndThatOfItsUse) {
+  constexpr SheetEdit kEdits[] = {
+      {"fill", "#s", "fill", "", "blue"},
+      {"overflow", "#s", "overflow", "", "visible"},
+      {"width-added", "#s", "width", "", "12"},
+      {"width-changed", "#s", "width", "12", "6"},
+      {"width-percentage", "#s", "width", "12", "25%"},
+      {"width-style", "#s", "style", "width: 12px", "width: 6px"},
+      {"view-box-added", "#s", "viewBox", "", "0 0 8 16"},
+      {"view-box-changed-with-aspect-ratio", "#s", "viewBox", "0 0 8 16", "0 0 4 8", "none"},
+  };
+  ExpectEditsMatchNewDocuments("svg", "height", kEdits);
+  constexpr SheetEdit kHeightEdits[] = {{"height-changed", "#s", "height", "12", "6"}};
+  ExpectEditsMatchNewDocuments("svg", "width", kHeightEdits);
+}
+
+// Lengths can also refer to elements around the referenced one: `rem` to the font of the root, and
+// percentages in a `<g>` to the size of the sheet.
+TEST(ExternalUseRetentionTest, ReferencedElementFollowsEditsAroundIt) {
+  constexpr SheetEdit kEdits[] = {
+      {"ancestor-fill", "#ancestor", "fill", "", "blue"},
+      {"ancestor-transform", "#ancestor", "transform", "", "translate(1 2)"},
+      {"sheet-font-size", "#sheet", "font-size", "", "32px"},
+      {"sheet-view-box", "#sheet", "viewBox", "", "0 0 16 16"},
+  };
+  ExpectEditsMatchNewDocuments("symbol", "width", kEdits);
+  ExpectEditsMatchNewDocuments("svg", "height", kEdits);
+  ExpectEditsMatchNewDocuments("g", "width", kEdits);
+  constexpr SheetEdit kWidthEdits[] = {{"sheet-width", "#sheet", "width", "64", "16"}};
+  ExpectEditsMatchNewDocuments("symbol", "width", kWidthEdits);
+  ExpectEditsMatchNewDocuments("svg", "height", kWidthEdits);
+}
+
+// A `<use>` without a fragment draws the whole file in its own size, one of its root in the size of
+// the `<use>`. Both show the same element.
+TEST(ExternalUseRetentionTest, WholeFileAndItsRootEachFollowTheirOwnSize) {
+  struct Case {
+    std::string_view label;   ///< Refers to a string literal.
+    std::vector<int> widths;  ///< Of a `<use>` of the root, or 0 for one of the whole file.
+  };
+  const Case kCases[] = {
+      {"file-then-root", {0, 16}},
+      {"root-then-file", {16, 0}},
+      {"root-file-root", {16, 0, 8}},
+  };
+  const auto document = [](std::string_view attributes, const std::string& content) {
+    return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"" +
+           std::string(attributes) + ">" + content + "</svg>";
+  };
+  for (const Case& testCase : kCases) {
+    std::string uses;
+    std::string expected;
+    for (std::size_t i = 0; i < testCase.widths.size(); ++i) {
+      const int width = testCase.widths[i];
+      const std::string y = std::to_string(i * 16);
+      const std::string size = std::to_string(width);
+      uses += width == 0 ? "<use href=\"sprites.svg\" y=\"" + y + "\"/>"
+                         : "<use href=\"sprites.svg#sheet\" y=\"" + y + "\" width=\"" + size +
+                               "\" height=\"" + size + "\"/>";
+      expected += "<rect y=\"" + y + "\" width=\"" + std::to_string(width == 0 ? 32 : width / 2) +
+                  "\" height=\"4\"/>";
+    }
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        document("", uses), document(R"( id="sheet")", R"(<rect width="50%" height="4"/>)"));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    ExpectFrames(host->document, renderer, 2, document("", expected), std::string(testCase.label));
+  }
 }
 
 TEST(ExternalUseRetentionTest, OverlappingSubtrees) {

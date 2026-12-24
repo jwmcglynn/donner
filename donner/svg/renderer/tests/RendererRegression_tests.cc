@@ -10819,18 +10819,28 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentFollowsEdits) {
         {}, Vector2i(64, 64));
     std::unique_ptr<RendererInterface> renderer = CreateRendererInstance(ActiveRendererBackend());
     ASSERT_THAT(renderer, testing::NotNull());
-    const auto expectFrame = [&](std::string_view edit, std::string_view rect) {
-      renderer->draw(document);
-      editor::tests::CompareBitmapToBitmap(
-          renderer->takeSnapshot(), RenderReferenceContract(rect),
-          "edited_use_in_" + std::string(container.label) + "_" + std::string(edit),
-          editor::tests::PixelmatchIdentityParams());
-    };
-    expectFrame("first", R"svg(<rect x="16" y="4" width="20" height="10" fill="white"/>)svg");
+    const std::string label = "edited_use_in_" + std::string(container.label);
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(),
+        RenderReferenceContract(
+            R"svg(<rect x="16" y="4" width="20" height="10" fill="white"/>)svg"),
+        label + "_first", editor::tests::PixelmatchIdentityParams());
+
     document.querySelector("#use")->setAttribute("font-size", "15");
-    expectFrame("font", R"svg(<rect x="16" y="4" width="30" height="15" fill="white"/>)svg");
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(),
+        RenderReferenceContract(
+            R"svg(<rect x="16" y="4" width="30" height="15" fill="white"/>)svg"),
+        label + "_font", editor::tests::PixelmatchIdentityParams());
+
     document.querySelector("#s")->setAttribute("style", "x: 24px");
-    expectFrame("position", R"svg(<rect x="24" width="30" height="15" fill="white"/>)svg");
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(),
+        RenderReferenceContract(R"svg(<rect x="24" width="30" height="15" fill="white"/>)svg"),
+        label + "_position", editor::tests::PixelmatchIdentityParams());
   }
 }
 
