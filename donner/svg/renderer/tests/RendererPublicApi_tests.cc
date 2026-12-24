@@ -26,6 +26,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/OptionalTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVG.h"
@@ -754,7 +755,7 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
     ParseWarningSink warnings;
     auto parsed = parser::SVGParser::ParseSVG(testCase.host, warnings, parser::SVGParser::Options(),
                                               std::move(settings));
-    ASSERT_FALSE(parsed.hasError());
+    ASSERT_THAT(parsed, NoParseError());
     SVGDocument document = std::move(parsed.result());
     Renderer renderer;
     const auto centerPixel = [&] {

@@ -233,6 +233,16 @@ TEST(SVGDocument, SetCanvasSizeNoOpDoesNotInvalidateBuiltRenderTree) {
   EXPECT_EQ(document.canvasSize(), Vector2i(100, 201));
 }
 
+/// Matches \ref css::MediaSettings field by field.
+testing::Matcher<const css::MediaSettings&> MediaSettingsAre(css::MediaType mediaType,
+                                                             css::ColorScheme colorScheme,
+                                                             double resolution) {
+  return testing::AllOf(
+      testing::Field("mediaType", &css::MediaSettings::mediaType, Eq(mediaType)),
+      testing::Field("colorScheme", &css::MediaSettings::colorScheme, Eq(colorScheme)),
+      testing::Field("resolution", &css::MediaSettings::resolution, Eq(resolution)));
+}
+
 TEST(SVGDocument, MediaSettingsChooseStylesheetRules) {
   auto document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
@@ -249,12 +259,13 @@ TEST(SVGDocument, MediaSettingsChooseStylesheetRules) {
   const auto isPx = [](double value) {
     return testing::Optional(Lengthd(value, Lengthd::Unit::None));
   };
-  EXPECT_EQ(document.mediaSettings(), css::MediaSettings{});
+  EXPECT_THAT(document.mediaSettings(),
+              MediaSettingsAre(css::MediaType::Screen, css::ColorScheme::Light, 1.0));
   EXPECT_THAT(strokeWidth(), isPx(1));
 
-  const css::MediaSettings dark{.colorScheme = css::ColorScheme::Dark};
-  document.setMediaSettings(dark);
-  EXPECT_EQ(document.mediaSettings(), dark);
+  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+  EXPECT_THAT(document.mediaSettings(),
+              MediaSettingsAre(css::MediaType::Screen, css::ColorScheme::Dark, 1.0));
   EXPECT_THAT(strokeWidth(), isPx(2));
   document.setMediaSettings({.mediaType = css::MediaType::Print});
   EXPECT_THAT(strokeWidth(), isPx(3));

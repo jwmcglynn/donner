@@ -17,6 +17,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -26,6 +27,7 @@
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/Renderer.h"
 
+using testing::Eq;
 using testing::HasSubstr;
 using testing::Optional;
 
@@ -38,7 +40,7 @@ const css::RGBA kRed(0xFF, 0, 0, 0xFF);
 SVGDocument Parse(std::string_view source) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseSVG(source, warnings);
-  EXPECT_FALSE(parsed.hasError());
+  EXPECT_THAT(parsed, NoParseError());
   return std::move(parsed.result());
 }
 
@@ -120,7 +122,7 @@ TEST(CssConditionalRulesTests, StyleMediaAttribute) {
 TEST(CssConditionalRulesTests, UnknownStyleMediaWarns) {
   const std::string source = RectFile("<style media='(unknown)'>rect { fill: red }</style>");
   ParseWarningSink warnings;
-  EXPECT_FALSE(parser::SVGParser::ParseSVG(source, warnings).hasError());
+  EXPECT_THAT(parser::SVGParser::ParseSVG(source, warnings), NoParseError());
   ASSERT_THAT(warnings.warnings(), testing::SizeIs(1));
   EXPECT_THAT(std::string_view(warnings.warnings()[0].reason), HasSubstr("media query"));
   EXPECT_THAT(warnings.warnings()[0].range.start.offset, Optional(source.find("media=")));
@@ -190,7 +192,7 @@ TEST(CssConditionalRulesTests, ResizingTheCanvasRestylesWithoutReparsing) {
   document.setCanvasSize(50, 50);
   ExpectRendersLike(document, RectFileWithCss("rect { fill: green }"), "canvas_narrow");
   // The elements are the ones parsed at first.
-  EXPECT_TRUE(rect == *document.querySelector("#r"));
+  EXPECT_THAT(document.querySelector("#r"), Optional(Eq(rect)));
 
   document.setCanvasSize(51, 51);
   ExpectRendersLike(document, RectFileWithCss("rect { fill: red }"), "canvas_wide_again");
