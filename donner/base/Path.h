@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -112,11 +113,17 @@ public:
   struct Command {
     Verb verb;                ///< The verb type.
     uint32_t pointIndex;      ///< Index of the first point for this command in the points array.
-    bool isInternal = false;  ///< True for each cubic of a decomposed arc except the last, whose
-                              ///< end point is interior to the arc. \ref Path::vertices skips
-                              ///< those points when placing markers.
+    bool isInternal = false;  ///< True if the end point of this command is not a vertex of its own:
+                              ///< for each cubic of a decomposed arc except the last, and for the
+                              ///< last arc of an ellipse, which ends where the ellipse starts.
+                              ///< \ref Path::vertices skips those points when placing markers.
+    uint16_t repeatedCloses = 0;  ///< For a ClosePath, the number of closepath commands directly
+                                  ///< after it, up to the largest value of the type. Each one
+                                  ///< closes a subpath without a length, which only \ref
+                                  ///< Path::vertices sees.
 
-    /// Equality operator. Compares `verb` and `pointIndex`; `isInternal` is ignored.
+    /// Equality operator. Compares `verb` and `pointIndex`; `isInternal` and `repeatedCloses` are
+    /// ignored.
     bool operator==(const Command& other) const {
       return verb == other.verb && pointIndex == other.pointIndex;
     }
@@ -513,7 +520,8 @@ public:
    * the end of the original. A closed subpath stays closed.
    *
    * The result carries no arc-decomposition grouping: an arc that was expanded into several
-   * cubics reverses into ordinary cubics, so marker placement must use the original path.
+   * cubics reverses into ordinary cubics, so marker placement must use the original path. Repeated
+   * closepaths are left out for the same reason.
    *
    * @return A new Path tracing this path's geometry in the opposite direction.
    */
@@ -574,7 +582,7 @@ public:
    * - LineTo    → `L x y`
    * - QuadTo    → `Q cx cy x y`
    * - CurveTo   → `C c1x c1y c2x c2y x y`
-   * - ClosePath → `Z`
+   * - ClosePath → `Z`, once more for each repeated closepath
    *
    * Arc commands (`PathBuilder::arcTo`) are decomposed to cubic Bézier curves
    * by the builder before they reach the Path data model, so they appear as
@@ -627,6 +635,7 @@ public:
   /// Each vertex contains a point on the path and an orientation vector indicating the direction
   /// at that point. For vertices at joints between segments, the orientation is interpolated
   /// between the outgoing tangent of the previous segment and the incoming tangent of the next.
+  /// Each repeated closepath adds a vertex at the start of the subpath it repeats.
   std::vector<Vertex> vertices() const;
 
   /// @}
@@ -649,11 +658,13 @@ public:
   /// Value equality. Two paths compare equal iff their command verb /
   /// point-index sequences match and their points compare equal with
   /// `Vector2d::operator==`, which allows an absolute difference of machine
-  /// epsilon per coordinate. `Command::isInternal` is not compared. Used to
-  /// skip redundant updates when shape attributes recompute to the same
-  /// geometry.
+  /// epsilon per coordinate. `Command::repeatedCloses` is compared, because it
+  /// changes the vertices; `Command::isInternal` is not. Used to skip
+  /// redundant updates when shape attributes recompute to the same geometry.
   bool operator==(const Path& other) const {
-    return commands_ == other.commands_ && points_ == other.points_;
+    return commands_ == other.commands_ && points_ == other.points_ &&
+           std::ranges::equal(commands_, other.commands_, {}, &Command::repeatedCloses,
+                              &Command::repeatedCloses);
   }
 
 private:
@@ -740,8 +751,9 @@ public:
   PathBuilder& arcTo(const Vector2d& radius, double rotationRadians, bool largeArc, bool sweep,
                      const Vector2d& end);
 
-  /// Close the current subpath with a straight line back to the last moveTo point. Has no effect
-  /// when there is no open subpath.
+  /// Close the current subpath with a straight line back to the last moveTo point. Directly after
+  /// another closePath, adds no command and only counts up \ref Path::Command::repeatedCloses. Has
+  /// no effect on an empty path.
   PathBuilder& closePath();
 
   /// @}

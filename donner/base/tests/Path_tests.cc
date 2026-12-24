@@ -51,6 +51,13 @@ MATCHER_P(VertexOrientationIs, expectedOrientation, "") {
                                      result_listener);
 }
 
+MATCHER_P2(VertexNear, expectedPoint, expectedOrientation, "") {
+  return testing::ExplainMatchResult(
+      testing::AllOf(VertexPointMatches(Vector2dNear(expectedPoint, 1e-9)),
+                     VertexOrientationIs(expectedOrientation)),
+      arg, result_listener);
+}
+
 void ExpectNear(const Vector2d& actual, const Vector2d& expected, double tolerance = 1e-9) {
   EXPECT_NEAR(actual.x, expected.x, tolerance) << "actual=" << actual << " expected=" << expected;
   EXPECT_NEAR(actual.y, expected.y, tolerance) << "actual=" << actual << " expected=" << expected;
@@ -3020,20 +3027,325 @@ TEST(Path, VerticesClosedRect) {
   EXPECT_GE(verts.size(), 4u);
 }
 
-// On a closed subpath, the start-marker orientation uses the first segment's
-// outgoing tangent (SVG 2 §11.6.2) - not the bisector with the closing segment.
-// If the first "segment" is zero-length (a degenerate line-to that re-emits the
-// moveTo point), the tangent must walk forward to the next non-zero segment
-// instead of resolving to (0,0), which would produce a 0° marker angle.
-TEST(Path, VerticesClosedPathDegenerateFirstSegment) {
-  // moveTo(5,5) + zero-length lineTo(5,5) + lineTo(15,5) + closePath.
-  // The outgoing tangent at the start should follow the (5,5)→(15,5) segment,
-  // i.e. point in the +X direction, not collapse to zero.
-  Path path = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).lineTo({15, 5}).closePath().build();
-  std::vector<Path::Vertex> verts = path.vertices();
-  ASSERT_FALSE(verts.empty());
-  EXPECT_THAT(verts.front(),
-              testing::AllOf(VertexPointIs(Vector2d(5, 5)), VertexOrientationIs(Vector2d(1, 0))));
+// A zero-length first segment has no direction of its own, so the first vertex follows the next
+// segment that has a length: directly in an open subpath, and half way to the closing direction in
+// a closed one.
+TEST(Path, VerticesDegenerateFirstSegmentUsesNextDirection) {
+  Path open = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).lineTo({15, 5}).lineTo({15, 15}).build();
+  EXPECT_THAT(open.vertices().front(), VertexNear(Vector2d(5, 5), Vector2d(1, 0)));
+
+  // The closing line runs from (15, 15) up to (5, 5), at -135 degrees.
+  Path closed = PathBuilder()
+                    .moveTo({5, 5})
+                    .lineTo({5, 5})
+                    .lineTo({15, 5})
+                    .lineTo({15, 15})
+                    .closePath()
+                    .build();
+  const double angle = -67.5 * MathConstants<double>::kPi / 180.0;
+  EXPECT_THAT(closed.vertices().front(),
+              VertexNear(Vector2d(5, 5), Vector2d(std::cos(angle), std::sin(angle))));
+}
+
+// A segment without a length ends in the direction of the next segment with a length in the path,
+// so both of its vertices follow that segment when nothing comes before it.
+TEST(Path, VerticesZeroLengthSegmentBeforeSegmentWithLength) {
+  const Path open = PathBuilder().moveTo({0, 0}).lineTo({0, 0}).lineTo({0, 10}).build();
+  EXPECT_THAT(open.vertices(), testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(0, 10), Vector2d(0, 1))));
+
+  const Path closed = PathBuilder()
+                          .moveTo({0, 0})
+                          .lineTo({0, 0})
+                          .lineTo({0, 10})
+                          .lineTo({10, 10})
+                          .closePath()
+                          .build();
+  // The closing line runs up and to the left, at -135 degrees.
+  const Vector2d ends = (Vector2d(0, 1) + Vector2d(-1, -1).normalize()).normalize();
+  const Vector2d last = (Vector2d(1, 0) + Vector2d(-1, -1).normalize()).normalize();
+  EXPECT_THAT(closed.vertices(),
+              testing::ElementsAre(
+                  VertexNear(Vector2d(0, 0), ends), VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                  VertexNear(Vector2d(0, 10), Vector2d(1, 1).normalize()),
+                  VertexNear(Vector2d(10, 10), last), VertexNear(Vector2d(0, 0), ends)));
+}
+
+// The first and last vertex of a closed subpath point half way between the closing segment and the
+// first one, whether ClosePath draws the closing segment or the subpath already ends at its start.
+TEST(Path, VerticesClosedSubpathBisectsAtStartAndEnd) {
+  const Vector2d upRight = Vector2d(1, -1).normalize();
+  const Vector2d downRight = Vector2d(1, 1).normalize();
+  const Vector2d downLeft = Vector2d(-1, 1).normalize();
+  const Vector2d upLeft = Vector2d(-1, -1).normalize();
+
+  Path closedByLine = PathBuilder().addRect(Box2d(Vector2d(0, 0), Vector2d(10, 10))).build();
+  EXPECT_THAT(closedByLine.vertices(), testing::ElementsAre(VertexNear(Vector2d(0, 0), upRight),
+                                                            VertexNear(Vector2d(10, 0), downRight),
+                                                            VertexNear(Vector2d(10, 10), downLeft),
+                                                            VertexNear(Vector2d(0, 10), upLeft),
+                                                            VertexNear(Vector2d(0, 0), upRight)));
+
+  // The last line reaches the start, and the zero-length closing line follows its direction.
+  Path closedAtStart = PathBuilder()
+                           .moveTo({0, 0})
+                           .lineTo({10, 0})
+                           .lineTo({10, 10})
+                           .lineTo({0, 10})
+                           .lineTo({0, 0})
+                           .closePath()
+                           .build();
+  EXPECT_THAT(
+      closedAtStart.vertices(),
+      testing::ElementsAre(
+          VertexNear(Vector2d(0, 0), upRight), VertexNear(Vector2d(10, 0), downRight),
+          VertexNear(Vector2d(10, 10), downLeft), VertexNear(Vector2d(0, 10), upLeft),
+          VertexNear(Vector2d(0, 0), Vector2d(0, -1)), VertexNear(Vector2d(0, 0), upRight)));
+}
+
+// A closing line without a length ends in the direction of the next segment with a length, also
+// when that is in a later subpath, and so turns the first and last vertex of its subpath.
+TEST(Path, VerticesZeroLengthCloseBeforeAnotherSubpath) {
+  struct TestCase {
+    Vector2d nextEnd;
+    Vector2d nextDirection;
+    Vector2d ends;
+  };
+  for (const TestCase& testCase :
+       {TestCase{{30, 0}, {1, 0}, {1, 0}}, TestCase{{20, 10}, {0, 1}, {1, 1}}}) {
+    SCOPED_TRACE(testCase.nextEnd);
+    const Path path = PathBuilder()
+                          .moveTo({0, 0})
+                          .lineTo({10, 0})
+                          .lineTo({10, 10})
+                          .lineTo({0, 10})
+                          .lineTo({0, 0})
+                          .closePath()
+                          .moveTo({20, 0})
+                          .lineTo(testCase.nextEnd)
+                          .build();
+    const Vector2d ends = testCase.ends.normalize();
+    EXPECT_THAT(path.vertices(),
+                testing::ElementsAre(VertexNear(Vector2d(0, 0), ends),
+                                     VertexNear(Vector2d(10, 0), Vector2d(1, 1).normalize()),
+                                     VertexNear(Vector2d(10, 10), Vector2d(-1, 1).normalize()),
+                                     VertexNear(Vector2d(0, 10), Vector2d(-1, -1).normalize()),
+                                     VertexNear(Vector2d(0, 0), Vector2d(0, -1)),
+                                     VertexNear(Vector2d(0, 0), ends),
+                                     VertexNear(Vector2d(20, 0), testCase.nextDirection),
+                                     VertexNear(testCase.nextEnd, testCase.nextDirection)));
+  }
+}
+
+// In a run of segments without a length, each one starts in the direction before the run and ends
+// in the direction after it.
+TEST(Path, VerticesRunOfZeroLengthSegments) {
+  const Path path = PathBuilder()
+                        .moveTo({0, 0})
+                        .lineTo({10, 0})
+                        .lineTo({10, 0})
+                        .lineTo({10, 0})
+                        .lineTo({10, 10})
+                        .build();
+  EXPECT_THAT(path.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(10, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(10, 0), Vector2d(1, 1).normalize()),
+                                   VertexNear(Vector2d(10, 0), Vector2d(0, 1)),
+                                   VertexNear(Vector2d(10, 10), Vector2d(0, 1))));
+}
+
+// A subpath of one point takes the direction of the segment before it, in another subpath.
+TEST(Path, VerticesClosedPointAfterAnotherSubpath) {
+  const Path path =
+      PathBuilder().moveTo({0, 0}).lineTo({0, 10}).moveTo({20, 0}).closePath().build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(0, 10), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(20, 0), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(20, 0), Vector2d(0, 1))));
+}
+
+// When the last segment and the closing line both have no length, the vertex between them keeps the
+// direction of the segment before them.
+TEST(Path, VerticesZeroLengthSegmentBeforeZeroLengthClose) {
+  const Path path = PathBuilder()
+                        .moveTo({0, 0})
+                        .lineTo({0, 10})
+                        .lineTo({0, 0})
+                        .lineTo({0, 0})
+                        .closePath()
+                        .build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(-1, 0)),
+                                                    VertexNear(Vector2d(0, 10), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(0, 0), Vector2d(0, -1)),
+                                                    VertexNear(Vector2d(0, 0), Vector2d(0, -1)),
+                                                    VertexNear(Vector2d(0, 0), Vector2d(-1, 0))));
+}
+
+// ClosePath turns the first vertex of its own subpath and no other.
+TEST(Path, VerticesClosedSubpathAfterOpenSubpath) {
+  Path path = PathBuilder()
+                  .moveTo({0, 0})
+                  .lineTo({10, 0})
+                  .moveTo({20, 0})
+                  .lineTo({30, 0})
+                  .lineTo({30, 10})
+                  .lineTo({20, 10})
+                  .closePath()
+                  .build();
+  EXPECT_THAT(path.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(10, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(20, 0), Vector2d(1, -1).normalize()),
+                                   VertexNear(Vector2d(30, 0), Vector2d(1, 1).normalize()),
+                                   VertexNear(Vector2d(30, 10), Vector2d(-1, 1).normalize()),
+                                   VertexNear(Vector2d(20, 10), Vector2d(-1, -1).normalize()),
+                                   VertexNear(Vector2d(20, 0), Vector2d(1, -1).normalize())));
+}
+
+// A subpath of only MoveTo and ClosePath has a first and a last vertex along the x-axis.
+TEST(Path, VerticesMoveToAndClosePath) {
+  Path path = PathBuilder().moveTo({5, 5}).closePath().build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0))));
+}
+
+// Each repeated closepath closes a subpath without a length at the same point. Its vertex takes the
+// direction of the closing line before it, because nothing with a length follows.
+TEST(Path, VerticesOfRepeatedClosePath) {
+  const Path path = PathBuilder()
+                        .moveTo({0, 0})
+                        .lineTo({10, 0})
+                        .lineTo({10, 10})
+                        .lineTo({0, 10})
+                        .closePath()
+                        .closePath()
+                        .closePath()
+                        .build();
+  const double kDiagonal = std::sqrt(0.5);
+  EXPECT_THAT(path.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(kDiagonal, -kDiagonal)),
+                                   VertexNear(Vector2d(10, 0), Vector2d(kDiagonal, kDiagonal)),
+                                   VertexNear(Vector2d(10, 10), Vector2d(-kDiagonal, kDiagonal)),
+                                   VertexNear(Vector2d(0, 10), Vector2d(-kDiagonal, -kDiagonal)),
+                                   VertexNear(Vector2d(0, 0), Vector2d(kDiagonal, -kDiagonal)),
+                                   VertexNear(Vector2d(0, 0), Vector2d(0, -1)),
+                                   VertexNear(Vector2d(0, 0), Vector2d(0, -1))));
+}
+
+// With a segment after it, a repeated closepath is half way between the closing line before it and
+// that segment. The zero-length line that starts the next subpath takes the direction of the
+// closing line at its start.
+TEST(Path, VerticesOfRepeatedClosePathBeforeAnotherSubpath) {
+  const Path path = PathBuilder()
+                        .moveTo({0, 0})
+                        .lineTo({0, 10})
+                        .closePath()
+                        .closePath()
+                        .moveTo({20, 0})
+                        .lineTo({20, 0})
+                        .lineTo({30, 0})
+                        .build();
+  EXPECT_THAT(path.vertices(),
+              testing::ElementsAre(VertexNear(Vector2d(0, 0), Vector2d(-1, 0)),
+                                   VertexNear(Vector2d(0, 10), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(0, 0), Vector2d(-1, 0)),
+                                   VertexNear(Vector2d(0, 0), Vector2d(1, -1).normalize()),
+                                   VertexNear(Vector2d(20, 0), Vector2d(0, -1)),
+                                   VertexNear(Vector2d(20, 0), Vector2d(1, 0)),
+                                   VertexNear(Vector2d(30, 0), Vector2d(1, 0))));
+}
+
+TEST(Path, VerticesOfRepeatedClosePathWithoutLength) {
+  const Path path = PathBuilder().moveTo({5, 5}).closePath().closePath().build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0))));
+}
+
+// Only the vertices see a repeated closepath. The path still compares different, so that a change
+// of the path data from one closepath to two is noticed.
+TEST(Path, RepeatedClosePathChangesOnlyTheVertices) {
+  const auto build = [](int closes) {
+    PathBuilder builder;
+    builder.moveTo({0, 0}).lineTo({30, 0}).lineTo({30, 30});
+    for (int i = 0; i < closes; ++i) {
+      builder.closePath();
+    }
+    return builder.build();
+  };
+  const Path once = build(1);
+  const Path twice = build(2);
+
+  EXPECT_THAT(twice, testing::Ne(once));
+  EXPECT_THAT(twice, testing::Eq(build(2)));
+  EXPECT_THAT(twice.commands(), testing::ElementsAreArray(once.commands()));
+  EXPECT_THAT(twice.points(), testing::ElementsAreArray(once.points()));
+  EXPECT_EQ(twice.pathLength(), once.pathLength());
+  EXPECT_THAT(twice.bounds(), testing::Eq(once.bounds()));
+
+  for (const LineCap cap : {LineCap::Butt, LineCap::Round, LineCap::Square}) {
+    const StrokeStyle style{.width = 10.0, .cap = cap, .join = LineJoin::Bevel};
+    EXPECT_THAT(twice.strokeToFill(style, Path::kLocalFlattenTolerance),
+                testing::Eq(once.strokeToFill(style, Path::kLocalFlattenTolerance)));
+  }
+}
+
+// Copies of a path keep its repeated closepaths. Operations that rebuild the geometry leave them
+// out, as they do the grouping of arcs.
+TEST(Path, RepeatedClosePathInCopies) {
+  const Path path = PathBuilder().moveTo({0, 0}).lineTo({30, 0}).closePath().closePath().build();
+  ASSERT_THAT(path.vertices(), testing::SizeIs(4));
+
+  const Path copy = path;
+  EXPECT_THAT(copy, testing::Eq(path));
+  EXPECT_THAT(path.transformed(Transform2d::Translate({5, 5})).vertices(), testing::SizeIs(4));
+  EXPECT_THAT(PathBuilder().addPath(path).build(), testing::Eq(path));
+  EXPECT_THAT(path.toSVGPathData(), testing::Eq("M 0 0 L 30 0 Z Z"));
+
+  EXPECT_THAT(path.reversed().vertices(), testing::SizeIs(3));
+  EXPECT_THAT(path.cubicToQuadratic().vertices(), testing::SizeIs(3));
+  EXPECT_THAT(path.flatten().vertices(), testing::SizeIs(3));
+}
+
+// The count of repeated closepaths fits in the padding of a command.
+TEST(Path, CommandSize) {
+  struct CommandWithoutCount {
+    Path::Verb verb;
+    uint32_t pointIndex;
+    bool isInternal;
+  };
+  EXPECT_EQ(sizeof(Path::Command), sizeof(CommandWithoutCount));
+}
+
+// The count of repeated closepaths stops at its largest value.
+TEST(Path, RepeatedClosePathCountSaturates) {
+  PathBuilder builder;
+  builder.moveTo({0, 0}).lineTo({10, 0});
+  for (int i = 0; i < 70000; ++i) {
+    builder.closePath();
+  }
+  const Path path = builder.build();
+  EXPECT_THAT(path.commands(), testing::SizeIs(3));
+  EXPECT_THAT(path.vertices(), testing::SizeIs(3 + 65535));
+  // Appending to a path whose count is already at the limit does not overflow it either.
+  EXPECT_THAT(PathBuilder().addPath(path).closePath().build().vertices(),
+              testing::SizeIs(3 + 65535));
+}
+
+// A curve that ends at the start of its subpath still ends in a vertex of its own before ClosePath.
+TEST(Path, VerticesClosedCurveKeepsItsLastVertex) {
+  Path path = PathBuilder()
+                  .moveTo({30, 10})
+                  .curveTo({10, 10}, {10, 50}, {30, 50})
+                  .curveTo({50, 50}, {50, 10}, {30, 10})
+                  .closePath()
+                  .build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(30, 10), Vector2d(-1, 0)),
+                                                    VertexNear(Vector2d(30, 50), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(30, 10), Vector2d(-1, 0)),
+                                                    VertexNear(Vector2d(30, 10), Vector2d(-1, 0))));
 }
 
 // When a closed subpath's final drawing segment already arrives at the subpath start
@@ -3068,9 +3380,8 @@ TEST(Path, VerticesClosedCurveEmitsMidAtCoincidentStart) {
   EXPECT_EQ(atStart, 3);
 }
 
-// A circle is a smooth all-curve loop (`M C C C C Z`) closed with a zero-length closePath.
-// Unlike the rounded rect, it must NOT gain an arrival marker-mid at the seam - resvg
-// stacks only start + end there. (If this regressed to 3, marker-on-circle over-stacks.)
+// A circle has two vertices at its start point, the first and the last. The end of its last arc is
+// not another one, although the equivalent path closes with a zero-length line.
 TEST(Path, VerticesClosedCircleStacksTwiceAtStart) {
   Path path = PathBuilder().addCircle(Vector2d(100, 100), 80).build();
   std::vector<Path::Vertex> verts = path.vertices();
@@ -3130,16 +3441,18 @@ TEST(Path, VerticesArcSkipsInternalDecompositionSegments) {
                                           VertexPointMatches(Vector2dNear(Vector2d(0, 10), 1e-6))));
 }
 
-TEST(Path, VerticesInteriorCuspsResolveBothPerpendicularBranches) {
+// Of the two directions half way between opposite ones, a cusp takes the one at -90 degrees from
+// the incoming direction, whichever way that points.
+TEST(Path, VerticesCuspTurnsBackFromIncomingDirection) {
   Path positiveYHalfPlane = PathBuilder().moveTo({0, 0}).lineTo({0, 10}).lineTo({0, 0}).build();
   std::vector<Path::Vertex> positiveYVerts = positiveYHalfPlane.vertices();
   ASSERT_GE(positiveYVerts.size(), 3u);
-  ExpectNear(positiveYVerts[1].orientation, Vector2d(-1, 0));
+  ExpectNear(positiveYVerts[1].orientation, Vector2d(1, 0));
 
   Path positiveHalfPlane = PathBuilder().moveTo({0, 0}).lineTo({10, 0}).lineTo({0, 0}).build();
   std::vector<Path::Vertex> positiveVerts = positiveHalfPlane.vertices();
   ASSERT_GE(positiveVerts.size(), 3u);
-  ExpectNear(positiveVerts[1].orientation, Vector2d(0, 1));
+  ExpectNear(positiveVerts[1].orientation, Vector2d(0, -1));
 
   Path negativeHalfPlane = PathBuilder().moveTo({0, 0}).lineTo({0, -10}).lineTo({0, 0}).build();
   std::vector<Path::Vertex> negativeVerts = negativeHalfPlane.vertices();
@@ -3147,13 +3460,30 @@ TEST(Path, VerticesInteriorCuspsResolveBothPerpendicularBranches) {
   ExpectNear(negativeVerts[1].orientation, Vector2d(-1, 0));
 }
 
-TEST(Path, VerticesClosedDegenerateSubpathKeepsZeroOrientation) {
-  Path path = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).closePath().build();
+// The first segment has no length and the closing line runs back over the second one, so each end
+// of that line is a cusp.
+TEST(Path, VerticesClosedPathDegenerateFirstSegment) {
+  const Path path = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).lineTo({15, 5}).closePath().build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(5, 5), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(15, 5), Vector2d(0, -1)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(0, 1))));
+}
 
-  std::vector<Path::Vertex> verts = path.vertices();
+// A path without any segment that has a length points along the positive x-axis.
+TEST(Path, VerticesPathWithoutLengthPointsAlongXAxis) {
+  const Path closed = PathBuilder().moveTo({5, 5}).lineTo({5, 5}).closePath().build();
+  EXPECT_THAT(closed.vertices(), testing::ElementsAre(VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                      VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                      VertexNear(Vector2d(5, 5), Vector2d(1, 0))));
 
-  ASSERT_FALSE(verts.empty());
-  ExpectNear(verts.front().orientation, Vector2d(0, 0));
+  const Path path =
+      PathBuilder().moveTo({5, 5}).lineTo({5, 5}).closePath().moveTo({8, 8}).lineTo({8, 8}).build();
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(5, 5), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(8, 8), Vector2d(1, 0)),
+                                                    VertexNear(Vector2d(8, 8), Vector2d(1, 0))));
 }
 
 TEST(Path, VerticesDegenerateCurveStartWalksForwardToNextNonZeroTangent) {
@@ -3606,19 +3936,6 @@ TEST(Path, PointAtArcLengthContinuesPastClosePathIntoNextSubpath) {
   EXPECT_TRUE(result.valid);
   ExpectNear(result.point, Vector2d(25, 0));
   EXPECT_NEAR(result.angle, 0.0, 1e-9);
-}
-
-TEST(Path, VerticesMoveToThenClosePathFallsBackThroughMoveToTangent) {
-  // "M 5,5 Z": the zero-length ClosePath has no tangent of its own; the
-  // fallback consults the MoveTo's tangent, which forwards to the ClosePath
-  // and also resolves to zero. The single vertex keeps a zero orientation.
-  Path path = PathBuilder().moveTo({5, 5}).closePath().build();
-
-  std::vector<Path::Vertex> verts = path.vertices();
-
-  ASSERT_EQ(verts.size(), 1u);
-  ExpectNear(verts[0].point, Vector2d(5, 5));
-  ExpectNear(verts[0].orientation, Vector2d(0, 0));
 }
 
 TEST(Path, VerticesDegenerateCubicEndTangentFallsBackToEarlierControlPoints) {
@@ -4588,7 +4905,9 @@ TEST(Path, QuadraticMarkerAtCoincidentEndControlUsesTheIncomingChord) {
           testing::AllOf(VertexPointIs(Vector2d(5, 7)), VertexOrientationIs(Vector2d(0.6, 0.8)))));
 }
 
-TEST(Path, DegenerateMarkerAngleNeverBorrowsFromALaterSubpath) {
+// The direction rules of SVG 2 section 9.4 name the entire path, so a subpath without a length
+// takes the direction of the next segment with a length, in another subpath.
+TEST(Path, DegenerateMarkerAngleFollowsALaterSubpath) {
   const Path path = PathBuilder()
                         .moveTo({1, 2})
                         .lineTo({1, 2})
@@ -4596,18 +4915,11 @@ TEST(Path, DegenerateMarkerAngleNeverBorrowsFromALaterSubpath) {
                         .moveTo({20, 20})
                         .lineTo({20, 30})
                         .build();
-  const std::vector<Path::Vertex> vertices = path.vertices();
-  ASSERT_THAT(vertices, testing::SizeIs(5));
-  EXPECT_THAT(vertices,
-              testing::ElementsAre(VertexPointIs(Vector2d(1, 2)), VertexPointIs(Vector2d(1, 2)),
-                                   VertexPointIs(Vector2d(1, 2)), VertexPointIs(Vector2d(20, 20)),
-                                   VertexPointIs(Vector2d(20, 30))));
-  for (std::size_t index = 0; index < 3; ++index) {
-    SCOPED_TRACE(index);
-    EXPECT_THAT(vertices[index].orientation.angle(), testing::DoubleNear(0, 1e-12));
-  }
-  EXPECT_THAT(vertices[3].orientation, Vector2dNear(Vector2d(0, 1), 1e-12));
-  EXPECT_THAT(vertices[4].orientation, Vector2dNear(Vector2d(0, 1), 1e-12));
+  EXPECT_THAT(path.vertices(), testing::ElementsAre(VertexNear(Vector2d(1, 2), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(1, 2), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(1, 2), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(20, 20), Vector2d(0, 1)),
+                                                    VertexNear(Vector2d(20, 30), Vector2d(0, 1))));
 }
 
 TEST(Path, NonFiniteHitQueriesCannotSelectFiniteCurveGeometry) {

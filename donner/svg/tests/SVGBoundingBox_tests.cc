@@ -899,6 +899,27 @@ TEST(SVGBoundingBoxTests, MarkerChainsAreBounded) {
   }
 }
 
+// The markers of repeated closepaths count against the nested reference work limit.
+TEST(SVGBoundingBoxTests, MarkersOfRepeatedClosePathsAreBounded) {
+  const auto parse = [](std::size_t closes) {
+    return ParseDocument(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><defs><marker id=\"inner\" "
+        "markerUnits=\"userSpaceOnUse\" overflow=\"visible\"><rect width=\"1\" height=\"1\" />"
+        "</marker><marker id=\"outer\" markerUnits=\"userSpaceOnUse\" overflow=\"visible\">"
+        "<path d=\"M0 0H4" +
+        std::string(closes, 'Z') +
+        "\" marker-mid=\"url(#inner)\" /></marker></defs>"
+        "<path id=\"shape\" d=\"M0 0H10\" marker-start=\"url(#outer)\" /></svg>");
+  };
+  const SVGBoundingBoxOptions options{.markers = true};
+
+  SVGDocument few = parse(100);
+  EXPECT_FALSE(Graphics(few, "#shape").getBBox(options).isEmpty());
+  // A query that runs out of work reports the empty box.
+  SVGDocument many = parse(17000);
+  EXPECT_THAT(Graphics(many, "#shape").getBBox(options), IsBox(0, 0, 0, 0));
+}
+
 // Clip path chains that never end fail closed at the nesting limit.
 TEST(SVGBoundingBoxTests, ClipPathChainsAreBounded) {
   std::string clips;

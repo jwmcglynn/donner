@@ -2481,6 +2481,23 @@ TEST(PropertyRegistry, PathClipStoresParsedGeometryAndChargesCapacity) {
   EXPECT_EQ(copy.complexPropertyBytes(), *copiedBytes);
 }
 
+// A repeated closepath changes the path, so it changes the key that decides whether two
+// declarations are equal. The source text of both has the same length.
+TEST(PropertyRegistry, PathClipDeclarationKeySeesRepeatedClosePath) {
+  const auto parse = [](std::string_view data) {
+    PropertyRegistry registry;
+    registry.parseStyle("clip-path:path('" + std::string(data) + "')");
+    return registry;
+  };
+  const PropertyRegistry once = parse("M0 0H9V9Z ");
+  const PropertyRegistry twice = parse("M0 0H9V9ZZ");
+
+  ASSERT_THAT(once.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("M0 0H9V9Z ").localDeclarationKey(), Eq(once.localDeclarationKey()));
+  EXPECT_THAT(twice.localDeclarationKey(), testing::Ne(once.localDeclarationKey()));
+  EXPECT_FALSE(twice.exactlyEquals(once));
+}
+
 TEST(PropertyRegistry, PathClipDecodedByteLimitAndEscapes) {
   PropertyRegistry escaped;
   escaped.parseStyle(R"css(clip-path:path('\4d 0 0H10V10Z'))css");

@@ -1145,6 +1145,40 @@ TEST_F(RendererRegressionTests, UseResolvesNumericAndCyrillicIds) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// The first vertex of a closed subpath is oriented half way between the closing segment and the
+// first one. The two are opposite here, so each marker fills one quarter of the square.
+TEST_F(RendererRegressionTests, MarkerAtStartOfClosedSubpathBisectsClosingSegment) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="64" markerHeight="32" markerUnits="userSpaceOnUse"
+              orient="auto" refX="32" refY="32">
+        <path d="M32,-5L69,32h-74z" fill="green"/>
+      </marker>
+      <g marker-start="url(#m)">
+        <path d="M32,0v32z"/><path d="M64,32h-32z"/>
+        <path d="M32,64v-32z"/><path d="M0,32h32z"/>
+      </g>)svg");
+  editor::tests::CompareBitmapToBitmap(
+      actual, RenderReferenceContract(R"svg(<rect width="64" height="64" fill="green"/>)svg"),
+      "marker_closed_subpath_direction", editor::tests::PixelmatchIdentityParams());
+}
+
+// A curve that ends at the start of its subpath has a vertex there before ClosePath, so marker-mid
+// is drawn at both curve ends.
+TEST_F(RendererRegressionTests, MarkerMidAtEndOfLastCurveOfClosedSubpath) {
+  const auto actual = RenderReferenceContract(R"svg(
+      <marker id="m" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse"
+              refX="4" refY="4">
+        <rect width="8" height="8" fill="green"/>
+      </marker>
+      <path d="M30,10 C10,10 10,50 30,50 C50,50 50,10 30,10 Z" fill="none"
+            marker-mid="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(actual, RenderReferenceContract(R"svg(
+          <rect x="26" y="46" width="8" height="8" fill="green"/>
+          <rect x="26" y="6" width="8" height="8" fill="green"/>)svg"),
+                                       "marker_mid_closed_curve",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 // SVG 2 section 13.7.4 establishes a marker's implicit overflow clip at its viewport, the
 // markerWidth by markerHeight box, so `meet` keeps content in the letterbox and `slice` clips
 // the viewBox content that falls outside the viewport.
